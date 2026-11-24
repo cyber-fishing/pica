@@ -177,7 +177,8 @@ fn shape_row(
             None,
         )
         .ok()?;
-    let wrapped = lines.into_iter().next()?;
+    let mut wrapped = lines.into_iter().next()?;
+    super::tracking::apply(&mut wrapped, theme.letter_spacing, width);
     let mut line_starts = vec![line.start];
     for boundary in &wrapped.wrap_boundaries {
         let glyph = wrapped

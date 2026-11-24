@@ -325,7 +325,8 @@ pub struct BlockLayoutKey {
 
 - **主题严格拆分为两层**：
   - **`ColorPalette`**：纯颜色与边框色调；切换暗/亮色主题且字号不变时仅递增 `theme_color_rev`（触发 `THEME_COLOR`，不动 `HeightSumTree`）；
-  - **`TypographyMetrics`**：字体栈（西文正文 + CJK + 复杂脚本 + Emoji + 等宽代码回退链）、字号、行高与栏宽约束；变更时递增 `theme_metric_rev`（触发 `THEME_METRIC`）。
+  - **`TypographyMetrics`**：字体栈（西文正文 + CJK + 复杂脚本 + Emoji + 等宽代码回退链）、字号、行高、段距、块内 leaf 间距、字距与栏宽约束；变更时递增 `theme_metric_rev`（触发 `THEME_METRIC`），清空旧布局并按各窗格自己的 `ScrollAnchor` 重估高度，不合并或重置窗格选区。
+- **字距进入统一 shaping 结果**：设置中的正文字号（10–32 logical px）、行高倍率（1.2–2.2）、段距与块内 leaf 间距（0–32 logical px）、字距（0–4 logical px）经版本化设置校验并持久化。GPUI 0.2 没有直接的字距参数时，必须在字体回退、复杂脚本 shaping 与 Emoji 处理之后，按 UAX #29 grapheme 边界调整公开 glyph advance，并由调整后的同一 `WrappedLine` 重算软折行；绘制、选区、caret、IME 与 hit-test 全部消费这一份布局，禁止插入伪造空格或只偏移绘制。行内/块级公式的缓存键包含最终字号，排版变更后异步重渲染并走既有 `ScrollAnchor` 补偿；表格、Source 与图片布局复用相同排版 token 和高度管线。
 - **多显示器 DPI 迁移**：窗口跨 Retina / 普通屏拖动导致 `scale_factor` 变化时，自动命中不同 `scale_factor_bits` 键，确保字形栅格与 SVG 清晰度即时刷新。
 - **2D 表格局部重排**：每个 `Table` 块的 `BlockLayout` 缓存列宽分配与各单元格 `WrappedLine`；编辑单个单元格仅重算该单元格及其所在行最大行高，无需整表重排。
 

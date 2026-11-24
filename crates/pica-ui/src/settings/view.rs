@@ -3,7 +3,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use pica_settings::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, PARAGRAPH_SPACING_MAX,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
+    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, PARAGRAPH_SPACING_MAX,
     PARAGRAPH_SPACING_MIN, Settings, ThemeSetting,
 };
 
@@ -27,6 +28,8 @@ pub struct SettingsPanel {
     font_size: Entity<TextField>,
     line_height: Entity<TextField>,
     paragraph_spacing: Entity<TextField>,
+    leaf_spacing: Entity<TextField>,
+    letter_spacing: Entity<TextField>,
     error: Option<SharedString>,
     status: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -44,12 +47,20 @@ impl SettingsPanel {
         let font_size = cx.new(|cx| TextField::new("16", cx));
         let line_height = cx.new(|cx| TextField::new("1.6", cx));
         let paragraph_spacing = cx.new(|cx| TextField::new("6", cx));
+        let leaf_spacing = cx.new(|cx| TextField::new("3", cx));
+        let letter_spacing = cx.new(|cx| TextField::new("0", cx));
         let mut subscriptions = vec![cx.subscribe(&manager, |this, _, event, cx| {
             let super::SettingsEvent::Changed(change) = event;
             this.load(change.current.clone(), cx);
             this.status = Some("Saved".into());
         })];
-        for field in [&font_size, &line_height, &paragraph_spacing] {
+        for field in [
+            &font_size,
+            &line_height,
+            &paragraph_spacing,
+            &leaf_spacing,
+            &letter_spacing,
+        ] {
             subscriptions.push(cx.subscribe_in(
                 field,
                 window,
@@ -68,6 +79,8 @@ impl SettingsPanel {
             font_size,
             line_height,
             paragraph_spacing,
+            leaf_spacing,
+            letter_spacing,
             error: None,
             status: None,
             _subscriptions: subscriptions,
@@ -103,6 +116,18 @@ impl SettingsPanel {
     #[must_use]
     pub fn paragraph_spacing(&self) -> &Entity<TextField> {
         &self.paragraph_spacing
+    }
+
+    /// The spacing input for leaves inside one block.
+    #[must_use]
+    pub fn leaf_spacing(&self) -> &Entity<TextField> {
+        &self.leaf_spacing
+    }
+
+    /// The per-grapheme tracking input.
+    #[must_use]
+    pub fn letter_spacing(&self) -> &Entity<TextField> {
+        &self.letter_spacing
     }
 
     /// A validation or persistence error; the committed value is unchanged.
@@ -177,6 +202,8 @@ impl SettingsPanel {
         settings.typography.line_height = number(&self.line_height, "Line height", cx)?;
         settings.typography.paragraph_spacing =
             number(&self.paragraph_spacing, "Paragraph spacing", cx)?;
+        settings.typography.leaf_spacing = number(&self.leaf_spacing, "Leaf spacing", cx)?;
+        settings.typography.letter_spacing = number(&self.letter_spacing, "Letter spacing", cx)?;
         Ok(settings)
     }
 
@@ -197,6 +224,12 @@ impl SettingsPanel {
         });
         self.paragraph_spacing.update(cx, |field, cx| {
             field.set_text(&settings.typography.paragraph_spacing.to_string(), cx)
+        });
+        self.leaf_spacing.update(cx, |field, cx| {
+            field.set_text(&settings.typography.leaf_spacing.to_string(), cx)
+        });
+        self.letter_spacing.update(cx, |field, cx| {
+            field.set_text(&settings.typography.letter_spacing.to_string(), cx)
         });
         self.error = None;
         self.status = None;
@@ -318,6 +351,18 @@ impl Render for SettingsPanel {
                         "Paragraph spacing",
                         &format!("px, {PARAGRAPH_SPACING_MIN}–{PARAGRAPH_SPACING_MAX}"),
                         &self.paragraph_spacing,
+                        &theme,
+                    ))
+                    .child(field_row(
+                        "Leaf spacing",
+                        &format!("px, {LEAF_SPACING_MIN}–{LEAF_SPACING_MAX}"),
+                        &self.leaf_spacing,
+                        &theme,
+                    ))
+                    .child(field_row(
+                        "Letter spacing",
+                        &format!("px, {LETTER_SPACING_MIN}–{LETTER_SPACING_MAX}"),
+                        &self.letter_spacing,
                         &theme,
                     ))
                     .children(

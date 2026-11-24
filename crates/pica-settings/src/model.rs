@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 /// Minimum body text size in logical pixels.
 pub const FONT_SIZE_MIN: f32 = 10.0;
 /// Maximum body text size in logical pixels.
@@ -16,6 +16,14 @@ pub const LINE_HEIGHT_MAX: f32 = 2.2;
 pub const PARAGRAPH_SPACING_MIN: f32 = 0.0;
 /// Maximum paragraph spacing in logical pixels.
 pub const PARAGRAPH_SPACING_MAX: f32 = 32.0;
+/// Minimum spacing between leaves of one block in logical pixels.
+pub const LEAF_SPACING_MIN: f32 = 0.0;
+/// Maximum spacing between leaves of one block in logical pixels.
+pub const LEAF_SPACING_MAX: f32 = 32.0;
+/// Minimum extra advance between grapheme clusters in logical pixels.
+pub const LETTER_SPACING_MIN: f32 = 0.0;
+/// Maximum extra advance between grapheme clusters in logical pixels.
+pub const LETTER_SPACING_MAX: f32 = 4.0;
 
 const fn current_version() -> u32 {
     SETTINGS_VERSION
@@ -74,7 +82,7 @@ impl Settings {
             return Err(SettingsError::UnsupportedVersion(version.to_string()));
         }
         let mut settings: Self = toml::from_str(input)?;
-        if version == 0 {
+        if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
         }
         settings.validate()?;
@@ -99,7 +107,7 @@ pub enum ThemeSetting {
     Dark,
 }
 
-/// The first typography settings; later schema versions can add more fields.
+/// Typography settings shared by every editor pane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TypographySettings {
@@ -109,6 +117,11 @@ pub struct TypographySettings {
     pub line_height: f32,
     /// Space after top-level paragraphs/blocks in logical pixels (0–32).
     pub paragraph_spacing: f32,
+    /// Space between nonblank leaves of one block in logical pixels (0–32).
+    pub leaf_spacing: f32,
+    /// Extra advance after each grapheme except the last, in logical pixels
+    /// (0–4). This changes shaping, wrapping and hit-testing together.
+    pub letter_spacing: f32,
 }
 
 impl Default for TypographySettings {
@@ -117,6 +130,8 @@ impl Default for TypographySettings {
             font_size: 16.0,
             line_height: 1.6,
             paragraph_spacing: 6.0,
+            leaf_spacing: 3.0,
+            letter_spacing: 0.0,
         }
     }
 }
@@ -142,6 +157,18 @@ impl TypographySettings {
                 self.paragraph_spacing,
                 PARAGRAPH_SPACING_MIN,
                 PARAGRAPH_SPACING_MAX,
+            ),
+            (
+                "typography.leaf_spacing",
+                self.leaf_spacing,
+                LEAF_SPACING_MIN,
+                LEAF_SPACING_MAX,
+            ),
+            (
+                "typography.letter_spacing",
+                self.letter_spacing,
+                LETTER_SPACING_MIN,
+                LETTER_SPACING_MAX,
             ),
         ] {
             if !value.is_finite() || value < min || value > max {
@@ -179,6 +206,22 @@ mod tests {
         assert_eq!(settings.typography.font_size, 18.0);
         assert_eq!(settings.typography.line_height, 1.6);
         assert_eq!(settings.typography.paragraph_spacing, 6.0);
+        assert_eq!(settings.typography.leaf_spacing, 3.0);
+        assert_eq!(settings.typography.letter_spacing, 0.0);
+    }
+
+    #[test]
+    fn version_one_migrates_without_losing_existing_typography() {
+        let settings = Settings::from_toml(
+            "version = 1\ntheme = 'dark'\n[typography]\nfont_size = 21.0\nline_height = 1.7\nparagraph_spacing = 9.0\n",
+        )
+        .expect("migrate v1");
+        assert_eq!(settings.version, 2);
+        assert_eq!(settings.typography.font_size, 21.0);
+        assert_eq!(settings.typography.line_height, 1.7);
+        assert_eq!(settings.typography.paragraph_spacing, 9.0);
+        assert_eq!(settings.typography.leaf_spacing, 3.0);
+        assert_eq!(settings.typography.letter_spacing, 0.0);
     }
 
     #[test]
@@ -212,12 +255,21 @@ mod tests {
             ("line_height", 2.3),
             ("paragraph_spacing", -0.1),
             ("paragraph_spacing", 32.1),
+            ("leaf_spacing", f32::NAN),
+            ("leaf_spacing", -0.1),
+            ("leaf_spacing", 32.1),
+            ("letter_spacing", f32::INFINITY),
+            ("letter_spacing", -0.1),
+            ("letter_spacing", 4.1),
         ] {
             let mut settings = Settings::default();
             match field {
                 "font_size" => settings.typography.font_size = value,
                 "line_height" => settings.typography.line_height = value,
-                _ => settings.typography.paragraph_spacing = value,
+                "paragraph_spacing" => settings.typography.paragraph_spacing = value,
+                "leaf_spacing" => settings.typography.leaf_spacing = value,
+                "letter_spacing" => settings.typography.letter_spacing = value,
+                _ => unreachable!("unknown test field"),
             }
             assert!(matches!(
                 settings.validate(),
