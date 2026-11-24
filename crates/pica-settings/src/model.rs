@@ -1,0 +1,228 @@
+use serde::{Deserialize, Serialize};
+
+use crate::SettingsError;
+
+/// The current on-disk schema version.
+pub const SETTINGS_VERSION: u32 = 1;
+/// Minimum body text size in logical pixels.
+pub const FONT_SIZE_MIN: f32 = 10.0;
+/// Maximum body text size in logical pixels.
+pub const FONT_SIZE_MAX: f32 = 32.0;
+/// Minimum line-height multiplier.
+pub const LINE_HEIGHT_MIN: f32 = 1.2;
+/// Maximum line-height multiplier.
+pub const LINE_HEIGHT_MAX: f32 = 2.2;
+/// Minimum paragraph spacing in logical pixels.
+pub const PARAGRAPH_SPACING_MIN: f32 = 0.0;
+/// Maximum paragraph spacing in logical pixels.
+pub const PARAGRAPH_SPACING_MAX: f32 = 32.0;
+
+const fn current_version() -> u32 {
+    SETTINGS_VERSION
+}
+
+/// The complete persisted user settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// The schema version. Missing version zero is migrated to the current one.
+    #[serde(default = "current_version")]
+    pub version: u32,
+    /// The built-in colour theme.
+    pub theme: ThemeSetting,
+    /// Text layout settings shared by all editor panes.
+    pub typography: TypographySettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            theme: ThemeSetting::default(),
+            typography: TypographySettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Rejects unsupported versions, non-finite numbers and unsafe ranges.
+    pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.version != SETTINGS_VERSION {
+            return Err(SettingsError::UnsupportedVersion(self.version.to_string()));
+        }
+        self.typography.validate()
+    }
+
+    /// Parses, migrates and validates a TOML document without writing anything.
+    /// Version zero is the unversioned first draft and is migrated by filling
+    /// newly introduced fields from defaults.
+    pub fn from_toml(input: &str) -> Result<Self, SettingsError> {
+        let document: toml::Value = toml::from_str(input)?;
+        let version = match document.get("version") {
+            None => 0,
+            Some(toml::Value::Integer(version)) => match u32::try_from(*version) {
+                Ok(version) => version,
+                Err(_) => {
+                    return Err(SettingsError::UnsupportedVersion(version.to_string()));
+                }
+            },
+            Some(_) => {
+                return Err(SettingsError::UnsupportedVersion("non-integer".to_owned()));
+            }
+        };
+        if version > SETTINGS_VERSION {
+            return Err(SettingsError::UnsupportedVersion(version.to_string()));
+        }
+        let mut settings: Self = toml::from_str(input)?;
+        if version == 0 {
+            settings.version = SETTINGS_VERSION;
+        }
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    /// Validates and serializes the current schema as pretty TOML.
+    pub fn to_toml(&self) -> Result<String, SettingsError> {
+        self.validate()?;
+        Ok(toml::to_string_pretty(self)?)
+    }
+}
+
+/// A built-in colour theme; the UI maps this to its semantic GPUI tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeSetting {
+    /// Light colours.
+    #[default]
+    Light,
+    /// Dark colours.
+    Dark,
+}
+
+/// The first typography settings; later schema versions can add more fields.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TypographySettings {
+    /// Body font size in logical pixels (10–32).
+    pub font_size: f32,
+    /// Line height as a multiple of font size (1.2–2.2).
+    pub line_height: f32,
+    /// Space after top-level paragraphs/blocks in logical pixels (0–32).
+    pub paragraph_spacing: f32,
+}
+
+impl Default for TypographySettings {
+    fn default() -> Self {
+        Self {
+            font_size: 16.0,
+            line_height: 1.6,
+            paragraph_spacing: 6.0,
+        }
+    }
+}
+
+impl TypographySettings {
+    /// Rejects non-finite and out-of-range values with their dotted field name.
+    pub fn validate(&self) -> Result<(), SettingsError> {
+        for (field, value, min, max) in [
+            (
+                "typography.font_size",
+                self.font_size,
+                FONT_SIZE_MIN,
+                FONT_SIZE_MAX,
+            ),
+            (
+                "typography.line_height",
+                self.line_height,
+                LINE_HEIGHT_MIN,
+                LINE_HEIGHT_MAX,
+            ),
+            (
+                "typography.paragraph_spacing",
+                self.paragraph_spacing,
+                PARAGRAPH_SPACING_MIN,
+                PARAGRAPH_SPACING_MAX,
+            ),
+        ] {
+            if !value.is_finite() || value < min || value > max {
+                return Err(SettingsError::OutOfRange {
+                    field,
+                    value,
+                    min,
+                    max,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid_and_round_trip() {
+        let settings = Settings::default();
+        let encoded = settings.to_toml().expect("serialize");
+        let decoded = Settings::from_toml(&encoded).expect("parse");
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn an_unversioned_document_migrates_and_fills_new_defaults() {
+        let settings = Settings::from_toml("theme = 'dark'\n[typography]\nfont_size = 18.0\n")
+            .expect("migrate");
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        assert_eq!(settings.theme, ThemeSetting::Dark);
+        assert_eq!(settings.typography.font_size, 18.0);
+        assert_eq!(settings.typography.line_height, 1.6);
+        assert_eq!(settings.typography.paragraph_spacing, 6.0);
+    }
+
+    #[test]
+    fn unknown_versions_and_corruption_are_rejected() {
+        assert!(matches!(
+            Settings::from_toml("version = 99\n"),
+            Err(SettingsError::UnsupportedVersion(version)) if version == "99"
+        ));
+        assert!(matches!(
+            Settings::from_toml("version = 'later'\n"),
+            Err(SettingsError::UnsupportedVersion(_))
+        ));
+        assert!(matches!(
+            Settings::from_toml("[not toml"),
+            Err(SettingsError::Corrupt(_))
+        ));
+        assert!(matches!(
+            Settings::from_toml("version = 1\nunknown = true\n"),
+            Err(SettingsError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn every_typography_range_rejects_bad_and_non_finite_values() {
+        for (field, value) in [
+            ("font_size", f32::NAN),
+            ("font_size", 9.0),
+            ("font_size", 33.0),
+            ("line_height", f32::INFINITY),
+            ("line_height", 1.1),
+            ("line_height", 2.3),
+            ("paragraph_spacing", -0.1),
+            ("paragraph_spacing", 32.1),
+        ] {
+            let mut settings = Settings::default();
+            match field {
+                "font_size" => settings.typography.font_size = value,
+                "line_height" => settings.typography.line_height = value,
+                _ => settings.typography.paragraph_spacing = value,
+            }
+            assert!(matches!(
+                settings.validate(),
+                Err(SettingsError::OutOfRange { field: actual, .. }) if actual == format!("typography.{field}")
+            ));
+        }
+    }
+}

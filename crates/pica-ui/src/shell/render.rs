@@ -6,11 +6,12 @@ use gpui::{
 };
 
 use super::widgets::{dirty_dot, toggle};
-use super::{Open, ThemeChoice, WorkbenchView};
+use super::{Open, WorkbenchView};
 use crate::keymap::{
-    CloseTab, Find, NextTab, OpenFolder, PreviousTab, Quit, RenameEntry, Save, SearchInWorkspace,
-    ToggleProjection, ToggleTheme,
+    CloseTab, Find, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit, RenameEntry, Save,
+    SearchInWorkspace, ToggleProjection, ToggleTheme,
 };
+use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
 use crate::theme::Theme;
 
@@ -18,15 +19,22 @@ impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
-        let body = match &self.open {
-            Some(open) => self.workspace_view(open, &theme, cx),
-            None => self.empty_state(&theme, cx),
+        let body = if self.settings_open {
+            self.settings.clone().into_any_element()
+        } else {
+            match &self.open {
+                Some(open) => self.workspace_view(open, &theme, cx),
+                None => self.empty_state(&theme, cx),
+            }
         };
         div()
             .key_context("PicaWorkbench")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.choose_folder(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -42,7 +50,7 @@ impl Render for WorkbenchView {
                 this.show_panel(SidebarPanel::Search, window, cx);
             }))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
-                ThemeChoice::toggle(cx);
+                SettingsManager::toggle_theme(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
                 this.toggle_projection(cx);

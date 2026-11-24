@@ -3,17 +3,23 @@
 use std::sync::Arc;
 
 use gpui::WindowTextSystem;
-use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{BlockPresentation, Leaf, LeafKind};
+use pica_buffer::{BufferOffset, Revision, Rope};
+use pica_editor::{BlockPresentation, Container, Leaf, LeafKind};
 use pica_markdown::SyntaxTree;
 
-use crate::canvas::decor::{Decoration, DecorationInput, decorations};
+use crate::canvas::decor::{
+    CalloutTitleInput, Decoration, DecorationInput, callout_band_decorations, callout_bands,
+    callout_title, decorations as leaf_decorations,
+};
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
-use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep, MediaBox, MediaDep};
+use crate::canvas::layout::{
+    BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep,
+};
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
 use crate::canvas::textmap::BlockOffset;
+use crate::highlight::{BufferScopeSpan, CodeSource, HighlightSlot, HighlightStore};
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
@@ -37,13 +43,18 @@ pub struct BuildContext<'a> {
     pub math: MathContext<'a>,
     /// Where decoded local Markdown images come from.
     pub media: MediaContext<'a>,
+    /// The bounded Tree-sitter scope cache.
+    pub highlighting: &'a HighlightStore,
+    /// The document revision queued jobs must belong to.
+    pub revision: Revision,
     /// The syntax tree of the document, for the structure of tables.
     pub syntax: &'a SyntaxTree,
 }
 
 /// Lays out `block`, which starts at `origin` in `text`. `at_document_end`
 /// marks the last block of the document, whose final line break is shown as an
-/// empty last line.
+/// empty last line. `code_body` is the CST body range when this is a fenced
+/// code block.
 #[must_use]
 pub fn layout_block(
     cx: &BuildContext<'_>,
@@ -51,8 +62,10 @@ pub fn layout_block(
     origin: BufferOffset,
     block: &BlockPresentation,
     at_document_end: bool,
+    code_body: Option<std::ops::Range<BufferOffset>>,
 ) -> BlockLayout {
     let live = cx.mode == Mode::Live;
+    let (highlight_scopes, highlight) = highlight_block(cx, text, block, code_body.as_ref());
     let gap = if live { cx.theme.leaf_spacing } else { 0.0 };
     let mut y = 0.0;
     let mut math = Vec::new();
@@ -67,7 +80,15 @@ pub fn layout_block(
             next,
             last_of_document,
         };
-        let laid = layout_leaf(cx, text, leaf, site, &mut math, &mut media);
+        let laid = layout_leaf(
+            cx,
+            text,
+            leaf,
+            site,
+            &mut math,
+            &mut media,
+            &highlight_scopes,
+        );
         y += laid.height;
         if let Some(next) = next
             && !is_blank(leaf)
@@ -76,6 +97,24 @@ pub fn layout_block(
             y += gap;
         }
         leaves.push(laid);
+    }
+    if live {
+        let geometry: Vec<(f32, f32)> = leaves.iter().map(|leaf| (leaf.top, leaf.height)).collect();
+        let mut groups: Vec<Vec<Decoration>> = std::iter::repeat_with(Vec::new)
+            .take(leaves.len())
+            .collect();
+        for band in callout_bands(&block.leaves, &geometry) {
+            groups[band.leaf].extend(callout_band_decorations(cx.theme, cx.width, &band));
+        }
+        for (target, mut group) in leaves.iter_mut().zip(groups) {
+            if group.is_empty() {
+                continue;
+            }
+            // Bands arrive outermost first; preserve that order so nested
+            // callouts paint over, rather than underneath, their parent.
+            group.append(&mut target.decorations);
+            target.decorations = group;
+        }
     }
     let all_blank = block.leaves.iter().all(is_blank);
     let spacing = if live && !all_blank {
@@ -90,6 +129,47 @@ pub fn layout_block(
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
         media,
+        highlight,
+    }
+}
+
+fn highlight_block(
+    cx: &BuildContext<'_>,
+    text: &Rope,
+    block: &BlockPresentation,
+    body: Option<&std::ops::Range<BufferOffset>>,
+) -> (Vec<BufferScopeSpan>, Option<HighlightDep>) {
+    if cx.mode != Mode::Source {
+        return (Vec::new(), None);
+    }
+    let Some(body) = body else {
+        return (Vec::new(), None);
+    };
+    let Some(leaf) = block.leaves.first() else {
+        return (Vec::new(), None);
+    };
+    let LeafKind::CodeBlock {
+        language: Some(language),
+    } = &leaf.kind
+    else {
+        return (Vec::new(), None);
+    };
+    let Some(source) = CodeSource::from_runs(text, body, &leaf.runs) else {
+        return (Vec::new(), None);
+    };
+    let Some((key, slot)) = cx.highlighting.lookup(&source, language, cx.revision) else {
+        return (Vec::new(), None);
+    };
+    match slot {
+        HighlightSlot::Pending => (Vec::new(), Some(HighlightDep { key })),
+        HighlightSlot::Failed => (Vec::new(), None),
+        HighlightSlot::Ready(scopes) => {
+            let mut mapped = Vec::new();
+            for span in scopes.iter() {
+                mapped.extend(source.map_scope(&span.range, span.scope));
+            }
+            (mapped, None)
+        }
     }
 }
 
@@ -173,6 +253,7 @@ fn layout_leaf(
     site: Site<'_>,
     deps: &mut Vec<MathDep>,
     media_deps: &mut Vec<MediaDep>,
+    highlight_scopes: &[BufferScopeSpan],
 ) -> LeafLayout {
     let Site {
         origin,
@@ -215,7 +296,39 @@ fn layout_leaf(
     } else {
         0.0
     };
-    let text_left = indent + pad;
+    let text_top = top + pad;
+    let title = match &leaf.kind {
+        LeafKind::CalloutTitle { marker, title }
+            if live
+                && !leaf
+                    .runs
+                    .iter()
+                    .any(|run| run.range.start < marker.end && run.range.end > marker.start) =>
+        {
+            leaf.containers
+                .iter()
+                .rev()
+                .find_map(|container| match container {
+                    Container::Callout { kind, .. } => Some(kind.as_str()),
+                    _ => None,
+                })
+                .map(|kind| {
+                    callout_title(&CalloutTitleInput {
+                        theme,
+                        text_system: cx.text_system,
+                        kind,
+                        left: indent + pad,
+                        text_top,
+                        line_height,
+                        font_size,
+                        default_title: title.is_none(),
+                    })
+                })
+        }
+        _ => None,
+    };
+    let title_offset = title.as_ref().map_or(0.0, |title| title.text_offset);
+    let text_left = indent + pad + title_offset;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
     let shows_text = !formulas.hides_source && grid.is_none() && !has_media;
@@ -232,6 +345,7 @@ fn layout_leaf(
             fallback: leaf.content_range.start,
             runs: if shows_text { &leaf.runs } else { &[] },
             formulas: &formulas.inline,
+            scopes: highlight_scopes,
             tail,
             strip_syntax: false,
         },
@@ -295,7 +409,6 @@ fn layout_leaf(
         Some(MediaBlock::Placeholder) => height = theme.base_font_size * 10.0,
         None => {}
     }
-    let text_top = top + pad;
     let markers_folded = live
         && leaf
             .runs
@@ -307,11 +420,11 @@ fn layout_leaf(
                 && next.containers.get(level) == leaf.containers.get(level)
         })
     };
-    let mut decorations = if live {
-        decorations(&DecorationInput {
+    let mut decorations = title.map(|title| title.decorations).unwrap_or_default();
+    if live {
+        decorations.extend(leaf_decorations(&DecorationInput {
             theme,
             text_system: cx.text_system,
-            width: cx.width,
             containers: &leaf.containers,
             markers_folded,
             continues: &continues,
@@ -320,10 +433,8 @@ fn layout_leaf(
             text_top,
             line_height,
             font_size,
-        })
-    } else {
-        Vec::new()
-    };
+        }));
+    }
     if media_placeholder {
         decorations.push(Decoration::Outline {
             rect: Rect {
