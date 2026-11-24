@@ -1,12 +1,23 @@
-//! Mouse and scroll handling. Keyboard and IME input is a later package.
+//! Mouse and scroll handling.
 
 use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, Window, px};
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
 
-use super::{DirtyFlags, EditorView};
+use std::time::Duration;
+
+use pica_editor::commands;
+
+use super::{DirtyFlags, EditorEvent, EditorView};
 use crate::canvas::{scroll_by, snap_to_grapheme};
+
+/// How often a drag beyond the edge scrolls.
+const AUTOSCROLL_PERIOD: Duration = Duration::from_millis(32);
+/// Pixels scrolled per tick per pixel of overshoot.
+const AUTOSCROLL_GAIN: f32 = 0.4;
+/// The fastest autoscroll step.
+const AUTOSCROLL_MAX: f32 = 40.0;
 
 impl EditorView {
     pub(crate) fn on_mouse_down(
@@ -16,6 +27,26 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        let hit = self.inline_hit(event.position, cx);
+        if event.modifiers.platform
+            && let Some(destination) = hit.link
+        {
+            cx.emit(EditorEvent::LinkActivated { destination });
+            return;
+        }
+        if let Some(at) = hit.checkbox
+            && event.click_count <= 1
+            && !event.modifiers.shift
+        {
+            self.run(
+                &|session, pane| commands::toggle_task(session, pane, at),
+                cx,
+            );
+            return;
+        }
         let Some(offset) = self.offset_at_point(event.position, cx) else {
             return;
         };
@@ -36,7 +67,9 @@ impl EditorView {
             }
         };
         self.drag_anchor = Some(selection.anchor);
+        self.drag_position = event.position;
         self.select(selection, cx);
+        self.start_autoscroll(window, cx);
     }
 
     pub(crate) fn on_mouse_move(
@@ -52,9 +85,69 @@ impl EditorView {
             self.drag_anchor = None;
             return;
         }
+        self.drag_position = event.position;
         if let Some(offset) = self.offset_at_point(event.position, cx) {
             self.select(Selection::new(anchor, offset), cx);
         }
+    }
+
+    /// While a drag is on, scrolls when the pointer is beyond the top or
+    /// bottom edge and keeps extending the selection to where it points.
+    fn start_autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.autoscroll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSCROLL_PERIOD).await;
+                let running = this
+                    .update_in(cx, |this, _, cx| this.autoscroll_tick(cx))
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// One autoscroll step; `false` once the drag is over.
+    pub(crate) fn autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(anchor), Some(frame)) = (self.drag_anchor, self.prepared.clone()) else {
+            return false;
+        };
+        let top = frame.bounds.origin.y + px(frame.padding_top);
+        let bottom = frame.bounds.origin.y + frame.bounds.size.height;
+        let position = self.drag_position;
+        let overshoot = if position.y < top {
+            f32::from(position.y - top)
+        } else if position.y > bottom {
+            f32::from(position.y - bottom)
+        } else {
+            return true;
+        };
+        let step = (overshoot * AUTOSCROLL_GAIN).clamp(-AUTOSCROLL_MAX, AUTOSCROLL_MAX);
+        self.scroll_pixels(step, cx);
+        let inside = gpui::point(
+            position.x,
+            position.y.clamp(top + px(1.0), bottom - px(1.0)),
+        );
+        if let Some(offset) = self.offset_at_point(inside, cx) {
+            self.select(Selection::new(anchor, offset), cx);
+        }
+        true
+    }
+
+    /// Scrolls the content up by `delta` pixels (negative scrolls down).
+    pub(crate) fn scroll_pixels(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(frame) = self.prepared.as_ref() else {
+            return;
+        };
+        let viewport = f32::from(frame.bounds.size.height) - frame.padding_top;
+        let (doc, pane) = (self.doc, self.pane);
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| {
+                let anchor = scroll_by(state.heights(), state.scroll_anchor(), delta, viewport);
+                state.set_scroll_anchor(anchor);
+            });
+        });
+        self.invalidate(DirtyFlags::SCROLL, cx);
     }
 
     pub(crate) fn on_mouse_up(
@@ -63,6 +156,7 @@ impl EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.autoscroll = None;
         if self.drag_anchor.take().is_some() {
             self.reset_blink();
             self.invalidate(DirtyFlags::CARET, cx);
@@ -75,24 +169,12 @@ impl EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(frame) = self.prepared.as_ref() else {
-            return;
-        };
-        let viewport = f32::from(frame.bounds.size.height) - frame.padding_top;
         let theme = crate::theme::Theme::current(cx);
         let line = theme.base_font_size * theme.line_height_ratio;
         let delta = -f32::from(event.delta.pixel_delta(px(line)).y);
-        if delta == 0.0 {
-            return;
+        if delta != 0.0 {
+            self.scroll_pixels(delta, cx);
         }
-        let (doc, pane) = (self.doc, self.pane);
-        self.model.update(cx, |model, _| {
-            model.update_pane(doc, pane, |state| {
-                let anchor = scroll_by(state.heights(), state.scroll_anchor(), delta, viewport);
-                state.set_scroll_anchor(anchor);
-            });
-        });
-        self.invalidate(DirtyFlags::SCROLL, cx);
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {

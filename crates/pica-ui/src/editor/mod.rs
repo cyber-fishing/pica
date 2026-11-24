@@ -1,21 +1,29 @@
 //! The editor view: one document in one pane, painted by the canvas.
 
+mod actions;
 mod dirty;
+mod edit;
+mod ime;
 mod input;
+mod motion;
+mod pointer;
 mod prepare;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, IntoElement, MouseButton,
-    Pixels, Point, Render, Subscription, Task, Window, div, point, prelude::*, px, size,
+    App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    MouseButton, Pixels, Point, Render, Subscription, Task, Window, div, point, prelude::*, px,
+    size,
 };
 use pica_buffer::{BufferOffset, SelectionSet};
 use pica_editor::{DisplayMap, PaneId, ProjectionPolicy};
 use pica_workspace::DocumentId;
 
+pub use actions::*;
 pub use dirty::DirtyFlags;
+pub use motion::Motion;
 pub use prepare::FrameStats;
 
 use crate::canvas::{BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame};
@@ -29,6 +37,22 @@ pub enum EditorError {
     #[error("document {0:?} is not open")]
     UnknownDocument(DocumentId),
 }
+
+/// What an [`EditorView`] announces to the workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// The text was changed through this view (typing, a command, paste, undo).
+    Edited,
+    /// The selections changed.
+    SelectionChanged,
+    /// The user cmd-clicked a link.
+    LinkActivated {
+        /// The resolved destination of the link.
+        destination: String,
+    },
+}
+
+impl EventEmitter<EditorEvent> for EditorView {}
 
 /// The layout inputs a cached frame depends on besides the document; when
 /// they change every measured height is stale.
@@ -59,6 +83,11 @@ pub struct EditorView {
     pub(crate) caret_visible: bool,
     pub(crate) blink_reset: bool,
     pub(crate) drag_anchor: Option<BufferOffset>,
+    pub(crate) drag_position: Point<Pixels>,
+    pub(crate) autoscroll: Option<Task<()>>,
+    pub(crate) goal_x: Option<f32>,
+    pub(crate) pending_reveal: Option<BufferOffset>,
+    pub(crate) started: Instant,
     pub(crate) stats: FrameStats,
     _subscriptions: Vec<Subscription>,
     _blink: Task<()>,
@@ -140,6 +169,11 @@ impl EditorView {
             caret_visible: true,
             blink_reset: false,
             drag_anchor: None,
+            drag_position: Point::default(),
+            autoscroll: None,
+            goal_x: None,
+            pending_reveal: None,
+            started: Instant::now(),
             stats: FrameStats::default(),
             _subscriptions: vec![subscription],
             _blink: blink,
@@ -221,8 +255,31 @@ impl EditorView {
         self.model.update(cx, |model, _| {
             model.update_pane(doc, pane, |state| state.set_selections(selections));
         });
+        self.goal_x = None;
         self.reset_blink();
         self.invalidate(DirtyFlags::SELECTION | DirtyFlags::CARET, cx);
+        cx.emit(EditorEvent::SelectionChanged);
+    }
+
+    /// Selects the whole document.
+    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+        let end = self
+            .model
+            .read(cx)
+            .document(self.doc)
+            .map_or(BufferOffset::ZERO, |document| document.text().end());
+        self.set_selections(
+            SelectionSet::single(pica_buffer::Selection::new(BufferOffset::ZERO, end)),
+            cx,
+        );
+    }
+
+    /// Scrolls the least needed to bring the caret rectangle at `offset` into
+    /// view. The scroll happens while the next frame is prepared, when the
+    /// block's layout is known.
+    pub fn reveal(&mut self, offset: BufferOffset, cx: &mut Context<Self>) {
+        self.pending_reveal = Some(offset);
+        self.invalidate(DirtyFlags::SCROLL, cx);
     }
 
     /// Marks work to redo and schedules a repaint.
@@ -253,24 +310,16 @@ impl EditorView {
     /// `None` before the first frame.
     #[must_use]
     pub fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<BufferOffset> {
-        let frame = self.prepared.as_ref()?;
         let document = self.model.read(cx).document(self.doc)?;
-        let x = f32::from(position.x - frame.bounds.origin.x) - frame.content_left;
-        let y = f32::from(position.y - frame.bounds.origin.y) - frame.padding_top;
-        let spans = frame
-            .blocks
-            .iter()
-            .map(|block| (block.top, block.layout.height));
-        let Some(at) = crate::canvas::pick_span(spans, y) else {
-            return Some(BufferOffset::ZERO);
+        let Some((block, x, y)) = self.block_at(position) else {
+            return self.prepared.as_ref().map(|_| BufferOffset::ZERO);
         };
-        let block = frame.blocks.get(at)?;
         Some(crate::canvas::offset_at(
             &block.layout,
             block.origin,
             document.text(),
             x,
-            y - block.top,
+            y,
         ))
     }
 
@@ -279,10 +328,13 @@ impl EditorView {
     #[must_use]
     pub fn caret_bounds(&self, offset: BufferOffset) -> Option<Bounds<Pixels>> {
         let frame = self.prepared.as_ref()?;
-        let block = frame.blocks.iter().find(|block| {
-            let end = block.origin + block.layout.range.end.get();
-            offset >= block.origin && offset < end
-        })?;
+        let ends =
+            |block: &&crate::canvas::PlacedBlock| block.origin + block.layout.range.end.get();
+        let block = frame
+            .blocks
+            .iter()
+            .find(|block| offset >= block.origin && offset < ends(block))
+            .or_else(|| frame.blocks.last().filter(|block| ends(block) == offset))?;
         let rect = crate::canvas::caret_rect(&block.layout, block.origin, offset, 1.0)?;
         Some(Bounds::new(
             point(
@@ -313,17 +365,15 @@ impl Focusable for EditorView {
 impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = Theme::current(cx).editor_background;
-        div()
-            .key_context("PicaEditor")
+        let root = div()
+            .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(background)
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
-            .child(EditorCanvasElement::new(cx.entity()))
+            .child(EditorCanvasElement::new(cx.entity()));
+        actions::register(root, cx)
     }
 }

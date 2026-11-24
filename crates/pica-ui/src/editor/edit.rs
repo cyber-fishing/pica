@@ -1,0 +1,224 @@
+//! Editing: commands, undo and redo, and the clipboard. Every edit goes
+//! through a `pica_editor::commands` function and the session's commit; when
+//! a command returns `None` nothing happens (no fallback edit).
+
+use gpui::{ClipboardItem, Context};
+use pica_buffer::{Rope, TextSource, Timestamp, Transaction, UndoPolicy};
+use pica_editor::commands::{self, InlineFormat};
+use pica_editor::{DocumentSession, PaneState};
+
+use super::{EditorEvent, EditorView};
+
+/// A command's result: the transaction to commit, if it applies.
+type Command<'a> = &'a dyn Fn(&DocumentSession, &PaneState) -> Option<Transaction>;
+
+impl EditorView {
+    pub(crate) fn timestamp(&self) -> Timestamp {
+        Timestamp::from_millis(
+            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        )
+    }
+
+    /// Runs a pure command on the current document and commits its result.
+    /// Returns `true` when something was committed.
+    pub(crate) fn run(&mut self, command: Command<'_>, cx: &mut Context<Self>) -> bool {
+        let transaction = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return false;
+            };
+            let Some(pane) = document.pane(self.pane) else {
+                return false;
+            };
+            command(document, pane)
+        };
+        transaction.is_some_and(|transaction| self.commit(&transaction, cx))
+    }
+
+    /// Commits `transaction` for this pane, then keeps the caret in view and
+    /// announces [`EditorEvent::Edited`].
+    pub(crate) fn commit(&mut self, transaction: &Transaction, cx: &mut Context<Self>) -> bool {
+        let (doc, pane, at) = (self.doc, self.pane, self.timestamp());
+        let committed = self
+            .model
+            .update(cx, |model, cx| {
+                model.update_document(doc, cx, |document| {
+                    document.commit(Some(pane), transaction, None, at)
+                })
+            })
+            .is_some_and(|result| result.is_ok());
+        if committed {
+            self.after_edit(cx);
+        }
+        committed
+    }
+
+    /// The bookkeeping shared by every text change made through this view.
+    pub(crate) fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        self.reset_blink();
+        let head = self.selections(cx).primary().head;
+        self.reveal(head, cx);
+        cx.emit(EditorEvent::Edited);
+        cx.emit(EditorEvent::SelectionChanged);
+    }
+
+    pub(crate) fn backspace(&mut self, cx: &mut Context<Self>) {
+        self.run(&commands::backspace, cx);
+    }
+
+    pub(crate) fn delete_forward(&mut self, cx: &mut Context<Self>) {
+        self.run(&commands::delete_forward, cx);
+    }
+
+    pub(crate) fn enter(&mut self, cx: &mut Context<Self>) {
+        self.run(&commands::enter, cx);
+    }
+
+    /// Tab: indents list items; anywhere else it types a tab.
+    pub(crate) fn indent(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        if !self.run(&commands::indent, cx) {
+            self.run(
+                &|session, pane| commands::insert_text(session, pane, "\t"),
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn outdent(&mut self, cx: &mut Context<Self>) {
+        self.run(&commands::outdent, cx);
+    }
+
+    pub(crate) fn toggle(&mut self, format: InlineFormat, cx: &mut Context<Self>) {
+        self.run(
+            &|session, pane| commands::toggle_inline(session, pane, format),
+            cx,
+        );
+    }
+
+    pub(crate) fn set_heading(&mut self, level: u8, cx: &mut Context<Self>) {
+        self.run(
+            &|session, pane| commands::set_heading_level(session, pane, level),
+            cx,
+        );
+    }
+
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.history_step(true, cx);
+    }
+
+    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        self.history_step(false, cx);
+    }
+
+    fn history_step(&mut self, undo: bool, cx: &mut Context<Self>) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        let (doc, pane) = (self.doc, self.pane);
+        let available = self.model.read(cx).document(doc).is_some_and(|document| {
+            if undo {
+                document.can_undo()
+            } else {
+                document.can_redo()
+            }
+        });
+        if !available {
+            return;
+        }
+        let changed = self
+            .model
+            .update(cx, |model, cx| {
+                model.update_document(doc, cx, |document| {
+                    if undo {
+                        document.undo(Some(pane))
+                    } else {
+                        document.redo(Some(pane))
+                    }
+                })
+            })
+            .is_some_and(|result| matches!(result, Ok(Some(_))));
+        if changed {
+            self.after_edit(cx);
+        }
+    }
+
+    /// The text of every selection, joined by line feeds.
+    fn selected_text(&self, cx: &Context<Self>) -> Option<String> {
+        let document = self.model.read(cx).document(self.doc)?;
+        let text: &Rope = document.text();
+        let parts: Vec<String> = self
+            .selections(cx)
+            .iter()
+            .filter(|selection| !selection.is_empty())
+            .map(|selection| text.slice(selection.range()).into_owned())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
+
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(crate) fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        if let Some(text) = self.selected_text(cx)
+            && self.run(&commands::backspace, cx)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        self.run(&|session, pane| commands::paste(session, pane, &text), cx);
+    }
+
+    /// Replaces the pane's selection with `range` (when given), so the next
+    /// command acts on it.
+    pub(crate) fn select_range(
+        &mut self,
+        range: std::ops::Range<pica_buffer::BufferOffset>,
+        cx: &mut Context<Self>,
+    ) {
+        let (doc, pane) = (self.doc, self.pane);
+        let selection =
+            pica_buffer::SelectionSet::single(pica_buffer::Selection::new(range.start, range.end));
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| state.set_selections(selection));
+        });
+    }
+
+    /// Commits plain text typed at the carets (or over the selections).
+    pub(crate) fn type_text(
+        &mut self,
+        text: &str,
+        policy: Option<UndoPolicy>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let transaction = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return false;
+            };
+            let Some(pane) = document.pane(self.pane) else {
+                return false;
+            };
+            commands::insert_text(document, pane, text)
+        };
+        let Some(mut transaction) = transaction else {
+            return false;
+        };
+        if let Some(policy) = policy {
+            transaction.undo_policy = policy;
+        }
+        self.commit(&transaction, cx)
+    }
+}

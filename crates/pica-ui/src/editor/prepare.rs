@@ -15,10 +15,12 @@ use pica_markdown::SyntaxTree;
 use super::{EditorView, LayoutSignature};
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
-    PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block,
+    PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block, scroll_by,
 };
 use crate::theme::Theme;
 
+/// How many times a reveal re-resolves the frame while it homes in.
+const REVEAL_PASSES: usize = 3;
 /// How many times a frame re-resolves after measured heights moved blocks.
 const MEASURE_PASSES: usize = 4;
 
@@ -111,7 +113,16 @@ impl EditorView {
         }
         let before = self.cache.stats();
         self.cache.begin_frame();
-        let (blocks, scroll_top) = self.resolve_blocks(&theme, &metrics, window, cx);
+        let mut resolved = self.resolve_blocks(&theme, &metrics, window, cx);
+        if let Some(offset) = self.pending_reveal.take() {
+            for _ in 0..REVEAL_PASSES {
+                if !self.scroll_towards(offset, &theme, &metrics, &resolved, cx) {
+                    break;
+                }
+                resolved = self.resolve_blocks(&theme, &metrics, window, cx);
+            }
+        }
+        let (blocks, scroll_top) = resolved;
         self.cache.end_frame();
         let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
         let after = self.cache.stats();
@@ -165,6 +176,105 @@ impl EditorView {
             mode: Mode::of(policy),
             theme_epoch: theme.epoch,
         }
+    }
+
+    /// Rebuilds the display map when something it depends on changed since it
+    /// was built; handlers call it before reading folds.
+    pub(crate) fn sync_map(&mut self, cx: &mut Context<Self>) {
+        if self.map.is_none() || self.dirty.needs_display_map() {
+            self.rebuild_map(cx);
+        }
+    }
+
+    /// The layout of top-level block `index` at the width of the last frame,
+    /// from the cache or shaped now; vertical caret motion needs blocks that
+    /// are not on screen.
+    pub(crate) fn block_layout(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(BufferOffset, Arc<BlockLayout>)> {
+        let width = self.prepared.as_ref()?.content_width;
+        self.sync_map(cx);
+        let theme = Theme::current(cx);
+        let model = self.model.clone();
+        let document = model.read(cx).document(self.doc)?;
+        let map = self.map.as_ref()?;
+        let source = LayoutSource {
+            build: BuildContext {
+                theme: &theme,
+                text_system: window.text_system(),
+                width,
+                mode: Mode::of(map.policy()),
+            },
+            text: document.text(),
+            syntax: document.syntax(),
+            map,
+            width_bits: width.to_bits(),
+            theme_epoch: theme.epoch,
+        };
+        let last = index + 1 == document.syntax().top_level_count();
+        layout_visible(&mut self.cache, &source, index, last)
+    }
+
+    /// Moves the scroll anchor towards showing the caret at `offset`; `true`
+    /// when it moved. A caret in a visible block is placed exactly; for any
+    /// other block the estimated heights give a first approximation that the
+    /// next pass refines.
+    fn scroll_towards(
+        &mut self,
+        offset: BufferOffset,
+        theme: &Theme,
+        metrics: &Metrics,
+        resolved: &(Vec<PlacedBlock>, f32),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (blocks, scroll_top) = resolved;
+        let end = self
+            .model
+            .read(cx)
+            .document(self.doc)
+            .map_or(BufferOffset::ZERO, |document| document.text().end());
+        let caret = caret_of(blocks, offset, end, theme.caret_width, 0.0);
+        let delta = if let Some(caret) = caret {
+            if caret.y < 0.0 {
+                caret.y
+            } else if caret.y + caret.h > metrics.viewport {
+                caret.y + caret.h - metrics.viewport
+            } else {
+                return false;
+            }
+        } else {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return false;
+            };
+            let Some(heights) = document.pane(self.pane).map(|pane| pane.heights()) else {
+                return false;
+            };
+            let Some(index) = heights.block_at_offset(offset) else {
+                return false;
+            };
+            let top = heights.y_of_block(index).get();
+            let height = heights.get(index).map_or(0.0, |block| block.height.get());
+            let target = if top < *scroll_top {
+                top
+            } else {
+                top + height - metrics.viewport
+            };
+            target - scroll_top
+        };
+        if delta.abs() < 0.5 {
+            return false;
+        }
+        let (doc, pane, viewport) = (self.doc, self.pane, metrics.viewport);
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| {
+                let anchor = scroll_by(state.heights(), state.scroll_anchor(), delta, viewport);
+                state.set_scroll_anchor(anchor);
+            });
+        });
+        true
     }
 
     /// Rebuilds the display map from the document, the projection and the

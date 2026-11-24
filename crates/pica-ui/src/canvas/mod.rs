@@ -25,4 +25,6 @@ pub use textmap::{BlockOffset, ShapedIndex};
 pub(crate) use build::{BuildContext, layout_block};
 pub(crate) use element::{PlacedBlock, PreparedFrame};
 pub(crate) use frame::{clamp_anchor, compute, scroll_by};
-pub(crate) use hit_test::{caret_rect, offset_at, pick_span, snap_to_grapheme};
+pub(crate) use hit_test::{
+    caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
+};

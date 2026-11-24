@@ -1,0 +1,187 @@
+//! The editor's actions, their default key bindings and their handlers.
+
+use gpui::{Action, App, Context, Div, InteractiveElement, KeyBinding, Window};
+use pica_editor::commands::InlineFormat;
+
+use super::EditorView;
+use super::motion::Motion;
+
+/// The key context the bindings apply in; the view sets it on its root.
+pub const KEY_CONTEXT: &str = "PicaEditor";
+
+#[allow(
+    missing_docs,
+    reason = "the `actions!` macro generates undocumented unit structs"
+)]
+mod defs {
+    gpui::actions!(
+        pica_editor,
+        [
+            MoveLeft,
+            MoveRight,
+            MoveUp,
+            MoveDown,
+            MoveWordLeft,
+            MoveWordRight,
+            MoveLineStart,
+            MoveLineEnd,
+            MoveDocStart,
+            MoveDocEnd,
+            PageUp,
+            PageDown,
+            SelectLeft,
+            SelectRight,
+            SelectUp,
+            SelectDown,
+            SelectWordLeft,
+            SelectWordRight,
+            SelectLineStart,
+            SelectLineEnd,
+            SelectDocStart,
+            SelectDocEnd,
+            SelectPageUp,
+            SelectPageDown,
+            SelectAll,
+            Backspace,
+            DeleteForward,
+            Enter,
+            Indent,
+            Outdent,
+            ToggleBold,
+            ToggleItalic,
+            ToggleCode,
+            ToggleStrikethrough,
+            Heading0,
+            Heading1,
+            Heading2,
+            Heading3,
+            Heading4,
+            Heading5,
+            Heading6,
+            Undo,
+            Redo,
+            Copy,
+            Cut,
+            Paste
+        ]
+    );
+}
+
+pub use defs::*;
+
+/// Binds the default macOS keys for the editor.
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("left", MoveLeft, ctx),
+        KeyBinding::new("right", MoveRight, ctx),
+        KeyBinding::new("up", MoveUp, ctx),
+        KeyBinding::new("down", MoveDown, ctx),
+        KeyBinding::new("alt-left", MoveWordLeft, ctx),
+        KeyBinding::new("alt-right", MoveWordRight, ctx),
+        KeyBinding::new("cmd-left", MoveLineStart, ctx),
+        KeyBinding::new("cmd-right", MoveLineEnd, ctx),
+        KeyBinding::new("home", MoveLineStart, ctx),
+        KeyBinding::new("end", MoveLineEnd, ctx),
+        KeyBinding::new("cmd-up", MoveDocStart, ctx),
+        KeyBinding::new("cmd-down", MoveDocEnd, ctx),
+        KeyBinding::new("pageup", PageUp, ctx),
+        KeyBinding::new("pagedown", PageDown, ctx),
+        KeyBinding::new("shift-left", SelectLeft, ctx),
+        KeyBinding::new("shift-right", SelectRight, ctx),
+        KeyBinding::new("shift-up", SelectUp, ctx),
+        KeyBinding::new("shift-down", SelectDown, ctx),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
+        KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
+        KeyBinding::new("cmd-shift-left", SelectLineStart, ctx),
+        KeyBinding::new("cmd-shift-right", SelectLineEnd, ctx),
+        KeyBinding::new("shift-home", SelectLineStart, ctx),
+        KeyBinding::new("shift-end", SelectLineEnd, ctx),
+        KeyBinding::new("cmd-shift-up", SelectDocStart, ctx),
+        KeyBinding::new("cmd-shift-down", SelectDocEnd, ctx),
+        KeyBinding::new("shift-pageup", SelectPageUp, ctx),
+        KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
+        KeyBinding::new("cmd-a", SelectAll, ctx),
+        KeyBinding::new("backspace", Backspace, ctx),
+        KeyBinding::new("delete", DeleteForward, ctx),
+        KeyBinding::new("enter", Enter, ctx),
+        KeyBinding::new("tab", Indent, ctx),
+        KeyBinding::new("shift-tab", Outdent, ctx),
+        KeyBinding::new("cmd-b", ToggleBold, ctx),
+        KeyBinding::new("cmd-i", ToggleItalic, ctx),
+        KeyBinding::new("cmd-e", ToggleCode, ctx),
+        KeyBinding::new("cmd-shift-x", ToggleStrikethrough, ctx),
+        KeyBinding::new("cmd-alt-0", Heading0, ctx),
+        KeyBinding::new("cmd-alt-1", Heading1, ctx),
+        KeyBinding::new("cmd-alt-2", Heading2, ctx),
+        KeyBinding::new("cmd-alt-3", Heading3, ctx),
+        KeyBinding::new("cmd-alt-4", Heading4, ctx),
+        KeyBinding::new("cmd-alt-5", Heading5, ctx),
+        KeyBinding::new("cmd-alt-6", Heading6, ctx),
+        KeyBinding::new("cmd-z", Undo, ctx),
+        KeyBinding::new("cmd-shift-z", Redo, ctx),
+        KeyBinding::new("cmd-c", Copy, ctx),
+        KeyBinding::new("cmd-x", Cut, ctx),
+        KeyBinding::new("cmd-v", Paste, ctx),
+    ]);
+}
+
+type Handler = fn(&mut EditorView, &mut Window, &mut Context<EditorView>);
+
+fn on<A: Action>(el: Div, cx: &mut Context<EditorView>, handler: Handler) -> Div {
+    el.on_action(cx.listener(move |view, _: &A, window, cx| handler(view, window, cx)))
+}
+
+/// Registers a handler for every editor action on `el`.
+pub(crate) fn register(mut el: Div, cx: &mut Context<EditorView>) -> Div {
+    macro_rules! motion {
+        ($($action:ident => $motion:ident, $extend:expr;)+) => {$(
+            el = on::<$action>(el, cx, |view, window, cx| {
+                view.apply_motion(Motion::$motion, $extend, window, cx);
+            });
+        )+};
+    }
+    macro_rules! edit {
+        ($($action:ident => |$view:ident, $cx:ident| $body:expr;)+) => {$(
+            el = on::<$action>(el, cx, |$view, _, $cx| $body);
+        )+};
+    }
+    motion! {
+        MoveLeft => Left, false; MoveRight => Right, false; MoveUp => Up, false;
+        MoveDown => Down, false; MoveWordLeft => WordLeft, false;
+        MoveWordRight => WordRight, false; MoveLineStart => LineStart, false;
+        MoveLineEnd => LineEnd, false; MoveDocStart => DocStart, false;
+        MoveDocEnd => DocEnd, false; PageUp => PageUp, false; PageDown => PageDown, false;
+        SelectLeft => Left, true; SelectRight => Right, true; SelectUp => Up, true;
+        SelectDown => Down, true; SelectWordLeft => WordLeft, true;
+        SelectWordRight => WordRight, true; SelectLineStart => LineStart, true;
+        SelectLineEnd => LineEnd, true; SelectDocStart => DocStart, true;
+        SelectDocEnd => DocEnd, true; SelectPageUp => PageUp, true;
+        SelectPageDown => PageDown, true;
+    }
+    edit! {
+        SelectAll => |view, cx| view.select_all(cx);
+        Backspace => |view, cx| view.backspace(cx);
+        DeleteForward => |view, cx| view.delete_forward(cx);
+        Enter => |view, cx| view.enter(cx);
+        Indent => |view, cx| view.indent(cx);
+        Outdent => |view, cx| view.outdent(cx);
+        ToggleBold => |view, cx| view.toggle(InlineFormat::Strong, cx);
+        ToggleItalic => |view, cx| view.toggle(InlineFormat::Emphasis, cx);
+        ToggleCode => |view, cx| view.toggle(InlineFormat::Code, cx);
+        ToggleStrikethrough => |view, cx| view.toggle(InlineFormat::Strikethrough, cx);
+        Heading0 => |view, cx| view.set_heading(0, cx);
+        Heading1 => |view, cx| view.set_heading(1, cx);
+        Heading2 => |view, cx| view.set_heading(2, cx);
+        Heading3 => |view, cx| view.set_heading(3, cx);
+        Heading4 => |view, cx| view.set_heading(4, cx);
+        Heading5 => |view, cx| view.set_heading(5, cx);
+        Heading6 => |view, cx| view.set_heading(6, cx);
+        Undo => |view, cx| view.undo(cx);
+        Redo => |view, cx| view.redo(cx);
+        Copy => |view, cx| view.copy(cx);
+        Cut => |view, cx| view.cut(cx);
+        Paste => |view, cx| view.paste(cx);
+    }
+    el
+}

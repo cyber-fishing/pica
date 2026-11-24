@@ -13,6 +13,6 @@ pub mod model;
 pub mod theme;
 
 pub use canvas::{EditorCanvasElement, Mode};
-pub use editor::{DirtyFlags, EditorError, EditorView, FrameStats};
+pub use editor::{DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, Motion, bind_keys};
 pub use model::{ModelEvent, WorkspaceModel};
 pub use theme::{Palette, Theme};

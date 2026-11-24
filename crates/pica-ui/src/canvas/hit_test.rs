@@ -7,7 +7,7 @@
 use pica_buffer::{BufferOffset, Rope};
 
 use crate::canvas::geometry::Rect;
-use crate::canvas::layout::BlockLayout;
+use crate::canvas::layout::{BlockLayout, LeafLayout};
 use crate::canvas::textmap::BlockOffset;
 
 /// The index of the span containing `y`, where spans are `(top, height)` in
@@ -39,8 +39,82 @@ pub fn offset_at(
     let Some(leaf) = layout.leaf_at_y(y) else {
         return origin;
     };
-    let offset = leaf.offset_of(leaf.index_at(x, y)).absolute(origin);
+    let offset = leaf
+        .offset_of(leaf.index_at(x, clamp_to_rows(leaf, y)))
+        .absolute(origin);
     snap_to_grapheme(text, offset)
+}
+
+/// Pulls `y` into the vertical extent of the leaf's text, so a point in the
+/// padding or the gap below a leaf still picks its nearest line.
+fn clamp_to_rows(leaf: &LeafLayout, y: f32) -> f32 {
+    let (Some(first), Some(last)) = (leaf.rows.first(), leaf.rows.last()) else {
+        return y;
+    };
+    let top = leaf.text_top + first.top;
+    let bottom = leaf.text_top + last.top + last.height;
+    y.clamp(top, (bottom - 0.5).max(top))
+}
+
+/// One visual (wrapped) line of a laid-out block, block-local.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualLine {
+    /// The index of the leaf the line is in.
+    pub leaf: usize,
+    /// Top edge.
+    pub top: f32,
+    /// Height of the line.
+    pub height: f32,
+}
+
+/// Every visual line of the block in reading order.
+#[must_use]
+pub fn visual_lines(layout: &BlockLayout) -> Vec<VisualLine> {
+    let mut lines = Vec::new();
+    for (index, leaf) in layout.leaves.iter().enumerate() {
+        for row in &leaf.rows {
+            let single = row.line_starts.len() <= 1;
+            let height = if single { row.height } else { row.line_height };
+            for wrapped in 0..row.line_starts.len().max(1) {
+                lines.push(VisualLine {
+                    leaf: index,
+                    top: leaf.text_top + row.top + wrapped as f32 * row.line_height,
+                    height,
+                });
+            }
+        }
+    }
+    lines
+}
+
+/// The index of the line whose middle is nearest to the vertical middle of
+/// `caret`.
+#[must_use]
+pub fn line_of_caret(lines: &[VisualLine], caret: Rect) -> Option<usize> {
+    let middle = caret.y + caret.h / 2.0;
+    let distance = |line: &VisualLine| (line.top + line.height / 2.0 - middle).abs();
+    lines
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+        .map(|(index, _)| index)
+}
+
+/// The buffer offset on `line` nearest to the block-local `x`.
+#[must_use]
+pub fn offset_on_line(
+    layout: &BlockLayout,
+    origin: BufferOffset,
+    text: &Rope,
+    line: &VisualLine,
+    x: f32,
+) -> Option<BufferOffset> {
+    let leaf = layout.leaves.get(line.leaf)?;
+    let index = leaf.index_at(x, line.top + line.height / 2.0);
+    Some(snap_to_grapheme(
+        text,
+        leaf.offset_of(index).absolute(origin),
+    ))
 }
 
 /// Moves `offset` to the nearest extended grapheme cluster boundary (the
@@ -76,6 +150,37 @@ pub fn caret_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_of_caret_picks_the_nearest_middle() {
+        let lines = [
+            VisualLine {
+                leaf: 0,
+                top: 0.0,
+                height: 20.0,
+            },
+            VisualLine {
+                leaf: 0,
+                top: 20.0,
+                height: 20.0,
+            },
+            VisualLine {
+                leaf: 1,
+                top: 43.0,
+                height: 10.0,
+            },
+        ];
+        let caret = |y| Rect {
+            x: 0.0,
+            y,
+            w: 2.0,
+            h: 20.0,
+        };
+        assert_eq!(line_of_caret(&lines, caret(0.0)), Some(0));
+        assert_eq!(line_of_caret(&lines, caret(21.0)), Some(1));
+        assert_eq!(line_of_caret(&lines, caret(40.0)), Some(2));
+        assert_eq!(line_of_caret(&[], caret(0.0)), None);
+    }
 
     #[test]
     fn pick_span_finds_the_containing_span() {
