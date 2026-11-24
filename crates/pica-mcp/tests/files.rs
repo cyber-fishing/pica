@@ -20,6 +20,7 @@ fn doc_create_writes_exact_bytes_and_parent_directories() {
         reply,
         json!({ "status": "applied", "path": "deep/er/新建.markdown" })
     );
+
     assert_eq!(f.read("deep/er/新建.markdown"), content.as_bytes());
     assert_eq!(
         f.ok("doc_read", json!({ "path": "deep/er/新建.markdown" }))["text"],
@@ -42,35 +43,66 @@ fn doc_create_rejects_non_markdown_paths() {
 }
 
 #[test]
-fn doc_create_overwrite_rules() {
+fn doc_create_overwrite_is_a_revision_checked_whole_text_replacement() {
     let mut f = fixture(WriteMode::AutoApply, &[("a.md", b"old"), ("b.md", b"open")]);
     assert_eq!(
         f.fail("doc_create", json!({ "path": "a.md", "content": "new" }))
             .code(),
         "ALREADY_EXISTS"
     );
-    assert_eq!(f.read("a.md"), b"old");
-
-    f.ok(
+    // Overwriting without the revision the agent read is refused outright.
+    let blind = f.fail(
         "doc_create",
         json!({ "path": "a.md", "content": "new", "overwrite": true }),
     );
-    assert_eq!(f.read("a.md"), b"new");
+    assert_eq!(blind.code(), "INVALID_ARGUMENT");
+    assert_eq!(f.read("a.md"), b"old");
 
-    f.revision("b.md");
-    for overwrite in [false, true] {
-        let reply = f.fail(
-            "doc_create",
-            json!({ "path": "b.md", "content": "x", "overwrite": overwrite }),
-        );
-        assert_eq!(reply.code(), "DOCUMENT_OPEN");
-    }
-    assert_eq!(f.read("b.md"), b"open");
+    let revision = f.revision("a.md");
+    let stale = f.fail(
+        "doc_create",
+        json!({ "path": "a.md", "content": "new", "overwrite": true,
+                "expected_revision": revision + 100 }),
+    );
+    assert_eq!(stale.code(), "REVISION_CONFLICT");
+    assert_eq!(f.read("a.md"), b"old");
+
+    let reply = f.ok(
+        "doc_create",
+        json!({ "path": "a.md", "content": "新 🙂", "overwrite": true,
+                "expected_revision": revision }),
+    );
+    assert_eq!(reply["status"], "applied");
+    assert_eq!(reply["revision"], revision + 1);
+    assert_eq!(reply["saved"], true);
+    assert_eq!(f.read("a.md"), "新 🙂".as_bytes());
+    assert_eq!(f.undo("a.md"), "old", "one undoable transaction");
+
+    // An open document is replaced through the same path; creating it anew
+    // is still refused.
+    let open = f.revision("b.md");
+    assert_eq!(
+        f.fail("doc_create", json!({ "path": "b.md", "content": "x" }))
+            .code(),
+        "DOCUMENT_OPEN"
+    );
+    f.ok(
+        "doc_create",
+        json!({ "path": "b.md", "content": "x", "overwrite": true, "expected_revision": open }),
+    );
+    assert_eq!(f.read("b.md"), b"x");
+
+    // overwrite is irrelevant for a file that does not exist yet.
+    f.ok(
+        "doc_create",
+        json!({ "path": "fresh.md", "content": "f", "overwrite": true }),
+    );
+    assert_eq!(f.read("fresh.md"), b"f");
 
     std::fs::create_dir(f.root.join("dir.md")).unwrap();
     let reply = f.fail(
         "doc_create",
-        json!({ "path": "dir.md", "content": "x", "overwrite": true }),
+        json!({ "path": "dir.md", "content": "x", "overwrite": true, "expected_revision": 1 }),
     );
     assert_eq!(reply.code(), "INVALID_PATH");
 }
@@ -80,7 +112,7 @@ fn doc_rename_moves_the_file_and_open_documents_follow() {
     let mut f = fixture(WriteMode::AutoApply, &[("old.md", b"abc")]);
     f.ok(
         "doc_apply_edits",
-        json!({ "path": "old.md", "expected_revision": 0,
+        json!({ "path": "old.md", "expected_revision": 1,
                 "edits": [{ "range": { "start": 3, "end": 3 }, "replacement": "d" }] }),
     );
     let reply = f.ok(
@@ -100,7 +132,7 @@ fn doc_rename_moves_the_file_and_open_documents_follow() {
             doc["text"].as_str().unwrap(),
             doc["revision"].as_u64().unwrap()
         ),
-        ("abcd", 1)
+        ("abcd", 2)
     );
     assert_eq!(
         f.fail("doc_read", json!({ "path": "old.md" })).code(),
@@ -109,10 +141,10 @@ fn doc_rename_moves_the_file_and_open_documents_follow() {
 
     let edit = f.ok(
         "doc_apply_edits",
-        json!({ "path": "moved/新名字.md", "expected_revision": 1,
+        json!({ "path": "moved/新名字.md", "expected_revision": 2,
                 "edits": [{ "range": { "start": 0, "end": 0 }, "replacement": ">" }] }),
     );
-    assert_eq!(edit["revision"], 2);
+    assert_eq!(edit["revision"], 3);
     assert_eq!(f.read("moved/新名字.md"), b">abcd");
 }
 

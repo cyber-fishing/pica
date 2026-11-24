@@ -22,11 +22,12 @@ fn edit(f: &mut Fixture, revision: u64, edits: Value) -> common::Reply {
     )
 }
 
-fn assert_unchanged(f: &mut Fixture) {
+/// Checks that nothing changed: the file, the text and the revision token.
+fn assert_unchanged(f: &mut Fixture, revision: u64) {
     assert_eq!(f.read("n.md"), bom_file());
     let doc = f.ok("doc_read", json!({ "path": "n.md" }));
     assert_eq!(doc["text"], ORIGINAL);
-    assert_eq!(doc["revision"], 0);
+    assert_eq!(doc["revision"], revision);
 }
 
 #[test]
@@ -41,21 +42,24 @@ fn byte_ranges_apply_and_save_preserving_bom_and_crlf() {
     assert!(!reply.is_error, "{}", reply.content);
     assert_eq!(reply.content["status"], "applied");
     assert_eq!(reply.content["path"], "n.md");
-    assert_eq!(reply.content["revision"], 1);
+    assert_eq!(reply.content["saved"], true);
+    assert!(reply.content.get("save_error").is_none());
+    assert_eq!(reply.content["revision"], revision + 1);
 
     let expected = "# 标题\r\n世界 🙂\r\nend\r\n";
     assert_eq!(f.read("n.md"), [BOM, expected.as_bytes()].concat());
     let doc = f.ok("doc_read", json!({ "path": "n.md" }));
     assert_eq!(doc["text"], expected);
-    assert_eq!(doc["revision"], 1);
+    assert_eq!(doc["revision"], revision + 1);
 }
 
 #[test]
 fn line_column_ranges_use_one_based_lines_and_byte_columns() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
+    let revision = f.revision("n.md");
     let reply = edit(
         &mut f,
-        0,
+        revision,
         json!([{ "range": { "start": { "line": 2, "column": 0 }, "end": { "line": 2, "column": 6 } },
                  "replacement": "世界" }]),
     );
@@ -69,16 +73,17 @@ fn line_column_ranges_use_one_based_lines_and_byte_columns() {
 #[test]
 fn several_edits_in_any_order_are_one_atomic_undo_step() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
+    let revision = f.revision("n.md");
     let reply = edit(
         &mut f,
-        0,
+        revision,
         json!([
             { "range": { "start": { "line": 3, "column": 0 }, "end": { "line": 3, "column": 3 } }, "replacement": "END" },
             { "range": { "start": 10, "end": 16 }, "replacement": "世界" },
             { "range": { "start": 0, "end": 0 }, "replacement": "> " },
         ]),
     );
-    assert_eq!(reply.content["revision"], 1, "{}", reply.content);
+    assert_eq!(reply.content["revision"], revision + 1, "{}", reply.content);
     let expected = "> # 标题\r\n世界 🙂\r\nEND\r\n";
     assert_eq!(f.read("n.md"), [BOM, expected.as_bytes()].concat());
 
@@ -94,27 +99,28 @@ fn several_edits_in_any_order_are_one_atomic_undo_step() {
 #[test]
 fn revisions_increment_and_stale_ones_conflict() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
+    let revision = f.revision("n.md");
     let first = edit(
         &mut f,
-        0,
+        revision,
         json!([{ "range": { "start": 0, "end": 0 }, "replacement": "a" }]),
     );
     let second = edit(
         &mut f,
-        1,
+        revision + 1,
         json!([{ "range": { "start": 0, "end": 0 }, "replacement": "b" }]),
     );
-    assert_eq!(first.content["revision"], 1);
-    assert_eq!(second.content["revision"], 2);
+    assert_eq!(first.content["revision"], revision + 1);
+    assert_eq!(second.content["revision"], revision + 2);
     let after = f.read("n.md");
 
     let stale = edit(
         &mut f,
-        0,
+        revision,
         json!([{ "range": { "start": 0, "end": 0 }, "replacement": "c" }]),
     );
     assert_eq!(stale.code(), "REVISION_CONFLICT");
-    assert_eq!(stale.content["current_revision"], 2);
+    assert_eq!(stale.content["current_revision"], revision + 2);
     assert_eq!(f.read("n.md"), after);
     let doc = f.ok("doc_read", json!({ "path": "n.md" }));
     assert_eq!(doc["text"], format!("ba{ORIGINAL}"));
@@ -129,7 +135,7 @@ fn missing_expected_revision_is_invalid_params() {
             "path": "n.md", "edits": [{ "range": { "start": 0, "end": 0 }, "replacement": "x" }] } }),
     );
     assert_eq!(response["error"]["code"], -32602);
-    assert_unchanged(&mut f);
+    assert_unchanged(&mut f, 1);
 }
 
 #[test]
@@ -151,12 +157,13 @@ fn malformed_edit_arguments_are_invalid_params() {
         );
         assert_eq!(response["error"]["code"], -32602, "{edits}");
     }
-    assert_unchanged(&mut f);
+    assert_unchanged(&mut f, 1);
 }
 
 #[test]
 fn invalid_edits_change_nothing() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
+    let revision = f.revision("n.md");
     let cases = [
         // overlapping
         json!([{ "range": { "start": 0, "end": 4 }, "replacement": "x" },
@@ -179,18 +186,19 @@ fn invalid_edits_change_nothing() {
         json!([{ "range": { "start": { "line": 1, "column": 3 }, "end": { "line": 1, "column": 4 } }, "replacement": "x" }]),
     ];
     for edits in cases {
-        let reply = edit(&mut f, 0, edits.clone());
+        let reply = edit(&mut f, revision, edits.clone());
         assert_eq!(reply.code(), "INVALID_EDIT", "{edits}");
-        assert_unchanged(&mut f);
+        assert_unchanged(&mut f, revision);
     }
 }
 
 #[test]
 fn same_offset_insertions_keep_their_order() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", b"ab")]);
+    let revision = f.revision("n.md");
     let reply = f.tool(
         "doc_apply_edits",
-        json!({ "path": "n.md", "expected_revision": 0, "edits": [
+        json!({ "path": "n.md", "expected_revision": revision, "edits": [
             { "range": { "start": 1, "end": 1 }, "replacement": "1" },
             { "range": { "start": 1, "end": 1 }, "replacement": "2" } ] }),
     );
@@ -217,9 +225,9 @@ fn editing_a_missing_or_unreadable_document_fails_cleanly() {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_save_keeps_the_commit_in_memory() {
+fn a_failed_save_is_a_success_with_the_commit_kept_in_memory() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", b"abc")]);
-    f.revision("n.md");
+    let revision = f.revision("n.md");
     // A read-only directory: the atomic save cannot create its temporary file.
     use std::os::unix::fs::PermissionsExt;
     let root = f.root.clone();
@@ -227,21 +235,22 @@ fn a_failed_save_keeps_the_commit_in_memory() {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     set_mode(0o555);
-    let reply = f.fail(
+    let reply = f.ok(
         "doc_apply_edits",
-        json!({ "path": "n.md", "expected_revision": 0,
+        json!({ "path": "n.md", "expected_revision": revision,
                 "edits": [{ "range": { "start": 0, "end": 0 }, "replacement": "x" }] }),
     );
     set_mode(0o755);
-    assert!(
-        reply.content["message"]
-            .as_str()
-            .unwrap()
-            .contains("committed in memory")
-    );
+    assert_eq!(reply["status"], "applied");
+    assert_eq!(reply["revision"], revision + 1);
+    assert_eq!(reply["saved"], false);
+    assert_eq!(reply["save_error"]["code"], "IO_ERROR");
+    assert!(reply["save_error"]["message"].is_string());
+    assert_eq!(f.read("n.md"), b"abc", "the file is untouched");
     let path = f.server.workspace().resolve("n.md").unwrap();
     let id = f.server.workspace().find_open(&path).unwrap();
     let document = f.server.workspace().document(id).unwrap();
     assert!(document.is_dirty());
     assert_eq!(document.text().to_string(), "xabc");
+    assert_eq!(f.revision("n.md"), revision + 1, "the new token is stable");
 }

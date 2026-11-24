@@ -38,6 +38,17 @@ impl Reply {
 }
 
 pub fn fixture(mode: WriteMode, files: &[(&str, &[u8])]) -> Fixture {
+    fixture_with(
+        ServerConfig {
+            mode,
+            ..ServerConfig::default()
+        },
+        files,
+    )
+}
+
+/// Like [`fixture`] with a full server configuration.
+pub fn fixture_with(config: ServerConfig, files: &[(&str, &[u8])]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("a").join("b").join("root");
     std::fs::create_dir_all(&root).unwrap();
@@ -50,7 +61,7 @@ pub fn fixture(mode: WriteMode, files: &[(&str, &[u8])]) -> Fixture {
     let mut fixture = Fixture {
         dir,
         root,
-        server: McpServer::new(workspace, ServerConfig { mode }),
+        server: McpServer::new(workspace, config),
         next_id: 1,
     };
     let response = fixture.rpc(

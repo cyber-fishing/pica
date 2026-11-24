@@ -31,7 +31,7 @@ fn diagnostics_carry_spans_lines_and_fixes() {
     let mut f = fixture(WriteMode::ReadOnly, &[("n.md", FENCE_DOC.as_bytes())]);
     let reply = f.ok("doc_diagnostics", json!({ "path": "n.md" }));
     assert_eq!(reply["path"], "n.md");
-    assert_eq!(reply["revision"], 0);
+    assert_eq!(reply["revision"], 1);
     let found = reply["diagnostics"].as_array().unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
     let d = &found[0];
@@ -61,9 +61,9 @@ fn a_clean_document_has_no_diagnostics() {
 fn quickfix_closes_an_unclosed_fence_and_the_diagnostic_disappears() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", FENCE_DOC.as_bytes())]);
     let d = diagnostics(&mut f).remove(0);
-    let reply = fix(&mut f, 0, "VMD001", &d["span"], "close_fence_at_end");
+    let reply = fix(&mut f, 1, "VMD001", &d["span"], "close_fence_at_end");
     assert!(!reply.is_error, "{}", reply.content);
-    assert_eq!(reply.content["revision"], 1);
+    assert_eq!(reply.content["revision"], 2);
     assert!(diagnostics(&mut f).is_empty());
     assert_eq!(f.text("n.md"), format!("{FENCE_DOC}```\n"));
     assert_eq!(f.read("n.md"), format!("{FENCE_DOC}```\n").as_bytes());
@@ -76,7 +76,7 @@ fn quickfix_pads_a_ragged_table_row() {
     let found = diagnostics(&mut f);
     let d = found.iter().find(|d| d["code"] == "VMD104").unwrap();
     assert_eq!(d["line"], 3);
-    let reply = fix(&mut f, 0, "VMD104", &d["span"], "pad_table_row");
+    let reply = fix(&mut f, 1, "VMD104", &d["span"], "pad_table_row");
     assert!(!reply.is_error, "{}", reply.content);
     assert!(diagnostics(&mut f).iter().all(|d| d["code"] != "VMD104"));
     assert_eq!(f.undo("n.md"), TABLE_DOC);
@@ -96,7 +96,7 @@ fn unknown_fixes_are_quickfix_not_found() {
         ("VMD002", &d["span"], "close_fence_at_end"),
         ("VMD999", &d["span"], "close_fence_at_end"),
     ] {
-        let reply = fix(&mut f, 0, code, span, kind);
+        let reply = fix(&mut f, 1, code, span, kind);
         assert_eq!(reply.code(), "QUICKFIX_NOT_FOUND", "{code} {kind}");
     }
     assert_eq!(f.text("n.md"), FENCE_DOC);
@@ -106,11 +106,11 @@ fn unknown_fixes_are_quickfix_not_found() {
 fn a_stale_revision_is_a_conflict_and_the_second_application_finds_nothing() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", FENCE_DOC.as_bytes())]);
     let d = diagnostics(&mut f).remove(0);
-    assert!(!fix(&mut f, 0, "VMD001", &d["span"], "close_fence_at_end").is_error);
-    let stale = fix(&mut f, 0, "VMD001", &d["span"], "close_fence_at_end");
+    assert!(!fix(&mut f, 1, "VMD001", &d["span"], "close_fence_at_end").is_error);
+    let stale = fix(&mut f, 1, "VMD001", &d["span"], "close_fence_at_end");
     assert_eq!(stale.code(), "REVISION_CONFLICT");
-    assert_eq!(stale.content["current_revision"], 1);
-    let again = fix(&mut f, 1, "VMD001", &d["span"], "close_fence_at_end");
+    assert_eq!(stale.content["current_revision"], 2);
+    let again = fix(&mut f, 2, "VMD001", &d["span"], "close_fence_at_end");
     assert_eq!(again.code(), "QUICKFIX_NOT_FOUND");
 }
 
@@ -118,7 +118,7 @@ fn a_stale_revision_is_a_conflict_and_the_second_application_finds_nothing() {
 fn modes_gate_the_quickfix() {
     let mut f = fixture(WriteMode::ReviewRequired, &[("n.md", FENCE_DOC.as_bytes())]);
     let d = diagnostics(&mut f).remove(0);
-    let reply = fix(&mut f, 0, "VMD001", &d["span"], "close_fence_at_end");
+    let reply = fix(&mut f, 1, "VMD001", &d["span"], "close_fence_at_end");
     assert_eq!(reply.content["status"], "pending_review");
     assert_eq!(f.text("n.md"), FENCE_DOC);
     let id = f.server.proposals().next().unwrap().id;

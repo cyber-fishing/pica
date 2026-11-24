@@ -16,7 +16,7 @@ fn doc_read_returns_text_revision_and_exact_range() {
     let mut f = fixture(WriteMode::ReadOnly, &[("notes/mixed.md", MIXED.as_bytes())]);
     let whole = f.ok("doc_read", json!({ "path": "notes/mixed.md" }));
     assert_eq!(whole["path"], "notes/mixed.md");
-    assert_eq!(whole["revision"], 0);
+    assert_eq!(whole["revision"], 1);
     assert_eq!(whole["text"], MIXED);
     assert_eq!(whole["range"], json!({ "start": 0, "end": MIXED.len() }));
     assert_eq!(whole["total_lines"], 4);
@@ -287,20 +287,20 @@ fn info_resource_reflects_mode_and_open_documents() {
     f.revision("a.md");
     assert_eq!(
         read_info(&mut f)["open_documents"],
-        json!([{ "path": "a.md", "revision": 0, "dirty": false }])
+        json!([{ "path": "a.md", "revision": 1, "dirty": false }])
     );
 
     // The open document is read from memory, not from disk.
     f.ok(
         "doc_apply_edits",
-        json!({ "path": "a.md", "expected_revision": 0,
+        json!({ "path": "a.md", "expected_revision": 1,
                 "edits": [{ "range": { "start": 3, "end": 3 }, "replacement": "d" }] }),
     );
     let doc = f.rpc("resources/read", json!({ "uri": "pica://doc/a.md" }));
     assert_eq!(doc["result"]["contents"][0]["text"], "abcd");
     assert_eq!(
         read_info(&mut f)["open_documents"],
-        json!([{ "path": "a.md", "revision": 1, "dirty": false }])
+        json!([{ "path": "a.md", "revision": 2, "dirty": false }])
     );
 }
 

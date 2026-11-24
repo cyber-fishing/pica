@@ -45,7 +45,7 @@ fn check(index: usize, op: Value, changes: &[(&str, &str)]) {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", DOC.as_bytes())]);
     let reply = edit(&mut f, index, op.clone());
     assert!(!reply.is_error, "{op}: {}", reply.content);
-    assert_eq!(reply.content["revision"], 1);
+    assert_eq!(reply.content["revision"], 2);
     let mut expected = DOC.to_owned();
     for (from, to) in changes {
         assert!(expected.contains(from), "bad expectation {from:?}");
@@ -175,7 +175,7 @@ fn bad_indexes_and_operations_fail_without_changing_anything() {
     let last = edit(&mut f, 2, json!({ "type": "delete_column", "column": 0 }));
     assert_eq!(last.code(), "INVALID_TABLE_OP");
     assert_eq!(f.text("n.md"), DOC);
-    assert_eq!(f.revision("n.md"), 0);
+    assert_eq!(f.revision("n.md"), 1);
 }
 
 #[test]
@@ -204,10 +204,10 @@ fn stale_revisions_and_write_modes_apply() {
     assert!(!edit(&mut f, 0, op.clone()).is_error);
     let stale = f.fail(
         "doc_edit_table",
-        json!({ "path": "n.md", "expected_revision": 0, "table_index": 0, "op": op }),
+        json!({ "path": "n.md", "expected_revision": 1, "table_index": 0, "op": op }),
     );
     assert_eq!(stale.code(), "REVISION_CONFLICT");
-    assert_eq!(stale.content["current_revision"], 1);
+    assert_eq!(stale.content["current_revision"], 2);
 
     let mut r = fixture(WriteMode::ReviewRequired, &[("n.md", DOC.as_bytes())]);
     let reply = edit(&mut r, 0, op.clone());

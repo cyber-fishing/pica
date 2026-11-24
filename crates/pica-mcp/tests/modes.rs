@@ -5,15 +5,15 @@
 mod common;
 
 use common::{Fixture, fixture};
-use pica_buffer::{BufferOffset, Revision, TextEdit, Transaction};
-use pica_mcp::{ErrorCode, McpError, ProposalAction, ProposalOutcome, WriteMode};
+use pica_buffer::{BufferOffset, TextEdit, Transaction};
+use pica_mcp::{ErrorCode, McpError, ProposalAction, ProposalOutcome, RevisionToken, WriteMode};
 use serde_json::{Value, json};
 
 fn write_calls() -> Vec<(&'static str, Value)> {
     vec![
         (
             "doc_apply_edits",
-            json!({ "path": "a.md", "expected_revision": 0,
+            json!({ "path": "a.md", "expected_revision": 1,
                     "edits": [{ "range": { "start": 0, "end": 1 }, "replacement": "X" }] }),
         ),
         ("doc_create", json!({ "path": "new.md", "content": "hi" })),
@@ -113,7 +113,7 @@ fn review_required_stores_proposals_and_changes_nothing() {
             doc["text"].as_str().unwrap(),
             doc["revision"].as_u64().unwrap()
         ),
-        ("abc", 0)
+        ("abc", 1)
     );
 
     let proposals: Vec<_> = f.server.proposals().cloned().collect();
@@ -128,7 +128,7 @@ fn review_required_stores_proposals_and_changes_nothing() {
         proposals[0].action,
         ProposalAction::Edits {
             path: path.clone(),
-            base_revision: Revision::new(0),
+            base_revision: RevisionToken::new(1),
             edits: vec![TextEdit::replace(
                 BufferOffset::new(0)..BufferOffset::new(1),
                 "X"
@@ -136,7 +136,7 @@ fn review_required_stores_proposals_and_changes_nothing() {
         }
     );
     assert!(
-        matches!(&proposals[1].action, ProposalAction::Create { content, overwrite: false, .. } if content == "hi")
+        matches!(&proposals[1].action, ProposalAction::Create { content, .. } if content == "hi")
     );
     assert!(matches!(&proposals[2].action, ProposalAction::Rename { from, .. } if *from == path));
 }
@@ -157,7 +157,7 @@ fn accepting_applies_exactly_like_auto_apply_and_removes_the_proposal() {
 
     let outcome = f.server.accept_proposal(proposal_ids[0]).unwrap();
     assert!(
-        matches!(outcome, ProposalOutcome::Edited { revision, .. } if revision == Revision::new(1))
+        matches!(&outcome, ProposalOutcome::Edited { revision, save_error: None, .. } if *revision > RevisionToken::new(1))
     );
     assert_eq!(f.read("a.md"), b"Xbc");
     assert_eq!(f.server.proposals().count(), 2);
@@ -202,7 +202,7 @@ fn accepting_after_the_document_changed_conflicts_and_keeps_the_proposal() {
         panic!("expected an apply failure")
     };
     assert_eq!(failure.code, ErrorCode::RevisionConflict);
-    assert_eq!(failure.extra["current_revision"], 1);
+    assert_eq!(failure.extra["current_revision"], 2);
     assert_eq!(f.server.proposals().count(), 1);
     assert_eq!(f.read("a.md"), b"abc");
     let document = f.server.workspace().document(doc).unwrap();
@@ -235,11 +235,11 @@ fn review_required_validates_before_storing() {
                 "edits": [{ "range": { "start": 0, "end": 1 }, "replacement": "X" }] }),
     );
     assert_eq!(stale.code(), "REVISION_CONFLICT");
-    assert_eq!(stale.content["current_revision"], 0);
+    assert_eq!(stale.content["current_revision"], 1);
 
     let invalid = f.fail(
         "doc_apply_edits",
-        json!({ "path": "a.md", "expected_revision": 0,
+        json!({ "path": "a.md", "expected_revision": 1,
                 "edits": [{ "range": { "start": 0, "end": 99 }, "replacement": "X" }] }),
     );
     assert_eq!(invalid.code(), "INVALID_EDIT");
@@ -274,12 +274,39 @@ fn review_required_validates_before_storing() {
 }
 
 #[test]
-fn a_proposal_for_an_open_document_blocks_create_with_document_open() {
+fn creating_over_an_open_document_needs_overwrite_and_its_revision() {
     let mut f = fixture(WriteMode::ReviewRequired, &[("a.md", b"abc")]);
-    f.revision("a.md");
-    let reply = f.fail(
+    let revision = f.revision("a.md");
+    let plain = f.fail("doc_create", json!({ "path": "a.md", "content": "x" }));
+    assert_eq!(plain.code(), "DOCUMENT_OPEN");
+    let blind = f.fail(
         "doc_create",
         json!({ "path": "a.md", "content": "x", "overwrite": true }),
     );
-    assert_eq!(reply.code(), "DOCUMENT_OPEN");
+    assert_eq!(blind.code(), "INVALID_ARGUMENT");
+    assert_eq!(f.server.proposals().count(), 0);
+
+    // With the revision it is an ordinary whole-text edit proposal.
+    let reply = f.ok(
+        "doc_create",
+        json!({ "path": "a.md", "content": "x", "overwrite": true,
+                "expected_revision": revision }),
+    );
+    assert_eq!(reply["status"], "pending_review");
+    let proposal = f.server.proposals().next().unwrap().clone();
+    let path = f.server.workspace().resolve("a.md").unwrap();
+    assert_eq!(
+        proposal.action,
+        ProposalAction::Edits {
+            path,
+            base_revision: RevisionToken::new(revision),
+            edits: vec![TextEdit::replace(
+                BufferOffset::new(0)..BufferOffset::new(3),
+                "x"
+            )],
+        }
+    );
+    assert_eq!(f.read("a.md"), b"abc");
+    f.server.accept_proposal(proposal.id).unwrap();
+    assert_eq!(f.read("a.md"), b"x");
 }

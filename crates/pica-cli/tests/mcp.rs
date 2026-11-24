@@ -14,11 +14,11 @@ fn call(id: u64, name: &str, arguments: &Value) -> String {
         .to_string()
 }
 
-fn edit_call() -> String {
+fn edit_call(expected_revision: u64) -> String {
     call(
         3,
         "doc_apply_edits",
-        &json!({"path":"a.md","expected_revision":0,
+        &json!({"path":"a.md","expected_revision":expected_revision,
                 "edits":[{"range":{"start":0,"end":1},"replacement":"X"}]}),
     )
 }
@@ -80,7 +80,7 @@ fn initialize_list_and_read_round_trip() {
 fn writes_are_refused_by_default_and_the_file_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.md"), "# Hi\n").unwrap();
-    let lines = [INIT.to_owned(), edit_call()];
+    let lines = [INIT.to_owned(), edit_call(1)];
     let (code, replies, _) = session(&["--workspace", dir.path().to_str().unwrap()], &lines);
     assert_eq!(code, Some(0));
     assert_eq!(replies[1]["result"]["isError"], true, "{}", replies[1]);
@@ -98,7 +98,14 @@ fn writes_are_refused_by_default_and_the_file_is_unchanged() {
 fn auto_apply_mode_writes_to_disk() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.md"), "# Hi\n").unwrap();
-    let lines = [INIT.to_owned(), edit_call()];
+    // All lines are written before any reply is read, so the edit cannot take
+    // its revision from the read. The read's reply is asserted to carry the
+    // same token the edit sends.
+    let lines = [
+        INIT.to_owned(),
+        call(2, "doc_read", &json!({"path":"a.md"})),
+        edit_call(1),
+    ];
     let args = [
         "--workspace",
         dir.path().to_str().unwrap(),
@@ -107,7 +114,10 @@ fn auto_apply_mode_writes_to_disk() {
     ];
     let (code, replies, _) = session(&args, &lines);
     assert_eq!(code, Some(0));
-    assert_eq!(replies[1]["result"]["isError"], false, "{}", replies[1]);
+    let read: Value =
+        serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(read["revision"], 1, "{read}");
+    assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
         "X Hi\n"

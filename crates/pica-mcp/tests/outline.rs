@@ -23,7 +23,7 @@ fn check_outline(doc: &str) {
     let mut f = fixture(WriteMode::ReadOnly, &[("n.md", doc.as_bytes())]);
     let outline = f.ok("doc_outline", json!({ "path": "n.md" }));
     assert_eq!(outline["path"], "n.md");
-    assert_eq!(outline["revision"], 0);
+    assert_eq!(outline["revision"], 1);
     let headings = outline["headings"].as_array().unwrap();
     let slugs: Vec<&str> = headings
         .iter()
@@ -184,18 +184,22 @@ fn outline_resource_does_not_shadow_a_document_named_outline() {
         WriteMode::ReadOnly,
         &[("d.md/outline", b"# literal\n"), ("n.md", b"# H\n")],
     );
-    // `d.md` is a directory: the URI names the document `d.md/outline`.
+    // `d.md` is a directory: the URI names the file `d.md/outline`, which is
+    // not Markdown, so the document gate refuses it (it is not an outline).
     let response = read_resource(&mut f, "pica://doc/d.md/outline");
-    let content = &response["result"]["contents"][0];
-    assert_eq!(content["mimeType"], "text/markdown", "{response}");
-    assert_eq!(content["text"], "# literal\n");
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    assert!(response.get("result").is_none(), "{response}");
     // `n.md` is a Markdown file: the URI is its outline.
     let response = read_resource(&mut f, "pica://doc/n.md/outline");
     assert_eq!(
         response["result"]["contents"][0]["mimeType"],
         "application/json"
     );
-    // Neither exists: an ordinary missing document.
+    // Neither exists: the name `missing.md/outline` is not Markdown, which
+    // the gate checks before it looks at the file system.
     let response = read_resource(&mut f, "pica://doc/missing.md/outline");
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    // A missing Markdown document is an ordinary missing resource.
+    let response = read_resource(&mut f, "pica://doc/missing.md");
     assert_eq!(response["error"]["code"], -32002, "{response}");
 }
