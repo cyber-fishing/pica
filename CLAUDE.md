@@ -8,6 +8,13 @@ Pica is a portable, native Markdown desktop editor written in Rust 2024 with GPU
 
 Rust 1.92 or newer is required, along with the platform-native dependencies needed by GPUI.
 
+## Documentation
+
+- `docs/README.md` is the documentation index and separates production behavior from experimental work.
+- `docs/architecture.zh-CN.md` documents ownership, presentation, measurement, coordinates, and diagnostics.
+- `docs/markdown-frontend.zh-CN.md` documents the CommonMark frontend and production migration gates.
+- `CONTRIBUTING.md` contains the collaboration workflow, verification commands, known failures, and change checklist. Update the relevant document whenever these contracts change.
+
 ## Common commands
 
 ```bash
@@ -15,10 +22,13 @@ Rust 1.92 or newer is required, along with the platform-native dependencies need
 cargo run -- path/to/file.md
 cargo run -- --help
 
-# Build and test
+# Build
 cargo build --locked
 cargo build --release --locked
-cargo test --locked
+
+# Full test sweep, excluding the known independent Cut/Undo SIGSEGV case
+cargo test --locked -- \
+  --skip cross_block_cut_writes_markdown_deletes_range_and_undo_restores
 
 # Run tests whose full names contain a substring
 cargo test <test_name_substring> -- --nocapture
@@ -28,17 +38,14 @@ cargo test updater --locked
 # Formatting and linting
 cargo fmt --all
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features
-
-# Check the build without the optional Tree-sitter/HTML features
-cargo check --no-default-features
+cargo clippy --all-targets --all-features --locked
 ```
 
 Tests are primarily co-located with source modules. Large GPUI integration/regression suites live in `src/editor/tests.rs` and `src/components/block/runtime/tests.rs`; parser, serializer, theme, configuration, export, updater, and utility tests are inline in their respective modules.
 
 For local macOS packaging, run `./scripts/create_macos_app_dist.sh`, then optionally `./scripts/create_macos_pkg_dist.sh <version>`. The app script rebuilds release output and replaces `dist/`.
 
-Default Cargo features enable core, official-language, and config-language Tree-sitter highlighting plus native HTML parsing. Highlighting and native HTML have explicit fallback implementations for reduced-feature builds.
+Default Cargo features enable core, official-language, and config-language Tree-sitter highlighting plus native HTML parsing. The reduced-feature command `cargo check --no-default-features --locked` currently fails in `src/components/markdown/code_highlight.rs` because optional Tree-sitter items are not fully guarded. Do not report that build or the excluded Cut/Undo test as passing.
 
 ## Core editing architecture
 
