@@ -39,11 +39,15 @@ impl Mapping<'_> {
     /// `keep_selections` is set (the committing pane takes explicit ones).
     pub(crate) fn remap_pane(&self, pane: &mut PaneState, text: &Rope, keep_selections: bool) {
         pane.marked_range = pane.marked_range.take().map(|range| {
-            let start = self.offset(range.start, Bias::Left);
-            let end = self.offset(range.end, Bias::Right).max(start);
+            // Text inserted exactly at either edge stays outside the
+            // composition, so the range never grows from the outside.
+            let start = self.offset(range.start, Bias::Right);
+            let end = self.offset(range.end, Bias::Left).max(start);
             start..end
         });
-        pane.scroll_anchor.offset = self.offset(pane.scroll_anchor.offset, Bias::Left);
+        // Bias::Right keeps a block inserted exactly at the anchor from
+        // becoming the first visible block and pushing the viewed content down.
+        pane.scroll_anchor.offset = self.offset(pane.scroll_anchor.offset, Bias::Right);
         if !keep_selections {
             pane.selections = self.selections(&pane.selections).clip(text);
         }
