@@ -70,7 +70,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `pica://workspace/info` | 工作区根目录、打开文档列表、权限模式 | 供 Agent 了解当前工作台状态 |
 | `pica://workspace/tree` | 目录树与 Markdown 文档清单 | 遵守 `.gitignore` 与沙箱边界 |
 | `pica://editor/active` | 当前活跃文件路径、`revision`、光标/选区 `BufferOffset`、选中文本、所属章节 Slug | 仅 Live-Attached 模式有活跃窗格态 |
-| `pica://doc/{rel_path}` | 文档完整 Markdown 源码与当前 `revision` | 优先返回内存实时 `Rope` |
+| `pica://doc/{rel_path}` | 文档完整 Markdown 源码 | 优先返回内存实时 `Rope`；仅限文件树列出的 Markdown 文件（见 §5.2「文档闸门」） |
 | `pica://doc/{rel_path}/outline` | 标题层级树（`level`、`title`、`slug`、`buffer_range`、`line_range`） | 零拷贝大纲视图 |
 | `pica://doc/{rel_path}/ast` | Frontmatter、表格、引用定义与诊断摘要 JSON | 直接由 `pica-markdown` CST 生成 |
 | `pica://doc/{rel_path}/backlinks` | 指向本文档与本文档指出的跨文件链接列表 | 来自 `WorkspaceIndex` |
@@ -96,6 +96,16 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 
 **核心并发不变量**：所有文档写工具**必须携带 `expected_revision: u64`**。若期间用户手动编辑导致 `Rope` 版本变化，工具立即返回 `REVISION_CONFLICT` 错误（附带最新 `revision`），绝不在过期偏移上盲写破坏文档。
 
+**`revision` 是不透明的服务器级令牌**：会话内部的 `Revision` 是“每次打开从 0 计数”的数字，文件改名后重建、关闭再打开、外部修改后重载都会复用数字，因此协议中出现的每个 `revision`（工具结果、资源、提案）与每个 `expected_revision` 都是服务器全局严格递增的令牌（从 1 起；同一文档同一版本取同一令牌，`DocumentId` 永不复用，故重开/重载/重建的文档必得新令牌）。客户端只能原样回传，不得做算术假设。
+
+**文档闸门**：所有 `doc_*` 工具与 `pica://doc/...` 资源走同一入口——路径必须是 Markdown 文件（否则 `INVALID_PATH`），且必须是文件树会列出的文件（隐藏项、`.gitignore` 忽略项与 `.git/` 一律按“不存在”处理，返回 `NOT_FOUND`，不泄露其存在）；`doc_create` / `doc_rename` 的目标同样必须是 Markdown 且被列出；`workspace_search` 只搜索被列出的文件。
+
+**磁盘对账**：文档在加载与每次保存后记录磁盘指纹（长度、修改时间、字节哈希）。每次经闸门访问先对账：文件被外部改动且文档干净、无窗格 → 重新加载（新 `DocumentId`、新令牌）；文档有未保存改动或挂有窗格 → 返回 `DISK_CONFLICT`，由用户在编辑器中处理；保存前再次对账，文件已变或已消失则拒绝写入（`DiskChanged`），绝不覆盖他人的改动。
+
+**提交成功但保存失败**：提交已生效的事务不回滚（文档在内存中为脏）。结果仍是成功：`status: "applied"`、新的 `revision`、`saved: false` 与 `save_error: { code, message }`（保存成功时 `saved: true` 且无 `save_error`）。`accept_proposal` 在提交成功后即移除提案并在 `ProposalOutcome` 中返回同样信息；提交之前的任何失败则提案保持待审、文档不变。
+
+**资源上限（`ServerConfig`）**：`max_pending_proposals`（默认 256，超出返回 `TOO_MANY_PROPOSALS`）；`max_payload_bytes`（默认 8 MiB，一次调用全部文本参数——内容、替换文本、单元格文本——之和，超出返回 `INVALID_ARGUMENT`）；`max_line_bytes`（默认 32 MiB，`serve` 遇到更长的输入行时不缓冲、直接丢弃至行尾并回复一次 `-32700`，之后继续服务）；`max_cached_documents`（默认 64，服务器自己打开的文档超出时按 LRU 关闭干净、无窗格、无待审提案引用的文档，宿主打开的文档永不关闭）。重复的 `initialize` 返回 `-32600`，客户端名以第一次为准。
+
 | Tool | 核心参数 | 行为与语义保障 |
 | --- | --- | --- |
 | `doc_apply_edits` | `path`, `expected_revision`, `edits: [{ range, replacement }]` | 多处字节/行列替换合并为单次原子 `Transaction` |
@@ -103,7 +113,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_update_frontmatter` | `path`, `expected_revision`, `patch` / `remove_keys` | 精确更新/创建 YAML/TOML Frontmatter 键值，保持正文零改动 |
 | `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义管道符与 `<br>`，绝不破坏表格对齐 |
 | `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列） |
-| `doc_create` | `path`, `content`, `overwrite=false` | 在工作区内新建 Markdown 文档并原子落盘 |
+| `doc_create` | `path`, `content`, `overwrite=false`, `expected_revision?` | 新建 Markdown 文档并原子落盘（只创建新文件）。目标已存在时必须 `overwrite=true` 且携带 `expected_revision`（缺失为 `INVALID_ARGUMENT`），此时按 `doc_apply_edits` 同一路径整文替换（同一闸门、同为一次可撤回事务，对已打开文档同样适用）；目标不存在时 `overwrite` 无意义 |
 | `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并可选基于 `WorkspaceIndex` 批量原子更新引用链接 |
 | `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|...)`, `output_path` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件 |
 
