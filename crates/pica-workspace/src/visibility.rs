@@ -1,0 +1,125 @@
+//! The visibility rules of the file tree: the one place that decides whether
+//! an entry is listed.
+//!
+//! The tree walker, directory listings and [`crate::WorkspaceSession::is_listed`]
+//! all ask [`Visibility::admits`], so they cannot disagree. The rules mirror
+//! the `ignore` crate with `require_git(false)`: for every directory from the
+//! entry's parent up to the root, `.gitignore` and `.git/info/exclude` are
+//! consulted (nearest directory first, `.gitignore` before the exclude file);
+//! the first matching glob decides, and a `!negation` whitelists the entry.
+//! Without a match, dot-files are hidden unless `show_hidden` is set. `.git`
+//! is never listed.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+use crate::session::WorkspaceConfig;
+
+/// Name of the version-control directory that is never listed.
+pub(crate) const GIT_DIR: &str = ".git";
+
+/// The ignore rules that live in one directory.
+struct DirRules {
+    ignore: Gitignore,
+    exclude: Gitignore,
+}
+
+/// The visibility rules of one workspace, with the ignore files read so far.
+pub(crate) struct Visibility {
+    root: PathBuf,
+    show_hidden: bool,
+    respect_gitignore: bool,
+    rules: Mutex<HashMap<PathBuf, Arc<DirRules>>>,
+}
+
+impl Visibility {
+    /// The rules of the workspace at the canonical `root`.
+    pub(crate) fn new(root: &Path, config: &WorkspaceConfig) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            show_hidden: config.show_hidden,
+            respect_gitignore: config.respect_gitignore,
+            rules: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether the entry at `path` (an absolute path inside the root) is
+    /// listed, judged on its own: its ancestors are not examined.
+    pub(crate) fn admits(&self, path: &Path, is_dir: bool) -> bool {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        if name == GIT_DIR {
+            return false;
+        }
+        if self.respect_gitignore {
+            match self.verdict(path, is_dir) {
+                Match::Ignore(()) => return false,
+                Match::Whitelist(()) => return true,
+                Match::None => {}
+            }
+        }
+        self.show_hidden || !name.starts_with('.')
+    }
+
+    /// Whether the directory `dir` (absolute, inside the root) and every
+    /// directory above it up to the root are listed.
+    pub(crate) fn admits_chain(&self, dir: &Path) -> bool {
+        let Ok(relative) = dir.strip_prefix(&self.root) else {
+            return false;
+        };
+        let mut current = self.root.clone();
+        relative.components().all(|part| {
+            current.push(part);
+            self.admits(&current, true)
+        })
+    }
+
+    /// What the ignore files say about `path`.
+    fn verdict(&self, path: &Path, is_dir: bool) -> Match<()> {
+        let mut ignore = Match::None;
+        let mut exclude = Match::None;
+        let mut directory = path.parent();
+        while let Some(current) = directory.filter(|dir| dir.starts_with(&self.root)) {
+            let rules = self.rules_of(current);
+            if ignore.is_none() {
+                ignore = rules.ignore.matched(path, is_dir).map(|_| ());
+            }
+            if exclude.is_none() {
+                exclude = rules.exclude.matched(path, is_dir).map(|_| ());
+            }
+            directory = current.parent();
+        }
+        ignore.or(exclude)
+    }
+
+    /// The rules of `dir`, read on first use.
+    fn rules_of(&self, dir: &Path) -> Arc<DirRules> {
+        let mut cache = self.rules.lock().unwrap_or_else(PoisonError::into_inner);
+        cache
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                Arc::new(DirRules {
+                    ignore: read_rules(dir, &dir.join(".gitignore")),
+                    exclude: read_rules(dir, &dir.join(GIT_DIR).join("info").join("exclude")),
+                })
+            })
+            .clone()
+    }
+}
+
+/// Compiles the ignore file `file`, whose patterns are relative to `dir`. A
+/// missing file or an unusable pattern yields no rule, as in git itself.
+fn read_rules(dir: &Path, file: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(dir);
+    if file.is_file() {
+        // Partial errors (a malformed glob) skip that line only.
+        let _partial = builder.add(file);
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}

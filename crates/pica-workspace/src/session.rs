@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use pica_editor::DocumentSession;
 use pica_markdown::DialectFlags;
 
-use crate::atomic::write_atomic;
+use crate::disk::{Fingerprint, read_with_metadata};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 pub use crate::registry::DocumentId;
@@ -154,6 +154,21 @@ impl WorkspaceSession {
         Ok(tree::markdown_files(&self.root, &self.config))
     }
 
+    /// Whether `path` would appear in the file tree under this workspace's
+    /// configuration: the path and every directory above it must pass the
+    /// rules `list_dir` and `markdown_files` apply (hidden entries,
+    /// `.gitignore` files at any depth with `!negation`, `.git/info/exclude`,
+    /// `.git` itself). A path that does not exist yet is judged by the rules
+    /// alone; an existing entry must also be one the tree shows (not a link
+    /// leaving the workspace or a special file).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::Io`] when the file system cannot be inspected.
+    pub fn is_listed(&self, path: &WorkspacePath) -> Result<bool, WorkspaceError> {
+        tree::is_listed(&self.root, &self.config, path)
+    }
+
     /// Re-validates `path` against the file system right now and returns the
     /// real path to operate on (the use-time sandbox check).
     ///
@@ -195,7 +210,7 @@ impl WorkspaceSession {
         if let Some(open) = self.registry.lookup(&canonical, id) {
             return Ok(open);
         }
-        let bytes = std::fs::read(&canonical)
+        let (bytes, metadata) = read_with_metadata(&canonical)
             .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
         let session =
             DocumentSession::from_bytes(&bytes, self.config.dialect).map_err(|source| {
@@ -209,6 +224,7 @@ impl WorkspaceSession {
             canonical,
             file_id: id,
             session,
+            fingerprint: Fingerprint::of(&bytes, Some(&metadata)),
         }))
     }
 
@@ -245,36 +261,5 @@ impl WorkspaceSession {
     /// Closes a document, discarding unsaved edits, and returns its session.
     pub fn close_document(&mut self, id: DocumentId) -> Option<DocumentSession> {
         self.registry.remove(id).map(|open| open.session)
-    }
-
-    /// Atomically writes the document's exact bytes and marks it saved. On
-    /// failure the file on disk is unchanged and the document stays dirty.
-    ///
-    /// The save replaces the directory entry with a new file, so other hard
-    /// links to the old file keep the old content.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WorkspaceError::UnknownDocument`],
-    /// [`WorkspaceError::OutsideWorkspace`] (the file or its directory was
-    /// replaced by a link leaving the workspace), [`WorkspaceError::ReadOnly`]
-    /// or [`WorkspaceError::Io`].
-    pub fn save_document(&mut self, id: DocumentId) -> Result<(), WorkspaceError> {
-        let open = self
-            .registry
-            .get(id)
-            .ok_or(WorkspaceError::UnknownDocument(id))?;
-        let bytes = open.session.to_bytes();
-        let target = sandbox::save_target(&self.root, &open.canonical)?;
-        write_atomic(&target, &bytes)?;
-        // The atomic replace gave the file a new inode.
-        let identity = std::fs::metadata(&target)
-            .ok()
-            .and_then(|meta| file_id(&meta));
-        self.registry.refresh_file_id(id, identity);
-        if let Some(open) = self.registry.get_mut(id) {
-            open.session.mark_saved();
-        }
-        Ok(())
     }
 }

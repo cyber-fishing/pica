@@ -1,38 +1,43 @@
 //! The `.gitignore`-aware file tree.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::fs::{FileType, Metadata};
+use std::path::Path;
+use std::sync::Arc;
 
-use ignore::{DirEntry, WalkBuilder};
+use ignore::WalkBuilder;
 
+use crate::error::WorkspaceError;
 use crate::path::{WorkspacePath, is_markdown_name};
-use crate::session::{EntryKind, TreeEntry, WorkspaceConfig};
+use crate::registry::file_id;
+use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, shown};
+use crate::visibility::Visibility;
 
-/// Name of the version-control directory that is never listed.
-const GIT_DIR: &str = ".git";
-
-/// Builds a walker over `root` that applies the workspace's visibility rules.
+/// Builds a walker over `root` that lists exactly what `visibility` admits.
 ///
-/// Only `.gitignore` files inside the walked tree and `.git/info/exclude` are
-/// consulted: no global gitignore, no `.ignore` files, no ignore files above
-/// `root`, and no `.git` directory is required. Symbolic links are not followed.
-fn walker(root: &Path, config: &WorkspaceConfig) -> WalkBuilder {
+/// The walk itself applies no ignore, hidden or global-git filter: the rules
+/// live in [`Visibility`] only. Symbolic links are not followed.
+fn walker(root: &Path, visibility: Arc<Visibility>) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(false)
-        .hidden(!config.show_hidden)
-        .git_ignore(config.respect_gitignore)
-        .git_exclude(config.respect_gitignore)
-        .require_git(false)
-        .follow_links(false);
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || visibility.admits(
+                    entry.path(),
+                    entry.file_type().is_some_and(|kind| kind.is_dir()),
+                )
+        });
     builder
 }
 
-/// Classifies an entry, resolving symlinks. Returns `None` for entries that
-/// must not appear: links leaving the workspace, dangling links and special files.
-fn classify(root: &Path, entry: &DirEntry, name: &str) -> Option<EntryKind> {
-    let file_type = entry.file_type()?;
+/// Classifies the entry at `path`, resolving symlinks. Returns `None` for
+/// entries that must not appear: links leaving the workspace, dangling links
+/// and special files.
+fn classify(root: &Path, path: &Path, file_type: FileType, name: &str) -> Option<EntryKind> {
     let (is_dir, is_file) = if file_type.is_symlink() {
-        let real = std::fs::canonicalize(entry.path()).ok()?;
+        let real = std::fs::canonicalize(path).ok()?;
         if !real.starts_with(root) {
             return None;
         }
@@ -57,40 +62,32 @@ fn classify(root: &Path, entry: &DirEntry, name: &str) -> Option<EntryKind> {
 /// is used to address the children.
 ///
 /// Directories come first, then files, each group sorted case-insensitively.
-/// Entries that cannot be read, or whose names are not UTF-8, are skipped.
+/// A directory that is itself not listed (hidden, ignored, `.git`, or inside
+/// one) has no listed children. Entries that cannot be read, or whose names
+/// are not UTF-8, are skipped.
 pub(crate) fn list_dir(
     root: &Path,
     config: &WorkspaceConfig,
     dir: Option<&WorkspacePath>,
     real_dir: &Path,
 ) -> Vec<TreeEntry> {
-    let depth = real_dir
-        .strip_prefix(root)
-        .map_or(0, |relative| relative.components().count());
-    let target: PathBuf = real_dir.to_path_buf();
-    let mut builder = walker(root, config);
-    builder
-        .max_depth(Some(depth.saturating_add(1)))
-        .filter_entry(move |entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_name() == GIT_DIR {
-                return false;
-            }
-            let path = entry.path();
-            // Keep the chain of ancestors (so their ignore files apply) and
-            // the target's direct children; prune everything else.
-            path.parent() == Some(target.as_path()) || target.starts_with(path)
-        });
-
-    let mut entries: Vec<TreeEntry> = builder
-        .build()
+    let visibility = Visibility::new(root, config);
+    if !visibility.admits_chain(real_dir) {
+        return Vec::new();
+    }
+    let Ok(children) = std::fs::read_dir(real_dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<TreeEntry> = children
         .flatten()
-        .filter(|entry| entry.path().parent() == Some(real_dir))
         .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_owned();
-            let kind = classify(root, &entry, &name)?;
+            let name = entry.file_name().into_string().ok()?;
+            let file_type = entry.file_type().ok()?;
+            let path = entry.path();
+            if !visibility.admits(&path, file_type.is_dir()) {
+                return None;
+            }
+            let kind = classify(root, &path, file_type, &name)?;
             let path = match dir {
                 Some(parent) => parent.join(&name),
                 None => WorkspacePath::from_normalized(name.clone()),
@@ -114,9 +111,8 @@ pub(crate) fn list_dir(
 /// Symbolic links to directories are not descended; symbolic links to files
 /// inside the workspace are included. Unreadable entries are skipped.
 pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
-    let mut builder = walker(root, config);
-    builder.filter_entry(|entry| entry.depth() == 0 || entry.file_name() != GIT_DIR);
-    let mut files: Vec<WorkspacePath> = builder
+    let visibility = Arc::new(Visibility::new(root, config));
+    let mut files: Vec<WorkspacePath> = walker(root, visibility)
         .build()
         .flatten()
         .filter(|entry| entry.depth() > 0)
@@ -125,7 +121,7 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
             if !is_markdown_name(name) {
                 return None;
             }
-            if classify(root, &entry, name)? != EntryKind::Markdown {
+            if classify(root, entry.path(), entry.file_type()?, name)? != EntryKind::Markdown {
                 return None;
             }
             let relative = entry.path().strip_prefix(root).ok()?;
@@ -138,4 +134,86 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
         .collect();
     files.sort();
     files
+}
+
+/// Whether `path` would appear in the file tree: the path and every
+/// directory above it must be admitted by the visibility rules, and an
+/// existing entry must be one the tree shows. A path that does not exist yet
+/// is judged by the rules alone, as a file below directories.
+///
+/// A directory entry that is a symbolic link is never descended into by the
+/// tree, so nothing below one is listed.
+///
+/// # Errors
+///
+/// Returns [`WorkspaceError::Io`] when the file system cannot be inspected.
+pub(crate) fn is_listed(
+    root: &Path,
+    config: &WorkspaceConfig,
+    path: &WorkspacePath,
+) -> Result<bool, WorkspaceError> {
+    let visibility = Visibility::new(root, config);
+    let names: Vec<&str> = path.components().collect();
+    let mut current = root.to_path_buf();
+    let mut exists = true;
+    for (index, name) in names.iter().enumerate() {
+        let last = index + 1 == names.len();
+        let parent = current.clone();
+        current.push(name);
+        let mut is_dir = !last;
+        let mut aliases = Vec::new();
+        if exists {
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if !last && !metadata.is_dir() {
+                        return Ok(false);
+                    }
+                    is_dir = metadata.is_dir();
+                    aliases = other_names(&parent, name, &metadata);
+                    if last && classify(root, &current, metadata.file_type(), name).is_none() {
+                        return Ok(false);
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    exists = false;
+                }
+                Err(error) => return Err(WorkspaceError::from_io(shown(path), error)),
+            }
+        }
+        let listed = visibility.admits(&current, is_dir)
+            && aliases
+                .iter()
+                .all(|alias| visibility.admits(&parent.join(alias), is_dir));
+        if !listed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The other names under which `parent` holds the very entry `name` (case or
+/// Unicode-normalisation variants on a file system that equates them, hard
+/// links). The ignore rules must hold for each, or a differently spelled path
+/// would slip past them.
+fn other_names(parent: &Path, name: &str, metadata: &Metadata) -> Vec<OsString> {
+    let identity = file_id(metadata);
+    let Ok(children) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    children
+        .flatten()
+        .filter(|child| child.file_name() != name)
+        .filter(|child| match (identity, child.metadata()) {
+            (Some(wanted), Ok(found)) => file_id(&found) == Some(wanted),
+            // No file identities on this platform: fall back to the name.
+            (None, _) => child.file_name().to_string_lossy().to_lowercase() == name.to_lowercase(),
+            (Some(_), Err(_)) => false,
+        })
+        .map(|child| child.file_name())
+        .collect()
 }

@@ -56,6 +56,13 @@ pub enum WorkspaceError {
         /// The path as given.
         path: PathBuf,
     },
+    /// The file on disk no longer holds what the document was loaded from or
+    /// last saved as, or is gone; saving would overwrite someone else's work.
+    #[error("the file changed on disk: {}", path.display())]
+    DiskChanged {
+        /// The document's path.
+        path: PathBuf,
+    },
     /// The file is not valid UTF-8 text.
     #[error("cannot decode {}: {source}", path.display())]
     Decode {

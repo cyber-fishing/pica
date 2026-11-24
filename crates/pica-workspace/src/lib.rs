@@ -5,6 +5,7 @@
 //! See `docs/mcp-server.zh-CN.md` §2. This crate must never depend on `gpui`.
 
 mod atomic;
+mod disk;
 mod error;
 mod files;
 mod path;
@@ -13,7 +14,9 @@ mod sandbox;
 mod search;
 mod session;
 mod tree;
+mod visibility;
 
+pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use path::WorkspacePath;
 pub use search::{SearchHit, SearchQuery, SearchResults};

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use pica_editor::DocumentSession;
 
+use crate::disk::Fingerprint;
 use crate::path::WorkspacePath;
 
 /// Opaque handle to an open document.
@@ -42,6 +43,8 @@ pub(crate) struct OpenDocument {
     pub(crate) file_id: Option<FileId>,
     /// The shared editing session.
     pub(crate) session: DocumentSession,
+    /// What the file held when the document last matched it.
+    pub(crate) fingerprint: Fingerprint,
 }
 
 /// Open documents indexed by identity.

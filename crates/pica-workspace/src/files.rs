@@ -5,7 +5,7 @@
 //! an escape.
 
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
@@ -24,17 +24,42 @@ impl WorkspaceSession {
     ///
     /// # Errors
     ///
-    /// Returns [`WorkspaceError::AlreadyExists`] when the file exists and
-    /// `overwrite` is false, [`WorkspaceError::NotAFile`] when a directory is in
-    /// the way, [`WorkspaceError::DocumentOpen`] when a document is open for the
-    /// file, [`WorkspaceError::ReadOnly`] when overwriting a read-only file,
-    /// [`WorkspaceError::OutsideWorkspace`] or [`WorkspaceError::Io`].
+    /// The errors of [`WorkspaceSession::check_create`], except that
+    /// [`WorkspaceError::AlreadyExists`] is only returned when `overwrite` is
+    /// false, plus [`WorkspaceError::Io`].
     pub fn create_file(
         &mut self,
         path: &WorkspacePath,
         content: &str,
         overwrite: bool,
     ) -> Result<(), WorkspaceError> {
+        let real = self.creation_target(path, overwrite)?;
+        if let Some(parent) = real.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        }
+        write_atomic(&real, content.as_bytes())
+    }
+
+    /// Checks every precondition of [`WorkspaceSession::create_file`] without
+    /// `overwrite` and changes nothing: no directory is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::AlreadyExists`] when the file exists,
+    /// [`WorkspaceError::NotAFile`] when a directory is in the way,
+    /// [`WorkspaceError::DocumentOpen`] when a document is open for the file,
+    /// [`WorkspaceError::OutsideWorkspace`] or [`WorkspaceError::Io`].
+    pub fn check_create(&self, path: &WorkspacePath) -> Result<(), WorkspaceError> {
+        self.creation_target(path, false).map(|_| ())
+    }
+
+    /// The one implementation of the creation rules: the real path to write.
+    fn creation_target(
+        &self,
+        path: &WorkspacePath,
+        overwrite: bool,
+    ) -> Result<PathBuf, WorkspaceError> {
         let real = self.checked_real(path)?;
         match std::fs::metadata(&real) {
             Ok(meta) => {
@@ -55,11 +80,7 @@ impl WorkspaceSession {
             }
             Err(error) => return Err(WorkspaceError::from_io(shown(path), error)),
         }
-        if let Some(parent) = real.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
-        }
-        write_atomic(&real, content.as_bytes())
+        Ok(real)
     }
 
     /// Creates a directory and any missing parents.
@@ -86,10 +107,8 @@ impl WorkspaceSession {
     ///
     /// # Errors
     ///
-    /// Returns [`WorkspaceError::NotFound`] when `from` is missing,
-    /// [`WorkspaceError::AlreadyExists`] when `to` exists (a case-only rename of
-    /// the same entry excepted), [`WorkspaceError::InvalidPath`] when moving a
-    /// directory into itself or [`WorkspaceError::OutsideWorkspace`].
+    /// The errors of [`WorkspaceSession::check_rename`], plus
+    /// [`WorkspaceError::Io`].
     ///
     /// [`DocumentId`]: crate::DocumentId
     pub fn rename(
@@ -97,52 +116,28 @@ impl WorkspaceSession {
         from: &WorkspacePath,
         to: &WorkspacePath,
     ) -> Result<(), WorkspaceError> {
-        if from == to {
-            return Err(WorkspaceError::AlreadyExists { path: shown(to) });
-        }
-        if to.rebase(from, from).is_some() {
-            return Err(WorkspaceError::InvalidPath {
-                path: shown(to),
-                reason: "cannot move a path into itself",
-            });
-        }
-        let (from_abs, to_abs) = (self.checked_entry(from)?, self.checked_entry(to)?);
-        let from_meta = std::fs::symlink_metadata(&from_abs)
-            .map_err(|error| WorkspaceError::from_io(shown(from), error))?;
-        match std::fs::symlink_metadata(&to_abs) {
-            Ok(to_meta) => {
-                if !same_entry(&from_abs, &from_meta, &to_abs, &to_meta) {
-                    return Err(WorkspaceError::AlreadyExists { path: shown(to) });
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(WorkspaceError::from_io(shown(to), error)),
-        }
-        let new_parent = to_abs.parent().ok_or_else(|| WorkspaceError::InvalidPath {
-            path: shown(to),
-            reason: "path has no parent directory",
-        })?;
+        let plan = self.rename_plan(from, to)?;
         // Parents first: the moved link's target is resolved from the new
         // location, which must exist. Empty directories inside the root are the
         // only side effect of a refused move.
-        std::fs::create_dir_all(new_parent)
+        std::fs::create_dir_all(&plan.new_parent)
             .map_err(|error| WorkspaceError::from_io(shown(to), error))?;
         // A moved symlink leaves its target where it is; only real moves shift
         // the canonical paths of open documents.
-        let is_link = from_meta.file_type().is_symlink();
+        let is_link = plan.from_meta.file_type().is_symlink();
         if is_link {
-            sandbox::check_moved_link(&self.root, &from_abs, new_parent, &shown(to))?;
+            sandbox::check_moved_link(&self.root, &plan.from_abs, &plan.new_parent, &shown(to))?;
         }
         let from_real = if is_link {
             None
         } else {
-            std::fs::canonicalize(&from_abs).ok()
+            std::fs::canonicalize(&plan.from_abs).ok()
         };
-        std::fs::rename(&from_abs, &to_abs)
+        std::fs::rename(&plan.from_abs, &plan.to_abs)
             .map_err(|error| WorkspaceError::from_io(shown(from), error))?;
         let to_real = from_real
             .as_ref()
-            .and_then(|_| std::fs::canonicalize(&to_abs).ok());
+            .and_then(|_| std::fs::canonicalize(&plan.to_abs).ok());
         for id in self.registry.ids() {
             let Some(open) = self.registry.get(id) else {
                 continue;
@@ -164,6 +159,80 @@ impl WorkspaceSession {
         }
         Ok(())
     }
+
+    /// Checks the preconditions of [`WorkspaceSession::rename`] and changes
+    /// nothing: no directory is created. The one check that needs the new
+    /// parent directory to exist (that a moved symbolic link still points
+    /// inside the root) is made by `rename` itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::NotFound`] when `from` is missing,
+    /// [`WorkspaceError::AlreadyExists`] when `to` exists (a case-only rename of
+    /// the same entry excepted), [`WorkspaceError::InvalidPath`] when moving a
+    /// directory into itself, [`WorkspaceError::OutsideWorkspace`] or
+    /// [`WorkspaceError::Io`].
+    pub fn check_rename(
+        &self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<(), WorkspaceError> {
+        let plan = self.rename_plan(from, to)?;
+        if plan.from_meta.file_type().is_symlink() && plan.new_parent.is_dir() {
+            sandbox::check_moved_link(&self.root, &plan.from_abs, &plan.new_parent, &shown(to))?;
+        }
+        Ok(())
+    }
+
+    /// The one implementation of the rename rules that need no side effect.
+    fn rename_plan(
+        &self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<RenamePlan, WorkspaceError> {
+        if from == to {
+            return Err(WorkspaceError::AlreadyExists { path: shown(to) });
+        }
+        if to.rebase(from, from).is_some() {
+            return Err(WorkspaceError::InvalidPath {
+                path: shown(to),
+                reason: "cannot move a path into itself",
+            });
+        }
+        let (from_abs, to_abs) = (self.checked_entry(from)?, self.checked_entry(to)?);
+        let from_meta = std::fs::symlink_metadata(&from_abs)
+            .map_err(|error| WorkspaceError::from_io(shown(from), error))?;
+        match std::fs::symlink_metadata(&to_abs) {
+            Ok(to_meta) => {
+                if !same_entry(&from_abs, &from_meta, &to_abs, &to_meta) {
+                    return Err(WorkspaceError::AlreadyExists { path: shown(to) });
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(WorkspaceError::from_io(shown(to), error)),
+        }
+        let new_parent = to_abs
+            .parent()
+            .ok_or_else(|| WorkspaceError::InvalidPath {
+                path: shown(to),
+                reason: "path has no parent directory",
+            })?
+            .to_path_buf();
+        Ok(RenamePlan {
+            from_abs,
+            to_abs,
+            from_meta,
+            new_parent,
+        })
+    }
+}
+
+/// What a rename that passed the side-effect free checks will do.
+struct RenamePlan {
+    from_abs: PathBuf,
+    to_abs: PathBuf,
+    from_meta: Metadata,
+    new_parent: PathBuf,
 }
 
 /// Whether `to` is the very directory entry `from`, spelled differently (a
