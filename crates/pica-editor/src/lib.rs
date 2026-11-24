@@ -5,6 +5,7 @@
 //! See `docs/architecture.zh-CN.md` §3, §6, §7 and §8.3. This crate must never
 //! depend on `gpui`.
 
+mod display_map;
 mod find;
 mod height;
 mod pane;
@@ -15,6 +16,9 @@ mod session;
 mod sync;
 mod table;
 
+pub use display_map::{
+    Direction, DisplayMap, DisplayMapError, DisplayOffset, DisplayPoint, Fold, FoldKind, caret_step,
+};
 pub use find::{FindError, FindOptions, FindState};
 pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
 pub use pane::{PaneId, PaneState};
