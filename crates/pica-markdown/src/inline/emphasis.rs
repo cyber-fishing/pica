@@ -1,0 +1,312 @@
+//! Delimiter runs and the emphasis algorithm (CommonMark §6.2 and the
+//! appendix "An algorithm for parsing nested emphasis and links"), extended to
+//! GFM strikethrough and Pica superscript/subscript.
+//!
+//! Delimiter runs live in an arena addressed by index and form a doubly
+//! linked stack, so removing delimiters is `O(1)` and the search for
+//! openers is bounded by the `openers_bottom` table, which keeps the whole
+//! pass close to linear even on pathological input.
+
+use super::Parser;
+use super::chars::{char_at, char_before, is_unicode_punctuation, is_unicode_whitespace};
+use super::span::Span;
+use crate::syntax_kind::SyntaxKind;
+
+/// One run of delimiter characters that may still open or close emphasis.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Delim {
+    ch: u8,
+    /// The part of the run that has not been matched yet. Openers give up
+    /// bytes from the end, closers from the start.
+    start: usize,
+    end: usize,
+    /// The length of the whole run when it was scanned.
+    orig_len: usize,
+    can_open: bool,
+    can_close: bool,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// The delimiter stack.
+#[derive(Debug, Default)]
+pub(super) struct DelimStack {
+    items: Vec<Delim>,
+    top: Option<usize>,
+}
+
+impl DelimStack {
+    /// The topmost delimiter, which a new bracket remembers.
+    pub fn top(&self) -> Option<usize> {
+        self.top
+    }
+
+    fn get(&self, index: usize) -> Option<Delim> {
+        self.items.get(index).copied()
+    }
+
+    fn push(&mut self, mut delim: Delim) {
+        delim.prev = self.top;
+        delim.next = None;
+        let index = self.items.len();
+        if let Some(top) = self.top.and_then(|top| self.items.get_mut(top)) {
+            top.next = Some(index);
+        }
+        self.items.push(delim);
+        self.top = Some(index);
+    }
+
+    /// Unlinks a delimiter from the stack.
+    fn remove(&mut self, index: usize) {
+        let Some(delim) = self.get(index) else {
+            return;
+        };
+        if let Some(prev) = delim.prev.and_then(|prev| self.items.get_mut(prev)) {
+            prev.next = delim.next;
+        }
+        if let Some(next) = delim.next.and_then(|next| self.items.get_mut(next)) {
+            next.prev = delim.prev;
+        }
+        if self.top == Some(index) {
+            self.top = delim.prev;
+        }
+    }
+}
+
+/// The number of `openers_bottom` buckets.
+const BUCKETS: usize = 17;
+
+impl Parser<'_> {
+    /// Scans a run of `ch` at the cursor and records it as a delimiter when it
+    /// can open or close; other runs stay plain text.
+    pub(super) fn delimiter_run(&mut self, ch: u8) {
+        let start = self.pos;
+        let mut end = start;
+        while self.bytes.get(end) == Some(&ch) {
+            end += 1;
+        }
+        self.pos = end;
+        let len = end - start;
+        if !self.run_allowed(ch, len) {
+            return;
+        }
+        let before = char_before(self.text, start);
+        let after = char_at(self.text, end);
+        let before_ws = before.is_none_or(is_unicode_whitespace);
+        let after_ws = after.is_none_or(is_unicode_whitespace);
+        let before_punct = before.is_some_and(is_unicode_punctuation);
+        let after_punct = after.is_some_and(is_unicode_punctuation);
+        let left = !after_ws && (!after_punct || before_ws || before_punct);
+        let right = !before_ws && (!before_punct || after_ws || after_punct);
+        let (can_open, can_close) = if ch == b'_' {
+            (
+                left && (!right || before_punct),
+                right && (!left || after_punct),
+            )
+        } else {
+            (left, right)
+        };
+        if can_open || can_close {
+            self.delims.push(Delim {
+                ch,
+                start,
+                end,
+                orig_len: len,
+                can_open,
+                can_close,
+                prev: None,
+                next: None,
+            });
+        }
+    }
+
+    /// Returns `true` when a run of `len` characters `ch` can be a delimiter
+    /// under the enabled extensions.
+    fn run_allowed(&self, ch: u8, len: usize) -> bool {
+        let dialect = self.dialect;
+        match ch {
+            b'*' | b'_' => true,
+            b'~' => match len {
+                1 => dialect.strikethrough || dialect.superscript_subscript,
+                2 => dialect.strikethrough,
+                _ => false,
+            },
+            b'^' => len == 1 && dialect.superscript_subscript,
+            _ => false,
+        }
+    }
+
+    /// The kind of node that a matched pair of `ch` delimiters, `len` bytes
+    /// each, produces.
+    fn pair_kind(&self, ch: u8, len: usize) -> SyntaxKind {
+        match ch {
+            b'~' if len == 1 && self.dialect.superscript_subscript => SyntaxKind::Subscript,
+            b'~' => SyntaxKind::Strikethrough,
+            b'^' => SyntaxKind::Superscript,
+            _ if len == 1 => SyntaxKind::Emphasis,
+            _ => SyntaxKind::Strong,
+        }
+    }
+
+    /// Returns `true` when `opener` and `closer` may pair up.
+    fn can_pair(&mut self, opener: Delim, closer: Delim) -> bool {
+        if opener.ch != closer.ch || !opener.can_open {
+            return false;
+        }
+        match closer.ch {
+            b'*' | b'_' => {
+                let odd = (closer.can_open || opener.can_close)
+                    && closer.orig_len % 3 != 0
+                    && (opener.orig_len + closer.orig_len) % 3 == 0;
+                !odd
+            }
+            b'~' => {
+                opener.orig_len == closer.orig_len
+                    && (closer.orig_len == 2
+                        || !self.dialect.superscript_subscript
+                        || !self.has_whitespace(opener.end, closer.start))
+            }
+            _ => !self.has_whitespace(opener.end, closer.start),
+        }
+    }
+
+    /// Returns `true` when `text[from..to]` contains Unicode whitespace.
+    /// Super- and subscripts may not contain any.
+    fn has_whitespace(&mut self, from: usize, to: usize) -> bool {
+        let text = self.text;
+        let counts = self.whitespace_counts.get_or_insert_with(|| {
+            // `counts[i]` is the number of whitespace characters before byte
+            // `i`; only character boundaries are ever queried.
+            let mut counts = vec![0_u32; text.len() + 1];
+            let mut seen = 0_u32;
+            for (index, c) in text.char_indices() {
+                if let Some(slot) = counts.get_mut(index) {
+                    *slot = seen;
+                }
+                if is_unicode_whitespace(c) {
+                    seen += 1;
+                }
+            }
+            if let Some(slot) = counts.get_mut(text.len()) {
+                *slot = seen;
+            }
+            counts
+        });
+        match (counts.get(from), counts.get(to)) {
+            (Some(a), Some(b)) => b > a,
+            _ => true,
+        }
+    }
+
+    /// Runs the emphasis algorithm over the delimiters above `bottom`, then
+    /// discards them all (they stay literal text).
+    pub(super) fn process_emphasis(&mut self, bottom: Option<usize>) {
+        let mut openers_bottom = [bottom; BUCKETS];
+        // The first closer candidate is the lowest delimiter above `bottom`.
+        let mut closer = self.delims.top;
+        while let Some(current) = closer {
+            match self.delims.get(current) {
+                Some(delim) if delim.prev != bottom => closer = delim.prev,
+                _ => break,
+            }
+        }
+        while let Some(closer_index) = closer {
+            let Some(closer_delim) = self.delims.get(closer_index) else {
+                break;
+            };
+            if !closer_delim.can_close {
+                closer = closer_delim.next;
+                continue;
+            }
+            let bucket = bucket_of(&closer_delim);
+            let bound = openers_bottom.get(bucket).copied().flatten();
+            let mut opener = closer_delim.prev;
+            let mut found = None;
+            while let Some(candidate) = opener {
+                if Some(candidate) == bottom || Some(candidate) == bound {
+                    break;
+                }
+                let Some(delim) = self.delims.get(candidate) else {
+                    break;
+                };
+                if self.can_pair(delim, closer_delim) {
+                    found = Some(candidate);
+                    break;
+                }
+                opener = delim.prev;
+            }
+            let Some(opener_index) = found else {
+                if let Some(slot) = openers_bottom.get_mut(bucket) {
+                    *slot = closer_delim.prev;
+                }
+                closer = closer_delim.next;
+                if !closer_delim.can_open {
+                    self.delims.remove(closer_index);
+                }
+                continue;
+            };
+            closer = self.pair_up(opener_index, closer_index);
+        }
+        // Every remaining delimiter above `bottom` is literal text.
+        self.delims.top = bottom;
+        if let Some(bottom) = bottom.and_then(|index| self.delims.items.get_mut(index)) {
+            bottom.next = None;
+        }
+    }
+
+    /// Matches `opener` with `closer`, records the span and returns the
+    /// delimiter at which the closer search continues.
+    fn pair_up(&mut self, opener_index: usize, closer_index: usize) -> Option<usize> {
+        let (Some(mut opener), Some(mut closer)) =
+            (self.delims.get(opener_index), self.delims.get(closer_index))
+        else {
+            return None;
+        };
+        let use_len = match closer.ch {
+            b'*' | b'_' if closer.end - closer.start >= 2 && opener.end - opener.start >= 2 => 2,
+            b'~' => closer.end - closer.start,
+            _ => 1,
+        };
+        let open_start = opener.end - use_len;
+        let close_end = closer.start + use_len;
+        self.spans.push(Span::emphasis(
+            self.pair_kind(closer.ch, use_len),
+            open_start,
+            opener.end,
+            closer.start,
+            close_end,
+        ));
+        opener.end = open_start;
+        closer.start = close_end;
+        let next = closer.next;
+        // Delimiters between the two can no longer match anything.
+        opener.next = Some(closer_index);
+        closer.prev = Some(opener_index);
+        if let Some(slot) = self.delims.items.get_mut(opener_index) {
+            *slot = opener;
+        }
+        if let Some(slot) = self.delims.items.get_mut(closer_index) {
+            *slot = closer;
+        }
+        if opener.end == opener.start {
+            self.delims.remove(opener_index);
+        }
+        if closer.end == closer.start {
+            self.delims.remove(closer_index);
+            return next;
+        }
+        Some(closer_index)
+    }
+}
+
+/// The `openers_bottom` bucket of a closer: openers that cannot match it
+/// for the same reason can be skipped together.
+fn bucket_of(closer: &Delim) -> usize {
+    let open = usize::from(closer.can_open);
+    match closer.ch {
+        b'*' => open * 3 + closer.orig_len % 3,
+        b'_' => 6 + open * 3 + closer.orig_len % 3,
+        b'~' => 12 + (closer.orig_len.min(2) - 1) * 2 + open,
+        _ => 16,
+    }
+}
