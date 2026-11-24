@@ -1,0 +1,505 @@
+//! Workbench tests on gpui's test platform: opening a folder, tabs, outline,
+//! search, find and replace, saving and closing.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "clippy's allow-*-in-tests covers `#[cfg(test)]` modules, not integration test crates"
+)]
+
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
+use pica_editor::{FindOptions, ProjectionPolicy};
+use pica_ui::keymap::Save;
+use pica_ui::sidebar::search::DEBOUNCE;
+use pica_ui::sidebar::{SearchRow, SidebarPanel};
+use pica_ui::{Theme, WorkbenchView};
+use pica_workspace::DocumentId;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    view: Entity<WorkbenchView>,
+}
+
+const ALPHA: &str = "# Alpha\n\nHello 世界 world\n\n## Beta\n";
+const NOTES_B: &str = "# 笔记\n\n搜索词 here and 搜索词 again\n";
+const FOO: &str = "foo bar foo baz foo\n";
+
+fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(dir.path().join("notes")).expect("dir");
+    std::fs::write(dir.path().join("a.md"), ALPHA).expect("a");
+    std::fs::write(dir.path().join("notes/b.md"), NOTES_B).expect("b");
+    std::fs::write(dir.path().join("c.md"), FOO).expect("c");
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::keymap::install(cx);
+    });
+    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    visual.simulate_resize(size(px(1000.0), px(700.0)));
+    let root = dir.path().to_path_buf();
+    view.update_in(visual, |view, window, cx| {
+        view.open_folder(&root, window, cx).expect("open folder");
+    });
+    visual.run_until_parked();
+    (Fixture { dir, view }, visual)
+}
+
+fn names(fx: &Fixture, cx: &mut VisualTestContext) -> Vec<String> {
+    let files = fx
+        .view
+        .read_with(cx, |v, _| v.files().cloned())
+        .expect("files");
+    files.read_with(cx, |f, _| {
+        f.rows().iter().map(|r| r.entry.name.clone()).collect()
+    })
+}
+
+fn click_file(fx: &Fixture, cx: &mut VisualTestContext, name: &str) {
+    let files = fx
+        .view
+        .read_with(cx, |v, _| v.files().cloned())
+        .expect("files");
+    let index = files
+        .read_with(cx, |f, _| {
+            f.rows().iter().position(|r| r.entry.name == name)
+        })
+        .expect("row");
+    files.update(cx, |f, cx| f.click_row(index, cx));
+    cx.run_until_parked();
+}
+
+fn open_doc(fx: &Fixture, cx: &mut VisualTestContext, name: &str) -> DocumentId {
+    click_file(fx, cx, name);
+    fx.view
+        .read_with(cx, |v, _| v.active_document())
+        .expect("active document")
+}
+
+fn model(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::WorkspaceModel> {
+    fx.view
+        .read_with(cx, |v, _| v.model().cloned())
+        .expect("model")
+}
+
+fn text(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> String {
+    model(fx, cx)
+        .read_with(cx, |m, _| {
+            m.document(doc).map(|d| {
+                d.text()
+                    .slice(d.text().end().min(BufferOffset::ZERO)..d.text().end())
+                    .into_owned()
+            })
+        })
+        .expect("document")
+}
+
+fn insert(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId, at: usize, s: &str) {
+    let pane = fx
+        .view
+        .read_with(cx, |v, cx| v.editor(doc).map(|e| e.read(cx).pane_id()))
+        .expect("editor");
+    let at = BufferOffset::new(at);
+    model(fx, cx).update(cx, |m, cx| {
+        m.update_document(doc, cx, |d| {
+            let tx = Transaction::new(vec![TextEdit::replace(at..at, s)]);
+            d.commit(Some(pane), &tx, None, Timestamp::from_millis(1))
+                .expect("commit");
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn dirty(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> bool {
+    model(fx, cx).read_with(cx, |m, _| m.document(doc).is_some_and(|d| d.is_dirty()))
+}
+
+#[gpui::test]
+fn opening_a_folder_lists_its_files(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+    assert!(fx.view.read_with(cx, |v, _| v.tabs().is_empty()));
+    assert_eq!(
+        fx.view.read_with(cx, |v, _| v.panel()),
+        Some(SidebarPanel::Files)
+    );
+}
+
+#[gpui::test]
+fn directories_expand_on_click(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    assert_eq!(names(&fx, cx), ["notes", "b.md", "a.md", "c.md"]);
+    click_file(&fx, cx, "notes");
+    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+}
+
+#[gpui::test]
+fn clicking_a_file_opens_one_tab_and_one_editor(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    assert_eq!(fx.view.read_with(cx, |v, _| v.tabs().to_vec()), [doc]);
+    assert!(fx.view.read_with(cx, |v, _| v.active_editor().is_some()));
+    let again = open_doc(&fx, cx, "a.md");
+    assert_eq!(again, doc);
+    assert_eq!(fx.view.read_with(cx, |v, _| v.tabs().len()), 1);
+    let other = open_doc(&fx, cx, "c.md");
+    assert_ne!(other, doc);
+    assert_eq!(fx.view.read_with(cx, |v, _| v.tabs().len()), 2);
+    assert_eq!(
+        fx.view.read_with(cx, |v, _| v.active_document()),
+        Some(other)
+    );
+}
+
+#[gpui::test]
+fn closing_the_active_tab_activates_its_neighbour(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let a = open_doc(&fx, cx, "a.md");
+    let c = open_doc(&fx, cx, "c.md");
+    fx.view
+        .update_in(cx, |v, window, cx| v.close_active_tab(window, cx));
+    cx.run_until_parked();
+    assert_eq!(fx.view.read_with(cx, |v, _| v.active_document()), Some(a));
+    assert!(model(&fx, cx).read_with(cx, |m, _| m.document(c).is_none()));
+    fx.view
+        .update_in(cx, |v, window, cx| v.close_active_tab(window, cx));
+    cx.run_until_parked();
+    assert_eq!(fx.view.read_with(cx, |v, _| v.active_document()), None);
+}
+
+#[gpui::test]
+fn the_outline_lists_headings_and_follows_edits(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    let outline = fx
+        .view
+        .read_with(cx, |v, _| v.outline().cloned())
+        .expect("outline");
+    let titles = |cx: &mut VisualTestContext| -> Vec<String> {
+        outline.read_with(cx, |o, _| {
+            o.rows().iter().map(|r| r.title.clone()).collect()
+        })
+    };
+    assert_eq!(titles(cx), ["Alpha", "Beta"]);
+    insert(&fx, cx, doc, ALPHA.len(), "\n### Gamma\n");
+    assert_eq!(titles(cx), ["Alpha", "Beta", "Gamma"]);
+
+    outline.update(cx, |o, cx| o.click_row(1, cx));
+    cx.run_until_parked();
+    let head = fx
+        .view
+        .read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|e| e.read(cx).selections(cx).primary().head)
+        })
+        .expect("editor");
+    assert_eq!(head.get(), ALPHA.find("Beta").expect("Beta"));
+}
+
+#[gpui::test]
+fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let search = fx
+        .view
+        .read_with(cx, |v, _| v.search().cloned())
+        .expect("search");
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Search, window, cx)
+    });
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    field.update(cx, |f, cx| f.set_text("搜索词", cx));
+    // Nothing runs before the debounce has elapsed.
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
+    cx.executor().advance_clock(DEBOUNCE);
+    cx.run_until_parked();
+    let rows = search.read_with(cx, |s, _| s.rows().to_vec());
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(matches!(&rows[0], SearchRow::File { count: 2, .. }));
+    assert_eq!(
+        search.read_with(cx, |s, _| s.summary().to_owned()),
+        "2 results in 1 files"
+    );
+
+    let SearchRow::Hit { range, .. } = rows[2].clone() else {
+        panic!("a hit row");
+    };
+    search.update(cx, |s, cx| s.click_row(2, cx));
+    cx.run_until_parked();
+    let doc = fx
+        .view
+        .read_with(cx, |v, _| v.active_document())
+        .expect("opened");
+    let selected = fx
+        .view
+        .read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|e| e.read(cx).selections(cx).primary().range())
+        })
+        .expect("editor");
+    assert_eq!(selected, range);
+    let name = model(&fx, cx).read_with(cx, |m, _| {
+        m.session()
+            .document_path(doc)
+            .map(|p| p.as_str().to_owned())
+    });
+    assert_eq!(name.as_deref(), Some("notes/b.md"));
+    let picked = model(&fx, cx).read_with(cx, |m, _| {
+        m.document(doc)
+            .map(|d| d.text().slice(selected.clone()).into_owned())
+    });
+    assert_eq!(picked.as_deref(), Some("搜索词"));
+}
+
+#[gpui::test]
+fn an_invalid_regex_is_reported_not_run(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let search = fx
+        .view
+        .read_with(cx, |v, _| v.search().cloned())
+        .expect("search");
+    search.update(cx, |s, cx| {
+        s.set_options(
+            FindOptions {
+                regex: true,
+                ..FindOptions::default()
+            },
+            cx,
+        );
+        s.field().update(cx, |f, cx| f.set_text("(", cx));
+        s.run(cx);
+    });
+    assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
+    let summary = search.read_with(cx, |s, _| s.summary().to_owned());
+    assert!(summary.contains("invalid"), "{summary}");
+}
+
+fn find_setup(fx: &Fixture, cx: &mut VisualTestContext) -> (DocumentId, Entity<pica_ui::FindBar>) {
+    let doc = open_doc(fx, cx, "c.md");
+    fx.view
+        .update_in(cx, |v, window, cx| v.show_find(window, cx));
+    assert!(fx.view.read_with(cx, |v, _| v.find_visible()));
+    let bar = fx
+        .view
+        .read_with(cx, |v, _| v.find_bar().cloned())
+        .expect("bar");
+    (doc, bar)
+}
+
+fn selection_of(fx: &Fixture, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
+    let range = fx
+        .view
+        .read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|e| e.read(cx).selections(cx).primary().range())
+        })
+        .expect("editor");
+    range.start.get()..range.end.get()
+}
+
+#[gpui::test]
+fn find_next_and_previous_move_the_selection(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let (_, bar) = find_setup(&fx, cx);
+    let query = bar.read_with(cx, |b, _| b.query_field().clone());
+    query.update(cx, |f, cx| f.set_text("foo", cx));
+    cx.run_until_parked();
+    assert_eq!(selection_of(&fx, cx), 0..3);
+    assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)), (3, Some(1)));
+    bar.update(cx, |b, cx| b.next(cx));
+    assert_eq!(selection_of(&fx, cx), 8..11);
+    bar.update(cx, |b, cx| b.next(cx));
+    assert_eq!(selection_of(&fx, cx), 16..19);
+    bar.update(cx, |b, cx| b.next(cx));
+    assert_eq!(selection_of(&fx, cx), 0..3, "wraps around");
+    bar.update(cx, |b, cx| b.previous(cx));
+    assert_eq!(selection_of(&fx, cx), 16..19);
+    bar.update(cx, |b, cx| b.previous(cx));
+    assert_eq!(selection_of(&fx, cx), 8..11);
+    assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)), (3, Some(2)));
+}
+
+#[gpui::test]
+fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let (doc, bar) = find_setup(&fx, cx);
+    let query = bar.read_with(cx, |b, _| b.query_field().clone());
+    let replacement = bar.read_with(cx, |b, _| b.replacement_field().clone());
+    query.update(cx, |f, cx| f.set_text("foo", cx));
+    replacement.update(cx, |f, cx| f.set_text("quux", cx));
+    cx.run_until_parked();
+
+    bar.update(cx, |b, cx| b.replace(cx));
+    assert_eq!(text(&fx, cx, doc), "quux bar foo baz foo\n");
+
+    bar.update(cx, |b, cx| b.replace_all(cx));
+    assert_eq!(text(&fx, cx, doc), "quux bar quux baz quux\n");
+    assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)).0, 0);
+
+    let pane = fx
+        .view
+        .read_with(cx, |v, cx| v.editor(doc).map(|e| e.read(cx).pane_id()))
+        .expect("pane");
+    model(&fx, cx).update(cx, |m, cx| {
+        m.update_document(doc, cx, |d| d.undo(Some(pane)).expect("undo"));
+    });
+    assert_eq!(
+        text(&fx, cx, doc),
+        "quux bar foo baz foo\n",
+        "one undo reverts all"
+    );
+}
+
+#[gpui::test]
+fn saving_writes_the_file_and_clears_the_dirty_marker(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, doc, 0, "new ");
+    assert!(dirty(&fx, cx, doc));
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    assert!(!dirty(&fx, cx, doc));
+    let disk = std::fs::read_to_string(fx.dir.path().join("c.md")).expect("read");
+    assert_eq!(disk, "new foo bar foo baz foo\n");
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    assert!(status.read_with(cx, |s, _| s.notice().is_none()));
+}
+
+#[gpui::test]
+fn saving_after_an_external_change_shows_a_notice_and_keeps_both(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, doc, 0, "mine ");
+    let external = "changed elsewhere, quite differently\n";
+    std::fs::write(fx.dir.path().join("c.md"), external).expect("external write");
+    cx.dispatch_action(Save);
+    cx.run_until_parked();
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    let notice = status
+        .read_with(cx, |s, _| s.notice().map(str::to_owned))
+        .expect("notice");
+    assert!(notice.contains("changed on disk"), "{notice}");
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("read"),
+        external
+    );
+    assert!(dirty(&fx, cx, doc));
+    assert!(text(&fx, cx, doc).starts_with("mine "));
+}
+
+#[gpui::test]
+fn closing_a_dirty_tab_asks_first(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, doc, 0, "x");
+    fx.view
+        .update_in(cx, |v, window, cx| v.close_tab(doc, window, cx));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(fx.view.read_with(cx, |v, _| v.tabs().len()), 1);
+
+    fx.view
+        .update_in(cx, |v, window, cx| v.close_tab(doc, window, cx));
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |v, _| v.tabs().is_empty()));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("read"),
+        "x".to_owned() + FOO
+    );
+}
+
+#[gpui::test]
+fn discarding_a_dirty_tab_leaves_the_disk_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, doc, 0, "x");
+    fx.view
+        .update_in(cx, |v, window, cx| v.close_tab(doc, window, cx));
+    cx.simulate_prompt_answer("Don't Save");
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |v, _| v.tabs().is_empty()));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("read"),
+        FOO
+    );
+}
+
+#[gpui::test]
+fn the_status_bar_shows_caret_position_diagnostics_and_toggles_the_projection(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    click_file(&fx, cx, "b.md");
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    let editor = fx
+        .view
+        .read_with(cx, |v, _| v.active_editor().cloned())
+        .expect("editor");
+    // "# 笔记\n\n搜索词 here": put the caret after "搜索词 h".
+    let offset = NOTES_B.find("here").expect("here") + 1;
+    editor.update(cx, |e, cx| {
+        e.set_selections(
+            pica_buffer::SelectionSet::caret(BufferOffset::new(offset)),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let position = status
+        .read_with(cx, |s, cx| s.position(cx))
+        .expect("position");
+    assert_eq!((position.line, position.column), (3, 6));
+    assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
+
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.projection(cx)),
+        ProjectionPolicy::LiveWysiwyg
+    );
+    status.update(cx, |s, cx| s.toggle_projection(cx));
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.projection(cx)),
+        ProjectionPolicy::RawSource
+    );
+}
+
+#[gpui::test]
+fn the_workbench_starts_empty_and_refuses_files_without_a_folder(cx: &mut TestAppContext) {
+    cx.update(|cx| Theme::light().install(cx));
+    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    assert!(view.read_with(visual, |v, _| v.model().is_none()));
+    let result = view.update_in(visual, |v, window, cx| {
+        v.open_file_named("a.md", window, cx)
+    });
+    assert!(result.is_err());
+}
+
+#[gpui::test]
+fn the_search_field_takes_typed_and_composed_text(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Search, window, cx)
+    });
+    cx.run_until_parked();
+    let search = fx
+        .view
+        .read_with(cx, |v, _| v.search().cloned())
+        .expect("search");
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    cx.simulate_input("搜索");
+    cx.simulate_input("词");
+    assert_eq!(field.read_with(cx, |f, _| f.text().to_owned()), "搜索词");
+    cx.executor().advance_clock(DEBOUNCE);
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.rows().len()), 3);
+}
