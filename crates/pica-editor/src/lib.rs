@@ -11,6 +11,7 @@ mod find;
 mod height;
 mod pane;
 mod pixels;
+mod presentation;
 mod projection;
 mod scroll;
 mod session;
@@ -24,6 +25,10 @@ pub use find::{FindError, FindOptions, FindState};
 pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
 pub use pane::{PaneId, PaneState};
 pub use pixels::Pixels;
+pub use presentation::{
+    BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle,
+    present_block,
+};
 pub use projection::ProjectionPolicy;
 pub use scroll::ScrollAnchor;
 pub use session::{DocumentChange, DocumentSession, SessionError};

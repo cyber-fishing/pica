@@ -271,6 +271,7 @@ version = "0.1.0"
 name = "pica-editor"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "pica-buffer",
  "pica-markdown",
  "proptest",

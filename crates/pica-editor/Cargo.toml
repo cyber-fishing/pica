@@ -8,6 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+bitflags.workspace = true
 pica-buffer.workspace = true
 pica-markdown.workspace = true
 regex.workspace = true
