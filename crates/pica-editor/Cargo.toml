@@ -8,6 +8,13 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+pica-buffer.workspace = true
+pica-markdown.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true
