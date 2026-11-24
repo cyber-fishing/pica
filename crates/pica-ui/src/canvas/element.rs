@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window,
-    point, px, relative, size,
+    InspectorElementId, LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, point, px,
+    relative, size,
 };
 use pica_buffer::BufferOffset;
 use pica_editor::ScrollbarMetrics;
@@ -123,14 +123,6 @@ impl EditorCanvasElement {
     #[must_use]
     pub fn new(view: Entity<EditorView>) -> Self {
         Self { view }
-    }
-}
-
-impl IntoElement for EditorCanvasElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

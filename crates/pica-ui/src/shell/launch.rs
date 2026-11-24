@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Application, Bounds, Global, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Global, WindowBounds, WindowOptions, px, size};
 use pica_settings::SettingsStore;
 
 use super::{ShellError, WorkbenchView};
@@ -142,13 +142,13 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let target = resolve_target(arg)?;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
-    Application::new().run(move |cx: &mut App| {
+    gpui_kit::application().run(move |cx: &mut App| {
         SettingsManager::install(store, cx);
         keymap::install(cx);
         // The workbench handles `Quit` itself (it asks about unsaved work);
         // this is the fallback when no workbench has focus.
         cx.on_action(|_: &keymap::Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }

@@ -8,10 +8,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    App, AppContext, Application, Bounds, Focusable, KeyBinding, WindowBounds, WindowOptions, px,
-    size,
-};
+use gpui::{App, AppContext, Bounds, Focusable, KeyBinding, WindowBounds, WindowOptions, px, size};
 use pica_editor::ProjectionPolicy;
 use pica_ui::{EditorView, Theme, WorkspaceModel};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
@@ -163,12 +160,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dark = std::env::var("PICA_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("dark"));
     let source = std::env::var("PICA_MODE").is_ok_and(|v| v.eq_ignore_ascii_case("source"));
 
-    Application::new().run(move |cx: &mut App| {
+    gpui_kit::application().run(move |cx: &mut App| {
         if dark { Theme::dark() } else { Theme::light() }.install(cx);
         pica_ui::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -191,7 +188,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     view.set_projection(ProjectionPolicy::RawSource, cx)
                 });
             }
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             cx.subscribe(&view, |_, event: &pica_ui::EditorEvent, _| {
                 if let pica_ui::EditorEvent::LinkActivated { destination } = event {
                     eprintln!("link activated: {destination}");

@@ -1,6 +1,6 @@
 //! Mouse and scroll handling.
 
-use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, Window, px};
+use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, Window, px};
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
@@ -26,7 +26,7 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if self.begin_scrollbar_drag(event, cx) {
             return;
         }
@@ -241,7 +241,7 @@ impl EditorView {
 
     pub(crate) fn on_scroll(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {

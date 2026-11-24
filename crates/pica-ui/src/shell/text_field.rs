@@ -90,8 +90,8 @@ impl TextField {
     }
 
     /// Moves keyboard focus to the field.
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     /// Selects the whole text.
@@ -244,7 +244,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.selecting = true;
         let index = self.index_for_position(event.position);
         if event.modifiers.shift {

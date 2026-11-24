@@ -368,7 +368,7 @@ impl FilesPanel {
         self.name_field.update(cx, |field, cx| {
             field.set_text(&original, cx);
             field.select_all_text(cx);
-            field.focus(window);
+            field.focus(window, cx);
         });
         cx.notify();
     }
@@ -387,7 +387,7 @@ impl FilesPanel {
         self.error = None;
         self.name_field.update(cx, |field, cx| {
             field.set_text("", cx);
-            field.focus(window);
+            field.focus(window, cx);
         });
         cx.notify();
     }
@@ -398,7 +398,7 @@ impl FilesPanel {
         let renaming = self.rename.take().is_some();
         if creating || renaming {
             self.error = None;
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
             cx.notify();
         }
     }
@@ -451,7 +451,7 @@ impl FilesPanel {
         self.error = None;
         match create.kind {
             CreateKind::MarkdownFile => cx.emit(FilesEvent::OpenFile(path)),
-            CreateKind::Directory => window.focus(&self.focus_handle),
+            CreateKind::Directory => window.focus(&self.focus_handle, cx),
         }
         cx.notify();
     }
@@ -498,7 +498,7 @@ impl FilesPanel {
         self.rename = None;
         self.context_menu = None;
         self.error = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 }

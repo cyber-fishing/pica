@@ -136,7 +136,7 @@ impl WorkbenchView {
         }
         self.retarget_panels(cx);
         if let (true, Some(editor)) = (focused, self.editor(new)) {
-            window.focus(&editor.read(cx).focus().clone());
+            window.focus(&editor.read(cx).focus().clone(), cx);
         }
     }
 

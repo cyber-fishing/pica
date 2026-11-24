@@ -8,8 +8,8 @@
 
 use gpui::{
     AppContext, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Render,
-    ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, TouchPhase, VisualTestContext, Window,
-    point, px, size,
+    ScrollDelta, ScrollEvent, Styled, TestAppContext, TouchPhase, VisualTestContext, Window, point,
+    px, size,
 };
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_editor::{ProjectionPolicy, ScrollAnchor};
@@ -95,11 +95,12 @@ fn a_caret_blink_reuses_the_frame_without_shaping(cx: &mut TestAppContext) {
 #[gpui::test]
 fn scrolling_hits_the_cache_for_blocks_that_stay_visible(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, &sample(200));
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: point(px(100.0), px(100.0)),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        ..ScrollEvent::default()
     });
     let stats = fx.view.read_with(cx, |view, _| view.stats());
     assert!(stats.cache_hits > 0, "{stats:?}");

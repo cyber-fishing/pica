@@ -106,7 +106,7 @@ impl FindBar {
     /// Focuses the query field with its text selected.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |field, cx| {
-            field.focus(window);
+            field.focus(window, cx);
             field.select_all_text(cx);
         });
     }
