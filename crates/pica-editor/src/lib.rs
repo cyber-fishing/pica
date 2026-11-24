@@ -28,7 +28,7 @@ pub use pane::{PaneId, PaneState};
 pub use pixels::Pixels;
 pub use presentation::{
     BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle,
-    present_block,
+    TokenClass, present_block,
 };
 pub use projection::ProjectionPolicy;
 pub use scroll::{ScrollAnchor, ScrollbarMetrics, scrollbar_metrics};

@@ -46,6 +46,10 @@ pub(super) fn block_candidates(
                 collector.push(node.range(), FoldKind::BlockMarker, None);
                 Descend::None
             }
+            SyntaxKind::CalloutHeader => {
+                collector.callout_header(&node, &children);
+                Descend::All
+            }
             SyntaxKind::ListItem => {
                 collector.list_item(&node);
                 Descend::All
@@ -156,6 +160,23 @@ impl Collector<'_> {
             keep
         });
         self.out
+    }
+
+    /// The type marker, optional fold sign and the whitespace before a custom
+    /// title. Touching any part of the header reveals the marker for editing.
+    fn callout_header(&mut self, header: &RedNode, children: &[RedElement]) {
+        let title_start = children.iter().find_map(|child| match child {
+            RedElement::Node(title) if title.kind() == SyntaxKind::InlineContent => {
+                Some(title.range().start)
+            }
+            _ => None,
+        });
+        let end = title_start.unwrap_or_else(|| header.range().end);
+        self.push(
+            header.range().start..end,
+            FoldKind::BlockMarker,
+            Some(header.range()),
+        );
     }
 
     /// The list marker and the task checkbox with the space after each.

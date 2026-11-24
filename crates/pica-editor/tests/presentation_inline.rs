@@ -38,16 +38,16 @@ fn links_images_and_references() {
         &[
             "- | Paragraph | LINK:\"l\"->/u)x _:\" \" IMAGE:\"i \"->/p q STRONG|IMAGE:\"b\"->/p q _:\" \" LINK:\"r\"->/ref_x _:\" \" LINK:\"c\"->/cc _:\" \" LINK:\"s\"-> _:\" [u][nope]\"",
             "- | Blank",
-            "- | Definition | _:\"[a]: /ref\\\\_x\"",
-            "- | Definition | _:\"[c]: /cc\"",
-            "- | Definition | _:\"[s]: <> \\\"t\\\"\"",
+            "- | Definition | _:\"[a]: \" _:\"/ref\\\\_x\"",
+            "- | Definition | _:\"[c]: \" _:\"/cc\"",
+            "- | Definition | _:\"[s]: \" _:\"<>\" _:\" \" _:\"\\\"t\\\"\"",
         ],
         &[
-            "- | Paragraph | LINK|SYNTAX:\"[\"->/u)x LINK:\"l\"->/u)x LINK|SYNTAX:\"](/u\\\\)x \\\"t\\\")\"->/u)x _:\" \" IMAGE|SYNTAX:\"![\"->/p q IMAGE:\"i \"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q STRONG|IMAGE:\"b\"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q IMAGE|SYNTAX:\"](</p q>)\"->/p q _:\" \" LINK|SYNTAX:\"[\"->/ref_x LINK:\"r\"->/ref_x LINK|SYNTAX:\"][a]\"->/ref_x _:\" \" LINK|SYNTAX:\"[\"->/cc LINK:\"c\"->/cc LINK|SYNTAX:\"][]\"->/cc _:\" \" LINK|SYNTAX:\"[\"-> LINK:\"s\"-> LINK|SYNTAX:\"]\"-> _:\" [u][nope]\"",
+            "- | Paragraph | LINK|SYNTAX:\"[\"->/u)x LINK:\"l\"->/u)x LINK|SYNTAX:\"](\"->/u)x LINK|SYNTAX:\"/u\\\\)x\"->/u)x LINK|SYNTAX:\" \"->/u)x LINK|SYNTAX:\"\\\"t\\\"\"->/u)x LINK|SYNTAX:\")\"->/u)x _:\" \" IMAGE|SYNTAX:\"![\"->/p q IMAGE:\"i \"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q STRONG|IMAGE:\"b\"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q IMAGE|SYNTAX:\"](\"->/p q IMAGE|SYNTAX:\"</p q>\"->/p q IMAGE|SYNTAX:\")\"->/p q _:\" \" LINK|SYNTAX:\"[\"->/ref_x LINK:\"r\"->/ref_x LINK|SYNTAX:\"][a]\"->/ref_x _:\" \" LINK|SYNTAX:\"[\"->/cc LINK:\"c\"->/cc LINK|SYNTAX:\"][]\"->/cc _:\" \" LINK|SYNTAX:\"[\"-> LINK:\"s\"-> LINK|SYNTAX:\"]\"-> _:\" [u][nope]\"",
             "- | Blank",
-            "- | Definition | _:\"[a]: /ref\\\\_x\"",
-            "- | Definition | _:\"[c]: /cc\"",
-            "- | Definition | _:\"[s]: <> \\\"t\\\"\"",
+            "- | Definition | _:\"[a]: \" _:\"/ref\\\\_x\"",
+            "- | Definition | _:\"[c]: \" _:\"/cc\"",
+            "- | Definition | _:\"[s]: \" _:\"<>\" _:\" \" _:\"\\\"t\\\"\"",
         ],
     );
 }
@@ -112,7 +112,7 @@ fn cjk_and_emoji_inline() {
             "- | Paragraph | _:\"中文 \" STRONG:\"粗体 😀\" _:\" \" CODE:\"码😀\" _:\" \" LINK:\"链接😀\"->/中",
         ],
         &[
-            "- | Paragraph | _:\"中文 \" STRONG|SYNTAX:\"**\" STRONG:\"粗体 😀\" STRONG|SYNTAX:\"**\" _:\" \" CODE|SYNTAX:\"`\" CODE:\"码😀\" CODE|SYNTAX:\"`\" _:\" \" LINK|SYNTAX:\"[\"->/中 LINK:\"链接😀\"->/中 LINK|SYNTAX:\"](/中)\"->/中",
+            "- | Paragraph | _:\"中文 \" STRONG|SYNTAX:\"**\" STRONG:\"粗体 😀\" STRONG|SYNTAX:\"**\" _:\" \" CODE|SYNTAX:\"`\" CODE:\"码😀\" CODE|SYNTAX:\"`\" _:\" \" LINK|SYNTAX:\"[\"->/中 LINK:\"链接😀\"->/中 LINK|SYNTAX:\"](\"->/中 LINK|SYNTAX:\"/中\"->/中 LINK|SYNTAX:\")\"->/中",
         ],
     );
 }
@@ -136,7 +136,7 @@ fn adjacent_links() {
         "[l](/u) [m](/v)",
         &["- | Paragraph | LINK:\"l\"->/u _:\" \" LINK:\"m\"->/v"],
         &[
-            "- | Paragraph | LINK|SYNTAX:\"[\"->/u LINK:\"l\"->/u LINK|SYNTAX:\"](/u)\"->/u _:\" \" LINK|SYNTAX:\"[\"->/v LINK:\"m\"->/v LINK|SYNTAX:\"](/v)\"->/v",
+            "- | Paragraph | LINK|SYNTAX:\"[\"->/u LINK:\"l\"->/u LINK|SYNTAX:\"](\"->/u LINK|SYNTAX:\"/u\"->/u LINK|SYNTAX:\")\"->/u _:\" \" LINK|SYNTAX:\"[\"->/v LINK:\"m\"->/v LINK|SYNTAX:\"](\"->/v LINK|SYNTAX:\"/v\"->/v LINK|SYNTAX:\")\"->/v",
         ],
     );
 }
@@ -147,7 +147,7 @@ fn image_only() {
         "![alt](/img)",
         &["- | Paragraph | IMAGE:\"alt\"->/img"],
         &[
-            "- | Paragraph | IMAGE|SYNTAX:\"![\"->/img IMAGE:\"alt\"->/img IMAGE|SYNTAX:\"](/img)\"->/img",
+            "- | Paragraph | IMAGE|SYNTAX:\"![\"->/img IMAGE:\"alt\"->/img IMAGE|SYNTAX:\"](\"->/img IMAGE|SYNTAX:\"/img\"->/img IMAGE|SYNTAX:\")\"->/img",
         ],
     );
 }

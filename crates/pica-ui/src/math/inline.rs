@@ -118,6 +118,7 @@ pub fn replace_runs(runs: &[Run], formulas: &[Formula]) -> Vec<Run> {
         out.push(Run {
             range: formula.buffer.clone(),
             style: RunStyle::empty(),
+            class: pica_editor::TokenClass::Text,
             link: None,
         });
         at = formula.runs.end;

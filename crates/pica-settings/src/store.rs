@@ -1,0 +1,327 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use tempfile::Builder;
+
+use crate::{Settings, SettingsError};
+
+/// Why the store fell back to defaults while loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsNoticeKind {
+    /// The file could not be read.
+    Io,
+    /// TOML or a known field was malformed.
+    Corrupt,
+    /// The schema belongs to a different application version.
+    UnsupportedVersion,
+    /// A value failed range validation.
+    Invalid,
+}
+
+/// A user-visible load warning. The original file has not been modified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsNotice {
+    /// Stable category for presentation and tests.
+    pub kind: SettingsNoticeKind,
+    /// A complete local message suitable for the settings panel or status bar.
+    pub message: String,
+}
+
+/// A successful settings replacement, broadcast by the UI after applying it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsChange {
+    /// The settings in effect before the replacement.
+    pub previous: Settings,
+    /// The settings now in effect.
+    pub current: Settings,
+}
+
+impl SettingsChange {
+    /// Whether the built-in theme selection changed.
+    #[must_use]
+    pub fn theme_changed(&self) -> bool {
+        self.previous.theme != self.current.theme
+    }
+
+    /// Whether text metrics changed and editor layouts must be invalidated.
+    #[must_use]
+    pub fn typography_changed(&self) -> bool {
+        self.previous.typography != self.current.typography
+    }
+}
+
+/// The loaded settings and their optional durable file. No background watcher
+/// or load fallback writes to that file; only [`SettingsStore::save`] does.
+#[derive(Clone, Debug)]
+pub struct SettingsStore {
+    path: Option<PathBuf>,
+    settings: Settings,
+    notice: Option<SettingsNotice>,
+}
+
+impl Default for SettingsStore {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl SettingsStore {
+    /// A non-persisting store, useful for isolated UI tests and embedding.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self {
+            path: None,
+            settings: Settings::default(),
+            notice: None,
+        }
+    }
+
+    /// Loads the user's platform configuration, falling back without writing
+    /// when it is malformed, unsupported, unreadable or out of range.
+    #[must_use]
+    pub fn user() -> Self {
+        Self::load(user_config_path())
+    }
+
+    /// Loads one explicit file. A missing file is the normal first-run state.
+    #[must_use]
+    pub fn load(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let mut store = Self {
+            path: Some(path.clone()),
+            ..Self::in_memory()
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(input) => match Settings::from_toml(&input) {
+                Ok(settings) => store.settings = settings,
+                Err(error) => {
+                    let kind = match &error {
+                        SettingsError::UnsupportedVersion(_) => {
+                            SettingsNoticeKind::UnsupportedVersion
+                        }
+                        SettingsError::OutOfRange { .. } => SettingsNoticeKind::Invalid,
+                        _ => SettingsNoticeKind::Corrupt,
+                    };
+                    store.notice = Some(SettingsNotice {
+                        kind,
+                        message: format!(
+                            "Using default settings; {} was not changed: {error}",
+                            path.display()
+                        ),
+                    });
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                store.notice = Some(SettingsNotice {
+                    kind: SettingsNoticeKind::Io,
+                    message: format!(
+                        "Using default settings; cannot read {}: {error}",
+                        path.display()
+                    ),
+                });
+            }
+        }
+        store
+    }
+
+    /// The validated settings currently in effect.
+    #[must_use]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The file saved to, or `None` for an in-memory store.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The non-destructive load warning, if any.
+    #[must_use]
+    pub fn notice(&self) -> Option<&SettingsNotice> {
+        self.notice.as_ref()
+    }
+
+    /// Applies a validated launch-time override without file IO. A later
+    /// explicit save persists it through the normal atomic path.
+    pub fn set_runtime(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
+        next.validate()?;
+        Ok(SettingsChange {
+            previous: std::mem::replace(&mut self.settings, next.clone()),
+            current: next,
+        })
+    }
+
+    /// Validates and atomically saves `next`. On every error the old file and
+    /// the old in-memory value stay untouched. Successful no-ops skip file IO.
+    pub fn save(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
+        next.validate()?;
+        if next == self.settings {
+            return Ok(SettingsChange {
+                previous: self.settings.clone(),
+                current: next,
+            });
+        }
+        let encoded = next.to_toml()?;
+        if let Some(path) = &self.path {
+            write_atomic(path, encoded.as_bytes())?;
+        }
+        Ok(SettingsChange {
+            previous: std::mem::replace(&mut self.settings, next.clone()),
+            current: next,
+        })
+    }
+}
+
+/// The platform user configuration file. `PICA_CONFIG_DIR` is an explicit
+/// directory override for portable launches and integration tests.
+#[must_use]
+pub fn user_config_path() -> PathBuf {
+    if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR") {
+        return PathBuf::from(directory).join("settings.toml");
+    }
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".config"))
+        });
+    base.unwrap_or_default().join("pica").join("settings.toml")
+}
+
+fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsError {
+    SettingsError::Io {
+        action,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Writes a temporary sibling, flushes it, then atomically renames it over the
+/// destination. Tempfile's drop removes the sibling on every failure path.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(directory)
+        .map_err(|error| io("create the settings directory for", directory, error))?;
+    let mut temporary = Builder::new()
+        .prefix(".settings-")
+        .suffix(".tmp")
+        .tempfile_in(directory)
+        .map_err(|error| io("create a temporary settings file in", directory, error))?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| io("write", path, error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| io("sync", path, error))?;
+    temporary
+        .persist(path)
+        .map_err(|error| io("replace", path, error.error))?;
+    // The rename has committed. Directory sync is a best-effort durability
+    // barrier: reporting it as a failed save would falsely claim the old file
+    // was still in place and leave the in-memory value inconsistent with disk.
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(directory) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ThemeSetting, TypographySettings};
+
+    #[test]
+    fn missing_file_uses_defaults_and_save_round_trips() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("nested/settings.toml");
+        let mut store = SettingsStore::load(&path);
+        assert_eq!(store.settings(), &Settings::default());
+        assert!(store.notice().is_none());
+        let mut next = Settings {
+            theme: ThemeSetting::Dark,
+            ..Settings::default()
+        };
+        next.typography.font_size = 20.0;
+        let change = store.save(next.clone()).expect("save");
+        assert!(change.theme_changed() && change.typography_changed());
+        assert_eq!(SettingsStore::load(&path).settings(), &next);
+        assert_eq!(
+            std::fs::read_dir(path.parent().expect("parent"))
+                .expect("directory")
+                .count(),
+            1,
+            "no temporary sibling remains"
+        );
+    }
+
+    #[test]
+    fn corrupt_and_future_files_fall_back_without_being_overwritten() {
+        for (contents, kind) in [
+            ("not = [toml", SettingsNoticeKind::Corrupt),
+            ("version = 99\n", SettingsNoticeKind::UnsupportedVersion),
+            (
+                "version = 1\n[typography]\nfont_size = 1000.0\n",
+                SettingsNoticeKind::Invalid,
+            ),
+        ] {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let path = directory.path().join("settings.toml");
+            std::fs::write(&path, contents).expect("original");
+            let store = SettingsStore::load(&path);
+            assert_eq!(store.settings(), &Settings::default());
+            assert_eq!(store.notice().map(|notice| notice.kind), Some(kind));
+            assert_eq!(std::fs::read_to_string(&path).expect("original"), contents);
+        }
+    }
+
+    #[test]
+    fn failed_atomic_save_keeps_the_old_value_and_does_not_publish_an_event_value() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let parent = directory.path().join("not-a-directory");
+        std::fs::write(&parent, "original bytes").expect("parent file");
+        let mut store = SettingsStore::load(parent.join("settings.toml"));
+        assert_eq!(
+            store.notice().map(|notice| notice.kind),
+            Some(SettingsNoticeKind::Io)
+        );
+        let before = store.settings().clone();
+        let mut next = before.clone();
+        next.typography = TypographySettings {
+            font_size: 24.0,
+            ..TypographySettings::default()
+        };
+        let error = store.save(next).expect_err("save must fail");
+        assert!(matches!(error, SettingsError::Io { .. }));
+        assert_eq!(store.settings(), &before);
+        assert_eq!(std::fs::read(&parent).expect("original"), b"original bytes");
+    }
+
+    #[test]
+    fn invalid_values_fail_before_creating_a_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("settings.toml");
+        let mut store = SettingsStore::load(&path);
+        let mut invalid = Settings::default();
+        invalid.typography.line_height = f32::NAN;
+        assert!(matches!(
+            store.save(invalid),
+            Err(SettingsError::OutOfRange {
+                field: "typography.line_height",
+                ..
+            })
+        ));
+        assert!(!path.exists());
+    }
+}

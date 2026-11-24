@@ -11,10 +11,12 @@
 pub mod canvas;
 pub mod editor;
 pub mod findbar;
+pub mod highlight;
 pub mod keymap;
 pub mod math;
 pub mod media;
 pub mod model;
+pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod table;
@@ -24,6 +26,7 @@ pub use canvas::{EditorCanvasElement, Mode, ScrollbarGeometry};
 pub use editor::{DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, Motion, bind_keys};
 pub use findbar::{FindBar, FindBarEvent};
 pub use model::{ModelEvent, WorkspaceModel};
+pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{
     LaunchTarget, LineColumn, ShellError, StatusBar, TabStrip, ThemeChoice, WorkbenchView, launch,
     line_column, resolve_target,

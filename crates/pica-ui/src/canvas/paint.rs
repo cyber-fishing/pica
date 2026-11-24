@@ -99,6 +99,18 @@ fn on_screen(frame: &PreparedFrame, block: &PlacedBlock, top: f32, height: f32) 
     y + height >= 0.0 && y <= f32::from(frame.bounds.size.height)
 }
 
+fn decoration_on_screen(
+    frame: &PreparedFrame,
+    block: &PlacedBlock,
+    decoration: &Decoration,
+) -> bool {
+    let (top, height) = match decoration {
+        Decoration::Fill { rect, .. } | Decoration::Outline { rect, .. } => (rect.y, rect.h),
+        Decoration::Label { y, line_height, .. } => (*y, *line_height),
+    };
+    on_screen(frame, block, top, height)
+}
+
 fn paint_leaf_background(
     frame: &PreparedFrame,
     block: &PlacedBlock,
@@ -106,7 +118,12 @@ fn paint_leaf_background(
     theme: &Theme,
     window: &mut Window,
 ) {
-    if !on_screen(frame, block, leaf.top, leaf.height) {
+    if !on_screen(frame, block, leaf.top, leaf.height)
+        && !leaf
+            .decorations
+            .iter()
+            .any(|decoration| decoration_on_screen(frame, block, decoration))
+    {
         return;
     }
     let (dx, dy) = block_shift(frame, block);
