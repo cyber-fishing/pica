@@ -18,3 +18,18 @@ pub(crate) fn write_line(out: &mut dyn Write, line: &str) -> Result<(), CliError
         .and_then(|()| out.write_all(b"\n"))
         .map_err(|source| CliError::io("writing to stdout", source))
 }
+
+/// `text` with every control character (newline, escape, NUL, ...) written as
+/// an escape sequence, so it cannot break a line of output apart or drive a
+/// terminal.
+pub(crate) fn escape_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

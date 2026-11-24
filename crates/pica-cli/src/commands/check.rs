@@ -4,13 +4,13 @@ use std::io::Write;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_markdown::{CodeActionKind, DiagnosticSeverity, diagnostics};
-use pica_workspace::{WorkspaceConfig, WorkspacePath, WorkspaceSession};
+use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession};
 use serde::Serialize;
 
 use super::Outcome;
 use crate::cli::{CheckArgs, OutputFormat};
 use crate::error::CliError;
-use crate::output::{write_json, write_line};
+use crate::output::{escape_control, write_json, write_line};
 
 /// A byte range.
 #[derive(Serialize)]
@@ -36,8 +36,9 @@ struct Finding {
 ///
 /// # Errors
 ///
-/// Returns the workspace failure (sandbox, missing or undecodable file) or an
-/// output error.
+/// Returns the workspace failure (sandbox, missing file) or an output error.
+/// A file that cannot be read or decoded is reported on standard error and
+/// skipped; the run then ends with [`Outcome::Skipped`].
 pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     let mut session = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
     let mut paths = if args.paths.is_empty() {
@@ -52,8 +53,20 @@ pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     paths.dedup();
 
     let mut findings = Vec::new();
+    let mut skipped = false;
     for path in &paths {
-        check_file(&mut session, path, &mut findings)?;
+        match check_file(&mut session, path, &mut findings) {
+            Ok(()) => {}
+            Err(error @ (WorkspaceError::Io { .. } | WorkspaceError::Decode { .. })) => {
+                skipped = true;
+                eprintln!(
+                    "pica: skipped {}: {}",
+                    escape_control(path.as_str()),
+                    escape_control(&CliError::from(error).one_line())
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
 
     match args.format {
@@ -64,7 +77,7 @@ pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
                     out,
                     &format!(
                         "{}:{}:{}: {}[{}]: {}",
-                        finding.path,
+                        escape_control(&finding.path),
                         finding.line,
                         finding.column,
                         severity_name(finding.severity),
@@ -78,7 +91,9 @@ pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     let failed = findings
         .iter()
         .any(|finding| finding.severity == DiagnosticSeverity::Error);
-    Ok(if failed {
+    Ok(if skipped {
+        Outcome::Skipped
+    } else if failed {
         Outcome::Problems
     } else {
         Outcome::Success
@@ -90,7 +105,7 @@ fn check_file(
     session: &mut WorkspaceSession,
     path: &WorkspacePath,
     findings: &mut Vec<Finding>,
-) -> Result<(), CliError> {
+) -> Result<(), WorkspaceError> {
     let id = session.open_document(path)?;
     if let Some(document) = session.document(id) {
         let text = document.text();

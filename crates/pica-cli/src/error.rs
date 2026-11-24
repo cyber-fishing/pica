@@ -89,9 +89,25 @@ fn describe_export(error: &ExportError) -> String {
         }
         ExportError::Cancelled => "export cancelled".to_owned(),
         ExportError::Failed { status, stderr } => match status {
-            Some(code) => format!("pandoc failed with status {code}: {}", stderr.trim()),
-            None => format!("pandoc was terminated by a signal: {}", stderr.trim()),
+            Some(code) => format!("pandoc failed with status {code}: {}", head(stderr)),
+            None => format!("pandoc was terminated by a signal: {}", head(stderr)),
         },
         ExportError::Io { context, source } => format!("{context}: {source}"),
     }
+}
+
+/// The most lines of pandoc's output shown in an error message.
+const OUTPUT_LINES: usize = 20;
+
+/// The first [`OUTPUT_LINES`] lines of `output`, trimmed, with a marker when
+/// there are more.
+fn head(output: &str) -> String {
+    let trimmed = output.trim();
+    let mut lines = trimmed.lines();
+    let shown: Vec<&str> = lines.by_ref().take(OUTPUT_LINES).collect();
+    let mut text = shown.join("\n");
+    if lines.next().is_some() {
+        text.push_str("\n[further output omitted]");
+    }
+    text
 }

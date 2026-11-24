@@ -14,6 +14,9 @@ pub enum Outcome {
     Success,
     /// The command ran fine and found problems (`check` only): exit code 1.
     Problems,
+    /// The command finished but could not look at every file it was given
+    /// (`check` only): exit code 2.
+    Skipped,
 }
 
 impl Outcome {
@@ -22,6 +25,7 @@ impl Outcome {
         match self {
             Self::Success => ExitCode::SUCCESS,
             Self::Problems => ExitCode::from(1),
+            Self::Skipped => ExitCode::from(2),
         }
     }
 }

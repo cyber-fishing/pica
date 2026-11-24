@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::Outcome;
 use crate::cli::{OutputFormat, SearchArgs};
 use crate::error::CliError;
-use crate::output::{write_json, write_line};
+use crate::output::{escape_control, write_json, write_line};
 
 /// One hit as printed.
 #[derive(Serialize)]
@@ -76,7 +76,15 @@ pub fn run(args: &SearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
         OutputFormat::Json => write_json(out, &document)?,
         OutputFormat::Text => {
             for hit in &document.hits {
-                write_line(out, &format!("{}:{}: {}", hit.path, hit.line, hit.preview))?;
+                write_line(
+                    out,
+                    &format!(
+                        "{}:{}: {}",
+                        escape_control(&hit.path),
+                        hit.line,
+                        hit.preview
+                    ),
+                )?;
             }
             if document.truncated {
                 eprintln!("pica: results truncated at {} hits", args.limit);
@@ -85,7 +93,7 @@ pub fn run(args: &SearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
                 eprintln!(
                     "pica: skipped {} unreadable file(s): {}",
                     document.skipped.len(),
-                    document.skipped.join(", ")
+                    escape_control(&document.skipped.join(", "))
                 );
             }
         }

@@ -134,11 +134,20 @@ pub struct ExportArgs {
     #[arg(long, value_enum, value_name = "ENGINE")]
     pub pdf_engine: Option<EngineArg>,
     /// Kill pandoc after this many seconds.
-    #[arg(long, value_name = "SECONDS", default_value_t = 120)]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 120,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
     pub timeout: u64,
     /// Produce a complete document (`pandoc --standalone`).
     #[arg(long)]
     pub standalone: bool,
+    /// Let pandoc fetch `http` and `https` images (off by default: only
+    /// images below the input file's directory are embedded).
+    #[arg(long)]
+    pub allow_remote_images: bool,
 }
 
 /// Arguments of `pica search`.
@@ -160,10 +169,19 @@ pub struct SearchArgs {
     #[arg(long)]
     pub whole_word: bool,
     /// The most hits to return.
-    #[arg(long, value_name = "N", default_value_t = 200)]
+    #[arg(long, value_name = "N", default_value_t = 200, value_parser = positive)]
     pub limit: usize,
     /// Output format. JSON `range` values are UTF-8 byte offsets and `line`
     /// is 1-based.
     #[arg(long, value_enum, default_value_t)]
     pub format: OutputFormat,
+}
+
+/// Parses a whole number of at least 1.
+fn positive(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.to_string()),
+    }
 }
