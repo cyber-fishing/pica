@@ -4,7 +4,7 @@
 use std::fmt;
 
 use pica_buffer::{EditError, TransactionError};
-use pica_editor::SessionError;
+use pica_editor::{SessionError, TableError};
 use pica_workspace::WorkspaceError;
 use serde_json::{Map, Value, json};
 
@@ -33,6 +33,14 @@ pub enum ErrorCode {
     InvalidEdit,
     /// An argument is semantically invalid.
     InvalidArgument,
+    /// No section of the document has the requested slug.
+    SectionNotFound,
+    /// No diagnostic with the requested code, span and fix exists.
+    QuickfixNotFound,
+    /// The document has no table with the requested index.
+    TableNotFound,
+    /// A table operation addresses a row or column that cannot take it.
+    InvalidTableOp,
     /// Reading or writing the file system failed.
     IoError,
     /// An internal invariant was violated.
@@ -54,6 +62,10 @@ impl ErrorCode {
             Self::WriteForbidden => "WRITE_FORBIDDEN",
             Self::InvalidEdit => "INVALID_EDIT",
             Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::SectionNotFound => "SECTION_NOT_FOUND",
+            Self::QuickfixNotFound => "QUICKFIX_NOT_FOUND",
+            Self::TableNotFound => "TABLE_NOT_FOUND",
+            Self::InvalidTableOp => "INVALID_TABLE_OP",
             Self::IoError => "IO_ERROR",
             Self::Internal => "INTERNAL_ERROR",
         }
@@ -153,6 +165,20 @@ impl From<SessionError> for ToolFailure {
 impl From<TransactionError> for ToolFailure {
     fn from(error: TransactionError) -> Self {
         Self::new(ErrorCode::InvalidEdit, error.to_string())
+    }
+}
+
+impl From<TableError> for ToolFailure {
+    fn from(error: TableError) -> Self {
+        match error {
+            // The tool builds the view from the current tree, so a stale view
+            // is an internal fault rather than a client mistake.
+            TableError::NotATable => Self::new(ErrorCode::Internal, error.to_string()),
+            TableError::RowOutOfRange { .. }
+            | TableError::ColumnOutOfRange { .. }
+            | TableError::HeaderRow
+            | TableError::LastColumn => Self::new(ErrorCode::InvalidTableOp, error.to_string()),
+        }
     }
 }
 

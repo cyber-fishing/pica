@@ -1,6 +1,8 @@
 //! The JSON boundary: raw client integers become validated buffer coordinates
 //! here and nowhere else.
 
+use std::ops::Range;
+
 use pica_buffer::{BufferOffset, Rope, TextEdit};
 use serde::Deserialize;
 
@@ -14,6 +16,38 @@ pub(crate) enum RangeArg {
     Bytes { start: u64, end: u64 },
     /// 1-based line, 0-based UTF-8 byte column.
     Points { start: PointArg, end: PointArg },
+}
+
+/// A byte range `{start, end}` as sent by the client, for the tools that
+/// address a span the server reported.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpanArg {
+    start: u64,
+    end: u64,
+}
+
+impl SpanArg {
+    /// The span as buffer offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidArgument`] when an offset does not fit
+    /// the platform's address space or the span ends before it starts.
+    pub(crate) fn range(self) -> Result<Range<BufferOffset>, ToolFailure> {
+        let invalid = || {
+            ToolFailure::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid span {}..{}", self.start, self.end),
+            )
+        };
+        let start = usize::try_from(self.start).map_err(|_| invalid())?;
+        let end = usize::try_from(self.end)
+            .ok()
+            .filter(|&end| end >= start)
+            .ok_or_else(invalid)?;
+        Ok(BufferOffset::new(start)..BufferOffset::new(end))
+    }
 }
 
 /// A line/column position as sent by the client.

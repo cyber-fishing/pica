@@ -14,7 +14,9 @@ mod policy;
 mod proposal;
 mod protocol;
 mod resources;
+mod sections;
 mod server;
+mod splice;
 mod tools;
 
 pub use error::{ErrorCode, McpError, ToolFailure};
