@@ -1,0 +1,355 @@
+//! Rendered tables in the editor window: a grid while the selection is
+//! elsewhere, the source while it is inside.
+
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "clippy's allow-expect-in-tests covers `#[cfg(test)]` modules, not integration test crates"
+)]
+
+use gpui::{
+    AppContext, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Render,
+    Styled, TestAppContext, VisualTestContext, Window, point, px, size,
+};
+use pica_buffer::{BufferOffset, Selection, SelectionSet, TextEdit, Timestamp, Transaction};
+use pica_editor::ProjectionPolicy;
+use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel};
+use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
+
+struct Root(Entity<EditorView>);
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::div().size_full().child(self.0.clone())
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    model: Entity<WorkspaceModel>,
+    doc: DocumentId,
+    view: Entity<EditorView>,
+}
+
+fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut VisualTestContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("doc.md"), text).expect("write sample");
+    let mut session =
+        WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+    let path = session.resolve("doc.md").expect("resolve");
+    let doc = session.open_document(&path).expect("open");
+    cx.update(|cx| Theme::light().install(cx));
+    let model = cx.new(|_| WorkspaceModel::new(session));
+    let mut view = None;
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        view = Some(opened.clone());
+        Root(opened)
+    });
+    visual.simulate_resize(size(px(800.0), px(600.0)));
+    let view = view.expect("view was created");
+    (
+        Fixture {
+            _dir: dir,
+            model,
+            doc,
+            view,
+        },
+        visual,
+    )
+}
+
+fn block_height(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> f32 {
+    let pane = fx.view.read_with(cx, |view, _| view.pane_id());
+    fx.model.read_with(cx, |model, _| {
+        let heights = model
+            .document(fx.doc)
+            .and_then(|d| d.pane(pane))
+            .map(|pane| pane.heights().clone())
+            .expect("pane");
+        let index = heights
+            .block_at_offset(BufferOffset::new(offset))
+            .expect("block");
+        heights.get(index).expect("height").height.get()
+    })
+}
+
+fn caret_at(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) {
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(offset)), cx);
+    });
+    cx.run_until_parked();
+}
+
+/// The window position of the caret at `offset`: left edge and vertical middle.
+fn spot(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> (f32, f32) {
+    fx.view.read_with(cx, |view, _| {
+        let bounds = view
+            .caret_bounds(BufferOffset::new(offset))
+            .expect("visible");
+        (
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0,
+        )
+    })
+}
+
+fn head(fx: &Fixture, cx: &mut VisualTestContext) -> usize {
+    fx.view
+        .read_with(cx, |view, cx| view.selections(cx).primary().head)
+        .get()
+}
+
+fn click(cx: &mut VisualTestContext, (x, y): (f32, f32)) {
+    let at = point(px(x), px(y));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn replace(fx: &Fixture, cx: &mut VisualTestContext, at: usize, len: usize, with: &str) {
+    let at = BufferOffset::new(at);
+    fx.model.update(cx, |model, cx| {
+        model.update_document(fx.doc, cx, |document| {
+            let edit = TextEdit::replace(at..at + len, with);
+            document.commit(
+                None,
+                &Transaction::new(vec![edit]),
+                None,
+                Timestamp::from_millis(1),
+            )
+        });
+    });
+    cx.run_until_parked();
+}
+
+const TABLE: &str = "| a | bb | ccc |\n|---|---|---|\n| d | e | fff |\n| g | h | iii |\n";
+const DOC: &str =
+    "intro\n\n| a | bb | ccc |\n|---|---|---|\n| d | e | fff |\n| g | h | iii |\n\nafter\n";
+const START: usize = "intro\n\n".len();
+
+fn at(needle: &str) -> usize {
+    DOC.find(needle).expect("needle")
+}
+
+fn grid_height(rows: usize) -> f32 {
+    let theme = Theme::light();
+    rows as f32
+        * (theme.base_font_size * theme.line_height_ratio + 2.0 * theme.table_cell_padding_y)
+        + theme.block_spacing
+}
+
+fn source_height(lines: usize) -> f32 {
+    let theme = Theme::light();
+    lines as f32 * theme.base_font_size * theme.line_height_ratio
+        + 2.0 * theme.surface_padding
+        + theme.block_spacing
+}
+
+#[gpui::test]
+fn a_table_is_a_grid_while_the_caret_is_elsewhere_and_source_inside(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    caret_at(&fx, cx, 0);
+    // Header and three body rows... the delimiter row is not drawn: 3 rows.
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
+
+    caret_at(&fx, cx, at("fff") + 1);
+    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+
+    // Leaving the table shows the grid again.
+    caret_at(&fx, cx, DOC.len());
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
+}
+
+#[gpui::test]
+fn the_start_of_the_next_line_does_not_reveal_the_table(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    caret_at(&fx, cx, START + TABLE.len());
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
+    caret_at(&fx, cx, START + TABLE.len() - 1);
+    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+}
+
+#[gpui::test]
+fn clicking_the_third_cell_of_the_second_row_puts_the_caret_in_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    caret_at(&fx, cx, 0);
+    let cell = at("iii")..at("iii") + 3;
+    let (x, y) = spot(&fx, cx, cell.start);
+    click(cx, (x + 12.0, y));
+    let landed = head(&fx, cx);
+    assert!(
+        cell.contains(&landed) || landed == cell.end,
+        "{landed} not in {cell:?}"
+    );
+    assert!(
+        (block_height(&fx, cx, START) - source_height(4)).abs() < 1.0,
+        "the table now shows its source"
+    );
+}
+
+#[gpui::test]
+fn every_position_in_every_cell_hit_tests_back_to_itself(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    for needle in ["a |", "bb", "ccc", "d |", "e |", "fff", "g |", "h |", "iii"] {
+        let start = at(needle);
+        let len = needle.trim_end_matches(" |").len();
+        for offset in start..=start + len {
+            caret_at(&fx, cx, 0);
+            let position = spot(&fx, cx, offset);
+            click(cx, position);
+            assert_eq!(head(&fx, cx), offset, "cell {needle:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_selection_covering_the_table_keeps_the_grid(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    fx.view.update(cx, |view, cx| {
+        let covering = Selection::new(
+            BufferOffset::new(0),
+            BufferOffset::new(START + TABLE.len() + 2),
+        );
+        view.set_selections(SelectionSet::single(covering), cx);
+    });
+    cx.run_until_parked();
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
+
+    // One end inside reveals it.
+    fx.view.update(cx, |view, cx| {
+        let ending_inside = Selection::new(BufferOffset::new(0), BufferOffset::new(at("fff") + 1));
+        view.set_selections(SelectionSet::single(ending_inside), cx);
+    });
+    cx.run_until_parked();
+    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+}
+
+#[gpui::test]
+fn column_alignment_shows_in_the_cell_text_positions(cx: &mut TestAppContext) {
+    let text =
+        "| left header | middle header | right header |\n|:--|:-:|--:|\n| x | y | z |\n\nend\n";
+    let (fx, cx) = fixture(cx, text);
+    cx.run_until_parked();
+    caret_at(&fx, cx, text.len());
+    let x_of = |needle: &str, fx: &Fixture, cx: &mut VisualTestContext| {
+        spot(fx, cx, text.find(needle).expect("needle")).0
+    };
+    let (hl, hm, hr) = (
+        x_of("left header", &fx, cx),
+        x_of("middle header", &fx, cx),
+        x_of("right header", &fx, cx),
+    );
+    let (bx, by, bz) = (
+        x_of("x |", &fx, cx),
+        x_of("y |", &fx, cx),
+        x_of("z |", &fx, cx),
+    );
+    assert!((bx - hl).abs() < 0.5, "left aligned: {bx} vs {hl}");
+    assert!(by > hm + 20.0, "centred: {by} vs {hm}");
+    assert!(bz > hr + 20.0, "right aligned: {bz} vs {hr}");
+    // The same shift for a cell as wide as its column would be zero: centred
+    // text sits halfway between the left and right cases.
+    let theme = Theme::light();
+    assert!(by - hm < bz - hr + theme.table_cell_padding_x);
+}
+
+#[gpui::test]
+fn editing_a_cell_from_another_view_lays_out_only_that_block(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}{DOC}{}",
+        "filler paragraph\n\n".repeat(3),
+        "tail paragraph\n\n".repeat(3)
+    );
+    let (fx, cx) = fixture(cx, &text);
+    cx.run_until_parked();
+    caret_at(&fx, cx, 0);
+    let cell = text.find("fff").expect("cell");
+    replace(&fx, cx, cell, 3, "ffff");
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    // The reparse replaces the table and the blank-line nodes next to it, as
+    // it does for an edit of a paragraph; the other visible blocks are reused.
+    assert!(stats.layouts <= 3, "{stats:?}");
+    assert!(stats.cache_hits >= 10, "{stats:?}");
+}
+
+#[gpui::test]
+fn a_caret_blink_costs_no_layout_with_a_table_on_screen(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    cx.run_until_parked();
+    fx.view
+        .update(cx, |view, cx| view.invalidate(DirtyFlags::CARET, cx));
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    assert!(stats.reused, "{stats:?}");
+    assert_eq!(stats.layouts, 0);
+}
+
+#[gpui::test]
+fn source_mode_never_draws_a_grid(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx);
+    });
+    cx.run_until_parked();
+    let theme = Theme::light();
+    let lines = 4.0 * theme.base_font_size * theme.line_height_ratio;
+    assert!((block_height(&fx, cx, START) - lines).abs() < 1.0);
+}
+
+#[gpui::test]
+fn a_table_in_a_quote_is_indented_like_other_leaves(cx: &mut TestAppContext) {
+    let text = "> | a | b |\n> |---|---|\n> | c | d |\n\nend\n";
+    let (fx, cx) = fixture(cx, text);
+    cx.run_until_parked();
+    caret_at(&fx, cx, text.len());
+    let theme = Theme::light();
+    let (x, _) = spot(&fx, cx, text.find("a |").expect("cell"));
+    // The cell text starts after the quote's indent and the cell padding.
+    assert!(
+        x > theme.container_indent + theme.table_cell_padding_x,
+        "indented by the quote: {x}"
+    );
+}
+
+#[gpui::test]
+fn a_two_hundred_row_table_lays_out_within_the_frame_budget(cx: &mut TestAppContext) {
+    let mut text = String::from("| id | name | note |\n|---:|:--|---|\n");
+    for row in 0..200 {
+        text.push_str(&format!(
+            "| {row} | name {row} | some **bold** and `code` text |\n"
+        ));
+    }
+    text.push_str("\nend\n");
+    let (fx, cx) = fixture(cx, &text);
+    cx.run_until_parked();
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    println!("200-row table, first frame: {stats:?}");
+    caret_at(&fx, cx, text.len());
+    // Re-lay out from scratch by revealing and hiding.
+    caret_at(&fx, cx, 40);
+    caret_at(&fx, cx, text.len());
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    println!("200-row table, grid again: {stats:?}");
+    assert!(stats.elapsed.as_millis() < 250, "{stats:?}");
+}
+
+#[gpui::test]
+fn a_wide_table_wraps_its_cells_inside_the_window(cx: &mut TestAppContext) {
+    let long = "words that will have to wrap inside their cell ".repeat(4);
+    let text = format!("| id | note |\n|---|---|\n| 1 | {long}|\n| 2 | short |\n\nend\n");
+    let (fx, cx) = fixture(cx, &text);
+    cx.run_until_parked();
+    caret_at(&fx, cx, text.len());
+    assert!(
+        block_height(&fx, cx, 0) > grid_height(3) + 2.0 * Theme::light().base_font_size,
+        "the long cell wrapped"
+    );
+    let end_of_long = text.find("| 2 |").expect("row") - 2;
+    let (x, _) = spot(&fx, cx, end_of_long);
+    assert!(x < 800.0, "inside the window: {x}");
+}
