@@ -1,5 +1,20 @@
 //! Folder workspace engine for Pica.
 //!
-//! Owns the single-instance `DocumentRegistry`, the `.gitignore`-aware file tree,
-//! cross-file search, the workspace index and file I/O.
+//! Owns the single-instance document registry, the `.gitignore`-aware file tree,
+//! cross-file search, sandboxed paths and atomic file I/O.
 //! See `docs/mcp-server.zh-CN.md` §2. This crate must never depend on `gpui`.
+
+mod atomic;
+mod error;
+mod files;
+mod path;
+mod registry;
+mod sandbox;
+mod search;
+mod session;
+mod tree;
+
+pub use error::WorkspaceError;
+pub use path::WorkspacePath;
+pub use search::{SearchHit, SearchQuery, SearchResults};
+pub use session::{DocumentId, EntryKind, TreeEntry, WorkspaceConfig, WorkspaceSession};
