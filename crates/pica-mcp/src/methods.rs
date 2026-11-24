@@ -1,0 +1,131 @@
+//! The MCP methods beyond the base protocol: lifecycle, tools and resources.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::protocol::{INVALID_PARAMS, RpcError, SERVER_ERROR};
+use crate::resources::{ResourceContext, ResourceError};
+use crate::server::{McpServer, parse_params};
+use crate::tools::{self, ToolContext};
+
+/// Protocol versions this server speaks, oldest first.
+const SUPPORTED_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
+/// The version offered when the client's is not supported.
+const LATEST_VERSION: &str = "2025-06-18";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    protocol_version: String,
+    client_info: Option<ClientInfo>,
+}
+
+#[derive(Deserialize)]
+struct ClientInfo {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CallParams {
+    name: String,
+    arguments: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ReadParams {
+    uri: String,
+}
+
+impl McpServer {
+    pub(crate) fn initialize(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
+        let params: InitializeParams = parse_params(params)?;
+        if let Some(info) = params.client_info.filter(|info| !info.name.is_empty()) {
+            self.client = info.name;
+        }
+        self.initialized = true;
+        let version = if SUPPORTED_VERSIONS.contains(&params.protocol_version.as_str()) {
+            params.protocol_version.as_str()
+        } else {
+            LATEST_VERSION
+        };
+        Ok(json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": {}, "resources": {} },
+            "serverInfo": { "name": "pica", "version": env!("CARGO_PKG_VERSION") },
+        }))
+    }
+
+    pub(crate) fn tools_list(&self) -> Value {
+        let tools: Vec<Value> = self
+            .tools
+            .iter()
+            .map(|tool| tools::describe(&**tool))
+            .collect();
+        json!({ "tools": tools })
+    }
+
+    pub(crate) fn tools_call(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
+        let params: CallParams = parse_params(params)?;
+        let tool = self
+            .tools
+            .iter()
+            .find(|tool| tool.name() == params.name)
+            .ok_or_else(|| {
+                RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
+            })?;
+        let mut context = ToolContext {
+            workspace: &mut self.workspace,
+            mode: self.mode,
+            client: &self.client,
+            proposals: &mut self.proposals,
+        };
+        let arguments = params.arguments.unwrap_or_else(|| json!({}));
+        tools::call_result(tool.call(&mut context, arguments)).map_err(|message| {
+            RpcError::new(INVALID_PARAMS, format!("invalid arguments: {message}"))
+        })
+    }
+
+    pub(crate) fn resources_list(&self) -> Value {
+        let resources: Vec<Value> = self
+            .resources
+            .iter()
+            .filter(|resource| !resource.is_template())
+            .map(|resource| resource.descriptor())
+            .collect();
+        json!({ "resources": resources })
+    }
+
+    pub(crate) fn resource_templates_list(&self) -> Value {
+        let templates: Vec<Value> = self
+            .resources
+            .iter()
+            .filter(|resource| resource.is_template())
+            .map(|resource| resource.descriptor())
+            .collect();
+        json!({ "resourceTemplates": templates })
+    }
+
+    pub(crate) fn resources_read(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
+        let ReadParams { uri } = parse_params(params)?;
+        let not_found =
+            || RpcError::new(SERVER_ERROR, "resource not found").with_data(json!({ "uri": uri }));
+        let resource = self
+            .resources
+            .iter()
+            .find(|resource| resource.matches(&uri))
+            .ok_or_else(not_found)?;
+        let mut context = ResourceContext {
+            workspace: &mut self.workspace,
+            mode: self.mode,
+        };
+        match resource.read(&mut context, &uri) {
+            Ok(text) => Ok(json!({
+                "contents": [{ "uri": uri, "mimeType": resource.mime_type(), "text": text }],
+            })),
+            Err(ResourceError::NotFound) => Err(not_found()),
+            Err(ResourceError::InvalidParams(message)) => {
+                Err(RpcError::new(INVALID_PARAMS, message))
+            }
+        }
+    }
+}

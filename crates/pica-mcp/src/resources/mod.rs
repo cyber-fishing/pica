@@ -1,0 +1,68 @@
+//! The resource registry. A resource is one file implementing [`Resource`] plus
+//! one line in [`registry`].
+
+use pica_workspace::WorkspaceSession;
+use serde_json::{Value, json};
+
+use crate::server::WriteMode;
+
+mod doc;
+mod workspace_info;
+mod workspace_tree;
+
+/// What a resource may read.
+pub(crate) struct ResourceContext<'a> {
+    pub(crate) workspace: &'a mut WorkspaceSession,
+    pub(crate) mode: WriteMode,
+}
+
+/// Why a resource could not be read.
+#[derive(Debug)]
+pub(crate) enum ResourceError {
+    /// The URI matches but nothing exists behind it.
+    NotFound,
+    /// The URI is malformed: a JSON-RPC `-32602`.
+    InvalidParams(String),
+}
+
+/// One static resource or one URI template.
+pub(crate) trait Resource {
+    /// The URI, or the URI template when [`Resource::is_template`].
+    fn uri(&self) -> &'static str;
+    /// Whether [`Resource::uri`] is a template.
+    fn is_template(&self) -> bool;
+    /// A short name.
+    fn name(&self) -> &'static str;
+    /// A description for the model.
+    fn description(&self) -> &'static str;
+    /// The MIME type of the contents.
+    fn mime_type(&self) -> &'static str;
+    /// Whether this resource serves `uri`.
+    fn matches(&self, uri: &str) -> bool;
+    /// The text behind `uri`.
+    fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError>;
+
+    /// The `resources/list` or `resources/templates/list` entry.
+    fn descriptor(&self) -> Value {
+        let key = if self.is_template() {
+            "uriTemplate"
+        } else {
+            "uri"
+        };
+        json!({
+            key: self.uri(),
+            "name": self.name(),
+            "description": self.description(),
+            "mimeType": self.mime_type(),
+        })
+    }
+}
+
+/// Every resource, in listing order. Adding one is one line here.
+pub(crate) fn registry() -> Vec<Box<dyn Resource>> {
+    vec![
+        Box::new(workspace_info::WorkspaceInfo),
+        Box::new(workspace_tree::WorkspaceTree),
+        Box::new(doc::Doc),
+    ]
+}
