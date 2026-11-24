@@ -1,0 +1,242 @@
+//! The workbench: the window root that arranges the sidebar, the tab strip,
+//! the active editor, the find bar and the status bar around one workspace.
+
+mod documents;
+mod launch;
+mod position;
+mod render;
+mod status;
+mod tabs;
+pub mod text_field;
+pub(crate) mod widgets;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceError, WorkspaceSession};
+
+use crate::editor::{EditorError, EditorView};
+use crate::findbar::{FindBar, FindBarEvent};
+use crate::model::WorkspaceModel;
+use crate::sidebar::{
+    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, SearchEvent, SearchPanel, SidebarPanel,
+};
+
+pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
+pub use position::{LineColumn, line_column};
+pub use status::StatusBar;
+pub use tabs::TabStrip;
+
+/// Why the workbench could not do what was asked.
+#[derive(Debug, thiserror::Error)]
+pub enum ShellError {
+    /// An operation needs an open folder and none is open.
+    #[error("no folder is open")]
+    NoWorkspace,
+    /// The workspace engine refused.
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    /// An editor could not be opened.
+    #[error(transparent)]
+    Editor(#[from] EditorError),
+    /// A path given on the command line cannot be used.
+    #[error("cannot use {}: {reason}", path.display())]
+    Path {
+        /// The path as given.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
+}
+
+/// Everything that exists only while a folder is open.
+pub(crate) struct Open {
+    pub(crate) model: Entity<WorkspaceModel>,
+    pub(crate) tabs: TabStrip<DocumentId>,
+    pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
+    pub(crate) panel: SidebarPanel,
+    pub(crate) files: Entity<FilesPanel>,
+    pub(crate) outline: Entity<OutlinePanel>,
+    pub(crate) search: Entity<SearchPanel>,
+    pub(crate) find: Entity<FindBar>,
+    pub(crate) find_visible: bool,
+    pub(crate) status: Entity<StatusBar>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The window root.
+pub struct WorkbenchView {
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) open: Option<Open>,
+    /// Why the last attempt to open a folder failed, for the empty state.
+    pub(crate) error: Option<SharedString>,
+    /// Set once the user agreed to lose unsaved work, so closing goes through.
+    pub(crate) closing: bool,
+}
+
+impl WorkbenchView {
+    /// Creates the workbench with no folder open and hooks the window's close
+    /// button so unsaved documents are asked about first.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.confirm_window_close(window, cx))
+                .unwrap_or(true)
+        });
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+        Self {
+            focus_handle,
+            open: None,
+            error: None,
+            closing: false,
+        }
+    }
+
+    /// Opens the folder at `root` as the workspace, replacing the current one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShellError::Workspace`] when the folder cannot be opened.
+    pub fn open_folder(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let session = WorkspaceSession::open(root, WorkspaceConfig::default())?;
+        self.open_session(session, window, cx);
+        Ok(())
+    }
+
+    /// Makes an already opened workspace the current one.
+    pub fn open_session(
+        &mut self,
+        session: WorkspaceSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = cx.new(|_| WorkspaceModel::new(session));
+        let files = cx.new(|cx| FilesPanel::new(model.clone(), cx));
+        let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
+        let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
+        let find = cx.new(|cx| FindBar::new(model.clone(), cx));
+        let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
+                let FilesEvent::OpenFile(path) = event;
+                this.open_or_report(path, None, window, cx);
+            }),
+            cx.subscribe_in(
+                &outline,
+                window,
+                |this, _, event: &OutlineEvent, window, cx| {
+                    let OutlineEvent::Jump(offset) = event;
+                    this.select_in_active(*offset..*offset, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &SearchEvent, window, cx| {
+                    let SearchEvent::Open { path, range } = event;
+                    this.open_or_report(path, range.clone(), window, cx);
+                },
+            ),
+            cx.subscribe_in(&find, window, |this, _, _: &FindBarEvent, window, cx| {
+                this.hide_find(window, cx);
+            }),
+        ];
+        self.open = Some(Open {
+            model,
+            tabs: TabStrip::new(),
+            editors: HashMap::new(),
+            panel: SidebarPanel::Files,
+            files,
+            outline,
+            search,
+            find,
+            find_visible: false,
+            status,
+            _subscriptions: subscriptions,
+        });
+        self.error = None;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    /// The workspace model, while a folder is open.
+    #[must_use]
+    pub fn model(&self) -> Option<&Entity<WorkspaceModel>> {
+        self.open.as_ref().map(|open| &open.model)
+    }
+
+    /// The open tabs in display order.
+    #[must_use]
+    pub fn tabs(&self) -> &[DocumentId] {
+        self.open.as_ref().map_or(&[], |open| open.tabs.tabs())
+    }
+
+    /// The document of the active tab.
+    #[must_use]
+    pub fn active_document(&self) -> Option<DocumentId> {
+        self.open.as_ref().and_then(|open| open.tabs.active())
+    }
+
+    /// The editor of the active tab.
+    #[must_use]
+    pub fn active_editor(&self) -> Option<&Entity<EditorView>> {
+        let open = self.open.as_ref()?;
+        open.editors.get(&open.tabs.active()?)
+    }
+
+    /// The editor of an open tab.
+    #[must_use]
+    pub fn editor(&self, doc: DocumentId) -> Option<&Entity<EditorView>> {
+        self.open.as_ref()?.editors.get(&doc)
+    }
+
+    /// The Files panel.
+    #[must_use]
+    pub fn files(&self) -> Option<&Entity<FilesPanel>> {
+        self.open.as_ref().map(|open| &open.files)
+    }
+
+    /// The Outline panel.
+    #[must_use]
+    pub fn outline(&self) -> Option<&Entity<OutlinePanel>> {
+        self.open.as_ref().map(|open| &open.outline)
+    }
+
+    /// The Search panel.
+    #[must_use]
+    pub fn search(&self) -> Option<&Entity<SearchPanel>> {
+        self.open.as_ref().map(|open| &open.search)
+    }
+
+    /// The find bar.
+    #[must_use]
+    pub fn find_bar(&self) -> Option<&Entity<FindBar>> {
+        self.open.as_ref().map(|open| &open.find)
+    }
+
+    /// The status bar.
+    #[must_use]
+    pub fn status(&self) -> Option<&Entity<StatusBar>> {
+        self.open.as_ref().map(|open| &open.status)
+    }
+
+    /// The sidebar panel being shown.
+    #[must_use]
+    pub fn panel(&self) -> Option<SidebarPanel> {
+        self.open.as_ref().map(|open| open.panel)
+    }
+
+    /// Whether the find bar is shown.
+    #[must_use]
+    pub fn find_visible(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| open.find_visible)
+    }
+}

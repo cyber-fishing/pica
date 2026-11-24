@@ -1,0 +1,283 @@
+//! Painting of the workbench and the wiring of its actions.
+
+use gpui::{
+    AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+};
+
+use super::widgets::{dirty_dot, toggle};
+use super::{Open, WorkbenchView};
+use crate::keymap::{
+    CloseTab, Find, NextTab, OpenFolder, PreviousTab, Quit, Save, SearchInWorkspace,
+    ToggleProjection,
+};
+use crate::sidebar::SidebarPanel;
+use crate::theme::Theme;
+
+impl Render for WorkbenchView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx);
+        window.set_window_title(&self.title(cx));
+        let body = match &self.open {
+            Some(open) => self.workspace_view(open, &theme, cx),
+            None => self.empty_state(&theme, cx),
+        };
+        div()
+            .key_context("PicaWorkbench")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                this.choose_folder(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_active(cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
+            .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
+                this.show_panel(SidebarPanel::Search, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
+                this.toggle_projection(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.previous_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.next_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.editor_background)
+            .text_color(theme.text)
+            .font_family(theme.body_font.clone())
+            .child(body)
+    }
+}
+
+impl WorkbenchView {
+    /// The window title: the active file, a dirty marker and the folder.
+    fn title(&self, cx: &gpui::App) -> String {
+        let Some(open) = &self.open else {
+            return "Pica".to_owned();
+        };
+        let model = open.model.read(cx);
+        let folder = model
+            .session()
+            .root()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match open.tabs.active() {
+            Some(doc) => {
+                let name = model
+                    .session()
+                    .document_path(doc)
+                    .map(|path| path.file_name().to_owned())
+                    .unwrap_or_default();
+                let dirty = model.document(doc).is_some_and(|d| d.is_dirty());
+                format!("{}{name} — {folder} — Pica", if dirty { "• " } else { "" })
+            }
+            None => format!("{folder} — Pica"),
+        }
+    }
+
+    fn empty_state(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let shell = theme.shell;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(shell.gap * 2.0))
+            .child(div().text_size(px(theme.heading_size(2))).child("Pica"))
+            .child(
+                div()
+                    .text_color(theme.text_muted)
+                    .text_size(px(shell.ui_font_size))
+                    .child("Open a folder of Markdown notes to start."),
+            )
+            .child(
+                div()
+                    .id("open-folder")
+                    .px(px(shell.panel_padding * 2.0))
+                    .h(px(shell.field_height))
+                    .flex()
+                    .items_center()
+                    .rounded(px(theme.corner_radius))
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(shell.row_active)
+                    .hover(|style| style.bg(shell.row_hover))
+                    .text_size(px(shell.ui_font_size))
+                    .child("Open Folder…")
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
+            )
+            .children(self.error.clone().map(|error| {
+                div()
+                    .px(px(shell.panel_padding))
+                    .rounded(px(theme.corner_radius))
+                    .bg(shell.notice_background)
+                    .text_size(px(shell.ui_font_size))
+                    .child(error)
+            }))
+            .into_any_element()
+    }
+
+    fn workspace_view(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(self.sidebar(open, theme, cx))
+                    .child(self.main_column(open, theme, cx)),
+            )
+            .child(open.status.clone())
+            .into_any_element()
+    }
+
+    fn sidebar(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let shell = theme.shell;
+        let switcher = SidebarPanel::ALL.into_iter().fold(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_none()
+                .h(px(shell.tab_height))
+                .px(px(shell.panel_padding))
+                .gap(px(shell.gap))
+                .border_b_1()
+                .border_color(shell.border),
+            |bar, panel| {
+                bar.child(
+                    toggle(
+                        ("panel", panel as usize),
+                        panel.label(),
+                        open.panel == panel,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_panel(panel, window, cx);
+                    })),
+                )
+            },
+        );
+        let panel = match open.panel {
+            SidebarPanel::Files => open.files.clone().into_any_element(),
+            SidebarPanel::Outline => open.outline.clone().into_any_element(),
+            SidebarPanel::Search => open.search.clone().into_any_element(),
+        };
+        div()
+            .w(px(shell.sidebar_width))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(shell.sidebar_background)
+            .border_r_1()
+            .border_color(shell.border)
+            .text_size(px(shell.ui_font_size))
+            .child(switcher)
+            .child(div().flex_1().min_h_0().child(panel))
+            .into_any_element()
+    }
+
+    fn main_column(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let shell = theme.shell;
+        let model = open.model.read(cx);
+        let active = open.tabs.active();
+        let tabs = open.tabs.tabs().iter().enumerate().map(|(index, &doc)| {
+            let name = model
+                .session()
+                .document_path(doc)
+                .map(|path| path.file_name().to_owned())
+                .unwrap_or_default();
+            let dirty = model.document(doc).is_some_and(|d| d.is_dirty());
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_none()
+                .h_full()
+                .px(px(shell.panel_padding))
+                .gap(px(shell.gap))
+                .border_r_1()
+                .border_color(shell.border)
+                .text_size(px(shell.ui_font_size))
+                .map(|tab| {
+                    if active == Some(doc) {
+                        tab.bg(theme.editor_background).text_color(theme.text)
+                    } else {
+                        tab.text_color(theme.text_muted)
+                    }
+                })
+                .child(
+                    div()
+                        .id(("tab", index))
+                        .cursor(CursorStyle::PointingHand)
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate(doc, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("tab-close", index))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(shell.row_height - shell.gap))
+                        .rounded(px(theme.corner_radius))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(shell.row_hover))
+                        .child(if dirty {
+                            dirty_dot(theme).into_any_element()
+                        } else {
+                            div().child("×").into_any_element()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_tab(doc, window, cx);
+                        })),
+                )
+        });
+        let tab_strip = div()
+            .id("tab-strip")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(shell.tab_height))
+            .bg(shell.chrome_background)
+            .border_b_1()
+            .border_color(shell.border)
+            .overflow_x_scroll()
+            .children(tabs);
+        let editor = match active.and_then(|doc| open.editors.get(&doc)) {
+            Some(editor) => div().size_full().child(editor.clone()).into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.text_muted)
+                .text_size(px(shell.ui_font_size))
+                .child("Open a Markdown file from the sidebar.")
+                .into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(tab_strip)
+            .children(open.find_visible.then(|| open.find.clone()))
+            .child(div().flex_1().min_h_0().child(editor))
+            .into_any_element()
+    }
+}
