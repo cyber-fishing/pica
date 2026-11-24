@@ -61,3 +61,72 @@ pub(crate) fn collect_text(
 pub(crate) fn text_without_prefixes(source: &(impl TextSource + ?Sized), node: &RedNode) -> String {
     collect_text(source, node, |kind| kind == SyntaxKind::ContainerPrefix)
 }
+
+/// One piece of a run of inline elements: the text of a token, or a node
+/// the consumer renders itself.
+pub(crate) enum InlinePiece<'a> {
+    /// The text of a token. A single space before a soft break is already
+    /// removed.
+    Text(String),
+    /// A node element.
+    Node(&'a RedNode),
+}
+
+/// Reads a run of sibling inline elements. A token yields its text, except
+/// that the single space that precedes a soft break is dropped (it is part of
+/// the line break, not of the text); a node is handed back as it is.
+pub(crate) fn inline_pieces<'a>(
+    source: &(impl TextSource + ?Sized),
+    children: &'a [RedElement],
+) -> Vec<InlinePiece<'a>> {
+    children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| match child {
+            RedElement::Token(token) => {
+                let mut text = source.slice(token.range()).into_owned();
+                let before_soft_break = matches!(
+                    children.get(index + 1),
+                    Some(RedElement::Node(next)) if next.kind() == SyntaxKind::SoftBreak
+                );
+                if before_soft_break && token.kind() == TokenKind::Whitespace {
+                    if let Some(trimmed) = text.strip_suffix(' ') {
+                        text.truncate(trimmed.len());
+                    }
+                }
+                InlinePiece::Text(text)
+            }
+            RedElement::Node(node) => InlinePiece::Node(node),
+        })
+        .collect()
+}
+
+/// The literal text of a code span: line endings (`\r\n` counts as one)
+/// become spaces, and one space is stripped from both ends when both exist
+/// and the content is not only spaces (CommonMark §6.1). With `table_cell`,
+/// `\|` stands for `|` first (GFM §4.10).
+pub(crate) fn code_span_text(
+    source: &(impl TextSource + ?Sized),
+    node: &RedNode,
+    table_cell: bool,
+) -> String {
+    let raw = collect_text(source, node, |kind| {
+        matches!(
+            kind,
+            SyntaxKind::OpenDelim | SyntaxKind::CloseDelim | SyntaxKind::ContainerPrefix
+        )
+    });
+    let mut text = raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    if table_cell {
+        text = text.replace("\\|", "|");
+    }
+    let padded = text.len() > 2
+        && text.starts_with(' ')
+        && text.ends_with(' ')
+        && text.chars().any(|c| c != ' ');
+    if padded {
+        text.get(1..text.len() - 1).unwrap_or_default().to_owned()
+    } else {
+        text
+    }
+}

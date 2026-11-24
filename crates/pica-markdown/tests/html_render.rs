@@ -6,7 +6,10 @@
 
 mod inline_support;
 
+use std::time::{Duration, Instant};
+
 use inline_support::html;
+use pica_buffer::Rope;
 use pica_markdown::{DialectFlags, HtmlOptions, SyntaxTree, render_html};
 
 fn pica(text: &str) -> String {
@@ -131,4 +134,90 @@ fn deeply_nested_blocks_render_without_overflowing() {
         let rendered = pica(&text);
         assert!(rendered.contains('x'));
     }
+}
+
+#[test]
+fn code_blocks_end_with_a_newline_without_one_in_the_source() {
+    assert_eq!(pica("    x"), "<pre><code>x\n</code></pre>\n");
+    assert_eq!(pica("```\nx"), "<pre><code>x\n</code></pre>\n");
+    assert_eq!(
+        pica("> ```\n> x"),
+        "<blockquote>\n<pre><code>x\n</code></pre>\n</blockquote>\n"
+    );
+    assert_eq!(
+        pica("- ```\n  x"),
+        "<ul>\n<li>\n<pre><code>x\n</code></pre>\n</li>\n</ul>\n"
+    );
+    assert_eq!(pica("```\n```"), "<pre><code></code></pre>\n");
+    assert_eq!(
+        pica("```\n\u{4e2d}\r\n\u{6587}"),
+        "<pre><code>\u{4e2d}\n\u{6587}\n</code></pre>\n"
+    );
+}
+
+/// Renders `items` repetitions of a fenced code block in a list item from a
+/// rope; returns the time it took and the output.
+fn render_rope(items: usize) -> (Duration, String) {
+    let text = "- ```\n  x\n  ```\n".repeat(items);
+    let rope = Rope::from(text.as_str());
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    let started = Instant::now();
+    let rendered = render_html(&tree, &rope, HtmlOptions::default());
+    let elapsed = started.elapsed();
+    let plain = SyntaxTree::parse(text.as_str(), DialectFlags::pica());
+    assert_eq!(
+        rendered,
+        render_html(&plain, text.as_str(), HtmlOptions::default())
+    );
+    (elapsed, rendered)
+}
+
+#[test]
+fn rendering_a_rope_is_linear_in_the_document_size() {
+    // One list of 512 KB: every item asks for the column of its line.
+    let (small, _) = render_rope(8 * 1024);
+    let (large, rendered) = render_rope(32 * 1024);
+    assert_eq!(rendered.matches("<pre>").count(), 32 * 1024);
+    // Four times the text may cost about four times as much; copying the
+    // whole block for every item would cost sixteen times.
+    assert!(
+        large < small * 8 + Duration::from_millis(100),
+        "{small:?} for 128 KB but {large:?} for 512 KB"
+    );
+    assert!(large < Duration::from_secs(10), "{large:?}");
+}
+
+/// Asserts that every footnote link has a target, every target is unique and
+/// every definition of `text` is rendered, and returns the HTML.
+fn assert_footnotes_resolve(text: &str, expected: usize) -> String {
+    let rendered = pica(text);
+    let ids: Vec<&str> = rendered.split("<li id=\"").skip(1).collect();
+    assert_eq!(ids.len(), expected, "{rendered}");
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    for (index, id) in ids.iter().enumerate() {
+        assert!(!ids[..index].contains(id), "duplicate {id} in {rendered}");
+    }
+    for part in rendered.split("href=\"#fn-").skip(1) {
+        let number = part.split('"').next().unwrap();
+        assert!(
+            ids.contains(&format!("fn-{number}").as_str()),
+            "no target for fn-{number} in {rendered}"
+        );
+    }
+    rendered
+}
+
+#[test]
+fn nested_footnote_definitions_are_rendered_once() {
+    let rendered = assert_footnotes_resolve("a [^a]\n\n[^a]: x [^b]\n\n    [^b]: inner\n", 2);
+    assert!(rendered.contains("inner"));
+    assert_footnotes_resolve(
+        "a [^a]\n\n[^a]: x [^b]\n\n    [^b]: y [^c]\n\n        [^c]: z\n",
+        3,
+    );
+    assert_footnotes_resolve("[^a]: [^b]\n\n    [^b]: [^a]\n\nt [^a]\n", 2);
+    assert_footnotes_resolve("t [^b] [^a]\n\n[^a]: x\n\n[^b]: y [^a]\n", 2);
 }

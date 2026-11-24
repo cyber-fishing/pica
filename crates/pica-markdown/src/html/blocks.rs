@@ -105,6 +105,11 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         }
         self.out.tag(">");
         self.out.text(literal);
+        // The reference implementation ends every code line with a line
+        // ending, also the last one of a document that lacks it.
+        if !literal.is_empty() && !literal.ends_with('\n') {
+            self.out.text("\n");
+        }
         self.out.tag("</code></pre>");
         self.out.cr();
     }

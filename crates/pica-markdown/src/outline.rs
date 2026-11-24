@@ -9,7 +9,9 @@ use std::ops::Range;
 use pica_buffer::{BufferOffset, TextSource};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use crate::cst::{child_of_kind, collect_text, first_token, text_without_prefixes};
+use crate::cst::{
+    InlinePiece, child_of_kind, code_span_text, first_token, inline_pieces, text_without_prefixes,
+};
 use crate::inline::decode_reference;
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -151,46 +153,17 @@ fn plain_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut Str
 }
 
 fn elements_text(source: &(impl TextSource + ?Sized), children: &[RedElement], out: &mut String) {
-    for (index, child) in children.iter().enumerate() {
-        match child {
-            RedElement::Token(token) => {
-                let mut text = source.slice(token.range()).into_owned();
-                let before_soft_break = matches!(
-                    children.get(index + 1),
-                    Some(RedElement::Node(next)) if next.kind() == SyntaxKind::SoftBreak
-                );
-                if before_soft_break && token.kind() == TokenKind::Whitespace {
-                    if let Some(trimmed) = text.strip_suffix(' ') {
-                        text.truncate(trimmed.len());
-                    }
-                }
-                out.push_str(&text);
-            }
-            RedElement::Node(node) => node_text(source, node, out),
+    for piece in inline_pieces(source, children) {
+        match piece {
+            InlinePiece::Text(text) => out.push_str(&text),
+            InlinePiece::Node(node) => node_text(source, node, out),
         }
     }
 }
 
 fn node_text(source: &(impl TextSource + ?Sized), node: &RedNode, out: &mut String) {
     match node.kind() {
-        SyntaxKind::CodeSpan => {
-            let raw = collect_text(source, node, |kind| {
-                matches!(
-                    kind,
-                    SyntaxKind::OpenDelim | SyntaxKind::CloseDelim | SyntaxKind::ContainerPrefix
-                )
-            });
-            let text = raw.replace(['\r', '\n'], " ");
-            let padded = text.len() > 2
-                && text.starts_with(' ')
-                && text.ends_with(' ')
-                && text.chars().any(|c| c != ' ');
-            out.push_str(if padded {
-                text.get(1..text.len() - 1).unwrap_or_default()
-            } else {
-                &text
-            });
-        }
+        SyntaxKind::CodeSpan => out.push_str(&code_span_text(source, node, false)),
         SyntaxKind::InlineMath => {
             if let Some(body) = child_of_kind(node, SyntaxKind::MathBody) {
                 out.push_str(&text_without_prefixes(source, &body));

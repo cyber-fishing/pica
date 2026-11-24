@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pica_buffer::BufferOffset;
-use pica_markdown::{DialectFlags, OutlineItem, SyntaxTree, outline, slugify};
+use pica_markdown::{
+    DialectFlags, HtmlOptions, OutlineItem, SyntaxTree, outline, render_html, slugify,
+};
 
 fn items(text: &str) -> Vec<OutlineItem> {
     outline(&SyntaxTree::parse(text, DialectFlags::pica()), text)
@@ -142,4 +144,14 @@ fn slugify_rules() {
     assert_eq!(slugify("٣ Arabic ٤"), "٣-arabic-٤");
     assert_eq!(slugify("!!!"), "");
     assert_eq!(slugify(""), "");
+}
+
+#[test]
+fn code_span_titles_match_the_html_rendering() {
+    // A CRLF inside a code span is one space, as in the HTML output.
+    let text = "a `x\r\ny` b\n===\n";
+    assert_eq!(items(text)[0].title, "a x y b");
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let rendered = render_html(&tree, text, HtmlOptions::default());
+    assert!(rendered.contains("<code>x y</code>"), "{rendered}");
 }

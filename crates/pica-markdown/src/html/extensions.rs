@@ -186,45 +186,60 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     /// Renders the collected footnote definitions as a trailing
     /// `<section class="footnotes">` with an ordered list, in the order of
     /// their numbers. Only the first definition of a label is used.
+    ///
+    /// Rendering a definition can reveal definitions nested inside it, so the
+    /// items are rendered into separate buffers until no definition is left
+    /// to render, and only then written in order.
     pub(super) fn render_footnote_section(&mut self) {
-        let mut definitions: Vec<(u32, RedNode)> = Vec::new();
-        for node in std::mem::take(&mut self.footnotes) {
-            let label = footnote_label(self.source, &node);
-            let Some(number) = self.footnote_number(&label) else {
-                continue;
-            };
-            if definitions.iter().all(|(seen, _)| *seen != number) {
-                definitions.push((number, node));
+        let mut items: Vec<(u32, String)> = Vec::new();
+        loop {
+            let pending = std::mem::take(&mut self.footnotes);
+            if pending.is_empty() {
+                break;
+            }
+            for node in pending {
+                let label = footnote_label(self.source, &node);
+                let Some(number) = self.footnote_number(&label) else {
+                    continue;
+                };
+                if items.iter().all(|(seen, _)| *seen != number) {
+                    let item = self.footnote_item(number, &node);
+                    items.push((number, item));
+                }
             }
         }
-        if definitions.is_empty() {
+        if items.is_empty() {
             return;
         }
-        definitions.sort_by_key(|(number, _)| *number);
+        items.sort_by_key(|(number, _)| *number);
         self.out.cr();
         self.out.tag("<section class=\"footnotes\">");
         self.out.cr();
         self.out.tag("<ol>");
         self.out.cr();
-        for (number, definition) in &definitions {
-            self.out.tag(&format!("<li id=\"fn-{number}\">"));
-            self.out.cr();
-            self.render_blocks(definition, false);
-            let mut back = String::new();
-            escape_into(&mut back, &format!("#fnref-{number}"));
-            let link = format!("<a href=\"{back}\" class=\"footnote-backref\">\u{21a9}</a>");
-            self.out.insert_before_suffix(
-                "</p>\n",
-                &format!(" {link}"),
-                &format!("<p>{link}</p>\n"),
-            );
-            self.out.tag("</li>");
-            self.out.cr();
+        for (_, item) in &items {
+            self.out.lit(item);
         }
         self.out.tag("</ol>");
         self.out.cr();
         self.out.tag("</section>");
         self.out.cr();
+    }
+
+    /// Renders one footnote definition as a list item with a back link.
+    fn footnote_item(&mut self, number: u32, definition: &RedNode) -> String {
+        let outer = std::mem::take(&mut self.out);
+        self.out.tag(&format!("<li id=\"fn-{number}\">"));
+        self.out.cr();
+        self.render_blocks(definition, false);
+        let mut back = String::new();
+        escape_into(&mut back, &format!("#fnref-{number}"));
+        let link = format!("<a href=\"{back}\" class=\"footnote-backref\">\u{21a9}</a>");
+        self.out
+            .insert_before_suffix("</p>\n", &format!(" {link}"), &format!("<p>{link}</p>\n"));
+        self.out.tag("</li>");
+        self.out.cr();
+        std::mem::replace(&mut self.out, outer).finish()
     }
 }
 

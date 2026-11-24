@@ -27,6 +27,9 @@ const FOOTNOTE_INDENT: usize = 4;
 /// indented code.
 const MAX_MARKER_PADDING: usize = 5;
 
+/// The initial number of bytes `line_column` looks back for a line ending.
+const LINE_WINDOW: usize = 128;
+
 /// One line of a code block's text, without its container prefix.
 struct CodeLine {
     /// The column at which `text` starts.
@@ -84,15 +87,32 @@ fn is_container(kind: SyntaxKind) -> bool {
 
 impl<S: TextSource + ?Sized> Renderer<'_, S> {
     /// The column at which byte `offset` starts, counted from its line start.
-    /// Every block starts at the start of a line, so the text from the start
-    /// of the enclosing top-level block is enough.
+    /// Every block starts at the start of a line, so the search for the line
+    /// start never needs to go past the start of the enclosing top-level
+    /// block. It looks at a window before `offset` that doubles until it
+    /// contains a line ending, so the cost is proportional to the length of
+    /// the line, not of the block, and nothing before the line is copied.
     fn line_column(&self, offset: BufferOffset) -> usize {
         let Some(block) = self.tree.top_level_block_at(offset) else {
             return 0;
         };
-        let before = self.source.slice(block.range().start..offset);
-        let line = before.rsplit(['\n', '\r']).next().unwrap_or_default();
-        advance_column(line, 0)
+        let floor = block.range().start.get();
+        let mut window = LINE_WINDOW;
+        loop {
+            let mut from = offset.get().saturating_sub(window).max(floor);
+            // A window start inside a character reads as empty; move past it.
+            while from < offset.get() && self.source.chunk_at(BufferOffset::new(from)).is_empty() {
+                from += 1;
+            }
+            let text = self.source.slice(BufferOffset::new(from)..offset);
+            if let Some(newline) = text.rfind(['\n', '\r']) {
+                return advance_column(text.get(newline + 1..).unwrap_or_default(), 0);
+            }
+            if from <= floor {
+                return advance_column(&text, 0);
+            }
+            window *= 2;
+        }
     }
 
     /// Returns the spaces and tabs that start at `offset` and whether only

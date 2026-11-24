@@ -7,7 +7,9 @@ use pica_buffer::TextSource;
 
 use super::escape::{escape_into, normalize_newlines};
 use super::{RawHtml, Renderer};
-use crate::cst::{child_of_kind, collect_text, has_token, text_without_prefixes};
+use crate::cst::{
+    InlinePiece, child_of_kind, code_span_text, has_token, inline_pieces, text_without_prefixes,
+};
 use crate::inline::{decode_reference, normalize_uri, unescape};
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -43,23 +45,10 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     }
 
     fn elements(&mut self, children: &[RedElement]) {
-        for (index, child) in children.iter().enumerate() {
-            match child {
-                RedElement::Token(token) => {
-                    let mut text = self.source.slice(token.range()).into_owned();
-                    let before_soft_break = matches!(
-                        children.get(index + 1),
-                        Some(RedElement::Node(next)) if next.kind() == SyntaxKind::SoftBreak
-                    );
-                    // A single space before a soft break is dropped.
-                    if before_soft_break && token.kind() == TokenKind::Whitespace {
-                        if let Some(trimmed) = text.strip_suffix(' ') {
-                            text.truncate(trimmed.len());
-                        }
-                    }
-                    self.out.text(&text);
-                }
-                RedElement::Node(node) => self.inline_node(node),
+        for piece in inline_pieces(self.source, children) {
+            match piece {
+                InlinePiece::Text(text) => self.out.text(&text),
+                InlinePiece::Node(node) => self.inline_node(node),
             }
         }
     }
@@ -143,24 +132,9 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     }
 
     fn code_span(&mut self, node: &RedNode) {
-        let raw = collect_text(self.source, node, |kind| {
-            matches!(
-                kind,
-                SyntaxKind::OpenDelim | SyntaxKind::CloseDelim | SyntaxKind::ContainerPrefix
-            )
-        });
-        let mut text = normalize_newlines(&raw).replace('\n', " ");
-        if self.in_cell {
-            // GFM §4.10: `\|` in a table cell stands for `|`, also in code.
-            text = text.replace("\\|", "|");
-        }
-        let padded = text.len() > 2
-            && text.starts_with(' ')
-            && text.ends_with(' ')
-            && text.chars().any(|c| c != ' ');
-        let literal = if padded { strip_outer(&text) } else { &text };
+        let literal = code_span_text(self.source, node, self.in_cell);
         self.out.tag("<code>");
-        self.out.text(literal);
+        self.out.text(&literal);
         self.out.tag("</code>");
     }
 
