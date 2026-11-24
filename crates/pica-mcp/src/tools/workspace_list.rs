@@ -41,9 +41,10 @@ impl Tool for WorkspaceList {
         let dir = args
             .dir
             .as_deref()
-            .map(|dir| ctx.workspace.resolve(dir))
+            .map(|dir| ctx.gate.workspace.resolve(dir))
             .transpose()?;
         let entries: Vec<Value> = ctx
+            .gate
             .workspace
             .list_dir(dir.as_ref())?
             .iter()

@@ -35,20 +35,30 @@ impl Resource for WorkspaceInfo {
     }
 
     fn read(&self, ctx: &mut ResourceContext<'_>, _uri: &str) -> Result<String, ResourceError> {
-        let workspace = &*ctx.workspace;
-        let open: Vec<_> = workspace
+        let gate = &mut ctx.gate;
+        // Only documents the file tree lists are reported, like everywhere
+        // else: a hidden or ignored file the host happens to have open is not
+        // revealed to the agent.
+        let listed: Vec<_> = gate
+            .workspace
             .open_documents()
-            .filter_map(|(id, path)| {
-                let document = workspace.document(id)?;
-                Some(json!({
-                    "path": path.as_str(),
-                    "revision": document.revision().get(),
-                    "dirty": document.is_dirty(),
-                }))
-            })
+            .filter(|(_, path)| gate.workspace.is_listed(path).unwrap_or(false))
+            .map(|(id, path)| (id, path.clone()))
             .collect();
+        let mut open = Vec::new();
+        for (id, path) in listed {
+            let Some(document) = gate.workspace.document(id) else {
+                continue;
+            };
+            let (revision, dirty) = (document.revision(), document.is_dirty());
+            open.push(json!({
+                "path": path.as_str(),
+                "revision": gate.ledger.token(id, revision).get(),
+                "dirty": dirty,
+            }));
+        }
         Ok(json!({
-            "root": workspace.root().to_string_lossy(),
+            "root": gate.workspace.root().to_string_lossy(),
             "mode": ctx.mode.as_str(),
             "open_documents": open,
         })

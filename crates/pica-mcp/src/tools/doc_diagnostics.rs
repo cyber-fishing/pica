@@ -40,12 +40,8 @@ impl Tool for DocDiagnostics {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        let path = ctx.workspace.resolve(&args.path)?;
-        let id = ctx.workspace.open_document(&path)?;
-        let document = ctx
-            .workspace
-            .document(id)
-            .ok_or_else(|| ToolFailure::new(ErrorCode::Internal, "an open document vanished"))?;
+        let opened = ctx.gate.open(&args.path)?;
+        let document = ctx.gate.session(opened.id)?;
         let set = diagnostics(document.syntax(), document.text());
         let mut items = Vec::with_capacity(set.len());
         for diagnostic in &set {
@@ -64,8 +60,8 @@ impl Tool for DocDiagnostics {
             items.push(value);
         }
         Ok(json!({
-            "path": path.as_str(),
-            "revision": document.revision().get(),
+            "path": opened.path.as_str(),
+            "revision": opened.revision.get(),
             "diagnostics": items,
         }))
     }

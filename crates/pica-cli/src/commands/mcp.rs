@@ -31,9 +31,6 @@ pub fn run(
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
     let workspace = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
-    // `ServerConfig` is gaining fields in a parallel change; the struct update keeps this
-    // call site compiling and on the defaults until then.
-    #[allow(clippy::needless_update)]
     let config = ServerConfig {
         mode: args.mode.into(),
         ..ServerConfig::default()

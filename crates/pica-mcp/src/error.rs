@@ -25,6 +25,11 @@ pub enum ErrorCode {
     AlreadyExists,
     /// A document is open for the file, so it cannot be rewritten directly.
     DocumentOpen,
+    /// The file changed on disk while the editor holds unsaved changes or
+    /// panes for it, so the two cannot be reconciled automatically.
+    DiskConflict,
+    /// The review queue is full.
+    TooManyProposals,
     /// The file is read-only.
     ReadOnlyFile,
     /// The server runs in `read_only` mode.
@@ -58,6 +63,8 @@ impl ErrorCode {
             Self::NotFound => "NOT_FOUND",
             Self::AlreadyExists => "ALREADY_EXISTS",
             Self::DocumentOpen => "DOCUMENT_OPEN",
+            Self::DiskConflict => "DISK_CONFLICT",
+            Self::TooManyProposals => "TOO_MANY_PROPOSALS",
             Self::ReadOnlyFile => "READ_ONLY_FILE",
             Self::WriteForbidden => "WRITE_FORBIDDEN",
             Self::InvalidEdit => "INVALID_EDIT",
@@ -80,7 +87,7 @@ impl fmt::Display for ErrorCode {
 
 /// A tool-level failure: reported to the client as `isError: true`, never as a
 /// JSON-RPC error.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct ToolFailure {
     /// The machine-readable code.
@@ -139,6 +146,7 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::NotFound { .. } => ErrorCode::NotFound,
             WorkspaceError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
             WorkspaceError::DocumentOpen { .. } => ErrorCode::DocumentOpen,
+            WorkspaceError::DiskChanged { .. } => ErrorCode::DiskConflict,
             WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
             WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
@@ -151,12 +159,12 @@ impl From<WorkspaceError> for ToolFailure {
 impl From<SessionError> for ToolFailure {
     fn from(error: SessionError) -> Self {
         match error {
-            SessionError::RevisionConflict { current, .. } => Self::new(
-                ErrorCode::RevisionConflict,
-                "the document changed since expected_revision; re-read it and retry",
-            )
-            .with("current_revision", current.get()),
-            SessionError::UnknownPane(_) => Self::new(ErrorCode::Internal, error.to_string()),
+            // Clients only ever see revision tokens, and the server compares
+            // those before it commits, so the session's own check cannot
+            // fire; its raw revision must never reach a client.
+            SessionError::RevisionConflict { .. } | SessionError::UnknownPane(_) => {
+                Self::new(ErrorCode::Internal, error.to_string())
+            }
             SessionError::Transaction(inner) => Self::from(inner),
         }
     }

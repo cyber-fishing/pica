@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
-use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::error::ToolError;
 use crate::sections::outline_value;
 
 pub(super) struct DocOutline;
@@ -40,12 +40,12 @@ impl Tool for DocOutline {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        let path = ctx.workspace.resolve(&args.path)?;
-        let id = ctx.workspace.open_document(&path)?;
-        let document = ctx
-            .workspace
-            .document(id)
-            .ok_or_else(|| ToolFailure::new(ErrorCode::Internal, "an open document vanished"))?;
-        Ok(outline_value(path.as_str(), document))
+        let opened = ctx.gate.open(&args.path)?;
+        let document = ctx.gate.session(opened.id)?;
+        Ok(outline_value(
+            opened.path.as_str(),
+            opened.revision,
+            document,
+        ))
     }
 }

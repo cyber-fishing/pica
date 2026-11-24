@@ -72,7 +72,7 @@ impl Tool for WorkspaceSearch {
             },
             limit: usize::try_from(limit).unwrap_or(usize::MAX),
         };
-        let results = ctx.workspace.search(&query)?;
+        let results = ctx.gate.workspace.search(&query)?;
         let hits: Vec<Value> = results
             .hits
             .iter()

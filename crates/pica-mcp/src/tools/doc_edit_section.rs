@@ -1,6 +1,6 @@
 //! `doc_edit_section`: replace, extend or follow a heading section.
 
-use pica_buffer::{BufferOffset, LineEnding, Revision, Rope, TextSource};
+use pica_buffer::{BufferOffset, LineEnding, Rope, TextSource};
 use pica_editor::DocumentSession;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
-use crate::proposal::ProposalAction;
+use crate::revision::RevisionToken;
 use crate::sections::{Section, locate};
 use crate::splice::splice;
 
@@ -79,17 +79,13 @@ impl Tool for DocEditSection {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        policy::submit(ctx, |workspace| {
-            let path = workspace.resolve(&args.path)?;
-            let base_revision = Revision::new(args.expected_revision);
-            let document = policy::document_at_revision(workspace, &path, base_revision)?;
+        policy::submit(ctx, |gate| {
+            let opened =
+                gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
+            let document = gate.session(opened.id)?;
             let section = locate(document, &args.section_slug)?;
             let edit = section_edit(document, &section, args.mode, &args.markdown)?;
-            Ok(ProposalAction::Edits {
-                path,
-                base_revision,
-                edits: vec![edit],
-            })
+            gate.edits_action(&opened, vec![edit])
         })
     }
 }

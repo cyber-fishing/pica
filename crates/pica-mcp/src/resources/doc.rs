@@ -1,6 +1,6 @@
 //! The `pica://doc/{path}` template.
 
-use pica_workspace::{WorkspaceError, WorkspaceSession};
+use pica_workspace::WorkspaceSession;
 
 use super::{Resource, ResourceContext, ResourceError};
 use crate::convert::percent_decode;
@@ -37,17 +37,7 @@ impl Resource for Doc {
     fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError> {
         let encoded = uri.strip_prefix(PREFIX).unwrap_or(uri);
         let decoded = percent_decode(encoded).map_err(ResourceError::InvalidParams)?;
-        let open = |workspace: &mut WorkspaceSession| {
-            let path = workspace.resolve(&decoded)?;
-            workspace.open_document(&path)
-        };
-        let id = open(ctx.workspace).map_err(|error| match error {
-            WorkspaceError::NotFound { .. } => ResourceError::NotFound,
-            other => ResourceError::InvalidParams(other.to_string()),
-        })?;
-        ctx.workspace
-            .document(id)
-            .map(|document| document.text().to_string())
-            .ok_or(ResourceError::NotFound)
+        let opened = ctx.gate.open(&decoded)?;
+        Ok(ctx.gate.session(opened.id)?.text().to_string())
     }
 }

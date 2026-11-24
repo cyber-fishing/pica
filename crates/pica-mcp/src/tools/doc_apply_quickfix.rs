@@ -1,6 +1,5 @@
 //! `doc_apply_quickfix`: apply one fix of one diagnostic.
 
-use pica_buffer::Revision;
 use pica_markdown::diagnostics;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,7 +8,7 @@ use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::convert::SpanArg;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
-use crate::proposal::ProposalAction;
+use crate::revision::RevisionToken;
 
 pub(super) struct DocApplyQuickfix;
 
@@ -69,10 +68,10 @@ impl Tool for DocApplyQuickfix {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        policy::submit(ctx, |workspace| {
-            let path = workspace.resolve(&args.path)?;
-            let base_revision = Revision::new(args.expected_revision);
-            let document = policy::document_at_revision(workspace, &path, base_revision)?;
+        policy::submit(ctx, |gate| {
+            let opened =
+                gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
+            let document = gate.session(opened.id)?;
             let span = args.span.range()?;
             let set = diagnostics(document.syntax(), document.text());
             let edits = set
@@ -95,11 +94,7 @@ impl Tool for DocApplyQuickfix {
                         ),
                     )
                 })?;
-            Ok(ProposalAction::Edits {
-                path,
-                base_revision,
-                edits,
-            })
+            gate.edits_action(&opened, edits)
         })
     }
 }

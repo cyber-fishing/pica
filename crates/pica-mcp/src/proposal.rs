@@ -1,8 +1,11 @@
 //! Pending agent proposals: write requests held for human review (docs §6.1).
 
-use pica_buffer::{Revision, TextEdit};
+use pica_buffer::TextEdit;
 use pica_workspace::WorkspacePath;
 use serde_json::{Value, json};
+
+use crate::error::{ErrorCode, ToolFailure};
+use crate::revision::RevisionToken;
 
 /// Identifies a pending proposal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -19,24 +22,22 @@ impl ProposalId {
 /// What an accepted proposal will do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProposalAction {
-    /// Replace ranges of an open document, in the coordinates of
-    /// `base_revision`.
+    /// Replace ranges of a document (a whole-text replacement included), in
+    /// the coordinates of `base_revision`.
     Edits {
         /// The document.
         path: WorkspacePath,
-        /// The revision the edits were written against.
-        base_revision: Revision,
+        /// The revision token the edits were written against.
+        base_revision: RevisionToken,
         /// The edits, sorted and non-overlapping.
         edits: Vec<TextEdit>,
     },
-    /// Create a Markdown file.
+    /// Create a new Markdown file; an existing one is never replaced this way.
     Create {
         /// Where to create it.
         path: WorkspacePath,
         /// The file content.
         content: String,
-        /// Whether an existing closed file may be replaced.
-        overwrite: bool,
     },
     /// Move a Markdown file.
     Rename {
@@ -45,6 +46,16 @@ pub enum ProposalAction {
         /// The new path.
         to: WorkspacePath,
     },
+}
+
+impl ProposalAction {
+    /// Whether the action is addressed to the document at `path`.
+    pub(crate) fn touches(&self, path: &WorkspacePath) -> bool {
+        match self {
+            Self::Edits { path: target, .. } | Self::Create { path: target, .. } => target == path,
+            Self::Rename { from, to } => from == path || to == path,
+        }
+    }
 }
 
 /// A write request waiting for the user to accept or reject it.
@@ -61,12 +72,15 @@ pub struct PendingAgentProposal {
 /// What an applied write did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProposalOutcome {
-    /// The edits were committed and saved.
+    /// The edits were committed. The commit stands even when saving failed:
+    /// then the document is dirty in memory and `save_error` says why.
     Edited {
         /// The edited document.
         path: WorkspacePath,
-        /// The revision after the commit.
-        revision: Revision,
+        /// The revision token after the commit.
+        revision: RevisionToken,
+        /// Why the save failed, or `None` when the document was saved.
+        save_error: Option<ToolFailure>,
     },
     /// The file was created.
     Created {
@@ -86,8 +100,24 @@ impl ProposalOutcome {
     /// The tool result for an applied write.
     pub(crate) fn to_value(&self) -> Value {
         match self {
-            Self::Edited { path, revision } => {
-                json!({ "status": "applied", "path": path.as_str(), "revision": revision.get() })
+            Self::Edited {
+                path,
+                revision,
+                save_error,
+            } => {
+                let mut value = json!({
+                    "status": "applied",
+                    "path": path.as_str(),
+                    "revision": revision.get(),
+                    "saved": save_error.is_none(),
+                });
+                if let (Some(error), Some(object)) = (save_error, value.as_object_mut()) {
+                    object.insert(
+                        "save_error".to_owned(),
+                        json!({ "code": error.code.as_str(), "message": error.message }),
+                    );
+                }
+                value
             }
             Self::Created { path } => json!({ "status": "applied", "path": path.as_str() }),
             Self::Renamed { from, to } => {
@@ -98,15 +128,42 @@ impl ProposalOutcome {
 }
 
 /// The proposals awaiting review, oldest first.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ProposalStore {
     next: u64,
+    limit: usize,
     pending: Vec<PendingAgentProposal>,
 }
 
 impl ProposalStore {
+    /// An empty store that holds at most `limit` proposals.
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            next: 0,
+            limit,
+            pending: Vec::new(),
+        }
+    }
+
     /// Stores a proposal and returns its id.
-    pub(crate) fn add(&mut self, client: &str, action: ProposalAction) -> ProposalId {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::TooManyProposals`] when the store is full.
+    pub(crate) fn add(
+        &mut self,
+        client: &str,
+        action: ProposalAction,
+    ) -> Result<ProposalId, ToolFailure> {
+        if self.pending.len() >= self.limit {
+            return Err(ToolFailure::new(
+                ErrorCode::TooManyProposals,
+                format!(
+                    "{} proposals are pending review; wait for the user to accept or reject some",
+                    self.pending.len()
+                ),
+            ));
+        }
         let id = ProposalId(self.next);
         self.next = self.next.saturating_add(1);
         self.pending.push(PendingAgentProposal {
@@ -114,7 +171,7 @@ impl ProposalStore {
             client: client.to_owned(),
             action,
         });
-        id
+        Ok(id)
     }
 
     /// The pending proposals, oldest first.

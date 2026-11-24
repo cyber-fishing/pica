@@ -1,6 +1,5 @@
 //! `doc_edit_table`: structural edits of one pipe table.
 
-use pica_buffer::Revision;
 use pica_editor::{ColumnAlignment, TableOp, TableView, table_rewrite};
 use pica_markdown::{RedNode, SyntaxKind};
 use serde::Deserialize;
@@ -9,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
-use crate::proposal::ProposalAction;
+use crate::revision::RevisionToken;
 
 pub(super) struct DocEditTable;
 
@@ -136,10 +135,10 @@ impl Tool for DocEditTable {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        policy::submit(ctx, |workspace| {
-            let path = workspace.resolve(&args.path)?;
-            let base_revision = Revision::new(args.expected_revision);
-            let document = policy::document_at_revision(workspace, &path, base_revision)?;
+        policy::submit(ctx, |gate| {
+            let opened =
+                gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
+            let document = gate.session(opened.id)?;
             let tables = tables_in_order(document.syntax().root());
             let view = tables
                 .get(args.table_index)
@@ -157,11 +156,7 @@ impl Tool for DocEditTable {
                 })?;
             let op = TableOp::from(args.op);
             let transaction = table_rewrite(document.text(), document.syntax(), &view, &op)?;
-            Ok(ProposalAction::Edits {
-                path,
-                base_revision,
-                edits: transaction.edits,
-            })
+            gate.edits_action(&opened, transaction.edits)
         })
     }
 }

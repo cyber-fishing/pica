@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope, TextEdit};
+use pica_buffer::{BufferOffset, Rope, TextEdit, TextSource};
 use serde::Deserialize;
 
 use crate::error::{ErrorCode, ToolFailure};
@@ -98,7 +98,9 @@ fn point_offset(text: &Rope, point: PointArg) -> Result<BufferOffset, ToolFailur
 }
 
 /// Converts client edits, expressed against `text`, into a sorted batch that
-/// the rope has validated: in bounds, on character boundaries, not overlapping.
+/// the rope has validated: in bounds, on character boundaries, not
+/// overlapping, and never starting or ending between the `\r` and the `\n`
+/// of a CRLF line ending.
 ///
 /// # Errors
 ///
@@ -119,7 +121,22 @@ pub(crate) fn to_text_edits(text: &Rope, edits: &[EditArg]) -> Result<Vec<TextEd
     // Stable, so several insertions at one offset keep the client's order.
     converted.sort_by_key(|edit| (edit.range.start, edit.range.end));
     text.validate_edits(&converted)?;
+    for edit in &converted {
+        for at in [edit.range.start, edit.range.end] {
+            if splits_crlf(text, at) {
+                return Err(invalid_edit(format!(
+                    "offset {} is inside a CRLF line ending",
+                    at.get()
+                )));
+            }
+        }
+    }
     Ok(converted)
+}
+
+/// Whether `at`, a valid offset of `text`, lies between a `\r` and a `\n`.
+fn splits_crlf(text: &Rope, at: BufferOffset) -> bool {
+    at > BufferOffset::ZERO && text.slice(at.saturating_sub(1)..at + 1) == "\r\n"
 }
 
 /// Decodes `%XX` escapes.

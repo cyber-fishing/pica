@@ -3,7 +3,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::protocol::{INVALID_PARAMS, RpcError, SERVER_ERROR};
+use crate::error::ErrorCode;
+use crate::gate::DocGate;
+use crate::protocol::{INVALID_PARAMS, INVALID_REQUEST, RpcError, SERVER_ERROR};
 use crate::resources::{ResourceContext, ResourceError};
 use crate::server::{McpServer, parse_params};
 use crate::tools::{self, ToolContext};
@@ -38,6 +40,12 @@ struct ReadParams {
 
 impl McpServer {
     pub(crate) fn initialize(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
+        if self.initialized {
+            return Err(RpcError::new(
+                INVALID_REQUEST,
+                "already initialized; the client identity is fixed by the first initialize",
+            ));
+        }
         let params: InitializeParams = parse_params(params)?;
         if let Some(info) = params.client_info.filter(|info| !info.name.is_empty()) {
             self.client = info.name;
@@ -74,10 +82,15 @@ impl McpServer {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
         let mut context = ToolContext {
-            workspace: &mut self.workspace,
-            mode: self.mode,
+            gate: DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+            },
+            mode: self.config.mode,
             client: &self.client,
             proposals: &mut self.proposals,
+            max_payload_bytes: self.config.max_payload_bytes,
         };
         let arguments = params.arguments.unwrap_or_else(|| json!({}));
         tools::call_result(tools::run(&**tool, &mut context, arguments)).map_err(|message| {
@@ -115,8 +128,12 @@ impl McpServer {
             .find(|resource| resource.matches(&self.workspace, &uri))
             .ok_or_else(not_found)?;
         let mut context = ResourceContext {
-            workspace: &mut self.workspace,
-            mode: self.mode,
+            gate: DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+            },
+            mode: self.config.mode,
         };
         match resource.read(&mut context, &uri) {
             Ok(text) => Ok(json!({
@@ -126,6 +143,8 @@ impl McpServer {
             Err(ResourceError::InvalidParams(message)) => {
                 Err(RpcError::new(INVALID_PARAMS, message))
             }
+            Err(ResourceError::DiskConflict(message)) => Err(RpcError::new(SERVER_ERROR, message)
+                .with_data(json!({ "uri": uri, "code": ErrorCode::DiskConflict.as_str() }))),
         }
     }
 }

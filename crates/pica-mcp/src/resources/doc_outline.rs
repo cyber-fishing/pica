@@ -1,6 +1,6 @@
 //! The `pica://doc/{path}/outline` template.
 
-use pica_workspace::{WorkspaceError, WorkspaceSession};
+use pica_workspace::WorkspaceSession;
 
 use super::{Resource, ResourceContext, ResourceError};
 use crate::convert::percent_decode;
@@ -50,19 +50,9 @@ impl Resource for DocOutline {
     }
 
     fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError> {
-        let target = outline_target(ctx.workspace, uri).ok_or(ResourceError::NotFound)?;
-        let path = ctx
-            .workspace
-            .resolve(&target)
-            .map_err(|error| ResourceError::InvalidParams(error.to_string()))?;
-        let id = ctx
-            .workspace
-            .open_document(&path)
-            .map_err(|error| match error {
-                WorkspaceError::NotFound { .. } => ResourceError::NotFound,
-                other => ResourceError::InvalidParams(other.to_string()),
-            })?;
-        let document = ctx.workspace.document(id).ok_or(ResourceError::NotFound)?;
-        Ok(outline_value(path.as_str(), document).to_string())
+        let target = outline_target(&*ctx.gate.workspace, uri).ok_or(ResourceError::NotFound)?;
+        let opened = ctx.gate.open(&target)?;
+        let document = ctx.gate.session(opened.id)?;
+        Ok(outline_value(opened.path.as_str(), opened.revision, document).to_string())
     }
 }

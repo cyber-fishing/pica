@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
-use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::error::ToolError;
 use crate::policy;
 use crate::proposal::ProposalAction;
 
@@ -43,16 +43,12 @@ impl Tool for DocRename {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        policy::submit(ctx, |workspace| {
-            let from = workspace.resolve(&args.from_path)?;
-            let to = workspace.resolve(&args.to_path)?;
-            if !from.is_markdown() || !to.is_markdown() {
-                return Err(ToolFailure::new(
-                    ErrorCode::InvalidArgument,
-                    "both paths must be Markdown files (.md, .markdown)",
-                ));
-            }
-            policy::validate_rename(workspace, &from, &to)?;
+        policy::submit(ctx, |gate| {
+            let from = gate.workspace.resolve(&args.from_path)?;
+            let to = gate.workspace.resolve(&args.to_path)?;
+            gate.check_existing_source(&from)?;
+            gate.check_new_target(&to)?;
+            gate.workspace.check_rename(&from, &to)?;
             Ok(ProposalAction::Rename { from, to })
         })
     }

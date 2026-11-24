@@ -4,6 +4,8 @@
 use pica_workspace::WorkspaceSession;
 use serde_json::{Value, json};
 
+use crate::error::{ErrorCode, ToolFailure};
+use crate::gate::DocGate;
 use crate::server::WriteMode;
 
 mod doc;
@@ -13,7 +15,7 @@ mod workspace_tree;
 
 /// What a resource may read.
 pub(crate) struct ResourceContext<'a> {
-    pub(crate) workspace: &'a mut WorkspaceSession,
+    pub(crate) gate: DocGate<'a>,
     pub(crate) mode: WriteMode,
 }
 
@@ -24,6 +26,20 @@ pub(crate) enum ResourceError {
     NotFound,
     /// The URI is malformed: a JSON-RPC `-32602`.
     InvalidParams(String),
+    /// The document cannot be served because it changed on disk while the
+    /// editor holds unsaved changes (`DISK_CONFLICT`).
+    DiskConflict(String),
+}
+
+/// The one mapping of a document gate failure to a resource error.
+impl From<ToolFailure> for ResourceError {
+    fn from(failure: ToolFailure) -> Self {
+        match failure.code {
+            ErrorCode::NotFound => Self::NotFound,
+            ErrorCode::DiskConflict => Self::DiskConflict(failure.message),
+            _ => Self::InvalidParams(failure.message),
+        }
+    }
 }
 
 /// One static resource or one URI template.

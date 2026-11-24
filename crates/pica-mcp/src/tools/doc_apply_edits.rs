@@ -1,14 +1,13 @@
 //! `doc_apply_edits`: several replacements as one atomic transaction.
 
-use pica_buffer::Revision;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::convert::{self, EditArg};
-use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::error::ToolError;
 use crate::policy;
-use crate::proposal::ProposalAction;
+use crate::revision::RevisionToken;
 
 pub(super) struct DocApplyEdits;
 
@@ -95,19 +94,11 @@ impl Tool for DocApplyEdits {
                 "edits must contain at least one edit".to_owned(),
             ));
         }
-        policy::submit(ctx, |workspace| {
-            let path = workspace.resolve(&args.path)?;
-            let base_revision = Revision::new(args.expected_revision);
-            let id = policy::open_at_revision(workspace, &path, base_revision)?;
-            let document = workspace.document(id).ok_or_else(|| {
-                ToolFailure::new(ErrorCode::Internal, "an open document vanished")
-            })?;
-            let edits = convert::to_text_edits(document.text(), &args.edits)?;
-            Ok(ProposalAction::Edits {
-                path,
-                base_revision,
-                edits,
-            })
+        policy::submit(ctx, |gate| {
+            let opened =
+                gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
+            let edits = convert::to_text_edits(gate.session(opened.id)?.text(), &args.edits)?;
+            gate.edits_action(&opened, edits)
         })
     }
 }

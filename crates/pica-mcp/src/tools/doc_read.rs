@@ -84,12 +84,8 @@ impl Tool for DocRead {
                 .into());
             }
         }
-        let path = ctx.workspace.resolve(&args.path)?;
-        let id = ctx.workspace.open_document(&path)?;
-        let document = ctx
-            .workspace
-            .document(id)
-            .ok_or_else(|| ToolFailure::new(ErrorCode::Internal, "an open document vanished"))?;
+        let opened = ctx.gate.open(&args.path)?;
+        let document = ctx.gate.session(opened.id)?;
         let text = document.text();
         let range = match (&args.section_slug, &args.line_range) {
             (Some(slug), _) => locate(document, slug)?.range,
@@ -97,8 +93,8 @@ impl Tool for DocRead {
             (None, Some(lines)) => line_bytes(text, lines),
         };
         Ok(json!({
-            "path": path.as_str(),
-            "revision": document.revision().get(),
+            "path": opened.path.as_str(),
+            "revision": opened.revision.get(),
             "text": text.slice(range.clone()),
             "range": { "start": range.start.get(), "end": range.end.get() },
             "total_lines": text.line_count(),

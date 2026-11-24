@@ -36,6 +36,7 @@ impl Resource for WorkspaceTree {
 
     fn read(&self, ctx: &mut ResourceContext<'_>, _uri: &str) -> Result<String, ResourceError> {
         let files = ctx
+            .gate
             .workspace
             .markdown_files()
             .map_err(|error| ResourceError::InvalidParams(error.to_string()))?;

@@ -1,11 +1,11 @@
 //! The tool registry. A tool is one file implementing [`Tool`] plus one line in
 //! [`registry`]; the dispatcher never changes.
 
-use pica_workspace::WorkspaceSession;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::error::ToolError;
+use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::gate::DocGate;
 use crate::policy;
 use crate::proposal::ProposalStore;
 use crate::server::WriteMode;
@@ -33,10 +33,13 @@ pub(crate) enum ToolKind {
 
 /// What a tool may touch while it runs.
 pub(crate) struct ToolContext<'a> {
-    pub(crate) workspace: &'a mut WorkspaceSession,
+    /// The workspace and the document gate; the only way to reach documents.
+    pub(crate) gate: DocGate<'a>,
     pub(crate) mode: WriteMode,
     pub(crate) client: &'a str,
     pub(crate) proposals: &'a mut ProposalStore,
+    /// The most text one call may carry.
+    pub(crate) max_payload_bytes: usize,
 }
 
 /// One MCP tool.
@@ -71,8 +74,9 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
 }
 
 /// Runs `tool`, refusing a `Write` tool in `read_only` mode before its code
-/// executes. [`crate::policy::submit`] enforces the same rule again, so a
-/// tool that forgets the gate still cannot write.
+/// executes, and a call whose text arguments exceed the payload limit.
+/// [`crate::policy::submit`] enforces the read-only rule again, so a tool that
+/// forgets the gate still cannot write.
 pub(crate) fn run(
     tool: &dyn Tool,
     ctx: &mut ToolContext<'_>,
@@ -81,7 +85,29 @@ pub(crate) fn run(
     if tool.kind() == ToolKind::Write && ctx.mode == WriteMode::ReadOnly {
         return Err(policy::write_forbidden().into());
     }
+    let payload = text_bytes(&args);
+    if payload > ctx.max_payload_bytes {
+        return Err(ToolFailure::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "the text arguments total {payload} bytes; the limit is {}",
+                ctx.max_payload_bytes
+            ),
+        )
+        .into());
+    }
     tool.call(ctx, args)
+}
+
+/// The total size of all strings in `value`: content, replacements, cell
+/// text and also paths.
+fn text_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(text_bytes).sum(),
+        Value::Object(fields) => fields.values().map(text_bytes).sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+    }
 }
 
 /// The `tools/list` entry of a tool.
@@ -127,9 +153,11 @@ pub(crate) fn call_result(outcome: Result<Value, ToolError>) -> Result<Value, St
 
 #[cfg(test)]
 mod tests {
-    use pica_workspace::WorkspaceConfig;
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
     use super::*;
+    use crate::cache::DocumentCache;
+    use crate::revision::RevisionLedger;
 
     const DOC: &str = "# A\n\ntext\n\n| h | i |\n|---|---|\n| 1 | 2 |\n\n## B\n\n```\nopen\n";
 
@@ -162,17 +190,39 @@ mod tests {
         WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap()
     }
 
+    /// Everything a tool context borrows.
+    struct Parts {
+        ledger: RevisionLedger,
+        cache: DocumentCache,
+        proposals: ProposalStore,
+    }
+
+    impl Parts {
+        fn new() -> Self {
+            Self {
+                ledger: RevisionLedger::default(),
+                cache: DocumentCache::default(),
+                proposals: ProposalStore::new(8),
+            }
+        }
+    }
+
     fn call(
         tool: &dyn Tool,
         workspace: &mut WorkspaceSession,
         mode: WriteMode,
-        proposals: &mut ProposalStore,
+        parts: &mut Parts,
     ) -> Result<Value, ToolError> {
         let mut ctx = ToolContext {
-            workspace,
+            gate: DocGate {
+                workspace,
+                ledger: &mut parts.ledger,
+                cache: &mut parts.cache,
+            },
             mode,
             client: "test",
-            proposals,
+            proposals: &mut parts.proposals,
+            max_payload_bytes: 1 << 20,
         };
         run(tool, &mut ctx, valid_args(tool.name()))
     }
@@ -181,11 +231,11 @@ mod tests {
     fn read_only_mode_refuses_every_write_tool_before_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let mut workspace = workspace(dir.path());
-        let mut proposals = ProposalStore::default();
+        let mut parts = Parts::new();
         let mut writers = 0;
         for tool in registry().iter().filter(|t| t.kind() == ToolKind::Write) {
             writers += 1;
-            let outcome = call(&**tool, &mut workspace, WriteMode::ReadOnly, &mut proposals);
+            let outcome = call(&**tool, &mut workspace, WriteMode::ReadOnly, &mut parts);
             assert!(
                 matches!(&outcome, Err(ToolError::Failed(f)) if f.code == crate::error::ErrorCode::WriteForbidden),
                 "{} was not refused: {outcome:?}",
@@ -193,7 +243,7 @@ mod tests {
             );
         }
         assert!(writers >= 6, "the registry lost write tools");
-        assert_eq!(proposals.iter().count(), 0);
+        assert_eq!(parts.proposals.iter().count(), 0);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
             DOC
@@ -204,7 +254,7 @@ mod tests {
     fn declared_read_tools_change_nothing_even_in_review_mode() {
         let dir = tempfile::tempdir().unwrap();
         let mut workspace = workspace(dir.path());
-        let mut proposals = ProposalStore::default();
+        let mut parts = Parts::new();
         let id = workspace
             .open_document(&workspace.resolve("a.md").unwrap())
             .unwrap();
@@ -216,11 +266,11 @@ mod tests {
                 &**tool,
                 &mut workspace,
                 WriteMode::ReviewRequired,
-                &mut proposals,
+                &mut parts,
             );
             assert!(outcome.is_ok(), "{} failed: {outcome:?}", tool.name());
             assert_eq!(
-                proposals.iter().count(),
+                parts.proposals.iter().count(),
                 0,
                 "{} made a proposal",
                 tool.name()

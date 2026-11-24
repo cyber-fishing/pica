@@ -9,6 +9,7 @@ use pica_markdown::{OutlineItem, outline};
 use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
+use crate::revision::RevisionToken;
 
 /// The most slugs listed in a `SECTION_NOT_FOUND` failure.
 const MAX_LISTED_SLUGS: usize = 50;
@@ -93,7 +94,11 @@ pub(crate) fn line_of(document: &DocumentSession, offset: BufferOffset) -> u64 {
 }
 
 /// The payload of `doc_outline` and of `pica://doc/{path}/outline`.
-pub(crate) fn outline_value(path: &str, document: &DocumentSession) -> Value {
+pub(crate) fn outline_value(
+    path: &str,
+    revision: RevisionToken,
+    document: &DocumentSession,
+) -> Value {
     let items = outline(document.syntax(), document.text());
     let all = sections(&items, document.text().end());
     let headings: Vec<Value> = items
@@ -113,7 +118,7 @@ pub(crate) fn outline_value(path: &str, document: &DocumentSession) -> Value {
         .collect();
     json!({
         "path": path,
-        "revision": document.revision().get(),
+        "revision": revision.get(),
         "headings": headings,
     })
 }
