@@ -1,0 +1,504 @@
+//! Keyboard, IME, clipboard and pointer-editing tests on gpui's test platform
+//! (fixed-pitch text stand-in: positions are plausible, not pixel-exact).
+
+#![allow(
+    clippy::expect_used,
+    reason = "clippy's allow-expect-in-tests covers `#[cfg(test)]` modules, not integration test crates"
+)]
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, IntoElement, Modifiers,
+    MouseButton, ParentElement, Render, Styled, TestAppContext, VisualContext, VisualTestContext,
+    Window, point, px, size,
+};
+use pica_buffer::{BufferOffset, Selection};
+use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel, bind_keys};
+use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
+
+struct Root(Entity<EditorView>);
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::div().size_full().child(self.0.clone())
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    model: Entity<WorkspaceModel>,
+    doc: DocumentId,
+    view: Entity<EditorView>,
+}
+
+fn open_session(text: &str) -> (tempfile::TempDir, WorkspaceSession, DocumentId) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("doc.md"), text).expect("write sample");
+    let mut session =
+        WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+    let path = session.resolve("doc.md").expect("resolve");
+    let doc = session.open_document(&path).expect("open");
+    (dir, session, doc)
+}
+
+fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut VisualTestContext) {
+    let (dir, session, doc) = open_session(text);
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        bind_keys(cx);
+    });
+    let model = cx.new(|_| WorkspaceModel::new(session));
+    let mut view = None;
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        view = Some(opened.clone());
+        Root(opened)
+    });
+    visual.simulate_resize(size(px(800.0), px(600.0)));
+    let view = view.expect("view was created");
+    visual.focus(&view);
+    (
+        Fixture {
+            _dir: dir,
+            model,
+            doc,
+            view,
+        },
+        visual,
+    )
+}
+
+fn text(fx: &Fixture, cx: &mut VisualTestContext) -> String {
+    fx.model.read_with(cx, |model, _| {
+        model.document(fx.doc).expect("document").text().to_string()
+    })
+}
+
+fn selection(fx: &Fixture, cx: &mut VisualTestContext) -> Selection {
+    fx.view
+        .read_with(cx, |view, cx| view.selections(cx).primary())
+}
+
+fn set_selection(fx: &Fixture, cx: &mut VisualTestContext, anchor: usize, head: usize) {
+    let set = pica_buffer::SelectionSet::single(Selection::new(
+        BufferOffset::new(anchor),
+        BufferOffset::new(head),
+    ));
+    fx.view.update(cx, |view, cx| view.set_selections(set, cx));
+}
+
+fn off(value: usize) -> BufferOffset {
+    BufferOffset::new(value)
+}
+
+#[gpui::test]
+fn typing_ascii_cjk_and_emoji(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    cx.simulate_input("ab");
+    cx.simulate_input("你好");
+    cx.simulate_input("😀");
+    assert_eq!(text(&fx, cx), "ab你好😀");
+    assert_eq!(selection(&fx, cx).head, off("ab你好😀".len()));
+}
+
+#[gpui::test]
+fn an_ime_session_is_one_undo_step_and_never_auto_pairs(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    cx.simulate_input("x");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "(", None, window, cx);
+    });
+    assert_eq!(text(&fx, cx), "x(", "no closing bracket mid-composition");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "n", Some(1..1), window, cx);
+        view.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
+    });
+    assert_eq!(text(&fx, cx), "xni");
+    let marked = fx
+        .view
+        .update_in(cx, |view, window, cx| view.marked_text_range(window, cx));
+    assert_eq!(marked, Some(1..3));
+    // Structural keys belong to the composition.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&fx, cx), "xni");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_text_in_range(None, "你", window, cx);
+    });
+    assert_eq!(text(&fx, cx), "x你");
+    let marked = fx
+        .view
+        .update_in(cx, |view, window, cx| view.marked_text_range(window, cx));
+    assert_eq!(marked, None);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&fx, cx), "x", "the whole composition was one step");
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(text(&fx, cx), "x你");
+}
+
+#[gpui::test]
+fn utf16_ranges_handle_surrogates_and_crlf(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "a😀b\r\nc");
+    let slice = |cx: &mut VisualTestContext, range: Range<usize>| {
+        let mut adjusted = None;
+        let got = fx.view.update_in(cx, |view, window, cx| {
+            view.text_for_range(range, &mut adjusted, window, cx)
+        });
+        (got, adjusted)
+    };
+    assert_eq!(slice(cx, 1..3), (Some("😀".to_owned()), Some(1..3)));
+    assert_eq!(slice(cx, 4..6), (Some("\r\n".to_owned()), Some(4..6)));
+    // Between the halves of a surrogate pair the range snaps to the character.
+    assert_eq!(slice(cx, 2..3), (Some("😀".to_owned()), Some(1..3)));
+    set_selection(&fx, cx, "a".len(), "a😀".len());
+    let selected = fx.view.update_in(cx, |view, window, cx| {
+        view.selected_text_range(false, window, cx)
+    });
+    let selected = selected.expect("selection");
+    assert_eq!(selected.range, 1..3);
+    assert!(!selected.reversed);
+    set_selection(&fx, cx, "a😀".len(), "a".len());
+    let reversed = fx.view.update_in(cx, |view, window, cx| {
+        view.selected_text_range(false, window, cx)
+    });
+    assert!(reversed.expect("selection").reversed);
+    // Replacing by UTF-16 range edits the right bytes.
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_text_in_range(Some(1..3), "-", window, cx);
+    });
+    assert_eq!(text(&fx, cx), "a-b\r\nc");
+}
+
+#[gpui::test]
+fn horizontal_motion_and_selection_keys(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "hello big world\nsecond line\n");
+    cx.simulate_keystrokes("right right");
+    assert_eq!(selection(&fx, cx).head, off(2));
+    cx.simulate_keystrokes("left");
+    assert_eq!(selection(&fx, cx).head, off(1));
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(selection(&fx, cx).head, off(5));
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(selection(&fx, cx).head, off(9));
+    cx.simulate_keystrokes("alt-left");
+    assert_eq!(selection(&fx, cx).head, off(6));
+    cx.simulate_keystrokes("cmd-right");
+    assert_eq!(selection(&fx, cx).head, off(15));
+    cx.simulate_keystrokes("cmd-left");
+    assert_eq!(selection(&fx, cx).head, off(0));
+    cx.simulate_keystrokes("cmd-down");
+    assert_eq!(
+        selection(&fx, cx).head,
+        off("hello big world\nsecond line\n".len())
+    );
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(selection(&fx, cx).head, off(0));
+
+    cx.simulate_keystrokes("shift-right shift-right shift-right");
+    assert_eq!(selection(&fx, cx), Selection::new(off(0), off(3)));
+    cx.simulate_keystrokes("shift-left");
+    assert_eq!(selection(&fx, cx), Selection::new(off(0), off(2)));
+    cx.simulate_keystrokes("alt-shift-right");
+    assert_eq!(selection(&fx, cx), Selection::new(off(0), off(5)));
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        selection(&fx, cx),
+        Selection::caret(off(5)),
+        "collapses to the end"
+    );
+    cx.simulate_keystrokes("cmd-a");
+    let all = selection(&fx, cx);
+    assert_eq!(
+        (all.start(), all.end()),
+        (off(0), off("hello big world\nsecond line\n".len()))
+    );
+}
+
+#[gpui::test]
+fn vertical_motion_keeps_the_goal_column_across_wraps_and_blocks(cx: &mut TestAppContext) {
+    let long = "abcdefghij ".repeat(80);
+    let source = format!("{long}\n\nxy\n\nlast paragraph here\n");
+    let (fx, cx) = fixture(cx, &source);
+    set_selection(&fx, cx, 5, 5);
+    cx.simulate_keystrokes("down");
+    let second = selection(&fx, cx).head;
+    assert!(
+        second > off(5) && second < off(long.len()),
+        "second visual line: {second:?}"
+    );
+    cx.simulate_keystrokes("up");
+    assert_eq!(
+        selection(&fx, cx).head,
+        off(5),
+        "goal column returns to the start line"
+    );
+
+    // Across blocks: from the end of the long paragraph's column into "xy".
+    let xy = source.find("xy").expect("xy");
+    let last = source.find("last").expect("last");
+    set_selection(&fx, cx, last + 4, last + 4);
+    cx.simulate_keystrokes("up");
+    let blank = selection(&fx, cx).head;
+    assert!(blank < off(last), "{blank:?}");
+    cx.simulate_keystrokes("up");
+    let short = selection(&fx, cx).head;
+    assert_eq!(short, off(xy + 2), "clamped to the end of the short line");
+    cx.simulate_keystrokes("down down");
+    assert_eq!(
+        selection(&fx, cx).head,
+        off(last + 4),
+        "the goal column came back"
+    );
+
+    // Up on the first line and down on the last go to the document ends.
+    set_selection(&fx, cx, 3, 3);
+    cx.simulate_keystrokes("shift-up");
+    assert_eq!(selection(&fx, cx), Selection::new(off(3), off(0)));
+    set_selection(&fx, cx, last, last);
+    cx.simulate_keystrokes("down down");
+    assert_eq!(selection(&fx, cx).head, off(source.len()));
+}
+
+#[gpui::test]
+fn page_keys_move_by_a_screen(cx: &mut TestAppContext) {
+    let source: String = (0..200).map(|i| format!("line {i}\n\n")).collect();
+    let (fx, cx) = fixture(cx, &source);
+    cx.simulate_keystrokes("pagedown");
+    let down = selection(&fx, cx).head;
+    assert!(down > off(50), "{down:?}");
+    cx.simulate_keystrokes("pageup");
+    assert_eq!(selection(&fx, cx).head, off(0));
+}
+
+#[gpui::test]
+fn backspace_removes_whole_clusters(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "a👨\u{200d}👩\u{200d}👧");
+    cx.simulate_keystrokes("cmd-down backspace");
+    assert_eq!(text(&fx, cx), "a");
+    let (fx, cx) = fixture(cx, "ae\u{301}");
+    cx.simulate_keystrokes("cmd-down backspace");
+    assert_eq!(text(&fx, cx), "a");
+    cx.simulate_keystrokes("home delete");
+    assert_eq!(text(&fx, cx), "");
+}
+
+#[gpui::test]
+fn enter_and_tab_work_in_lists(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "- item");
+    cx.simulate_keystrokes("cmd-down enter");
+    assert_eq!(text(&fx, cx), "- item\n- ");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&fx, cx), "- item\n  - b");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(text(&fx, cx), "- item\n- b");
+}
+
+#[gpui::test]
+fn tab_outside_a_list_types_a_tab(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "para");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&fx, cx), "\tpara");
+}
+
+#[gpui::test]
+fn format_shortcuts_round_trip(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "a word b\n");
+    set_selection(&fx, cx, 2, 6);
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(text(&fx, cx), "a **word** b\n");
+    cx.simulate_keystrokes("cmd-b");
+    assert_eq!(text(&fx, cx), "a word b\n");
+    cx.simulate_keystrokes("cmd-alt-2");
+    assert_eq!(text(&fx, cx), "## a word b\n");
+    cx.simulate_keystrokes("cmd-alt-0");
+    assert_eq!(text(&fx, cx), "a word b\n");
+}
+
+#[gpui::test]
+fn undo_and_redo(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    cx.simulate_input("abc");
+    assert_eq!(text(&fx, cx), "abc");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&fx, cx), "");
+    assert_eq!(selection(&fx, cx).head, off(0));
+    cx.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(text(&fx, cx), "abc");
+}
+
+#[gpui::test]
+fn copy_cut_and_paste_round_trip_cjk(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "你好，世界 😀");
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("你好，世界 😀")
+    );
+    cx.simulate_keystrokes("cmd-x");
+    assert_eq!(text(&fx, cx), "");
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(text(&fx, cx), "你好，世界 😀");
+    cx.write_to_clipboard(ClipboardItem::new_string("再见".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(text(&fx, cx), "你好，世界 😀再见");
+}
+
+#[gpui::test]
+fn clicking_a_task_checkbox_toggles_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "- [ ] task\n");
+    // The gutter of the first line: column margin 32, block padding 24.
+    cx.simulate_mouse_down(
+        point(px(45.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(45.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(text(&fx, cx), "- [x] task\n");
+    cx.simulate_mouse_down(
+        point(px(45.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(45.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(text(&fx, cx), "- [ ] task\n");
+}
+
+#[gpui::test]
+fn cmd_click_on_a_link_emits_an_event_and_keeps_the_caret(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "[site](https://example.com/a\\_b) tail\n");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    cx.update(|_, cx| {
+        cx.subscribe(&fx.view, move |_, event: &EditorEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let before = selection(&fx, cx);
+    cx.simulate_mouse_down(
+        point(px(38.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::command(),
+    );
+    cx.simulate_mouse_up(
+        point(px(38.0), px(32.0)),
+        MouseButton::Left,
+        Modifiers::command(),
+    );
+    let events = events.borrow();
+    assert!(
+        events.contains(&EditorEvent::LinkActivated {
+            destination: "https://example.com/a_b".to_owned()
+        }),
+        "{events:?}"
+    );
+    assert_eq!(selection(&fx, cx), before);
+}
+
+#[gpui::test]
+fn reveal_keeps_the_caret_in_view_after_typing_at_the_end(cx: &mut TestAppContext) {
+    let source: String = (0..300).map(|i| format!("paragraph {i}\n\n")).collect();
+    let (fx, cx) = fixture(cx, &source);
+    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_input("z");
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    assert!(stats.scroll_top > 1000.0, "{stats:?}");
+    let head = selection(&fx, cx).head;
+    let bounds = fx
+        .view
+        .read_with(cx, |view, _| view.caret_bounds(head))
+        .expect("the caret block is on screen");
+    assert!(
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(600.0),
+        "{bounds:?}"
+    );
+    // Moving back to the top scrolls back.
+    cx.simulate_keystrokes("cmd-up");
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    assert_eq!(stats.scroll_top, 0.0, "{stats:?}");
+}
+
+#[gpui::test]
+fn dragging_past_the_bottom_edge_autoscrolls(cx: &mut TestAppContext) {
+    let source: String = (0..300).map(|i| format!("paragraph {i}\n\n")).collect();
+    let (fx, cx) = fixture(cx, &source);
+    cx.simulate_mouse_down(
+        point(px(100.0), px(100.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        point(px(100.0), px(700.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    for _ in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(40));
+        cx.run_until_parked();
+    }
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    assert!(stats.scroll_top > 100.0, "{stats:?}");
+    let selected = selection(&fx, cx);
+    assert!(selected.end() > off(100), "{selected:?}");
+    cx.simulate_mouse_up(
+        point(px(100.0), px(700.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+}
+
+#[gpui::test]
+fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
+    let (_dir, session, doc) = open_session("one\n\ntwo\n");
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        bind_keys(cx);
+    });
+    let model = cx.new(|_| WorkspaceModel::new(session));
+    let open = |cx: &mut TestAppContext| {
+        let mut view = None;
+        let window = cx.add_window(|window, cx| {
+            let opened = EditorView::open(&model, doc, window, cx).expect("view");
+            view = Some(opened.clone());
+            Root(opened)
+        });
+        let visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(size(px(800.0), px(600.0)));
+        (view.expect("view"), visual)
+    };
+    let (a, mut cx_a) = open(cx);
+    let (b, mut cx_b) = open(cx);
+    cx_b.focus(&b);
+    cx_b.simulate_keystrokes("cmd-down");
+    let tail = b.read_with(&cx_b, |view, cx| view.selections(cx).primary().head);
+    assert_eq!(tail, off("one\n\ntwo\n".len()));
+
+    cx_a.focus(&a);
+    cx_a.simulate_input("X");
+    let seen = model.read_with(&cx_a, |model, _| {
+        model.document(doc).expect("document").text().to_string()
+    });
+    assert_eq!(seen, "Xone\n\ntwo\n");
+    cx_b.run_until_parked();
+    // B's caret moved with the text, and B laid the changed block out again.
+    let moved = b.read_with(&cx_b, |view, cx| view.selections(cx).primary().head);
+    assert_eq!(moved, off("Xone\n\ntwo\n".len()));
+    let stats = b.read_with(&cx_b, |view, _| view.stats());
+    assert!(stats.layouts >= 1, "{stats:?}");
+    let a_caret = a.read_with(&cx_a, |view, cx| view.selections(cx).primary().head);
+    assert_eq!(a_caret, off(1));
+}

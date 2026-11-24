@@ -165,6 +165,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     Application::new().run(move |cx: &mut App| {
         if dark { Theme::dark() } else { Theme::light() }.install(cx);
+        pica_ui::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {
@@ -191,6 +192,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 });
             }
             window.focus(&view.focus_handle(cx));
+            cx.subscribe(&view, |_, event: &pica_ui::EditorEvent, _| {
+                if let pica_ui::EditorEvent::LinkActivated { destination } = event {
+                    eprintln!("link activated: {destination}");
+                }
+            })
+            .detach();
             view
         });
         match opened {
