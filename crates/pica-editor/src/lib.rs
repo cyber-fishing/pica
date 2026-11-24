@@ -4,3 +4,20 @@
 //! (`PaneState`), the `DisplayMap` projection and the pure structural commands.
 //! See `docs/architecture.zh-CN.md` §3, §6, §7 and §8.3. This crate must never
 //! depend on `gpui`.
+
+mod find;
+mod height;
+mod pane;
+mod pixels;
+mod projection;
+mod scroll;
+mod session;
+mod sync;
+
+pub use find::{FindError, FindOptions, FindState};
+pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
+pub use pane::{PaneId, PaneState};
+pub use pixels::Pixels;
+pub use projection::ProjectionPolicy;
+pub use scroll::ScrollAnchor;
+pub use session::{DocumentChange, DocumentSession, SessionError};

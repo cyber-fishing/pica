@@ -1,0 +1,250 @@
+//! `FindState` matching, navigation and replacement.
+
+// Tests assert with unwrap and expect on purpose; a failure is the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use pica_buffer::{
+    BufferOffset, Revision, Rope, SelectionSet, TextSource, Timestamp, UndoHistory, UndoPolicy,
+};
+use pica_editor::{FindError, FindOptions, FindState};
+
+const TEXT: &str = "Cat cat CAT\r\n猫 cat 🐈cat\nconcat cat_ cat.\n";
+
+fn opts(case_sensitive: bool, whole_word: bool, regex: bool) -> FindOptions {
+    FindOptions {
+        case_sensitive,
+        whole_word,
+        regex,
+    }
+}
+
+fn found(text: &str, query: &str, options: FindOptions) -> Vec<(usize, String)> {
+    let rope = Rope::from(text);
+    let mut state = FindState::new();
+    state.set_query(query, options).unwrap();
+    state.search(&rope, Revision::new(3));
+    assert_eq!(state.searched_revision(), Some(Revision::new(3)));
+    state
+        .matches()
+        .iter()
+        .map(|range| {
+            assert!(text.is_char_boundary(range.start.get()));
+            assert!(text.is_char_boundary(range.end.get()));
+            (range.start.get(), rope.slice(range.clone()).into_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn plain_search_is_case_insensitive_by_default() {
+    let hits = found(TEXT, "cat", opts(false, false, false));
+    let starts: Vec<usize> = hits.iter().map(|hit| hit.0).collect();
+    assert_eq!(starts, [0, 4, 8, 17, 25, 32, 36, 41]);
+    assert_eq!(hits[0].1, "Cat");
+    assert_eq!(hits[2].1, "CAT");
+}
+
+#[test]
+fn case_sensitive_search_keeps_only_exact_matches() {
+    let hits = found(TEXT, "cat", opts(true, false, false));
+    assert!(hits.iter().all(|hit| hit.1 == "cat"));
+    assert_eq!(hits.len(), 6);
+}
+
+#[test]
+fn whole_word_skips_embedded_matches() {
+    let hits = found(TEXT, "cat", opts(false, true, false));
+    let starts: Vec<usize> = hits.iter().map(|hit| hit.0).collect();
+    // "concat" and "cat_" are not whole words; the emoji is not a word
+    // character, so "🐈cat" is one.
+    assert_eq!(starts, [0, 4, 8, 17, 25, 41]);
+}
+
+#[test]
+fn whole_word_is_only_applied_next_to_word_characters() {
+    let hits = found("a, b,c ,", ",", opts(false, true, false));
+    assert_eq!(hits.len(), 3);
+    let hits = found("x.y .y", ".y", opts(false, true, false));
+    assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), [1, 4]);
+}
+
+#[test]
+fn regex_search_handles_cjk_emoji_and_crlf() {
+    let hits = found(
+        TEXT,
+        r"\p{Han}|\p{Emoji_Presentation}",
+        opts(true, false, true),
+    );
+    assert_eq!(
+        hits.iter().map(|hit| hit.1.as_str()).collect::<Vec<_>>(),
+        ["猫", "🐈"]
+    );
+    let hits = found("ab\r\ncd\r\n", r"b$|^c", opts(true, false, true));
+    assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), [1, 4]);
+}
+
+#[test]
+fn matches_never_span_a_line_break() {
+    assert!(found("a\r\nb\nc", r"a\r?\nb", opts(true, false, true)).is_empty());
+    assert!(found("a\nb", ".+\nb", opts(true, false, true)).is_empty());
+}
+
+#[test]
+fn empty_matches_are_skipped_and_terminate() {
+    let hits = found("aab\n\nb", "a*", opts(true, false, true));
+    assert_eq!(hits, [(0, "aa".to_owned())]);
+    assert!(found("abc", "x*", opts(true, false, true)).is_empty());
+    assert!(found("abc", "", opts(true, false, false)).is_empty());
+}
+
+#[test]
+fn invalid_regex_reports_an_error_and_keeps_state() {
+    let mut state = FindState::new();
+    state.set_query("ok", opts(false, false, false)).unwrap();
+    let error = state.set_query("(", opts(false, false, true)).unwrap_err();
+    assert!(matches!(error, FindError::InvalidPattern(_)));
+    assert_eq!(state.query(), "ok");
+    assert!(!state.options().regex);
+}
+
+#[test]
+fn set_query_discards_stale_matches_and_empty_clears() {
+    let rope = Rope::from("cat cat");
+    let mut state = FindState::new();
+    state.set_query("cat", FindOptions::default()).unwrap();
+    state.search(&rope, Revision::new(0));
+    state.select_next(BufferOffset::ZERO);
+    assert_eq!(state.matches().len(), 2);
+    state.set_query("", FindOptions::default()).unwrap();
+    assert!(state.matches().is_empty());
+    assert_eq!(state.active(), None);
+}
+
+#[test]
+fn next_and_previous_wrap_around() {
+    let rope = Rope::from("cat cat cat");
+    let mut state = FindState::new();
+    state.set_query("cat", FindOptions::default()).unwrap();
+    state.search(&rope, Revision::new(0));
+    let at = BufferOffset::new;
+
+    assert_eq!(state.select_next(at(0)), Some(at(0)..at(3)));
+    assert_eq!(state.select_next(at(1)), Some(at(4)..at(7)));
+    assert_eq!(state.active(), Some(1));
+    assert_eq!(state.select_next(at(9)), Some(at(0)..at(3)));
+    assert_eq!(state.active(), Some(0));
+
+    assert_eq!(state.select_previous(at(11)), Some(at(8)..at(11)));
+    assert_eq!(state.select_previous(at(10)), Some(at(4)..at(7)));
+    assert_eq!(state.select_previous(at(3)), Some(at(0)..at(3)));
+    assert_eq!(state.select_previous(at(2)), Some(at(8)..at(11)));
+    assert_eq!(state.active(), Some(2));
+
+    let mut empty = FindState::new();
+    assert_eq!(empty.select_next(at(0)), None);
+    assert_eq!(empty.select_previous(at(0)), None);
+}
+
+#[test]
+fn replace_active_replaces_only_that_match() {
+    let rope = Rope::from("猫 cat 猫 cat");
+    let mut state = FindState::new();
+    state.set_query("cat", FindOptions::default()).unwrap();
+    state.search(&rope, Revision::new(0));
+    assert!(state.replace_active(&rope, "dog").is_none());
+    state.select_next(BufferOffset::new(8));
+    let transaction = state.replace_active(&rope, "🐕").unwrap();
+    let (replaced, _) = transaction
+        .apply(&rope, &SelectionSet::caret(BufferOffset::ZERO))
+        .unwrap();
+    assert_eq!(replaced.to_string(), "猫 cat 猫 🐕");
+}
+
+#[test]
+fn replace_all_is_one_atomic_undo_step() {
+    let original = TEXT;
+    let rope = Rope::from(original);
+    let mut state = FindState::new();
+    state.set_query("cat", FindOptions::default()).unwrap();
+    state.search(&rope, Revision::new(0));
+    assert!(state.matches().len() > 3);
+    let transaction = state.replace_all(&rope, "狗🐕").unwrap();
+    assert_eq!(transaction.undo_policy, UndoPolicy::Boundary);
+
+    let mut history = UndoHistory::new(rope, SelectionSet::caret(BufferOffset::ZERO));
+    history
+        .apply(
+            &transaction,
+            &SelectionSet::caret(BufferOffset::ZERO),
+            Timestamp::from_millis(0),
+        )
+        .unwrap();
+    assert_eq!(
+        history.text().to_string(),
+        original.replace_ci("cat", "狗🐕")
+    );
+    assert!(history.text().to_string().contains("\r\n"));
+    assert!(history.undo().is_some());
+    assert_eq!(history.text().to_string(), original);
+    assert_eq!(history.undo_depth(), 0);
+}
+
+trait ReplaceCi {
+    fn replace_ci(&self, from: &str, to: &str) -> String;
+}
+
+impl ReplaceCi for str {
+    /// ASCII case-insensitive replace, the oracle for the search results.
+    fn replace_ci(&self, from: &str, to: &str) -> String {
+        let lower = self.to_ascii_lowercase();
+        let mut out = String::new();
+        let mut last = 0;
+        for (index, _) in lower.match_indices(from) {
+            out.push_str(&self[last..index]);
+            out.push_str(to);
+            last = index + from.len();
+        }
+        out.push_str(&self[last..]);
+        out
+    }
+}
+
+#[test]
+fn replace_all_without_matches_is_none() {
+    let rope = Rope::from("dog");
+    let mut state = FindState::new();
+    state.set_query("cat", FindOptions::default()).unwrap();
+    state.search(&rope, Revision::new(0));
+    assert!(state.replace_all(&rope, "x").is_none());
+}
+
+#[test]
+fn regex_replacement_expands_captures_and_plain_is_literal() {
+    let rope = Rope::from("key=值 a=b\r\nz=猫\n");
+    let mut state = FindState::new();
+    state
+        .set_query(r"(\w+)=(\S+)", opts(true, false, true))
+        .unwrap();
+    state.search(&rope, Revision::new(0));
+    let transaction = state.replace_all(&rope, "$2=${1}!").unwrap();
+    let (replaced, _) = transaction
+        .apply(&rope, &SelectionSet::caret(BufferOffset::ZERO))
+        .unwrap();
+    assert_eq!(replaced.to_string(), "值=key! b=a!\r\n猫=z!\n");
+
+    let mut plain = FindState::new();
+    plain.set_query("a=b", FindOptions::default()).unwrap();
+    plain.search(&rope, Revision::new(0));
+    plain.select_next(BufferOffset::ZERO);
+    let transaction = plain.replace_active(&rope, "$1").unwrap();
+    let (replaced, _) = transaction
+        .apply(&rope, &SelectionSet::caret(BufferOffset::ZERO))
+        .unwrap();
+    assert_eq!(replaced.to_string(), "key=值 $1\r\nz=猫\n");
+}
+
+#[test]
+fn regex_whole_word_uses_boundaries_on_both_sides() {
+    let hits = found("cat concat cat", "cat|dog", opts(true, true, true));
+    assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), [0, 11]);
+}
