@@ -1,0 +1,110 @@
+//! File encoding metadata and the byte-exact decode / encode round trip
+//! (docs §4.1).
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::DecodeError;
+use crate::rope::Rope;
+
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// The line ending a document predominantly uses. Structural commands insert
+/// new lines with it; existing line endings are never rewritten.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum LineEnding {
+    /// `\n`.
+    #[default]
+    Lf,
+    /// `\r\n`.
+    Crlf,
+}
+
+impl LineEnding {
+    /// Returns the line ending's text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+        }
+    }
+
+    /// Returns the dominant line ending of `text`: [`LineEnding::Crlf`] when
+    /// strictly more line breaks are `\r\n` than bare `\n`, otherwise
+    /// [`LineEnding::Lf`] (including for text without line breaks). A lone
+    /// `\r` is not a line break.
+    #[must_use]
+    pub fn detect(text: &Rope) -> Self {
+        let mut crlf = 0usize;
+        let mut lf = 0usize;
+        let mut previous = None;
+        for byte in text.chunks().flat_map(str::bytes) {
+            if byte == b'\n' {
+                if previous == Some(b'\r') {
+                    crlf += 1;
+                } else {
+                    lf += 1;
+                }
+            }
+            previous = Some(byte);
+        }
+        if crlf > lf { Self::Crlf } else { Self::Lf }
+    }
+}
+
+/// How a document's text was stored on disk. The encoding is always UTF-8.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct BufferMetadata {
+    /// Whether the file started with a UTF-8 byte order mark.
+    pub has_bom: bool,
+    /// The dominant line ending, used for newly inserted lines.
+    pub line_ending: LineEnding,
+}
+
+impl BufferMetadata {
+    /// Decodes raw file bytes into buffer text and metadata.
+    ///
+    /// A leading UTF-8 BOM is stripped and remembered; everything else
+    /// becomes the text verbatim, line endings included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::InvalidUtf8`] with the position of the first
+    /// invalid byte (counted from the start of `bytes`, BOM included). The
+    /// input is never decoded lossily.
+    pub fn decode(bytes: &[u8]) -> Result<(Rope, Self), DecodeError> {
+        let (has_bom, body) = match bytes.strip_prefix(UTF8_BOM) {
+            Some(body) => (true, body),
+            None => (false, bytes),
+        };
+        let text = std::str::from_utf8(body).map_err(|error| DecodeError::InvalidUtf8 {
+            position: bytes.len() - body.len() + error.valid_up_to(),
+        })?;
+        let rope = Rope::from(text);
+        let line_ending = LineEnding::detect(&rope);
+        Ok((
+            rope,
+            Self {
+                has_bom,
+                line_ending,
+            },
+        ))
+    }
+
+    /// Encodes `text` for saving: the BOM if the file had one, then the rope
+    /// bytes exactly as they are.
+    #[must_use]
+    pub fn encode(&self, text: &Rope) -> Vec<u8> {
+        let bom = if self.has_bom { UTF8_BOM } else { &[] };
+        let mut bytes = Vec::with_capacity(bom.len() + text.len());
+        bytes.extend_from_slice(bom);
+        for chunk in text.chunks() {
+            bytes.extend_from_slice(chunk.as_bytes());
+        }
+        bytes
+    }
+}
