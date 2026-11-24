@@ -21,6 +21,8 @@ pub enum ExportFormat {
     Latex,
     /// Typst source.
     Typst,
+    /// PowerPoint.
+    Pptx,
     /// PDF, produced through a [`PdfEngine`].
     Pdf,
     /// Plain text.
@@ -41,6 +43,7 @@ impl ExportFormat {
             Self::Rtf => "rtf",
             Self::Latex => "latex",
             Self::Typst => "typst",
+            Self::Pptx => "pptx",
             Self::Pdf => "pdf",
             Self::Plain => "plain",
             Self::Markdown => "markdown",
@@ -58,9 +61,21 @@ impl ExportFormat {
             Self::Rtf => "rtf",
             Self::Latex => "tex",
             Self::Typst => "typ",
+            Self::Pptx => "pptx",
             Self::Pdf => "pdf",
             Self::Plain => "txt",
             Self::Markdown => "md",
+        }
+    }
+
+    /// Parses a tool-facing format name (case-insensitive).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        match name.as_str() {
+            "typst" => Some(Self::Typst),
+            "ppt" => Some(Self::Pptx),
+            _ => Self::from_extension(&name),
         }
     }
 
@@ -75,6 +90,7 @@ impl ExportFormat {
             "rtf" => Some(Self::Rtf),
             "tex" | "latex" => Some(Self::Latex),
             "typ" => Some(Self::Typst),
+            "pptx" => Some(Self::Pptx),
             "pdf" => Some(Self::Pdf),
             "txt" | "text" => Some(Self::Plain),
             "md" | "markdown" => Some(Self::Markdown),

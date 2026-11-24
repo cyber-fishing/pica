@@ -54,6 +54,10 @@ pub struct ExportRequest<'a> {
     pub standalone: bool,
     /// Directories pandoc searches for resources such as images.
     pub resource_paths: &'a [PathBuf],
+    /// Task-owned stylesheets passed as `--css` (normally HTML only).
+    pub stylesheets: &'a [PathBuf],
+    /// Embed resources into a standalone output instead of linking temp files.
+    pub embed_resources: bool,
     /// The PDF engine; used for [`ExportFormat::Pdf`] only.
     pub pdf_engine: Option<PdfEngine>,
     /// Metadata passed as `--metadata=key=value`.
@@ -111,6 +115,14 @@ fn arguments(request: &ExportRequest<'_>, temp: &Path) -> Result<Vec<OsString>, 
     }
     if let (ExportFormat::Pdf, Some(engine)) = (request.format, request.pdf_engine) {
         args.push(format!("--pdf-engine={}", engine.executable_name()).into());
+    }
+    for stylesheet in request.stylesheets {
+        let mut argument = OsString::from("--css=");
+        argument.push(stylesheet);
+        args.push(argument);
+    }
+    if request.embed_resources {
+        args.push("--embed-resources".into());
     }
     for (key, value) in request.metadata {
         if key.is_empty() || key.contains('=') {

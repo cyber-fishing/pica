@@ -55,7 +55,8 @@ fn read_only_rejects_every_write_tool() {
             "doc_create",
             "doc_edit_section",
             "doc_edit_table",
-            "doc_rename"
+            "doc_rename",
+            "doc_update_frontmatter"
         ]
     );
 
@@ -78,6 +79,10 @@ fn read_only_rejects_every_write_tool() {
     calls.push((
         "doc_apply_lint_fixes",
         json!({ "path": "a.md", "expected_revision": 0 }),
+    ));
+    calls.push((
+        "doc_update_frontmatter",
+        json!({ "path": "a.md", "expected_revision": 0, "patch": { "title": "x" } }),
     ));
     for (name, args) in calls {
         let reply = f.fail(name, args);

@@ -66,6 +66,8 @@ pub enum TargetFormat {
     Latex,
     /// Typst source.
     Typst,
+    /// PowerPoint (`.pptx`).
+    Pptx,
     /// PDF (needs a PDF engine).
     Pdf,
     /// Plain text.

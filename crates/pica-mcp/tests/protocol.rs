@@ -187,6 +187,11 @@ fn every_tool_declares_a_closed_object_schema() {
             "doc_apply_edits",
             "doc_create",
             "doc_rename",
+            "doc_ast",
+            "doc_backlinks",
+            "doc_frontmatter",
+            "doc_export",
+            "doc_update_frontmatter",
             "doc_outline",
             "doc_edit_section",
             "doc_diagnostics",
@@ -210,7 +215,11 @@ fn assert_all_objects_closed(value: &Value, at: &str) {
     match value {
         Value::Object(map) => {
             if map.get("type") == Some(&json!("object")) {
-                assert_eq!(map.get("additionalProperties"), Some(&json!(false)), "{at}");
+                if at == "doc_update_frontmatter/properties/patch" {
+                    assert_eq!(map.get("additionalProperties"), Some(&json!(true)), "{at}");
+                } else {
+                    assert_eq!(map.get("additionalProperties"), Some(&json!(false)), "{at}");
+                }
             }
             for (key, child) in map {
                 assert_all_objects_closed(child, &format!("{at}/{key}"));
@@ -268,6 +277,7 @@ fn nested_schemas_of_the_semantic_tools_are_closed() {
         "doc_apply_quickfix",
         "doc_apply_lint_fixes",
         "doc_edit_table",
+        "doc_update_frontmatter",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert!(

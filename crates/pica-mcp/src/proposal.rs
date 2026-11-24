@@ -1,7 +1,7 @@
 //! Pending agent proposals: write requests held for human review (docs §6.1).
 
 use pica_buffer::TextEdit;
-use pica_workspace::WorkspacePath;
+use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
@@ -45,6 +45,8 @@ pub enum ProposalAction {
         from: WorkspacePath,
         /// The new path.
         to: WorkspacePath,
+        /// Complete CST reference plan when link updating was requested.
+        references: Option<RenameReferences>,
     },
 }
 
@@ -53,7 +55,20 @@ impl ProposalAction {
     pub(crate) fn touches(&self, path: &WorkspacePath) -> bool {
         match self {
             Self::Edits { path: target, .. } | Self::Create { path: target, .. } => target == path,
-            Self::Rename { from, to } => from == path || to == path,
+            Self::Rename {
+                from,
+                to,
+                references,
+            } => {
+                from == path
+                    || to == path
+                    || references.as_ref().is_some_and(|plan| {
+                        plan.updates().iter().any(|update| {
+                            update.path == *path
+                                || update.path.rebase(from, to).as_ref() == Some(path)
+                        })
+                    })
+            }
         }
     }
 }
@@ -93,7 +108,37 @@ pub enum ProposalOutcome {
         from: WorkspacePath,
         /// The new path.
         to: WorkspacePath,
+        /// Every referencing open document edited by the same accepted action.
+        updates: Vec<RenameUpdateOutcome>,
     },
+}
+
+/// The committed and saved state of one open referencing document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameUpdateOutcome {
+    /// Its path after the rename.
+    pub path: WorkspacePath,
+    /// Its new opaque revision token, or `None` for a disk-only document.
+    pub revision: Option<RevisionToken>,
+    /// Why saving failed; a successful commit is not rolled back.
+    pub save_error: Option<ToolFailure>,
+}
+
+impl RenameUpdateOutcome {
+    fn to_value(&self) -> Value {
+        let mut value = json!({
+            "path": self.path.as_str(),
+            "revision": self.revision.map(RevisionToken::get),
+            "saved": self.save_error.is_none(),
+        });
+        if let (Some(error), Some(object)) = (&self.save_error, value.as_object_mut()) {
+            object.insert(
+                "save_error".to_owned(),
+                json!({ "code": error.code.as_str(), "message": error.message }),
+            );
+        }
+        value
+    }
 }
 
 impl ProposalOutcome {
@@ -120,8 +165,18 @@ impl ProposalOutcome {
                 value
             }
             Self::Created { path } => json!({ "status": "applied", "path": path.as_str() }),
-            Self::Renamed { from, to } => {
-                json!({ "status": "applied", "from": from.as_str(), "to": to.as_str() })
+            Self::Renamed { from, to, updates } => {
+                let mut value =
+                    json!({ "status": "applied", "from": from.as_str(), "to": to.as_str() });
+                if !updates.is_empty() {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert(
+                            "updated_documents".to_owned(),
+                            updates.iter().map(RenameUpdateOutcome::to_value).collect(),
+                        );
+                    }
+                }
+                value
             }
         }
     }

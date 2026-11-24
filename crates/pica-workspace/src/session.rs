@@ -147,6 +147,18 @@ impl WorkspaceSession {
             .fold(self.root.clone(), |absolute, part| absolute.join(part))
     }
 
+    /// Re-validates `path` and returns its current sandboxed real filesystem
+    /// location. The target may not exist yet; its deepest existing ancestor is
+    /// checked. Callers must still handle ordinary filesystem races and I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::OutsideWorkspace`] when the real target leaves
+    /// the root, or the sandbox's path/I/O errors.
+    pub fn sandboxed_real_path(&self, path: &WorkspacePath) -> Result<PathBuf, WorkspaceError> {
+        self.checked_real(path)
+    }
+
     /// Lists the immediate children of `dir` (`None` for the root): directories
     /// first, then files, each sorted case-insensitively.
     ///

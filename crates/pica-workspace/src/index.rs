@@ -4,19 +4,14 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
-use pica_buffer::{BufferOffset, Revision, TextSource};
-use pica_markdown::cst::{child_of_kind, text_without_prefixes};
-use pica_markdown::{OutlineItem, SyntaxKind, outline};
+use pica_buffer::{BufferOffset, Revision};
+use pica_markdown::{OutlineItem, outline};
 use serde_json::{Map, Value};
-use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::path::WorkspacePath;
 use crate::resources::{TargetPathError, collect_targets, resolve_target};
 use crate::sandbox;
 use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot};
-
-/// Matches export's nesting guard for metadata values.
-const MAX_DEPTH: usize = 64;
 
 /// Whether a local destination currently resolves to an existing target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +168,7 @@ pub(crate) fn index_document(
         .collect();
     IndexedDocument {
         outline: outline(&syntax, &document.text),
-        frontmatter: frontmatter(&syntax, &document.text),
+        frontmatter: pica_editor::frontmatter_metadata(&syntax, &document.text),
         path,
         revision: document.revision,
         links,
@@ -216,101 +211,5 @@ fn index_link(
         edit_span: target.edit_span,
         target: normalized,
         status,
-    }
-}
-
-fn frontmatter(
-    tree: &pica_markdown::SyntaxTree,
-    source: &(impl TextSource + ?Sized),
-) -> Option<Map<String, Value>> {
-    let block = tree
-        .root()
-        .child_nodes()
-        .find(|node| node.kind() == SyntaxKind::Frontmatter)?;
-    child_of_kind(&block, SyntaxKind::CloseFence)?;
-    let body = child_of_kind(&block, SyntaxKind::FrontmatterBody)
-        .map(|body| text_without_prefixes(source, &body))
-        .unwrap_or_default();
-    let toml = child_of_kind(&block, SyntaxKind::OpenFence)
-        .is_some_and(|fence| text_without_prefixes(source, &fence).starts_with('+'));
-    if toml {
-        from_toml(&body)
-    } else {
-        from_yaml(&body)
-    }
-}
-
-fn from_yaml(body: &str) -> Option<Map<String, Value>> {
-    let documents = YamlLoader::load_from_str(body).ok()?;
-    match documents.first() {
-        None | Some(Yaml::Null) => Some(Map::new()),
-        Some(Yaml::Hash(hash)) => Some(yaml_map(hash, 0)),
-        Some(_) => None,
-    }
-}
-
-fn yaml_key(key: &Yaml) -> Option<String> {
-    match key {
-        Yaml::String(text) | Yaml::Real(text) => Some(text.clone()),
-        Yaml::Integer(number) => Some(number.to_string()),
-        Yaml::Boolean(flag) => Some(flag.to_string()),
-        _ => None,
-    }
-}
-
-fn yaml_map(hash: &yaml_rust2::yaml::Hash, depth: usize) -> Map<String, Value> {
-    hash.iter()
-        .filter_map(|(key, value)| Some((yaml_key(key)?, yaml_value(value, depth + 1))))
-        .collect()
-}
-
-fn yaml_value(value: &Yaml, depth: usize) -> Value {
-    if depth > MAX_DEPTH {
-        return Value::String(String::new());
-    }
-    match value {
-        Yaml::String(text) | Yaml::Real(text) => Value::String(text.clone()),
-        Yaml::Integer(number) => Value::String(number.to_string()),
-        Yaml::Boolean(flag) => Value::Bool(*flag),
-        Yaml::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| yaml_value(item, depth + 1))
-                .collect(),
-        ),
-        Yaml::Hash(hash) => Value::Object(yaml_map(hash, depth)),
-        Yaml::Null | Yaml::Alias(_) | Yaml::BadValue => Value::String(String::new()),
-    }
-}
-
-fn from_toml(body: &str) -> Option<Map<String, Value>> {
-    let table: toml::Table = body.parse().ok()?;
-    Some(toml_map(&table, 0))
-}
-
-fn toml_map(table: &toml::Table, depth: usize) -> Map<String, Value> {
-    table
-        .iter()
-        .map(|(key, value)| (key.clone(), toml_value(value, depth + 1)))
-        .collect()
-}
-
-fn toml_value(value: &toml::Value, depth: usize) -> Value {
-    if depth > MAX_DEPTH {
-        return Value::String(String::new());
-    }
-    match value {
-        toml::Value::String(text) => Value::String(text.clone()),
-        toml::Value::Integer(number) => Value::String(number.to_string()),
-        toml::Value::Float(number) => Value::String(number.to_string()),
-        toml::Value::Datetime(date) => Value::String(date.to_string()),
-        toml::Value::Boolean(flag) => Value::Bool(*flag),
-        toml::Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| toml_value(item, depth + 1))
-                .collect(),
-        ),
-        toml::Value::Table(table) => Value::Object(toml_map(table, depth)),
     }
 }

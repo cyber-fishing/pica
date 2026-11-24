@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 pica-buffer.workspace = true
 pica-editor.workspace = true
+pica-export.workspace = true
 pica-markdown.workspace = true
 pica-workspace.workspace = true
 serde.workspace = true
