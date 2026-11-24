@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Style, Window, relative,
+    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window,
+    relative,
 };
 use pica_buffer::BufferOffset;
 
@@ -113,15 +114,37 @@ impl Element for EditorCanvasElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         frame: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let theme = Theme::current(cx);
-        let view = self.view.read(cx);
-        let caret_visible = view.caret_visible() && view.focus().is_focused(window);
+        let focus = self.view.read(cx).focus().clone();
+        let focused = focus.is_focused(window);
+        if focused {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.view.clone()),
+                cx,
+            );
+        }
+        // A drag keeps reporting while the pointer is outside the canvas, so
+        // moves and releases are window-level, not hover-gated.
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |view, cx| view.on_mouse_move(event, window, cx));
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |view, cx| view.on_mouse_up(event, window, cx));
+            }
+        });
+        let caret_visible = self.view.read(cx).caret_visible() && focused;
         paint_frame(frame, &theme, caret_visible, window, cx);
     }
 }
