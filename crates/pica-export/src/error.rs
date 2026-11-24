@@ -1,0 +1,62 @@
+//! Errors of the export pipeline.
+
+use thiserror::Error;
+
+/// Why an export failed.
+#[derive(Debug, Error)]
+pub enum ExportError {
+    /// No usable `pandoc` executable was found.
+    #[error("pandoc executable not found")]
+    PandocNotFound,
+    /// The `pandoc` executable is older than 3.0 or did not report a version.
+    #[error("unsupported pandoc version: {found}")]
+    UnsupportedVersion {
+        /// The version (or first output line) that was found.
+        found: String,
+    },
+    /// PDF output was requested without a PDF engine.
+    #[error("no PDF engine selected or available")]
+    NoPdfEngine,
+    /// Pandoc did not finish within the time limit and was killed.
+    #[error("pandoc timed out")]
+    Timeout,
+    /// The export was cancelled and pandoc was killed.
+    #[error("export cancelled")]
+    Cancelled,
+    /// Pandoc exited unsuccessfully.
+    #[error("pandoc failed (status {status:?}): {stderr}")]
+    Failed {
+        /// The exit code, `None` when pandoc was terminated by a signal.
+        status: Option<i32>,
+        /// The first 64 KiB of pandoc's standard error.
+        stderr: String,
+    },
+    /// An I/O operation failed.
+    #[error("{context}: {source}")]
+    Io {
+        /// What was being done.
+        context: String,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl ExportError {
+    /// Wraps an I/O error with a description of the operation.
+    pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
+
+    /// An `Io` error for an argument that cannot be passed to pandoc.
+    pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self::io(
+            "invalid pandoc argument",
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, message),
+        )
+    }
+}
