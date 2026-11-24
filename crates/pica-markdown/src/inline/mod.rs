@@ -34,7 +34,7 @@ use self::emphasis::DelimStack;
 use self::links::Bracket;
 use self::span::Span;
 pub(crate) use cache::InlineCache;
-pub(crate) use entities::{decode_reference, unescape};
+pub use entities::{decode_reference, unescape};
 pub(crate) use link_syntax::normalize_uri;
 
 use crate::dialect::DialectFlags;

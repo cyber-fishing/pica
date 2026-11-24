@@ -14,22 +14,7 @@ pub(super) fn escape_into(out: &mut String, text: &str) {
     }
 }
 
-/// Returns `text` with every line ending normalised to `\n`.
-pub(super) fn normalize_newlines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+pub(super) use crate::cst::normalize_newlines;
 
 /// The HTML under construction.
 #[derive(Debug, Default)]

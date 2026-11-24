@@ -54,15 +54,19 @@ pub(crate) fn reference_at(text: &str, at: usize) -> Option<(usize, String)> {
     Some((at + 1 + semicolon + 1, decoded))
 }
 
-/// Decodes a complete character reference such as `&amp;`.
-pub(crate) fn decode_reference(reference: &str) -> Option<String> {
+/// Decodes a complete character reference such as `&amp;`, `&#35;` or
+/// `&hearts;` (all HTML5 named references are known); `None` when `reference`
+/// is not exactly one known reference.
+#[must_use]
+pub fn decode_reference(reference: &str) -> Option<String> {
     let (end, decoded) = reference_at(reference, 0)?;
     (end == reference.len()).then_some(decoded)
 }
 
 /// Resolves backslash escapes and character references, as done for link
 /// destinations, titles and code fence info strings.
-pub(crate) fn unescape(text: &str) -> String {
+#[must_use]
+pub fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text.get(at..).and_then(|rest| rest.chars().next()) {

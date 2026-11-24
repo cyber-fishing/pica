@@ -8,7 +8,7 @@
 //! This crate performs no file or network I/O and must never depend on `gpui`.
 
 mod block;
-mod cst;
+pub mod cst;
 mod debug;
 mod diagnostics;
 mod dialect;
@@ -33,7 +33,7 @@ pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use html::{HtmlOptions, RawHtml, render_html};
 pub use html_safety::{HtmlIssue, HtmlIssueKind, sanitize_html, scan_html};
-pub use inline::parse_inline;
+pub use inline::{decode_reference, parse_inline, unescape};
 pub use lexer::{Tokens, token_text_matches, tokenize};
 pub use outline::{OutlineItem, outline, slugify};
 /// The change hull accepted by [`SyntaxTree::reparse`], re-exported from

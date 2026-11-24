@@ -8,7 +8,8 @@ use pica_buffer::TextSource;
 use super::escape::{escape_into, normalize_newlines};
 use super::{RawHtml, Renderer};
 use crate::cst::{
-    InlinePiece, child_of_kind, code_span_text, has_token, inline_pieces, text_without_prefixes,
+    InlinePiece, child_of_kind, code_span_text, has_token, inline_pieces, strip_outer,
+    text_without_prefixes,
 };
 use crate::inline::{decode_reference, normalize_uri, unescape};
 use crate::red::{RedElement, RedNode};
@@ -24,15 +25,6 @@ fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     escape_into(&mut out, text);
     out
-}
-
-/// Removes the first and last character, the brackets or quotes around a
-/// label or title.
-fn strip_outer(text: &str) -> &str {
-    let mut chars = text.chars();
-    chars.next();
-    chars.next_back();
-    chars.as_str()
 }
 
 impl<S: TextSource + ?Sized> Renderer<'_, S> {
