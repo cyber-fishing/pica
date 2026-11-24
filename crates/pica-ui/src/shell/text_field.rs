@@ -498,7 +498,7 @@ impl Render for TextField {
             .rounded(px(theme.corner_radius))
             .text_size(px(shell.ui_font_size))
             .text_color(theme.text)
-            .font_family(theme.body_font.clone())
+            .font_family(theme.ui_font.clone())
             .child(TextElement::new(cx.entity()))
     }
 }

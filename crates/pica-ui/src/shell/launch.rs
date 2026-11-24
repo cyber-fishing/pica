@@ -9,6 +9,7 @@ use gpui::{App, AppContext, Bounds, Global, WindowBounds, WindowOptions, px, siz
 use pica_settings::SettingsStore;
 
 use super::{ShellError, WorkbenchView};
+use crate::components;
 use crate::keymap;
 use crate::settings::SettingsManager;
 use crate::theme::Theme;
@@ -142,7 +143,8 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let target = resolve_target(arg)?;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
-    gpui_kit::application().run(move |cx: &mut App| {
+    components::application().run(move |cx: &mut App| {
+        components::init(cx);
         SettingsManager::install(store, cx);
         keymap::install(cx);
         // The workbench handles `Quit` itself (it asks about unsaved work);
@@ -159,7 +161,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..WindowOptions::default()
         };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = components::open_window(options, cx, |window, cx| {
             let view = cx.new(|cx| WorkbenchView::new(window, cx));
             if let Some(target) = &target {
                 let result = view.update(cx, |view, cx| {

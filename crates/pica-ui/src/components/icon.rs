@@ -1,0 +1,203 @@
+//! The icons chrome may show, and the asset source that serves them.
+
+use gpui::{App, Hsla, IntoElement, RenderOnce, SharedString, Window, px};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon as ComponentIcon, Sizable as _};
+
+/// A glyph of the chrome icon set (Lucide). Each variant names what it shows,
+/// not where it is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoElement)]
+pub enum Icon {
+    /// A document.
+    File,
+    /// A document with text lines.
+    FileText,
+    /// A document with a plus sign: new file.
+    FilePlus,
+    /// A closed folder.
+    Folder,
+    /// An open folder.
+    FolderOpen,
+    /// A folder with a plus sign: new folder.
+    FolderPlus,
+    /// A pencil: rename or edit.
+    Pencil,
+    /// A bin: delete.
+    Trash,
+    /// Two overlapping sheets: copy.
+    Copy,
+    /// A magnifier: search.
+    Search,
+    /// Search and replace.
+    Replace,
+    /// A gear: settings.
+    Settings,
+    /// A cross: close or dismiss.
+    Close,
+    /// A plus sign.
+    Plus,
+    /// A minus sign.
+    Minus,
+    /// A tick.
+    Check,
+    /// A chevron pointing down: expanded.
+    ChevronDown,
+    /// A chevron pointing right: collapsed.
+    ChevronRight,
+    /// Three dots: more actions.
+    Ellipsis,
+    /// An encircled `i`: information.
+    Info,
+    /// A triangle with `!`: warning.
+    Warning,
+    /// An encircled `!`: error.
+    Error,
+    /// An encircled tick: success.
+    Success,
+    /// A sun: the light theme.
+    Sun,
+    /// A moon: the dark theme.
+    Moon,
+    /// A tree of list rows: outline.
+    Outline,
+    /// A panel at the left edge: the sidebar.
+    Sidebar,
+    /// An arrow leaving a box: open externally.
+    ExternalLink,
+    /// Circling arrows: refresh.
+    Refresh,
+}
+
+impl Icon {
+    /// Every icon, for the gallery and the asset test.
+    pub const ALL: &'static [Self] = &[
+        Self::File,
+        Self::FileText,
+        Self::FilePlus,
+        Self::Folder,
+        Self::FolderOpen,
+        Self::FolderPlus,
+        Self::Pencil,
+        Self::Trash,
+        Self::Copy,
+        Self::Search,
+        Self::Replace,
+        Self::Settings,
+        Self::Close,
+        Self::Plus,
+        Self::Minus,
+        Self::Check,
+        Self::ChevronDown,
+        Self::ChevronRight,
+        Self::Ellipsis,
+        Self::Info,
+        Self::Warning,
+        Self::Error,
+        Self::Success,
+        Self::Sun,
+        Self::Moon,
+        Self::Outline,
+        Self::Sidebar,
+        Self::ExternalLink,
+        Self::Refresh,
+    ];
+
+    pub(super) fn name(self) -> IconName {
+        match self {
+            Self::File => IconName::File,
+            Self::FileText => IconName::FileText,
+            Self::FilePlus => IconName::FilePlus,
+            Self::Folder => IconName::Folder,
+            Self::FolderOpen => IconName::FolderOpen,
+            Self::FolderPlus => IconName::FolderPlus,
+            Self::Pencil => IconName::Pencil,
+            Self::Trash => IconName::Trash,
+            Self::Copy => IconName::Copy,
+            Self::Search => IconName::Search,
+            Self::Replace => IconName::Replace,
+            Self::Settings => IconName::Settings,
+            Self::Close => IconName::Close,
+            Self::Plus => IconName::Plus,
+            Self::Minus => IconName::Minus,
+            Self::Check => IconName::Check,
+            Self::ChevronDown => IconName::ChevronDown,
+            Self::ChevronRight => IconName::ChevronRight,
+            Self::Ellipsis => IconName::Ellipsis,
+            Self::Info => IconName::Info,
+            Self::Warning => IconName::TriangleAlert,
+            Self::Error => IconName::CircleAlert,
+            Self::Success => IconName::CircleCheck,
+            Self::Sun => IconName::Sun,
+            Self::Moon => IconName::Moon,
+            Self::Outline => IconName::ListTree,
+            Self::Sidebar => IconName::PanelLeft,
+            Self::ExternalLink => IconName::ExternalLink,
+            Self::Refresh => IconName::RefreshCw,
+        }
+    }
+
+    /// Where the glyph lives in the [`Assets`](super::Assets) source.
+    #[must_use]
+    pub fn path(self) -> SharedString {
+        self.name().path()
+    }
+
+    /// The icon as an element, sized and coloured by the surrounding text
+    /// unless [`IconElement::size`] or [`IconElement::color`] say otherwise.
+    #[must_use]
+    pub fn element(self) -> IconElement {
+        IconElement {
+            icon: self,
+            size: None,
+            color: None,
+        }
+    }
+
+    pub(super) fn component(self) -> ComponentIcon {
+        ComponentIcon::new(self.name())
+    }
+}
+
+/// An [`Icon`] placed in a layout.
+#[derive(IntoElement)]
+pub struct IconElement {
+    icon: Icon,
+    size: Option<f32>,
+    color: Option<Hsla>,
+}
+
+impl IconElement {
+    /// Draws the glyph `size` logical pixels square.
+    #[must_use]
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Draws the glyph in `color`.
+    #[must_use]
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+impl RenderOnce for IconElement {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui::Styled as _;
+        let mut icon = self.icon.component();
+        if let Some(size) = self.size {
+            icon = icon.with_size(px(size));
+        }
+        if let Some(color) = self.color {
+            icon = icon.text_color(color);
+        }
+        icon
+    }
+}
+
+impl RenderOnce for Icon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.element().render(window, cx)
+    }
+}

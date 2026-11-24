@@ -5520,6 +5520,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "resvg 0.45.1",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tree-sitter-highlight",

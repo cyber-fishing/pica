@@ -245,7 +245,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 每个编辑窗格仅由 **1 个 `EditorView` GPUI Entity** 承载，拥有 **1 个 `FocusHandle`** 与 **1 个 `EntityInputHandler`**：
 
-- Taffy Flexbox **仅负责外围窗口壳**（标题栏、侧边栏、状态栏、查找栏、浮动 Popover）；
+- Taffy Flexbox **仅负责外围窗口壳**（标题栏、侧边栏、状态栏、查找栏、对话框、菜单、浮动 Popover）；外围控件统一经 `pica_ui::components` 门面使用 gpui-component（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)），组件库的富文本/Markdown 视图、语法高亮与多行/代码编辑输入禁止使用，外围单行输入框各自持有焦点，不改变本节单 `FocusHandle` / 单 `EntityInputHandler` 契约；
 - **整个文档正文视口是一个单一自定义 `gpui::Element`（`EditorCanvasElement`）**，彻底绕过文档正文的 Taffy 节点树开销：
   1. **`request_layout`（`O(1)`）**：仅向 Taffy 申请 1 个 `size_full()` 区域；
   2. **`prepaint`（仅处理视口）**：查 `HeightSumTree` 定位可见 + overdraw 区间 `[first..last]`（约 20–50 项），从 `BlockLayoutCache` 取出或计算 `Arc<BlockLayout>`，回填实测高度并执行锚点补偿，产出不可变 `VisibleFrameSnapshot`（含选中区 quad、IME 下划线、光标 quad 与命中几何）；
@@ -473,7 +473,7 @@ pica/
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
 │   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
-│   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI
+│   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI, 外围组件门面 components
 │   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
 └── apps/
     └── pica-desktop            # 桌面应用入口: Single-Instance IPC 宿主, 系统菜单, 文件关联, 文件监听与更新器
@@ -481,7 +481,8 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖 `gpui`**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
+- `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
 - 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、默认值、显式范围校验和逐版本迁移，原子写入平台用户配置目录；损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一设置实体，保存成功后应用主题/排版并广播明确事件、刷新所有窗口；设置草稿的修改、取消和恢复默认不得绕过该校验与持久化流程。
 
