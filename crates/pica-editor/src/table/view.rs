@@ -2,8 +2,12 @@
 
 use std::ops::Range;
 
+use std::sync::Arc;
+
 use pica_buffer::BufferOffset;
-use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::{GreenNode, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+
+use crate::syntax_query::node_chain_at;
 
 /// The alignment of a table column, from its delimiter cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -154,6 +158,9 @@ fn parse_delimiter(node: &RedNode) -> (ColumnAlignment, usize) {
 #[derive(Clone, Debug)]
 pub struct TableView {
     range: Range<BufferOffset>,
+    /// The table's green node: a rewrite is only valid against this exact
+    /// node of the current tree.
+    green: Arc<GreenNode>,
     /// `[0]` is the header, `[1]` the delimiter row, `[2..]` the body rows.
     rows: Vec<Row>,
     alignments: Vec<ColumnAlignment>,
@@ -189,6 +196,7 @@ impl TableView {
             .unzip();
         (rows.len() >= 2).then_some(Self {
             range: table.range(),
+            green: Arc::clone(table.green()),
             rows,
             alignments,
             dashes,
@@ -198,19 +206,18 @@ impl TableView {
     /// Returns the table containing `offset`, if any.
     #[must_use]
     pub fn at(syntax: &SyntaxTree, offset: BufferOffset) -> Option<Self> {
-        let mut node = syntax.root();
-        loop {
-            if node.kind() == SyntaxKind::Table {
-                return Self::new(&node);
-            }
-            let children: Vec<RedNode> = node.child_nodes().collect();
-            let inside = children
-                .iter()
-                .find(|c| c.range().start <= offset && offset < c.range().end);
-            // A caret at the very end of the document belongs to the last block.
-            let ending = || children.iter().rev().find(|c| c.range().end == offset);
-            node = inside.or_else(ending)?.clone();
-        }
+        let table = node_chain_at(syntax, offset)
+            .into_iter()
+            .find(|node| node.kind() == SyntaxKind::Table)?;
+        Self::new(&table)
+    }
+
+    /// Returns `true` when `syntax` holds this very table node at this range:
+    /// the view was read from the current tree, not an older revision.
+    pub(super) fn is_current(&self, syntax: &SyntaxTree) -> bool {
+        Self::at(syntax, self.range.start).is_some_and(|current| {
+            current.range == self.range && Arc::ptr_eq(&current.green, &self.green)
+        })
     }
 
     /// The byte range of the whole table.

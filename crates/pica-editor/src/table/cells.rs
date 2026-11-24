@@ -57,8 +57,15 @@ pub(super) fn set_cell(row: &Row, column: usize, text: &str) -> Vec<TextEdit> {
     if text.is_empty() {
         return clear_cell(row, column, cell).into_iter().collect();
     }
+    // Without a leading pipe the first cell starts the line, where text such
+    // as `- x`, `> x` or a fence would open another block: add the pipe.
+    let lead = column == 0 && !row.has_leading_pipe();
     if cell.is_blank() {
-        return vec![TextEdit::replace(cell.range.clone(), padded(text))];
+        let pipe = if lead { "|" } else { "" };
+        return vec![TextEdit::replace(
+            cell.range.clone(),
+            format!("{pipe}{}", padded(text)),
+        )];
     }
     // A backslash right before the closing pipe would escape it.
     let guard = text.ends_with('\\') && cell.content.end == cell.range.end;
@@ -67,7 +74,12 @@ pub(super) fn set_cell(row: &Row, column: usize, text: &str) -> Vec<TextEdit> {
     } else {
         text.to_owned()
     };
-    vec![TextEdit::replace(cell.content.clone(), replacement)]
+    let mut edits = Vec::new();
+    if lead {
+        edits.push(TextEdit::insert(cell.range.start, "| "));
+    }
+    edits.push(TextEdit::replace(cell.content.clone(), replacement));
+    edits
 }
 
 /// Empties a cell. An empty first/last cell without the leading/trailing pipe

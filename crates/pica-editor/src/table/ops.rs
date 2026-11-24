@@ -52,9 +52,13 @@ pub enum TableOp {
 /// Why a [`TableOp`] was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TableError {
-    /// The view does not describe a table of the current syntax tree.
+    /// There is no table where the view says.
     #[error("the view does not describe a table of the current document")]
     NotATable,
+    /// The view was read from an older revision: the table at its position is
+    /// not the node the view was built from.
+    #[error("the view is stale: the table changed since the view was read")]
+    StaleView,
     /// A row number is out of range.
     #[error("row {row} is out of range (the table has {rows} rows including the header)")]
     RowOutOfRange {
@@ -84,8 +88,11 @@ pub enum TableError {
 ///
 /// # Errors
 ///
-/// Returns a [`TableError`] when `table` is stale or `op` addresses a row or
-/// column that does not exist.
+/// Returns a [`TableError`] when `table` is not a table of `syntax`
+/// ([`TableError::NotATable`]), is not the very same table node
+/// ([`TableError::StaleView`], also when the text between reading the view
+/// and rewriting changed the table) or `op` addresses a row or column that
+/// does not exist.
 pub fn table_rewrite(
     text: &Rope,
     syntax: &SyntaxTree,
@@ -93,9 +100,11 @@ pub fn table_rewrite(
     op: &TableOp,
 ) -> Result<Transaction, TableError> {
     let range = table.range();
-    let current = TableView::at(syntax, range.start).map(|view| view.range());
-    if range.end > text.end() || current != Some(range) {
+    if range.end > text.end() || TableView::at(syntax, range.start).is_none() {
         return Err(TableError::NotATable);
+    }
+    if !table.is_current(syntax) {
+        return Err(TableError::StaleView);
     }
     let edits = match op {
         TableOp::SetCell {
