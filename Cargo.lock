@@ -146,6 +146,7 @@ name = "pica-markdown"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "pica-buffer",
  "proptest",
  "serde_json",
 ]

@@ -180,7 +180,13 @@ fn check_sequence(initial: &str, ops: &[Op], dialect: DialectFlags) {
     for (step, op) in ops.iter().enumerate() {
         let edit = to_edit(&text, op);
         let new_text = apply(&text, &edit);
-        let input = InputEdit::covering(std::slice::from_ref(&edit)).unwrap();
+        // A no-op edit has no covering hull; reparse with an empty hull at its
+        // position so that path is exercised as well.
+        let input = InputEdit::covering(std::slice::from_ref(&edit)).unwrap_or(InputEdit {
+            start: edit.range.start,
+            old_end: edit.range.end,
+            new_end: edit.range.end,
+        });
         let incremental = tree.reparse(new_text.as_str(), input);
         let full = SyntaxTree::parse(new_text.as_str(), dialect);
         assert!(

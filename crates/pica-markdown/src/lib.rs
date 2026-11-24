@@ -22,7 +22,10 @@ pub use debug::debug_tree;
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use lexer::{Tokens, token_text_matches, tokenize};
+/// The change hull accepted by [`SyntaxTree::reparse`], re-exported from
+/// `pica-buffer` so the buffer and the parser share one definition.
+pub use pica_buffer::InputEdit;
 pub use red::{RedElement, RedNode, RedToken};
 pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, normalize_label};
 pub use syntax_kind::{SyntaxKind, TokenKind};
-pub use tree::{InputEdit, SyntaxTree};
+pub use tree::SyntaxTree;

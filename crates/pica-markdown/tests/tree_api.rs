@@ -1,5 +1,5 @@
 //! Tests of the public tree API: red-tree navigation, top-level lookup, the
-//! reference index, `InputEdit::covering` and lossless edge cases.
+//! reference index and lossless edge cases.
 
 // Tests may unwrap and panic freely.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -179,37 +179,6 @@ fn multi_line_titles_are_normalised() {
     assert_eq!(definition.destination, "a b");
     assert_eq!(definition.title.as_deref(), Some("one\ntwo"));
     assert_eq!(normalize_label(" A\r\n\tb "), "A B");
-}
-
-#[test]
-fn covering_merges_simultaneous_edits() {
-    let edits = [
-        TextEdit::replace(at(10)..at(12), "abcd"),
-        TextEdit::insert(at(2), "x"),
-        TextEdit::delete(at(20)..at(25)),
-    ];
-    assert_eq!(
-        InputEdit::covering(&edits),
-        Some(InputEdit {
-            start: at(2),
-            old_end: at(25),
-            new_end: at(23),
-        })
-    );
-    assert_eq!(
-        InputEdit::covering(&[TextEdit::insert(at(3), "é")]),
-        Some(InputEdit {
-            start: at(3),
-            old_end: at(3),
-            new_end: at(5),
-        })
-    );
-    assert_eq!(InputEdit::covering(&[]), None);
-    let overlapping = [
-        TextEdit::delete(at(0)..at(5)),
-        TextEdit::delete(at(4)..at(6)),
-    ];
-    assert_eq!(InputEdit::covering(&overlapping), None);
 }
 
 #[test]

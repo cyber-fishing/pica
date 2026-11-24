@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pica_buffer::{BufferOffset, TextEdit, TextSource};
+use pica_buffer::{BufferOffset, InputEdit, TextSource};
 
 use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
 use crate::dialect::DialectFlags;
@@ -19,52 +19,6 @@ use crate::green::{GreenChild, GreenNode, NodeFlags};
 use crate::red::RedNode;
 use crate::refs::{BlockReferences, ReferenceIndex};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
-
-/// The hull of an edit batch: bytes `[start, old_end)` of the old text became
-/// bytes `[start, new_end)` of the new text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct InputEdit {
-    /// The first changed byte, in both texts.
-    pub start: BufferOffset,
-    /// The end of the changed bytes in the old text.
-    pub old_end: BufferOffset,
-    /// The end of the changed bytes in the new text.
-    pub new_end: BufferOffset,
-}
-
-impl InputEdit {
-    /// Returns the hull of a batch of simultaneous edits.
-    ///
-    /// Every range is expressed in the coordinates of the text before the
-    /// batch (as in one transaction). Returns `None` for an empty batch or
-    /// when two ranges overlap.
-    #[must_use]
-    pub fn covering(edits: &[TextEdit]) -> Option<Self> {
-        let mut ranges: Vec<&TextEdit> = edits.iter().collect();
-        ranges.sort_by_key(|edit| (edit.range.start, edit.range.end));
-        let first = ranges.first()?;
-        let start = first.range.start;
-        let mut old_end = first.range.end;
-        let mut previous_end = BufferOffset::ZERO;
-        let mut growth: usize = 0;
-        let mut shrink: usize = 0;
-        for edit in &ranges {
-            if edit.range.end < edit.range.start || edit.range.start < previous_end {
-                return None;
-            }
-            previous_end = edit.range.end;
-            old_end = old_end.max(edit.range.end);
-            growth = growth.checked_add(edit.inserted_len())?;
-            shrink = shrink.checked_add(edit.removed_len())?;
-        }
-        let new_end = BufferOffset::new(old_end.get().checked_add(growth)?.checked_sub(shrink)?);
-        Some(Self {
-            start,
-            old_end,
-            new_end,
-        })
-    }
-}
 
 /// Per-top-level-block information kept beside the green tree.
 #[derive(Clone, Debug)]
