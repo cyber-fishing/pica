@@ -13,6 +13,7 @@ mod projection;
 mod scroll;
 mod session;
 mod sync;
+mod table;
 
 pub use find::{FindError, FindOptions, FindState};
 pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
@@ -21,3 +22,4 @@ pub use pixels::Pixels;
 pub use projection::ProjectionPolicy;
 pub use scroll::ScrollAnchor;
 pub use session::{DocumentChange, DocumentSession, SessionError};
+pub use table::{ColumnAlignment, TableError, TableOp, TableView, escape_cell_text, table_rewrite};
