@@ -6,10 +6,12 @@
 
 mod atomic;
 mod disk;
+mod embedded;
 mod error;
 mod files;
 mod path;
 mod registry;
+mod resources;
 mod sandbox;
 mod search;
 mod session;
@@ -19,6 +21,7 @@ mod visibility;
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use path::WorkspacePath;
+pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use search::{SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig, WorkspaceSession,

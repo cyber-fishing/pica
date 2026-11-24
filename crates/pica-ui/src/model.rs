@@ -1,8 +1,11 @@
 //! The shared workspace entity the views read documents through.
 
+use std::collections::HashMap;
+
 use gpui::{Context, EventEmitter};
 use pica_editor::{DocumentSession, PaneId, PaneState};
-use pica_workspace::{DocumentId, WorkspaceSession};
+use pica_markdown::DiagnosticSet;
+use pica_workspace::{AsyncDiagnostics, DocumentId, WorkspaceSession};
 
 /// What a [`WorkspaceModel`] announces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +14,9 @@ pub enum ModelEvent {
     /// mutation made through [`WorkspaceModel::update_document`]); every view
     /// of it must repaint.
     DocumentChanged(DocumentId),
+    /// A background embedded-language/resource analysis completed for the
+    /// unchanged revision.
+    DiagnosticsChanged(DocumentId),
 }
 
 /// A gpui entity owning the [`WorkspaceSession`].
@@ -19,6 +25,8 @@ pub enum ModelEvent {
 /// read it through [`WorkspaceModel::document`] and never cache it.
 pub struct WorkspaceModel {
     session: WorkspaceSession,
+    analysis: HashMap<DocumentId, AsyncDiagnostics>,
+    analysis_pending: HashMap<DocumentId, pica_buffer::Revision>,
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -27,7 +35,11 @@ impl WorkspaceModel {
     /// Wraps an opened workspace.
     #[must_use]
     pub fn new(session: WorkspaceSession) -> Self {
-        Self { session }
+        Self {
+            session,
+            analysis: HashMap::new(),
+            analysis_pending: HashMap::new(),
+        }
     }
 
     /// The workspace, for file-tree style queries.
@@ -47,6 +59,69 @@ impl WorkspaceModel {
     #[must_use]
     pub fn document(&self, id: DocumentId) -> Option<&DocumentSession> {
         self.session.document(id)
+    }
+
+    /// The complete diagnostics of an open document. Embedded-language parsing
+    /// and local resource checks run on the background executor; only a result
+    /// for the still-current revision is merged. Until then, the previous
+    /// revision's result is not shown as if it belonged to the current text.
+    pub fn diagnostics(&mut self, id: DocumentId, cx: &mut Context<Self>) -> Option<DiagnosticSet> {
+        let document = self.session.document(id)?;
+        let revision = document.revision();
+        let local = self.session.diagnostics(document);
+        self.ensure_analysis(id, cx);
+        let analysis = self
+            .analysis
+            .get(&id)
+            .filter(|result| result.revision == revision);
+        Some(
+            local
+                .iter()
+                .cloned()
+                .chain(
+                    analysis
+                        .into_iter()
+                        .flat_map(|result| result.diagnostics.iter().cloned()),
+                )
+                .collect(),
+        )
+    }
+
+    fn ensure_analysis(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.session.analysis_snapshot(id) else {
+            return;
+        };
+        let revision = snapshot.revision();
+        if self.analysis_pending.get(&id) == Some(&revision)
+            || self
+                .analysis
+                .get(&id)
+                .is_some_and(|result| result.revision == revision)
+        {
+            return;
+        }
+        self.analysis_pending.insert(id, revision);
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { snapshot.check() })
+                .await;
+            this.update(cx, |model, cx| {
+                if model.analysis_pending.get(&id) == Some(&revision) {
+                    model.analysis_pending.remove(&id);
+                }
+                if model
+                    .document(id)
+                    .is_some_and(|doc| doc.revision() == report.revision)
+                {
+                    model.analysis.insert(id, report);
+                    cx.emit(ModelEvent::DiagnosticsChanged(id));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Runs `edit` on an open document, then emits

@@ -62,7 +62,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    定义轻量笔记工作台（`pica-workspace`、`DocumentRegistry`、文件树、全局搜索、双链索引）与内置 `pica-mcp` Server（Live-Attached / Headless 双模式、Resources/Tools 契约、乐观锁、人机审阅流与安全沙箱）。
 4. [可共享配置的 Markdown linter](markdown-lint.zh-CN.md)
    定义 `.pica-lint.toml`、默认 lint 规则及误报边界、统一诊断结果和 revision 保护的单项/批量修复。
-5. [协作与开发指南](../CONTRIBUTING.md)
+5. [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)
+   记录三层诊断的宿主边界、revision 回写、诊断缓存、持久根 `SumTree`、固定基准与尚未达到的 CST 内存预算。
+6. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 设计提案（未验收）

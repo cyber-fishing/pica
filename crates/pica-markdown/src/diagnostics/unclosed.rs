@@ -97,7 +97,7 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
         .map(RedElement::range);
     let eol = match &opening_eol {
         Some(range) => ctx.source.slice(range.clone()).into_owned(),
-        None => first_line_ending(ctx).unwrap_or_else(|| "\n".to_owned()),
+        None => ctx.first_line_ending.unwrap_or("\n").to_owned(),
     };
     let closing = format!("{}{indent}{fence}", continuation_prefix(ctx.source, block));
 
@@ -215,25 +215,4 @@ fn ends_with_line_ending(node: &RedNode) -> bool {
             None => return false,
         }
     }
-}
-
-/// The first line ending anywhere in the document, which gives the style of
-/// a document whose opening line has none.
-fn first_line_ending<S: TextSource + ?Sized>(ctx: &Ctx<'_, S>) -> Option<String> {
-    let mut stack = vec![ctx.tree.root().children().collect::<Vec<_>>().into_iter()];
-    while let Some(level) = stack.last_mut() {
-        match level.next() {
-            None => {
-                stack.pop();
-            }
-            Some(RedElement::Token(token)) if token.kind() == TokenKind::LineEnding => {
-                return Some(ctx.source.slice(token.range()).into_owned());
-            }
-            Some(RedElement::Token(_)) => {}
-            Some(RedElement::Node(node)) => {
-                stack.push(node.children().collect::<Vec<_>>().into_iter())
-            }
-        }
-    }
-    None
 }

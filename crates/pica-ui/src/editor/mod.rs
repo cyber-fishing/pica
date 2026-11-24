@@ -144,7 +144,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let ModelEvent::DocumentChanged(id) = event;
+            let ModelEvent::DocumentChanged(id) = event else {
+                return;
+            };
             if *id == this.doc {
                 this.invalidate(DirtyFlags::LAYOUT, cx);
             }

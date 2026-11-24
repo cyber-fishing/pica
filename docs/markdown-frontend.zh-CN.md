@@ -142,7 +142,7 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 1. **前缀复用**：在旧树的顶层子节点中定位覆盖 `edit_start` 的顶层块索引 `k`，向前退 1 个非空顶层块（`start_idx = prev_nonblank(k)`，用于覆盖 Setext 下划线影响前一段、空白行影响前一个列表 Tight/Loose 或列表合并等回溯场景）。`0..start_idx` 的顶层 `Arc<GreenNode>` **直接 `O(1)` 复用**。
 2. **局部重扫与同步停止**：从 `start_idx` 的起始字节运行块解析器：
    - 每当解析完一个顶层块且**活跃容器栈回到仅剩 `Document`**，检查当前新流位置 `pos` 是否对齐旧树中某尚未处理的顶层块起点（`old_start + delta == pos`），且不处于会影响前一块的续行条件（例如紧跟 Setext 下划线或同类列表项）；
-   - 一旦满足干净同步条件，立即**停止重扫**，将旧树剩余全部顶层 `Arc<GreenNode>` **`O(1)` 拼接到结果中**。
+   - 一旦满足干净同步条件，立即**停止重扫**，通过持久 `SumTree` 拼接旧树剩余全部顶层 `Arc<GreenNode>`；每个未触及子树仍为 `O(1)` 复用，顶层索引 splice 总计为 `O(log N + M)`，不重建全量扁平数组。
 3. **非局部场景自然兜底**：如果用户删掉了闭合围栏导致未闭合 ```` ``` ```` 吞并后文，容器栈内仍存在开放的 `FencedCodeBlock`，不会误触发提前同步，自然向后扫描直至闭合或 EOF——**永远保证与全量解析 100% 一致**。
 
 ### 5.2 引用索引与 Heading Slug（`ReferenceIndex`）
@@ -178,6 +178,8 @@ pub enum GreenChild {
     Token(GreenToken),
 }
 ```
+
+普通节点保留扁平 child array；只有 `Document` 根额外持有持久 `SumTree<GreenChild>`，其摘要保存字节长度、子项数量和首个换行 token 的相对位置。顶层块元数据同样使用持久 `SumTree`。根 `children()` 的扁平结果由 `OnceLock` 按需生成以兼容既有遍历，但块定位、增量 splice、诊断与编辑同步直接走持久索引，避免每次按键展开或重建全篇。持久索引与 lazy flat cache 不参与 Green 结构相等和 Hash 语义。
 
 ### 6.2 Red Tree（轻量视图、按需计算绝对 `BufferOffset`）
 
@@ -257,17 +259,19 @@ pub struct CodeAction {
 | --- | --- | --- | --- |
 | 结构/定界符 | `VMD001` | 未闭合 `FencedCodeBlock`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
 | 结构/定界符 | `VMD002` | 未闭合 `MathBlock`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
-| 结构/定界符 | `VMD003` | 可疑未闭合行内代码 `` ` ``（严格模式） | 按 `Arc<GreenBlock>` 缓存 |
-| 结构/定界符 | `VMD004` | 可疑未闭合行内公式 `$`（排除货币模式） | 按 `Arc<GreenBlock>` 缓存 |
+| 结构/定界符 | `VMD003` | resolved inline CST 中未匹配的 `BacktickRun`（严格诊断） | `(Green 身份, reference_epoch, 换行上下文)` |
+| 结构/定界符 | `VMD004` | resolved inline CST 中未匹配的 `DollarRun`（排除货币模式） | `(Green 身份, reference_epoch, 换行上下文)` |
 | 结构/定界符 | `VMD005` | 文档首行未闭合 `Frontmatter`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
 | 文档级语义 | `VMD101` | 悬空引用链接/图片 `[label][missing]` | 按 `(Arc<GreenBlock>, reference_epoch)` 缓存 |
 | 文档级语义 | `VMD102` | 未定义或未使用的脚注引用/定义 | 按 `reference_epoch` 缓存 |
 | 文档级语义 | `VMD103` | 重复定义的引用/脚注 ID（被前者遮蔽） | 按 `reference_epoch` 缓存 |
 | 块内结构 | `VMD104` | Pipe Table 某行单元格列数与表头不一致 | 按 `Arc<GreenBlock>` 缓存 |
-| 嵌入式领域 | `VMD201` | LaTeX 语法错误（由 `ratex-parser` 定位） | 按 `Arc<GreenBlock>` 缓存 |
-| 嵌入式领域 | `VMD202` | Mermaid 语法错误（由渲染器定位） | 按 `Arc<GreenBlock>` 缓存 |
+| 嵌入式领域 | `VMD201` | LaTeX 语法错误（workspace 调用 `ratex-parser`） | `AnalysisSnapshot` 后台按 revision 计算 |
+| 嵌入式领域 | `VMD202` | Mermaid 语法错误（workspace 子语言适配） | `AnalysisSnapshot` 后台按 revision 计算 |
 | 资源/安全 | `VMD203` | 本地相对图片/链接目标不存在 | 后台异步校验，按文档版本回写 |
 | 资源/安全 | `VMD204` | 不安全 HTML 标签/属性被安全过滤 | 按 `Arc<GreenBlock>` 缓存 |
+
+所有块缓存命中都必须 rebase 诊断、owning block、QuickFix edits 与引用事实；首个换行风格是键的一部分，因为未闭合块 QuickFix 依赖文档换行。同一根另有完整结果缓存。`VMD003`/`VMD004` 的唯一修复是在未匹配 run 前插入 `\`，执行后对应诊断应消失。`VMD201`–`VMD203` 由宿主在不可变快照上计算，不向核心前端引入 I/O 或第二套 Markdown parser，也不提供不安全的通用 QuickFix。实际实现和实测限制见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
 
 ### 8.3 未闭合围栏/公式块的防级联组合策略
 

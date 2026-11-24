@@ -2,6 +2,7 @@
 
 use pica_buffer::TextSource;
 
+use super::cache::{BlockAnalysis, NewlineStyle};
 use super::facts::{Ctx, Definition, Facts, footnote_id, key_of, text_of};
 use super::{Diagnostic, duplicates, html, inline, table, unclosed};
 use crate::cst::child_of_kind;
@@ -17,18 +18,45 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let mut facts = Facts::default();
+    let first_line_ending = tree.first_line_ending(source);
+    let newline = NewlineStyle::of(first_line_ending);
     for index in 0..tree.top_level_count() {
         let (Some(block), Some(owning)) =
             (tree.top_level_block(index), tree.top_level_range(index))
         else {
             continue;
         };
-        let ctx = Ctx {
-            tree,
-            source,
-            owning,
-        };
-        walk_block(&ctx, block, &mut out, &mut facts);
+        let cached = tree.diagnostic_cache().get(
+            block.green(),
+            tree.reference_epoch(),
+            newline,
+            owning.start,
+        );
+        let analysis = cached.unwrap_or_else(|| {
+            let ctx = Ctx {
+                tree,
+                source,
+                owning: owning.clone(),
+                first_line_ending,
+            };
+            let mut analysis = BlockAnalysis::default();
+            walk_block(
+                &ctx,
+                block.clone(),
+                &mut analysis.diagnostics,
+                &mut analysis.facts,
+            );
+            tree.diagnostic_cache().insert(
+                block.green(),
+                tree.reference_epoch(),
+                newline,
+                owning.start,
+                &analysis,
+            );
+            analysis
+        });
+        out.extend(analysis.diagnostics);
+        facts.extend(analysis.facts);
     }
     duplicates::analyse(&facts, &mut out);
     out

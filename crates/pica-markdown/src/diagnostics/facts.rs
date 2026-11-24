@@ -20,9 +20,12 @@ pub(super) struct Ctx<'a, S: TextSource + ?Sized> {
     pub source: &'a S,
     /// The top-level block being analysed.
     pub owning: Range<BufferOffset>,
+    /// The document's first line ending, which opening-fence fixes preserve.
+    pub first_line_ending: Option<&'static str>,
 }
 
 /// A link reference definition or a footnote definition.
+#[derive(Clone, Debug)]
 pub(super) struct Definition {
     /// The normalised label.
     pub key: String,
@@ -35,7 +38,7 @@ pub(super) struct Definition {
 }
 
 /// Facts collected while walking the blocks, judged once the walk is done.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Facts {
     /// Link reference definitions in document order.
     pub links: Vec<Definition>,
@@ -43,6 +46,21 @@ pub(super) struct Facts {
     pub footnotes: Vec<Definition>,
     /// The normalised ids of every footnote reference in the document.
     pub referenced_footnotes: HashSet<String>,
+}
+
+impl Facts {
+    pub fn extend(&mut self, other: Self) {
+        self.links.extend(other.links);
+        self.footnotes.extend(other.footnotes);
+        self.referenced_footnotes.extend(other.referenced_footnotes);
+    }
+
+    pub fn rebase(&mut self, delta: isize) {
+        for definition in self.links.iter_mut().chain(self.footnotes.iter_mut()) {
+            definition.span = super::cache::shift_range(&definition.span, delta);
+            definition.owning = super::cache::shift_range(&definition.owning, delta);
+        }
+    }
 }
 
 /// The text of `node` without the container prefixes between its lines.

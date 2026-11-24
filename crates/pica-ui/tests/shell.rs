@@ -427,6 +427,41 @@ fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestA
 }
 
 #[gpui::test]
+fn embedded_and_resource_diagnostics_arrive_off_thread_at_the_same_revision(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(
+        fx.dir.path().join("a.md"),
+        "Euler: $\\frac{1}$ 中文🙂\n\n![missing](assets/不存在🙂.png)\n",
+    )
+    .unwrap();
+    open_doc(&fx, cx, "a.md");
+    cx.run_until_parked();
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    problems.update(cx, |panel, cx| panel.recompute(cx));
+    cx.run_until_parked();
+    let rows = problems.read_with(cx, |panel, _| panel.rows().to_vec());
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.diagnostic.code == DiagnosticCode::Vmd201)
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.diagnostic.code == DiagnosticCode::Vmd203)
+    );
+    assert!(
+        rows.iter().all(|row| {
+            Some(row.revision) == problems.read_with(cx, |panel, _| panel.revision())
+        })
+    );
+}
+
+#[gpui::test]
 fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &mut TestAppContext) {
     let (fx, cx) = fixture_with_lint_config(
         cx,
