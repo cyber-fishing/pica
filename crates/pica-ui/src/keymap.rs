@@ -15,6 +15,12 @@ actions!(
         Save,
         /// Closes the active tab (cmd-w).
         CloseTab,
+        /// Opens the active document in a second horizontal pane (cmd-\\).
+        SplitRight,
+        /// Closes the active horizontal pane (cmd-shift-w).
+        ClosePane,
+        /// Focuses the other horizontal pane (cmd-alt-right).
+        FocusNextPane,
         /// Renames the selected file or directory (F2).
         RenameEntry,
         /// Shows the find bar above the editor (cmd-f).
@@ -45,6 +51,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-\\", SplitRight, None),
+        KeyBinding::new("cmd-shift-w", ClosePane, None),
+        KeyBinding::new("cmd-alt-right", FocusNextPane, None),
         KeyBinding::new("f2", RenameEntry, None),
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-shift-f", SearchInWorkspace, None),
@@ -107,6 +116,10 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Light / Dark Theme", ToggleTheme),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Live / Source", ToggleProjection),
+                MenuItem::separator(),
+                MenuItem::action("Split Editor Right", SplitRight),
+                MenuItem::action("Close Editor Pane", ClosePane),
+                MenuItem::action("Focus Next Pane", FocusNextPane),
                 MenuItem::separator(),
                 MenuItem::action("Previous Tab", PreviousTab),
                 MenuItem::action("Next Tab", NextTab),

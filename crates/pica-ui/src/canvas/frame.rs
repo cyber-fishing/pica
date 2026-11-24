@@ -1,6 +1,8 @@
 //! Which blocks are visible, and where (docs §8.3). Pure arithmetic over the
 //! pane's [`HeightSumTree`] and [`ScrollAnchor`]; no gpui.
 
+use std::ops::Range;
+
 use pica_editor::{HeightSumTree, Pixels, ScrollAnchor};
 
 /// One top-level block inside the viewport.
@@ -81,6 +83,21 @@ pub fn clamp_anchor(heights: &HeightSumTree, anchor: ScrollAnchor, viewport: f32
     } else {
         ScrollAnchor::from_scroll_top(heights, Pixels::new(clamped))
     }
+}
+
+/// The sorted items intersecting a vertical viewport. Items touching either
+/// viewport edge are included, matching the canvas paint rules. Both searches
+/// are logarithmic, so a huge code block does not make every paint scan all of
+/// its rows.
+pub(crate) fn visible_range<T>(
+    items: &[T],
+    viewport: Range<f32>,
+    top: impl Fn(&T) -> f32,
+    height: impl Fn(&T) -> f32,
+) -> Range<usize> {
+    let start = items.partition_point(|item| top(item) + height(item) < viewport.start);
+    let end = items.partition_point(|item| top(item) <= viewport.end);
+    start..end.max(start)
 }
 
 fn clamp_scroll(heights: &HeightSumTree, scroll_top: f32, viewport: f32) -> f32 {
@@ -176,6 +193,24 @@ mod tests {
         let shrunk = compute(&heights, anchor, 400.0);
         assert_eq!(shrunk.blocks[0].top, -50.0);
         assert_eq!(shrunk.scroll_top, before.scroll_top - 30.0);
+    }
+
+    #[test]
+    fn block_internal_paint_uses_only_rows_intersecting_the_viewport() {
+        let rows: Vec<(f32, f32)> = (0..10_000)
+            .map(|index| (index as f32 * 20.0, 20.0))
+            .collect();
+        let visible = visible_range(&rows, 50_005.0..50_305.0, |row| row.0, |row| row.1);
+        assert_eq!(visible, 2_500..2_516);
+        assert!(visible.len() <= 18);
+        assert!(
+            rows[visible.clone()]
+                .iter()
+                .all(|&(top, height)| top + height >= 50_005.0 && top <= 50_305.0)
+        );
+        assert!(
+            visible_range(&[], 0.0..100.0, |row: &(f32, f32)| row.0, |row| { row.1 }).is_empty()
+        );
     }
 
     #[test]

@@ -14,9 +14,9 @@ use pica_markdown::SyntaxTree;
 
 use super::{EditorView, LayoutSignature, estimator_of};
 use crate::canvas::{
-    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
-    PreparedFrame, Rect, ScrollbarGeometry, caret_rect, clamp_anchor, compute, layout_block,
-    scroll_by,
+    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, LayoutKey, Mode,
+    PlacedBlock, PreparedFrame, Rect, ScrollbarGeometry, caret_rect, clamp_anchor, compute,
+    layout_block, scroll_by,
 };
 use crate::editor::DirtyFlags;
 use crate::highlight::code_body_range;
@@ -38,6 +38,8 @@ pub struct FrameStats {
     pub cache_hits: u64,
     /// Visible blocks.
     pub visible_blocks: usize,
+    /// Visible wavy diagnostic segments.
+    pub diagnostic_underlines: usize,
     /// The scroll position of the frame.
     pub scroll_top: f32,
     /// `true` when the previous frame's geometry was reused (a caret blink).
@@ -114,6 +116,7 @@ impl EditorView {
             self.stats = FrameStats {
                 reused: true,
                 visible_blocks: previous.blocks.len(),
+                diagnostic_underlines: previous.diagnostics.len(),
                 scroll_top: previous.scroll_top,
                 elapsed: started.elapsed(),
                 ..FrameStats::default()
@@ -140,12 +143,20 @@ impl EditorView {
         self.spawn_math(cx);
         self.spawn_media(cx);
         self.spawn_highlighting(cx);
+        if dirty.contains(DirtyFlags::DIAGNOSTICS) {
+            let doc = self.doc;
+            self.diagnostics = self
+                .model
+                .update(cx, |model, cx| model.diagnostics(doc, cx))
+                .unwrap_or_default();
+        }
         let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
         let after = self.cache.stats();
         self.stats = FrameStats {
             layouts: after.misses - before.misses,
             cache_hits: after.hits - before.hits,
             visible_blocks: frame.blocks.len(),
+            diagnostic_underlines: frame.diagnostics.len(),
             scroll_top: frame.scroll_top,
             reused: false,
             elapsed: started.elapsed(),
@@ -331,16 +342,71 @@ impl EditorView {
         let Some(pane) = document.pane(self.pane) else {
             return;
         };
+        let policy = pane.projection();
+        let revision = document.revision();
         let reveal: Vec<Range<BufferOffset>> =
             pane.selections().iter().map(|s| s.range()).collect();
-        self.highlighting.advance_revision(document.revision());
+        if self.map.as_ref().is_some_and(|map| {
+            map.policy() == policy
+                && self.map_revision == Some(revision)
+                && self.map_reveal == reveal
+        }) {
+            return;
+        }
+        self.highlighting.advance_revision(revision);
+        let current_policy = self.map.as_ref().map(DisplayMap::policy);
+        if current_policy != Some(policy) {
+            let cached = self
+                .inactive_cache
+                .take()
+                .and_then(|(cached_policy, cache)| (cached_policy == policy).then_some(cache));
+            let previous_cache = std::mem::replace(&mut self.cache, cached.unwrap_or_default());
+            if let Some(current_policy) = current_policy {
+                self.inactive_cache = Some((current_policy, previous_cache));
+            }
+        }
+        let current = self.map.take().map(|map| super::DisplayMapSnapshot {
+            map,
+            revision: self.map_revision.take().unwrap_or(revision),
+            reveal: std::mem::take(&mut self.map_reveal),
+        });
+        let mut inactive = self.inactive_map.take();
+        let can_restore = inactive.as_ref().is_some_and(|snapshot| {
+            snapshot.map.policy() == policy
+                && snapshot.revision == revision
+                && snapshot.reveal == reveal
+        });
+        if can_restore {
+            if let Some(snapshot) = inactive.take() {
+                self.map = Some(snapshot.map);
+                self.map_revision = Some(snapshot.revision);
+                self.map_reveal = snapshot.reveal;
+                self.inactive_map = current;
+                return;
+            }
+        }
+        let previous = current
+            .as_ref()
+            .filter(|snapshot| snapshot.map.policy() == policy)
+            .or_else(|| {
+                inactive
+                    .as_ref()
+                    .filter(|snapshot| snapshot.map.policy() == policy)
+            })
+            .map(|snapshot| &snapshot.map);
         let map = DisplayMap::build(
             document.text(),
             document.syntax(),
-            pane.projection(),
+            policy,
             &reveal,
-            self.map.as_ref(),
+            previous,
         );
+        self.inactive_map = match current {
+            Some(snapshot) if snapshot.map.policy() != policy => Some(snapshot),
+            _ => inactive.filter(|snapshot| snapshot.map.policy() != policy),
+        };
+        self.map_revision = Some(revision);
+        self.map_reveal = reveal;
         self.map = Some(map);
     }
 
@@ -492,6 +558,7 @@ impl EditorView {
         let pane = document.and_then(|document| document.pane(self.pane));
         let doc_end = document.map_or(BufferOffset::ZERO, |document| document.text().end());
         let mut selections = Vec::new();
+        let mut diagnostics = Vec::new();
         let mut marked = Vec::new();
         let mut carets = Vec::new();
         if let Some(pane) = pane {
@@ -511,6 +578,17 @@ impl EditorView {
             }
             if let Some(range) = pane.marked_range() {
                 marked = range_rects(&blocks, &range, metrics.content_left);
+            }
+            for diagnostic in self.diagnostics.iter() {
+                diagnostics.extend(
+                    range_rects(&blocks, &diagnostic.span, metrics.content_left)
+                        .into_iter()
+                        .filter(|rect| rect.w > 0.0)
+                        .map(|rect| DiagnosticUnderline {
+                            rect,
+                            severity: diagnostic.severity,
+                        }),
+                );
             }
         }
         if blocks.is_empty() {
@@ -543,6 +621,13 @@ impl EditorView {
             scroll_top,
             blocks,
             selections: shift(selections),
+            diagnostics: diagnostics
+                .into_iter()
+                .map(|underline| DiagnosticUnderline {
+                    rect: underline.rect.translated(0.0, metrics.padding_top),
+                    ..underline
+                })
+                .collect(),
             marked: shift(marked),
             carets: shift(carets),
             scrollbar,

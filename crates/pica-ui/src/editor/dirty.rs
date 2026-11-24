@@ -14,6 +14,8 @@ bitflags! {
     /// - `LAYOUT`: the text or projection changed,
     /// - `THEME`: as `LAYOUT`; layouts made under the old theme never match
     ///   again, because the layout cache is keyed by the theme epoch.
+    /// - `DIAGNOSTICS`: refresh source underlines, without touching the map or
+    ///   shaped text.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct DirtyFlags: u8 {
         /// The caret blinked or moved.
@@ -26,6 +28,8 @@ bitflags! {
         const LAYOUT = 1 << 3;
         /// The theme changed.
         const THEME = 1 << 4;
+        /// A text or background-analysis change requires fresh diagnostics.
+        const DIAGNOSTICS = 1 << 5;
     }
 }
 
@@ -83,6 +87,13 @@ mod tests {
         for flags in [DirtyFlags::LAYOUT, DirtyFlags::THEME] {
             assert!(flags.needs_display_map() && flags.needs_frame());
         }
+    }
+
+    #[test]
+    fn diagnostics_repaint_geometry_without_rebuilding_the_map() {
+        assert!(DirtyFlags::DIAGNOSTICS.needs_frame());
+        assert!(!DirtyFlags::DIAGNOSTICS.needs_display_map());
+        assert!(!DirtyFlags::DIAGNOSTICS.is_caret_only());
     }
 
     #[test]

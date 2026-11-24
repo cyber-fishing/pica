@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Corners, Pixels, Point, TextAlign, Window, fill, point,
-    px, quad, size, transparent_black,
+    App, BorderStyle, Bounds, ContentMask, Corners, Pixels, Point, TextAlign, UnderlineStyle,
+    Window, fill, point, px, quad, size, transparent_black,
 };
 
 use crate::canvas::decor::Decoration;
 use crate::canvas::element::{PlacedBlock, PreparedFrame};
+use crate::canvas::frame::visible_range;
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_paint::paint_grid;
 use crate::canvas::layout::LeafLayout;
@@ -49,6 +50,27 @@ pub fn paint_frame(
             for leaf in &block.layout.leaves {
                 paint_leaf_text(frame, block, leaf, window, cx);
             }
+        }
+        for diagnostic in &frame.diagnostics {
+            let color = match diagnostic.severity {
+                pica_markdown::DiagnosticSeverity::Error => theme.math_error,
+                pica_markdown::DiagnosticSeverity::Warning => theme.callout_warning,
+                pica_markdown::DiagnosticSeverity::Info => theme.link,
+            };
+            let rect = diagnostic.rect;
+            let at = point(
+                origin.x + px(rect.x),
+                origin.y + px(rect.y + rect.h - UNDERLINE_THICKNESS),
+            );
+            window.paint_underline(
+                at,
+                px(rect.w),
+                &UnderlineStyle {
+                    thickness: px(UNDERLINE_THICKNESS),
+                    color: Some(color),
+                    wavy: true,
+                },
+            );
         }
         for rect in &frame.marked {
             let line = Rect {
@@ -239,11 +261,15 @@ fn paint_leaf_text(
         }
     }
     let height = f32::from(frame.bounds.size.height);
-    for row in &leaf.rows {
-        let top = dy + leaf.text_top + row.top;
-        if top + row.height < 0.0 || top > height {
-            continue;
-        }
+    let row_base = dy + leaf.text_top;
+    let visible = visible_range(
+        &leaf.rows,
+        -row_base..height - row_base,
+        |row| row.top,
+        |row| row.height,
+    );
+    for row in &leaf.rows[visible] {
+        let top = row_base + row.top;
         let at = point(origin.x + px(dx + leaf.text_left), origin.y + px(top));
         let line_height = px(row.line_height);
         row.line
@@ -256,6 +282,9 @@ fn paint_leaf_text(
     // Atomic images cover their reserved room after the text, so adjacent
     // glyphs cannot paint over a formula at a run boundary.
     for math in &leaf.math {
+        if !on_screen(frame, block, math.y, math.h) {
+            continue;
+        }
         let bounds = Bounds::new(
             point(origin.x + px(dx + math.x), origin.y + px(dy + math.y)),
             size(px(math.w), px(math.h)),
@@ -271,6 +300,9 @@ fn paint_leaf_text(
             .ok();
     }
     for media in &leaf.media {
+        if !on_screen(frame, block, media.y, media.h) {
+            continue;
+        }
         let bounds = Bounds::new(
             point(origin.x + px(dx + media.x), origin.y + px(dy + media.y)),
             size(px(media.w), px(media.h)),

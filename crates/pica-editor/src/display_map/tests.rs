@@ -75,3 +75,37 @@ fn reference_epoch_change_invalidates_reuse() {
     assert_eq!(second.shared_block_count(&first), 0);
     assert_eq!(second.fold_count(), 2);
 }
+
+#[test]
+fn fold_ranges_stop_at_block_boundaries_and_empty_ranges_strictly_contain() {
+    let source = "# 标题🙂\n\nplain 中文🙂\n\nparagraph *tail*\n";
+    let text = Rope::from(source);
+    let syntax = SyntaxTree::parse(&text, DialectFlags::pica());
+    let map = build(&text, &syntax, None);
+    let heading_end = source.find("\n\n").expect("heading break");
+    let heading = BufferOffset::ZERO..BufferOffset::new(heading_end);
+    let folds: Vec<_> = map.folds_in(&heading).collect();
+    assert!(!folds.is_empty());
+    assert!(
+        folds
+            .iter()
+            .all(|fold| { fold.range.start < heading.end && fold.range.end > heading.start })
+    );
+
+    // Once the iterator reaches the range end, later empty blocks must not be
+    // scanned and a subsequent next() cannot resume in a following block.
+    let mut fused = map.folds_in(&heading);
+    while fused.next().is_some() {}
+    assert_eq!(fused.next(), None);
+    assert_eq!(fused.next(), None);
+
+    // "# " is two bytes, so offset 1 is strictly inside its fold; offset 0 is
+    // only its start and must not match an empty range.
+    let inside = BufferOffset::new(1);
+    let containing: Vec<_> = map.folds_in(&(inside..inside)).collect();
+    assert!(containing.iter().any(|fold| {
+        fold.range.start == BufferOffset::ZERO && fold.range.end == BufferOffset::new(2)
+    }));
+    let at_start = BufferOffset::ZERO;
+    assert_eq!(map.folds_in(&(at_start..at_start)).count(), 0);
+}

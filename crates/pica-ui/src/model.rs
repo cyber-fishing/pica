@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use gpui::{Context, EventEmitter};
+use pica_buffer::Revision;
 use pica_editor::{DocumentSession, PaneId, PaneState};
 use pica_markdown::DiagnosticSet;
 use pica_workspace::{AsyncDiagnostics, DocumentId, WorkspaceSession};
@@ -14,8 +15,8 @@ pub enum ModelEvent {
     /// mutation made through [`WorkspaceModel::update_document`]); every view
     /// of it must repaint.
     DocumentChanged(DocumentId),
-    /// A background embedded-language/resource analysis completed for the
-    /// unchanged revision.
+    /// A background embedded-language/resource analysis changed the diagnostics
+    /// shown for the unchanged revision. Empty-to-empty completions do not emit.
     DiagnosticsChanged(DocumentId),
 }
 
@@ -25,6 +26,7 @@ pub enum ModelEvent {
 /// read it through [`WorkspaceModel::document`] and never cache it.
 pub struct WorkspaceModel {
     session: WorkspaceSession,
+    local_diagnostics: HashMap<DocumentId, (Revision, DiagnosticSet)>,
     analysis: HashMap<DocumentId, AsyncDiagnostics>,
     analysis_pending: HashMap<DocumentId, pica_buffer::Revision>,
 }
@@ -37,6 +39,7 @@ impl WorkspaceModel {
     pub fn new(session: WorkspaceSession) -> Self {
         Self {
             session,
+            local_diagnostics: HashMap::new(),
             analysis: HashMap::new(),
             analysis_pending: HashMap::new(),
         }
@@ -66,9 +69,19 @@ impl WorkspaceModel {
     /// for the still-current revision is merged. Until then, the previous
     /// revision's result is not shown as if it belonged to the current text.
     pub fn diagnostics(&mut self, id: DocumentId, cx: &mut Context<Self>) -> Option<DiagnosticSet> {
-        let document = self.session.document(id)?;
-        let revision = document.revision();
-        let local = self.session.diagnostics(document);
+        let revision = self.session.document(id)?.revision();
+        let local = if let Some((_, cached)) = self
+            .local_diagnostics
+            .get(&id)
+            .filter(|(cached, _)| *cached == revision)
+        {
+            cached.clone()
+        } else {
+            let document = self.session.document(id)?;
+            let local = self.session.diagnostics(document);
+            self.local_diagnostics.insert(id, (revision, local.clone()));
+            local
+        };
         self.ensure_analysis(id, cx);
         let analysis = self
             .analysis
@@ -114,9 +127,16 @@ impl WorkspaceModel {
                     .document(id)
                     .is_some_and(|doc| doc.revision() == report.revision)
                 {
+                    let changed = !report.diagnostics.is_empty()
+                        || model
+                            .analysis
+                            .get(&id)
+                            .is_some_and(|previous| !previous.diagnostics.is_empty());
                     model.analysis.insert(id, report);
-                    cx.emit(ModelEvent::DiagnosticsChanged(id));
-                    cx.notify();
+                    if changed {
+                        cx.emit(ModelEvent::DiagnosticsChanged(id));
+                        cx.notify();
+                    }
                 }
             })
             .ok();

@@ -184,12 +184,13 @@ impl ProblemsPanel {
 
     /// Shows diagnostics for `doc`, or a clear empty state when there is none.
     pub fn set_document(&mut self, doc: Option<DocumentId>, cx: &mut Context<Self>) {
-        if self.doc != doc {
-            self.doc = doc;
-            self.revision = None;
-            self.expanded.clear();
-            self.error = None;
+        if self.doc == doc {
+            return;
         }
+        self.doc = doc;
+        self.revision = None;
+        self.expanded.clear();
+        self.error = None;
         self.recompute(cx);
     }
 

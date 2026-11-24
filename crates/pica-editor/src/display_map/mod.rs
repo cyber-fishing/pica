@@ -349,7 +349,9 @@ impl DisplayMap {
         FoldsIn {
             cursor,
             index,
+            start: range.start.get(),
             end: range.end.get(),
+            done: false,
         }
     }
 
@@ -419,20 +421,39 @@ fn match_blocks(syntax: &SyntaxTree, previous: &[Arc<BlockCache>]) -> Vec<Option
 struct FoldsIn<'a> {
     cursor: Cursor<'a, BlockEntry>,
     index: usize,
+    start: usize,
     end: usize,
+    done: bool,
 }
 
 impl Iterator for FoldsIn<'_> {
     type Item = Fold;
 
     fn next(&mut self) -> Option<Fold> {
+        if self.done {
+            return None;
+        }
         loop {
-            let block = self.cursor.item()?;
+            let Some(block) = self.cursor.item() else {
+                self.done = true;
+                return None;
+            };
             let base = self.cursor.start().bytes;
+            let past_range = if self.start == self.end {
+                base > self.end
+            } else {
+                base >= self.end
+            };
+            if past_range {
+                self.done = true;
+                return None;
+            }
             match block.folds.get(self.index) {
                 Some(fold) if base + fold.start >= self.end => {
-                    // Everything after this fold starts even later.
-                    self.index = usize::MAX;
+                    // Everything after this fold starts even later. For an
+                    // empty range this also excludes folds starting exactly
+                    // at the position: only strictly containing folds match.
+                    self.done = true;
                     return None;
                 }
                 Some(fold) => {

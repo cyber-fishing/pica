@@ -329,6 +329,18 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
     let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n\r\nafter\r\n";
     std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
     let doc = open_doc(&fx, cx, "a.md");
+    let editor = fx
+        .view
+        .read_with(cx, |v, _| v.active_editor().cloned())
+        .expect("editor");
+    editor.update(cx, |editor, cx| {
+        editor.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        editor.read_with(cx, |editor, _| editor.stats().diagnostic_underlines) > 0,
+        "the visible diagnostic has no source underline"
+    );
     let problems = fx
         .view
         .read_with(cx, |v, _| v.problems().cloned())
@@ -349,6 +361,12 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
         .expect("QuickFix");
     assert_ne!(revision, row.revision);
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.stats().diagnostic_underlines),
+        0,
+        "the fixed diagnostic is still painted"
+    );
     assert_eq!(
         text(&fx, cx, doc),
         "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n```\r\n\r\nafter\r\n"
@@ -362,6 +380,10 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
     assert_eq!(
         problems.read_with(cx, |p, _| p.rows()[0].diagnostic.code),
         DiagnosticCode::Vmd001
+    );
+    assert!(
+        editor.read_with(cx, |editor, _| editor.stats().diagnostic_underlines) > 0,
+        "undo did not restore the source underline"
     );
 
     let unchanged = text(&fx, cx, doc);
@@ -459,6 +481,16 @@ fn embedded_and_resource_diagnostics_arrive_off_thread_at_the_same_revision(
             Some(row.revision) == problems.read_with(cx, |panel, _| panel.revision())
         })
     );
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("editor");
+    editor.update(cx, |editor, cx| {
+        editor.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    let painted = editor.read_with(cx, |editor, _| editor.stats().diagnostic_underlines);
+    assert!(painted > 0, "background diagnostics were not painted");
 }
 
 #[gpui::test]
@@ -483,6 +515,14 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
     let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
     assert_eq!(row.diagnostic.code, DiagnosticCode::Vml001);
     assert_eq!(row.diagnostic.severity, DiagnosticSeverity::Error);
+    let live_underlines = fx.view.read_with(cx, |view, cx| {
+        view.active_editor()
+            .map(|editor| editor.read(cx).stats().diagnostic_underlines)
+    });
+    assert!(
+        live_underlines.is_some_and(|count| count > 0),
+        "the visible Live lint has no wavy underline"
+    );
     let status = fx
         .view
         .read_with(cx, |v, _| v.status().cloned())
