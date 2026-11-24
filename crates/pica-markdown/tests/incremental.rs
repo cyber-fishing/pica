@@ -9,7 +9,7 @@ mod common;
 
 use common::{Chunked, assert_lossless, first_difference, spec_examples};
 use pica_buffer::{BufferOffset, TextEdit};
-use pica_markdown::{DialectFlags, InputEdit, SyntaxTree};
+use pica_markdown::{DialectFlags, InputEdit, SyntaxTree, diagnostics};
 use proptest::prelude::*;
 
 /// Markdown fragments that documents are assembled from.
@@ -198,6 +198,11 @@ fn check_sequence(initial: &str, ops: &[Op], dialect: DialectFlags) {
             incremental.references(),
             full.references(),
             "step {step}: {new_text:?}"
+        );
+        assert_eq!(
+            diagnostics(&incremental, new_text.as_str()),
+            diagnostics(&full, new_text.as_str()),
+            "step {step}: diagnostics differ for {new_text:?}"
         );
         assert_eq!(
             incremental.references() == tree.references(),

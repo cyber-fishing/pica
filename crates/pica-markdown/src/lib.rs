@@ -10,9 +10,11 @@
 mod block;
 mod cst;
 mod debug;
+mod diagnostics;
 mod dialect;
 mod green;
 mod html;
+mod html_safety;
 mod inline;
 mod lexer;
 mod outline;
@@ -23,9 +25,14 @@ mod text;
 mod tree;
 
 pub use debug::debug_tree;
+pub use diagnostics::{
+    CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, DiagnosticSet, DiagnosticSeverity,
+    diagnostics,
+};
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use html::{HtmlOptions, RawHtml, render_html};
+pub use html_safety::{HtmlIssue, HtmlIssueKind, sanitize_html, scan_html};
 pub use inline::parse_inline;
 pub use lexer::{Tokens, token_text_matches, tokenize};
 pub use outline::{OutlineItem, outline, slugify};
