@@ -42,8 +42,17 @@ pub struct Leaf {
 /// The kind of a leaf block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeafKind {
-    /// A paragraph, or the title line of a callout.
+    /// A paragraph.
     Paragraph,
+    /// The title line of a callout. `marker` covers `[!TYPE]`, its optional
+    /// fold sign and the separating whitespace; `title` is the custom inline
+    /// title, absent when the canvas should supply the type's default title.
+    CalloutTitle {
+        /// The source marker hidden by the default Live projection.
+        marker: Range<BufferOffset>,
+        /// The optional custom title, including inline formatting and math.
+        title: Option<Range<BufferOffset>>,
+    },
     /// An ATX or setext heading.
     Heading {
         /// The heading level, `1` to `6`.
@@ -82,6 +91,9 @@ pub enum Container {
     Callout {
         /// The lowercased callout type, `note` for `[!NOTE]`.
         kind: String,
+        /// The callout node's source range, distinguishing adjacent callouts
+        /// of the same type when the canvas paints one continuous card.
+        range: Range<BufferOffset>,
     },
     /// A list item.
     ListItem {

@@ -8,6 +8,26 @@ mod presentation_common;
 use presentation_common::check_with_reveal;
 
 #[test]
+fn callout_marker_reveals_without_losing_custom_inline_title() {
+    check_with_reveal(
+        "> [!WaRnInG]- 注意 $m$ 😀\r\n> 正文\r\n",
+        14..14,
+        &[
+            "C:warning | CalloutTitle | _:\"注意 \" MATH|SYNTAX:\"$\" MATH:\"m\" MATH|SYNTAX:\"$\" _:\" 😀\"",
+            "C:warning | Paragraph | _:\"正文\"",
+        ],
+        &[
+            "C:warning | CalloutTitle | SYNTAX:\"> [!WaRnInG]-\" _:\" 注意 \" MATH|SYNTAX:\"$\" MATH:\"m\" MATH|SYNTAX:\"$\" _:\" 😀\"",
+            "C:warning | Paragraph | SYNTAX:\"> \" _:\"正文\"",
+        ],
+        &[
+            "C:warning | CalloutTitle | SYNTAX:\"[!WaRnInG]-\" _:\" 注意 \" MATH|SYNTAX:\"$\" MATH:\"m\" MATH|SYNTAX:\"$\" _:\" 😀\"",
+            "C:warning | Paragraph | _:\"正文\"",
+        ],
+    );
+}
+
+#[test]
 fn heading_marker_revealed() {
     check_with_reveal(
         "# Title *x*",

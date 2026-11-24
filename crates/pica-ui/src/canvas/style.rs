@@ -161,6 +161,10 @@ pub fn leaf_style(kind: &LeafKind, mode: Mode) -> LeafStyle {
             muted: true,
             ..plain
         },
+        LeafKind::CalloutTitle { .. } => LeafStyle {
+            semibold: true,
+            ..plain
+        },
         LeafKind::Paragraph | LeafKind::ThematicBreak | LeafKind::Blank => plain,
     }
 }

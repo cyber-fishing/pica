@@ -278,16 +278,65 @@ fn callouts() {
     check(
         "> [!NOTE] **Title**\n> body\n> second\n\n> [!Tip]",
         &[
-            "C:note | Paragraph | SYNTAX:\"[!NOTE]\" _:\" \" STRONG:\"Title\"",
+            "C:note | CalloutTitle | STRONG:\"Title\"",
             "C:note | Paragraph | _:\"body\" _:\"\\n\" _:\"second\"",
             "- | Blank",
-            "C:tip | Paragraph | SYNTAX:\"[!Tip]\"",
+            "C:tip | CalloutTitle",
         ],
         &[
-            "C:note | Paragraph | SYNTAX:\"> [!NOTE]\" _:\" \" STRONG|SYNTAX:\"**\" STRONG:\"Title\" STRONG|SYNTAX:\"**\"",
+            "C:note | CalloutTitle | SYNTAX:\"> [!NOTE]\" _:\" \" STRONG|SYNTAX:\"**\" STRONG:\"Title\" STRONG|SYNTAX:\"**\"",
             "C:note | Paragraph | SYNTAX:\"> \" _:\"body\" _:\"\\n\" SYNTAX:\"> \" _:\"second\"",
             "- | Blank",
-            "C:tip | Paragraph | SYNTAX:\"> [!Tip]\"",
+            "C:tip | CalloutTitle | SYNTAX:\"> [!Tip]\"",
+        ],
+    );
+}
+
+#[test]
+fn callout_empty_titles_fold_signs_and_nested_quotes() {
+    check(
+        "> [!NOTE]",
+        &["C:note | CalloutTitle"],
+        &["C:note | CalloutTitle | SYNTAX:\"> [!NOTE]\""],
+    );
+    check(
+        "> [!TiP]+",
+        &["C:tip | CalloutTitle"],
+        &["C:tip | CalloutTitle | SYNTAX:\"> [!TiP]+\""],
+    );
+    check(
+        "> [!DANGER]- 自定义",
+        &["C:danger | CalloutTitle | _:\"自定义\""],
+        &["C:danger | CalloutTitle | SYNTAX:\"> [!DANGER]-\" _:\" 自定义\""],
+    );
+    check(
+        "> > [!WARNING] 标题\n> > 正文",
+        &[
+            "Q C:warning | CalloutTitle | _:\"标题\"",
+            "Q C:warning | Paragraph | _:\"正文\"",
+        ],
+        &[
+            "Q C:warning | CalloutTitle | SYNTAX:\"> > [!WARNING]\" _:\" 标题\"",
+            "Q C:warning | Paragraph | SYNTAX:\"> > \" _:\"正文\"",
+        ],
+    );
+}
+
+#[test]
+fn callout_blank_lines_and_multiple_paragraphs_keep_their_container() {
+    check(
+        "> [!NOTE]\n> first\n>\n> second",
+        &[
+            "C:note | CalloutTitle",
+            "C:note | Paragraph | _:\"first\"",
+            "C:note | Blank",
+            "C:note | Paragraph | _:\"second\"",
+        ],
+        &[
+            "C:note | CalloutTitle | SYNTAX:\"> [!NOTE]\"",
+            "C:note | Paragraph | SYNTAX:\"> \" _:\"first\"",
+            "C:note | Blank | SYNTAX:\">\"",
+            "C:note | Paragraph | SYNTAX:\"> \" _:\"second\"",
         ],
     );
 }
@@ -297,11 +346,11 @@ fn callout_in_list() {
     check(
         "- > [!warning] careful\n  > text",
         &[
-            "L:b^ C:warning | Paragraph | SYNTAX:\"[!warning]\" _:\" careful\"",
+            "L:b^ C:warning | CalloutTitle | _:\"careful\"",
             "L:b C:warning | Paragraph | _:\"text\"",
         ],
         &[
-            "L:b^ C:warning | Paragraph | SYNTAX:\"- > [!warning]\" _:\" careful\"",
+            "L:b^ C:warning | CalloutTitle | SYNTAX:\"- > [!warning]\" _:\" careful\"",
             "L:b C:warning | Paragraph | SYNTAX:\"  > \" _:\"text\"",
         ],
     );
@@ -453,11 +502,11 @@ fn markers_callout() {
     check(
         "> [!NOTE] t\n> body",
         &[
-            "C:note | Paragraph | SYNTAX:\"[!NOTE]\" _:\" t\"",
+            "C:note | CalloutTitle | _:\"t\"",
             "C:note | Paragraph | _:\"body\"",
         ],
         &[
-            "C:note | Paragraph | SYNTAX:\"> [!NOTE]\" _:\" t\"",
+            "C:note | CalloutTitle | SYNTAX:\"> [!NOTE]\" _:\" t\"",
             "C:note | Paragraph | SYNTAX:\"> \" _:\"body\"",
         ],
     );

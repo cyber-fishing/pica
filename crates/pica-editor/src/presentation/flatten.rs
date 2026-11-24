@@ -81,8 +81,9 @@ impl Flattener<'_> {
             SyntaxKind::BlockQuote => self.open(node, Container::Quote, stack),
             SyntaxKind::Callout => {
                 let kind = self.callout_kind(&node);
+                let range = node.range();
                 let elements: Vec<RedElement> = node.children().collect();
-                self.containers.push(Container::Callout { kind });
+                self.containers.push(Container::Callout { kind, range });
                 self.opened.push(self.pending.len());
                 stack.push(Work::Exit(node));
                 for (index, element) in elements.iter().enumerate().rev() {
@@ -342,8 +343,10 @@ impl Flattener<'_> {
         }
     }
 
-    /// Presents the title line of a callout as a paragraph: the header, the
-    /// whitespace after it and the line ending.
+    /// Presents the title line of a callout as a dedicated leaf: the header,
+    /// the whitespace after it and the line ending. The marker and optional
+    /// custom title remain separate ranges so the canvas can synthesize a
+    /// default title without replacing or reparsing inline source.
     fn title(&mut self, header: &RedNode, ending: Option<RedToken>) {
         let walk = Walk {
             text: self.text,
@@ -351,13 +354,21 @@ impl Flattener<'_> {
             base: RunStyle::empty(),
             resolve_inline: true,
         };
+        let title = header
+            .child_nodes()
+            .find(|child| child.kind() == SyntaxKind::InlineContent)
+            .map(|title| title.range());
+        let marker = header.range().start
+            ..title
+                .as_ref()
+                .map_or_else(|| header.range().end, |title| title.start);
         let mut spans = walk.spans(vec![RedElement::Node(header.clone())]);
         let mut range = header.range();
         if let Some(ending) = ending {
             range.end = ending.range().end;
             spans.extend(self.marker_spans(header.range().end..range.end));
         }
-        self.push_leaf(range, LeafKind::Paragraph, spans);
+        self.push_leaf(range, LeafKind::CalloutTitle { marker, title }, spans);
     }
 
     /// Presents a leaf block node.

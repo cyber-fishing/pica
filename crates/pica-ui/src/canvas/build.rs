@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use gpui::WindowTextSystem;
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{BlockPresentation, Leaf, LeafKind};
+use pica_editor::{BlockPresentation, Container, Leaf, LeafKind};
 use pica_markdown::SyntaxTree;
 
-use crate::canvas::decor::{Decoration, DecorationInput, decorations};
+use crate::canvas::decor::{
+    CalloutTitleInput, Decoration, DecorationInput, callout_band_decorations, callout_bands,
+    callout_title, decorations as leaf_decorations,
+};
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
 use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep, MediaBox, MediaDep};
@@ -76,6 +79,24 @@ pub fn layout_block(
             y += gap;
         }
         leaves.push(laid);
+    }
+    if live {
+        let geometry: Vec<(f32, f32)> = leaves.iter().map(|leaf| (leaf.top, leaf.height)).collect();
+        let mut groups: Vec<Vec<Decoration>> = std::iter::repeat_with(Vec::new)
+            .take(leaves.len())
+            .collect();
+        for band in callout_bands(&block.leaves, &geometry) {
+            groups[band.leaf].extend(callout_band_decorations(cx.theme, cx.width, &band));
+        }
+        for (target, mut group) in leaves.iter_mut().zip(groups) {
+            if group.is_empty() {
+                continue;
+            }
+            // Bands arrive outermost first; preserve that order so nested
+            // callouts paint over, rather than underneath, their parent.
+            group.append(&mut target.decorations);
+            target.decorations = group;
+        }
     }
     let all_blank = block.leaves.iter().all(is_blank);
     let spacing = if live && !all_blank {
@@ -215,7 +236,39 @@ fn layout_leaf(
     } else {
         0.0
     };
-    let text_left = indent + pad;
+    let text_top = top + pad;
+    let title = match &leaf.kind {
+        LeafKind::CalloutTitle { marker, title }
+            if live
+                && !leaf
+                    .runs
+                    .iter()
+                    .any(|run| run.range.start < marker.end && run.range.end > marker.start) =>
+        {
+            leaf.containers
+                .iter()
+                .rev()
+                .find_map(|container| match container {
+                    Container::Callout { kind, .. } => Some(kind.as_str()),
+                    _ => None,
+                })
+                .map(|kind| {
+                    callout_title(&CalloutTitleInput {
+                        theme,
+                        text_system: cx.text_system,
+                        kind,
+                        left: indent + pad,
+                        text_top,
+                        line_height,
+                        font_size,
+                        default_title: title.is_none(),
+                    })
+                })
+        }
+        _ => None,
+    };
+    let title_offset = title.as_ref().map_or(0.0, |title| title.text_offset);
+    let text_left = indent + pad + title_offset;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
     let shows_text = !formulas.hides_source && grid.is_none() && !has_media;
@@ -295,7 +348,6 @@ fn layout_leaf(
         Some(MediaBlock::Placeholder) => height = theme.base_font_size * 10.0,
         None => {}
     }
-    let text_top = top + pad;
     let markers_folded = live
         && leaf
             .runs
@@ -307,11 +359,11 @@ fn layout_leaf(
                 && next.containers.get(level) == leaf.containers.get(level)
         })
     };
-    let mut decorations = if live {
-        decorations(&DecorationInput {
+    let mut decorations = title.map(|title| title.decorations).unwrap_or_default();
+    if live {
+        decorations.extend(leaf_decorations(&DecorationInput {
             theme,
             text_system: cx.text_system,
-            width: cx.width,
             containers: &leaf.containers,
             markers_folded,
             continues: &continues,
@@ -320,10 +372,8 @@ fn layout_leaf(
             text_top,
             line_height,
             font_size,
-        })
-    } else {
-        Vec::new()
-    };
+        }));
+    }
     if media_placeholder {
         decorations.push(Decoration::Outline {
             rect: Rect {

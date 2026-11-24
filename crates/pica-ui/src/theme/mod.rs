@@ -197,6 +197,17 @@ impl Theme {
         }
     }
 
+    /// A text-system-independent icon for the semantic callout family.
+    #[must_use]
+    pub fn callout_icon(&self, kind: &str) -> &'static str {
+        match kind {
+            "tip" | "success" | "check" | "done" => "✓",
+            "warning" | "caution" | "attention" | "question" => "⚠",
+            "danger" | "error" | "bug" | "failure" => "×",
+            _ => "ⓘ",
+        }
+    }
+
     /// The font size of a heading of `level` (1 to 6; other values clamp).
     #[must_use]
     pub fn heading_size(&self, level: u8) -> f32 {

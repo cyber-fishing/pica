@@ -347,3 +347,59 @@ fn an_inline_formula_takes_its_images_width_and_the_caret_skips_it(cx: &mut Test
         to - from
     );
 }
+
+#[gpui::test]
+fn inline_math_works_in_callout_titles_and_bodies(cx: &mut TestAppContext) {
+    let formula = "$\\frac{a}{b}$";
+    let text = format!("> [!WaRnInG]- 标题 {formula} 😀\r\n> 正文 {formula}\r\n");
+    let title = text.find(formula).expect("title formula");
+    let body = text.rfind(formula).expect("body formula");
+    let (fx, cx) = fixture(cx, &text);
+    cx.run_until_parked();
+    let theme = Theme::light();
+    let image = render(
+        "\\frac{a}{b}",
+        &RenderOptions {
+            display: false,
+            font_size: theme.base_font_size,
+            color: [0, 0, 0, 255],
+            scale: 1.0,
+        },
+    )
+    .expect("render");
+    let gap_at = |fx: &Fixture, cx: &mut VisualTestContext, start: usize| {
+        let (Some(from), Some(to)) = (
+            bounds_x(fx, cx, start),
+            bounds_x(fx, cx, start + formula.len()),
+        ) else {
+            panic!("formula boundaries are laid out")
+        };
+        to - from
+    };
+    for start in [title, body] {
+        let gap = gap_at(&fx, cx, start);
+        assert!(
+            gap >= image.width - 0.5 && gap < image.width + 12.0,
+            "typeset formula at {start}: {gap} vs {}",
+            image.width
+        );
+    }
+
+    // Focusing the title formula reveals the original source; because it is
+    // in the header, the mixed-case callout marker is revealed as well.
+    caret_at(&fx, cx, title + 2);
+    cx.run_until_parked();
+    let title_source = gap_at(&fx, cx, title);
+    assert!(title_source > image.width + 12.0, "{title_source}");
+    let body_typeset = gap_at(&fx, cx, body);
+    assert!((body_typeset - image.width).abs() < 12.0);
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx);
+    });
+    cx.run_until_parked();
+    for start in [title, body] {
+        let source = gap_at(&fx, cx, start);
+        assert!((source - title_source).abs() < 0.01, "{source}");
+    }
+}
