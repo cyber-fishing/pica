@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 012e5f9bc4fd4e0e51a3b9efdd0dc246eb65fdede62a5ffe07c86289624f6128 # shrinks to document = "\n\n\u{feff}", ops = [Delete { at: 0.0, len: 2 }]
+cc 887e462eccbffc59454b3f889370672fd7603d6d28d29607ca9c222e4dd34a13 # shrinks to document = "+++\ntoml = 1\n+++\n# Heading\n# Heading\nSetext\n===\nSetext\n===\nSetext two\n---\n# Heading\n", ops = [Delete { at: 0.7146008813800288, len: 2 }, InsertChar { at: 0.0, c: '\n' }, Delete { at: 0.3598599693383627, len: 39 }, Delete { at: 0.0, len: 1 }]
