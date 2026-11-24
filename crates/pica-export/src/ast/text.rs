@@ -1,6 +1,6 @@
-//! Text-level helpers: word splitting, entity decoding, backslash unescaping
-//! and URL scheme filtering.
+//! Text-level helpers: word splitting and URL filtering.
 
+use pica_markdown::is_safe_url;
 use serde_json::Value;
 
 use super::node;
@@ -31,32 +31,12 @@ pub(super) fn words(text: &str) -> Vec<Value> {
     out
 }
 
-/// Returns `url`, or an empty string when its scheme is `javascript`,
-/// `vbscript`, `file` or `data` (`data:image/...` is allowed on images).
-///
-/// The scheme is read after removing ASCII whitespace and control
-/// characters, so `java\tscript:` is caught as well.
-pub(super) fn safe_url(url: &str, is_image: bool) -> String {
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
-        .collect();
-    let scheme = cleaned
-        .split_once(':')
-        .map(|(scheme, _)| scheme)
-        .filter(|s| {
-            s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-        });
-    let blocked = match scheme.map(str::to_ascii_lowercase).as_deref() {
-        Some("javascript" | "vbscript" | "file") => true,
-        Some("data") => !(is_image && cleaned.to_ascii_lowercase().starts_with("data:image/")),
-        _ => false,
-    };
-    if blocked {
-        String::new()
-    } else {
+/// Returns `url`, or an empty string when `pica_markdown::is_safe_url`
+/// refuses it.
+pub(super) fn safe_url(url: &str) -> String {
+    if is_safe_url(url, false) {
         url.to_owned()
+    } else {
+        String::new()
     }
 }

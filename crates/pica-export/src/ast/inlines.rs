@@ -4,16 +4,16 @@
 use pica_buffer::TextSource;
 use pica_markdown::{
     RedElement, RedNode, SyntaxKind, TokenKind, decode_reference, normalize_label, sanitize_html,
-    unescape,
 };
 use serde_json::Value;
 
+use super::image::is_allowed;
 use super::node;
 use super::text::{safe_url, words};
-use super::{Converter, MAX_DEPTH, MAX_NOTE_EXPANSIONS, RawHtmlPolicy, footnote_label};
+use super::{Converter, MAX_DEPTH, Note, RawHtmlPolicy, footnote_label};
 use pica_markdown::cst::{
-    child_of_kind, code_span_text, has_token, normalize_newlines, strip_outer,
-    text_without_prefixes, token_text,
+    child_of_kind, code_span_text, link_target, normalize_newlines, text_without_prefixes,
+    token_text,
 };
 
 /// Collects inlines, merging adjacent text into one `Str` per word.
@@ -172,24 +172,30 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 acc.push(node::math(false, &normalize_newlines(&body)));
             }
             SyntaxKind::Link => {
-                let (url, title) = self.target(inline);
+                let target = link_target(self.source, self.tree, inline).unwrap_or_default();
                 let text = self.link_text(inline);
                 acc.push(node::link(
                     node::null_attr(),
                     text,
-                    &safe_url(&url, false),
-                    &title,
+                    &safe_url(&target.destination),
+                    target.title.as_deref().unwrap_or_default(),
                 ));
             }
             SyntaxKind::Image => {
-                let (url, title) = self.target(inline);
+                let target = link_target(self.source, self.tree, inline).unwrap_or_default();
                 let alt = self.link_text(inline);
-                acc.push(node::image(
-                    node::null_attr(),
-                    alt,
-                    &safe_url(&url, true),
-                    &title,
-                ));
+                if is_allowed(&target.destination, self.images) {
+                    acc.push(node::image(
+                        node::null_attr(),
+                        alt,
+                        &target.destination,
+                        target.title.as_deref().unwrap_or_default(),
+                    ));
+                } else {
+                    // The alt text stands in for an image that must not load.
+                    acc.flush();
+                    acc.out.extend(alt);
+                }
             }
             SyntaxKind::Autolink => acc.push(self.autolink(inline)),
             SyntaxKind::InlineHtml => {
@@ -226,95 +232,64 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         }
     }
 
-    /// The destination and title of a link or image, from the node itself or
-    /// from the link reference definition it refers to.
-    fn target(&self, inline: &RedNode) -> (String, String) {
-        let raw = |kind| {
-            child_of_kind(inline, kind)
-                .map(|child| normalize_newlines(&text_without_prefixes(self.source, &child)))
-        };
-        if has_token(inline, TokenKind::OpenParen) {
-            let destination = raw(SyntaxKind::Destination).unwrap_or_default();
-            let destination = match destination.strip_prefix('<') {
-                Some(inner) => inner.strip_suffix('>').unwrap_or(inner).to_owned(),
-                None => destination,
-            };
-            let title = raw(SyntaxKind::Title)
-                .map(|title| unescape(strip_outer(&title)))
-                .unwrap_or_default();
-            return (unescape(&destination), title);
-        }
-        let label = match raw(SyntaxKind::RefLabel) {
-            Some(label) if label.len() > 2 => strip_outer(&label).to_owned(),
-            _ => child_of_kind(inline, SyntaxKind::LinkText)
-                .map(|text| {
-                    strip_outer(&normalize_newlines(&text_without_prefixes(
-                        self.source,
-                        &text,
-                    )))
-                    .to_owned()
-                })
-                .unwrap_or_default(),
-        };
-        match self.tree.references().link(&label) {
-            Some(definition) => (
-                unescape(&definition.destination),
-                definition
-                    .title
-                    .as_deref()
-                    .map(unescape)
-                    .unwrap_or_default(),
-            ),
-            None => (String::new(), String::new()),
-        }
-    }
-
     fn autolink(&self, inline: &RedNode) -> Value {
         let raw = text_without_prefixes(self.source, inline);
-        let (text, url, class) = match raw.strip_prefix('<') {
-            Some(inner) => {
-                let inner = inner.strip_suffix('>').unwrap_or(inner);
-                if inner.contains(':') {
-                    (inner.to_owned(), inner.to_owned(), "uri")
-                } else {
-                    (inner.to_owned(), format!("mailto:{inner}"), "email")
-                }
-            }
-            None if raw
-                .get(..4)
-                .is_some_and(|head| head.eq_ignore_ascii_case("www.")) =>
-            {
-                (raw.clone(), format!("http://{raw}"), "uri")
-            }
-            None if raw.contains("://") => (raw.clone(), raw.clone(), "uri"),
-            None => (raw.clone(), format!("mailto:{raw}"), "email"),
+        let text = raw.strip_prefix('<').map_or(raw.as_str(), |inner| {
+            inner.strip_suffix('>').unwrap_or(inner)
+        });
+        let destination = link_target(self.source, self.tree, inline)
+            .map(|target| target.destination)
+            .unwrap_or_default();
+        let class = if destination != text && destination.starts_with("mailto:") {
+            "email"
+        } else {
+            "uri"
         };
         node::link(
             node::attr("", &[class], &[]),
-            vec![node::str_(&text)],
-            &safe_url(&url, false),
+            vec![node::str_(text)],
+            &safe_url(&destination),
             "",
         )
     }
 
-    /// A footnote reference embeds the blocks of its definition. References
-    /// to unknown ids, to a footnote that is being expanded, or beyond the
-    /// expansion budget stay as literal `[^id]` text.
+    /// A footnote reference embeds the blocks of its definition, converted
+    /// once and reused. A reference to an unknown id stays literal `[^id]`
+    /// text. A reference inside a footnote body, or one that would push the
+    /// emitted note content past the budget, becomes a plain superscript
+    /// marker.
     fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc) {
         let label = footnote_label(self.source, inline);
         let key = normalize_label(&label);
-        let definition = self.footnotes.get(&key).cloned();
-        match definition {
-            Some(definition)
-                if !self.expanding.contains(&key) && self.expansions < MAX_NOTE_EXPANSIONS =>
-            {
-                self.expansions += 1;
-                self.expanding.push(key);
-                let blocks = self.blocks(&definition, false);
-                self.expanding.pop();
-                acc.push(node::note(blocks));
-            }
-            _ => acc.text(&format!("[^{label}]")),
+        let Some(definition) = self.footnotes.get(&key).cloned() else {
+            acc.text(&format!("[^{label}]"));
+            return;
+        };
+        if self.in_note {
+            acc.push(node::superscript(words(&label)));
+            return;
         }
+        if !self.notes.contains_key(&key) {
+            let note = self.convert_note(&definition);
+            self.notes.insert(key.clone(), note);
+        }
+        match self.notes.get(&key) {
+            Some(note) if self.note_bytes.saturating_add(note.bytes) <= self.max_note_bytes => {
+                self.note_bytes += note.bytes;
+                acc.push(node::note(note.blocks.clone()));
+            }
+            _ => acc.push(node::superscript(words(&label))),
+        }
+    }
+
+    /// Converts a footnote definition in a clean context: top level, outside
+    /// table cells, with nested references left as markers.
+    fn convert_note(&mut self, definition: &RedNode) -> Note {
+        let saved = (self.depth, self.in_cell, self.in_note);
+        (self.depth, self.in_cell, self.in_note) = (0, false, true);
+        let blocks = self.blocks(definition, false);
+        (self.depth, self.in_cell, self.in_note) = saved;
+        let bytes = serde_json::to_string(&blocks).map_or(usize::MAX, |json| json.len());
+        Note { blocks, bytes }
     }
 }

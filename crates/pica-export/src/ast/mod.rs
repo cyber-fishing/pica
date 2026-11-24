@@ -4,6 +4,7 @@
 //! Markdown text is scanned. See `docs/architecture.zh-CN.md` §11.2.
 
 mod blocks;
+mod image;
 mod inlines;
 mod meta;
 mod node;
@@ -17,13 +18,11 @@ use serde_json::{Map, Value};
 
 use pica_markdown::cst::{child_of_kind, text_without_prefixes};
 
-/// Nesting depth (blocks, inlines and footnote expansions together) beyond
-/// which content degrades to plain text.
+/// Nesting depth (blocks and inlines together) beyond which content degrades
+/// to plain text.
 const MAX_DEPTH: usize = 64;
-/// The most footnote references expanded in one document; further ones become
-/// literal `[^id]` text. Bounds the output when footnotes reference each
-/// other repeatedly.
-const MAX_NOTE_EXPANSIONS: usize = 10_000;
+/// The default for [`AstOptions::max_note_bytes`].
+const DEFAULT_MAX_NOTE_BYTES: usize = 16 * 1024 * 1024;
 
 /// What to do with raw HTML (`HtmlBlock`, `InlineHtml`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,11 +35,42 @@ pub enum RawHtmlPolicy {
     Drop,
 }
 
-/// Options for [`to_pandoc`].
+/// Which images are kept. The AST is what pandoc reads files and URLs from,
+/// so this is the only gate between a document and the local file system or
+/// the network.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImagePolicy {
+    /// Keep only images given as a relative path (no scheme, not absolute, no
+    /// `~`, no drive or UNC form) that stays inside the document directory
+    /// after normalisation. Every other image becomes its alt text.
+    #[default]
+    LocalOnly,
+    /// Like [`LocalOnly`](Self::LocalOnly), and also keep `http` and `https`
+    /// images, which pandoc then fetches.
+    AllowRemote,
+}
+
+/// Options for [`to_pandoc`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AstOptions {
     /// How raw HTML is handled.
     pub raw_html: RawHtmlPolicy,
+    /// Which images are kept.
+    pub images: ImagePolicy,
+    /// The most bytes of footnote content (as compact JSON) emitted in one
+    /// document. References beyond it are emitted as plain superscript
+    /// markers.
+    pub max_note_bytes: usize,
+}
+
+impl Default for AstOptions {
+    fn default() -> Self {
+        Self {
+            raw_html: RawHtmlPolicy::default(),
+            images: ImagePolicy::default(),
+            max_note_bytes: DEFAULT_MAX_NOTE_BYTES,
+        }
+    }
 }
 
 /// A Pandoc JSON AST document (pandoc-types 1.23.1).
@@ -78,11 +108,12 @@ impl PandocDocument {
 /// Converts a parsed document into a Pandoc AST. `source` must be the text
 /// `tree` was parsed from.
 ///
-/// Link and image destinations whose scheme is `javascript`, `vbscript`,
-/// `file` or `data` are emitted with an empty URL (`data:image/...` is kept
-/// on images). The scheme is decided after removing ASCII whitespace and
-/// control characters. Nesting deeper than an internal limit degrades to
-/// plain text instead of recursing further.
+/// Link destinations that `pica_markdown::is_safe_url` refuses are emitted
+/// with an empty URL. Images follow [`AstOptions::images`]; one that is not
+/// kept becomes its alt text. Every footnote definition is converted once
+/// and reused; a footnote reference inside a footnote is emitted as a plain
+/// marker. Nesting deeper than an internal limit degrades to plain text
+/// instead of recursing further.
 #[must_use]
 pub fn to_pandoc(
     tree: &SyntaxTree,
@@ -96,18 +127,29 @@ pub fn to_pandoc(
     }
 }
 
+/// The converted blocks of one footnote definition and their JSON size.
+struct Note {
+    blocks: Vec<Value>,
+    bytes: usize,
+}
+
 /// The state of one conversion run.
 struct Converter<'a, S: TextSource + ?Sized> {
     tree: &'a SyntaxTree,
     source: &'a S,
     policy: RawHtmlPolicy,
+    images: ImagePolicy,
     /// Heading slugs by start offset of the top-level heading.
     slugs: HashMap<usize, String>,
     /// The first definition of every footnote, by normalised label.
     footnotes: HashMap<String, RedNode>,
-    /// Labels of the footnotes being expanded right now.
-    expanding: Vec<String>,
-    expansions: usize,
+    /// Footnote definitions already converted, by normalised label.
+    notes: HashMap<String, Note>,
+    /// Bytes of note content emitted so far, and the most that may be.
+    note_bytes: usize,
+    max_note_bytes: usize,
+    /// A footnote definition is being converted.
+    in_note: bool,
     depth: usize,
     in_cell: bool,
     meta: Map<String, Value>,
@@ -123,10 +165,13 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             tree,
             source,
             policy: options.raw_html,
+            images: options.images,
             slugs,
             footnotes: HashMap::new(),
-            expanding: Vec::new(),
-            expansions: 0,
+            notes: HashMap::new(),
+            note_bytes: 0,
+            max_note_bytes: options.max_note_bytes,
+            in_note: false,
             depth: 0,
             in_cell: false,
             meta: Map::new(),

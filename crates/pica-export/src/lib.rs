@@ -9,7 +9,7 @@ mod ast;
 mod error;
 mod pandoc;
 
-pub use ast::{AstOptions, PandocDocument, RawHtmlPolicy, to_pandoc};
+pub use ast::{AstOptions, ImagePolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
 pub use error::ExportError;
 pub use pandoc::{
     CancelToken, ExportFormat, ExportRequest, PandocInfo, PandocLocator, PandocVersion, PdfEngine,
