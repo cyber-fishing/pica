@@ -16,6 +16,7 @@ pub mod math;
 pub mod model;
 pub mod shell;
 pub mod sidebar;
+pub mod table;
 pub mod theme;
 
 pub use canvas::{EditorCanvasElement, Mode};

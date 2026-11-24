@@ -42,6 +42,8 @@ pub struct ResolvedStyle {
     pub bold: bool,
     /// Italic slant.
     pub italic: bool,
+    /// Semibold weight (table headers), unless already bold.
+    pub semibold: bool,
     /// Struck through.
     pub strike: bool,
     /// Underlined (links).
@@ -75,6 +77,7 @@ pub fn resolve_run(style: RunStyle, linked: bool, leaf: &LeafStyle) -> ResolvedS
     ResolvedStyle {
         bold: !syntax && (leaf.bold || style.contains(RunStyle::STRONG)),
         italic: !syntax && style.intersects(RunStyle::EMPHASIS | RunStyle::IMAGE),
+        semibold: !syntax && leaf.semibold,
         strike: style.contains(RunStyle::STRIKETHROUGH),
         underline: link && !syntax && !style.contains(RunStyle::FOOTNOTE_REF),
         mono: leaf.mono || raw,
@@ -108,6 +111,8 @@ pub struct LeafStyle {
     pub size: SizeRole,
     /// Everything bold.
     pub bold: bool,
+    /// Everything semibold.
+    pub semibold: bool,
     /// Everything monospace.
     pub mono: bool,
     /// Everything muted.
@@ -122,6 +127,7 @@ pub fn leaf_style(kind: &LeafKind, mode: Mode) -> LeafStyle {
     let plain = LeafStyle {
         size: SizeRole::Body,
         bold: false,
+        semibold: false,
         mono: false,
         muted: false,
         surface: None,
@@ -156,6 +162,19 @@ pub fn leaf_style(kind: &LeafKind, mode: Mode) -> LeafStyle {
             ..plain
         },
         LeafKind::Paragraph | LeafKind::ThematicBreak | LeafKind::Blank => plain,
+    }
+}
+
+/// The look of a cell of a rendered table: body text, semibold in the header.
+#[must_use]
+pub fn cell_style(header: bool) -> LeafStyle {
+    LeafStyle {
+        size: SizeRole::Body,
+        bold: false,
+        semibold: header,
+        mono: false,
+        muted: false,
+        surface: None,
     }
 }
 
@@ -232,6 +251,14 @@ mod tests {
             Some(Surface::Code)
         );
         assert_eq!(leaf_style(&LeafKind::Paragraph, Mode::Live).surface, None);
+    }
+
+    #[test]
+    fn header_cells_are_semibold_and_strong_wins() {
+        let header = cell_style(true);
+        assert!(resolve_run(RunStyle::empty(), false, &header).semibold);
+        assert!(!resolve_run(RunStyle::empty(), false, &cell_style(false)).semibold);
+        assert!(!resolve_run(RunStyle::SYNTAX, false, &header).semibold);
     }
 
     #[test]

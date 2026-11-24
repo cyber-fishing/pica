@@ -12,6 +12,7 @@ use gpui::{Pixels, Point, WrappedLine, point, px};
 
 use crate::canvas::decor::Decoration;
 use crate::canvas::geometry::{self, Rect, RowShape};
+use crate::canvas::grid::{Grid, TableDep};
 use crate::canvas::style::Surface;
 use crate::canvas::textmap::{BlockOffset, ShapedIndex, TextMap};
 use crate::math::inline::Placeholder;
@@ -110,6 +111,10 @@ pub struct LeafLayout {
     pub map: TextMap,
     /// The typeset formulas painted over this leaf.
     pub math: Vec<MathBox>,
+    /// The grid of a table shown rendered; the leaf has no rows then.
+    pub grid: Option<Grid>,
+    /// What a table's layout assumed about the selection.
+    pub table: Option<TableDep>,
     /// The width a selected line break is drawn with.
     pub newline_width: f32,
     /// `true` for the last leaf of the document, which has no line break
@@ -140,6 +145,9 @@ impl LeafLayout {
     /// The caret rectangle at `offset`, block-local, `width` wide.
     #[must_use]
     pub fn caret_rect(&self, offset: BlockOffset, width: f32) -> Option<Rect> {
+        if let Some(grid) = &self.grid {
+            return grid.caret_rect(offset, width);
+        }
         let index = self.map.to_shaped(offset);
         let row = self.row_of(index)?;
         let (x, y) = geometry::caret_origin(row, index);
@@ -167,6 +175,9 @@ impl LeafLayout {
     pub fn selection_rects(&self, selection: &Range<BlockOffset>) -> Vec<Rect> {
         if selection.end <= self.range.start || selection.start >= self.range.end {
             return Vec::new();
+        }
+        if let Some(grid) = &self.grid {
+            return grid.selection_rects(selection);
         }
         // The selection runs through the leaf's line break.
         let covers_end = selection.end >= self.range.end && !self.at_document_end;
@@ -244,6 +255,26 @@ impl LeafLayout {
         index.min(row.range.end)
     }
 
+    /// The buffer position nearest to the block-local point `(x, y)`: in the
+    /// text row nearest to it, or in the nearest cell of a rendered table.
+    #[must_use]
+    pub fn offset_at(&self, x: f32, y: f32) -> BlockOffset {
+        if let Some(grid) = &self.grid {
+            return grid.offset_at(x, y);
+        }
+        let y = match (self.rows.first(), self.rows.last()) {
+            (Some(first), Some(last)) => {
+                // A point in the padding or the gap below still picks its
+                // nearest line.
+                let top = self.text_top + first.top;
+                let bottom = self.text_top + last.top + last.height;
+                y.clamp(top, (bottom - 0.5).max(top))
+            }
+            _ => y,
+        };
+        self.offset_of(self.index_at(x, y))
+    }
+
     /// The buffer position of a shaped index, preferring the text before a
     /// fold at an index that sits on a seam.
     #[must_use]
@@ -265,21 +296,31 @@ pub struct BlockLayout {
 }
 
 impl BlockLayout {
-    /// Whether the formulas of the layout still look the way they were laid
-    /// out: the same ones are revealed by `reveal` and the images were made
-    /// for the same display scale. `origin` is where the block starts.
+    /// Whether the layout still matches what it was made for: the same
+    /// formulas and tables are revealed by `reveal` (the selections) and the
+    /// formula images were made for the same display scale. `origin` is where
+    /// the block starts.
     #[must_use]
-    pub fn math_is_current(
+    pub fn is_current(
         &self,
         origin: BufferOffset,
         reveal: &[Range<BufferOffset>],
         scale_bits: u32,
     ) -> bool {
-        self.math.iter().all(|dep| {
+        let formulas = self.math.iter().all(|dep| {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             dep.key.scale_bits == scale_bits
                 && crate::math::source::touched(reveal, &range) == dep.revealed
-        })
+        });
+        formulas
+            && self
+                .leaves
+                .iter()
+                .filter_map(|leaf| leaf.table.as_ref())
+                .all(|dep| {
+                    let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
+                    crate::table::reveal::is_revealed(reveal, &range) == dep.revealed
+                })
     }
 
     /// Whether the layout is waiting for the render of `key`.

@@ -220,6 +220,7 @@ impl EditorView {
                     reveal: &reveal,
                     scale,
                 },
+                syntax: document.syntax(),
             },
             text: document.text(),
             syntax: document.syntax(),
@@ -388,6 +389,7 @@ impl EditorView {
                     reveal: &reveal,
                     scale,
                 },
+                syntax: document.syntax(),
             },
             text: document.text(),
             syntax: document.syntax(),
@@ -510,8 +512,7 @@ fn layout_visible(
         reference_epoch: source.syntax.reference_epoch(),
     };
     let reveal = source.build.math.reveal;
-    let current =
-        |layout: &BlockLayout| layout.math_is_current(range.start, reveal, source.scale_bits);
+    let current = |layout: &BlockLayout| layout.is_current(range.start, reveal, source.scale_bits);
     let layout = cache.get_or_insert_checked(key, current, || {
         present_block(source.text, source.syntax, source.map, index)
             .map(|presentation| {

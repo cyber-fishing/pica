@@ -11,6 +11,7 @@ use gpui::{
 use crate::canvas::decor::Decoration;
 use crate::canvas::element::{PlacedBlock, PreparedFrame};
 use crate::canvas::geometry::Rect;
+use crate::canvas::grid_paint::paint_grid;
 use crate::canvas::layout::LeafLayout;
 use crate::canvas::style::Surface;
 use crate::theme::Theme;
@@ -64,7 +65,7 @@ pub fn paint_frame(
     });
 }
 
-fn to_bounds(rect: Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
+pub(super) fn to_bounds(rect: Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::new(
         point(origin.x + px(rect.x), origin.y + px(rect.y)),
         size(px(rect.w), px(rect.h)),
@@ -114,6 +115,10 @@ fn paint_leaf_background(
             transparent_black(),
             BorderStyle::default(),
         ));
+    }
+    if let Some(grid) = &leaf.grid {
+        let viewport = f32::from(frame.bounds.size.height);
+        paint_grid(grid, theme, (dx, dy), origin, viewport, window);
     }
     if leaf.rule {
         let rect = Rect {
@@ -179,6 +184,11 @@ fn paint_leaf_text(
 ) {
     if !on_screen(frame, block, leaf.top, leaf.height) {
         return;
+    }
+    if let Some(grid) = &leaf.grid {
+        for cell in &grid.cells {
+            paint_leaf_text(frame, block, &cell.text, window, cx);
+        }
     }
     let (dx, dy) = block_shift(frame, block);
     let origin = frame.bounds.origin;

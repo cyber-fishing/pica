@@ -2,21 +2,19 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    Font, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, WindowTextSystem, font,
-    px, transparent_black,
-};
-use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_editor::{BlockPresentation, Leaf, LeafKind, RunStyle};
+use gpui::WindowTextSystem;
+use pica_buffer::{BufferOffset, Rope};
+use pica_editor::{BlockPresentation, Leaf, LeafKind};
+use pica_markdown::SyntaxTree;
 
 use crate::canvas::decor::{Decoration, DecorationInput, decorations};
 use crate::canvas::geometry::Rect;
-use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep, Row};
-use crate::canvas::style::{
-    ColorRole, LeafStyle, Mode, ResolvedStyle, SizeRole, leaf_style, resolve_run,
-};
-use crate::canvas::textmap::{BlockOffset, LeafText, ShapedIndex};
-use crate::math::inline::{self, Formula, Placeholder};
+use crate::canvas::grid_build::layout_table;
+use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep};
+use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
+use crate::canvas::style::{Mode, SizeRole, leaf_style};
+use crate::canvas::textmap::BlockOffset;
+use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
 use crate::theme::Theme;
@@ -36,6 +34,8 @@ pub struct BuildContext<'a> {
     pub mode: Mode,
     /// Where typeset formulas come from.
     pub math: MathContext<'a>,
+    /// The syntax tree of the document, for the structure of tables.
+    pub syntax: &'a SyntaxTree,
 }
 
 /// Lays out `block`, which starts at `origin` in `text`. `at_document_end`
@@ -103,6 +103,7 @@ struct Site<'a> {
 }
 
 /// What a leaf draws instead of, or besides, its text.
+#[derive(Default)]
 struct Formulas {
     /// The typeset block formula that replaces the leaf's source.
     rendered: Option<Arc<MathImage>>,
@@ -124,13 +125,7 @@ fn formulas_of(
     font_size: f32,
     deps: &mut Vec<MathDep>,
 ) -> Formulas {
-    let mut formulas = Formulas {
-        rendered: None,
-        hides_source: false,
-        preview: None,
-        failed: false,
-        inline: Vec::new(),
-    };
+    let mut formulas = Formulas::default();
     if cx.mode != Mode::Live {
         return formulas;
     }
@@ -188,8 +183,13 @@ fn layout_leaf(
     } else {
         0.0
     };
-    let formulas = formulas_of(cx, text, origin, leaf, font_size, deps);
-    let surface = if formulas.rendered.is_some() {
+    let (grid, table) = layout_table(cx, text, (origin, leaf), top, indent, deps);
+    let formulas = if grid.is_some() {
+        Formulas::default()
+    } else {
+        formulas_of(cx, text, origin, leaf, font_size, deps)
+    };
+    let surface = if formulas.rendered.is_some() || grid.is_some() {
         None
     } else {
         style.surface
@@ -202,7 +202,8 @@ fn layout_leaf(
     let text_left = indent + pad;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
-    let tail = if last_of_document && !formulas.hides_source {
+    let shows_text = !formulas.hides_source && grid.is_none();
+    let tail = if last_of_document && shows_text {
         tail_range(text, leaf)
     } else {
         None
@@ -210,10 +211,15 @@ fn layout_leaf(
     let shaped = shape_text(
         cx,
         text,
-        (origin, leaf),
-        &formulas,
+        TextSpec {
+            origin,
+            fallback: leaf.content_range.start,
+            runs: if shows_text { &leaf.runs } else { &[] },
+            formulas: &formulas.inline,
+            tail,
+            strip_syntax: false,
+        },
         (&style, font_size),
-        tail,
     );
     let placeholders = inline::placeholders(&shaped, origin, &formulas.inline);
     let metrics = RowMetrics {
@@ -222,30 +228,17 @@ fn layout_leaf(
         width: available,
         blank_row: (live && is_blank(leaf)).then_some(line_height * theme.blank_line_ratio),
     };
-    let mut rows = Vec::new();
-    let mut row_top = 0.0;
-    let lines = if formulas.rendered.is_some() {
-        Vec::new()
+    let (rows, row_top) = if formulas.rendered.is_some() || grid.is_some() {
+        (Vec::new(), 0.0)
     } else {
-        shaped.lines()
+        shape_rows(cx, &shaped, &style, &metrics, &placeholders)
     };
-    for line in lines {
-        let Some(row) = shape_row(
-            cx,
-            &shaped,
-            &style,
-            &metrics,
-            &line,
-            (row_top, &placeholders),
-        ) else {
-            continue;
-        };
-        row_top += row.height;
-        rows.push(row);
-    }
     let room = cx.width - indent;
     let centred = |width: f32| indent + ((room - width) / 2.0).max(0.0);
     let mut height = row_top + 2.0 * pad;
+    if let Some(grid) = &grid {
+        height = grid.row_edges.last().map_or(0.0, |bottom| bottom - top);
+    }
     let mut math = Vec::new();
     if let Some(image) = &formulas.rendered {
         let (w, h) = fit(image, room.max(MIN_TEXT_WIDTH));
@@ -325,178 +318,12 @@ fn layout_leaf(
         rows,
         map: shaped.map,
         math,
+        grid,
+        table,
         newline_width: font_size * 0.4,
         at_document_end: last_of_document,
     };
     let inline_boxes = laid.place_inline(&placeholders);
     laid.math.extend(inline_boxes);
     laid
-}
-
-/// The shaped text of a leaf; inline formulas read as their placeholders.
-fn shape_text(
-    cx: &BuildContext<'_>,
-    text: &Rope,
-    (origin, leaf): (BufferOffset, &Leaf),
-    shown: &Formulas,
-    (style, font_size): (&LeafStyle, f32),
-    tail: Option<std::ops::Range<BufferOffset>>,
-) -> LeafText {
-    let fallback = leaf.content_range.start;
-    let runs = if shown.hides_source {
-        &[]
-    } else {
-        &leaf.runs[..]
-    };
-    let formulas = &shown.inline;
-    if formulas.is_empty() {
-        return LeafText::build(text, origin, fallback, runs, tail);
-    }
-    let face = font_of(cx.theme, &resolve_run(RunStyle::empty(), false, style));
-    let system = cx.text_system;
-    let unit = system
-        .advance(system.resolve_font(&face), px(font_size), '.')
-        .map_or(font_size * 0.3, |advance| f32::from(advance.width));
-    let source = inline::Substituted::new(text, formulas, unit);
-    let runs = inline::replace_runs(runs, formulas);
-    LeafText::build(&source, origin, fallback, &runs, tail)
-}
-
-/// The buffer range of the final line break of a leaf at the end of the
-/// document, when the visible runs stop short of it.
-fn tail_range(text: &Rope, leaf: &Leaf) -> Option<std::ops::Range<BufferOffset>> {
-    let visible_end = leaf
-        .runs
-        .last()
-        .map_or(leaf.content_range.start, |run| run.range.end);
-    let end = leaf.range.end;
-    let probe = text.slice(end.saturating_sub(2).max(visible_end)..end);
-    let length = if probe.ends_with("\r\n") {
-        2
-    } else if probe.ends_with('\n') {
-        1
-    } else {
-        return None;
-    };
-    Some(end.saturating_sub(length)..end)
-}
-
-/// The measurements shared by all rows of a leaf.
-#[derive(Clone, Copy)]
-struct RowMetrics {
-    font_size: f32,
-    line_height: f32,
-    width: f32,
-    /// The fixed height of a row in a blank leaf (Live mode).
-    blank_row: Option<f32>,
-}
-
-fn shape_row(
-    cx: &BuildContext<'_>,
-    shaped: &LeafText,
-    leaf: &LeafStyle,
-    metrics: &RowMetrics,
-    line: &std::ops::Range<ShapedIndex>,
-    (top, placeholders): (f32, &[Placeholder]),
-) -> Option<Row> {
-    let theme = cx.theme;
-    let RowMetrics {
-        font_size,
-        line_height,
-        width,
-        blank_row,
-    } = *metrics;
-    let runs: Vec<TextRun> = shaped
-        .spans_in(line)
-        .map(|(len, span)| {
-            let mut run = text_run(theme, len, &resolve_run(span.style, span.linked, leaf));
-            if placeholders.iter().any(|room| room.range == span.range) {
-                // The room of an inline formula: the image is painted over it.
-                run.color = transparent_black();
-            }
-            run
-        })
-        .collect();
-    let slice = shaped.text.get(line.start.get()..line.end.get())?;
-    let lines = cx
-        .text_system
-        .shape_text(
-            SharedString::from(slice.to_owned()),
-            px(font_size),
-            &runs,
-            Some(px(width)),
-            None,
-        )
-        .ok()?;
-    let wrapped = lines.into_iter().next()?;
-    let mut line_starts = vec![line.start];
-    for boundary in &wrapped.wrap_boundaries {
-        let glyph = wrapped
-            .unwrapped_layout
-            .runs
-            .get(boundary.run_ix)
-            .and_then(|run| run.glyphs.get(boundary.glyph_ix))?;
-        line_starts.push(ShapedIndex::new(line.start.get() + glyph.index));
-    }
-    // A line with a tall formula on it grows to fit the image.
-    let (ascent, descent) = (
-        f32::from(wrapped.unwrapped_layout.ascent),
-        f32::from(wrapped.unwrapped_layout.descent),
-    );
-    let line_height = placeholders
-        .iter()
-        .filter(|room| line.start <= room.range.start && room.range.start < line.end)
-        .map(|room| room.line_height_for(ascent, descent))
-        .fold(line_height, f32::max);
-    let height = blank_row.unwrap_or(line_height * line_starts.len() as f32);
-    Some(Row {
-        line: wrapped,
-        range: line.clone(),
-        top,
-        height,
-        line_height,
-        line_starts,
-        caret_dy: (height - line_height).min(0.0) / 2.0,
-    })
-}
-
-/// The font a resolved style is shaped with.
-fn font_of(theme: &Theme, style: &ResolvedStyle) -> Font {
-    let family = if style.mono {
-        &theme.mono_font
-    } else {
-        &theme.body_font
-    };
-    let mut face = font(family.clone());
-    if style.bold {
-        face = face.bold();
-    }
-    if style.italic {
-        face = face.italic();
-    }
-    face
-}
-
-fn text_run(theme: &Theme, len: usize, style: &ResolvedStyle) -> TextRun {
-    let face = font_of(theme, style);
-    let color: Hsla = match style.color {
-        ColorRole::Text => theme.text,
-        ColorRole::Muted => theme.text_muted,
-        ColorRole::Link => theme.link,
-    };
-    TextRun {
-        len,
-        font: face,
-        color,
-        background_color: style.code_background.then_some(theme.code_background),
-        underline: style.underline.then_some(UnderlineStyle {
-            thickness: px(1.0),
-            color: None,
-            wavy: false,
-        }),
-        strikethrough: style.strike.then_some(StrikethroughStyle {
-            thickness: px(1.0),
-            color: None,
-        }),
-    }
 }

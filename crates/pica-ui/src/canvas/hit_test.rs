@@ -7,7 +7,7 @@
 use pica_buffer::{BufferOffset, Rope};
 
 use crate::canvas::geometry::Rect;
-use crate::canvas::layout::{BlockLayout, LeafLayout};
+use crate::canvas::layout::BlockLayout;
 use crate::canvas::textmap::BlockOffset;
 
 /// The index of the span containing `y`, where spans are `(top, height)` in
@@ -39,21 +39,7 @@ pub fn offset_at(
     let Some(leaf) = layout.leaf_at_y(y) else {
         return origin;
     };
-    let offset = leaf
-        .offset_of(leaf.index_at(x, clamp_to_rows(leaf, y)))
-        .absolute(origin);
-    snap_to_grapheme(text, offset)
-}
-
-/// Pulls `y` into the vertical extent of the leaf's text, so a point in the
-/// padding or the gap below a leaf still picks its nearest line.
-fn clamp_to_rows(leaf: &LeafLayout, y: f32) -> f32 {
-    let (Some(first), Some(last)) = (leaf.rows.first(), leaf.rows.last()) else {
-        return y;
-    };
-    let top = leaf.text_top + first.top;
-    let bottom = leaf.text_top + last.top + last.height;
-    y.clamp(top, (bottom - 0.5).max(top))
+    snap_to_grapheme(text, leaf.offset_at(x, y).absolute(origin))
 }
 
 /// One visual (wrapped) line of a laid-out block, block-local.
@@ -72,6 +58,17 @@ pub struct VisualLine {
 pub fn visual_lines(layout: &BlockLayout) -> Vec<VisualLine> {
     let mut lines = Vec::new();
     for (index, leaf) in layout.leaves.iter().enumerate() {
+        if let Some(grid) = &leaf.grid {
+            // A rendered table: one line per table row.
+            lines.extend(grid.row_edges.windows(2).filter_map(|edges| {
+                let (top, bottom) = (edges.first()?, edges.get(1)?);
+                Some(VisualLine {
+                    leaf: index,
+                    top: *top,
+                    height: bottom - top,
+                })
+            }));
+        }
         for row in &leaf.rows {
             let single = row.line_starts.len() <= 1;
             let height = if single { row.height } else { row.line_height };
@@ -110,11 +107,8 @@ pub fn offset_on_line(
     x: f32,
 ) -> Option<BufferOffset> {
     let leaf = layout.leaves.get(line.leaf)?;
-    let index = leaf.index_at(x, line.top + line.height / 2.0);
-    Some(snap_to_grapheme(
-        text,
-        leaf.offset_of(index).absolute(origin),
-    ))
+    let offset = leaf.offset_at(x, line.top + line.height / 2.0);
+    Some(snap_to_grapheme(text, offset.absolute(origin)))
 }
 
 /// Moves `offset` to the nearest extended grapheme cluster boundary (the

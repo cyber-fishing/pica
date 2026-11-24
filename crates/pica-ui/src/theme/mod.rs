@@ -6,7 +6,7 @@
 mod palette;
 mod shell;
 
-use gpui::{App, Global, Hsla, SharedString};
+use gpui::{App, FontWeight, Global, Hsla, SharedString};
 
 pub use palette::Palette;
 pub use shell::ShellTheme;
@@ -90,6 +90,22 @@ pub struct Theme {
     pub math_block_scale: f32,
     /// Vertical padding above and below a typeset block formula.
     pub math_block_padding: f32,
+    /// The border and the row and column rules of a rendered table.
+    pub table_rule: Hsla,
+    /// Thickness of the table border and rules.
+    pub table_rule_width: f32,
+    /// The background of the header row of a rendered table.
+    pub table_header_background: Hsla,
+    /// The background of every other body row of a rendered table.
+    pub table_zebra: Hsla,
+    /// The weight of header cell text.
+    pub table_header_weight: FontWeight,
+    /// Horizontal padding inside a table cell.
+    pub table_cell_padding_x: f32,
+    /// Vertical padding inside a table cell.
+    pub table_cell_padding_y: f32,
+    /// The narrowest a table column's text is wrapped to.
+    pub table_min_column_width: f32,
 }
 
 impl Theme {
@@ -133,6 +149,14 @@ impl Theme {
             math_error: palette.red,
             math_block_scale: 1.25,
             math_block_padding: 8.0,
+            table_rule: palette.ink_faint,
+            table_rule_width: 1.0,
+            table_header_background: palette.paper_sunken,
+            table_zebra: palette.paper_sunken.opacity(0.5),
+            table_header_weight: FontWeight::SEMIBOLD,
+            table_cell_padding_x: 10.0,
+            table_cell_padding_y: 5.0,
+            table_min_column_width: 48.0,
         }
     }
 
