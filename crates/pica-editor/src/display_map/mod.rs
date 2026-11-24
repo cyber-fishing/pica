@@ -5,7 +5,10 @@
 //! bytes instead of their buffer bytes, where `0` hides them. Everything
 //! outside folds maps one to one. In `LiveWysiwyg` mode the folds are the
 //! Markdown syntax (heading markers, emphasis delimiters, link targets, ...)
-//! of every block the caret is not touching; `RawSource` has none.
+//! of every block the caret is not touching, except container markers (quote,
+//! list, task checkbox and continuation prefix), which are always folded
+//! because the canvas draws bullets, checkboxes and quote bars from
+//! structure; `RawSource` has none.
 //!
 //! Internally the map is a [`SumTree`] with one entry per top-level block.
 //! Each entry keeps its folds relative to the block start behind an `Arc`, so
@@ -95,8 +98,8 @@ impl DisplayMap {
     /// syntax must stay visible: a fold is dropped when a reveal range
     /// intersects or touches the syntax node it belongs to (both ends
     /// inclusive). Quote, list, task and continuation-line markers have no
-    /// owner node and are revealed only when a range touches the marker
-    /// itself.
+    /// owner node and are never revealed: they stay folded whatever `reveal`
+    /// holds.
     ///
     /// `previous` is an earlier map of the same pane. Blocks whose green node
     /// is identical (`Arc::ptr_eq`) reuse their computed fold candidates,

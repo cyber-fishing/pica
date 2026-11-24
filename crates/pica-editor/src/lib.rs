@@ -16,6 +16,7 @@ mod projection;
 mod scroll;
 mod session;
 mod sync;
+mod syntax_query;
 mod table;
 
 pub use display_map::{

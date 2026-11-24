@@ -15,8 +15,10 @@ use super::reveal::RevealSet;
 pub(super) struct Candidate {
     pub(super) range: Range<usize>,
     pub(super) kind: FoldKind,
-    /// The node whose syntax this belongs to. A candidate without an owner
-    /// is revealed only when a reveal range touches the candidate itself.
+    /// The node whose syntax this belongs to; a reveal range touching it
+    /// drops the candidate. A candidate without an owner is a container
+    /// marker (quote, list, task or continuation prefix): it is never
+    /// revealed, the canvas draws those from structure.
     pub(super) owner: Option<Range<usize>>,
 }
 
@@ -43,18 +45,21 @@ impl BlockCache {
         }
     }
 
-    /// Returns the folds left after dropping every candidate that `reveal`
-    /// touches; `base` is the block's absolute start.
+    /// Returns the folds left after dropping every candidate whose owner
+    /// `reveal` touches; `base` is the block's absolute start. Owner-less
+    /// container markers always stay.
     pub(super) fn folds_without_revealed(&self, base: usize, reveal: &RevealSet) -> FoldList {
         merge(self.candidates.iter().filter(|candidate| {
-            let span = candidate.owner.as_ref().unwrap_or(&candidate.range);
-            !reveal.touches(base + span.start, base + span.end)
+            candidate
+                .owner
+                .as_ref()
+                .is_none_or(|span| !reveal.touches(base + span.start, base + span.end))
         }))
     }
 }
 
 /// Merges candidates that touch and share an owner into single folds.
-/// Owner-less candidates are never merged: each is revealed on its own.
+/// Owner-less candidates are never merged: each marker folds on its own.
 fn merge<'a>(candidates: impl Iterator<Item = &'a Candidate>) -> FoldList {
     let mut merged: Vec<Candidate> = Vec::new();
     for candidate in candidates {

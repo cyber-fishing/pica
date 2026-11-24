@@ -173,7 +173,9 @@ impl From<TableError> for ToolFailure {
         match error {
             // The tool builds the view from the current tree, so a stale view
             // is an internal fault rather than a client mistake.
-            TableError::NotATable => Self::new(ErrorCode::Internal, error.to_string()),
+            TableError::NotATable | TableError::StaleView => {
+                Self::new(ErrorCode::Internal, error.to_string())
+            }
             TableError::RowOutOfRange { .. }
             | TableError::ColumnOutOfRange { .. }
             | TableError::HeaderRow

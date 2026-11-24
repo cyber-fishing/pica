@@ -1,17 +1,18 @@
 //! The `LiveWysiwyg` fold rules: which syntax of a block can be hidden.
 //!
 //! Everything here is read from the concrete syntax tree; the text is only
-//! consulted to refuse a range that would split a character or a `\r\n`.
+//! consulted to refuse a range that would split a grapheme cluster.
 //! The walk is iterative, so deeply nested documents cannot overflow the
 //! stack.
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_buffer::{BufferOffset, Rope};
 use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, TokenKind};
 
 use super::FoldKind;
 use super::candidates::Candidate;
+use crate::syntax_query::{HeadingParts, ItemParts};
 
 /// Returns the fold candidates of one top-level block, sorted by start, with
 /// block-relative coordinates.
@@ -28,7 +29,6 @@ pub(super) fn block_candidates(
     let mut stack = vec![block.clone()];
     while let Some(node) = stack.pop() {
         let children: Vec<RedElement> = node.children().collect();
-        collector.block_markers(&children);
         let descend = match node.kind() {
             // Shown as source in this version.
             SyntaxKind::Table
@@ -46,8 +46,12 @@ pub(super) fn block_candidates(
                 collector.push(node.range(), FoldKind::BlockMarker, None);
                 Descend::None
             }
+            SyntaxKind::ListItem => {
+                collector.list_item(&node);
+                Descend::All
+            }
             SyntaxKind::Heading => {
-                collector.heading(&node, &children);
+                collector.heading(&node);
                 Descend::All
             }
             SyntaxKind::FencedCodeBlock => {
@@ -109,8 +113,8 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    /// Records a candidate, unless it is empty or would split a character or
-    /// a `\r\n` pair.
+    /// Records a candidate, unless it is empty or an end would split a
+    /// grapheme cluster.
     fn push(
         &mut self,
         range: Range<BufferOffset>,
@@ -131,19 +135,11 @@ impl Collector<'_> {
         self.out.push(candidate);
     }
 
+    /// A fold end is safe on a grapheme cluster boundary: that rules out
+    /// splitting a character, a `\r\n` pair or a cluster such as a delimiter
+    /// followed by a combining mark.
     fn is_safe(&self, offset: BufferOffset) -> bool {
-        let before = offset.saturating_sub(1);
-        if !self.text.is_char_boundary(offset) {
-            return false;
-        }
-        // A `\r\n` pair is split when `\r` ends before `offset` and `\n`
-        // starts at it.
-        let splits_crlf = offset.get() > 0
-            && offset.get() < self.text.len()
-            && self.text.is_char_boundary(before)
-            && self.text.is_char_boundary(offset + 1)
-            && self.text.slice(before..offset + 1) == "\r\n";
-        !splits_crlf
+        self.text.is_grapheme_boundary(offset)
     }
 
     /// Sorts the candidates and drops any that overlap an earlier one.
@@ -162,53 +158,40 @@ impl Collector<'_> {
         self.out
     }
 
-    /// List markers and task checkboxes with the space after them.
-    fn block_markers(&mut self, children: &[RedElement]) {
-        for (index, child) in children.iter().enumerate() {
-            let RedElement::Node(node) = child else {
-                continue;
-            };
-            let kind = node.kind();
-            if kind != SyntaxKind::ListMarker && kind != SyntaxKind::TaskCheckbox {
-                continue;
-            }
-            let range = node.range();
-            let end = children
-                .get(index + 1)
-                .and_then(leading_space)
-                .map_or(range.end, |space| space.end);
-            self.push(range.start..end, FoldKind::BlockMarker, None);
+    /// The list marker and the task checkbox with the space after each.
+    fn list_item(&mut self, item: &RedNode) {
+        let Some(parts) = ItemParts::of(item) else {
+            return;
+        };
+        self.push(
+            parts.marker.start..parts.gap_end,
+            FoldKind::BlockMarker,
+            None,
+        );
+        if let Some(checkbox) = parts.checkbox {
+            self.push(
+                checkbox.start..parts.content_start,
+                FoldKind::BlockMarker,
+                None,
+            );
         }
     }
 
     /// The opening `#` run with its space and a closing `#` run with the
     /// space before it. Setext underlines stay visible.
-    fn heading(&mut self, node: &RedNode, children: &[RedElement]) {
-        let owner = trimmed_range(node);
-        let mut opened = false;
-        for (index, child) in children.iter().enumerate() {
-            let RedElement::Node(marker) = child else {
-                continue;
-            };
-            if marker.kind() != SyntaxKind::HeadingMarker || !is_hash_run(marker) {
-                continue;
-            }
-            let range = marker.range();
-            if opened {
-                let start = index
-                    .checked_sub(1)
-                    .and_then(|previous| children.get(previous))
-                    .and_then(whitespace_token)
-                    .map_or(range.start, |space| space.start);
-                self.push(start..range.end, FoldKind::BlockMarker, Some(owner.clone()));
-            } else {
-                opened = true;
-                let end = children
-                    .get(index + 1)
-                    .and_then(whitespace_token)
-                    .map_or(range.end, |space| space.end);
-                self.push(range.start..end, FoldKind::BlockMarker, Some(owner.clone()));
-            }
+    fn heading(&mut self, heading: &RedNode) {
+        let parts = HeadingParts::of(heading);
+        let Some(open) = parts.open else {
+            return;
+        };
+        let owner = trimmed_range(heading);
+        self.push(
+            open.start..parts.content_start,
+            FoldKind::BlockMarker,
+            Some(owner.clone()),
+        );
+        if let Some(close) = parts.close {
+            self.push(close, FoldKind::BlockMarker, Some(owner));
         }
     }
 
@@ -308,29 +291,10 @@ impl Collector<'_> {
     }
 }
 
-/// Returns `true` when the first token of an ATX heading marker is a `#` run
-/// (a setext underline is made of `=` or `-`).
-fn is_hash_run(marker: &RedNode) -> bool {
-    matches!(
-        marker.children().next(),
-        Some(RedElement::Token(token)) if token.kind() == TokenKind::HashRun
-    )
-}
-
 fn whitespace_token(element: &RedElement) -> Option<Range<BufferOffset>> {
     match element {
         RedElement::Token(token) if token.kind() == TokenKind::Whitespace => Some(token.range()),
         _ => None,
-    }
-}
-
-/// The whitespace that directly follows a marker: either the next token, or
-/// the first token of the next node (a task checkbox's space belongs to the
-/// paragraph after it).
-fn leading_space(element: &RedElement) -> Option<Range<BufferOffset>> {
-    match element {
-        RedElement::Token(_) => whitespace_token(element),
-        RedElement::Node(node) => node.children().next().as_ref().and_then(whitespace_token),
     }
 }
 
