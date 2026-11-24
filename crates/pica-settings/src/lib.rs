@@ -1,0 +1,53 @@
+//! Versioned user settings, validation, migration and atomic persistence.
+//!
+//! This crate is deliberately free of GPUI. `pica-ui` owns the shared entity
+//! and change events; this crate owns values, parsing and durable storage.
+
+mod model;
+mod store;
+
+pub use model::{
+    FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, PARAGRAPH_SPACING_MAX,
+    PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, Settings, ThemeSetting, TypographySettings,
+};
+pub use store::{
+    SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,
+};
+
+use std::path::PathBuf;
+
+/// A settings load, validation or persistence failure.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    /// The TOML document or its known fields are malformed.
+    #[error("corrupt settings: {0}")]
+    Corrupt(#[from] toml::de::Error),
+    /// The document was written by an unsupported schema version.
+    #[error("unsupported settings version {0}")]
+    UnsupportedVersion(String),
+    /// One value is non-finite or outside its documented safe range.
+    #[error("{field} must be finite and in {min}..={max}, got {value}")]
+    OutOfRange {
+        /// The dotted setting name.
+        field: &'static str,
+        /// The rejected value.
+        value: f32,
+        /// Inclusive lower bound.
+        min: f32,
+        /// Inclusive upper bound.
+        max: f32,
+    },
+    /// TOML serialization failed.
+    #[error("cannot serialize settings: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    /// A filesystem operation failed without changing the in-memory settings.
+    #[error("cannot {action} {}: {source}", path.display())]
+    Io {
+        /// What was being attempted.
+        action: &'static str,
+        /// The affected path.
+        path: PathBuf,
+        /// The operating-system error.
+        source: std::io::Error,
+    },
+}

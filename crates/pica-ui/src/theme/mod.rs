@@ -5,11 +5,15 @@
 
 mod palette;
 mod shell;
+mod syntax;
 
+use crate::highlight::CodeScope;
 use gpui::{App, FontWeight, Global, Hsla, SharedString};
+use pica_editor::TokenClass;
 
 pub use palette::Palette;
 pub use shell::ShellTheme;
+pub use syntax::SyntaxTheme;
 
 /// Semantic style tokens, installed as a gpui [`Global`].
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +28,8 @@ pub struct Theme {
     pub text_muted: Hsla,
     /// Links.
     pub link: Hsla,
+    /// Source-mode Markdown tokens and code scopes.
+    pub syntax: SyntaxTheme,
     /// Code, math and HTML block backgrounds, and inline code.
     pub code_background: Hsla,
     /// Table background.
@@ -116,6 +122,7 @@ impl Theme {
             text: palette.ink,
             text_muted: palette.ink_muted,
             link: palette.accent,
+            syntax: SyntaxTheme::from_palette(palette),
             code_background: palette.paper_sunken,
             table_background: palette.paper_sunken,
             quote_bar: palette.ink_faint,
@@ -185,6 +192,46 @@ impl Theme {
         cx.try_global::<Self>().cloned().unwrap_or_else(Self::light)
     }
 
+    /// The colour of a CST-derived Markdown token in Source mode.
+    #[must_use]
+    pub fn token_color(&self, token: TokenClass) -> Hsla {
+        match token {
+            TokenClass::Text => self.text,
+            TokenClass::Heading => self.syntax.heading,
+            TokenClass::Marker => self.syntax.marker,
+            TokenClass::Delimiter => self.syntax.delimiter,
+            TokenClass::Code => self.syntax.code,
+            TokenClass::Math => self.syntax.math,
+            TokenClass::Link => self.link,
+            TokenClass::LinkTarget => self.syntax.link_target,
+            TokenClass::Frontmatter => self.syntax.frontmatter,
+            TokenClass::Table => self.syntax.table,
+            TokenClass::Html => self.syntax.html,
+        }
+    }
+
+    /// The colour of a cached grammar-independent code scope.
+    #[must_use]
+    pub fn scope_color(&self, scope: CodeScope) -> Hsla {
+        match scope {
+            CodeScope::Keyword => self.syntax.keyword,
+            CodeScope::String => self.syntax.string,
+            CodeScope::Number => self.syntax.number,
+            CodeScope::Comment => self.syntax.comment,
+            CodeScope::Function => self.syntax.function,
+            CodeScope::Type => self.syntax.ty,
+            CodeScope::Variable => self.syntax.variable,
+            CodeScope::Property => self.syntax.property,
+            CodeScope::Operator => self.syntax.operator,
+            CodeScope::Punctuation => self.syntax.punctuation,
+            CodeScope::Constant => self.syntax.constant,
+            CodeScope::Tag => self.syntax.tag,
+            CodeScope::Attribute => self.syntax.attribute,
+            CodeScope::Escape => self.syntax.escape,
+            CodeScope::Embedded => self.syntax.embedded,
+        }
+    }
+
     /// The accent colour of a callout of `kind` (lowercase, `note` for
     /// `[!NOTE]`).
     #[must_use]
@@ -194,6 +241,17 @@ impl Theme {
             "warning" | "caution" | "attention" | "question" => self.callout_warning,
             "danger" | "error" | "bug" | "failure" => self.callout_danger,
             _ => self.callout_info,
+        }
+    }
+
+    /// A text-system-independent icon for the semantic callout family.
+    #[must_use]
+    pub fn callout_icon(&self, kind: &str) -> &'static str {
+        match kind {
+            "tip" | "success" | "check" | "done" => "✓",
+            "warning" | "caution" | "attention" | "question" => "⚠",
+            "danger" | "error" | "bug" | "failure" => "×",
+            _ => "ⓘ",
         }
     }
 
@@ -221,10 +279,17 @@ mod tests {
 
     #[test]
     fn light_and_dark_differ() {
-        assert_ne!(Theme::light(), Theme::dark());
+        let light = Theme::light();
+        let dark = Theme::dark();
+        assert_ne!(light, dark);
+        assert_ne!(light.callout_accent("note"), light.callout_accent("danger"));
         assert_ne!(
-            Theme::light().callout_accent("note"),
-            Theme::light().callout_accent("danger")
+            light.token_color(TokenClass::Heading),
+            dark.token_color(TokenClass::Heading)
+        );
+        assert_ne!(
+            light.scope_color(CodeScope::Keyword),
+            dark.scope_color(CodeScope::Keyword)
         );
     }
 }

@@ -120,7 +120,7 @@ pub fn render_leaf(rope: &Rope, leaf: &Leaf) -> String {
 fn container_name(container: &Container) -> String {
     match container {
         Container::Quote => "Q".to_owned(),
-        Container::Callout { kind } => format!("C:{kind}"),
+        Container::Callout { kind, .. } => format!("C:{kind}"),
         Container::ListItem { marker, first } => {
             let marker = match marker {
                 ListMarker::Bullet => "b".to_owned(),
@@ -139,6 +139,7 @@ fn container_name(container: &Container) -> String {
 
 fn kind_name(kind: &LeafKind) -> String {
     match kind {
+        LeafKind::CalloutTitle { .. } => "CalloutTitle".to_owned(),
         LeafKind::Heading { level } => format!("Heading{level}"),
         LeafKind::CodeBlock { language: None } => "Code".to_owned(),
         LeafKind::CodeBlock {

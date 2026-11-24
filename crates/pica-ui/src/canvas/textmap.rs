@@ -11,8 +11,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::canvas::lines::{MAX_SHAPED_LINE, split_lines};
+use crate::highlight::{BufferScopeSpan, CodeScope};
 use pica_buffer::{Bias, BufferOffset, TextSource};
-use pica_editor::{Run, RunStyle};
+use pica_editor::{Run, RunStyle, TokenClass};
 
 /// A UTF-8 byte index into the shaped text of one leaf.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -166,6 +167,10 @@ pub struct StyleSpan {
     pub range: Range<ShapedIndex>,
     /// The inline styles.
     pub style: RunStyle,
+    /// The Markdown token role.
+    pub class: TokenClass,
+    /// A Tree-sitter semantic scope inside a fenced code body.
+    pub scope: Option<CodeScope>,
     /// Whether the span is part of a link, image or autolink.
     pub linked: bool,
 }
@@ -188,6 +193,7 @@ impl LeafText {
     /// visible text. `tail` is the buffer range of a final line ending to show
     /// as an empty last line (the end of the document); its text is `\n`.
     #[must_use]
+    #[cfg(test)]
     pub fn build(
         source: &(impl TextSource + ?Sized),
         origin: BufferOffset,
@@ -195,42 +201,105 @@ impl LeafText {
         runs: &[Run],
         tail: Option<Range<BufferOffset>>,
     ) -> Self {
+        Self::build_with_scopes(source, origin, fallback, runs, &[], tail)
+    }
+
+    /// Builds shaped text with source-only semantic scopes. Scopes split style
+    /// spans but never replace, insert or reorder a byte.
+    #[must_use]
+    pub fn build_with_scopes(
+        source: &(impl TextSource + ?Sized),
+        origin: BufferOffset,
+        fallback: BufferOffset,
+        runs: &[Run],
+        scopes: &[BufferScopeSpan],
+        tail: Option<Range<BufferOffset>>,
+    ) -> Self {
         let mut text = String::new();
         let mut spans = Vec::with_capacity(runs.len() + 1);
         let mut segments = Vec::with_capacity(runs.len() + 1);
-        let mut push =
-            |piece: Cow<'_, str>, buffer: Range<BufferOffset>, style: RunStyle, linked: bool| {
-                let piece = if piece.contains('\r') {
-                    Cow::Owned(piece.replace("\r\n", "\n"))
-                } else {
-                    piece
-                };
-                if piece.is_empty() {
-                    return;
-                }
-                let shaped = text.len()..text.len() + piece.len();
-                text.push_str(&piece);
-                spans.push(StyleSpan {
-                    range: ShapedIndex(shaped.start)..ShapedIndex(shaped.end),
-                    style,
-                    linked,
-                });
-                segments.push(Segment {
-                    shaped,
-                    buffer: BlockOffset::relative(origin, buffer.start).0
-                        ..BlockOffset::relative(origin, buffer.end).0,
-                });
+        let mut push = |piece: Cow<'_, str>,
+                        buffer: Range<BufferOffset>,
+                        style: RunStyle,
+                        class: TokenClass,
+                        scope: Option<CodeScope>,
+                        linked: bool| {
+            let piece = if piece.contains('\r') {
+                Cow::Owned(piece.replace("\r\n", "\n"))
+            } else {
+                piece
             };
+            if piece.is_empty() {
+                return;
+            }
+            let shaped = text.len()..text.len() + piece.len();
+            text.push_str(&piece);
+            spans.push(StyleSpan {
+                range: ShapedIndex(shaped.start)..ShapedIndex(shaped.end),
+                style,
+                class,
+                scope,
+                linked,
+            });
+            segments.push(Segment {
+                shaped,
+                buffer: BlockOffset::relative(origin, buffer.start).0
+                    ..BlockOffset::relative(origin, buffer.end).0,
+            });
+        };
         for run in runs {
-            push(
-                source.slice(run.range.clone()),
-                run.range.clone(),
-                run.style,
-                run.link.is_some(),
-            );
+            let mut start = run.range.start;
+            for scoped in scopes {
+                if scoped.range.start >= run.range.end {
+                    break;
+                }
+                if scoped.range.end <= start {
+                    continue;
+                }
+                let scope_start = scoped.range.start.max(start);
+                if start < scope_start {
+                    push(
+                        source.slice(start..scope_start),
+                        start..scope_start,
+                        run.style,
+                        run.class,
+                        None,
+                        run.link.is_some(),
+                    );
+                }
+                let scope_end = scoped.range.end.min(run.range.end);
+                if scope_start < scope_end {
+                    push(
+                        source.slice(scope_start..scope_end),
+                        scope_start..scope_end,
+                        run.style,
+                        run.class,
+                        Some(scoped.scope),
+                        run.link.is_some(),
+                    );
+                    start = scope_end;
+                }
+            }
+            if start < run.range.end {
+                push(
+                    source.slice(start..run.range.end),
+                    start..run.range.end,
+                    run.style,
+                    run.class,
+                    None,
+                    run.link.is_some(),
+                );
+            }
         }
         if let Some(tail) = tail {
-            push(Cow::Borrowed("\n"), tail, RunStyle::empty(), false);
+            push(
+                Cow::Borrowed("\n"),
+                tail,
+                RunStyle::empty(),
+                TokenClass::Text,
+                None,
+                false,
+            );
         }
         let shaped_len = text.len();
         Self {
@@ -283,6 +352,7 @@ mod tests {
         Run {
             range: BufferOffset::new(range.start)..BufferOffset::new(range.end),
             style: RunStyle::empty(),
+            class: pica_editor::TokenClass::Text,
             link: None,
         }
     }
@@ -467,5 +537,82 @@ mod tests {
             .collect();
         assert_eq!(second, vec![(2, true)]);
         assert_eq!(leaf.spans_in(&(ShapedIndex(2)..ShapedIndex(2))).count(), 0);
+    }
+
+    #[test]
+    fn scopes_split_styles_without_changing_utf8_crlf_coordinates() {
+        let source = "fn 名() {\r\n    let s = \"😀\";\r\n}";
+        let rope = Rope::from(source);
+        let first_ending = source.find("\r\n").unwrap();
+        let second_line = first_ending + 2;
+        let second_ending = second_line + source[second_line..].find("\r\n").unwrap();
+        let ranges = [
+            0..first_ending,
+            first_ending..second_line,
+            second_line..second_ending,
+            second_ending..second_ending + 2,
+            second_ending + 2..source.len(),
+        ];
+        let runs: Vec<_> = ranges
+            .into_iter()
+            .map(|range| {
+                let mut run = run(range.start..range.end);
+                run.style = RunStyle::CODE;
+                run.class = TokenClass::Code;
+                run
+            })
+            .collect();
+        let string_start = source.find("\"😀\"").unwrap();
+        let string_end = string_start + "\"😀\"".len();
+        let scopes = [
+            BufferScopeSpan {
+                range: BufferOffset::ZERO..BufferOffset::new(2),
+                scope: CodeScope::Keyword,
+            },
+            BufferScopeSpan {
+                range: BufferOffset::new(3)..BufferOffset::new(6),
+                scope: CodeScope::Function,
+            },
+            BufferScopeSpan {
+                range: BufferOffset::new(string_start)..BufferOffset::new(string_end),
+                scope: CodeScope::String,
+            },
+        ];
+        let baseline = LeafText::build(&rope, BufferOffset::ZERO, BufferOffset::ZERO, &runs, None);
+        let highlighted = LeafText::build_with_scopes(
+            &rope,
+            BufferOffset::ZERO,
+            BufferOffset::ZERO,
+            &runs,
+            &scopes,
+            None,
+        );
+        assert_eq!(highlighted.text, baseline.text);
+        for offset in 0..=source.len() {
+            let buffer = BlockOffset(offset);
+            assert_eq!(
+                highlighted.map.to_shaped(buffer),
+                baseline.map.to_shaped(buffer),
+                "to_shaped({offset})"
+            );
+            let index = baseline.map.to_shaped(buffer);
+            for bias in [Bias::Left, Bias::Right] {
+                assert_eq!(
+                    highlighted.map.to_block(index, bias),
+                    baseline.map.to_block(index, bias),
+                    "to_block({offset}, {bias:?})"
+                );
+            }
+        }
+        assert!(highlighted.spans.iter().any(|span| {
+            span.scope == Some(CodeScope::Function)
+                && span.range == (ShapedIndex(3)..ShapedIndex(6))
+        }));
+        assert!(
+            highlighted
+                .spans
+                .iter()
+                .any(|span| span.scope == Some(CodeScope::String))
+        );
     }
 }

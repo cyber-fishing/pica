@@ -50,6 +50,7 @@ pub(super) fn into_runs(spans: &[Span], folds: &[Range<BufferOffset>]) -> Vec<Ru
             && !before.line_ending
             && !span.line_ending
             && run.style == span.style
+            && run.class == span.class
             && run.link.as_ref() == span.link.as_deref()
         {
             run.range.end = range.end;
@@ -57,6 +58,7 @@ pub(super) fn into_runs(spans: &[Span], folds: &[Range<BufferOffset>]) -> Vec<Ru
             runs.push(Run {
                 range,
                 style: span.style,
+                class: span.class,
                 link: span.link.as_deref().cloned(),
             });
         }

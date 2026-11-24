@@ -10,10 +10,12 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
-use pica_ui::keymap::Save;
+use pica_markdown::{CodeActionKind, DiagnosticCode};
+use pica_ui::keymap::{Save, ToggleTheme};
+use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
-use pica_ui::sidebar::{CreateKind, SearchRow, SidebarPanel};
-use pica_ui::{Theme, WorkbenchView};
+use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
+use pica_ui::{Theme, ThemeChoice, WorkbenchView};
 use pica_workspace::DocumentId;
 
 struct Fixture {
@@ -198,6 +200,170 @@ fn the_outline_lists_headings_and_follows_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn outline_math_is_async_stable_and_source_targets_survive_restyling(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "# 欧拉 $e^{i\\pi}$ 与 **公式** $x^2$ 😀\n\n## Failed $\\frac{$\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("outline source");
+    open_doc(&fx, cx, "a.md");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Outline, window, cx);
+    });
+    cx.run_until_parked();
+    let outline = fx
+        .view
+        .read_with(cx, |view, _| view.outline().cloned())
+        .expect("outline");
+    let scale = cx.update(|window, _| window.scale_factor());
+    let theme = Theme::light();
+    let key = |source: &str, theme: &Theme| {
+        MathKey::new(source, false, theme.shell.ui_font_size, theme.text, scale)
+    };
+    let slot = |source: &str, theme: &Theme, cx: &mut VisualTestContext| {
+        let key = key(source, theme);
+        outline.read_with(cx, |outline, _| outline.math().lookup(&key))
+    };
+    assert!(matches!(slot("e^{i\\pi}", &theme, cx), Slot::Ready(_)));
+    assert!(matches!(slot("x^2", &theme, cx), Slot::Ready(_)));
+    assert!(matches!(slot("\\frac{", &theme, cx), Slot::Failed(_)));
+
+    outline.update(cx, |outline, cx| outline.click_row(0, cx));
+    cx.run_until_parked();
+    let head = fx.view.read_with(cx, |view, cx| {
+        view.active_editor()
+            .map(|editor| editor.read(cx).selections(cx).primary().head)
+    });
+    assert_eq!(head, Some(BufferOffset::new(2)));
+
+    // A new color and sidebar font size produce new keys and fresh renders;
+    // the uniform row model and original source target do not change.
+    let mut dark = Theme::dark();
+    dark.shell.ui_font_size = theme.shell.ui_font_size + 2.0;
+    cx.update(|_, cx| {
+        dark.clone().install(cx);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    assert!(matches!(slot("e^{i\\pi}", &dark, cx), Slot::Ready(_)));
+    assert!(matches!(slot("x^2", &dark, cx), Slot::Ready(_)));
+    assert!(matches!(slot("\\frac{", &dark, cx), Slot::Failed(_)));
+
+    cx.simulate_resize(size(px(220.0), px(500.0)));
+    cx.run_until_parked();
+    let row = outline.read_with(cx, |outline, _| outline.rows()[0].clone());
+    assert_eq!(row.title, "欧拉 e^{i\\pi} 与 公式 x^2 😀");
+    assert_eq!(row.target, BufferOffset::new(2));
+}
+
+#[gpui::test]
+fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let mut source = (0..100)
+        .map(|line| format!("Paragraph {line} 中文 🙂\r\n\r\n"))
+        .collect::<String>();
+    source.push_str("```rust\r\nfn main() {}\r\n");
+    std::fs::write(fx.dir.path().join("a.md"), &source).expect("problem source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Problems, window, cx)
+    });
+
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_eq!(row.diagnostic.code, DiagnosticCode::Vmd001);
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    assert_eq!(
+        problems.read_with(cx, |p, _| p.revision()),
+        Some(row.revision)
+    );
+    problems.update(cx, |p, cx| p.toggle_row(0, cx));
+    assert!(problems.read_with(cx, |p, _| p.is_expanded(0)));
+    problems.update(cx, |p, cx| p.click_row(0, cx));
+    cx.run_until_parked();
+
+    let selected = fx
+        .view
+        .read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|editor| editor.read(cx).selections(cx).primary().range())
+        })
+        .expect("editor");
+    assert_eq!(selected, row.diagnostic.span);
+    let scroll_top = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats().scroll_top)
+            .unwrap_or_default()
+    });
+    assert!(scroll_top > 500.0, "diagnostic was revealed: {scroll_top}");
+
+    insert(&fx, cx, doc, 0, "New 中文 🙂\r\n\r\n");
+    let refreshed = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_ne!(refreshed.revision, row.revision);
+    assert_ne!(refreshed.diagnostic.span, row.diagnostic.span);
+
+    let clean = open_doc(&fx, cx, "c.md");
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(clean, window, cx));
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+}
+
+#[gpui::test]
+fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n\r\nafter\r\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    let kinds = row
+        .diagnostic
+        .fixes
+        .iter()
+        .map(|action| action.kind)
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&CodeActionKind::CloseFenceAtBreak));
+    assert!(kinds.contains(&CodeActionKind::CloseFenceAtEnd));
+    assert!(kinds.contains(&CodeActionKind::DisableOpeningFence));
+
+    let revision = problems
+        .update(cx, |p, cx| p.apply_quickfix(0, 0, cx))
+        .expect("QuickFix");
+    assert_ne!(revision, row.revision);
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    assert_eq!(
+        text(&fx, cx, doc),
+        "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n```\r\n\r\nafter\r\n"
+    );
+    assert!(dirty(&fx, cx, doc));
+
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(text(&fx, cx, doc), source);
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    assert_eq!(
+        problems.read_with(cx, |p, _| p.rows()[0].diagnostic.code),
+        DiagnosticCode::Vmd001
+    );
+
+    let unchanged = text(&fx, cx, doc);
+    let error = problems
+        .update(cx, |p, cx| p.apply_quickfix(0, usize::MAX, cx))
+        .expect_err("unknown action");
+    assert_eq!(error, QuickFixError::ActionUnavailable);
+    assert_eq!(text(&fx, cx, doc), unchanged);
+    assert!(problems.read_with(cx, |p, _| p.error().is_some()));
+}
+
+#[gpui::test]
 fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let search = fx
@@ -349,6 +515,124 @@ fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppCont
         "quux bar foo baz foo\n",
         "one undo reverts all"
     );
+}
+
+#[gpui::test]
+fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| ThemeChoice::Light.install(cx));
+    let mut source = (0..60)
+        .map(|line| format!("Paragraph {line} 中文 🙂\n\n"))
+        .collect::<String>();
+    source.push_str(
+        "> [!NOTE]\n> 中文 🙂\n\n| Name | Value |\n| --- | --- |\n| 数学 | 42 |\n\n$$\n\\alpha + \\beta\n$$\n\n```rust\nunclosed\n",
+    );
+    std::fs::write(fx.dir.path().join("a.md"), &source).expect("complex source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    cx.simulate_keystrokes("cmd-down");
+    cx.run_until_parked();
+    let initial = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats())
+            .unwrap_or_default()
+    });
+    assert!(initial.scroll_top > 500.0, "{initial:?}");
+    let anchor = |cx: &mut VisualTestContext| {
+        let pane = fx
+            .view
+            .read_with(cx, |v, cx| {
+                v.active_editor().map(|editor| editor.read(cx).pane_id())
+            })
+            .expect("editor");
+        model(&fx, cx).read_with(cx, |model, _| {
+            model
+                .document(doc)
+                .and_then(|document| document.pane(pane))
+                .map(|pane| pane.scroll_anchor())
+                .expect("scroll anchor")
+        })
+    };
+    let initial_anchor = anchor(cx);
+
+    for expected in [
+        ThemeChoice::Dark,
+        ThemeChoice::Light,
+        ThemeChoice::Dark,
+        ThemeChoice::Light,
+    ] {
+        let old_epoch = cx.update(|_, cx| Theme::current(cx).epoch);
+        cx.dispatch_action(ToggleTheme);
+        cx.run_until_parked();
+        let (actual, text_color, epoch) = cx.update(|_, cx| {
+            let theme = Theme::current(cx);
+            (ThemeChoice::current(cx), theme.text, theme.epoch)
+        });
+        assert_eq!(actual, expected);
+        assert_eq!(text_color, expected.theme().text);
+        assert!(epoch > old_epoch);
+        let stats = fx.view.read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|editor| editor.read(cx).stats())
+                .unwrap_or_default()
+        });
+        assert!(!stats.reused, "stale frame after {expected:?}: {stats:?}");
+        assert!(
+            stats.layouts > 0,
+            "stale layouts after {expected:?}: {stats:?}"
+        );
+        assert_eq!(
+            anchor(cx),
+            initial_anchor,
+            "viewport content moved after {expected:?}: {stats:?}"
+        );
+        assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+        assert_eq!(text(&fx, cx, doc), source);
+    }
+}
+
+#[gpui::test]
+fn a_font_metric_theme_change_updates_measured_heights(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    let height = |cx: &mut VisualTestContext| {
+        let pane = fx
+            .view
+            .read_with(cx, |v, cx| {
+                v.active_editor().map(|editor| editor.read(cx).pane_id())
+            })
+            .expect("editor");
+        model(&fx, cx).read_with(cx, |model, _| {
+            model
+                .document(doc)
+                .and_then(|document| document.pane(pane))
+                .and_then(|pane| pane.heights().get(0))
+                .map(|block| block.height.get())
+                .expect("measured heading")
+        })
+    };
+    let before = height(cx);
+    cx.update(|_, cx| {
+        let mut theme = Theme::current(cx);
+        theme.base_font_size += 4.0;
+        theme.install(cx);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    let after = height(cx);
+    assert!(after > before, "stale height: {before} -> {after}");
+    let stats = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats())
+            .unwrap_or_default()
+    });
+    assert!(!stats.reused && stats.layouts > 0, "{stats:?}");
 }
 
 #[gpui::test]
@@ -510,7 +794,7 @@ fn files_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::File
         .expect("files")
 }
 
-fn set_create_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
+fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
     let field = files.read_with(cx, |files, _| files.name_field().clone());
     field.update(cx, |field, cx| field.set_text(name, cx));
 }
@@ -522,7 +806,7 @@ fn creating_a_root_markdown_file_opens_it_immediately(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
-    set_create_name(&files, cx, "中文 note 🙂");
+    set_entry_name(&files, cx, "中文 note 🙂");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -557,7 +841,7 @@ fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.create_from_context(CreateKind::Directory, window, cx);
     });
-    set_create_name(&files, cx, "子 folder");
+    set_entry_name(&files, cx, "子 folder");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -579,7 +863,7 @@ fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.create_from_context(CreateKind::MarkdownFile, window, cx);
     });
-    set_create_name(&files, cx, "nested.markdown");
+    set_entry_name(&files, cx, "nested.markdown");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(
@@ -609,7 +893,7 @@ fn create_validation_and_cancel_leave_the_tree_untouched(cx: &mut TestAppContext
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
     for invalid in ["", "../escape", "a.md"] {
-        set_create_name(&files, cx, invalid);
+        set_entry_name(&files, cx, invalid);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(
@@ -644,7 +928,7 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::Directory, Some(notes), window, cx);
     });
-    set_create_name(&files, cx, "blocked");
+    set_entry_name(&files, cx, "blocked");
     std::fs::remove_dir_all(fx.dir.path().join("notes")).expect("remove directory");
     std::fs::write(fx.dir.path().join("notes"), "not a directory").expect("replace with file");
     cx.simulate_keystrokes("enter");
@@ -659,4 +943,147 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     );
     assert!(files.read_with(cx, |files, _| files.creating().is_some()));
     assert_eq!(names(&fx, cx), before);
+}
+
+#[gpui::test]
+fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, doc, 0, "new ");
+    assert!(dirty(&fx, cx, doc));
+
+    cx.simulate_keystrokes("f2");
+    let files = files_panel(&fx, cx);
+    assert_eq!(
+        files.read_with(cx, |files, _| files.renaming().map(ToString::to_string)),
+        Some("a.md".to_owned())
+    );
+    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    assert_eq!(
+        field.read_with(cx, |field, _| field.text().to_owned()),
+        "a.md"
+    );
+    set_entry_name(&files, cx, "新 name.markdown");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!fx.dir.path().join("a.md").exists());
+    assert!(fx.dir.path().join("新 name.markdown").is_file());
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    assert!(dirty(&fx, cx, doc));
+    assert!(text(&fx, cx, doc).starts_with("new # Alpha"));
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().document_path(doc).map(ToString::to_string)
+    });
+    assert_eq!(path.as_deref(), Some("新 name.markdown"));
+    assert!(names(&fx, cx).contains(&"新 name.markdown".to_owned()));
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert!(!dirty(&fx, cx, doc));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("新 name.markdown")).expect("saved"),
+        text(&fx, cx, doc)
+    );
+}
+
+#[gpui::test]
+fn renaming_a_directory_preserves_open_documents_and_expansion(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    let doc = open_doc(&fx, cx, "b.md");
+    insert(&fx, cx, doc, 0, "dirty ");
+    let files = files_panel(&fx, cx);
+    files.update(cx, |files, cx| files.open_context_menu(0, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.rename_from_context(window, cx)
+    });
+    assert_eq!(
+        files.read_with(cx, |files, cx| files
+            .name_field()
+            .read(cx)
+            .text()
+            .to_owned()),
+        "notes"
+    );
+    set_entry_name(&files, cx, "文件 夹");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let renamed = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("文件 夹").expect("renamed")
+    });
+    assert!(files.read_with(cx, |files, _| files.is_expanded(&renamed)));
+    assert!(names(&fx, cx).contains(&"b.md".to_owned()));
+    assert_eq!(
+        model(&fx, cx)
+            .read_with(cx, |model, _| {
+                model.session().document_path(doc).map(ToString::to_string)
+            })
+            .as_deref(),
+        Some("文件 夹/b.md")
+    );
+    assert!(dirty(&fx, cx, doc));
+    assert!(text(&fx, cx, doc).starts_with("dirty # 笔记"));
+
+    files.update_in(cx, |files, window, cx| {
+        files.start_rename(renamed, window, cx);
+    });
+    set_entry_name(&files, cx, "discarded");
+    cx.simulate_keystrokes("escape");
+    assert!(fx.dir.path().join("文件 夹/b.md").is_file());
+    assert!(!fx.dir.path().join("discarded").exists());
+    assert!(files.read_with(cx, |files, _| files.renaming().is_none()));
+}
+
+#[gpui::test]
+fn rename_conflicts_and_invalid_names_are_recoverable(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    cx.simulate_keystrokes("f2");
+    let files = files_panel(&fx, cx);
+    for invalid in ["c.md", "../escape", ""] {
+        set_entry_name(&files, cx, invalid);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            files.read_with(cx, |files, _| files.error().is_some()),
+            "{invalid:?}"
+        );
+        assert!(fx.dir.path().join("a.md").is_file());
+    }
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        model(&fx, cx)
+            .read_with(cx, |model, _| {
+                model.session().document_path(doc).map(ToString::to_string)
+            })
+            .as_deref(),
+        Some("a.md")
+    );
+
+    std::fs::write(fx.dir.path().join("raw.txt"), "plain").expect("plain file");
+    files.update(cx, |files, cx| files.refresh(cx));
+    let raw = files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.name == "raw.txt")
+            .expect("raw row")
+    });
+    files.update(cx, |files, cx| files.open_context_menu(raw, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.rename_from_context(window, cx)
+    });
+    set_entry_name(&files, cx, "文本 file.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("文本 file.txt")).expect("renamed plain file"),
+        "plain"
+    );
+    assert!(!fx.dir.path().join("raw.txt").exists());
 }

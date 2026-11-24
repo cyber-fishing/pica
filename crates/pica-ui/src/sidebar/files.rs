@@ -62,6 +62,21 @@ impl FileTree {
         self.refresh(session);
     }
 
+    /// Re-reads the tree after renaming `from` to `to`, preserving expansion
+    /// for the directory itself and all of its descendants.
+    pub fn path_renamed(
+        &mut self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+        session: &WorkspaceSession,
+    ) {
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .map(|path| path.rebase(from, to).unwrap_or(path))
+            .collect();
+        self.refresh(session);
+    }
+
     /// Re-reads the root and every expanded directory. A directory that can
     /// no longer be listed (deleted, replaced) drops out of the expansion set;
     /// one hidden under a collapsed parent keeps its state.
@@ -131,7 +146,13 @@ struct CreateState {
 }
 
 #[derive(Clone, Debug)]
+struct RenameState {
+    from: WorkspacePath,
+}
+
+#[derive(Clone, Debug)]
 struct ContextMenu {
+    entry: WorkspacePath,
     directory: Option<WorkspacePath>,
 }
 
@@ -143,6 +164,8 @@ pub struct FilesPanel {
     focus_handle: FocusHandle,
     name_field: Entity<TextField>,
     create: Option<CreateState>,
+    rename: Option<RenameState>,
+    selected: Option<WorkspacePath>,
     context_menu: Option<ContextMenu>,
     error: Option<SharedString>,
     _model_changed: Subscription,
@@ -166,8 +189,14 @@ impl FilesPanel {
                     this.error = None;
                     cx.notify();
                 }
-                TextFieldEvent::Submit { .. } => this.confirm_create(window, cx),
-                TextFieldEvent::Cancel => this.cancel_create(window, cx),
+                TextFieldEvent::Submit { .. } => {
+                    if this.create.is_some() {
+                        this.confirm_create(window, cx);
+                    } else {
+                        this.confirm_rename(window, cx);
+                    }
+                }
+                TextFieldEvent::Cancel => this.cancel_name_edit(window, cx),
             },
         );
         Self {
@@ -177,6 +206,8 @@ impl FilesPanel {
             focus_handle: cx.focus_handle(),
             name_field,
             create: None,
+            rename: None,
+            selected: None,
             context_menu: None,
             error: None,
             _model_changed: model_changed,
@@ -196,8 +227,14 @@ impl FilesPanel {
         self.tree.is_expanded(directory)
     }
 
-    /// Highlights the file of `doc`.
+    /// Highlights the file of `doc` and selects it for the rename action.
     pub fn set_active(&mut self, doc: Option<DocumentId>, cx: &mut Context<Self>) {
+        if let Some(path) = doc
+            .and_then(|doc| self.model.read(cx).session().document_path(doc))
+            .cloned()
+        {
+            self.selected = Some(path);
+        }
         if self.active != doc {
             self.active = doc;
             cx.notify();
@@ -217,6 +254,7 @@ impl FilesPanel {
             return;
         };
         let path = row.entry.path.clone();
+        self.selected = Some(path.clone());
         self.context_menu = None;
         match row.entry.kind {
             EntryKind::Directory => {
@@ -250,40 +288,33 @@ impl FilesPanel {
             .map(|menu| menu.directory.as_ref())
     }
 
-    /// A validation or workspace error from the active create form.
+    /// The path being renamed, if the rename form is open.
+    #[must_use]
+    pub fn renaming(&self) -> Option<&WorkspacePath> {
+        self.rename.as_ref().map(|rename| &rename.from)
+    }
+
+    /// A validation or workspace error from the active name form.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|error| error.as_ref())
     }
 
     /// Opens the context menu for a row. Directories contain the new entries;
-    /// for a file, the entries are created beside it.
+    /// for a file, the entries are created beside it. Rename always targets the
+    /// row itself.
     pub fn open_context_menu(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.tree.rows().get(index) else {
             return;
         };
+        let entry = row.entry.path.clone();
         let directory = if row.entry.kind == EntryKind::Directory {
-            Some(row.entry.path.clone())
+            Some(entry.clone())
         } else {
-            let parent = row
-                .entry
-                .path
-                .as_str()
-                .rsplit_once('/')
-                .map(|(parent, _)| parent);
-            match parent
-                .map(|parent| self.model.read(cx).session().resolve(parent))
-                .transpose()
-            {
-                Ok(parent) => parent,
-                Err(error) => {
-                    self.error = Some(error.to_string().into());
-                    cx.notify();
-                    return;
-                }
-            }
+            entry.parent()
         };
-        self.context_menu = Some(ContextMenu { directory });
+        self.selected = Some(entry.clone());
+        self.context_menu = Some(ContextMenu { entry, directory });
         cx.notify();
     }
 
@@ -300,6 +331,48 @@ impl FilesPanel {
         self.start_create(kind, menu.directory, window, cx);
     }
 
+    /// Starts the context menu's rename action.
+    pub fn rename_from_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.context_menu.clone() else {
+            return;
+        };
+        self.start_rename(menu.entry, window, cx);
+    }
+
+    /// Starts renaming the selected row, or the active document when no row was
+    /// selected explicitly. This is the F2 command target.
+    pub fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected.clone().or_else(|| {
+            self.active
+                .and_then(|doc| self.model.read(cx).session().document_path(doc))
+                .cloned()
+        });
+        if let Some(path) = selected {
+            self.start_rename(path, window, cx);
+        }
+    }
+
+    /// Opens a focused rename form with the original name selected.
+    pub fn start_rename(
+        &mut self,
+        from: WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let original = from.file_name().to_owned();
+        self.selected = Some(from.clone());
+        self.rename = Some(RenameState { from });
+        self.create = None;
+        self.context_menu = None;
+        self.error = None;
+        self.name_field.update(cx, |field, cx| {
+            field.set_text(&original, cx);
+            field.select_all_text(cx);
+            field.focus(window);
+        });
+        cx.notify();
+    }
+
     /// Opens a focused create form in `directory`, or at the root when `None`.
     pub fn start_create(
         &mut self,
@@ -309,6 +382,7 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         self.create = Some(CreateState { kind, directory });
+        self.rename = None;
         self.context_menu = None;
         self.error = None;
         self.name_field.update(cx, |field, cx| {
@@ -318,9 +392,11 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Closes the create form without touching the file system.
-    pub fn cancel_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.create.take().is_some() {
+    /// Closes the create or rename form without touching the file system.
+    pub fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let creating = self.create.take().is_some();
+        let renaming = self.rename.take().is_some();
+        if creating || renaming {
             self.error = None;
             window.focus(&self.focus_handle);
             cx.notify();
@@ -379,9 +455,55 @@ impl FilesPanel {
         }
         cx.notify();
     }
+
+    /// Validates and performs the active rename through `WorkspaceSession`.
+    pub fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.rename.clone() else {
+            return;
+        };
+        let name = match validated_entry_name(self.name_field.read(cx).text()) {
+            Ok(name) => name.to_owned(),
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let relative = rename.from.parent().map_or_else(
+            || name.clone(),
+            |parent| format!("{}/{name}", parent.as_str()),
+        );
+        let result = self.model.update(cx, |model, cx| {
+            let session = model.session_mut();
+            let to = session.resolve(&relative)?;
+            session.rename(&rename.from, &to)?;
+            cx.notify();
+            Ok::<_, WorkspaceError>(to)
+        });
+        let to = match result {
+            Ok(to) => to,
+            Err(error) => {
+                self.error = Some(format!("Cannot rename {}: {error}", rename.from).into());
+                cx.notify();
+                return;
+            }
+        };
+
+        self.tree
+            .path_renamed(&rename.from, &to, self.model.read(cx).session());
+        self.selected = self
+            .selected
+            .take()
+            .map(|path| path.rebase(&rename.from, &to).unwrap_or(path));
+        self.rename = None;
+        self.context_menu = None;
+        self.error = None;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
 }
 
-fn validated_name(name: &str, kind: CreateKind) -> Result<String, &'static str> {
+fn validated_entry_name(name: &str) -> Result<&str, &'static str> {
     if name.trim().is_empty() {
         return Err("Enter a non-empty name.");
     }
@@ -394,6 +516,11 @@ fn validated_name(name: &str, kind: CreateKind) -> Result<String, &'static str> 
             "Names must not be '.' or '..', or contain path separators/control characters.",
         );
     }
+    Ok(name)
+}
+
+fn validated_name(name: &str, kind: CreateKind) -> Result<String, &'static str> {
+    let name = validated_entry_name(name)?;
     if kind == CreateKind::Directory {
         return Ok(name.to_owned());
     }
@@ -481,12 +608,28 @@ impl Render for FilesPanel {
                             ),
                         ),
                 )
+                .child(
+                    toggle("context-rename", "Rename (F2)", false, &theme).on_click(
+                        cx.listener(|this, _, window, cx| this.rename_from_context(window, cx)),
+                    ),
+                )
         });
-        let create_form = self.create.clone().map(|create| {
-            let target = create
-                .directory
-                .as_ref()
-                .map_or("workspace root", WorkspacePath::as_str);
+        let name_edit = self
+            .create
+            .clone()
+            .map(|create| {
+                let target = create
+                    .directory
+                    .as_ref()
+                    .map_or("workspace root", WorkspacePath::as_str);
+                (format!("New {} in {target}", create.kind.noun()), false)
+            })
+            .or_else(|| {
+                self.rename
+                    .clone()
+                    .map(|rename| (format!("Rename {}", rename.from.file_name()), true))
+            });
+        let name_form = name_edit.map(|(title, renaming)| {
             div()
                 .flex_none()
                 .p(px(shell.panel_padding))
@@ -495,12 +638,7 @@ impl Render for FilesPanel {
                 .gap(px(shell.gap))
                 .border_b_1()
                 .border_color(shell.border)
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(theme.text_muted)
-                        .child(format!("New {} in {target}", create.kind.noun())),
-                )
+                .child(div().truncate().text_color(theme.text_muted).child(title))
                 .child(self.name_field.clone())
                 .child(
                     div()
@@ -509,20 +647,28 @@ impl Render for FilesPanel {
                         .justify_end()
                         .gap(px(shell.gap))
                         .child(toggle("cancel-create", "Cancel", false, &theme).on_click(
-                            cx.listener(|this, _, window, cx| this.cancel_create(window, cx)),
+                            cx.listener(|this, _, window, cx| this.cancel_name_edit(window, cx)),
                         ))
-                        .child(toggle("confirm-create", "Create", true, &theme).on_click(
-                            cx.listener(|this, _, window, cx| this.confirm_create(window, cx)),
+                        .child(toggle("confirm-create", "Confirm", true, &theme).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                if renaming {
+                                    this.confirm_rename(window, cx);
+                                } else {
+                                    this.confirm_create(window, cx);
+                                }
+                            }),
                         )),
                 )
         });
         div()
+            .key_context("PicaFiles")
+            .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .flex_col()
             .child(toolbar)
             .children(context_menu)
-            .children(create_form)
+            .children(name_form)
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
@@ -658,6 +804,34 @@ mod tests {
         let listed = names(&tree);
         assert!(listed.contains(&("c.md".into(), 2)), "{listed:?}");
         assert!(listed.contains(&("new.md".into(), 1)), "{listed:?}");
+    }
+
+    #[test]
+    fn renaming_an_expanded_directory_rebases_all_expansion_state() {
+        let (_dir, mut session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let notes = tree.rows()[0].entry.path.clone();
+        tree.toggle(&notes, &session);
+        let deep = tree.rows()[1].entry.path.clone();
+        tree.toggle(&deep, &session);
+        let renamed = session.resolve("新 notes").expect("rename target");
+        session.rename(&notes, &renamed).expect("rename");
+
+        tree.path_renamed(&notes, &renamed, &session);
+        assert_eq!(
+            names(&tree),
+            [
+                ("新 notes".into(), 0),
+                ("deep".into(), 1),
+                ("c.md".into(), 2),
+                ("b.md".into(), 1),
+                ("a.md".into(), 0),
+            ]
+        );
+        assert!(tree.is_expanded(&renamed));
+        let deep = session.resolve("新 notes/deep").expect("new deep");
+        assert!(tree.is_expanded(&deep));
     }
 
     #[test]
