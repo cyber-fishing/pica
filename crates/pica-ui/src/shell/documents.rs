@@ -116,6 +116,8 @@ impl WorkbenchView {
             .update(cx, |files, cx| files.set_active(active, cx));
         open.outline
             .update(cx, |outline, cx| outline.set_document(active, cx));
+        open.problems
+            .update(cx, |problems, cx| problems.set_document(active, cx));
         open.find
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
         open.status

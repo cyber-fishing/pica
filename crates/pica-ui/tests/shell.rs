@@ -10,9 +10,10 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
+use pica_markdown::{CodeActionKind, DiagnosticCode};
 use pica_ui::keymap::Save;
 use pica_ui::sidebar::search::DEBOUNCE;
-use pica_ui::sidebar::{CreateKind, SearchRow, SidebarPanel};
+use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
 use pica_ui::{Theme, WorkbenchView};
 use pica_workspace::DocumentId;
 
@@ -195,6 +196,115 @@ fn the_outline_lists_headings_and_follows_edits(cx: &mut TestAppContext) {
         })
         .expect("editor");
     assert_eq!(head.get(), ALPHA.find("Beta").expect("Beta"));
+}
+
+#[gpui::test]
+fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let mut source = (0..100)
+        .map(|line| format!("Paragraph {line} 中文 🙂\r\n\r\n"))
+        .collect::<String>();
+    source.push_str("```rust\r\nfn main() {}\r\n");
+    std::fs::write(fx.dir.path().join("a.md"), &source).expect("problem source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Problems, window, cx)
+    });
+
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_eq!(row.diagnostic.code, DiagnosticCode::Vmd001);
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    assert_eq!(
+        problems.read_with(cx, |p, _| p.revision()),
+        Some(row.revision)
+    );
+    problems.update(cx, |p, cx| p.toggle_row(0, cx));
+    assert!(problems.read_with(cx, |p, _| p.is_expanded(0)));
+    problems.update(cx, |p, cx| p.click_row(0, cx));
+    cx.run_until_parked();
+
+    let selected = fx
+        .view
+        .read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|editor| editor.read(cx).selections(cx).primary().range())
+        })
+        .expect("editor");
+    assert_eq!(selected, row.diagnostic.span);
+    let scroll_top = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats().scroll_top)
+            .unwrap_or_default()
+    });
+    assert!(scroll_top > 500.0, "diagnostic was revealed: {scroll_top}");
+
+    insert(&fx, cx, doc, 0, "New 中文 🙂\r\n\r\n");
+    let refreshed = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_ne!(refreshed.revision, row.revision);
+    assert_ne!(refreshed.diagnostic.span, row.diagnostic.span);
+
+    let clean = open_doc(&fx, cx, "c.md");
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(clean, window, cx));
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+}
+
+#[gpui::test]
+fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n\r\nafter\r\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    let kinds = row
+        .diagnostic
+        .fixes
+        .iter()
+        .map(|action| action.kind)
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&CodeActionKind::CloseFenceAtBreak));
+    assert!(kinds.contains(&CodeActionKind::CloseFenceAtEnd));
+    assert!(kinds.contains(&CodeActionKind::DisableOpeningFence));
+
+    let revision = problems
+        .update(cx, |p, cx| p.apply_quickfix(0, 0, cx))
+        .expect("QuickFix");
+    assert_ne!(revision, row.revision);
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    assert_eq!(
+        text(&fx, cx, doc),
+        "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n```\r\n\r\nafter\r\n"
+    );
+    assert!(dirty(&fx, cx, doc));
+
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(text(&fx, cx, doc), source);
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    assert_eq!(
+        problems.read_with(cx, |p, _| p.rows()[0].diagnostic.code),
+        DiagnosticCode::Vmd001
+    );
+
+    let unchanged = text(&fx, cx, doc);
+    let error = problems
+        .update(cx, |p, cx| p.apply_quickfix(0, usize::MAX, cx))
+        .expect_err("unknown action");
+    assert_eq!(error, QuickFixError::ActionUnavailable);
+    assert_eq!(text(&fx, cx, doc), unchanged);
+    assert!(problems.read_with(cx, |p, _| p.error().is_some()));
 }
 
 #[gpui::test]

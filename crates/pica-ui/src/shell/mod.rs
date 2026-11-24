@@ -23,7 +23,8 @@ use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
 use crate::model::WorkspaceModel;
 use crate::sidebar::{
-    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, SearchEvent, SearchPanel, SidebarPanel,
+    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, SearchEvent,
+    SearchPanel, SidebarPanel,
 };
 
 pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
@@ -63,6 +64,7 @@ pub(crate) struct Open {
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
+    pub(crate) problems: Entity<ProblemsPanel>,
     pub(crate) search: Entity<SearchPanel>,
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
@@ -133,6 +135,7 @@ impl WorkbenchView {
         let model = cx.new(|_| WorkspaceModel::new(session));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
+        let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
@@ -148,6 +151,14 @@ impl WorkbenchView {
                 |this, _, event: &OutlineEvent, window, cx| {
                     let OutlineEvent::Jump(offset) = event;
                     this.select_in_active(*offset..*offset, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &problems,
+                window,
+                |this, _, event: &ProblemsEvent, window, cx| {
+                    let ProblemsEvent::Reveal(range) = event;
+                    this.select_in_active(range.clone(), window, cx);
                 },
             ),
             cx.subscribe_in(
@@ -170,6 +181,7 @@ impl WorkbenchView {
             panel: SidebarPanel::Files,
             files,
             outline,
+            problems,
             search,
             find,
             find_visible: false,
@@ -222,6 +234,12 @@ impl WorkbenchView {
     #[must_use]
     pub fn outline(&self) -> Option<&Entity<OutlinePanel>> {
         self.open.as_ref().map(|open| &open.outline)
+    }
+
+    /// The Problems panel.
+    #[must_use]
+    pub fn problems(&self) -> Option<&Entity<ProblemsPanel>> {
+        self.open.as_ref().map(|open| &open.problems)
     }
 
     /// The Search panel.

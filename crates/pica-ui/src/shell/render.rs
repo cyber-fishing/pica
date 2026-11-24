@@ -177,6 +177,7 @@ impl WorkbenchView {
             SidebarPanel::Files => open.files.clone().into_any_element(),
             SidebarPanel::Outline => open.outline.clone().into_any_element(),
             SidebarPanel::Search => open.search.clone().into_any_element(),
+            SidebarPanel::Problems => open.problems.clone().into_any_element(),
         };
         div()
             .w(px(shell.sidebar_width))
