@@ -1,0 +1,153 @@
+//! Local Markdown images load off the UI thread, replace their standalone
+//! source when ready, and reveal that source again for editing.
+
+#![allow(
+    clippy::expect_used,
+    reason = "clippy's allow-expect-in-tests covers `#[cfg(test)]` modules, not integration test crates"
+)]
+
+use gpui::{
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+    VisualTestContext, Window, px, size,
+};
+use pica_buffer::{BufferOffset, SelectionSet};
+use pica_editor::ProjectionPolicy;
+use pica_ui::{EditorView, Theme, WorkspaceModel};
+use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
+
+struct Root(Entity<EditorView>);
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::div().size_full().child(self.0.clone())
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    model: Entity<WorkspaceModel>,
+    doc: DocumentId,
+    view: Entity<EditorView>,
+}
+
+fn fixture<'a>(
+    cx: &'a mut TestAppContext,
+    markdown: &str,
+    image: Option<(&str, u32, u32)>,
+) -> (Fixture, &'a mut VisualTestContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("doc.md"), markdown).expect("write sample");
+    if let Some((name, width, height)) = image {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("image parent")).expect("image directory");
+        let pixels = image::ImageBuffer::from_pixel(width, height, image::Rgba([20, 80, 200, 255]));
+        image::DynamicImage::ImageRgba8(pixels)
+            .save(path)
+            .expect("PNG");
+    }
+    let mut session =
+        WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+    let path = session.resolve("doc.md").expect("resolve");
+    let doc = session.open_document(&path).expect("open");
+    cx.update(|cx| Theme::light().install(cx));
+    let model = cx.new(|_| WorkspaceModel::new(session));
+    let mut view = None;
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        view = Some(opened.clone());
+        Root(opened)
+    });
+    visual.simulate_resize(size(px(800.0), px(600.0)));
+    let view = view.expect("view was created");
+    (
+        Fixture {
+            _dir: dir,
+            model,
+            doc,
+            view,
+        },
+        visual,
+    )
+}
+
+fn block_height(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> f32 {
+    let pane = fx.view.read_with(cx, |view, _| view.pane_id());
+    fx.model.read_with(cx, |model, _| {
+        let heights = model
+            .document(fx.doc)
+            .and_then(|d| d.pane(pane))
+            .map(|pane| pane.heights().clone())
+            .expect("pane");
+        let index = heights
+            .block_at_offset(BufferOffset::new(offset))
+            .expect("block");
+        heights.get(index).expect("height").height.get()
+    })
+}
+
+fn caret_at(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) {
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(offset)), cx);
+    });
+}
+
+fn bounds_x(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> Option<f32> {
+    fx.view.read_with(cx, |view, _| {
+        view.caret_bounds(BufferOffset::new(offset))
+            .map(|bounds| f32::from(bounds.origin.x))
+    })
+}
+
+#[gpui::test]
+fn a_local_image_loads_async_and_its_source_can_be_revealed(cx: &mut TestAppContext) {
+    let text = "intro\n\n![diagram](images/pic.png)\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture(cx, text, Some(("images/pic.png", 40, 20)));
+    cx.run_until_parked();
+
+    assert_eq!(bounds_x(&fx, cx, at + 3), None, "the source is replaced");
+    let expected = 20.0 + Theme::light().block_spacing;
+    let height = block_height(&fx, cx, at);
+    assert!((height - expected).abs() < 0.5, "{height} vs {expected}");
+
+    caret_at(&fx, cx, at + 3);
+    cx.run_until_parked();
+    assert!(bounds_x(&fx, cx, at + 3).is_some(), "source is editable");
+    assert!(block_height(&fx, cx, at) > height);
+}
+
+#[gpui::test]
+fn a_percent_encoded_cjk_path_loads(cx: &mut TestAppContext) {
+    let text = "intro\n\n![封面](图片/封面%20图.png)\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture(cx, text, Some(("图片/封面 图.png", 12, 8)));
+    cx.run_until_parked();
+    assert_eq!(bounds_x(&fx, cx, at + 2), None);
+    assert!((block_height(&fx, cx, at) - 8.0 - Theme::light().block_spacing).abs() < 0.5);
+}
+
+#[gpui::test]
+fn missing_remote_and_escaping_images_keep_their_alt_text(cx: &mut TestAppContext) {
+    for destination in ["missing.png", "https://example.com/a.png", "../outside.png"] {
+        let text = format!("intro\n\n![fallback]({destination})\n");
+        let at = "intro\n\n".len();
+        let (fx, cx) = fixture(cx, &text, None);
+        cx.run_until_parked();
+        assert!(
+            bounds_x(&fx, cx, at + 3).is_some(),
+            "{destination} must leave its Markdown projection visible"
+        );
+    }
+}
+
+#[gpui::test]
+fn source_mode_never_replaces_an_image(cx: &mut TestAppContext) {
+    let text = "intro\n\n![diagram](images/pic.png)\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture(cx, text, Some(("images/pic.png", 40, 20)));
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx);
+    });
+    cx.run_until_parked();
+    assert!(bounds_x(&fx, cx, at + 3).is_some());
+}

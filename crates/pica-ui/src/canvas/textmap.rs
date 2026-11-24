@@ -112,10 +112,16 @@ impl TextMap {
         if offset <= segment.buffer.start {
             return ShapedIndex(segment.shaped.start);
         }
+        // A replaced piece (CRLF shown as LF, or a formula shown as its
+        // atomic placeholder) has no interior positions. In particular, a
+        // replacement may be longer than its source: always snap its interior
+        // and end to the replacement's end instead of walking into it by the
+        // source byte length.
+        if !segment.same_length() {
+            return ShapedIndex(segment.shaped.end);
+        }
         let inside = offset - segment.buffer.start;
-        // Pieces of unequal length (a CRLF shown as one `\n`) have no interior
-        // positions; the clamp snaps them to the far end.
-        ShapedIndex((segment.shaped.start + inside).min(segment.shaped.end))
+        ShapedIndex(segment.shaped.start + inside)
     }
 
     /// Maps a shaped position to the buffer. At a seam where a fold was cut

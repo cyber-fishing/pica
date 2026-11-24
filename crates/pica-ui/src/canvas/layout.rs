@@ -17,6 +17,7 @@ use crate::canvas::style::Surface;
 use crate::canvas::textmap::{BlockOffset, ShapedIndex, TextMap};
 use crate::math::inline::Placeholder;
 use crate::math::{MathImage, MathKey};
+use crate::media::{MediaImage, MediaKey};
 use pica_buffer::{Bias, BufferOffset};
 
 /// One hard line of a leaf, shaped and wrapped.
@@ -71,6 +72,20 @@ pub struct MathBox {
     pub h: f32,
 }
 
+/// A decoded local Markdown image placed in a leaf, in block-local coordinates.
+pub struct MediaBox {
+    /// The image to paint.
+    pub image: Arc<MediaImage>,
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Painted width.
+    pub w: f32,
+    /// Painted height.
+    pub h: f32,
+}
+
 /// What a block's layout assumed about one formula; when it no longer holds
 /// the layout is stale.
 pub struct MathDep {
@@ -82,6 +97,18 @@ pub struct MathDep {
     /// The formula.
     pub key: MathKey,
     /// Whether the layout is waiting for the render of `key`.
+    pub pending: bool,
+}
+
+/// What a block's layout assumed about one local image.
+pub struct MediaDep {
+    /// The image's Markdown range relative to the top-level block.
+    pub range: Range<BlockOffset>,
+    /// Whether the layout showed its source because of a selection.
+    pub revealed: bool,
+    /// The local image key.
+    pub key: MediaKey,
+    /// Whether the layout is waiting for this load.
     pub pending: bool,
 }
 
@@ -111,6 +138,8 @@ pub struct LeafLayout {
     pub map: TextMap,
     /// The typeset formulas painted over this leaf.
     pub math: Vec<MathBox>,
+    /// The local Markdown images painted in this leaf.
+    pub media: Vec<MediaBox>,
     /// The grid of a table shown rendered; the leaf has no rows then.
     pub grid: Option<Grid>,
     /// What a table's layout assumed about the selection.
@@ -293,13 +322,15 @@ pub struct BlockLayout {
     pub range: Range<BlockOffset>,
     /// The formulas the layout depends on.
     pub math: Vec<MathDep>,
+    /// The local Markdown images the layout depends on.
+    pub media: Vec<MediaDep>,
 }
 
 impl BlockLayout {
     /// Whether the layout still matches what it was made for: the same
-    /// formulas and tables are revealed by `reveal` (the selections) and the
-    /// formula images were made for the same display scale. `origin` is where
-    /// the block starts.
+    /// formulas, local images and tables are revealed by `reveal` (the
+    /// selections), and async formula images use the current display scale. `origin`
+    /// is where the block starts.
     #[must_use]
     pub fn is_current(
         &self,
@@ -312,7 +343,12 @@ impl BlockLayout {
             dep.key.scale_bits == scale_bits
                 && crate::math::source::touched(reveal, &range) == dep.revealed
         });
+        let media = self.media.iter().all(|dep| {
+            let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
+            crate::math::source::touched(reveal, &range) == dep.revealed
+        });
         formulas
+            && media
             && self
                 .leaves
                 .iter()
@@ -327,6 +363,12 @@ impl BlockLayout {
     #[must_use]
     pub fn waits_on(&self, key: &MathKey) -> bool {
         self.math.iter().any(|dep| dep.pending && dep.key == *key)
+    }
+
+    /// Whether the layout is waiting for the local image load of `key`.
+    #[must_use]
+    pub fn waits_on_media(&self, key: &MediaKey) -> bool {
+        self.media.iter().any(|dep| dep.pending && dep.key == *key)
     }
 
     /// The leaf that owns `offset`, falling back to the first or last leaf.

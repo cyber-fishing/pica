@@ -18,7 +18,7 @@ ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
 ratex-types.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 resvg.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true

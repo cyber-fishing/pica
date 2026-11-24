@@ -41,9 +41,9 @@ pica/
 - **工作区**：路径沙箱、`.gitignore` 文件树、跨文件搜索、原子保存、磁盘改动核对。
 - **MCP Server（Headless）**：`pica mcp --workspace <目录> [--mode read-only|review-required|auto-apply]`，文档读写、大纲、按节编辑、诊断与 QuickFix、表格编辑；所有写操作要求 `expected_revision`。
 - **导出**：`pica export <文件> --to <格式>`，CST → Pandoc JSON AST → pandoc（html / docx / epub / odt / rtf / latex / typst / plain / markdown；pdf 需本机有排版引擎）。
-- **桌面应用**：直绘编辑画布（Live / 源码两种模式）、键盘与输入法、文件树 / 大纲 / 搜索侧栏、标签页、查找栏、状态栏、原生公式渲染（块级与行内）、表格网格渲染（光标移入时切回源码编辑）。
+- **桌面应用**：直绘编辑画布（Live / 源码两种模式）、键盘与输入法、文件树 / 大纲 / 搜索侧栏、标签页、查找栏、状态栏、原生公式渲染（块级与行内）、表格网格渲染（光标移入时切回源码编辑）、工作区内独立本地图片预览（PNG / JPEG / GIF / WebP）。
 
-尚未实现（见下方里程碑 M5 及各设计文档）：Live-Attached MCP 与审阅界面、单元格内直接编辑的 2D 表格、Mermaid 与图片预览、代码高亮、双链 / Frontmatter 索引、崩溃恢复、i18n、Windows / Linux 验证、安装包签名与公证。
+尚未实现（见下方里程碑 M5 及各设计文档）：Live-Attached MCP 与审阅界面、单元格内直接编辑的 2D 表格、Mermaid、行内与远程图片预览、托管资源、代码高亮、双链 / Frontmatter 索引、崩溃恢复、i18n、Windows / Linux 验证、安装包签名与公证。
 
 ## 构建与运行
 

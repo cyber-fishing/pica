@@ -295,6 +295,20 @@ fn a_caret_blink_still_costs_no_layout_with_formulas_on_screen(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn an_inline_formula_placeholder_never_wraps_internally(cx: &mut TestAppContext) {
+    let text = "中文前缀 $3\\times5=15$ 后缀\n";
+    let (fx, cx) = fixture(cx, text);
+    cx.simulate_resize(size(px(180.0), px(300.0)));
+    cx.run_until_parked();
+    let start = text.find("$3").expect("formula");
+    let end = start + "$3\\times5=15$".len();
+    let (Some(from), Some(to)) = (bounds_x_y(&fx, cx, start), bounds_x_y(&fx, cx, end)) else {
+        panic!("both formula boundaries are laid out");
+    };
+    assert_eq!(from.1, to.1, "the atomic box stays on one visual line");
+}
+
+#[gpui::test]
 fn an_inline_formula_takes_its_images_width_and_the_caret_skips_it(cx: &mut TestAppContext) {
     let text = "Euler $e^{i\\pi}$ end\n";
     let (fx, cx) = fixture(cx, text);

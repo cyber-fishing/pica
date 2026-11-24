@@ -33,5 +33,5 @@ pub(crate) use frame::{clamp_anchor, compute, scroll_by};
 pub(crate) use hit_test::{
     caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
 };
-pub(crate) use layout::MathDep;
+pub(crate) use layout::{MathDep, MediaDep};
 pub(crate) use textmap::LeafText;

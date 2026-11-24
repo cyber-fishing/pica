@@ -18,6 +18,7 @@ use crate::canvas::{
     PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block, scroll_by,
 };
 use crate::math::MathContext;
+use crate::media::MediaContext;
 use crate::theme::Theme;
 
 /// How many times a reveal re-resolves the frame while it homes in.
@@ -72,6 +73,7 @@ struct LayoutSource<'a> {
     width_bits: u32,
     theme_epoch: u64,
     scale_bits: u32,
+    document_path: Arc<str>,
 }
 
 /// The inputs of one frame's layout that do not change while measuring.
@@ -127,6 +129,7 @@ impl EditorView {
         let (blocks, scroll_top) = resolved;
         self.cache.end_frame();
         self.spawn_math(cx);
+        self.spawn_media(cx);
         let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
         let after = self.cache.stats();
         self.stats = FrameStats {
@@ -202,7 +205,10 @@ impl EditorView {
         self.sync_map(cx);
         let theme = Theme::current(cx);
         let model = self.model.clone();
-        let document = model.read(cx).document(self.doc)?;
+        let model = model.read(cx);
+        let document = model.document(self.doc)?;
+        let document_path = model.session().document_path(self.doc)?;
+        let root = model.session().root();
         let map = self.map.as_ref()?;
         let reveal: Vec<Range<BufferOffset>> = document
             .pane(self.pane)
@@ -220,6 +226,12 @@ impl EditorView {
                     reveal: &reveal,
                     scale,
                 },
+                media: MediaContext {
+                    store: &self.media,
+                    reveal: &reveal,
+                    root,
+                    document: document_path.as_str(),
+                },
                 syntax: document.syntax(),
             },
             text: document.text(),
@@ -228,6 +240,7 @@ impl EditorView {
             width_bits: width.to_bits(),
             theme_epoch: theme.epoch,
             scale_bits: scale.to_bits(),
+            document_path: Arc::from(document_path.as_str()),
         };
         let last = index + 1 == document.syntax().top_level_count();
         layout_visible(&mut self.cache, &source, index, last)
@@ -364,11 +377,18 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Pass {
         let model = self.model.clone();
+        let model = model.read(cx);
         let epoch = self.width_epoch;
-        let document = model.read(cx).document(self.doc);
-        let Some((document, pane)) = document.and_then(|d| Some((d, d.pane(self.pane)?))) else {
+        let Some((document, pane)) = model
+            .document(self.doc)
+            .and_then(|d| Some((d, d.pane(self.pane)?)))
+        else {
             return Pass::empty();
         };
+        let Some(document_path) = model.session().document_path(self.doc) else {
+            return Pass::empty();
+        };
+        let root = model.session().root();
         let Some(map) = self.map.as_ref() else {
             return Pass::empty();
         };
@@ -389,6 +409,12 @@ impl EditorView {
                     reveal: &reveal,
                     scale,
                 },
+                media: MediaContext {
+                    store: &self.media,
+                    reveal: &reveal,
+                    root,
+                    document: document_path.as_str(),
+                },
                 syntax: document.syntax(),
             },
             text: document.text(),
@@ -397,6 +423,7 @@ impl EditorView {
             width_bits: metrics.width.to_bits(),
             theme_epoch: metrics.theme_epoch,
             scale_bits: scale.to_bits(),
+            document_path: Arc::from(document_path.as_str()),
         };
         let block_count = document.syntax().top_level_count();
         let mut blocks = Vec::with_capacity(frame.blocks.len());
@@ -510,6 +537,7 @@ fn layout_visible(
         theme_epoch: source.theme_epoch,
         fold_state: fold_state(source.map, &range, last),
         reference_epoch: source.syntax.reference_epoch(),
+        document_path: Arc::clone(&source.document_path),
     };
     let reveal = source.build.math.reveal;
     let current = |layout: &BlockLayout| layout.is_current(range.start, reveal, source.scale_bits);
@@ -529,6 +557,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         leaves: Vec::new(),
         range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
         math: Vec::new(),
+        media: Vec::new(),
     }
 }
 

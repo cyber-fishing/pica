@@ -3,9 +3,10 @@
 //! The shaper only knows characters, so a formula is hosted by a *placeholder*:
 //! a run of `.` characters wide enough for the image, painted fully
 //! transparent. `.` is a word character, so the shaper never wraps inside the
-//! run, and the placeholder is one piece of the text map: the caret skips the
-//! whole `$...$` in the buffer as one unit. The image is painted over the
-//! reserved room afterwards.
+//! run. The whole replacement is an atomic text-map segment: its source end
+//! maps to the placeholder end even when the placeholder is longer than the
+//! `$...$` source. The caret skips the formula as one unit, and the image is
+//! painted over the reserved room after the text.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -20,6 +21,9 @@ use super::store::{MathImage, MathKey};
 use super::{MathContext, Slot};
 use crate::canvas::{BlockOffset, ShapedIndex};
 use crate::canvas::{LeafText, MathDep};
+
+/// The word character used to reserve an atomic box without internal wraps.
+pub(crate) const PLACEHOLDER: char = '.';
 
 /// The most placeholder characters one formula may take.
 const MAX_PLACEHOLDER: usize = 512;
@@ -139,7 +143,10 @@ impl<'a> Substituted<'a> {
             .map(|formula| {
                 let count = (formula.image.width / unit.max(0.5)).ceil();
                 let count = (count as usize).clamp(1, MAX_PLACEHOLDER);
-                (formula.buffer.clone(), ".".repeat(count))
+                (
+                    formula.buffer.clone(),
+                    PLACEHOLDER.to_string().repeat(count),
+                )
             })
             .collect();
         Self { inner, pieces }
@@ -182,4 +189,65 @@ pub fn placeholders(
             image: Arc::clone(&formula.image),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::RenderImage;
+    use image::{Frame, RgbaImage};
+    use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+    use pica_markdown::{DialectFlags, SyntaxTree};
+
+    use super::*;
+
+    fn formula(found: &super::super::source::InlineMath) -> Formula {
+        let image = Arc::new(MathImage {
+            image: Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(1, 1))])),
+            width: 30.0,
+            height: 16.0,
+            baseline: 12.0,
+        });
+        Formula {
+            runs: found.runs.clone(),
+            buffer: found.range.clone(),
+            image,
+        }
+    }
+
+    #[test]
+    fn cjk_adjacent_formulas_have_exactly_matching_placeholder_spans() {
+        let text = Rope::from(
+            "数字 3 先成为 $F.val=3$，得到$3\\times5=15$，再计算$15+4=19$，得到 $E.val=19$，最后 $L.val=19$。🙂\n",
+        );
+        let tree = SyntaxTree::parse(&text, DialectFlags::pica());
+        let map = DisplayMap::build(&text, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let block = present_block(&text, &tree, &map, 0).expect("paragraph");
+        let leaf = &block.leaves[0];
+        let formulas: Vec<_> = inline_formulas(&text, &leaf.runs)
+            .iter()
+            .map(formula)
+            .collect();
+        assert_eq!(formulas.len(), 5);
+        let runs = replace_runs(&leaf.runs, &formulas);
+        let source = Substituted::new(&text, &formulas, 5.0);
+        let shaped = LeafText::build(
+            &source,
+            BufferOffset::ZERO,
+            leaf.content_range.start,
+            &runs,
+            None,
+        );
+        let rooms = placeholders(&shaped, BufferOffset::ZERO, &formulas);
+        for room in &rooms {
+            let text = &shaped.text[room.range.start.get()..room.range.end.get()];
+            assert!(!text.is_empty());
+            assert!(text.chars().all(|ch| ch == PLACEHOLDER), "{text:?}");
+            assert!(
+                shaped.spans.iter().any(|span| span.range == room.range),
+                "placeholder {:?} has no exact style span in {:?}",
+                room.range,
+                shaped.spans
+            );
+        }
+    }
 }

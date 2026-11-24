@@ -204,6 +204,23 @@ fn paint_leaf_text(
             line.paint(at, px(*line_height), window, cx).ok();
         }
     }
+    let height = f32::from(frame.bounds.size.height);
+    for row in &leaf.rows {
+        let top = dy + leaf.text_top + row.top;
+        if top + row.height < 0.0 || top > height {
+            continue;
+        }
+        let at = point(origin.x + px(dx + leaf.text_left), origin.y + px(top));
+        let line_height = px(row.line_height);
+        row.line
+            .paint_background(at, line_height, TextAlign::Left, None, window, cx)
+            .ok();
+        row.line
+            .paint(at, line_height, TextAlign::Left, None, window, cx)
+            .ok();
+    }
+    // Atomic images cover their reserved room after the text, so adjacent
+    // glyphs cannot paint over a formula at a run boundary.
     for math in &leaf.math {
         let bounds = Bounds::new(
             point(origin.x + px(dx + math.x), origin.y + px(dy + math.y)),
@@ -219,19 +236,19 @@ fn paint_leaf_text(
             )
             .ok();
     }
-    let height = f32::from(frame.bounds.size.height);
-    for row in &leaf.rows {
-        let top = dy + leaf.text_top + row.top;
-        if top + row.height < 0.0 || top > height {
-            continue;
-        }
-        let at = point(origin.x + px(dx + leaf.text_left), origin.y + px(top));
-        let line_height = px(row.line_height);
-        row.line
-            .paint_background(at, line_height, TextAlign::Left, None, window, cx)
-            .ok();
-        row.line
-            .paint(at, line_height, TextAlign::Left, None, window, cx)
+    for media in &leaf.media {
+        let bounds = Bounds::new(
+            point(origin.x + px(dx + media.x), origin.y + px(dy + media.y)),
+            size(px(media.w), px(media.h)),
+        );
+        window
+            .paint_image(
+                bounds,
+                Corners::default(),
+                Arc::clone(&media.image.image),
+                0,
+                false,
+            )
             .ok();
     }
 }

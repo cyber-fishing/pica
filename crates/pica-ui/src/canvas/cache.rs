@@ -24,6 +24,8 @@ pub struct LayoutKey {
     /// The reference epoch of the syntax tree: reference-style links resolve
     /// against definitions outside the block.
     pub reference_epoch: u64,
+    /// The document path that relative media destinations resolve against.
+    pub document_path: Arc<str>,
 }
 
 impl PartialEq for LayoutKey {
@@ -33,6 +35,7 @@ impl PartialEq for LayoutKey {
             && self.theme_epoch == other.theme_epoch
             && self.fold_state == other.fold_state
             && self.reference_epoch == other.reference_epoch
+            && self.document_path == other.document_path
     }
 }
 
@@ -45,6 +48,7 @@ impl Hash for LayoutKey {
         self.theme_epoch.hash(state);
         self.fold_state.hash(state);
         self.reference_epoch.hash(state);
+        self.document_path.hash(state);
     }
 }
 
@@ -183,6 +187,7 @@ mod tests {
             theme_epoch: 1,
             fold_state: 7,
             reference_epoch: 0,
+            document_path: Arc::from("doc.md"),
         }
     }
 
@@ -228,6 +233,10 @@ mod tests {
                 reference_epoch: 1,
                 ..base.clone()
             },
+            LayoutKey {
+                document_path: Arc::from("renamed.md"),
+                ..base.clone()
+            },
         ];
         let mut cache = BlockLayoutCache::new();
         cache.begin_frame();
@@ -235,8 +244,8 @@ mod tests {
         for variant in variants {
             cache.get_or_insert_with(variant, || 0);
         }
-        assert_eq!(cache.stats(), CacheStats { hits: 0, misses: 5 });
-        assert_eq!(cache.len(), 5);
+        assert_eq!(cache.stats(), CacheStats { hits: 0, misses: 6 });
+        assert_eq!(cache.len(), 6);
     }
 
     #[test]
