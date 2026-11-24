@@ -5,6 +5,7 @@
 //! See `docs/architecture.zh-CN.md` §3, §6, §7 and §8.3. This crate must never
 //! depend on `gpui`.
 
+pub mod commands;
 mod display_map;
 mod find;
 mod height;
