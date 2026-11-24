@@ -17,6 +17,7 @@ mod paint;
 mod shape;
 mod style;
 mod textmap;
+mod tracking;
 
 pub use cache::{BlockLayoutCache, CacheStats, LayoutKey};
 pub use element::{EditorCanvasElement, ScrollbarGeometry};

@@ -70,6 +70,8 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
     set_field(&panel, cx, |p| p.font_size().clone(), "20");
     set_field(&panel, cx, |p| p.line_height().clone(), "1.8");
     set_field(&panel, cx, |p| p.paragraph_spacing().clone(), "12");
+    set_field(&panel, cx, |p| p.leaf_spacing().clone(), "7");
+    set_field(&panel, cx, |p| p.letter_spacing().clone(), "1.5");
     assert!(panel.update(cx, |panel, cx| panel.save(cx)));
     let manager = view.read_with(cx, |view, _| view.settings_manager().clone());
     let committed = manager.read_with(cx, |manager, _| manager.settings().clone());
@@ -77,6 +79,8 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
     assert_eq!(committed.typography.font_size, 20.0);
     assert_eq!(committed.typography.line_height, 1.8);
     assert_eq!(committed.typography.paragraph_spacing, 12.0);
+    assert_eq!(committed.typography.leaf_spacing, 7.0);
+    assert_eq!(committed.typography.letter_spacing, 1.5);
     assert_eq!(
         SettingsStore::load(&path).settings().clone(),
         committed.clone()
@@ -89,6 +93,8 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
     assert_eq!(theme.base_font_size, 20.0);
     assert_eq!(theme.line_height_ratio, 1.8);
     assert_eq!(theme.block_spacing, 12.0);
+    assert_eq!(theme.leaf_spacing, 7.0);
+    assert_eq!(theme.letter_spacing, 1.5);
     assert_eq!(
         panel.read_with(cx, |p, _| p.status().map(str::to_owned)),
         Some("Saved".to_owned())
@@ -148,6 +154,17 @@ fn invalid_settings_and_atomic_failures_never_replace_the_committed_value(cx: &m
     );
     assert!(!path.exists());
 
+    set_field(&panel, cx, |p| p.font_size().clone(), "20");
+    set_field(&panel, cx, |p| p.letter_spacing().clone(), "-0.1");
+    assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
+    assert!(
+        panel
+            .read_with(cx, |p, _| p.error().map(str::to_owned).unwrap_or_default())
+            .contains("typography.letter_spacing")
+    );
+    assert!(!path.exists());
+
+    set_field(&panel, cx, |p| p.letter_spacing().clone(), "1");
     set_field(&panel, cx, |p| p.font_size().clone(), "not a number");
     assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
     assert!(
@@ -199,6 +216,8 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     second_panel.update(cx, |panel, cx| panel.set_theme(ThemeSetting::Dark, cx));
     set_field(&second_panel, cx, |p| p.font_size().clone(), "19");
     set_field(&second_panel, cx, |p| p.line_height().clone(), "1.9");
+    set_field(&second_panel, cx, |p| p.leaf_spacing().clone(), "8");
+    set_field(&second_panel, cx, |p| p.letter_spacing().clone(), "2");
     assert!(second_panel.update(cx, |panel, cx| panel.save(cx)));
     assert_eq!(
         first_panel.read_with(cx, |p, _| p.draft_theme()),
@@ -211,6 +230,14 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     assert_eq!(
         field_text(&first_panel, cx, |p| p.line_height().clone()),
         "1.9"
+    );
+    assert_eq!(
+        field_text(&first_panel, cx, |p| p.leaf_spacing().clone()),
+        "8"
+    );
+    assert_eq!(
+        field_text(&first_panel, cx, |p| p.letter_spacing().clone()),
+        "2"
     );
     assert_eq!(
         first_manager.read_with(cx, |m, _| m.settings().typography.font_size),

@@ -146,6 +146,8 @@ fn apply_theme(settings: &Settings, cx: &mut App) {
     theme.base_font_size = settings.typography.font_size;
     theme.line_height_ratio = settings.typography.line_height;
     theme.block_spacing = settings.typography.paragraph_spacing;
+    theme.leaf_spacing = settings.typography.leaf_spacing;
+    theme.letter_spacing = settings.typography.letter_spacing;
     theme.install(cx);
     cx.set_global(choice);
 }
