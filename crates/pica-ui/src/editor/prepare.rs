@@ -1,0 +1,451 @@
+//! Preparing a frame: the visible blocks, their shaped layouts, measured
+//! heights written back, and the selection and caret geometry.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Bounds, Context, Pixels, Window};
+use pica_buffer::{BufferOffset, Rope};
+use pica_editor::{DisplayMap, HeightState, ProjectionPolicy, ScrollAnchor, present_block};
+use pica_markdown::SyntaxTree;
+
+use super::{EditorView, LayoutSignature};
+use crate::canvas::{
+    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
+    PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block,
+};
+use crate::theme::Theme;
+
+/// How many times a frame re-resolves after measured heights moved blocks.
+const MEASURE_PASSES: usize = 4;
+
+/// Counters of the last prepared frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameStats {
+    /// Blocks that were laid out (shaped) because the cache missed.
+    pub layouts: u64,
+    /// Blocks served from the layout cache.
+    pub cache_hits: u64,
+    /// Visible blocks.
+    pub visible_blocks: usize,
+    /// The scroll position of the frame.
+    pub scroll_top: f32,
+    /// `true` when the previous frame's geometry was reused (a caret blink).
+    pub reused: bool,
+    /// Time spent preparing the frame.
+    pub elapsed: Duration,
+}
+
+/// One pass over the visible blocks.
+struct Pass {
+    blocks: Vec<PlacedBlock>,
+    scroll_top: f32,
+    /// `(block, height)` pairs whose stored height is missing or wrong.
+    updates: Vec<(usize, f32)>,
+    /// The anchor, when it had to move into the scrollable range.
+    clamped: Option<ScrollAnchor>,
+}
+
+impl Pass {
+    fn empty() -> Self {
+        Self {
+            blocks: Vec::new(),
+            scroll_top: 0.0,
+            updates: Vec::new(),
+            clamped: None,
+        }
+    }
+}
+
+/// What laying a block out reads: the document, the map and the shaper.
+struct LayoutSource<'a> {
+    build: BuildContext<'a>,
+    text: &'a Rope,
+    syntax: &'a SyntaxTree,
+    map: &'a DisplayMap,
+    width_bits: u32,
+    theme_epoch: u64,
+}
+
+/// The inputs of one frame's layout that do not change while measuring.
+struct Metrics {
+    width: f32,
+    content_left: f32,
+    padding_top: f32,
+    viewport: f32,
+    mode: Mode,
+    theme_epoch: u64,
+}
+
+impl EditorView {
+    /// Resolves the frame for `bounds`: reuses the last one when only the
+    /// caret changed, otherwise recomputes the visible blocks.
+    pub(crate) fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Arc<PreparedFrame> {
+        let started = Instant::now();
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty.is_caret_only()
+            && let Some(previous) = &self.prepared
+            && previous.bounds == bounds
+        {
+            self.stats = FrameStats {
+                reused: true,
+                visible_blocks: previous.blocks.len(),
+                scroll_top: previous.scroll_top,
+                elapsed: started.elapsed(),
+                ..FrameStats::default()
+            };
+            return Arc::clone(previous);
+        }
+        let theme = Theme::current(cx);
+        let metrics = self.metrics(&theme, bounds, cx);
+        if self.map.is_none() || dirty.needs_display_map() {
+            self.rebuild_map(cx);
+        }
+        let before = self.cache.stats();
+        self.cache.begin_frame();
+        let (blocks, scroll_top) = self.resolve_blocks(&theme, &metrics, window, cx);
+        self.cache.end_frame();
+        let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
+        let after = self.cache.stats();
+        self.stats = FrameStats {
+            layouts: after.misses - before.misses,
+            cache_hits: after.hits - before.hits,
+            visible_blocks: frame.blocks.len(),
+            scroll_top: frame.scroll_top,
+            reused: false,
+            elapsed: started.elapsed(),
+        };
+        self.prepared = Some(Arc::clone(&frame));
+        frame
+    }
+
+    /// The layout-wide numbers for `bounds`; a change of width, theme or
+    /// projection starts a new width epoch and marks measured heights stale.
+    fn metrics(
+        &mut self,
+        theme: &Theme,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Metrics {
+        let full = f32::from(bounds.size.width);
+        let width =
+            (full - 2.0 * theme.page_margin).clamp(120.0, theme.column_max_width.max(120.0));
+        let policy = self.projection(cx);
+        let signature = LayoutSignature {
+            width_bits: width.to_bits(),
+            theme_epoch: theme.epoch,
+            policy,
+        };
+        if self.signature != Some(signature) {
+            self.signature = Some(signature);
+            self.width_epoch += 1;
+            let (doc, pane, epoch) = (self.doc, self.pane, self.width_epoch);
+            self.model.update(cx, |model, _| {
+                model.update_pane(doc, pane, |state| state.mark_heights_stale_except(epoch));
+            });
+        }
+        let padding_top = if policy == ProjectionPolicy::RawSource {
+            0.0
+        } else {
+            theme.page_padding_y
+        };
+        Metrics {
+            width,
+            content_left: ((full - width) / 2.0).max(0.0),
+            padding_top,
+            viewport: (f32::from(bounds.size.height) - padding_top).max(0.0),
+            mode: Mode::of(policy),
+            theme_epoch: theme.epoch,
+        }
+    }
+
+    /// Rebuilds the display map from the document, the projection and the
+    /// selections (the reveal set), reusing unchanged blocks of the old map.
+    fn rebuild_map(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.model.read(cx).document(self.doc) else {
+            return;
+        };
+        let Some(pane) = document.pane(self.pane) else {
+            return;
+        };
+        let reveal: Vec<Range<BufferOffset>> =
+            pane.selections().iter().map(|s| s.range()).collect();
+        let map = DisplayMap::build(
+            document.text(),
+            document.syntax(),
+            pane.projection(),
+            &reveal,
+            self.map.as_ref(),
+        );
+        self.map = Some(map);
+    }
+
+    /// Lays out the visible blocks, writes measured heights back and repeats
+    /// until the heights hold still; returns the blocks and the scroll top.
+    fn resolve_blocks(
+        &mut self,
+        theme: &Theme,
+        metrics: &Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<PlacedBlock>, f32) {
+        let mut result = (Vec::new(), 0.0);
+        for pass in 0..=MEASURE_PASSES {
+            let Pass {
+                blocks,
+                scroll_top,
+                updates,
+                clamped,
+            } = self.layout_pass(theme, metrics, window, cx);
+            result = (blocks, scroll_top);
+            if updates.is_empty() && clamped.is_none() {
+                break;
+            }
+            let (doc, pane, epoch) = (self.doc, self.pane, self.width_epoch);
+            self.model.update(cx, |model, _| {
+                model.update_pane(doc, pane, |state| {
+                    for (index, height) in updates {
+                        state.set_block_measured(index, pica_editor::Pixels::new(height), epoch);
+                    }
+                    if let Some(anchor) = clamped {
+                        state.set_scroll_anchor(anchor);
+                    }
+                });
+            });
+            if pass == MEASURE_PASSES {
+                // Still moving after the last pass: finish on the next frame.
+                self.dirty |= super::DirtyFlags::SCROLL;
+                cx.notify();
+            }
+        }
+        result
+    }
+
+    /// One pass: the frame for the current heights, every visible block laid
+    /// out, and the heights that differ from the stored ones.
+    fn layout_pass(
+        &mut self,
+        theme: &Theme,
+        metrics: &Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Pass {
+        let model = self.model.clone();
+        let epoch = self.width_epoch;
+        let document = model.read(cx).document(self.doc);
+        let Some((document, pane)) = document.and_then(|d| Some((d, d.pane(self.pane)?))) else {
+            return Pass::empty();
+        };
+        let Some(map) = self.map.as_ref() else {
+            return Pass::empty();
+        };
+        let anchor = pane.scroll_anchor();
+        let clamped = clamp_anchor(pane.heights(), anchor, metrics.viewport);
+        let frame = compute(pane.heights(), clamped, metrics.viewport);
+        let source = LayoutSource {
+            build: BuildContext {
+                theme,
+                text_system: window.text_system(),
+                width: metrics.width,
+                mode: metrics.mode,
+            },
+            text: document.text(),
+            syntax: document.syntax(),
+            map,
+            width_bits: metrics.width.to_bits(),
+            theme_epoch: metrics.theme_epoch,
+        };
+        let block_count = document.syntax().top_level_count();
+        let mut blocks = Vec::with_capacity(frame.blocks.len());
+        let mut updates = Vec::new();
+        for visible in &frame.blocks {
+            let last = visible.index + 1 == block_count;
+            let Some((origin, layout)) =
+                layout_visible(&mut self.cache, &source, visible.index, last)
+            else {
+                continue;
+            };
+            let stale = pane.heights().get(visible.index).is_none_or(|block| {
+                block.state != HeightState::Measured
+                    || block.width_epoch != epoch
+                    || (block.height.get() - layout.height).abs() > 0.01
+            });
+            if stale {
+                updates.push((visible.index, layout.height));
+            }
+            blocks.push(PlacedBlock {
+                index: visible.index,
+                top: visible.top,
+                origin,
+                layout,
+            });
+        }
+        Pass {
+            blocks,
+            scroll_top: frame.scroll_top,
+            updates,
+            clamped: (clamped != anchor).then_some(clamped),
+        }
+    }
+
+    /// Selection, IME and caret rectangles for the placed blocks.
+    fn geometry(
+        &self,
+        theme: &Theme,
+        metrics: &Metrics,
+        bounds: Bounds<Pixels>,
+        blocks: Vec<PlacedBlock>,
+        scroll_top: f32,
+        cx: &Context<Self>,
+    ) -> PreparedFrame {
+        let document = self.model.read(cx).document(self.doc);
+        let pane = document.and_then(|document| document.pane(self.pane));
+        let doc_end = document.map_or(BufferOffset::ZERO, |document| document.text().end());
+        let mut selections = Vec::new();
+        let mut marked = Vec::new();
+        let mut carets = Vec::new();
+        if let Some(pane) = pane {
+            for selection in pane.selections().iter() {
+                selections.extend(range_rects(
+                    &blocks,
+                    &selection.range(),
+                    metrics.content_left,
+                ));
+                carets.extend(caret_of(
+                    &blocks,
+                    selection.head,
+                    doc_end,
+                    theme.caret_width,
+                    metrics.content_left,
+                ));
+            }
+            if let Some(range) = pane.marked_range() {
+                marked = range_rects(&blocks, &range, metrics.content_left);
+            }
+        }
+        if blocks.is_empty() {
+            carets.push(Rect {
+                x: metrics.content_left,
+                y: metrics.padding_top,
+                w: theme.caret_width,
+                h: theme.base_font_size * theme.line_height_ratio,
+            });
+        }
+        let shift = |rects: Vec<Rect>| -> Vec<Rect> {
+            rects
+                .into_iter()
+                .map(|r| r.translated(0.0, metrics.padding_top))
+                .collect()
+        };
+        PreparedFrame {
+            bounds,
+            content_left: metrics.content_left,
+            content_width: metrics.width,
+            padding_top: metrics.padding_top,
+            scroll_top,
+            blocks,
+            selections: shift(selections),
+            marked: shift(marked),
+            carets: shift(carets),
+        }
+    }
+}
+
+/// Lays out (or fetches from the cache) top-level block `index`; returns where
+/// it starts in the buffer and its layout.
+fn layout_visible(
+    cache: &mut BlockLayoutCache<BlockLayout>,
+    source: &LayoutSource<'_>,
+    index: usize,
+    last: bool,
+) -> Option<(BufferOffset, Arc<BlockLayout>)> {
+    let node = source.syntax.top_level_block(index)?;
+    let range = node.range();
+    let key = LayoutKey {
+        green: Arc::clone(node.green()),
+        width_bits: source.width_bits,
+        theme_epoch: source.theme_epoch,
+        fold_state: fold_state(source.map, &range, last),
+        reference_epoch: source.syntax.reference_epoch(),
+    };
+    let layout = cache.get_or_insert_with(key, || {
+        present_block(source.text, source.syntax, source.map, index)
+            .map(|presentation| {
+                layout_block(&source.build, source.text, range.start, &presentation, last)
+            })
+            .unwrap_or_else(|| empty_layout(&range))
+    });
+    Some((range.start, layout))
+}
+
+fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
+    BlockLayout {
+        height: 0.0,
+        leaves: Vec::new(),
+        range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
+    }
+}
+
+/// A digest of everything about a block's folds that shapes its layout,
+/// independent of where the block sits.
+fn fold_state(map: &DisplayMap, range: &Range<BufferOffset>, last: bool) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    map.policy().hash(&mut hasher);
+    last.hash(&mut hasher);
+    for fold in map.folds_in(range) {
+        fold.range.start.bytes_since(range.start).hash(&mut hasher);
+        fold.range.end.bytes_since(range.start).hash(&mut hasher);
+        fold.display_len.hash(&mut hasher);
+        fold.kind.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The rectangles of `range` over every visible block, relative to the
+/// content area, with `left` added to x.
+fn range_rects(blocks: &[PlacedBlock], range: &Range<BufferOffset>, left: f32) -> Vec<Rect> {
+    let mut out = Vec::new();
+    if range.start >= range.end {
+        return out;
+    }
+    for block in blocks {
+        let end = block.origin + block.layout.range.end.get();
+        if range.end <= block.origin || range.start >= end {
+            continue;
+        }
+        let local = BlockOffset::relative(block.origin, range.start)
+            ..BlockOffset::relative(block.origin, range.end);
+        for leaf in &block.layout.leaves {
+            out.extend(
+                leaf.selection_rects(&local)
+                    .into_iter()
+                    .map(|rect| rect.translated(left, block.top)),
+            );
+        }
+    }
+    out
+}
+
+/// The caret rectangle at `head`, when its block is visible.
+fn caret_of(
+    blocks: &[PlacedBlock],
+    head: BufferOffset,
+    doc_end: BufferOffset,
+    width: f32,
+    left: f32,
+) -> Option<Rect> {
+    let block = blocks.iter().find(|block| {
+        let end = block.origin + block.layout.range.end.get();
+        head >= block.origin && (head < end || (head == end && end == doc_end))
+    })?;
+    caret_rect(&block.layout, block.origin, head, width)
+        .map(|rect| rect.translated(left, block.top))
+}

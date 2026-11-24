@@ -1,0 +1,329 @@
+//! The editor view: one document in one pane, painted by the canvas.
+
+mod dirty;
+mod input;
+mod prepare;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable, IntoElement, MouseButton,
+    Pixels, Point, Render, Subscription, Task, Window, div, point, prelude::*, px, size,
+};
+use pica_buffer::{BufferOffset, SelectionSet};
+use pica_editor::{DisplayMap, PaneId, ProjectionPolicy};
+use pica_workspace::DocumentId;
+
+pub use dirty::DirtyFlags;
+pub use prepare::FrameStats;
+
+use crate::canvas::{BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame};
+use crate::model::{ModelEvent, WorkspaceModel};
+use crate::theme::Theme;
+
+/// Why a view could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EditorError {
+    /// The document is not open in the workspace.
+    #[error("document {0:?} is not open")]
+    UnknownDocument(DocumentId),
+}
+
+/// The layout inputs a cached frame depends on besides the document; when
+/// they change every measured height is stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LayoutSignature {
+    pub width_bits: u32,
+    pub theme_epoch: u64,
+    pub policy: ProjectionPolicy,
+}
+
+/// An editor for one document, owning one pane of its session.
+///
+/// One view has one [`FocusHandle`] and, once keyboard input lands, one input
+/// handler. The text always lives in the session's `Rope`: the view only keeps
+/// derived state (the display map, shaped layouts, the last frame) and reads
+/// the document through the [`WorkspaceModel`] whenever it needs it.
+pub struct EditorView {
+    pub(crate) model: Entity<WorkspaceModel>,
+    pub(crate) doc: DocumentId,
+    pub(crate) pane: PaneId,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) dirty: DirtyFlags,
+    pub(crate) map: Option<DisplayMap>,
+    pub(crate) cache: BlockLayoutCache<BlockLayout>,
+    pub(crate) prepared: Option<Arc<PreparedFrame>>,
+    pub(crate) signature: Option<LayoutSignature>,
+    pub(crate) width_epoch: u64,
+    pub(crate) caret_visible: bool,
+    pub(crate) blink_reset: bool,
+    pub(crate) drag_anchor: Option<BufferOffset>,
+    pub(crate) stats: FrameStats,
+    _subscriptions: Vec<Subscription>,
+    _blink: Task<()>,
+}
+
+impl EditorView {
+    /// Opens a view of `doc`: attaches a pane to the document and creates the
+    /// view entity. The pane is detached again when the view is released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditorError::UnknownDocument`] when `doc` is not open.
+    pub fn open(
+        model: &Entity<WorkspaceModel>,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, EditorError> {
+        let theme = Theme::current(cx);
+        let estimator = estimator_of(&theme);
+        let pane = model
+            .update(cx, |model, _| {
+                model.configure_document(doc, |document| {
+                    document.set_height_estimator(estimator);
+                    document.attach_pane()
+                })
+            })
+            .ok_or(EditorError::UnknownDocument(doc))?;
+        let model = model.clone();
+        Ok(cx.new(|cx| Self::new(model, doc, pane, window, cx)))
+    }
+
+    fn new(
+        model: Entity<WorkspaceModel>,
+        doc: DocumentId,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
+            let ModelEvent::DocumentChanged(id) = event;
+            if *id == this.doc {
+                this.invalidate(DirtyFlags::LAYOUT, cx);
+            }
+        });
+        let released = model.clone();
+        cx.on_release(move |_, cx| {
+            released.update(cx, |model, _| {
+                model.configure_document(doc, |document| document.detach_pane(pane));
+            });
+        })
+        .detach();
+        let blink = cx.spawn_in(window, async move |this, cx| {
+            let period = Duration::from_millis(
+                cx.update(|_, cx| Theme::current(cx).caret_blink_ms)
+                    .unwrap_or(530),
+            );
+            loop {
+                cx.background_executor().timer(period).await;
+                let alive = this
+                    .update_in(cx, |this, window, cx| this.blink(window, cx))
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+        Self {
+            model,
+            doc,
+            pane,
+            focus_handle: cx.focus_handle(),
+            dirty: DirtyFlags::all(),
+            map: None,
+            cache: BlockLayoutCache::new(),
+            prepared: None,
+            signature: None,
+            width_epoch: 0,
+            caret_visible: true,
+            blink_reset: false,
+            drag_anchor: None,
+            stats: FrameStats::default(),
+            _subscriptions: vec![subscription],
+            _blink: blink,
+        }
+    }
+
+    /// The document this view shows.
+    #[must_use]
+    pub fn document_id(&self) -> DocumentId {
+        self.doc
+    }
+
+    /// The pane this view owns in the document's session.
+    #[must_use]
+    pub fn pane_id(&self) -> PaneId {
+        self.pane
+    }
+
+    /// The focus handle of the view; the future input handler hangs off it.
+    #[must_use]
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    /// Whether the caret is in the visible half of its blink cycle.
+    #[must_use]
+    pub fn caret_visible(&self) -> bool {
+        self.caret_visible
+    }
+
+    /// What is waiting to be redone on the next frame.
+    #[must_use]
+    pub fn dirty(&self) -> DirtyFlags {
+        self.dirty
+    }
+
+    /// Counters of the last prepared frame.
+    #[must_use]
+    pub fn stats(&self) -> FrameStats {
+        self.stats
+    }
+
+    /// The projection the view is drawn in.
+    #[must_use]
+    pub fn projection(&self, cx: &App) -> ProjectionPolicy {
+        self.model
+            .read(cx)
+            .document(self.doc)
+            .and_then(|document| document.pane(self.pane))
+            .map_or_else(ProjectionPolicy::default, |pane| pane.projection())
+    }
+
+    /// Switches between Live WYSIWYG and raw source. Selections and the scroll
+    /// anchor are addressed by buffer offset and stay put.
+    pub fn set_projection(&mut self, policy: ProjectionPolicy, cx: &mut Context<Self>) {
+        let (doc, pane) = (self.doc, self.pane);
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| state.set_projection(policy));
+        });
+        self.invalidate(DirtyFlags::LAYOUT, cx);
+    }
+
+    /// The selections of the pane.
+    #[must_use]
+    pub fn selections(&self, cx: &App) -> SelectionSet {
+        self.model
+            .read(cx)
+            .document(self.doc)
+            .and_then(|document| document.pane(self.pane))
+            .map_or_else(
+                || SelectionSet::caret(BufferOffset::ZERO),
+                |pane| pane.selections().clone(),
+            )
+    }
+
+    /// Replaces the selections; they must be valid for the document text.
+    pub fn set_selections(&mut self, selections: SelectionSet, cx: &mut Context<Self>) {
+        let (doc, pane) = (self.doc, self.pane);
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| state.set_selections(selections));
+        });
+        self.reset_blink();
+        self.invalidate(DirtyFlags::SELECTION | DirtyFlags::CARET, cx);
+    }
+
+    /// Marks work to redo and schedules a repaint.
+    pub fn invalidate(&mut self, flags: DirtyFlags, cx: &mut Context<Self>) {
+        self.dirty |= flags;
+        cx.notify();
+    }
+
+    /// Makes the caret visible and restarts its blink period.
+    pub(crate) fn reset_blink(&mut self) {
+        self.caret_visible = true;
+        self.blink_reset = true;
+    }
+
+    fn blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag_anchor.is_some() || !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.blink_reset {
+            self.blink_reset = false;
+            return;
+        }
+        self.caret_visible = !self.caret_visible;
+        self.invalidate(DirtyFlags::CARET, cx);
+    }
+
+    /// The buffer offset under a window point, snapped to a grapheme boundary;
+    /// `None` before the first frame.
+    #[must_use]
+    pub fn offset_at_point(&self, position: Point<Pixels>, cx: &App) -> Option<BufferOffset> {
+        let frame = self.prepared.as_ref()?;
+        let document = self.model.read(cx).document(self.doc)?;
+        let x = f32::from(position.x - frame.bounds.origin.x) - frame.content_left;
+        let y = f32::from(position.y - frame.bounds.origin.y) - frame.padding_top;
+        let spans = frame
+            .blocks
+            .iter()
+            .map(|block| (block.top, block.layout.height));
+        let Some(at) = crate::canvas::pick_span(spans, y) else {
+            return Some(BufferOffset::ZERO);
+        };
+        let block = frame.blocks.get(at)?;
+        Some(crate::canvas::offset_at(
+            &block.layout,
+            block.origin,
+            document.text(),
+            x,
+            y - block.top,
+        ))
+    }
+
+    /// The window rectangle of a caret at `offset`, when its block is visible;
+    /// the input method positions its candidate window with it.
+    #[must_use]
+    pub fn caret_bounds(&self, offset: BufferOffset) -> Option<Bounds<Pixels>> {
+        let frame = self.prepared.as_ref()?;
+        let block = frame.blocks.iter().find(|block| {
+            let end = block.origin + block.layout.range.end.get();
+            offset >= block.origin && offset < end
+        })?;
+        let rect = crate::canvas::caret_rect(&block.layout, block.origin, offset, 1.0)?;
+        Some(Bounds::new(
+            point(
+                frame.bounds.origin.x + px(frame.content_left + rect.x),
+                frame.bounds.origin.y + px(frame.padding_top + block.top + rect.y),
+            ),
+            size(px(rect.w), px(rect.h)),
+        ))
+    }
+}
+
+/// The height estimate matching a theme, so unmeasured blocks are guessed at
+/// the right scale.
+fn estimator_of(theme: &Theme) -> pica_editor::HeightEstimator {
+    pica_editor::HeightEstimator {
+        line_height: pica_editor::Pixels::new(theme.base_font_size * theme.line_height_ratio),
+        bytes_per_line: 80,
+        block_spacing: pica_editor::Pixels::new(theme.block_spacing),
+    }
+}
+
+impl Focusable for EditorView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let background = Theme::current(cx).editor_background;
+        div()
+            .key_context("PicaEditor")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(background)
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .child(EditorCanvasElement::new(cx.entity()))
+    }
+}
