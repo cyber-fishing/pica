@@ -2,13 +2,15 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope, TextEdit, TextSource, Transaction, UndoPolicy};
-use pica_markdown::{RedNode, SyntaxKind};
+use pica_buffer::{Bias, BufferOffset, Rope, TextEdit, TextSource, Transaction, UndoPolicy};
+use pica_markdown::{RedNode, SyntaxKind, TokenKind};
 
 use super::context::{
-    Context, ItemParts, Segment, SegmentKind, line_segments, prefix_end, row_of, snapped_selections,
+    Context, Segment, SegmentKind, line_segments, prefix_end, row_of, snapped_selections,
 };
 use super::edit::finish;
+use super::verify::Preview;
+use crate::syntax_query::ItemParts;
 use crate::{DocumentSession, PaneState};
 
 /// Which way an item moves.
@@ -25,8 +27,14 @@ pub(crate) enum Direction {
 ///
 /// An item moves with all its lines, nested content included, by the content
 /// width of the previous sibling's marker. An item without a previous sibling
-/// cannot move and is skipped. Outside lists, and while an IME composition is
-/// active, this returns `None`: the UI decides what Tab means there.
+/// cannot move and is skipped. Ordered items that become the first children
+/// of a new sub-list are renumbered to start at `1` (consecutive selected
+/// items count 1, 2, 3, ...): only a list starting at 1 can interrupt a
+/// paragraph, so `2. b` under `1. a` would be paragraph text. The result is
+/// verified by reparsing: every moved item must be a list item nested in its
+/// former previous sibling, else `None`. Outside lists, and while an IME
+/// composition is active, this returns `None`: the UI decides what Tab means
+/// there.
 #[must_use]
 pub fn indent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
     shift(session, pane, Direction::In)
@@ -35,8 +43,8 @@ pub fn indent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction
 /// Moves every list item touched by the selections out one nesting level,
 /// becoming a sibling of its parent item (Shift-Tab).
 ///
-/// Top-level items do not move. Outside lists, and while an IME composition
-/// is active, this returns `None`.
+/// Top-level items do not move and numbers are kept. Outside lists, and while
+/// an IME composition is active, this returns `None`.
 #[must_use]
 pub fn outdent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
     shift(session, pane, Direction::Out)
@@ -47,13 +55,114 @@ fn shift(session: &DocumentSession, pane: &PaneState, direction: Direction) -> O
         return None;
     }
     let selections = snapped_selections(session, pane);
-    let mut edits: Vec<TextEdit> = touched_items(session, &selections)
-        .iter()
-        .flat_map(|item| item_shift_edits(session, item, direction).unwrap_or_default())
-        .collect();
+    let mut moved: Vec<(RedNode, Option<u64>)> = Vec::new();
+    let mut edits: Vec<TextEdit> = Vec::new();
+    for item in touched_items(session, &selections) {
+        let Some(shift) = item_shift_edits(session, &item, direction) else {
+            continue;
+        };
+        let number = match direction {
+            Direction::In => new_number(&item, &moved),
+            Direction::Out => None,
+        };
+        edits.extend(shift);
+        edits.extend(number.and_then(|number| renumber_edit(session.text(), &item, number)));
+        moved.push((item, number));
+    }
     edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+    if direction == Direction::In {
+        let items: Vec<RedNode> = moved.into_iter().map(|(item, _)| item).collect();
+        nested_after(session, &edits, &items)?;
+    }
     let after = selections.transform(&edits);
     finish(edits, after, UndoPolicy::Boundary)
+}
+
+/// Returns the item's previous sibling.
+fn previous_sibling(item: &RedNode) -> Option<RedNode> {
+    let mut previous = None;
+    for sibling in item
+        .parent()?
+        .child_nodes()
+        .filter(|node| node.kind() == SyntaxKind::ListItem)
+    {
+        if &sibling == item {
+            return previous;
+        }
+        previous = Some(sibling);
+    }
+    None
+}
+
+/// Returns the range of the digits of an ordered item's marker.
+fn digits_range(item: &RedNode) -> Option<Range<BufferOffset>> {
+    let marker = item
+        .child_nodes()
+        .find(|node| node.kind() == SyntaxKind::ListMarker)?;
+    match marker.descendant_tokens().as_slice() {
+        [digits, _] if digits.kind() == TokenKind::Text => Some(digits.range()),
+        _ => None,
+    }
+}
+
+/// Returns the number an ordered `item` takes when it is indented, or `None`
+/// to keep its own. The first item of a run of moved siblings that opens a
+/// new sub-list (its previous sibling does not end in a list) gets `1`; the
+/// next moved sibling continues the count.
+fn new_number(item: &RedNode, moved: &[(RedNode, Option<u64>)]) -> Option<u64> {
+    digits_range(item)?;
+    let previous = previous_sibling(item)?;
+    if let Some((_, number)) = moved.iter().find(|(node, _)| *node == previous) {
+        return number.and_then(|number| number.checked_add(1));
+    }
+    let joins_list = previous
+        .child_nodes()
+        .last()
+        .is_some_and(|last| last.kind() == SyntaxKind::List);
+    (!joins_list).then_some(1)
+}
+
+/// Returns the edit that writes `number` as the digits of `item`'s marker.
+fn renumber_edit(text: &Rope, item: &RedNode, number: u64) -> Option<TextEdit> {
+    let digits = digits_range(item)?;
+    let number = number.to_string();
+    (text.slice(digits.clone()).as_ref() != number).then(|| TextEdit::replace(digits, number))
+}
+
+/// Returns `Some` when, after `edits`, every one of `items` is a list item
+/// nested in the sibling it was moved under: the first previous sibling that
+/// did not move itself.
+fn nested_after(session: &DocumentSession, edits: &[TextEdit], items: &[RedNode]) -> Option<()> {
+    if items.is_empty() {
+        return None;
+    }
+    let preview = Preview::new(session, edits)?;
+    for item in items {
+        let mut anchor = previous_sibling(item)?;
+        while items.contains(&anchor) {
+            anchor = previous_sibling(&anchor)?;
+        }
+        let probe = |parts: &ItemParts, bias| preview.map(parts.marker.end.saturating_sub(1), bias);
+        let at = probe(&ItemParts::of(item)?, Bias::Right);
+        let anchor_start = ItemParts::of(&anchor)?.marker.start;
+        let chain = preview.chain_at(at);
+        let position = chain
+            .iter()
+            .rposition(|node| node.kind() == SyntaxKind::ListItem)?;
+        // The innermost item at the probe must be the moved item itself, not
+        // an item that swallowed its line as text.
+        let own = ItemParts::of(chain.get(position)?)?.marker;
+        if !(own.start <= at && at < own.end) {
+            return None;
+        }
+        let parent = chain.get(position.checked_sub(2)?)?;
+        let nested = parent.kind() == SyntaxKind::ListItem
+            && ItemParts::of(parent)?.marker.start == preview.map(anchor_start, Bias::Left);
+        if !nested {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Returns the innermost list items on the rows the selections cover,
@@ -106,6 +215,7 @@ fn touched_items(
         !all.iter()
             .any(|other| other != item && item.ancestors().skip(1).any(|a| a == *other))
     });
+    found.sort_by_key(|item| item.range().start);
     found
 }
 
@@ -116,17 +226,6 @@ fn column_of(text: &Rope, offset: BufferOffset) -> usize {
         .line_range(row_of(text, offset))
         .map_or(offset, |line| line.start);
     text.slice(start..offset).chars().count()
-}
-
-/// Returns the width a nested item must be indented by to sit under
-/// `previous`: the width of its marker and the gap after it.
-fn nesting_width(text: &Rope, previous: &RedNode) -> Option<usize> {
-    let parts = ItemParts::of(previous)?;
-    Some(
-        text.slice(parts.marker.start..parts.gap_end)
-            .chars()
-            .count(),
-    )
 }
 
 /// Returns the edits that move `item` one level in or out, or `None` when it
@@ -140,18 +239,9 @@ pub(crate) fn item_shift_edits(
     let parts = ItemParts::of(item)?;
     let width = match direction {
         Direction::In => {
-            let list = item.parent()?;
-            let mut previous = None;
-            for sibling in list
-                .child_nodes()
-                .filter(|n| n.kind() == SyntaxKind::ListItem)
-            {
-                if &sibling == item {
-                    break;
-                }
-                previous = Some(sibling);
-            }
-            nesting_width(text, &previous?)?
+            // Up to the content column of the previous sibling.
+            let previous = ItemParts::of(&previous_sibling(item)?)?;
+            column_of(text, previous.gap_end).checked_sub(column_of(text, parts.marker.start))?
         }
         Direction::Out => {
             let parent = item.parent()?.parent()?;

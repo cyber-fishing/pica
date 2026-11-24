@@ -3,16 +3,24 @@
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Transaction};
 use pica_markdown::{RedNode, SyntaxKind};
 
-use crate::DocumentSession;
+use crate::{DocumentSession, PaneState};
 
 /// Flips the task checkbox containing `at`: `[ ]` becomes `[x]`, and `[x]`
 /// or `[X]` becomes `[ ]`.
 ///
 /// `at` may be anywhere in the checkbox, brackets included. The edit is one
 /// byte and carries no selection, so every selection is merely mapped
-/// through it. Returns `None` when `at` is not in a task checkbox.
+/// through it. Returns `None` when `at` is not in a task checkbox and while
+/// an IME composition is active in `pane`.
 #[must_use]
-pub fn toggle_task(session: &DocumentSession, at: BufferOffset) -> Option<Transaction> {
+pub fn toggle_task(
+    session: &DocumentSession,
+    pane: &PaneState,
+    at: BufferOffset,
+) -> Option<Transaction> {
+    if pane.marked_range().is_some() {
+        return None;
+    }
     let checkbox = checkbox_at(session, at)
         .or_else(|| checkbox_at(session, BufferOffset::new(at.get().checked_sub(1)?)))?;
     let mark = checkbox.children().nth(1)?;

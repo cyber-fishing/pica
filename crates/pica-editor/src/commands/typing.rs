@@ -35,9 +35,13 @@ pub fn insert_text(session: &DocumentSession, pane: &PaneState, text: &str) -> O
 ///
 /// Deleting one cluster per caret uses [`UndoPolicy::Coalesce`]; deleting
 /// selected text starts a new undo step. Returns `None` at the end of the
-/// document.
+/// document and while an IME composition is active (the composition owns the
+/// key).
 #[must_use]
 pub fn delete_forward(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
+    if pane.marked_range().is_some() {
+        return None;
+    }
     let selections = snapped_selections(session, pane);
     delete_plain(session, &selections, Step::Forward)
 }

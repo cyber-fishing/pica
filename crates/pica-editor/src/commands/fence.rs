@@ -87,7 +87,10 @@ pub(crate) fn auto_pair(ctx: &Context<'_>) -> Option<Transaction> {
 /// Undoes an auto-pair: the caret is on the empty middle line of a closed
 /// fence that has exactly an opener line, that line and a closer line. The
 /// middle line and the closer are removed and the caret returns to the end
-/// of the opener line.
+/// of the opener line. Only when the closer is the last line of its
+/// container (or of the document): with other text after it, removing the
+/// closer would turn that text into code, so the caller falls through to a
+/// plain backspace.
 pub(crate) fn cleanup(ctx: &Context<'_>) -> Option<Transaction> {
     let block = ctx.enclosing(&FENCED)?;
     if block.flags().contains(NodeFlags::MISSING_CLOSE) {
@@ -107,6 +110,14 @@ pub(crate) fn cleanup(ctx: &Context<'_>) -> Option<Transaction> {
     }
     let opener_line = text.line_range(opener_row)?;
     let closer_line = text.line_range(opener_row.saturating_add(2))?;
+    let scope_end = ctx
+        .containers()
+        .last()
+        .map_or(text.end(), |container| container.range().end);
+    let trailing = text.slice(closer_line.end..scope_end.max(closer_line.end));
+    if !trailing.chars().all(|c| matches!(c, '\r' | '\n')) {
+        return None;
+    }
     finish(
         vec![TextEdit::delete(opener_line.end..closer_line.end)],
         SelectionSet::caret(opener_line.end),

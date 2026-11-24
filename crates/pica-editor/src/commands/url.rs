@@ -59,8 +59,10 @@ fn parens_balanced(text: &str) -> bool {
 
 /// Returns `url` written as a Markdown link destination: bare when it can be,
 /// otherwise wrapped in `<…>` (spaces, `<`, `>` or unbalanced parentheses).
-/// Backslashes are escaped so they stay literal, and inside `<…>` so are `<`
-/// and `>`.
+/// `url` is literal text, not Markdown: backslashes are escaped so they stay
+/// literal, `&` is written `&amp;` so an entity-looking run such as `&#106;`
+/// is not decoded into another character (and another scheme), and inside
+/// `<…>` `<` and `>` are escaped too.
 pub(crate) fn destination(url: &str) -> String {
     let angled = url
         .chars()
@@ -71,6 +73,10 @@ pub(crate) fn destination(url: &str) -> String {
         out.push('<');
     }
     for c in url.chars() {
+        if c == '&' {
+            out.push_str("&amp;");
+            continue;
+        }
         if c == '\\' || (angled && matches!(c, '<' | '>')) {
             out.push('\\');
         }
@@ -80,24 +86,4 @@ pub(crate) fn destination(url: &str) -> String {
         out.push('>');
     }
     out
-}
-
-/// Returns `true` when `text` can be link text: its square brackets balance,
-/// ignoring escaped ones.
-pub(crate) fn brackets_balanced(text: &str) -> bool {
-    let mut depth = 0_usize;
-    let mut escaped = false;
-    for c in text.chars() {
-        match (escaped, c) {
-            (true, _) => escaped = false,
-            (false, '\\') => escaped = true,
-            (false, '[') => depth += 1,
-            (false, ']') => match depth.checked_sub(1) {
-                Some(rest) => depth = rest,
-                None => return false,
-            },
-            _ => {}
-        }
-    }
-    depth == 0
 }

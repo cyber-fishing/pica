@@ -6,18 +6,23 @@ use pica_buffer::{
 use pica_markdown::{RedNode, SyntaxKind, TokenKind};
 
 use super::context::{
-    Context, ItemParts, Segment, SegmentKind, continuation_text, line_ending_of, prefix_end,
-    row_of, single_caret, snapped_selections,
+    Context, Segment, SegmentKind, continuation_text, line_ending_of, prefix_end, row_of,
+    single_caret, snapped_selections,
 };
 use super::edit::{finish, replace_each};
 use super::fence;
 use super::list::{Direction, item_shift_edits};
+use crate::syntax_query::ItemParts;
 use crate::{DocumentSession, PaneState};
 
 /// Inserts a line break, continuing the structure around a lone caret.
 ///
 /// With exactly one caret, in priority order:
 ///
+/// 0. a caret before the content start of its own line (at the line start or
+///    anywhere inside that line's quote markers, list markers and
+///    indentation) gets a bare line ending and nothing else, so the markers
+///    right of the caret are not duplicated;
 /// 1. at the end of the opening line of an unclosed, empty fence block
 ///    (`` ``` ``, `~~~` or `$$`) the closing fence is inserted below and the
 ///    caret lands on the empty line between them; a block that already has a
@@ -44,7 +49,8 @@ pub fn enter(session: &DocumentSession, pane: &PaneState) -> Option<Transaction>
     let selections = snapped_selections(session, pane);
     if let Some(caret) = single_caret(&selections) {
         let ctx = Context::new(session, caret);
-        if let Some(transaction) = fence::auto_pair(&ctx)
+        if let Some(transaction) = bare_break(&ctx)
+            .or_else(|| fence::auto_pair(&ctx))
             .or_else(|| continue_list(&ctx))
             .or_else(|| continue_quote(&ctx))
             .or_else(|| break_line(&ctx))
@@ -70,6 +76,17 @@ fn insert_at_caret(ctx: &Context<'_>, text: String) -> Option<Transaction> {
         SelectionSet::caret(caret),
         UndoPolicy::Boundary,
     )
+}
+
+/// Inserts a plain line ending when the caret is left of the content start
+/// of its line: inside the line's container prefix.
+fn bare_break(ctx: &Context<'_>) -> Option<Transaction> {
+    let content_start = prefix_end(&ctx.segments(), ctx.line().start);
+    if ctx.caret() < content_start {
+        insert_at_caret(ctx, ctx.eol().to_owned())
+    } else {
+        None
+    }
 }
 
 fn break_line(ctx: &Context<'_>) -> Option<Transaction> {

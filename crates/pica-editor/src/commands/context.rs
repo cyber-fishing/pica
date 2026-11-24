@@ -5,47 +5,17 @@
 //! prefix of a line and the line ending to use. Nothing here scans Markdown
 //! syntax in the text; it walks the concrete syntax tree.
 
-mod heading;
-mod item;
 mod segments;
 
 use std::ops::Range;
 
 use pica_buffer::{Bias, BufferOffset, LineEnding, Rope, Selection, SelectionSet, TextSource};
-use pica_markdown::{RedNode, SyntaxKind, SyntaxTree};
+use pica_markdown::{RedNode, SyntaxKind};
 
+use crate::syntax_query::{is_container, is_leaf_block, node_chain_at};
 use crate::{DocumentSession, PaneState};
 
-pub(crate) use heading::HeadingParts;
-pub(crate) use item::ItemParts;
 pub(crate) use segments::{Segment, SegmentKind, continuation_text, line_segments};
-
-/// Returns `true` for the leaf block kinds: blocks that hold text or code and
-/// have no block children.
-fn is_leaf_block(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::BlankLines
-            | SyntaxKind::Paragraph
-            | SyntaxKind::Heading
-            | SyntaxKind::ThematicBreak
-            | SyntaxKind::FencedCodeBlock
-            | SyntaxKind::IndentedCodeBlock
-            | SyntaxKind::MathBlock
-            | SyntaxKind::HtmlBlock
-            | SyntaxKind::LinkReferenceDefinition
-            | SyntaxKind::Frontmatter
-            | SyntaxKind::Table
-    )
-}
-
-/// Returns `true` for the container kinds whose lines carry a prefix.
-fn is_container(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::BlockQuote | SyntaxKind::Callout | SyntaxKind::ListItem
-    )
-}
 
 /// Returns the selections of `pane` with every end moved to a grapheme
 /// cluster boundary, so edits built from them never split a cluster.
@@ -106,37 +76,6 @@ pub(crate) fn line_ending_of(session: &DocumentSession, line: &Range<BufferOffse
     }
 }
 
-/// Returns the innermost nodes containing `offset`, outermost first. The
-/// first one is the top-level block.
-fn chain_at(tree: &SyntaxTree, offset: BufferOffset) -> Vec<RedNode> {
-    let Some(top) = tree.top_level_block_at(offset) else {
-        return Vec::new();
-    };
-    let mut chain = vec![top];
-    while let Some(current) = chain.last() {
-        let end = current.range().end;
-        let next = current
-            .child_nodes()
-            .find(|child| {
-                let range = child.range();
-                range.start <= offset && offset < range.end
-            })
-            .or_else(|| {
-                // The end of the document belongs to the last node that ends
-                // there.
-                (offset == end)
-                    .then(|| current.child_nodes().last())
-                    .flatten()
-                    .filter(|child| child.range().end == offset)
-            });
-        match next {
-            Some(node) => chain.push(node),
-            None => break,
-        }
-    }
-    chain
-}
-
 /// The syntax around one caret position.
 pub(crate) struct Context<'a> {
     session: &'a DocumentSession,
@@ -157,7 +96,7 @@ impl<'a> Context<'a> {
         let chain = if after_final_break {
             Vec::new()
         } else {
-            chain_at(session.syntax(), caret)
+            node_chain_at(session.syntax(), caret)
         };
         Self {
             session,
@@ -196,6 +135,11 @@ impl<'a> Context<'a> {
     /// terminates the caret's line, else the document's.
     pub(crate) fn eol(&self) -> &'static str {
         line_ending_of(self.session, &self.line).as_str()
+    }
+
+    /// Returns the nodes containing the caret, outermost first.
+    pub(crate) fn chain(&self) -> &[RedNode] {
+        &self.chain
     }
 
     /// Returns the innermost leaf block containing the caret.
@@ -270,42 +214,4 @@ pub(crate) fn prefix_end(segments: &[Segment], line_start: BufferOffset) -> Buff
     segments
         .last()
         .map_or(line_start, |segment| segment.range.end)
-}
-
-/// Returns the resolved `InlineContent` node that contains `range`
-/// (boundaries included), or `None` when the range is not inside one inline
-/// content. A caret in the trailing whitespace of a paragraph or heading
-/// line, which the syntax tree keeps outside the inline content, counts as
-/// inside the content that precedes it.
-pub(crate) fn inline_content_containing(
-    session: &DocumentSession,
-    range: &Range<BufferOffset>,
-) -> Option<RedNode> {
-    let mut pending = vec![session.syntax().top_level_block_at(range.start)?];
-    let mut trailing = None;
-    while let Some(node) = pending.pop() {
-        let node_range = node.range();
-        if node_range.start > range.start || node_range.end < range.end {
-            continue;
-        }
-        match node.kind() {
-            SyntaxKind::InlineContent => {
-                return Some(session.syntax().inline(session.text(), &node));
-            }
-            SyntaxKind::Paragraph | SyntaxKind::Heading if range.is_empty() => {
-                trailing = node
-                    .child_nodes()
-                    .filter(|child| child.kind() == SyntaxKind::InlineContent)
-                    .find(|child| child.range().end <= range.start);
-            }
-            _ => {}
-        }
-        pending.extend(node.child_nodes());
-    }
-    let content = trailing?;
-    // Only whitespace may separate the content from the caret.
-    let gap = session.text().slice(content.range().end..range.start);
-    gap.chars()
-        .all(|c| c.is_whitespace() && c != '\n' && c != '\r')
-        .then(|| session.syntax().inline(session.text(), &content))
 }

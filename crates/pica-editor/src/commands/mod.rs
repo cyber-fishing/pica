@@ -9,9 +9,13 @@
 //! Structural special cases (list continuation, marker removal, fence pairing,
 //! heading level, format toggles) apply with exactly one selection; with
 //! several selections the commands fall back to plain text behaviour. While an
-//! IME composition is active (`PaneState::marked_range`), `enter`,
-//! `backspace`, `indent`, `outdent`, `toggle_inline`, `set_heading_level`,
-//! `insert_link` and `paste` return `None`.
+//! IME composition is active (`PaneState::marked_range`), every command
+//! except `insert_text` returns `None`.
+//!
+//! Commands whose result must have a promised structure (a link, a wrapped
+//! inline node, a demoted heading, a nested list item) verify it by applying
+//! the candidate edits to a copy of the document and reparsing, and return
+//! `None` instead of a transaction that would read back differently.
 
 mod backspace;
 mod context;
@@ -25,6 +29,7 @@ mod list;
 mod task;
 mod typing;
 mod url;
+mod verify;
 
 pub use backspace::backspace;
 pub use enter::enter;

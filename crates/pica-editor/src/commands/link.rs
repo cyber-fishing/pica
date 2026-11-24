@@ -2,14 +2,14 @@
 
 use std::ops::Range;
 
-use pica_buffer::{
-    BufferOffset, Selection, SelectionSet, TextEdit, TextSource, Transaction, UndoPolicy,
-};
+use pica_buffer::{Bias, BufferOffset, Selection, SelectionSet, TextEdit, Transaction, UndoPolicy};
 use pica_markdown::{RedNode, SyntaxKind};
 
-use super::context::{Context, inline_content_containing, single_selection, snapped_selections};
+use super::context::{Context, single_selection, snapped_selections};
 use super::edit::{finish, normalize_line_endings, replace_each};
-use super::url::{Target, brackets_balanced, classify, destination};
+use super::url::{Target, classify, destination};
+use super::verify::Preview;
+use crate::syntax_query::inline_content_containing;
 use crate::{DocumentSession, PaneState};
 
 /// Turns the selection into a link to `url`: `[selection](url)` with the
@@ -19,9 +19,13 @@ use crate::{DocumentSession, PaneState};
 /// `url` is trimmed and written as a destination: wrapped in `<…>` when it
 /// has spaces, angle brackets or unbalanced parentheses. Only `http`,
 /// `https`, `mailto` and `tel` URLs and relative references (including
-/// `#fragment`) are accepted. Applies with exactly one selection inside one
-/// inline content that does not cut through a link, an image, a code span,
-/// inline math or inline HTML and whose brackets balance. Returns `None`
+/// `#fragment`) are accepted. `url` is literal text: it is escaped so that
+/// the parser reads back exactly that string (`&` is written `&amp;`).
+/// Applies with exactly one selection inside one inline content that does
+/// not cut through a link, an image, a code span, inline math or inline
+/// HTML. The result is verified by reparsing: it must contain a link whose
+/// text is exactly the former selection (so a trailing backslash or
+/// unbalanced brackets make the command return `None`). Returns `None`
 /// otherwise and while an IME composition is active.
 #[must_use]
 pub fn insert_link(session: &DocumentSession, pane: &PaneState, url: &str) -> Option<Transaction> {
@@ -40,31 +44,49 @@ pub(crate) fn link_selection(
     let url = url.trim();
     classify(url)?;
     let range = selection.range();
-    let content = inline_content_containing(session, &range)?;
-    if has_conflict(&content, &range) || !brackets_balanced(&session.text().slice(range.clone())) {
+    let content = inline_content_containing(session.syntax(), session.text(), &range)?;
+    if has_conflict(&content, &range) {
         return None;
     }
     let tail = format!("]({})", destination(url));
-    if range.is_empty() {
-        return finish(
+    let (edits, after) = if range.is_empty() {
+        (
             vec![TextEdit::insert(range.start, format!("[{tail}"))],
             SelectionSet::caret(range.start + 1),
-            UndoPolicy::Boundary,
-        );
-    }
-    let covering = if selection.is_reversed() {
-        Selection::new(range.end + 1, range.start + 1)
+        )
     } else {
-        Selection::new(range.start + 1, range.end + 1)
+        let covering = if selection.is_reversed() {
+            Selection::new(range.end + 1, range.start + 1)
+        } else {
+            Selection::new(range.start + 1, range.end + 1)
+        };
+        (
+            vec![
+                TextEdit::insert(range.start, "["),
+                TextEdit::insert(range.end, tail),
+            ],
+            SelectionSet::single(covering),
+        )
     };
-    finish(
-        vec![
-            TextEdit::insert(range.start, "["),
-            TextEdit::insert(range.end, tail),
-        ],
-        SelectionSet::single(covering),
-        UndoPolicy::Boundary,
-    )
+    has_link_text(session, &edits, &(range.start..range.end + 2))?;
+    finish(edits, after, UndoPolicy::Boundary)
+}
+
+/// Returns `Some` when, after `edits`, the inline content holds a link whose
+/// bracketed text spans exactly `text` and which has a destination.
+fn has_link_text(
+    session: &DocumentSession,
+    edits: &[TextEdit],
+    text: &Range<BufferOffset>,
+) -> Option<()> {
+    let preview = Preview::new(session, edits)?;
+    let link_text = preview.inline_node(SyntaxKind::LinkText, text)?;
+    let link = link_text
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::Link)?;
+    link.child_nodes()
+        .any(|child| child.kind() == SyntaxKind::Destination)
+        .then_some(())
 }
 
 /// Returns `true` when a link wrapped around `range` would be invalid
@@ -102,13 +124,17 @@ fn has_conflict(content: &RedNode, range: &Range<BufferOffset>) -> bool {
 
 /// Pastes `clipboard` over the selections.
 ///
-/// Line breaks in `clipboard` are rewritten to the current line's style. When
-/// there is exactly one non-empty selection and the clipboard is a single
-/// allowlisted absolute URL (surrounding whitespace ignored, none inside),
-/// the selection becomes a link as with [`insert_link`], if that applies.
-/// Otherwise every selection is replaced by the text and a caret is put
-/// after it. Returns `None` for an empty clipboard and while an IME
-/// composition is active.
+/// Line breaks in `clipboard` are rewritten to the current line's style, and
+/// every pasted line after the first starts with the continuation prefix of
+/// the caret's line (the one [`enter`](super::enter) uses: quote markers,
+/// list indentation), so the text stays inside its containers. When there is
+/// exactly one non-empty selection and the clipboard is a single allowlisted
+/// absolute URL (surrounding whitespace ignored, none inside), the selection
+/// becomes a link as with [`insert_link`], if that applies. Otherwise every
+/// selection is replaced by the text and a caret is put after it. A paste
+/// into a code or math block inside a container is verified by reparsing: it
+/// must stay in that block, else the result is `None`. Returns `None` for an
+/// empty clipboard and while an IME composition is active.
 #[must_use]
 pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Option<Transaction> {
     if pane.marked_range().is_some() || clipboard.is_empty() {
@@ -128,6 +154,64 @@ pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Op
     let primary = selections.primary();
     let eol = Context::new(session, primary.start()).eol();
     let text = normalize_line_endings(clipboard, eol);
-    let (edits, after) = replace_each(&selections, |_| text.clone());
+    let (edits, after) = replace_each(&selections, |selection| {
+        let prefix = Context::new(session, selection.start()).continuation_prefix();
+        prefix_lines(&text, eol, &prefix)
+    });
+    if let Some(selection) = single_selection(&selections) {
+        stays_in_block(session, &edits, selection)?;
+    }
     finish(edits, after, UndoPolicy::Boundary)
+}
+
+/// Starts every line of `text` after the first with `prefix`. A blank line
+/// that is not the last gets the prefix without trailing whitespace, so a
+/// quote keeps its `>` without a dangling space.
+fn prefix_lines(text: &str, eol: &str, prefix: &str) -> String {
+    if prefix.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + prefix.len());
+    let mut lines = text.split(eol).peekable();
+    if let Some(first) = lines.next() {
+        out.push_str(first);
+    }
+    while let Some(line) = lines.next() {
+        out.push_str(eol);
+        let blank_inside = line.is_empty() && lines.peek().is_some();
+        out.push_str(if blank_inside {
+            prefix.trim_end()
+        } else {
+            prefix
+        });
+        out.push_str(line);
+    }
+    out
+}
+
+/// Returns `Some` unless the caret was in a code or math block inside a
+/// container and, after `edits`, the end of the pasted text is no longer in
+/// that same block and container depth.
+fn stays_in_block(
+    session: &DocumentSession,
+    edits: &[TextEdit],
+    selection: Selection,
+) -> Option<()> {
+    let ctx = Context::new(session, selection.start());
+    let block = ctx.leaf().filter(|leaf| {
+        matches!(
+            leaf.kind(),
+            SyntaxKind::FencedCodeBlock | SyntaxKind::MathBlock
+        )
+    });
+    let (Some(block), depth @ 1..) = (block, ctx.containers().len()) else {
+        return Some(());
+    };
+    let preview = Preview::new(session, edits)?;
+    let end = preview.map(selection.end(), Bias::Right);
+    let leaf = preview.leaf_at(end)?;
+    let same = leaf.kind() == block.kind()
+        && leaf.range().start == preview.map(block.range().start, Bias::Left)
+        && preview.container_depth(end) == depth;
+    same.then_some(())
 }

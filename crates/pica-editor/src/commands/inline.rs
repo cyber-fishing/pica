@@ -7,8 +7,10 @@ use pica_buffer::{
 };
 use pica_markdown::{RedNode, SyntaxKind};
 
-use super::context::{inline_content_containing, single_selection, snapped_selections};
+use super::context::{single_selection, snapped_selections};
 use super::edit::finish;
+use super::verify::Preview;
+use crate::syntax_query::inline_content_containing;
 use crate::{DocumentSession, PaneState};
 
 /// An inline format that can be toggled around a selection.
@@ -61,8 +63,13 @@ impl InlineFormat {
 /// ends with a backtick.
 ///
 /// Applies only with exactly one selection that stays within one inline
-/// content and, for wrapping, not inside a code span, inline math, inline
-/// HTML or an autolink; otherwise, and while an IME composition is active, `None`.
+/// content; otherwise, and while an IME composition is active, `None`. A
+/// wrap is verified by reparsing: when the result does not contain a node of
+/// the requested kind around exactly the selected text (a trailing
+/// backslash, a delimiter that is not flanking, an adjacent emphasis run, a
+/// selection inside a code span), the command returns `None`. An empty
+/// selection is not wrapped inside a code span, inline math, inline HTML or
+/// an autolink.
 #[must_use]
 pub fn toggle_inline(
     session: &DocumentSession,
@@ -75,7 +82,7 @@ pub fn toggle_inline(
     let selections = snapped_selections(session, pane);
     let selection = single_selection(&selections)?;
     let range = selection.range();
-    let content = inline_content_containing(session, &range)?;
+    let content = inline_content_containing(session.syntax(), session.text(), &range)?;
     match innermost_covering(&content, format.node_kind(), &range) {
         Some(node) => unwrap(session, &selections, &node),
         None => wrap(session, selection, &content, format),
@@ -226,7 +233,8 @@ fn is_intraword(text: &Rope, range: &Range<BufferOffset>) -> bool {
 
 /// Returns `true` when `range` lies inside a node whose content is literal
 /// (a code span, inline math, inline HTML or an autolink) without being that
-/// whole node, so delimiters inserted there would not be Markdown.
+/// whole node, so delimiters inserted there would not be Markdown. Only an
+/// empty range needs this check; a wrapped selection is verified by reparse.
 fn inside_literal(content: &RedNode, range: &Range<BufferOffset>) -> bool {
     let mut current = content.clone();
     while let Some(next) = covering_child(&current, range) {
@@ -253,7 +261,7 @@ fn wrap(
 ) -> Option<Transaction> {
     let text = session.text();
     let mut range = selection.range();
-    if inside_literal(content, &range) {
+    if range.is_empty() && inside_literal(content, &range) {
         return None;
     }
     if format != InlineFormat::Code && !selection.is_empty() {
@@ -290,9 +298,27 @@ fn wrap(
     } else {
         Selection::new(shifted.0, shifted.1)
     };
+    let wrapped = range.start..range.end + open.len() + close.len();
     let edits = vec![
         TextEdit::insert(range.start, open),
         TextEdit::insert(range.end, close),
     ];
+    is_wrapped(session, &edits, format, &wrapped)?;
     finish(edits, SelectionSet::single(after), UndoPolicy::Boundary)
+}
+
+/// Returns `Some` when, after `edits`, the inline content holds a node of
+/// `format`'s kind spanning exactly `wrapped` and delimited at both ends of
+/// it.
+fn is_wrapped(
+    session: &DocumentSession,
+    edits: &[TextEdit],
+    format: InlineFormat,
+    wrapped: &Range<BufferOffset>,
+) -> Option<()> {
+    let preview = Preview::new(session, edits)?;
+    let node = preview.inline_node(format.node_kind(), wrapped)?;
+    let open = delimiter(&node, SyntaxKind::OpenDelim)?;
+    let close = delimiter(&node, SyntaxKind::CloseDelim)?;
+    (open.start == wrapped.start && close.end == wrapped.end).then_some(())
 }
