@@ -1,53 +1,36 @@
 # Pica
 
-Pica 是一个使用 Rust 2024 与 GPUI 构建的原生 Markdown 桌面编辑器，支持块级渲染编辑、Markdown 源码编辑，以及 HTML / PDF 导出。
+Pica 是一个使用 Rust 与 GPUI 构建的原生 Markdown 桌面编辑器，不依赖 Electron、Tauri 或 WebView 作为编辑核心。
 
-## 文档与协作
+目前仓库已清空旧实现，正基于全新的 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化 GPUI 视图** 架构从零重建。
 
-- [技术设计索引](docs/README.md)：最终目标架构及文档维护规则。
-- [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)：统一语法信息、Native Document、Block 投影、测量、坐标和诊断。
-- [Markdown 统一语法前端技术设计](docs/markdown-frontend.zh-CN.md)：lossless lexer、分层 Parser、CST、Native Adapter 与 Raw fallback。
-- [协作与开发指南](CONTRIBUTING.md)：环境、分支、当前测试、已知失败和 PR 要求。
+## 技术设计文档
 
-生产 Markdown 导入目前仍使用 `src/editor/document.rs`；CommonMark Native Adapter 尚未接管生产路径。
+- [技术设计索引](docs/README.md)：核心架构图、架构铁律与阅读顺序。
+- [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)：`Rope` / `Transaction` / CoW Undo、`DisplayMap` 投影、WYSIWYG 与 Interactive Islands、单 `EditorView` 双向虚拟化、分层诊断与 QuickFix、统一导出及 Cargo Workspace 规划。
+- [Markdown 统一增量语法前端技术设计](docs/markdown-frontend.zh-CN.md)：Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内 CST、`ReferenceIndex`、诊断引擎与增量同构 Fuzz 验收标准。
+- [协作与开发指南](CONTRIBUTING.md)：分支规范、Workspace 边界约束、验收矩阵与 PR 要求。
 
-## 构建与运行
+## 目标 Workspace 结构
 
-需要 Rust 1.92 或更新版本，以及目标平台上 GPUI 所需的原生依赖。
-
-```bash
-cargo build --locked
-cargo run -- path/to/file.md
-cargo run -- --help
+```text
+pica/
+├── docs/                  # 唯一架构蓝图
+├── crates/
+│   ├── pica-buffer        # Rope (SumTree: UTF-8/UTF-16/Line/Anchor), Transaction, CoW Undo
+│   ├── pica-markdown      # Span Lexer, 增量 Green/Red CST (CommonMark/GFM/Pica), Diagnostics & QuickFix
+│   ├── pica-editor        # 无头 EditorState, 纯函数编辑命令, DisplayMap, HeightSumTree
+│   ├── pica-export        # 基于同一 CST 的 HTML / PDF / Pandoc JSON AST 导出
+│   ├── pica-ui            # 薄 GPUI 宿主: 单 EditorView, 视口虚拟化, Islands, Theme/i18n
+│   └── pica-cli           # 无头校验 / 导出 / LSP / AI JSON 工具
+└── apps/
+    └── pica-desktop       # 桌面应用入口与平台集成
 ```
 
-发布构建：
+## 里程碑计划
 
-```bash
-cargo build --release --locked
-```
-
-生成的可执行文件为 `pica`，位于 `target/release/`。
-
-## 主要能力
-
-- 块级所见即所得编辑与源码模式
-- 大文档视口渲染和宽度感知的高度估算
-- 标题、列表、引用、表格、代码、公式、Mermaid、图片与脚注
-- 主题和中英文语言包
-- HTML 导出与本地 Chromium 驱动的 PDF 导出
-- macOS、Windows、Linux 打包资源
-
-## 开发检查
-
-```bash
-cargo fmt --all -- --check
-cargo check --locked
-cargo clippy --all-targets --all-features --locked
-cargo test --locked -- \
-  --skip cross_block_cut_writes_markdown_deletes_range_and_undo_restores
-```
-
-被排除的 Cut/Undo 用例仍有已知 SIGSEGV，不代表测试通过。`cargo check --no-default-features --locked` 目前也会因 `code_highlight.rs` 的条件编译问题失败。详细状态和定向测试见[协作与开发指南](CONTRIBUTING.md)。
-
-自定义配置示例位于 `assets/`。macOS 本地打包脚本位于 `scripts/`。
+1. **M1**：`pica-buffer` + `pica-markdown`（CommonMark 652/652 + GFM/Pica + 增量同构 Fuzz）。
+2. **M2**：`pica-editor` 无头内核（`DisplayMap`、`HeightSumTree`、结构化命令、10 MB 压测）。
+3. **M3**：`pica-export` 统一导出（直读 CST，无 `pulldown-cmark` / 正则改写）。
+4. **M4**：`pica-ui` 单 `EditorView` 虚拟化宿主（渲染/源码 0ms 切换、分屏、IME、诊断三态）。
+5. **M5**：2D 表格 / 公式 / Mermaid / 图片 Islands、工作区、主题、i18n 与多平台打包。

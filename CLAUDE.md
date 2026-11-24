@@ -1,82 +1,41 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding assistants working in this repository.
 
-## Project overview
+## Project status
 
-Pica is a portable, native Markdown desktop editor written in Rust 2024 with GPUI (`gpui-pre`/`gpui-pre-platform` pinned to 0.3.9). It is a single binary crate, not a workspace, and does not use Electron, Tauri, or a WebView for editing. It supports block-based rendered editing, raw Markdown source editing, HTML export, and Chromium-backed PDF export on macOS, Windows, and Linux.
+Pica is a native Markdown desktop editor built in Rust with GPUI (no Electron, Tauri, or WebView editing core). The repository has been intentionally cleared to start cleanly from the new target architecture defined in `docs/`. Do **not** reintroduce legacy dual-model patterns (such as mutable `BlockRecord`/`InlineTextTree` trees, canonical save rewriting, `RawMarkdown` fallback hacks, `source_mapping.rs`, per-block `Entity<Block>` allocations, or `pulldown-cmark` export pipelines).
 
-Rust 1.92 or newer is required, along with the platform-native dependencies needed by GPUI.
+## Source of truth documentation
 
-## Documentation
+Read these before designing or implementing any crate:
 
-- `docs/README.md` is the target-design documentation index; current implementation differences are appendices, not the architectural goal.
-- `docs/architecture.zh-CN.md` defines the final native editor architecture: unified syntax data, native documents, block projections, measurement, coordinates, and diagnostics.
-- `docs/markdown-frontend.zh-CN.md` defines the final lossless lexer, layered parser, CST, native adapter, raw fallback, and source-analysis contracts.
-- `CONTRIBUTING.md` contains the collaboration workflow, current verification commands, known failures, and change checklist. Keep target design separate from temporary implementation status.
+- `docs/README.md` — Architecture index, system diagram, and non-negotiable invariants.
+- `docs/architecture.zh-CN.md` — Full editor architecture: `Rope` (`SumTree`), `Transaction`, CoW Undo, `DisplayMap` (`LiveWysiwyg` / `RawSource` / Split), pure structural commands, single `EditorView` virtualization, `HeightSumTree`, layered diagnostics/QuickFix, unified export, and Cargo workspace DAG.
+- `docs/markdown-frontend.zh-CN.md` — `pica-markdown` specification: span-based lossless lexer, CommonMark 0.31.2 + GFM + Pica `DialectFlags`, Appendix A open-container-stack incremental Green/Red CST, `ReferenceIndex` + `reference_epoch`, lazy inline parsing, diagnostics, and incremental equivalence fuzzing.
+- `CONTRIBUTING.md` — Collaboration workflow, verification gates, and PR checklist.
 
-## Common commands
+## Non-negotiable architectural invariants
 
-```bash
-# Run the native app; multiple Markdown paths open in separate windows
-cargo run -- path/to/file.md
-cargo run -- --help
+1. **Single source of truth (`Rope`)**: The immutable Copy-on-Write `Rope` buffer is the sole persistent and runtime text truth. Saving writes `Rope` bytes literally (preserving CRLF/LF and untouched formatting). Every mutation flows through an atomic `Transaction` with `Range<BufferOffset>` edits.
+2. **Two core coordinate spaces**: Use strong newtypes `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint` (post-`DisplayMap` projection). Never pass raw `usize` across layers. UTF-16 exists **only** at the OS/GPUI `EntityInputHandler` boundary via `Rope`'s $O(\log N)$ UTF-16 summary.
+3. **One parser across the whole product (`pica-markdown`)**: Live WYSIWYG, source mode, structural editing commands, diagnostics, HTML/PDF/Pandoc export, and future LSP/AI tools must all consume the same incremental lossless Green/Red CST. Never add a second Markdown parser or regex preprocessor.
+4. **Incremental equivalence**: Incremental CST reparsing must produce a Green Tree, `ReferenceIndex`, and `DiagnosticSet` 100% identical to a full reparse from scratch. Verify with property-based random-edit fuzzing.
+5. **Unclosed fence/math contract**: Combine **container-aware auto-closing pair transactions** (with guardrails against duplicate closing fences) on input with **strict spec parsing + single non-cascading `VMD001`/`VMD002` diagnostic + multi-strategy QuickFix `CodeAction`s** when malformed. Never mutate standard grammar rules to hide errors.
+6. **Single GPUI `EditorView` & unified virtualization**: One `EditorView` entity owns one `FocusHandle` and one `EntityInputHandler` for the entire document. Both `LiveWysiwyg` and `RawSource` share `DisplayMap` + `HeightSumTree` + `ShapedLine` LRU caching so mode switching is $O(1)$ and large files stay responsive. Complex widgets (2D tables, math/mermaid previews, images, popovers) mount only while in viewport.
+7. **Workspace compilation boundaries**: Keep `pica-buffer`, `pica-markdown`, `pica-editor`, and `pica-export` strictly free of `gpui` dependencies. All core logic and editing commands must be unit- and fuzz-testable headlessly in pure Rust.
 
-# Build
-cargo build --locked
-cargo build --release --locked
+## Implementation order
 
-# Full test sweep, excluding the known independent Cut/Undo SIGSEGV case
-cargo test --locked -- \
-  --skip cross_block_cut_writes_markdown_deletes_range_and_undo_restores
+Follow the milestones in `docs/architecture.zh-CN.md` §13:
+- **M1**: `pica-buffer` + `pica-markdown`
+- **M2**: `pica-editor` (headless state, commands, `DisplayMap`, `HeightSumTree`)
+- **M3**: `pica-export` (CST-driven HTML / PDF / Pandoc JSON AST)
+- **M4**: `pica-ui` (single `EditorView`, virtualization, IME, diagnostics UI)
+- **M5**: Interactive Islands (2D tables, math/mermaid/image previews, popovers), workspace, theme/i18n, desktop packaging.
 
-# Run tests whose full names contain a substring
-cargo test <test_name_substring> -- --nocapture
-# Example: run updater tests
-cargo test updater --locked
+## Verification discipline
 
-# Formatting and linting
-cargo fmt --all
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features --locked
-```
-
-Tests are primarily co-located with source modules. Large GPUI integration/regression suites live in `src/editor/tests.rs` and `src/components/block/runtime/tests.rs`; parser, serializer, theme, configuration, export, updater, and utility tests are inline in their respective modules.
-
-For local macOS packaging, run `./scripts/create_macos_app_dist.sh`, then optionally `./scripts/create_macos_pkg_dist.sh <version>`. The app script rebuilds release output and replaces `dist/`.
-
-Default Cargo features enable core, official-language, and config-language Tree-sitter highlighting plus native HTML parsing. The reduced-feature command `cargo check --no-default-features --locked` currently fails in `src/components/markdown/code_highlight.rs` because optional Tree-sitter items are not fully guarded. Do not report that build or the excluded Cut/Undo test as passing.
-
-## Core editing architecture
-
-### Document lifecycle
-
-- `src/main.rs` parses CLI/updater arguments, initializes global preferences, i18n, theme, fonts, HTTP, keybindings, menus, and update handling, then opens one window per input file. `src/app_menu.rs` owns window creation and application-level action routing.
-- `Editor::from_markdown` in `src/editor/mod.rs` normalizes line endings and delegates import to `src/editor/document.rs`. Import uses a custom line-oriented block parser, not a direct `pulldown-cmark` AST conversion.
-- Persistent syntax state is held in `BlockRecord` and `InlineTextTree` (`src/components/block/state.rs`, `src/components/markdown/inline.rs`). The live `Block` GPUI entity adds focus, selection/IME, layout, projection, highlighting, and other transient runtime caches.
-- `DocumentTree` (`src/editor/tree.rs`) is the sole owner of root order and parent/child structure. Blocks handle local text edits but emit `BlockEvent`; `Editor` subscribes to every block and centralizes structural changes in `src/editor/events.rs`.
-- Rendered saves serialize the block tree into canonical Markdown. Source saves write the raw source buffer literally. Entering source mode therefore exposes canonical serialization rather than necessarily the original imported bytes; returning to rendered mode reparses the source buffer (`src/editor/window_state.rs`, `src/editor/persistence.rs`).
-- Unsupported or unsafe syntax is preserved through raw-source fallback blocks rather than approximated. Preserve this behavior when extending parsing.
-
-### Invariants that span modules
-
-- Route every structural mutation through `DocumentTree`, preferably `with_structure_mutation`, so metadata and the visible DFS snapshot rebuild once per batch. The rebuild normalizes invalid nesting and refreshes parent/content UUID links, list ordinals, render depth, ancestry, and lookup indexes together.
-- Cross-mode selection and undo use UTF-8 **byte offsets in canonical source**, not character indices or block-local display offsets. `src/editor/source_mapping.rs` must reproduce serialization prefixes, indentation, fences, tables, and root separators. Undo stores complete source text plus source-coordinate selection and reparses on rendered-mode restoration.
-- A syntax-affecting change may need coordinated updates to the importer (`editor/document.rs`), block/tree serializers, source mapping, inline model, and export pipeline. Changing only rendering or only serialization can break round trips, source-mode switching, selection restoration, or undo.
-- Table cells are independent `Block` entities registered in `Editor::table_cells`; they are not document-tree nodes. Runtime edits must be copied back to the table's serializable `TableData`.
-- Image-reference, link-reference, and footnote registries are shared through `Arc` and distributed to both tree blocks and table cells by `src/editor/runtime_context.rs`.
-- Large-document rendering has two distinct mechanisms: `DocumentTree`'s full visible-order snapshot and viewport windowing in `editor/render.rs`/`editor/window_state.rs`. Row measurements are keyed by block identity and width; structural changes must not reuse stale row indexes. The focused row stays mounted separately to preserve its caret.
-
-## Supporting subsystems
-
-- `src/components/markdown/` contains the live editor's inline, link, image, footnote, table, HTML, paste, and Tree-sitter highlighting logic. `src/components/block/` connects those models to GPUI input, interaction, rendering, and runtime state.
-- `src/components/markdown/commonmark/` contains the lossless CommonMark CST and native adapter work. Production import remains in `editor/document.rs`; keep it functional until semantic and editing regressions pass.
-- `src/export/` is a separate browser-oriented pipeline: it starts from saved Markdown, preprocesses editor-specific constructs, and uses `pulldown-cmark` for HTML. PDF reuses themed print HTML and drives a local Chrome/Chromium/Edge installation through `chromiumoxide`; `CHROME` can select the browser executable. Live-editor parsing and export parsing are intentionally different and both need consideration for syntax changes.
-- `src/theme/` and `src/i18n/` expose global managers used by rendering and menus. Imported JSON/JSONC packs are partial configurations: themes inherit their selected built-in base, while missing language strings fall back to English. Normalized persisted packs are strict JSON. Keep visual tokens out of editor logic and UI text in i18n rather than hard-coding either.
-- `src/config/` owns TOML preferences, customizable keybindings, recent files, imported packs, and the preferences window. User state lives under the platform `ProjectDirs` directory for `com.shihuaidexianyu.Pica` (`config.toml`, `.history`, `themes/`, and `languages/`). Examples are in `assets/custom-theme.example.jsonc` and `assets/custom-language.example.jsonc`.
-- `src/components/actions.rs` defines GPUI actions and shortcut mapping; `src/app_menu.rs` builds menus and dispatches window-level commands. Block editing bindings use the `"BlockEditor"` context, while window/menu commands are global.
-- `src/editor/workspace.rs` implements the workspace file tree and outline; `src/net/` handles remote images and update manifests; `src/updater/` implements verified download, extraction, guarded installation, and native handoff.
-
-## Contribution constraints
-
-The project favors small patches and incremental extension of the existing parser/runtime model over wholesale replacement. Preserve raw Markdown fallback and canonical round-trip behavior when adding syntax.
+- Update `docs/` first if an architectural invariant, module boundary, or coordinate rule changes.
+- Every bug fix or syntax feature requires a regression test covering UTF-8 / CJK / emoji / CRLF boundaries where applicable.
+- Never claim checks pass without running them; never weaken assertions or hide failures behind fallback hacks.
