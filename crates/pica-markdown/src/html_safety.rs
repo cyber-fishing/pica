@@ -1,0 +1,322 @@
+//! The raw HTML safety policy (docs §7.3).
+//!
+//! Raw HTML in Markdown is rendered only through an allowlist: known tags
+//! with no event handlers, no script-capable URLs and a restricted `style`.
+//! [`scan_html`] reports every violation with its position, and
+//! [`sanitize_html`] returns a fragment with every violation neutralised.
+//! Diagnostics (`VMD204`), export and the UI share this one definition.
+//!
+//! This is an HTML *tag* scanner, not a Markdown parser: it works on a raw
+//! HTML fragment and accepts any input.
+
+mod markup;
+mod values;
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use pica_buffer::BufferOffset;
+use serde::Serialize;
+
+use markup::{Markup, Tag, find_end_tag, is_html_whitespace, parse_markup};
+
+/// The tags raw HTML may use.
+const ALLOWED_TAGS: &[&str] = &[
+    "details",
+    "summary",
+    "kbd",
+    "u",
+    "sup",
+    "sub",
+    "br",
+    "span",
+    "img",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "th",
+    "td",
+    "caption",
+    "colgroup",
+    "col",
+    "a",
+    "p",
+    "div",
+    "b",
+    "i",
+    "em",
+    "strong",
+    "s",
+    "del",
+    "ins",
+    "mark",
+    "small",
+    "code",
+    "pre",
+    "blockquote",
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "figure",
+    "figcaption",
+    "abbr",
+    "cite",
+    "q",
+    "ruby",
+    "rt",
+    "rp",
+    "wbr",
+];
+
+/// Attributes whose value is a URL.
+const URL_ATTRIBUTES: &[&str] = &[
+    "href",
+    "src",
+    "srcset",
+    "action",
+    "formaction",
+    "xlink:href",
+    "poster",
+    "data",
+];
+
+/// The kind of a violation of the HTML policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HtmlIssueKind {
+    /// A tag outside the allowlist, or markup of a kind that is never
+    /// allowed (processing instructions, declarations, CDATA), or a tag
+    /// the text ends in the middle of.
+    ForbiddenTag,
+    /// An attribute whose name starts with `on`.
+    EventHandlerAttribute,
+    /// A URL attribute whose scheme is not `http`, `https`, `mailto` or
+    /// `tel` (or an unlisted `data:` URL).
+    UnsafeUrl,
+    /// A `style` attribute that sets other properties than the allowed ones
+    /// or contains `url(`, `expression(`, `\`, `/*` or `@import`.
+    UnsafeStyle,
+}
+
+impl HtmlIssueKind {
+    /// The stable `snake_case` name of the kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForbiddenTag => "forbidden_tag",
+            Self::EventHandlerAttribute => "event_handler_attribute",
+            Self::UnsafeUrl => "unsafe_url",
+            Self::UnsafeStyle => "unsafe_style",
+        }
+    }
+}
+
+/// One violation of the HTML policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HtmlIssue {
+    /// What is wrong.
+    pub kind: HtmlIssueKind,
+    /// The offending tag, or the offending attribute (name and value).
+    pub range: Range<BufferOffset>,
+    /// The lower-cased tag or attribute name. Markup that is not a tag is
+    /// named by its introducer: `?`, `/`, `!doctype`, `![cdata[`.
+    pub name: String,
+}
+
+/// How a finding is neutralised.
+enum Fix {
+    /// Show the bytes as text: `<` becomes `&lt;` and `>` becomes `&gt;`.
+    Escape(Range<usize>),
+    /// Delete the bytes.
+    Remove(Range<usize>),
+}
+
+struct Finding {
+    kind: HtmlIssueKind,
+    range: Range<usize>,
+    name: String,
+    fix: Fix,
+}
+
+/// Scans a raw HTML fragment whose first byte is at `base`.
+///
+/// Comments pass; everything else the policy forbids is reported once per
+/// offending tag or attribute, in source order.
+#[must_use]
+pub fn scan_html(fragment: &str, base: BufferOffset) -> Vec<HtmlIssue> {
+    analyse(fragment)
+        .into_iter()
+        .map(|finding| HtmlIssue {
+            kind: finding.kind,
+            range: base + finding.range.start..base + finding.range.end,
+            name: finding.name,
+        })
+        .collect()
+}
+
+/// Returns the fragment with every issue neutralised, borrowed when it is
+/// already safe.
+///
+/// A forbidden tag is escaped so that it shows as text (`script` and `style`
+/// together with everything up to their end tag); offending attributes are
+/// removed. The result scans clean and sanitising it again changes nothing.
+#[must_use]
+pub fn sanitize_html(fragment: &str) -> Cow<'_, str> {
+    let findings = analyse(fragment);
+    if findings.is_empty() {
+        return Cow::Borrowed(fragment);
+    }
+    let mut fixes: Vec<&Fix> = findings.iter().map(|finding| &finding.fix).collect();
+    fixes.sort_by_key(|fix| match fix {
+        Fix::Escape(range) | Fix::Remove(range) => range.start,
+    });
+    let mut out = String::with_capacity(fragment.len() + 16);
+    let mut cursor = 0;
+    for fix in fixes {
+        let (Fix::Escape(range) | Fix::Remove(range)) = fix;
+        if range.start < cursor {
+            continue;
+        }
+        out.push_str(fragment.get(cursor..range.start).unwrap_or_default());
+        if let Fix::Escape(range) = fix {
+            escape_into(fragment.get(range.clone()).unwrap_or_default(), &mut out);
+        }
+        cursor = range.end;
+    }
+    out.push_str(fragment.get(cursor..).unwrap_or_default());
+    if analyse(&out).is_empty() {
+        Cow::Owned(out)
+    } else {
+        // Defence in depth for a security boundary: if removing attributes
+        // ever produced markup that is not clean, show the fragment as text.
+        let mut text = String::with_capacity(fragment.len() + 16);
+        escape_into(fragment, &mut text);
+        Cow::Owned(text)
+    }
+}
+
+fn escape_into(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+}
+
+fn analyse(fragment: &str) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut at = 0;
+    while let Some(lt) = fragment
+        .get(at..)
+        .and_then(|rest| rest.find('<'))
+        .map(|offset| at + offset)
+    {
+        match parse_markup(fragment, lt) {
+            None => at = lt + 1,
+            Some(Markup::Comment { end }) => at = end,
+            Some(Markup::Other { end, name }) => {
+                findings.push(forbidden(lt..end, name, lt..end));
+                at = end;
+            }
+            Some(Markup::Tag(tag)) => at = analyse_tag(fragment, tag, &mut findings),
+        }
+    }
+    findings
+}
+
+fn forbidden(range: Range<usize>, name: String, escape: Range<usize>) -> Finding {
+    Finding {
+        kind: HtmlIssueKind::ForbiddenTag,
+        range,
+        name,
+        fix: Fix::Escape(escape),
+    }
+}
+
+/// Checks one tag, appends its findings and returns where scanning resumes.
+fn analyse_tag(fragment: &str, tag: Tag, findings: &mut Vec<Finding>) -> usize {
+    let end = tag.range.end;
+    if !tag.terminated {
+        let range = tag.range.start..fragment.len();
+        findings.push(forbidden(range.clone(), tag.name, range));
+        return fragment.len();
+    }
+    if !ALLOWED_TAGS.contains(&tag.name.as_str()) {
+        let raw_text = !tag.closing && matches!(tag.name.as_str(), "script" | "style");
+        let (escape_end, resume) = if raw_text {
+            let close = find_end_tag(fragment, end, &tag.name).unwrap_or(fragment.len());
+            (close, close)
+        } else {
+            (end, end)
+        };
+        findings.push(forbidden(
+            tag.range.clone(),
+            tag.name,
+            tag.range.start..escape_end,
+        ));
+        return resume;
+    }
+    if !tag.closing {
+        let mut floor = tag.range.start + 1 + tag.name.len();
+        for attribute in &tag.attributes {
+            let value = attribute
+                .value
+                .clone()
+                .and_then(|range| fragment.get(range))
+                .unwrap_or_default();
+            if let Some(kind) = attribute_issue(&tag.name, &attribute.name, value) {
+                let mut start = attribute.range.start;
+                while start > floor
+                    && fragment
+                        .as_bytes()
+                        .get(start - 1)
+                        .copied()
+                        .is_some_and(is_html_whitespace)
+                {
+                    start -= 1;
+                }
+                findings.push(Finding {
+                    kind,
+                    range: attribute.range.clone(),
+                    name: attribute.name.clone(),
+                    fix: Fix::Remove(start..attribute.range.end),
+                });
+            }
+            floor = attribute.range.end;
+        }
+    }
+    end
+}
+
+/// Classifies one attribute of an allowed start tag.
+fn attribute_issue(tag: &str, name: &str, value: &str) -> Option<HtmlIssueKind> {
+    if name.starts_with("on") {
+        return Some(HtmlIssueKind::EventHandlerAttribute);
+    }
+    if name == "style" {
+        return (!values::is_safe_style(value)).then_some(HtmlIssueKind::UnsafeStyle);
+    }
+    if !URL_ATTRIBUTES.contains(&name) {
+        return None;
+    }
+    let safe = if name == "srcset" {
+        values::is_safe_srcset(value)
+    } else {
+        values::is_safe_url(value, tag == "img" && name == "src")
+    };
+    (!safe).then_some(HtmlIssueKind::UnsafeUrl)
+}
