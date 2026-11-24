@@ -130,11 +130,15 @@ fn html_block() {
 }
 
 #[test]
-fn table_as_source() {
+fn table_keeps_every_delimiter_but_styles_the_inline_markup() {
     check(
         "| a | b |\n|---|---|\n| **1** | 2 |",
-        &["- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| **1** | 2 |\""],
-        &["- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| **1** | 2 |\""],
+        &[
+            "- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" | 2 |\"",
+        ],
+        &[
+            "- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" | 2 |\"",
+        ],
     );
 }
 

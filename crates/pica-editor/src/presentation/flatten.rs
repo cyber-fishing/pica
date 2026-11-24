@@ -156,7 +156,7 @@ impl Flattener<'_> {
             SyntaxKind::ThematicBreak => {
                 self.leaf(&node, LeafKind::ThematicBreak, RunStyle::empty(), false);
             }
-            SyntaxKind::Table => self.leaf(&node, LeafKind::Table, RunStyle::empty(), false),
+            SyntaxKind::Table => self.leaf(&node, LeafKind::Table, RunStyle::empty(), true),
             SyntaxKind::Frontmatter => {
                 self.leaf(&node, LeafKind::Frontmatter, RunStyle::empty(), false);
             }
