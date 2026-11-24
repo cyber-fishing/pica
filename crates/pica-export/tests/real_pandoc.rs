@@ -44,5 +44,11 @@ fn markdown_to_html_through_real_pandoc() {
     assert!(html.contains("<em>emphasis</em>"), "{html}");
     assert!(html.contains("<table"), "{html}");
     assert!(html.contains("<td"), "{html}");
-    assert!(html.contains("class=\"math inline\""), "{html}");
+    // Pandoc 3.14 writes inline math as MathML by default; older 3.x releases
+    // wrap the TeX source in a `math inline` span.
+    assert!(
+        html.contains("<math display=\"inline\"") || html.contains("class=\"math inline\""),
+        "{html}"
+    );
+    assert!(html.contains("x^2"), "{html}");
 }
