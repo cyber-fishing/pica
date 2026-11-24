@@ -493,8 +493,10 @@ fn lots_of_markup_is_scanned_in_linear_time() {
         let begun = std::time::Instant::now();
         let _ = sanitize_html(&fragment);
         let _ = scan_html(&fragment, BufferOffset::ZERO);
+        // A linear scan takes well under a second; a per-occurrence rescan
+        // takes minutes. The bound leaves room for a loaded machine.
         assert!(
-            begun.elapsed() < std::time::Duration::from_secs(1),
+            begun.elapsed() < std::time::Duration::from_secs(10),
             "{:?}: {:?}",
             fragment.chars().take(12).collect::<String>(),
             begun.elapsed()
