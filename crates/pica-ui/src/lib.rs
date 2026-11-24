@@ -19,7 +19,7 @@ pub mod sidebar;
 pub mod table;
 pub mod theme;
 
-pub use canvas::{EditorCanvasElement, Mode};
+pub use canvas::{EditorCanvasElement, Mode, ScrollbarGeometry};
 pub use editor::{DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, Motion, bind_keys};
 pub use findbar::{FindBar, FindBarEvent};
 pub use model::{ModelEvent, WorkspaceModel};

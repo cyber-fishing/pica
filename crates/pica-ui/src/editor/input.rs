@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use pica_editor::commands;
 
-use super::{DirtyFlags, EditorEvent, EditorView};
+use super::{DirtyFlags, EditorEvent, EditorView, ScrollbarDrag};
 use crate::canvas::{scroll_by, snap_to_grapheme};
 
 /// How often a drag beyond the edge scrolls.
@@ -27,6 +27,9 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        if self.begin_scrollbar_drag(event, cx) {
+            return;
+        }
         if self.marked_range(cx).is_some() {
             return;
         }
@@ -72,12 +75,78 @@ impl EditorView {
         self.start_autoscroll(window, cx);
     }
 
+    /// Starts scrollbar navigation before text hit-testing. A track click
+    /// centres the thumb; a thumb click preserves the pointer's grab offset.
+    fn begin_scrollbar_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(scrollbar) = self.scrollbar() else {
+            return false;
+        };
+        if !scrollbar.track.contains(&event.position) {
+            return false;
+        }
+        self.drag_anchor = None;
+        self.autoscroll = None;
+        self.scrollbar_hovered = true;
+        let (grab_offset, track_click) = if scrollbar.thumb.contains(&event.position) {
+            (f32::from(event.position.y - scrollbar.thumb.origin.y), None)
+        } else {
+            let grab_offset = f32::from(scrollbar.thumb.size.height) / 2.0;
+            let thumb_offset = f32::from(event.position.y - scrollbar.track.origin.y) - grab_offset;
+            (grab_offset, Some(thumb_offset))
+        };
+        self.scrollbar_drag = Some(ScrollbarDrag { grab_offset });
+        cx.notify();
+        if let Some(thumb_offset) = track_click {
+            self.drag_scrollbar_to(thumb_offset, cx);
+        }
+        true
+    }
+
+    fn drag_scrollbar_to(&mut self, thumb_offset: f32, cx: &mut Context<Self>) {
+        let Some(metrics) = self.scrollbar().map(|scrollbar| scrollbar.metrics) else {
+            return;
+        };
+        let target = metrics.scroll_top_at(pica_editor::Pixels::new(thumb_offset));
+        let (doc, pane) = (self.doc, self.pane);
+        self.model.update(cx, |model, _| {
+            model.update_pane(doc, pane, |state| {
+                state.set_scroll_anchor(pica_editor::ScrollAnchor::from_scroll_top(
+                    state.heights(),
+                    target,
+                ));
+            });
+        });
+        self.invalidate(DirtyFlags::SCROLL, cx);
+    }
+
     pub(crate) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let hovered = self
+            .scrollbar()
+            .is_some_and(|scrollbar| scrollbar.track.contains(&event.position));
+        if self.scrollbar_hovered != hovered {
+            self.scrollbar_hovered = hovered;
+            cx.notify();
+        }
+        if let Some(drag) = self.scrollbar_drag {
+            if !event.dragging() {
+                self.scrollbar_drag = None;
+                cx.notify();
+                return;
+            }
+            let Some(scrollbar) = self.scrollbar() else {
+                self.scrollbar_drag = None;
+                return;
+            };
+            let thumb_offset =
+                f32::from(event.position.y - scrollbar.track.origin.y) - drag.grab_offset;
+            self.drag_scrollbar_to(thumb_offset, cx);
+            return;
+        }
         let Some(anchor) = self.drag_anchor else {
             return;
         };
@@ -152,14 +221,21 @@ impl EditorView {
 
     pub(crate) fn on_mouse_up(
         &mut self,
-        _event: &MouseUpEvent,
+        event: &MouseUpEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.autoscroll = None;
+        self.scrollbar_hovered = self
+            .scrollbar()
+            .is_some_and(|scrollbar| scrollbar.track.contains(&event.position));
+        let scrollbar_dragged = self.scrollbar_drag.take().is_some();
         if self.drag_anchor.take().is_some() {
             self.reset_blink();
             self.invalidate(DirtyFlags::CARET, cx);
+        }
+        if scrollbar_dragged {
+            cx.notify();
         }
     }
 

@@ -410,6 +410,117 @@ fn cmd_click_on_a_link_emits_an_event_and_keeps_the_caret(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_scrollbar_is_hidden_when_the_document_fits(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "A short document.\n");
+    assert!(fx.view.read_with(cx, |view, _| view.scrollbar()).is_none());
+}
+
+#[gpui::test]
+fn the_scrollbar_thumb_follows_viewport_resizing(cx: &mut TestAppContext) {
+    let source: String = (0..40).map(|i| format!("paragraph {i}\n\n")).collect();
+    let (fx, cx) = fixture(cx, &source);
+    let initial = fx
+        .view
+        .read_with(cx, |view, _| view.scrollbar())
+        .expect("scrollbar at the initial height");
+
+    cx.simulate_resize(size(px(800.0), px(300.0)));
+    cx.run_until_parked();
+    let shorter = fx
+        .view
+        .read_with(cx, |view, _| view.scrollbar())
+        .expect("scrollbar in the shorter viewport");
+    assert!(shorter.thumb.size.height < initial.thumb.size.height);
+    assert!(shorter.track.size.height < initial.track.size.height);
+
+    cx.simulate_resize(size(px(800.0), px(600.0)));
+    cx.run_until_parked();
+    let restored = fx
+        .view
+        .read_with(cx, |view, _| view.scrollbar())
+        .expect("scrollbar after restoring the height");
+    assert!((f32::from(restored.thumb.size.height - initial.thumb.size.height)).abs() < 0.01);
+}
+
+#[gpui::test]
+fn scrollbar_clicks_and_drags_navigate_without_changing_the_selection(cx: &mut TestAppContext) {
+    let source: String = (0..300).map(|i| format!("paragraph {i}\n\n")).collect();
+    let (fx, cx) = fixture(cx, &source);
+    let initial = selection(&fx, cx);
+    let scrollbar = fx
+        .view
+        .read_with(cx, |view, _| view.scrollbar())
+        .expect("a long document has a scrollbar");
+    assert_eq!(scrollbar.thumb.origin.y, scrollbar.track.origin.y);
+    assert!(scrollbar.thumb.size.height >= px(24.0));
+    assert!(scrollbar.thumb.size.height < scrollbar.track.size.height);
+
+    let x = scrollbar.track.origin.x + px(6.0);
+    cx.simulate_mouse_down(
+        point(x, scrollbar.track.origin.y + px(300.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(x, scrollbar.track.origin.y + px(300.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    let clicked = fx.view.read_with(cx, |view, _| view.stats().scroll_top);
+    assert!(clicked > 1_000.0, "track click scroll_top={clicked}");
+    assert_eq!(selection(&fx, cx), initial);
+
+    let before_drag = fx
+        .view
+        .read_with(cx, |view, _| view.scrollbar())
+        .expect("scrollbar after track click");
+    assert!(before_drag.thumb.origin.y > before_drag.track.origin.y);
+    let grab = point(x, before_drag.thumb.origin.y + px(5.0));
+    let beyond_bottom = point(x - px(100.0), before_drag.track.bottom() + px(100.0));
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(beyond_bottom, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let at_bottom = fx
+        .view
+        .read_with(cx, |view, _| (view.stats().scroll_top, view.scrollbar()));
+    let bottom_scroll = at_bottom.0;
+    let bottom = at_bottom.1.expect("scrollbar at the bottom");
+    assert!(
+        (f32::from(bottom.thumb.bottom() - bottom.track.bottom())).abs() < 0.01,
+        "thumb={:?}, track={:?}",
+        bottom.thumb,
+        bottom.track
+    );
+    assert!(bottom_scroll > clicked);
+    assert_eq!(selection(&fx, cx), initial);
+
+    cx.simulate_mouse_up(beyond_bottom, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(x, bottom.track.origin.y + px(100.0)),
+        None::<MouseButton>,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.stats().scroll_top),
+        bottom_scroll,
+        "moving after release must not keep dragging"
+    );
+
+    cx.simulate_click(
+        point(x, bottom.track.origin.y + px(1.0)),
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.stats().scroll_top),
+        0.0
+    );
+    assert_eq!(selection(&fx, cx), initial);
+}
+
+#[gpui::test]
 fn reveal_keeps_the_caret_in_view_after_typing_at_the_end(cx: &mut TestAppContext) {
     let source: String = (0..300).map(|i| format!("paragraph {i}\n\n")).collect();
     let (fx, cx) = fixture(cx, &source);

@@ -31,6 +31,6 @@ pub use presentation::{
     present_block,
 };
 pub use projection::ProjectionPolicy;
-pub use scroll::ScrollAnchor;
+pub use scroll::{ScrollAnchor, ScrollbarMetrics, scrollbar_metrics};
 pub use session::{DocumentChange, DocumentSession, SessionError};
 pub use table::{ColumnAlignment, TableError, TableOp, TableView, escape_cell_text, table_rewrite};
