@@ -1,0 +1,394 @@
+//! The Search panel: cross-file search with grouped results.
+//!
+//! The search runs synchronously on the main thread through the
+//! [`WorkspaceModel`] after a 200 ms debounce. That is acceptable for notes
+//! folders of ordinary size in this version; moving it onto the background
+//! executor needs a snapshot of the workspace, which the session does not
+//! offer yet.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, uniform_list,
+};
+use pica_buffer::BufferOffset;
+use pica_editor::FindOptions;
+use pica_workspace::{SearchQuery, SearchResults, WorkspacePath};
+
+use crate::model::WorkspaceModel;
+use crate::shell::text_field::{TextField, TextFieldEvent};
+use crate::shell::widgets::{list_row, toggle};
+use crate::theme::Theme;
+
+/// Quiet time after the last keystroke before the search runs.
+pub const DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Most hits one search returns.
+const HIT_LIMIT: usize = 500;
+
+/// One line of the results list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchRow {
+    /// A file heading with its number of hits.
+    File {
+        /// The file.
+        path: WorkspacePath,
+        /// How many hits it has.
+        count: usize,
+    },
+    /// One hit.
+    Hit {
+        /// The file.
+        path: WorkspacePath,
+        /// The match in the file's text.
+        range: Range<BufferOffset>,
+        /// The 1-based line of the match.
+        line: u32,
+        /// The matching line.
+        preview: String,
+    },
+}
+
+/// Groups hits (which arrive in path order) under one heading per file.
+#[must_use]
+pub fn group_hits(results: &SearchResults) -> Vec<SearchRow> {
+    let mut rows: Vec<SearchRow> = Vec::new();
+    let mut heading: Option<usize> = None;
+    for hit in &results.hits {
+        let same_file = matches!(
+            heading.and_then(|index| rows.get(index)),
+            Some(SearchRow::File { path, .. }) if *path == hit.path
+        );
+        if !same_file {
+            heading = Some(rows.len());
+            rows.push(SearchRow::File {
+                path: hit.path.clone(),
+                count: 0,
+            });
+        }
+        if let Some(SearchRow::File { count, .. }) = heading.and_then(|index| rows.get_mut(index)) {
+            *count += 1;
+        }
+        rows.push(SearchRow::Hit {
+            path: hit.path.clone(),
+            range: hit.range.clone(),
+            line: hit.line.saturating_add(1),
+            preview: hit.preview.clone(),
+        });
+    }
+    rows
+}
+
+/// What the Search panel announces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchEvent {
+    /// The user clicked a hit (or a file heading, with no range).
+    Open {
+        /// The file to open.
+        path: WorkspacePath,
+        /// The match to select in it.
+        range: Option<Range<BufferOffset>>,
+    },
+}
+
+/// The Search panel view.
+pub struct SearchPanel {
+    model: Entity<WorkspaceModel>,
+    field: Entity<TextField>,
+    options: FindOptions,
+    rows: Vec<SearchRow>,
+    summary: SharedString,
+    debounce: Option<Task<()>>,
+    _field_events: Subscription,
+}
+
+impl EventEmitter<SearchEvent> for SearchPanel {}
+
+impl SearchPanel {
+    /// Creates the panel with an empty query.
+    pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| TextField::new("Search in workspace", cx));
+        let events = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Changed => this.schedule(cx),
+            TextFieldEvent::Submit { .. } => this.run(cx),
+            TextFieldEvent::Cancel => {}
+        });
+        Self {
+            model,
+            field,
+            options: FindOptions::default(),
+            rows: Vec::new(),
+            summary: SharedString::default(),
+            debounce: None,
+            _field_events: events,
+        }
+    }
+
+    /// The query field.
+    #[must_use]
+    pub fn field(&self) -> &Entity<TextField> {
+        &self.field
+    }
+
+    /// The results as shown.
+    #[must_use]
+    pub fn rows(&self) -> &[SearchRow] {
+        &self.rows
+    }
+
+    /// The line under the field ("3 results in 2 files", an error, ...).
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// The matching options.
+    #[must_use]
+    pub fn options(&self) -> FindOptions {
+        self.options
+    }
+
+    /// Replaces the matching options and searches again.
+    pub fn set_options(&mut self, options: FindOptions, cx: &mut Context<Self>) {
+        self.options = options;
+        self.run(cx);
+    }
+
+    /// Moves keyboard focus into the query field.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| {
+            field.focus(window);
+            field.select_all_text(cx);
+        });
+    }
+
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEBOUNCE).await;
+            this.update(cx, |this, cx| this.run(cx)).ok();
+        }));
+    }
+
+    /// Runs the search for the current query and options right now.
+    pub fn run(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        let pattern = self.field.read(cx).text().to_owned();
+        if pattern.is_empty() {
+            self.rows.clear();
+            self.summary = SharedString::default();
+            cx.notify();
+            return;
+        }
+        let query = SearchQuery {
+            pattern,
+            options: self.options,
+            limit: HIT_LIMIT,
+        };
+        match self.model.read(cx).session().search(&query) {
+            Ok(results) => {
+                self.rows = group_hits(&results);
+                self.summary = summarize(&results).into();
+            }
+            Err(error) => {
+                self.rows.clear();
+                self.summary = error.to_string().into();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles a click on row `index`.
+    pub fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let event = match self.rows.get(index) {
+            Some(SearchRow::File { path, .. }) => SearchEvent::Open {
+                path: path.clone(),
+                range: None,
+            },
+            Some(SearchRow::Hit { path, range, .. }) => SearchEvent::Open {
+                path: path.clone(),
+                range: Some(range.clone()),
+            },
+            None => return,
+        };
+        cx.emit(event);
+    }
+
+    fn flip(&mut self, edit: impl FnOnce(&mut FindOptions), cx: &mut Context<Self>) {
+        edit(&mut self.options);
+        self.run(cx);
+    }
+}
+
+fn summarize(results: &SearchResults) -> String {
+    let files = results
+        .hits
+        .iter()
+        .map(|hit| &hit.path)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let more = if results.truncated { "+" } else { "" };
+    format!("{}{more} results in {files} files", results.hits.len())
+}
+
+impl Render for SearchPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        let options = self.options;
+        let count = self.rows.len();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.gap))
+                    .p(px(shell.panel_padding))
+                    .child(self.field.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(shell.gap))
+                            .child(
+                                toggle("search-regex", ".*", options.regex, &theme).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.flip(|o| o.regex = !o.regex, cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                toggle("search-case", "Aa", options.case_sensitive, &theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.flip(|o| o.case_sensitive = !o.case_sensitive, cx);
+                                    })),
+                            )
+                            .child(
+                                toggle("search-word", "ab", options.whole_word, &theme).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.flip(|o| o.whole_word = !o.whole_word, cx);
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(shell.ui_font_size))
+                            .text_color(theme.text_muted)
+                            .child(self.summary.clone()),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    uniform_list(
+                        "search-results",
+                        count,
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            let theme = Theme::current(cx);
+                            let rows: Vec<_> = range
+                                .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
+                                .map(|(index, row)| {
+                                    let base = list_row(("search-row", index), &theme, false);
+                                    let base = match row {
+                                        SearchRow::File { path, count } => base
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .child(path.as_str().to_owned()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(theme.text_muted)
+                                                    .child(count.to_string()),
+                                            ),
+                                        SearchRow::Hit { line, preview, .. } => base
+                                            .pl(px(
+                                                theme.shell.panel_padding + theme.shell.indent_step
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_color(theme.text_muted)
+                                                    .child(line.to_string()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .truncate()
+                                                    .child(preview.trim().to_owned()),
+                                            ),
+                                    };
+                                    base.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.click_row(index, cx);
+                                    }))
+                                })
+                                .collect();
+                            rows
+                        }),
+                    )
+                    .size_full(),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pica_workspace::{SearchHit, WorkspaceConfig, WorkspaceSession};
+
+    fn paths(names: &[&str]) -> Vec<WorkspacePath> {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let session =
+            WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+        names
+            .iter()
+            .map(|name| session.resolve(name).expect("resolve"))
+            .collect()
+    }
+
+    fn hit(path: &WorkspacePath, line: u32) -> SearchHit {
+        SearchHit {
+            path: path.clone(),
+            range: BufferOffset::new(0)..BufferOffset::new(1),
+            line,
+            preview: format!("line {line}"),
+        }
+    }
+
+    #[test]
+    fn hits_group_under_one_heading_per_file() {
+        let files = paths(&["a.md", "b/c.md"]);
+        let results = SearchResults {
+            hits: vec![hit(&files[0], 0), hit(&files[0], 4), hit(&files[1], 1)],
+            ..SearchResults::default()
+        };
+        let rows = group_hits(&results);
+        assert_eq!(rows.len(), 5);
+        assert!(matches!(&rows[0], SearchRow::File { count: 2, .. }));
+        assert!(matches!(&rows[1], SearchRow::Hit { line: 1, .. }));
+        assert!(matches!(&rows[2], SearchRow::Hit { line: 5, .. }));
+        assert!(matches!(&rows[3], SearchRow::File { count: 1, .. }));
+        assert_eq!(summarize(&results), "3 results in 2 files");
+    }
+
+    #[test]
+    fn no_hits_give_no_rows() {
+        assert!(group_hits(&SearchResults::default()).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_search_says_so() {
+        let files = paths(&["a.md"]);
+        let results = SearchResults {
+            hits: vec![hit(&files[0], 0)],
+            truncated: true,
+            ..SearchResults::default()
+        };
+        assert_eq!(summarize(&results), "1+ results in 1 files");
+    }
+}

@@ -1,0 +1,36 @@
+//! The sidebar panels: Files, Outline and Search.
+
+pub mod files;
+pub mod outline;
+pub mod search;
+
+pub use files::{FileTree, FilesEvent, FilesPanel, TreeRow};
+pub use outline::{OutlineEvent, OutlinePanel, OutlineRow, outline_rows};
+pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
+
+/// Which panel the sidebar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarPanel {
+    /// The folder tree.
+    #[default]
+    Files,
+    /// The headings of the active document.
+    Outline,
+    /// Cross-file search.
+    Search,
+}
+
+impl SidebarPanel {
+    /// The panels in switcher order.
+    pub const ALL: [Self; 3] = [Self::Files, Self::Outline, Self::Search];
+
+    /// The switcher label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Outline => "Outline",
+            Self::Search => "Search",
+        }
+    }
+}
