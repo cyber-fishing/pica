@@ -101,7 +101,13 @@ pub fn menus() -> Vec<Menu> {
 }
 
 /// Binds the keys and installs the menu bar.
+///
+/// The editor's own bindings go in after the workbench's: where both claim a
+/// chord inside the editor the editor wins, and the workbench chord applies
+/// everywhere else. Today they share none (see the `no_chord_is_claimed_twice`
+/// test).
 pub fn install(cx: &mut App) {
     cx.bind_keys(bindings());
+    crate::editor::bind_keys(cx);
     cx.set_menus(menus());
 }

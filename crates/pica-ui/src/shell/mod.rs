@@ -1,8 +1,11 @@
 //! The workbench: the window root that arranges the sidebar, the tab strip,
 //! the active editor, the find bar and the status bar around one workspace.
 
+mod disk;
 mod documents;
+mod events;
 mod launch;
+mod links;
 mod position;
 mod render;
 mod status;
@@ -24,6 +27,7 @@ use crate::sidebar::{
 };
 
 pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
+pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use position::{LineColumn, line_column};
 pub use status::StatusBar;
 pub use tabs::TabStrip;
@@ -55,6 +59,7 @@ pub(crate) struct Open {
     pub(crate) model: Entity<WorkspaceModel>,
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
+    pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
@@ -73,16 +78,23 @@ pub struct WorkbenchView {
     pub(crate) error: Option<SharedString>,
     /// Set once the user agreed to lose unsaved work, so closing goes through.
     pub(crate) closing: bool,
+    _activation: Subscription,
 }
 
 impl WorkbenchView {
-    /// Creates the workbench with no folder open and hooks the window's close
-    /// button so unsaved documents are asked about first.
+    /// Creates the workbench with no folder open, hooks the window's close
+    /// button so unsaved documents are asked about first, and checks open
+    /// documents against the disk whenever the window becomes active.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.confirm_window_close(window, cx))
                 .unwrap_or(true)
+        });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_from_disk(window, cx);
+            }
         });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
@@ -91,6 +103,7 @@ impl WorkbenchView {
             open: None,
             error: None,
             closing: false,
+            _activation: activation,
         }
     }
 
@@ -153,6 +166,7 @@ impl WorkbenchView {
             model,
             tabs: TabStrip::new(),
             editors: HashMap::new(),
+            editor_events: HashMap::new(),
             panel: SidebarPanel::Files,
             files,
             outline,

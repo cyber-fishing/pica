@@ -22,7 +22,6 @@ pub struct StatusBar {
     notice: Option<SharedString>,
     diagnostics: Option<(DocumentId, Revision, usize)>,
     _model_changed: Subscription,
-    _editor_changed: Option<Subscription>,
 }
 
 impl StatusBar {
@@ -35,16 +34,19 @@ impl StatusBar {
             notice: None,
             diagnostics: None,
             _model_changed: model_changed,
-            _editor_changed: None,
         }
     }
 
-    /// Follows `editor` (or nothing).
+    /// Follows `editor` (or nothing). The bar repaints when the workspace
+    /// model changes or the workbench calls [`StatusBar::refresh`] for an
+    /// editor event; it does not watch the editor's repaints (caret blink).
     pub fn set_target(&mut self, editor: Option<Entity<EditorView>>, cx: &mut Context<Self>) {
-        self._editor_changed = editor
-            .as_ref()
-            .map(|editor| cx.observe(editor, |_, _, cx| cx.notify()));
         self.target = editor;
+        cx.notify();
+    }
+
+    /// Repaints after the followed editor's text or selection changed.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 

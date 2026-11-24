@@ -90,6 +90,23 @@ impl<T: Copy + PartialEq> TabStrip<T> {
         self.active
     }
 
+    /// Puts `new` in the place of `old`, keeping its position and whether it
+    /// was the active tab. Returns `false` (and changes nothing) when `old` is
+    /// not open or `new` already is.
+    pub fn replace(&mut self, old: T, new: T) -> bool {
+        if self.contains(new) {
+            return false;
+        }
+        let Some(slot) = self.tabs.iter_mut().find(|tab| **tab == old) else {
+            return false;
+        };
+        *slot = new;
+        if self.active == Some(old) {
+            self.active = Some(new);
+        }
+        true
+    }
+
     /// Activates the tab after the active one, wrapping around.
     pub fn activate_next(&mut self) -> Option<T> {
         self.step(1)
@@ -164,6 +181,19 @@ mod tests {
         assert_eq!(tabs.activate_previous(), Some(3));
         assert_eq!(tabs.activate_previous(), Some(2));
         assert_eq!(TabStrip::<u32>::new().activate_next(), None);
+    }
+
+    #[test]
+    fn replacing_a_tab_keeps_its_position_and_active_state() {
+        let mut tabs = strip(&[1, 2, 3]);
+        tabs.activate(2);
+        assert!(tabs.replace(2, 9));
+        assert_eq!((tabs.tabs(), tabs.active()), (&[1, 9, 3][..], Some(9)));
+        assert!(tabs.replace(1, 8));
+        assert_eq!((tabs.tabs(), tabs.active()), (&[8, 9, 3][..], Some(9)));
+        assert!(!tabs.replace(5, 6), "unknown tab");
+        assert!(!tabs.replace(8, 3), "target already open");
+        assert_eq!(tabs.tabs(), &[8, 9, 3]);
     }
 
     #[test]

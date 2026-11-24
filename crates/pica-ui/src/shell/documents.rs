@@ -1,26 +1,14 @@
 //! Opening, activating, saving and closing documents, and asking before
 //! unsaved work is lost.
 
-use std::collections::hash_map::Entry;
 use std::ops::Range;
 
 use gpui::{Context, PathPromptOptions, PromptLevel, Window};
 use pica_buffer::{BufferOffset, Selection, SelectionSet};
-use pica_workspace::{DocumentId, WorkspaceError, WorkspacePath};
+use pica_workspace::{DocumentId, WorkspacePath};
 
 use super::{ShellError, WorkbenchView};
-use crate::editor::EditorView;
 use crate::sidebar::SidebarPanel;
-
-/// The notice shown when a document could not be saved.
-fn save_notice(error: &WorkspaceError) -> String {
-    match error {
-        WorkspaceError::DiskChanged { .. } => format!(
-            "Not saved: {error}. The file on disk was left untouched and your edits are kept."
-        ),
-        _ => format!("Not saved: {error}. Your edits are kept."),
-    }
-}
 
 type Continuation = Box<dyn FnOnce(&mut WorkbenchView, &mut Window, &mut Context<WorkbenchView>)>;
 
@@ -66,11 +54,11 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
-        let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
+        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         let model = open.model.clone();
         let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
-        if let Entry::Vacant(slot) = open.editors.entry(doc) {
-            slot.insert(EditorView::open(&model, doc, window, cx)?);
+        if !open.editors.contains_key(&doc) {
+            self.attach_editor(doc, window, cx)?;
         }
         self.activate(doc, window, cx);
         if let Some(range) = selection {
@@ -110,6 +98,15 @@ impl WorkbenchView {
     /// Points the panels, the find bar and the status bar at the active tab
     /// and focuses its editor.
     fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retarget_panels(cx);
+        if let Some(editor) = self.active_editor() {
+            window.focus(&editor.read(cx).focus().clone());
+        }
+    }
+
+    /// Points the panels, the find bar and the status bar at the active tab,
+    /// leaving the focus where it is.
+    pub(super) fn retarget_panels(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
@@ -122,14 +119,12 @@ impl WorkbenchView {
         open.find
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
         open.status
-            .update(cx, |status, cx| status.set_target(editor.clone(), cx));
-        if let Some(editor) = editor {
-            window.focus(&editor.read(cx).focus().clone());
-        }
+            .update(cx, |status, cx| status.set_target(editor, cx));
         cx.notify();
     }
 
-    /// Selects `range` in the active editor and focuses it.
+    /// Selects `range` in the active editor, scrolls it into view and focuses
+    /// the editor.
     pub(crate) fn select_in_active(
         &mut self,
         range: Range<BufferOffset>,
@@ -140,7 +135,10 @@ impl WorkbenchView {
             return;
         };
         let selection = SelectionSet::single(Selection::new(range.start, range.end));
-        editor.update(cx, |editor, cx| editor.set_selections(selection, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_selections(selection, cx);
+            editor.reveal(range.start, cx);
+        });
         window.focus(&editor.read(cx).focus().clone());
     }
 
@@ -214,38 +212,8 @@ impl WorkbenchView {
         }
     }
 
-    /// Saves one document. On failure the reason goes to the notice area; the
-    /// buffer and the file on disk are left as they were.
-    pub fn save(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> bool {
-        let Some(open) = self.open.as_ref() else {
-            return false;
-        };
-        let result = open.model.update(cx, |model, cx| {
-            let result = model.session_mut().save_document(doc);
-            cx.notify();
-            result
-        });
-        match result {
-            Ok(()) => {
-                open.status.update(cx, |status, cx| status.clear_notice(cx));
-                true
-            }
-            Err(error) => {
-                self.report(save_notice(&error), cx);
-                false
-            }
-        }
-    }
-
-    /// Saves the active document.
-    pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(doc) = self.active_document() {
-            self.save(doc, cx);
-        }
-    }
-
     /// The open documents with unsaved edits and their file names.
-    fn dirty_documents(&self, cx: &gpui::App) -> Vec<(DocumentId, String)> {
+    pub(super) fn dirty_documents(&self, cx: &gpui::App) -> Vec<(DocumentId, String)> {
         let Some(open) = self.open.as_ref() else {
             return Vec::new();
         };
@@ -259,14 +227,6 @@ impl WorkbenchView {
                 Some((doc, name))
             })
             .collect()
-    }
-
-    /// Saves every document with unsaved edits; `false` if any failed.
-    fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let dirty = self.dirty_documents(cx);
-        dirty
-            .into_iter()
-            .fold(true, |all, (doc, _)| self.save(doc, cx) && all)
     }
 
     /// Closes a tab, asking first when it has unsaved edits.
@@ -289,7 +249,7 @@ impl WorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
             this.update_in(cx, |this, window, cx| match choice {
-                0 if this.save(doc, cx) => this.close_tab_now(doc, window, cx),
+                0 if this.save(doc, window, cx) => this.close_tab_now(doc, window, cx),
                 1 => this.close_tab_now(doc, window, cx),
                 _ => {}
             })
@@ -317,6 +277,7 @@ impl WorkbenchView {
         self.retarget(window, cx);
         if let Some(open) = self.open.as_mut() {
             open.editors.remove(&doc);
+            open.editor_events.remove(&doc);
             let model = open.model.clone();
             model.update(cx, |model, cx| {
                 model.session_mut().close_document(doc);
@@ -351,7 +312,7 @@ impl WorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
             this.update_in(cx, |this, window, cx| match choice {
-                0 if this.save_all(cx) => then(this, window, cx),
+                0 if this.save_all(window, cx) => then(this, window, cx),
                 1 => then(this, window, cx),
                 _ => {}
             })

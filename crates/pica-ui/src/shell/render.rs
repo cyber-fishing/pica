@@ -28,7 +28,7 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.choose_folder(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_active(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);
             }))

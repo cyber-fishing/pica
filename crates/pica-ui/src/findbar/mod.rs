@@ -225,9 +225,10 @@ impl FindBar {
     ) {
         if let (Some(range), Some(target)) = (range, self.target.as_ref()) {
             let selection = SelectionSet::single(Selection::new(range.start, range.end));
-            target
-                .editor
-                .update(cx, |editor, cx| editor.set_selections(selection, cx));
+            target.editor.update(cx, |editor, cx| {
+                editor.set_selections(selection, cx);
+                editor.reveal(range.start, cx);
+            });
         }
         cx.notify();
     }
