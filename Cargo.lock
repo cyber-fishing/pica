@@ -4086,6 +4086,7 @@ dependencies = [
 name = "pica-desktop"
 version = "0.1.0"
 dependencies = [
+ "pica-settings",
  "pica-ui",
 ]
 
@@ -4143,6 +4144,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pica-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "pica-ui"
 version = "0.1.0"
 dependencies = [
@@ -4152,6 +4163,7 @@ dependencies = [
  "pica-buffer",
  "pica-editor",
  "pica-markdown",
+ "pica-settings",
  "pica-workspace",
  "ratex-layout",
  "ratex-parser",

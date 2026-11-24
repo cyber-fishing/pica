@@ -9,6 +9,8 @@ actions!(
     [
         /// Chooses a folder and opens it as the workspace (cmd-o).
         OpenFolder,
+        /// Opens the settings page (cmd-,).
+        OpenSettings,
         /// Saves the active document (cmd-s).
         Save,
         /// Closes the active tab (cmd-w).
@@ -40,6 +42,7 @@ const FIELD: Option<&str> = Some("PicaTextField");
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-o", OpenFolder, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("f2", RenameEntry, None),
@@ -75,7 +78,11 @@ pub fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Pica".into(),
-            items: vec![MenuItem::action("Quit Pica", Quit)],
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit Pica", Quit),
+            ],
         },
         Menu {
             name: "File".into(),

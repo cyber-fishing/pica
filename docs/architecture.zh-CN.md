@@ -469,6 +469,7 @@ pica/
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
+│   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI
 │   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
 └── apps/
@@ -477,9 +478,9 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-cli` **严禁依赖 `gpui`**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖 `gpui`**；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、默认值、显式范围校验和逐版本迁移，原子写入平台用户配置目录；损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一设置实体，保存成功后应用主题/排版并广播明确事件、刷新所有窗口；设置草稿的修改、取消和恢复默认不得绕过该校验与持久化流程。
 
 ---
 

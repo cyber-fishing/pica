@@ -12,6 +12,7 @@ name = "pica-desktop"
 path = "src/main.rs"
 
 [dependencies]
+pica-settings.workspace = true
 pica-ui.workspace = true
 
 [lints]

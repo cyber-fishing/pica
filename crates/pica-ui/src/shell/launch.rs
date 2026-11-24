@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, AppContext, Application, Bounds, Global, WindowBounds, WindowOptions, px, size};
+use pica_settings::SettingsStore;
 
 use super::{ShellError, WorkbenchView};
 use crate::keymap;
+use crate::settings::SettingsManager;
 use crate::theme::Theme;
 
 /// Which built-in theme to start with.
@@ -128,18 +130,20 @@ pub fn resolve_target(arg: Option<&Path>) -> Result<Option<LaunchTarget>, ShellE
     }))
 }
 
-/// Runs the application until the last window closes.
+/// Runs the application until the last window closes, using the loaded user
+/// settings for every window. Environment theme selection is handled by the
+/// desktop entry point before the store is passed here.
 ///
 /// # Errors
 ///
 /// Returns the first error that kept the requested folder or file from
 /// opening; the window then still shows the empty state.
-pub fn launch(arg: Option<&Path>, theme: ThemeChoice) -> Result<(), ShellError> {
+pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError> {
     let target = resolve_target(arg)?;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
     Application::new().run(move |cx: &mut App| {
-        theme.install(cx);
+        SettingsManager::install(store, cx);
         keymap::install(cx);
         // The workbench handles `Quit` itself (it asks about unsaved work);
         // this is the fallback when no workbench has focus.

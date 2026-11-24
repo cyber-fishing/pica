@@ -17,6 +17,7 @@ pica-editor = { path = "crates/pica-editor" }
 pica-workspace = { path = "crates/pica-workspace" }
 pica-export = { path = "crates/pica-export" }
 pica-mcp = { path = "crates/pica-mcp" }
+pica-settings = { path = "crates/pica-settings" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
