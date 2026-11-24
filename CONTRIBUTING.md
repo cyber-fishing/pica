@@ -32,12 +32,12 @@
 
 | 修改范围 | 必须验证 |
 | --- | --- |
-| `pica-buffer`（`Rope` / `Transaction` / Undo） | UTF-8/UTF-16/行号摘要一致性、CRLF/Emoji/多字节边界、CoW Undo/Redo 往返 |
-| `pica-markdown`（Lexer / CST / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica 开关隔离、增量 vs 全量同构 Fuzz |
-| 诊断与 QuickFix | 块级隔离无级联、未闭合围栏/公式的自动配对与三种 QuickFix、正常文本（如 `$100`）零误报 |
-| `pica-editor`（`DisplayMap` / 命令） | `BufferOffset ↔ DisplayPoint` 双向映射、嵌套容器 Enter/Backspace/Tab、表格单元格转义与导航 |
+| `pica-buffer`（`Rope` / `BufferMetadata` / `Transaction` / Undo） | UTF-8/UTF-16/行号摘要一致性、BOM/CRLF/Emoji/Grapheme 边界、CoW Undo/Redo 往返 |
+| `pica-markdown`（Lexer / CST / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、表格内 `` `a\|b` ``、增量 vs 全量同构 Fuzz |
+| 诊断与 QuickFix | 块级隔离无级联、未闭合围栏/公式/Frontmatter 的自动配对与三种 QuickFix、正常文本（如 `$100`）零误报、i18n 结构化参数 |
+| `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、嵌套容器与表格命令、跨折叠查找与原子批量替换、分屏同步 |
 | `pica-export`（HTML / PDF / Pandoc） | 与编辑器 CST 语义一致、安全 HTML 过滤、资源路径解析、外部进程无 shell 插值 |
-| `pica-ui`（单 `EditorView` / Islands） | 渲染/源码 0ms 切换、大文档视口虚拟化、`ShapedLine` 缓存命中、跨块选区与中文 IME |
+| `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、异步媒体占位、双格式剪贴板、原子保存与外部变更冲突 |
 
 ## 5. 测试与质量要求
 

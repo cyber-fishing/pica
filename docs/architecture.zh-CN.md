@@ -16,11 +16,11 @@ Pica 旨在让一份纯文本 Markdown 文件在**所见即所得写作、源码
 
 Pica 架构确立单一铁律：
 
-> **不可变 `Rope` 文本缓冲是整个系统唯一的持久化与运行时真相。一切结构、样式、隐藏标记、2D 表格、公式/图片卡片、高亮、诊断和导出，都是 `Rope + 增量 CST` 的纯函数投影。**
+> **不可变 `Rope` 文本缓冲是整个系统唯一的持久化与运行时真相。一切结构、样式、隐藏标记、2D 表格、公式/图片卡片、高亮、诊断、大纲和导出，都是 `Rope + 增量 CST` 的纯函数投影。**
 
 - **编辑** = 纯函数命令读取 `(Rope, RedCst, Selection)`，生成原子 `Transaction` 作用于 `Rope`；
-- **渲染态 vs 源码态** = 同一份 `EditorState` 上的两种 `DisplayMap` 投影策略（`LiveWysiwyg` 与 `RawSource`）；
-- **保存** = 直接将 `Rope` 原样写入磁盘，零重写、零丢字节、最小化 git diff；
+- **渲染态 vs 源码态** = 同一份 `DocumentSession` 上的两种 `DisplayMap` 投影策略（`LiveWysiwyg` 与 `RawSource`）；
+- **保存** = 通过原子写入将 `Rope` 原样落盘，零重写、零丢字节、最小化 git diff；
 - **导出** = 直接遍历同一份 `SyntaxDocument` CST 生成目标格式，保证编辑器与导出共享同一语法语义。
 
 ---
@@ -32,70 +32,77 @@ User Input / Key / Pointer / IME / Widget Action
         │
         ▼
 Pure Command Layer (pica-editor, 零 GPUI 依赖)
-  (EditorState, Command) → Transaction { edits, next_selection, origin }
+  (DocumentSession, PaneState, Command) → Transaction { edits, next_selection, undo_policy }
         │
         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ EditorState (不可变 / Copy-on-Write 结构共享)                  │
-│  ├─ Rope (SumTree: UTF-8 / UTF-16 / Line / Anchor 摘要)       │
+│ DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共享)  │
+│  ├─ Rope + BufferMetadata (UTF-8/UTF-16/Line/Anchor/CRLF)   │
 │  ├─ UndoHistory (O(1) CoW Rope 快照 + 反向 Transaction)       │
-│  ├─ Incremental Green/Red CST + ReferenceIndex              │
+│  ├─ Incremental Green/Red CST + ReferenceIndex + Outline    │
 │  └─ Layered Diagnostics + QuickFix (全部锚定 BufferOffset)    │
 └─────────────────────────────────────────────────────────────┘
         │
         ├──────────────────────────────┬────────────────────┐
         ▼                              ▼                    ▼
-DisplayMap (ProjectionPolicy)   Export Pipeline       LSP / AI CLI
-  ├─ LiveWysiwyg (渲染编辑态)     CST → HTML           直接消费 CST、
-  ├─ RawSource   (源码编辑态)     CST → PDF            ReferenceIndex、
-  └─ Split View  (同缓冲双视图)    CST → Pandoc AST     Diagnostics
+PaneState (每窗格独立)           Export Pipeline       LSP / AI CLI
+  ├─ SelectionSet / IME 态        CST → HTML           直接消费 CST、
+  ├─ DisplayMap (Live/Raw)        CST → PDF            ReferenceIndex、
+  ├─ FindState / ScrollAnchor     CST → Pandoc AST     Diagnostics
+  └─ HeightSumTree / DirtyFlags
         │
         ▼
-HeightSumTree + ShapedLine LRU Cache (O(log N) 双向视口虚拟化)
+BlockLayoutCache (LRU) + Async Sub-Renderers (LaTeX / Mermaid / Image / Tree-sitter)
         │
         ▼
-Single GPUI EditorView Entity (1 FocusHandle + 1 EntityInputHandler)
-  ├─ 统一文本 / 选区 / 光标 / 波浪线 / 内联原子盒绘制
-  └─ Viewport-Mounted Islands (2D 表格 / 图片 / 公式 / Mermaid / Popover)
+Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
+  ├─ GPU 分批绘制 (背景/选区/字形/SVG/波浪线/光标/滚动条)
+  └─ Viewport-Mounted Islands (2D 表格 / 浮动 Popover / 工具浮层)
 ```
 
 ---
 
 ## 3. 状态分层与所有权
 
+为原生支持**左右分屏与同文件多窗格**，状态严格划分为 **文档级共享真相（`DocumentSession`）** 与 **窗格级视图状态（`PaneState`）**：
+
 | 状态层 | 所在 Crate | 拥有内容 | 生命周期 | 明确不负责 |
 | --- | --- | --- | --- | --- |
-| `Rope` / `Buffer` | `pica-buffer` | 唯一文本字节、UTF-8/UTF-16/行号摘要、Anchor | 文档会话（CoW 版本化） | 语法、布局、GPUI |
-| `UndoHistory` | `pica-buffer` | CoW `Rope` 版本指针、选区、合并时间戳 | 文档会话 | 重建 UI 实体 |
-| `SyntaxTree` | `pica-markdown` | Green/Red CST、`ReferenceIndex`、`reference_epoch` | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
-| `DiagnosticSet` | `pica-markdown` | 块内/文档级/嵌入式诊断与 `QuickFix` | 按 `GreenNode` / epoch 缓存 | 篡改标准 CST |
-| `EditorState` | `pica-editor` | `Buffer` + `SyntaxTree` + `SelectionSet` + `UndoHistory` | 编辑器核心真相 | 滚动画布与视口像素 |
-| `DisplayMap` | `pica-editor` | `ProjectionPolicy`、折叠/替换区间树、视觉块模型 | 随 `EditorState` + 光标局部更新 | 持有第二份文档文本 |
-| `ViewportState` | `pica-editor` / `pica-ui` | `HeightSumTree`、`ShapedLine` LRU、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
-| `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、GPUI 绘制 | 窗口生命周期 | 自行猜测 Markdown 语义 |
-| `ExportPipeline` | `pica-export` | CST → HTML / PDF / Pandoc AST 渲染器 | 单次导出任务 | 反向修改编辑器状态 |
+| `Rope` / `BufferMetadata` | `pica-buffer` | 唯一文本字节、UTF-8/UTF-16/行号摘要、编码/BOM/默认行尾、Anchor | 文档会话（CoW 版本化） | 语法、布局、GPUI |
+| `UndoHistory` | `pica-buffer` | CoW `Rope` 版本指针、选区、合并时间戳 | 文档会话 | 操控 UI 实体 |
+| `SyntaxTree` | `pica-markdown` | Green/Red CST、`ReferenceIndex`、`reference_epoch`、零拷贝 Outline | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
+| `DiagnosticSet` | `pica-markdown` | 块内/文档级/嵌入式诊断与结构化 `QuickFix` | 按 `GreenNode` / epoch 缓存 | 篡改标准 CST |
+| `DocumentSession` | `pica-editor` | `Rope` + `SyntaxTree` + `UndoHistory` + `DiagnosticSet` + 文件监视态 | 单个打开的文档 | 选区、滚动、绘制 |
+| `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
+| `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
+| `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
+| `ExportPipeline` | `pica-export` | CST → HTML / PDF / Pandoc JSON AST 渲染器 | 单次导出任务 | 反向修改编辑器状态 |
 
 ### 3.1 持久状态与瞬态严格分离
 
-- 只有提交到 `EditorState` 的 `Transaction` 才能改变文档内容、置位 `dirty` 并压入 Undo 栈。
-- 光标移动触发的定界符显露、诊断摘要展开/折叠、浮动链接/图片 Popover 开关、HTML `<details>` 展开、视口滚动与高度实测更新都属于 `ViewportState` 瞬态：**只触发对应视觉块的布局/绘制刷新，绝不产生 `Transaction`，绝不 dirty 文档，绝不污染 Undo**。
+- 只有提交到 `DocumentSession` 的 `Transaction` 才能改变文档内容、置位 `dirty` 并压入 Undo 栈。
+- 光标移动触发的定界符显露、诊断摘要展开/折叠、浮动链接/图片 Popover 开关、HTML `<details>` 展开、查找面板高亮、视口滚动与高度实测更新都属于窗格瞬态：**只置位对应 `DirtyFlags` 并刷新受影响区域，绝不产生 `Transaction`，绝不 dirty 文档，绝不污染 Undo**。
 
 ---
 
 ## 4. 文本缓冲、事务与 O(1) CoW 撤销
 
-### 4.1 `Rope`（多维摘要 `SumTree`）
+### 4.1 `Rope`（多维摘要 `SumTree`）与 `BufferMetadata`
 
-底层文本采用 Copy-on-Write B-tree `Rope`（与 Zed `rope`/`sum_tree` 同类设计），每个内部节点摘要保存：
+底层文本采用 Copy-on-Write B-tree `Rope`，每个内部节点摘要保存：
 
 - `len_utf8: usize`（UTF-8 字节长度）；
 - `len_utf16: usize`（UTF-16 code unit 长度，服务 macOS/Windows IME）；
-- `lines: usize`（换行数，同时支持 LF 与 CRLF 原样保留）；
+- `lines: usize`（换行数，完整区分并保留 LF 与 CRLF）；
 - `first_line_len` / `last_line_len` / `max_line_len`。
 
-带来的核心保证：
+`BufferMetadata` 记录打开文件时探测到的元信息：
+- **编码与 BOM**：默认 UTF-8，探测并记录是否含 UTF-8 BOM；遇到非法 UTF-8 字节序列时以明确错误或只读提示拦截，绝不静默丢字；
+- **原生行尾风格**：探测文件主行尾（`Lf` / `Crlf`），所有结构化命令插入新行时自动遵循文档原生行尾；
+- **边界步进**：内部存储使用 UTF-8 字节边界，用户级光标步进与选词严格遵循 **UAX #29 Extended Grapheme Cluster**（完整保护复合 Emoji、变音组合字符、CJK 与藏文等复杂脚本）及中英文混排词边界。
+
+核心复杂度保证：
 - 插入、删除、切片、行号↔字节互转、UTF-8↔UTF-16 互转全部 **$O(\log N)$**；
-- 保留文件原始换行符（LF/CRLF）、缩进偏好与所有空白字节；
 - 克隆任意历史版本是 **$O(1)$ 的 `Arc` 指针复制**。
 
 ### 4.2 `Transaction` 与纯函数命令层
@@ -115,10 +122,10 @@ pub struct Transaction {
 }
 ```
 
-所有结构化编辑（打字、回车续写列表/引用/Callout、退格剥离标记、`Tab`/`Shift-Tab` 缩进、加粗/斜体快捷键、表格增删行列、粘贴规范化、诊断一键修复）均为纯函数：
+所有结构化编辑（打字、回车续写列表/引用/Callout、退格剥离标记、`Tab`/`Shift-Tab` 缩进、加粗/斜体快捷键、表格增删行列、批量替换、粘贴规范化、诊断一键修复）均为纯函数：
 
 ```text
-command(&EditorState, Args) -> Option<Transaction>
+command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 ```
 
 完全不依赖 GPUI，可在纯 Rust 内存中以毫秒级运行数千个单元测试与随机模糊测试（Property Fuzzing）。
@@ -135,7 +142,7 @@ command(&EditorState, Args) -> Option<Transaction>
 详细设计见 [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)。架构级核心约束如下：
 
 1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
-2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 $O(1)$ 复用其余全部子树。
+2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 $O(1)$ 复用其余全部子树。
 3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存，打开 10 MB 文件只解析视口内可见块。
 4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
@@ -147,7 +154,7 @@ command(&EditorState, Args) -> Option<Transaction>
 
 | 坐标类型 | 类型封装 | 含义 | 消费者 |
 | --- | --- | --- | --- |
-| `BufferOffset` | `struct BufferOffset(usize)` | `Rope` 中的 UTF-8 字节偏移 | `Transaction`、选区、光标、CST、诊断、Undo、书签、LSP |
+| `BufferOffset` | `struct BufferOffset(usize)` | `Rope` 中的 UTF-8 字节偏移 | `Transaction`、选区、光标、CST、诊断、Undo、大纲、查找、LSP |
 | `DisplayPoint` / `DisplayOffset` | `struct DisplayOffset(usize)` | 经 `DisplayMap` 折叠/替换/软折行后的视觉坐标 | 文本排版、命中测试、光标与选区绘制 |
 
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
@@ -156,19 +163,19 @@ command(&EditorState, Args) -> Option<Transaction>
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
-- **`ProjectionPolicy::LiveWysiwyg`**：折叠非聚焦节点的语法定界符与容器前缀，将表格/公式/Mermaid/独立图片投影为 Block/Inline Widget。
+- **`ProjectionPolicy::LiveWysiwyg`**：折叠非聚焦节点的语法定界符与容器前缀，将表格/公式/Mermaid/独立图片/Frontmatter 投影为 Block/Inline Widget。
 - **`ProjectionPolicy::RawSource`**：零折叠（`BufferOffset == DisplayOffset`），全量显示原始 Markdown 字节 + CST 语法着色 + 行号槽 + 精确诊断波浪线。
-- **0ms 切换与原生分屏**：切换渲染/源码模式只需替换视图上的 `ProjectionPolicy` 与 `DisplayMap`，**零重解析、零重建状态、选区与滚动位置按 `BufferOffset` 精确锚定**；同一份 `EditorState` 可同时挂载左右双视图实现原生实时分屏。
+- **0ms 切换与原生分屏**：切换渲染/源码模式只需替换 `PaneState` 的 `ProjectionPolicy` 与 `DisplayMap`，**零重解析、零重建状态、选区与滚动位置按 `BufferOffset` 精确锚定**；同一份 `DocumentSession` 可同时挂载左右双 `PaneState` 实现原生实时分屏。
 
 ---
 
-## 7. WYSIWYG 交互与轻量化 Interactive Islands
+## 7. WYSIWYG 交互、输入法与剪贴板契约
 
 Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + 轻量化 Island + 纯函数结构命令”** 提供流畅的所见即所得编辑体验：
 
 ### 7.1 块级容器呈现与结构化命令
 
-- 标题（`# `）、引用（`> `）、Callout（`> [!NOTE]`）、无序/有序/任务列表（`- `、`1. `、`- [x] `）、脚注定义（`[^id]: `）的行首标记由 `DisplayMap` 折叠，视觉块携带对应布局盒模型（字号、左缩进、引用竖条、Callout 卡片框、列表符号/复选框）。
+- 标题（`# `）、引用（`> `）、Callout（`> [!NOTE]`）、无序/有序/任务列表（`- `、`1. `、`- [x] `）、脚注定义（`[^id]: `）的行首标记由 `DisplayMap` 折叠，视觉块携带对应布局盒模型（字号、左缩进、引用竖条、Callout 卡片框、列表符号/复选框）；文档首行 Frontmatter（`---`/`+++`）以可折叠元数据卡片呈现。
 - 软折行发生在视觉块内容宽度内，天然对齐缩进边界。
 - 键盘结构命令（纯函数 `Command → Transaction`）：
   - `Enter`：按当前 CST 祖先栈自动续写列表项/引用/Callout 前缀，空列表项则自动反缩进或退出容器；
@@ -179,43 +186,131 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 ### 7.2 行内语法展开与防排版抖动策略
 
-- **短定界符（`**`、`*`、`` ` ``、`~~`、`^`、`~`）**：光标离开节点时折叠定界符、呈现富文本样式；光标触碰或进入节点范围时原地柔和显露定界符；光标位于闭合标记内侧（`**bold|**`）与外侧（`**bold**|`）天然对应不同 `BufferOffset`，无需任何虚拟亲和力 hack。
+- **短定界符（`**`、`*`、`` ` ``、`~~`、`^`、`~`）**：光标离开节点时折叠定界符、呈现富文本样式；光标触碰或进入节点范围时原地柔和显露定界符；光标位于闭合标记内侧（`**bold|**`）与外侧（`**bold**|`）天然对应不同 `BufferOffset`。
 - **长元数据（链接 URL、图片路径/属性、脚注 ID）**：聚焦时**不把超长 URL 直接塞回段落正文引发整段折行剧烈抖动**，而是在该 CST 节点处弹出锚定的**轻量化浮动 Popover**，直接编辑 `Rope` 中对应 URL/Title/Alt 的精确 `BufferOffset` 区间。
 - **格式化快捷键（`Cmd+B` / `Cmd+I` / `Cmd+E` / `Cmd+K`）**：纯命令检查选区是否被对应 CST 节点包裹，执行原子包裹或剥离定界符的 `Transaction`。
 
-### 7.3 富媒体与 2D 表格 Islands
+### 7.3 富媒体、2D 表格与语义 HTML Islands
 
 - **2D Pipe Table Island**：
-  - `DisplayMap` 将整张 `Table` CST 节点的 `Range<BufferOffset>` 投影为一个视口内挂载的 2D 表格组件；
+  - `DisplayMap` 将整张 `Table` CST 节点的 `Range<BufferOffset>` 投影为一个视口内挂载的 2D 表格视图；
   - 每个单元格直接绑定其 CST `TableCell` 的 `Range<BufferOffset>`，**不维护独立的 `TableData` 副本**；
-  - 单元格内输入 `|` 自动转义为 `\|`，换行转为 `<br>`；
-  - 当光标位于 `Table` CST 节点内时，`TableNavPolicy` 接管 `Tab`/`Shift+Tab`/`Up`/`Down` 做按列按行导航；增删/对齐行列均通过纯函数 `table_rewrite(&Rope, &RedCst, op) -> Transaction` 完成。
+  - 表格列切分严格遵循 CST（行内代码 `` `a|b` `` 中的 `|` 不会被误切为列边界）；单元格内输入字面 `|` 自动转义为 `\|`，粘贴多行文本自动转为 `<br>`；
+  - 列数不齐的表格（伴随 `VMD104` 警告）按最大列数安全补齐视觉占位格，绝不崩溃或截断数据；
+  - 当光标位于 `Table` CST 节点内时，`TableNavPolicy` 接管 `Tab`/`Shift+Tab`/`Up`/`Down` 按单元格与列对齐导航；跨表格内外的框选自动退化为线性 `BufferOffset` 范围高亮，复制与删除精确作用于 `Rope`；增删/对齐行列通过纯函数 `table_rewrite(&Rope, &RedCst, op) -> Transaction` 完成。
 - **块级公式（`$$...$$`）与 Mermaid**：未聚焦时渲染缓存的原生 SVG（`ratex-svg` / `mermaid-rs-renderer`）；聚焦时以“源码编辑区 + 实时预览”形态展开，直接编辑 `Rope` 中对应源码区间。
 - **内联原子盒（`$x^2$`、内联图片、脚注角标）**：向 GPUI `shape_text` 提供精确测量宽高的内联占位 run，在 `paint` 阶段按 `position_for_index` 精确定位绘制缓存 SVG/纹理/角标；跨原子盒框选与复制直接提取原始 `Rope` 文本（如 `$x^2$`）。
-- **外部粘贴**：独立 `PasteNormalizer` 将 HTML/图片/富文本转为规范 Markdown 后以单个 `Transaction` 写入 `Rope`（代码块内则按纯文本原样写入）。
+- **语义 HTML 白名单**：`<details>/<summary>`、`<kbd>`、`<u>`、`<sup>`/`<sub>`、`<br>`、白名单 CSS `<span style>`、`<img>`、`<table>` 在 `LiveWysiwyg` 中原生渲染（`<details>` 展开态属于 `ViewportState`，不 dirty 文档）；`<script>`、`<iframe>`、`on*` 事件属性与 `javascript:` URL 强制拦截并以安全源码形式展示，同时发射 `VMD204`。
+
+### 7.4 IME 组合输入与跨折叠光标导航状态机
+
+- **IME 预编辑态冻结契约**：
+  - 当系统输入法处于组合态（`marked_range.is_some()`）时，**严禁触发自动配对、行首 Markdown 快捷转换或定界符折叠**，避免拼音/候选词被提前拦截破坏；
+  - 预编辑过程中的中间字符替换不拆分独立 Undo 步，仅在 `commit` 上屏时将最终变更作为一个原子 Undo 事务入栈；
+  - `EntityInputHandler::bounds_for_range` 直接查询最近一帧 `VisibleFrameSnapshot`，将 `marked_range` 经 `BufferOffset → DisplayPoint → Window Pixels` 精确回传，保证 macOS/Windows 候选框在普通段落、缩进容器与表格单元格内均紧贴光标。
+- **光标穿越折叠区间的确定性状态机**：
+  - 左右移动按 UAX #29 Grapheme Cluster 步进；当光标从外部触碰折叠定界符节点时，立即展开该节点定界符并推进到相邻真实字符边界，绝不出现“按方向键光标停滞原地”的死锁；
+  - 上下移动维护 `goal_x: Pixels` 跨越软折行与块边界；遇到不可内联落点的 Block Widget（图片/分割线/公式预览）时支持整块选中或自然越过；进出表格时按 `goal_x` 映射到对应水平列。
+
+### 7.5 双格式剪贴板与异步资源管线（`AssetStore`）
+
+- **Copy / Cut**：
+  - 同时向系统剪贴板写入 `text/plain`（精确 `Rope` Markdown 切片，跨块/跨表/跨公式无损保真）与 `text/html`（由同一 `pica-markdown` CST 切片渲染，方便无缝粘贴至外部富文本应用）；
+  - 选区仅落在单个格式化节点内部子串时复制对应子串，覆盖完整节点或跨块时复制完整 Markdown 源码。
+- **Paste 智能路由（`PasteNormalizer`）**：
+  - 位于 `FencedCodeBlock`、`CodeSpan`、`MathBlock` 或 `RawSource` 模式时，一律按纯文本原样写入，不做富文本转换；
+  - 选中文本状态下粘贴合法 URL 时，通过单次 `Transaction` 自动包裹为 `[selected](url)`；
+  - 粘贴网页 HTML 时，经 `PasteNormalizer` 清洗转换为规范 Markdown 再写入；
+  - 粘贴剪贴板位图或拖入本地图片文件时，交由后台异步 **`AssetStore` 管线**（按配置落盘至文档相对资源目录或上传图床），完成后以受控 `Transaction` 写入 Markdown 图片语法，绝不阻塞 UI 主线程。
 
 ---
 
-## 8. 单一 GPUI `EditorView`、测量与双向视口虚拟化
+## 8. 布局、直绘管线与高效重绘
 
-### 8.1 单一 `EditorView` 实体模型
+### 8.1 单一 `EditorView` 与 `EditorCanvasElement` 直绘
 
-整个编辑区仅由 **1 个 `EditorView` GPUI Entity** 承载，拥有 **1 个 `FocusHandle`** 与 **1 个 `EntityInputHandler`**：
+每个编辑窗格仅由 **1 个 `EditorView` GPUI Entity** 承载，拥有 **1 个 `FocusHandle`** 与 **1 个 `EntityInputHandler`**：
 
-- 跨块拖选、跨块键盘扩展选区、`Cmd+A`、跨块复制/剪切/粘贴、跨块 IME 输入、多光标均为**原生能力**，统一由单一焦点与输入上下文处理；
-- 复杂交互控件（表格、图片工具栏、公式/Mermaid 预览、浮动 Popover）仅对视口内可见项按需轻量挂载，离开视口即回收，文档规模增长不导致 Entity 数量爆炸。
+- Taffy Flexbox **仅负责外围窗口壳**（标题栏、侧边栏、状态栏、查找栏、浮动 Popover）；
+- **整个文档正文视口是一个单一自定义 `gpui::Element`（`EditorCanvasElement`）**，彻底绕过文档正文的 Taffy 节点树开销：
+  1. **`request_layout`（$O(1)$）**：仅向 Taffy 申请 1 个 `size_full()` 区域；
+  2. **`prepaint`（仅处理视口）**：查 `HeightSumTree` 定位可见 + overdraw 区间 `[first..last]`（约 20–50 项），从 `BlockLayoutCache` 取出或计算 `Arc<BlockLayout>`，回填实测高度并执行锚点补偿，产出不可变 `VisibleFrameSnapshot`（含选中区 quad、IME 下划线、光标 quad 与命中几何）；
+  3. **`paint`（按 GPU 合批顺序绘制）**：在 `window.with_content_mask(viewport)` 内按图元类型分批提交以最小化 draw call 切换：
+     1. 块背景、Callout 卡片、代码块底色、引用竖条、表格网格线（`paint_quad`）；
+     2. 选区高亮与查找命中高亮（`paint_quad`）；
+     3. 缓存的 `WrappedLine::paint` 字形 + 内联/块级 SVG 与图片纹理；
+     4. 诊断波浪线与 IME 组合下划线；
+     5. 光标与自定义滚动条浮层。
+- 跨块拖选、`Cmd+A`、跨块剪切/粘贴、跨块 IME 与多光标均在单实体内原生完成；交互式浮层（Popover、表格行列操作按钮、代码复制按钮）仅对视口内活跃项按需轻量挂载。
 
-### 8.2 统一双向视口虚拟化（渲染态与源码态共享）
+### 8.2 分级脏标记（`DirtyFlags`）与零开销热路径
 
-- **布局单元**：渲染态按顶层视觉块（Visual Block），源码态按逻辑行（或固定行块）。
-- **`HeightSumTree`**：维护每个布局单元的估算/实测高度与失效标记：
-  - 未挂载单元使用便宜、内容感知、宽度相关的高度估算（共享统一 `content_width` 与 `viewport_width`）；
-  - 已挂载单元布局完成后回填精确高度，覆盖估算；
-  - `scroll_y → 可见起始项` 与滚动条总高查询均为 **$O(\log N)$**。
-- **`ShapedLine` 与 `TextRun` LRU 缓存**：
-  - 缓存键为 `(GreenNodePtr, content_width, theme_rev, active_reveal_local_range)`；
-  - **光标闪烁、普通滚动、hover 与其他块编辑均命中缓存，零重新 shaping、零重新分词**；
-  - 源码模式行号仅对视口内可见行（~40 行）按需 shape 和绘制。
+所有 UI 变更必须先归类到最小脏位，严格隔离重绘开销：
+
+```rust
+bitflags! {
+    pub struct DirtyFlags: u32 {
+        const CARET_ONLY   = 1 << 0; // 光标闪烁：复用上帧快照，仅改光标 alpha，0 shape / 0 分配
+        const OVERLAY_ONLY = 1 << 1; // Hover 链接、滚动条淡入淡出、诊断提示：0 shape
+        const SELECTION    = 1 << 2; // 光标/选区变化：重算选区 quad + 触碰节点的局部 reveal
+        const SCROLL       = 1 << 3; // 滚动：复用视口内缓存，仅 shape 新滚入边缘的 1~3 项
+        const LOCAL_EDIT   = 1 << 4; // 单块编辑：仅失效受影响 1 个 GreenNode + 1 次 SumTree 更新
+        const WIDTH_RESIZE = 1 << 5; // 栏宽变化：仅立即重排可见块，离屏块标 Stale 懒重估
+        const THEME_COLOR  = 1 << 6; // 仅配色变化：刷新 TextRun 色板，不动 HeightSumTree
+        const THEME_METRIC = 1 << 7; // 字体/字号/行高/DPI 变化：清空 BlockLayoutCache 并重估高度
+    }
+}
+```
+
+- **光标闪烁（2Hz）**：走 `CARET_ONLY`，直接复用 `VisibleFrameSnapshot`，单帧耗时 **< 0.1 ms**；
+- **鼠标移动 / Hover**：在 `VisibleFrameSnapshot` 上二分定位块 + `WrappedLine::closest_index_for_position`，仅在命中的交互目标变化时才触发 `OVERLAY_ONLY` 重绘；
+- **单键输入**：走 `LOCAL_EDIT`，只重新 shape 1 个发生变化的 `GreenNode` 并更新 `HeightSumTree` 1 个叶子（$O(\log N)$），屏幕上其余 ~30 块 100% 命中缓存。
+
+### 8.3 `HeightSumTree` 与视口锚点补偿（Scroll Anchoring）
+
+为解决变高虚拟列表在滚动和异步加载时的跳屏问题，采用两级高度 + 锚点补偿：
+
+1. **两级高度与 $O(\log N)$ `HeightSumTree`**：
+   - 渲染态以顶层视觉块为节点，源码态以逻辑行/行块为节点；每节点记录 `(height_px, state: Estimated | Measured | Stale, width_epoch)`；
+   - 未进视口项采用极廉价的宽度感知高度估算（基于 `content_width` 与块类型边距，**绝不调用 `shape_text`**）；进视口布局后回填精确 `Measured` 高度；
+   - `scroll_y → 首个可见项` 与文档总高查询均为 **$O(\log N)$**。
+2. **锚点补偿（`ScrollAnchor`）**：
+   - 维护当前阅读锚点 `ScrollAnchor { buffer_offset, viewport_offset_y }`（视口顶部第一条可见内容距视口顶边的像素偏移）；
+   - 当任何位于锚点**上方**的项因首次实测、异步图片/公式到达或宽度变化产生高度差 `Δh` 时，同步修正 `scroll_y += Δh`，确保用户视线聚焦行在屏幕上的像素位置**纹丝不动**。
+
+### 8.4 窗口缩放、超长单行防护与异步子渲染
+
+- **窗口缩放（Resize）视口优先策略**：
+  - 正文栏宽变化时仅将全局 `width_epoch += 1`（$O(1)$），不遍历全文档；
+  - 当前帧只对视口内的 ~20–50 项按新宽度重新 `shape_text` 并通过 `ScrollAnchor` 锁死当前阅读行，保证拖拽窗口 120fps 跟手；
+  - 离屏项在滚入视口时（或空闲帧时间片内按批）根据最新 `width_epoch` 惰性重估高度。
+- **超长单行硬防护（Anti-Stall Guard）**：
+  - 渲染态下，超长 URL / `data:image/...;base64,...` 由 `DisplayMap` 折叠为短占位符，绝不送入 `shape_text`；
+  - 源码态与代码块中，超过单行安全阈值（如 4,096 字节）的超长逻辑行自动切分为固定字节宽度的 **Visual Wrap Chunks** 分片虚拟化排版，并对超长行自动跳过 Tree-sitter 语法高亮，防止压缩 JSON / base64 行拖死帧率。
+- **重型子渲染全异步（Stale-While-Revalidate）**：
+  - `ratex-svg`（LaTeX）、`mermaid-rs-renderer`、本地/远程图片解码与大代码块 Tree-sitter 高亮**严禁同步运行在 `prepaint`/`paint` 线程**，全部交由后台线程池（`cx.background_executor()`）按 `(content_hash, theme_rev, target_width)` 异步渲染并写入并发缓存；
+  - 加载期间优先沿用上一版本缓存纹理/尺寸，首次加载采用图片头元数据或固定宽高比占位；完成后通知窗格局部失效并配合 `ScrollAnchor` 无跳变替换。
+
+### 8.5 `BlockLayoutCache`、主题双分层与多屏 DPI 适配
+
+```rust
+pub struct BlockLayoutKey {
+    pub green_node_ptr: usize,            // GreenNode Arc 地址，内容未变则恒定
+    pub reference_epoch: u64,             // 引用/脚注表变化才失效含引用块
+    pub content_width_px: u32,            // 量化后的正文栏宽（0.5px 步进）
+    pub scale_factor_bits: u32,           // 显示器 HiDPI scale factor
+    pub theme_metric_rev: u64,            // 字体/字号/行高/间距版本
+    pub theme_color_rev: u64,             // 配色板版本
+    pub reveal_range: Option<(u32, u32)>, // 当前块内被光标展开的局部区间
+    pub mode: ProjectionPolicy,           // LiveWysiwyg | RawSource
+}
+```
+
+- **主题严格拆分为两层**：
+  - **`ColorPalette`**：纯颜色与边框色调；切换暗/亮色主题且字号不变时仅递增 `theme_color_rev`（触发 `THEME_COLOR`，不动 `HeightSumTree`）；
+  - **`TypographyMetrics`**：字体栈（西文正文 + CJK + 复杂脚本 + Emoji + 等宽代码回退链）、字号、行高与栏宽约束；变更时递增 `theme_metric_rev`（触发 `THEME_METRIC`）。
+- **多显示器 DPI 迁移**：窗口跨 Retina / 普通屏拖动导致 `scale_factor` 变化时，自动命中不同 `scale_factor_bits` 键，确保字形栅格与 SVG 清晰度即时刷新。
+- **2D 表格局部重排**：每个 `Table` 块的 `BlockLayout` 缓存列宽分配与各单元格 `WrappedLine`；编辑单个单元格仅重算该单元格及其所在行最大行高，无需整表重排。
 
 ---
 
@@ -229,7 +324,8 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
    - `VMD001`（Error）：未闭合代码围栏；
    - `VMD002`（Error）：未闭合块级公式 `$$`；
    - `VMD003`（Warning）：严格模式下可疑未闭合行内代码 `` ` ``；
-   - `VMD004`（Warning）：严格模式下可疑未闭合行内公式 `$`（内置常见货币模式过滤，避免正常金额如 `$100` 误报）。
+   - `VMD004`（Warning）：严格模式下可疑未闭合行内公式 `$`（内置常见货币模式过滤，避免正常金额如 `$100` 误报）；
+   - `VMD005`（Error）：文档首行未闭合 Frontmatter（`---` / `+++`）。
 2. **文档级语义层（依赖 `ReferenceIndex`，仅在 `reference_epoch` 变更时重算）**：
    - `VMD101`：悬空链接/图片引用定义（`[text][missing]`）；
    - `VMD102`：未定义或未使用的脚注（`[^id]`）；
@@ -238,20 +334,22 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 3. **嵌入式子语言与资源层（按块缓存或后台异步校验）**：
    - `VMD201`：LaTeX 公式语法错误（`ratex-parser` 偏移直接映射到 `BufferOffset`）；
    - `VMD202`：Mermaid 语法错误（精确映射到块内出错行）；
-   - `VMD203`：本地相对路径图片/文件断链（后台异步校验，按版本回写，不阻塞 UI）；
+   - `VMD203`：本地相对路径图片/文件断链（后台异步校验，按文档版本回写，不阻塞 UI）；
    - `VMD204`：不安全 HTML 标签/属性被安全过滤提示。
+
+所有核心诊断输出 **`DiagnosticCode` + 结构化参数**（附默认英文描述），由 `pica-ui` / `pica-cli` 按当前 i18n 语言包格式化展示，核心层不硬编码自然语言文案。
 
 ### 9.2 未闭合围栏/公式块的防级联组合契约（架构强约束）
 
 为同时满足 **“写作零惊吓”** 与 **“语义 100% 统一、绝不篡改标准文法”**，必须同时实施以下两项机制的组合：
 
 1. **输入期：容器感知的自动配对补全（Command Layer）**
-   - 当光标位于块首（允许 0–3 空格，自动识别并继承外层 `> ` / 列表缩进前缀），不在已有代码块或公式块内部，键入 ```` ```[lang] ````、`~~~[lang]` 或 `$$` 后按 `Enter` 时，通过单次原子 `Transaction` 插入：
+   - 当光标位于块首（允许 0–3 空格，自动识别并继承外层 `> ` / 列表缩进前缀），不在已有代码块或公式块内部，且不处于 IME 组合态时，键入 ```` ```[lang] ````、`~~~[lang]` 或 `$$` 后按 `Enter`，通过单次原子 `Transaction` 插入：
      ```text
      \n<container_prefix>\n<container_prefix><closing_fence>
      ```
      并将光标置于中间行内容起点。
-   - **防误补护栏**：若同容器下方已存在孤立的匹配闭合围栏（例如用户在旧代码上方补开围栏），则抑制自动补全，避免产生多余围栏。
+   - **防误补护栏**：若同容器下方已存在孤立的匹配闭合围栏（例如用户在已有代码上方补开围栏），则抑制自动补全，避免产生多余围栏。
    - **退格清理**：在刚自动生成的空围栏内直接按 `Backspace` 时，连带清理自动插入的空闭合行。
 2. **损坏态 / 手动删掉闭合围栏：严格 CST + 单点非级联诊断 + 多策略 QuickFix**
    - **严格语义不妥协**：Parser 严格按 CommonMark / Pica 规范解析到容器结束或 EOF，确保渲染态、源码态与 HTML/PDF 导出语义完全一致。
@@ -267,88 +365,112 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 - **未聚焦 WYSIWYG**：按顶层块聚合，仅显示 1 个克制摘要角标（数量 + 最高级别），点击展开详情或跳转到对应位置；未闭合围栏/公式块额外在块头提供主 QuickFix 按钮。
 - **聚焦编辑态**：在当前块精确范围画波浪线并提供提示与一键 QuickFix。
 - **源码模式**：在原始 `BufferOffset` 精确范围画波浪线，行号槽显示级别指示。
-- **语言服务与 AI 生态**：同一套 `Diagnostic` 与 `CodeAction`（`Vec<TextEdit>`）直接序列化为 JSON，无缝对接未来独立 LSP 进程与 AI CLI。
+- **语言服务与 AI 生态**：同一套 `Diagnostic` 与 `CodeAction`（`Vec<TextEdit>`）直接序列化为 JSON，无缝对接独立 LSP 进程与 AI CLI。
 
 ---
 
-## 10. 保存与统一导出
+## 10. 查找、替换、大纲与导航
 
-### 10.1 无损保存语义
+### 10.1 跨模式查找与原子替换（`FindState`）
 
-- 无论在渲染态还是源码态，保存均**直接输出 `Rope` 的精确字节**。
-- 保留未编辑区域的原始换行、空白、标记风格和引用定义位置，最小化版本控制 diff。
+- **流式搜索**：在 `Rope` 块切片上直接运行普通文本、大小写敏感、整词与正则搜索（零全文 `String` 拷贝）；大文档在后台线程池异步分片执行并按文档版本号回传结果。
+- **折叠区间感知**：在 `LiveWysiwyg` 模式下，当当前激活的搜索命中落在被折叠的语法区间内（如链接 URL、强调定界符、公式源码）时，自动局部展开该节点（或唤起对应 Popover）并高亮命中范围。
+- **原子批量替换**：`Replace All` 将所有匹配项收口为 **单次原子 `Transaction`**（单批 `Vec<TextEdit>`），支持一次 `Cmd+Z` 完整撤销。
 
-### 10.2 统一 CST 导出
+### 10.2 零拷贝大纲（Outline）与文内跳转
+
+- 大纲直接作为 `SyntaxTree` 顶层 `Heading` 节点的轻量视图 `(level, BufferOffset, title_range, slug)`，随增量块解析自动刷新，零二次扫描。
+- 点击大纲项、文内 `#heading-slug` 锚点或脚注引用/回跳角标时，直接更新 `SelectionSet` 并通过 `ScrollAnchor` 平滑滚动到目标 `BufferOffset`。
+
+---
+
+## 11. 文件 I/O、安全保存与统一导出
+
+### 11.1 原子保存、外部变更监测与崩溃恢复
+
+- **原子写入（Atomic Save）**：
+  - 无论在渲染态还是源码态，保存均**直接输出 `Rope` 的精确字节**，完整保留未编辑区域的换行、空白、标记风格和引用定义位置；
+  - 写入流程为：在目标同目录创建临时文件 → 写入全部字节并 `sync_all` → 继承原文件权限并原子 `rename` 覆盖目标（若目标是符号链接则写向其最终目标路径），防止崩溃或断电截断文件。
+- **外部文件变更监测（File Watcher）**：
+  - 监听已打开文件的外部写入（如 `git pull`、外部脚本或协同工具修改）：
+    - 文档干净（`!dirty`）：自动热重载 `Rope`，通过 `Anchor` / 行号尽量保持当前滚动位置与光标；
+    - 文档有未保存修改（`dirty`）：弹出非阻塞冲突条（“加载磁盘版本 / 保留当前编辑 / 另存为”），绝不静默覆盖用户或磁盘内容。
+- **本地崩溃恢复（Crash Recovery）**：
+  - 有未保存修改时，按防抖周期将增量/草稿状态异步写入本地应用数据目录；正常保存或主动放弃关闭后清理草稿；异常退出重启时提供一键恢复。
+
+### 11.2 统一 CST 导出
 
 - **HTML 导出**：`pica-export` 直接遍历 `pica-markdown` 的 CST + `ReferenceIndex` 生成语义 HTML，内联集成 `ratex-svg`（LaTeX）、`mermaid-rs-renderer`（Mermaid）、Tree-sitter 代码高亮、Callout、脚注与安全 HTML 过滤。**不引入第二套 Markdown 解析器，不做行级字符串改写**，从根源锁死编辑器与导出语义 100% 一致。
 - **PDF 导出**：
-  - 优先评估/支持**纯 Rust 原生排版路径**（由同一 CST 生成 Typst 文档并本地离线编译 PDF），实现无外部浏览器依赖、亚秒级、高质量原生 PDF；
+  - 优先支持**纯 Rust 原生排版路径**（由同一 CST 生成 Typst 文档并本地离线编译 PDF），实现无外部浏览器依赖、亚秒级、高质量原生 PDF；
   - 如需与导出 HTML 像素级一致的网页打印能力，可保留本地 Chromium/Edge（无 shell 插值，独立工作线程）作为可选后端。
 - **Pandoc 额外格式（DOCX / EPUB / ODT / RTF / LaTeX）**：
   - 由 `pica-markdown` CST 直接序列化 **Pandoc JSON AST**（预渲染 Mermaid SVG、精准映射 Callout/表格/公式/脚注），通过参数数组调用 `pandoc --from=json`（不经 shell），明确处理未安装、取消与错误诊断。
 
 ---
 
-## 11. Cargo Workspace 模块边界
+## 12. Cargo Workspace 模块边界与配置体系
 
-为防止 UI 框架渗透回核心层并加速增量编译，项目必须组织为严格单向 DAG 的 Cargo Workspace：
+为防止 UI 框架渗透回核心层并加速增量编译，项目组织为严格单向 DAG 的 Cargo Workspace：
 
 ```text
 pica/
 ├── Cargo.toml                  # Workspace 定义与统一依赖版本管理
 ├── docs/                       # 架构与前端技术设计
 ├── crates/
-│   ├── pica-buffer             # Rope(SumTree: UTF-8/UTF-16/Line/Anchor), Transaction, CoW Undo
+│   ├── pica-buffer             # Rope(SumTree: UTF-8/UTF-16/Line/Anchor), BufferMetadata, Transaction, CoW Undo
 │   ├── pica-markdown           # Span Lexer, 增量 Green/Red CST, ReferenceIndex, Layered Diagnostics & QuickFix
-│   ├── pica-editor             # 无头 EditorState, SelectionSet, 纯函数 Commands, DisplayMap, HeightSumTree
+│   ├── pica-editor             # DocumentSession, PaneState, 纯函数 Commands, DisplayMap, HeightSumTree, FindState
 │   ├── pica-export             # CST → HTML / PDF / Pandoc JSON AST + 资源与安全过滤
-│   ├── pica-ui                 # 薄 GPUI 宿主: 单 EditorView, 虚拟化绘制, Islands, Theme/i18n/Config
-│   └── pica-cli                # (后续) 无头校验 / 导出 / LSP / AI JSON 工具
+│   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, Islands, Theme/i18n/Keymap/ConfigStore
+│   └── pica-cli                # 无头校验 / 导出 / LSP / AI JSON 工具
 └── apps/
-    └── pica-desktop            # 桌面应用入口、系统菜单、文件关联、更新器
+    └── pica-desktop            # 桌面应用入口、系统菜单、文件关联、文件监听与更新器
 ```
 
 **依赖禁令（由编译器强制保证）**：
 - `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-export` **严禁依赖 `gpui`**；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 即使底层 `gpui` 版本大幅演进，仅需适配 `pica-ui` 薄壳层。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
 
 ---
 
-## 12. 性能预算、安全与降级
+## 13. 性能预算、安全与降级
 
-### 12.1 性能目标
+### 13.1 性能目标
 
 | 指标 | 目标 | 架构保障 |
 | --- | --- | --- |
 | 打开 10 MB / 10 万行 Markdown | < 100 ms 首屏可交互 | 增量块扫描 + 懒加载行内 CST + `HeightSumTree` 估算 |
-| 大文档单次按键延迟（渲染/源码） | < 1 ms 核心更新 | $O(\log N)$ `Rope` 编辑 + 局部块重解析 + 单块缓存失效 |
-| 渲染/源码模式切换 | < 5 ms（0 重解析） | 仅切换 `DisplayMap` 的 `ProjectionPolicy` |
-| 滚动与光标闪烁帧率 | 稳定 120 fps | `ShapedLine` LRU 缓存命中，零重新 shaping / 分词 |
+| 大文档单次按键延迟（渲染/源码） | < 1 ms 核心更新 | $O(\log N)$ `Rope` 编辑 + 局部块重解析 + `LOCAL_EDIT` 单块失效 |
+| 渲染/源码模式切换 | < 5 ms（0 重解析） | 仅切换 `PaneState` 的 `ProjectionPolicy` |
+| 滚动、拖窗缩放与光标闪烁 | 稳定 120 fps（光标帧 < 0.1 ms） | `EditorCanvasElement` 直绘 + `DirtyFlags` + `BlockLayoutCache` + `ScrollAnchor` |
+| 超长单行（如 100 KB base64/JSON） | 帧率不跌落 | 渲染态折叠占位 + 源码/代码块 Visual Wrap Chunks 分片 + 跳过超长行高亮 |
 | 内存占用 | Token/CST ≤ 4 B/char | Span-based Lexer + `GreenNode` 结构共享 |
 
-### 12.2 安全与隐私
+### 13.2 安全与隐私
 
 - 正文不安全 HTML 默认做白名单语义净化，绝不执行任意正文脚本。
 - 外部进程（Pandoc、可选 Chromium）严格使用参数数组，严禁 shell 字符串插值。
-- 远程图片加载、文件路径校验与正文解析完全异步解耦，不阻塞主线程。
+- 远程图片加载、文件路径校验与资源上传完全异步解耦，不阻塞主线程。
 - 私有本地文档与个人配置不得未经明确授权发送至外部服务。
 
 ---
 
-## 13. 实施里程碑与最终验收标准
+## 14. 实施里程碑与最终验收标准
 
-### 13.1 自底向上里程碑
+### 14.1 自底向上里程碑
 
-1. **M1 — `pica-buffer` + `pica-markdown`**：完成 `Rope`、`Transaction`、CoW Undo、Span Lexer、Open-Container Stack 增量 Green/Red CST（CommonMark 0.31.2 + GFM + Pica）、`ReferenceIndex` 与三层诊断/QuickFix。
-2. **M2 — `pica-editor` 无头内核**：完成 `EditorState`、`DisplayMap`（`LiveWysiwyg` & `RawSource`）、`HeightSumTree`、结构化编辑命令（含自动配对、表格重写、列表/引用/Callout 操作）与完整无头测试。
-3. **M3 — `pica-export` 统一导出**：完成基于 CST 的 HTML、PDF 与 Pandoc JSON AST 导出。
-4. **M4 — `pica-ui` 单视图 GPUI 宿主**：跑通单 `EditorView`、统一虚拟化、IME、跨块选区、0ms 模式切换与分屏、诊断三态呈现与 QuickFix 交互。
-5. **M5 — Islands 与产品化**：接入 2D 表格 Island、公式/Mermaid/图片实时预览与浮动 Popover、工作区大纲、主题、中英文 i18n、打包与更新。
+1. **M1 — `pica-buffer` + `pica-markdown`**：完成 `Rope`、`BufferMetadata`、`Transaction`、CoW Undo、Span Lexer、Open-Container Stack 增量 Green/Red CST（CommonMark 0.31.2 + GFM + Pica + Frontmatter）、`ReferenceIndex` 与三层诊断/QuickFix。
+2. **M2 — `pica-editor` 无头内核**：完成 `DocumentSession`、`PaneState`、`DisplayMap`（`LiveWysiwyg` & `RawSource`）、`HeightSumTree`、`ScrollAnchor`、`FindState`、结构化编辑命令（含自动配对、IME 冻结契约、表格重写、列表/引用/Callout 操作）与全套无头测试。
+3. **M3 — `pica-export` 统一导出**：完成基于 CST 的 HTML、PDF 与 Pandoc JSON AST 导出及安全过滤。
+4. **M4 — `pica-ui` 单视图直绘 GPUI 宿主**：跑通 `EditorView` + `EditorCanvasElement` 直绘、`DirtyFlags`、`BlockLayoutCache`、双向虚拟化、超长单行防护、IME 候选框定位、跨块选区、0ms 模式切换与分屏、查找替换、诊断三态与 QuickFix 交互。
+5. **M5 — Islands、文件安全与产品化**：接入 2D 表格 Island、异步公式/Mermaid/图片预览与浮动 Popover、双格式剪贴板与 `AssetStore`、原子保存/外部文件监听/崩溃恢复、工作区大纲、双层主题、i18n、打包与更新。
 
-### 13.2 最终验收矩阵
+### 14.2 最终验收矩阵
 
-- **语法与增量正确性**：CommonMark 0.31.2 官方 652/652 全绿；GFM/Pica 独立正反向测试全绿；任意随机编辑 Fuzz 证明 **增量 CST 与全量重解析 100% 同构**；任意输入通过 CST 叶子拼接精确还原原始字节。
-- **无损与坐标**：保存精确保留未编辑区域原始字节（含 CRLF）；中文/Emoji/组合字符下 `BufferOffset ↔ DisplayPoint ↔ UTF-16` 选区、IME、跨块剪贴与 Undo/Redo 零偏差。
+- **语法与增量正确性**：CommonMark 0.31.2 官方 652/652 全绿；GFM/Pica/Frontmatter 独立正反向测试全绿；任意随机编辑 Fuzz 证明 **增量 CST 与全量重解析 100% 同构**；任意输入通过 CST 叶子拼接精确还原原始字节。
+- **无损、I/O 与坐标**：原子保存精确保留未编辑区域原始字节（含 CRLF/BOM）；外部变更热重载与脏冲突提示可靠；中文/Emoji/组合字符下 `BufferOffset ↔ DisplayPoint ↔ UTF-16`、IME 预编辑冻结、跨块选区、双格式剪贴板与 Undo/Redo 零偏差。
+- **布局与重绘**：10 万行文档在渲染态、源码态与分屏态均 120fps 流畅滚动、无跳屏（`ScrollAnchor` 生效）、拖窗跟手、光标闪烁零 shaping、超长单行不卡顿。
 - **诊断与防级联**：自动配对在嵌套引用/列表中行为准确且带防误补护栏；损坏态严格按规范解析、单点报错不级联、三种 QuickFix 均可执行并可撤销；合法文本零误报。
-- **性能与统一导出**：10 万行文档在渲染态、源码态与分屏态均流畅滚动与低延迟输入；编辑器呈现与 HTML/PDF/Pandoc 导出语义完全一致。
+- **统一导出**：编辑器呈现与 HTML/PDF/Pandoc 导出语义完全一致，安全 HTML 过滤无脚本执行风险。

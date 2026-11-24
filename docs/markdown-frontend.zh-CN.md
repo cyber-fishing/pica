@@ -41,6 +41,7 @@ pub struct DialectFlags {
     pub task_lists: bool,
     pub gfm_autolinks: bool,
     // Pica 层
+    pub frontmatter: bool,           // 文档首行 YAML (---) / TOML (+++) 元数据块
     pub math: bool,                  // $...$, $$...$$, \(...\), \[...\]
     pub mermaid: bool,               // ```mermaid 围栏语义识别
     pub footnotes: bool,             // [^id] 与 [^id]: ...
@@ -54,9 +55,10 @@ pub struct DialectFlags {
 完整覆盖：Tab 与 4 列虚拟缩进、反斜杠转义、HTML 实体与数字字符引用、Thematic Break、ATX/Setext Heading、Indented/Fenced Code Block、HTML Block（全部 7 类规则）、Link Reference Definition、Paragraph、Blank Line、BlockQuote、Tight/Loose List 与 ListItem、Lazy Continuation、Code Span、Emphasis/Strong（完整 Unicode flanking 与 3 的倍数规则）、Link/Image 优先级与括号嵌套、Autolink、Raw HTML、Hard/Soft Break。
 
 ### 3.2 GFM 层
-在块容器栈与行内栈中作为一等规则扩展：Pipe Table（含表头、对齐分隔行、单元格边界与转义 `\|`）、Task List（`[ ]`/`[x]`/`[X]`）、Strikethrough（`~`/`~~`）、GFM Autolink 扩展。
+在块容器栈与行内栈中作为一等规则扩展：Pipe Table（含表头、对齐分隔行、单元格边界；单元格切分严格保护转义 `\|` 与行内代码 `` `a|b` `` 内的管道符）、Task List（`[ ]`/`[x]`/`[X]`）、Strikethrough（`~`/`~~`）、GFM Autolink 扩展。
 
 ### 3.3 Pica 层
+- **Frontmatter**：仅在文档起始位置（偏移 `0`，允许跳过 UTF-8 BOM）匹配独占一行的 `---`（YAML）或 `+++`（TOML）作为开围栏并向后匹配同符闭合行，防止元数据被误判为 Setext H2 标题或分割线；关闭扩展时按严格 CommonMark 规则解析。
 - **数学公式**：CommonMark 模式下 `$` 为普通文本；开启 `math` 后支持块级 `$$...$$` 与行内 `$...$`（以及可选 `\(...\)`）；字面美元符支持 `\$` 转义，未闭合 `$` 在标准语义上保留普通文本并由诊断层给出温和提示。
 - **Callout**：在 `BlockQuote` 首段首行识别 `[!TYPE]` 标记并提升为 `CalloutHeader` 子节点（不破坏外层引用结构，关闭扩展时退回普通引用）。
 - **脚注**：识别顶层/引用内 `[^id]:` 块级定义与行内 `[^id]` 引用，纳入文档级 `ReferenceIndex` 统一编号。
@@ -193,12 +195,14 @@ pub struct RedNode {
 
 | `SyntaxKind` | 必须保留的子节点/定界符结构 | 关键消费方 |
 | --- | --- | --- |
-| `Heading` | `HeadingMarker`（ATX `#` 或 Setext 下划线）、`Whitespace`、`InlineContent`、可选尾 `HeadingMarker` | WYSIWYG 隐藏 `#`、大纲、标题降级命令 |
+| `Frontmatter` | `OpenFence`（`---`/`+++`）、格式标记（YAML/TOML）、`Body`、可选 `CloseFence`（缺失置 `MISSING_CLOSE`） | 元数据折叠卡片、导出头部、`VMD005` |
+| `Heading` | `HeadingMarker`（ATX `#` 或 Setext 下划线）、`Whitespace`、`InlineContent`、可选尾 `HeadingMarker` | WYSIWYG 隐藏 `#`、零拷贝大纲、标题降级命令 |
 | `BlockQuote` / `Callout` | 每行 `QuoteMarker`（`> `）、可选 `CalloutHeader`（`[!TYPE]` + 标题）、内部块子节点 | 嵌套竖条盒模型、Callout 卡片、Enter 续写 |
 | `List` / `ListItem` | `ListMarker`（`-`/`*`/`+`/`1.`/`1)`）、可选 `TaskCheckbox`（`[ ]`/`[x]`）、`tight` 标记、子块 | 保留原始标号/起始数、复选框 1 字节翻转、Tab 缩进 |
 | `FencedCodeBlock` | `OpenFence`、`InfoString`（含语言）、`CodeBody`、可选 `CloseFence`（缺失置 `MISSING_CLOSE`） | Tree-sitter 高亮、自动配对、Mermaid、`VMD001` |
 | `MathBlock` | `OpenMathFence`（`$$`）、`MathBody`、可选 `CloseMathFence`（缺失置 `MISSING_CLOSE`） | `ratex-svg` 渲染、`VMD002`、`VMD201` |
-| `Table` | `TableHeaderRow`、`TableDelimiterRow`（列对齐）、`TableBodyRow*`；每行含 `Pipe` 与 `TableCell` | 2D 表格 Island（单元格直绑 `BufferOffset`）、`VMD104` |
+| `Table` | `TableHeaderRow`、`TableDelimiterRow`（列对齐）、`TableBodyRow*`；每行含 `Pipe` 与 `TableCell`（保护 `` `a|b` ``） | 2D 表格 Island（单元格直绑 `BufferOffset`）、`VMD104` |
+| `HtmlBlock` / `InlineHtml` | 原始标签与属性区间、白名单语义安全分类标记 | 安全原生渲染、安全导出、`VMD204` |
 | `Link` / `Image` | `OpenBracket`、`Label/Alt`（可含嵌套行内节点）、`CloseBracket`、`Destination`、`Title`、`RefLabel` | 折叠 URL、Popover 编辑、`VMD101`、图片加载 |
 | `Emphasis` / `Strong` / `Strikethrough` / `CodeSpan` | `OpenDelim`、`InlineContent`、`CloseDelim` | 光标触碰显露定界符、格式化快捷键剥离 |
 | `InlineMath` | `OpenMathDelim`（`$`/`\(`）、`MathBody`、`CloseMathDelim` | 内联原子盒 SVG 渲染、`VMD201` |
@@ -227,19 +231,21 @@ pub struct RedNode {
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
-    pub code: DiagnosticCode,          // 稳定机器可读编码，如 "VMD001"
-    pub severity: DiagnosticSeverity,  // Error | Warning | Info
-    pub span: Range<BufferOffset>,     // 真实 Rope 字节区间
+    pub code: DiagnosticCode,              // 稳定机器可读编码，如 "VMD001"
+    pub severity: DiagnosticSeverity,      // Error | Warning | Info
+    pub span: Range<BufferOffset>,         // 真实 Rope 字节区间
     pub owning_block: Range<BufferOffset>, // 归属顶层块，用于 WYSIWYG 摘要聚类
-    pub message: String,
-    pub fixes: Vec<CodeAction>,        // 可直接执行的纯数据修复方案
+    pub args: Vec<(String, String)>,       // 结构化模板参数，供 UI/CLI 按 i18n 渲染
+    pub fallback_message: String,          // 英文默认回退描述（无语言包时使用）
+    pub fixes: Vec<CodeAction>,            // 可直接执行的纯数据修复方案
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CodeAction {
-    pub title: String,
+    pub kind: CodeActionKind,              // 稳定操作键，供 UI 按 i18n 渲染标题
+    pub fallback_title: String,
     pub is_preferred: bool,
-    pub edits: Vec<TextEdit>,          // 精确 BufferOffset 替换，提交即 Transaction
+    pub edits: Vec<TextEdit>,              // 精确 BufferOffset 替换，提交即 Transaction
 }
 ```
 
@@ -251,6 +257,7 @@ pub struct CodeAction {
 | 结构/定界符 | `VMD002` | 未闭合 `MathBlock`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
 | 结构/定界符 | `VMD003` | 可疑未闭合行内代码 `` ` ``（严格模式） | 按 `Arc<GreenBlock>` 缓存 |
 | 结构/定界符 | `VMD004` | 可疑未闭合行内公式 `$`（排除货币模式） | 按 `Arc<GreenBlock>` 缓存 |
+| 结构/定界符 | `VMD005` | 文档首行未闭合 `Frontmatter`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
 | 文档级语义 | `VMD101` | 悬空引用链接/图片 `[label][missing]` | 按 `(Arc<GreenBlock>, reference_epoch)` 缓存 |
 | 文档级语义 | `VMD102` | 未定义或未使用的脚注引用/定义 | 按 `reference_epoch` 缓存 |
 | 文档级语义 | `VMD103` | 重复定义的引用/脚注 ID（被前者遮蔽） | 按 `reference_epoch` 缓存 |
@@ -275,6 +282,7 @@ pub struct CodeAction {
 | 编辑类型 | 块级重扫范围 | `reference_epoch` | 行内重算范围 | 诊断重算范围 |
 | --- | --- | --- | --- | --- |
 | 普通段落内增删文字 | 仅当前顶层块（含前 1 块校验） | 不变 | 仅当前块（若可见） | 仅当前块 |
+| 修改文档首行 Frontmatter | 文档首块至闭合行或同步点 | 若吞入/释放定义则变 | 仅受影响块 | 首块（含 `VMD005`） |
 | 输入/删除 Setext 下划线或空行 | 前 1 块至同步点 | 仅在跨越定义时变 | 受影响 1–2 块 | 受影响 1–2 块 |
 | 增删/修改 `[ref]: url` 或 `[^id]:` | 当前定义块 | **递增 +1** | 视口内含引用块懒重算 | 仅文档级引用诊断重算 |
 | 删除闭合代码围栏 ```` ``` ```` | 从开围栏至下次闭合/EOF | 若吞入定义则变 | 吞入块转为代码体（免行内解析） | 仅开围栏 1 条 `VMD001` |
