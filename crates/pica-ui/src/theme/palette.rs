@@ -28,6 +28,10 @@ pub struct Palette {
     pub amber: Hsla,
     /// Danger callouts.
     pub red: Hsla,
+    /// Mathematical and keyword accents.
+    pub purple: Hsla,
+    /// Type, table and destination accents.
+    pub cyan: Hsla,
 }
 
 impl Palette {
@@ -46,6 +50,8 @@ impl Palette {
             green: rgb(0x2e8b57).into(),
             amber: rgb(0xc98a12).into(),
             red: rgb(0xc8453b).into(),
+            purple: rgb(0x8b5cf6).into(),
+            cyan: rgb(0x168a96).into(),
         }
     }
 
@@ -64,6 +70,8 @@ impl Palette {
             green: rgb(0x58b583).into(),
             amber: rgb(0xe0aa3e).into(),
             red: rgb(0xe56b60).into(),
+            purple: rgb(0xb49af5).into(),
+            cyan: rgb(0x62c5d1).into(),
         }
     }
 }

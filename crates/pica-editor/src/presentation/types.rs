@@ -42,8 +42,17 @@ pub struct Leaf {
 /// The kind of a leaf block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeafKind {
-    /// A paragraph, or the title line of a callout.
+    /// A paragraph.
     Paragraph,
+    /// The title line of a callout. `marker` covers `[!TYPE]`, its optional
+    /// fold sign and the separating whitespace; `title` is the custom inline
+    /// title, absent when the canvas should supply the type's default title.
+    CalloutTitle {
+        /// The source marker hidden by the default Live projection.
+        marker: Range<BufferOffset>,
+        /// The optional custom title, including inline formatting and math.
+        title: Option<Range<BufferOffset>>,
+    },
     /// An ATX or setext heading.
     Heading {
         /// The heading level, `1` to `6`.
@@ -82,6 +91,9 @@ pub enum Container {
     Callout {
         /// The lowercased callout type, `note` for `[!NOTE]`.
         kind: String,
+        /// The callout node's source range, distinguishing adjacent callouts
+        /// of the same type when the canvas paints one continuous card.
+        range: Range<BufferOffset>,
     },
     /// A list item.
     ListItem {
@@ -119,6 +131,38 @@ pub enum ListMarker {
     },
 }
 
+/// The semantic role of a run in the Markdown concrete syntax tree.
+///
+/// Unlike [`RunStyle`], which describes inline presentation such as bold and
+/// italic, this class survives in Raw Source mode and lets a theme colour
+/// structural tokens without reparsing their text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TokenClass {
+    /// Ordinary prose or code without a more specific role.
+    #[default]
+    Text,
+    /// Heading content.
+    Heading,
+    /// Block quote, list, task, footnote and callout markers.
+    Marker,
+    /// Emphasis, code, math, link and fence delimiters.
+    Delimiter,
+    /// Literal code content.
+    Code,
+    /// Mathematical source.
+    Math,
+    /// Link text or image alt text.
+    Link,
+    /// A link/image destination or title.
+    LinkTarget,
+    /// Frontmatter content.
+    Frontmatter,
+    /// Table content.
+    Table,
+    /// Raw HTML.
+    Html,
+}
+
 /// A piece of a leaf's display text with one style.
 ///
 /// The runs of a leaf tile its text exactly: concatenating `text[run.range]`
@@ -131,6 +175,8 @@ pub struct Run {
     pub range: Range<BufferOffset>,
     /// How the run is styled.
     pub style: RunStyle,
+    /// The source-level semantic token, derived from the CST.
+    pub class: TokenClass,
     /// The link or image the run belongs to.
     pub link: Option<LinkTarget>,
 }

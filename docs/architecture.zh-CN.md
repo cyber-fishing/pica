@@ -175,7 +175,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
 - **`ProjectionPolicy::LiveWysiwyg`**：折叠非聚焦节点的语法定界符与容器前缀，将表格/公式/Mermaid/独立图片/Frontmatter 投影为 Block/Inline Widget。
-- **`ProjectionPolicy::RawSource`**：零折叠（`BufferOffset == DisplayOffset`），全量显示原始 Markdown 字节 + CST 语法着色 + 行号槽 + 精确诊断波浪线。
+- **`ProjectionPolicy::RawSource`**：零折叠（`BufferOffset == DisplayOffset`），全量显示原始 Markdown 字节 + CST 语法着色 + 行号槽 + 精确诊断波浪线。`present_block` 的每个 `Run` 除 `RunStyle` 外还携带由同一 Green/Red CST 派生的 `TokenClass`：标题、容器/列表标记、强调/代码/数学定界符、代码、数学、链接文字与目标、Frontmatter、表格及 HTML 均有独立语义角色；Source 仅据此查语义色，不做正则预处理，也不改变 run tiling、UTF-8/CRLF 坐标或 IME 映射。
 - **0ms 切换与原生分屏**：切换渲染/源码模式只需替换 `PaneState` 的 `ProjectionPolicy` 与 `DisplayMap`，**零重解析、零重建状态、选区与滚动位置按 `BufferOffset` 精确锚定**；同一份 `DocumentSession` 可同时挂载左右双 `PaneState` 实现原生实时分屏。
 
 ---
@@ -186,7 +186,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 ### 7.1 块级容器呈现与结构化命令
 
-- 标题（`# `）、引用（`> `）、Callout（`> [!NOTE]`）、无序/有序/任务列表（`- `、`1. `、`- [x] `）、脚注定义（`[^id]: `）的行首标记由 `DisplayMap` 折叠，视觉块携带对应布局盒模型（字号、左缩进、引用竖条、Callout 卡片框、列表符号/复选框）；文档首行 Frontmatter（`---`/`+++`）以可折叠元数据卡片呈现。
+- 标题（`# `）、引用（`> `）、Callout（`> [!NOTE]`）、无序/有序/任务列表（`- `、`1. `、`- [x] `）、脚注定义（`[^id]: `）的行首标记由 `DisplayMap` 折叠，视觉块携带对应布局盒模型（字号、左缩进、引用竖条、Callout 卡片框、列表符号/复选框）；文档首行 Frontmatter（`---`/`+++`）以可折叠元数据卡片呈现。CalloutHeader 将 `[!TYPE]`、可选 `+`/`-` 与自定义标题保留为独立源范围：Live 默认折叠类型标记并呈现语义标题/图标，标题获焦时揭示原标记；卡片 tint 与左边条按 CST 容器源范围跨 leaf 连续绘制，内部空行不产生条纹，自定义标题及行内公式仍走统一 inline CST 管线，Source 模式不做折叠。
 - 软折行发生在视觉块内容宽度内，天然对齐缩进边界。
 - 键盘结构命令（纯函数 `Command → Transaction`）：
   - `Enter`：按当前 CST 祖先栈自动续写列表项/引用/Callout 前缀，空列表项则自动反缩进或退出容器；
@@ -303,7 +303,7 @@ bitflags! {
   - 源码态与代码块中，超过单行安全阈值（如 4,096 字节）的超长逻辑行自动切分为固定字节宽度的 **Visual Wrap Chunks** 分片虚拟化排版，并对超长行自动跳过 Tree-sitter 语法高亮，防止压缩 JSON / base64 行拖死帧率。
 - **重型子渲染全异步（Stale-While-Revalidate）与安全边界**：
   - `ratex-svg`（LaTeX）、`mermaid-rs-renderer`、本地/远程图片解码与代码块 Tree-sitter 高亮**严禁同步运行在 `prepaint`/`paint` 线程**，全部交由后台线程池（`cx.background_executor()`）异步计算并写入有界缓存；
-  - **Tree-sitter 高亮解耦与熔断**：后台每工作线程复用单个 `tree_sitter::Parser` 并设置超时/取消标记防畸形代码挂死；缓存按 `(content_hash, language_id)` 仅存**语义 Scope 编号**，绘制时查 `ColorPalette`（切换暗/亮主题零重算高亮）；未编译对应语言 grammar 时优雅降级为等宽纯文本（`--no-default-features` 始终可编译）；
+  - **Tree-sitter 高亮解耦与熔断**：`pica-ui` 的默认 `syntax-highlighting` feature 当前内置 Rust、JavaScript/JSX、Python、JSON grammar，别名先归一为固定 language ID；其他语言及 `--no-default-features` 保持等宽源码。布局仅从同一 CST 的 `CodeBody` 与非 `SYNTAX` code runs 提取代码，显式保存代码字节到原始 `BufferOffset` 的分段映射，因此引用/列表容器前缀不会进入子解析器。每个工作线程通过 `thread_local` 复用 `Highlighter`/`Parser`，后台任务由 50ms executor deadline 与原子取消标记共同约束；Tree-sitter 在 parse-progress/query 迭代中响应取消，超时路径等待 worker 退出后才发布失败。文档 revision 变化取消旧任务，请求 ID 阻止过期完成覆盖新任务；有界 single-flight 缓存按 `(content_hash, language_id, content_len)` 仅存代码局部字节范围与语义 `CodeScope`，不存颜色或源码。Scope 到达只淘汰等待它的块布局，主题/Live/Source 切换复用同一 scope 缓存；单行超过 4,096 字节或代码体超过 256 KiB 时不提交解析。绘制时查 `SyntaxTheme`，切换暗/亮主题零重算高亮；未编译对应语言 grammar 时优雅降级为等宽纯文本（`--no-default-features` 始终可编译）；
   - **网络图片安全与缓存（`ImagePipeline`）**：对相同 URL 做在途请求去重，强制下载体积上限、解码最大像素尺寸上限（防解压炸弹）与内网/本地地址防护（防 SSRF），维护有界内存/磁盘 LRU 缓存；默认加载 `https://` 并在配置中提供“仅点击加载远程图片”隐私选项；Pandoc 导出时复用已缓存的本地图片资产实现离线可导出。**当前实现仅完成本地独立图片管线**：有界字节读取、解码宽高/内存限制、单飞去重与按解码字节数及完成条目数双重约束的内存 LRU（在途条目不淘汰）；远程 URL 的默认加载、隐私开关与磁盘缓存仍未实现。
   - 加载期间优先沿用上一版本缓存纹理/尺寸，首次加载采用图片头元数据或固定宽高比占位；完成后通知窗格局部失效并配合 `ScrollAnchor` 无跳变替换。当前本地图片首载使用固定高度占位；旧纹理保留与文件变更自动刷新仍待实现。
 
@@ -400,6 +400,7 @@ pub struct BlockLayoutKey {
 ### 10.2 零拷贝大纲（Outline）、链接安全与工作区导航
 
 - **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。
+- **大纲行内投影**：标题复用同一 `DisplayMap` / `present_block` 与 resolved inline CST，保留粗体、代码、链接文本和图片 alt 等可读样式；`InlineMath` 经共享 RaTeX `MathStore` 在后台渲染，pending/失败时显示可读源码。列表保持固定行高并在窄侧栏不换行截断；渲染缓存只保存派生视图数据，点击目标始终取原始 `title_range.start`，主题、字号与设备缩放进入公式缓存键。
 - **链接点击安全白名单**：
   - 外部链接强制 **URI Scheme 白名单**（仅允许 `http` / `https` / `mailto` 交由系统打开；拦截或强警示 `file://`、`javascript:`、`smb://` 等危险协议）；悬停链接时在状态栏展示真实目标防钓鱼；
   - 相对路径 `.md` 链接（如 `./other.md#section`）直接在 Pica 工作区内打开并跳转对应锚点。
@@ -469,6 +470,7 @@ pica/
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
+│   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI
 │   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
 └── apps/
@@ -477,9 +479,9 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-cli` **严禁依赖 `gpui`**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖 `gpui`**；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、默认值、显式范围校验和逐版本迁移，原子写入平台用户配置目录；损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一设置实体，保存成功后应用主题/排版并广播明确事件、刷新所有窗口；设置草稿的修改、取消和恢复默认不得绕过该校验与持久化流程。
 
 ---
 

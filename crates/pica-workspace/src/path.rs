@@ -41,6 +41,14 @@ impl WorkspacePath {
         is_markdown_name(self.file_name())
     }
 
+    /// Returns the parent path, or `None` for a top-level entry.
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
+        self.normalized
+            .rsplit_once('/')
+            .map(|(parent, _)| Self::from_normalized(parent.to_owned()))
+    }
+
     /// Appends one already validated child name.
     pub(crate) fn join(&self, name: &str) -> Self {
         Self {
@@ -54,8 +62,9 @@ impl WorkspacePath {
     }
 
     /// Replaces the leading `from` prefix with `to`; `None` if `self` is not
-    /// `from` or inside it.
-    pub(crate) fn rebase(&self, from: &Self, to: &Self) -> Option<Self> {
+    /// `from` or inside it. This is lexical and performs no file-system access.
+    #[must_use]
+    pub fn rebase(&self, from: &Self, to: &Self) -> Option<Self> {
         if self == from {
             return Some(to.clone());
         }
@@ -80,5 +89,28 @@ pub(crate) fn is_markdown_name(name: &str) -> bool {
 impl fmt::Display for WorkspacePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.normalized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkspacePath;
+
+    fn path(path: &str) -> WorkspacePath {
+        WorkspacePath::from_normalized(path.to_owned())
+    }
+
+    #[test]
+    fn parent_and_rebase_preserve_utf8_names_and_component_boundaries() {
+        assert_eq!(path("笔记/a b.md").parent(), Some(path("笔记")));
+        assert_eq!(path("a.md").parent(), None);
+        assert_eq!(
+            path("目录/子 dir/🙂.md").rebase(&path("目录"), &path("新 目录")),
+            Some(path("新 目录/子 dir/🙂.md"))
+        );
+        assert_eq!(
+            path("目录-other/a.md").rebase(&path("目录"), &path("new")),
+            None
+        );
     }
 }

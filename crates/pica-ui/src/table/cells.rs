@@ -165,6 +165,7 @@ mod tests {
         let run = |start, end| Run {
             range: BufferOffset::new(start)..BufferOffset::new(end),
             style: RunStyle::empty(),
+            class: pica_editor::TokenClass::Text,
             link: None,
         };
         let runs = [run(0, 4), run(4, 9)];

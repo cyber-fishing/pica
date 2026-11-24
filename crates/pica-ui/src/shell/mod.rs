@@ -22,8 +22,10 @@ use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceError, WorkspaceSessi
 use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
 use crate::model::WorkspaceModel;
+use crate::settings::{SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
-    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, SearchEvent, SearchPanel, SidebarPanel,
+    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, SearchEvent,
+    SearchPanel, SidebarPanel,
 };
 
 pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
@@ -63,6 +65,7 @@ pub(crate) struct Open {
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
+    pub(crate) problems: Entity<ProblemsPanel>,
     pub(crate) search: Entity<SearchPanel>,
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
@@ -74,11 +77,15 @@ pub(crate) struct Open {
 pub struct WorkbenchView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) open: Option<Open>,
+    pub(crate) settings_manager: Entity<SettingsManager>,
+    pub(crate) settings: Entity<SettingsPanel>,
+    pub(crate) settings_open: bool,
     /// Why the last attempt to open a folder failed, for the empty state.
     pub(crate) error: Option<SharedString>,
     /// Set once the user agreed to lose unsaved work, so closing goes through.
     pub(crate) closing: bool,
     _activation: Subscription,
+    _settings_events: Subscription,
 }
 
 impl WorkbenchView {
@@ -97,13 +104,29 @@ impl WorkbenchView {
             }
         });
         let focus_handle = cx.focus_handle();
+        let settings_manager = SettingsManager::ensure(cx);
+        let load_notice = settings_manager
+            .read(cx)
+            .store()
+            .notice()
+            .map(|notice| SharedString::from(notice.message.clone()));
+        let settings = cx.new(|cx| SettingsPanel::new(settings_manager.clone(), window, cx));
+        let settings_events = cx.subscribe_in(
+            &settings,
+            window,
+            |this, _, _: &SettingsPanelEvent, window, cx| this.close_settings(window, cx),
+        );
         window.focus(&focus_handle);
         Self {
             focus_handle,
             open: None,
-            error: None,
+            settings_manager,
+            settings,
+            settings_open: false,
+            error: load_notice,
             closing: false,
             _activation: activation,
+            _settings_events: settings_events,
         }
     }
 
@@ -131,8 +154,9 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let model = cx.new(|_| WorkspaceModel::new(session));
-        let files = cx.new(|cx| FilesPanel::new(model.clone(), cx));
+        let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
+        let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
@@ -148,6 +172,14 @@ impl WorkbenchView {
                 |this, _, event: &OutlineEvent, window, cx| {
                     let OutlineEvent::Jump(offset) = event;
                     this.select_in_active(*offset..*offset, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &problems,
+                window,
+                |this, _, event: &ProblemsEvent, window, cx| {
+                    let ProblemsEvent::Reveal(range) = event;
+                    this.select_in_active(range.clone(), window, cx);
                 },
             ),
             cx.subscribe_in(
@@ -170,6 +202,7 @@ impl WorkbenchView {
             panel: SidebarPanel::Files,
             files,
             outline,
+            problems,
             search,
             find,
             find_visible: false,
@@ -179,6 +212,43 @@ impl WorkbenchView {
         self.error = None;
         window.focus(&self.focus_handle);
         cx.notify();
+    }
+
+    /// Opens this window's settings draft and focuses its first field.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        self.settings.update(cx, |settings, cx| settings.reload(cx));
+        self.settings.read(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the settings page without changing the committed settings.
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        if let Some(editor) = self.active_editor() {
+            window.focus(&editor.read(cx).focus().clone());
+        } else {
+            window.focus(&self.focus_handle);
+        }
+        cx.notify();
+    }
+
+    /// This window's settings page.
+    #[must_use]
+    pub fn settings(&self) -> &Entity<SettingsPanel> {
+        &self.settings
+    }
+
+    /// The application-wide committed settings entity.
+    #[must_use]
+    pub fn settings_manager(&self) -> &Entity<SettingsManager> {
+        &self.settings_manager
+    }
+
+    /// Whether the settings page is visible.
+    #[must_use]
+    pub fn settings_open(&self) -> bool {
+        self.settings_open
     }
 
     /// The workspace model, while a folder is open.
@@ -222,6 +292,12 @@ impl WorkbenchView {
     #[must_use]
     pub fn outline(&self) -> Option<&Entity<OutlinePanel>> {
         self.open.as_ref().map(|open| &open.outline)
+    }
+
+    /// The Problems panel.
+    #[must_use]
+    pub fn problems(&self) -> Option<&Entity<ProblemsPanel>> {
+        self.open.as_ref().map(|open| &open.problems)
     }
 
     /// The Search panel.

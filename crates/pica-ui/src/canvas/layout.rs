@@ -15,6 +15,7 @@ use crate::canvas::geometry::{self, Rect, RowShape};
 use crate::canvas::grid::{Grid, TableDep};
 use crate::canvas::style::Surface;
 use crate::canvas::textmap::{BlockOffset, ShapedIndex, TextMap};
+use crate::highlight::CodeKey;
 use crate::math::inline::Placeholder;
 use crate::math::{MathImage, MathKey};
 use crate::media::{MediaImage, MediaKey};
@@ -98,6 +99,12 @@ pub struct MathDep {
     pub key: MathKey,
     /// Whether the layout is waiting for the render of `key`.
     pub pending: bool,
+}
+
+/// A code-body scope request this layout was waiting for.
+pub struct HighlightDep {
+    /// Content-and-language cache key.
+    pub key: CodeKey,
 }
 
 /// What a block's layout assumed about one local image.
@@ -324,6 +331,8 @@ pub struct BlockLayout {
     pub math: Vec<MathDep>,
     /// The local Markdown images the layout depends on.
     pub media: Vec<MediaDep>,
+    /// A pending Tree-sitter scope request, if this is a supported code block.
+    pub highlight: Option<HighlightDep>,
 }
 
 impl BlockLayout {
@@ -369,6 +378,14 @@ impl BlockLayout {
     #[must_use]
     pub fn waits_on_media(&self, key: &MediaKey) -> bool {
         self.media.iter().any(|dep| dep.pending && dep.key == *key)
+    }
+
+    /// Whether the layout is waiting for the code-body scopes of `key`.
+    #[must_use]
+    pub fn waits_on_highlight(&self, key: &CodeKey) -> bool {
+        self.highlight
+            .as_ref()
+            .is_some_and(|dependency| dependency.key == *key)
     }
 
     /// The leaf that owns `offset`, falling back to the first or last leaf.
