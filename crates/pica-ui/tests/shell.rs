@@ -553,6 +553,9 @@ fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_invalid_regex_is_reported_not_run(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Search, window, cx)
+    });
     let search = fx
         .view
         .read_with(cx, |v, _| v.search().cloned())
@@ -565,12 +568,75 @@ fn an_invalid_regex_is_reported_not_run(cx: &mut TestAppContext) {
             },
             cx,
         );
-        s.field().update(cx, |f, cx| f.set_text("(", cx));
-        s.run(cx);
     });
+    search.update(cx, |s, cx| {
+        s.field().update(cx, |f, cx| f.set_text("(", cx));
+    });
+    search.update(cx, |s, cx| s.run(cx));
+    cx.run_until_parked();
     assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
     let summary = search.read_with(cx, |s, _| s.summary().to_owned());
     assert!(summary.contains("invalid"), "{summary}");
+}
+
+#[gpui::test]
+fn an_older_background_search_cannot_replace_the_latest_query(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Search, window, cx)
+    });
+    let search = fx
+        .view
+        .read_with(cx, |v, _| v.search().cloned())
+        .expect("search");
+    search.update(cx, |s, cx| {
+        s.field().update(cx, |f, cx| f.set_text("不存在", cx));
+    });
+    search.update(cx, |s, cx| s.run(cx));
+    // Queue the newer search before the test executor runs either background
+    // job. Completion order must not decide which result is shown.
+    search.update(cx, |s, cx| {
+        s.field().update(cx, |f, cx| f.set_text("搜索词", cx));
+    });
+    search.update(cx, |s, cx| s.run(cx));
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.rows().len()), 3);
+    assert_eq!(
+        search.read_with(cx, |s, _| s.summary().to_owned()),
+        "2 results in 1 files"
+    );
+}
+
+#[gpui::test]
+fn a_background_search_rechecks_edited_open_document_revisions(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    let document = open_doc(&fx, cx, "b.md");
+    fx.view.update_in(cx, |v, window, cx| {
+        v.show_panel(SidebarPanel::Search, window, cx)
+    });
+    let search = fx
+        .view
+        .read_with(cx, |v, _| v.search().cloned())
+        .expect("search");
+    search.update(cx, |s, cx| {
+        s.field().update(cx, |f, cx| f.set_text("搜索词", cx));
+    });
+    search.update(cx, |s, cx| s.run(cx));
+    // The captured background result is now stale before it can publish.
+    insert(&fx, cx, document, 0, "🙂 ");
+    cx.run_until_parked();
+    let rows = search.read_with(cx, |s, _| s.rows().to_vec());
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let SearchRow::Hit { range, .. } = &rows[2] else {
+        panic!("hit row");
+    };
+    let selected = model(&fx, cx).read_with(cx, |model, _| {
+        model
+            .document(document)
+            .map(|document| document.text().slice(range.clone()).into_owned())
+    });
+    assert_eq!(selected.as_deref(), Some("搜索词"));
 }
 
 fn find_setup(fx: &Fixture, cx: &mut VisualTestContext) -> (DocumentId, Entity<pica_ui::FindBar>) {
@@ -1080,6 +1146,8 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
 #[gpui::test]
 fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("c.md"), "before [a](a.md#alpha) after\n")
+        .expect("referencing document");
     let doc = open_doc(&fx, cx, "a.md");
     insert(&fx, cx, doc, 0, "new ");
     assert!(dirty(&fx, cx, doc));
@@ -1101,6 +1169,10 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
 
     assert!(!fx.dir.path().join("a.md").exists());
     assert!(fx.dir.path().join("新 name.markdown").is_file());
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("updated backlink"),
+        "before [a](新%20name.markdown#alpha) after\n"
+    );
     assert_eq!(
         fx.view.read_with(cx, |view, _| view.active_document()),
         Some(doc)

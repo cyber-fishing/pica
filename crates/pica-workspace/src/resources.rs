@@ -10,7 +10,8 @@ use std::path::{Component, Path, PathBuf};
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
-    Diagnostic, DiagnosticCode, DiagnosticSet, RedNode, SyntaxKind, SyntaxTree, TokenKind, unescape,
+    Diagnostic, DiagnosticCode, DiagnosticSet, RedNode, SyntaxKind, SyntaxTree, TokenKind,
+    decode_reference, unescape,
 };
 
 use crate::embedded;
@@ -19,10 +20,34 @@ use crate::path::WorkspacePath;
 use crate::session::{DocumentId, WorkspaceSession};
 
 #[derive(Clone, Debug)]
-struct Target {
-    destination: String,
-    span: Range<BufferOffset>,
-    owning: Range<BufferOffset>,
+pub(crate) struct Target {
+    /// Markdown-unescaped destination, before URI percent decoding.
+    pub(crate) destination: String,
+    /// The exact destination contents, excluding optional `<...>` wrappers.
+    pub(crate) raw: String,
+    /// Exact source bytes of the query/fragment, including its leading token.
+    pub(crate) raw_suffix: String,
+    pub(crate) span: Range<BufferOffset>,
+    /// The destination contents, excluding optional `<...>` wrappers.
+    pub(crate) edit_span: Range<BufferOffset>,
+    pub(crate) owning: Range<BufferOffset>,
+}
+
+impl Target {
+    /// The query/fragment, including its leading `?` or `#`.
+    pub(crate) fn suffix(&self) -> &str {
+        let path_len = self
+            .destination
+            .find(['#', '?'])
+            .unwrap_or(self.destination.len());
+        &self.destination[path_len..]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetPathError {
+    InvalidEncoding,
+    OutsideWorkspace,
 }
 
 /// An immutable off-thread analysis job for one document revision.
@@ -108,12 +133,21 @@ impl WorkspaceSession {
 
 fn targets(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<Target> {
     let mut out = Vec::new();
+    collect_targets(tree, source, &mut out);
+    out
+}
+
+pub(crate) fn collect_targets(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    out: &mut Vec<Target>,
+) {
     let mut stack = vec![tree.root()];
     while let Some(node) = stack.pop() {
         match node.kind() {
             SyntaxKind::InlineContent => {
                 let resolved = tree.inline(source, &node);
-                collect_inline_targets(source, tree, &resolved, &mut out);
+                collect_inline_targets(source, tree, &resolved, out);
             }
             SyntaxKind::LinkReferenceDefinition => {
                 if let Some(destination) = child_of_kind(&node, SyntaxKind::Destination) {
@@ -122,13 +156,12 @@ fn targets(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<Target
                         .strip_prefix('<')
                         .and_then(|inner| inner.strip_suffix('>'))
                         .unwrap_or(&raw);
-                    push_target(&mut out, &destination, unescape(decoded));
+                    push_target(out, source, &destination, unescape(decoded));
                 }
             }
             _ => stack.extend(node.child_nodes()),
         }
     }
-    out
 }
 
 fn collect_inline_targets(
@@ -146,7 +179,7 @@ fn collect_inline_targets(
                 child_of_kind(&node, SyntaxKind::Destination),
                 link_target(source, tree, &node),
             ) {
-                push_target(out, &destination, target.destination);
+                push_target(out, source, &destination, target.destination);
             }
         }
         // Destinations and titles are atomic; descending into them cannot
@@ -159,14 +192,80 @@ fn collect_inline_targets(
     }
 }
 
-fn push_target(out: &mut Vec<Target>, destination: &RedNode, decoded: String) {
+fn push_target(
+    out: &mut Vec<Target>,
+    source: &(impl TextSource + ?Sized),
+    destination: &RedNode,
+    decoded: String,
+) {
     if is_local(&decoded) {
+        let span = destination.range();
+        let written = source.slice(span.clone()).into_owned();
+        let wrapped = written.starts_with('<') && written.ends_with('>') && written.len() >= 2;
+        let (raw, edit_span) = if wrapped {
+            (
+                written[1..written.len() - 1].to_owned(),
+                BufferOffset::new(span.start.get() + 1)..BufferOffset::new(span.end.get() - 1),
+            )
+        } else {
+            (written, span.clone())
+        };
+        let raw_suffix = raw_suffix(&raw).to_owned();
         out.push(Target {
             destination: decoded,
-            span: destination.range(),
+            raw,
+            raw_suffix,
+            span,
+            edit_span,
             owning: owning(destination),
         });
     }
+}
+
+/// Finds the source token that decodes to the first query/fragment delimiter.
+/// Keeping that token verbatim preserves backslash escapes and entities such as
+/// `&#35;` without confusing the `#` inside the entity spelling for a delimiter.
+fn raw_suffix(raw: &str) -> &str {
+    let mut at = 0;
+    while let Some(character) = raw.get(at..).and_then(|rest| rest.chars().next()) {
+        let start = at;
+        let is_delimiter = match character {
+            '\\' if raw
+                .as_bytes()
+                .get(at + 1)
+                .is_some_and(u8::is_ascii_punctuation) =>
+            {
+                let next = raw.as_bytes()[at + 1];
+                at += 2;
+                matches!(next, b'#' | b'?')
+            }
+            '&' => {
+                let reference = raw[at..]
+                    .bytes()
+                    .take(40)
+                    .position(|byte| byte == b';')
+                    .and_then(|offset| {
+                        let end = at + offset + 1;
+                        decode_reference(&raw[at..end]).map(|decoded| (end, decoded))
+                    });
+                if let Some((end, decoded)) = reference {
+                    at = end;
+                    decoded.starts_with(['#', '?'])
+                } else {
+                    at += 1;
+                    false
+                }
+            }
+            _ => {
+                at += character.len_utf8();
+                matches!(character, '#' | '?')
+            }
+        };
+        if is_delimiter {
+            return &raw[start..];
+        }
+    }
+    ""
 }
 
 fn owning(node: &RedNode) -> Range<BufferOffset> {
@@ -193,49 +292,62 @@ fn is_local(destination: &str) -> bool {
     !scheme
 }
 
-fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Option<Diagnostic> {
+pub(crate) fn resolve_target(
+    document: &WorkspacePath,
+    target: &Target,
+) -> Result<Option<WorkspacePath>, TargetPathError> {
     let path = target
         .destination
         .split(['#', '?'])
         .next()
         .unwrap_or_default();
-    let Some(decoded) = percent_decode(path) else {
-        return Some(resource_diagnostic(
-            target,
-            format!(
-                "Local target has invalid percent-encoding: {}",
-                target.destination
-            ),
-        ));
-    };
+    let decoded = percent_decode(path).ok_or(TargetPathError::InvalidEncoding)?;
     let mut parts: Vec<String> = document
         .parent()
         .map(|parent| parent.components().map(str::to_owned).collect())
         .unwrap_or_default();
     for component in Path::new(&decoded).components() {
         match component {
-            Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
+            Component::Normal(part) => {
+                let Some(part) = part.to_str() else {
+                    return Err(TargetPathError::InvalidEncoding);
+                };
+                parts.push(part.to_owned());
+            }
             Component::CurDir => {}
             Component::ParentDir => {
                 if parts.pop().is_none() {
-                    return Some(resource_diagnostic(
-                        target,
-                        "Local target is outside the workspace",
-                    ));
+                    return Err(TargetPathError::OutsideWorkspace);
                 }
             }
             Component::RootDir | Component::Prefix(_) => {
-                return Some(resource_diagnostic(
-                    target,
-                    "Local encoded target is outside the workspace",
-                ));
+                return Err(TargetPathError::OutsideWorkspace);
             }
         }
     }
-    if parts.is_empty() {
-        return None;
-    }
-    let path = WorkspacePath::from_normalized(parts.join("/"));
+    Ok((!parts.is_empty()).then(|| WorkspacePath::from_normalized(parts.join("/"))))
+}
+
+fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Option<Diagnostic> {
+    let path = match resolve_target(document, target) {
+        Ok(Some(path)) => path,
+        Ok(None) => return None,
+        Err(TargetPathError::InvalidEncoding) => {
+            return Some(resource_diagnostic(
+                target,
+                format!(
+                    "Local target has invalid percent-encoding: {}",
+                    target.destination
+                ),
+            ));
+        }
+        Err(TargetPathError::OutsideWorkspace) => {
+            return Some(resource_diagnostic(
+                target,
+                "Local target is outside the workspace",
+            ));
+        }
+    };
     match crate::sandbox::check_real(root, &path, Path::new(path.as_str())) {
         Ok(real) => match std::fs::metadata(real) {
             Ok(_) => None,

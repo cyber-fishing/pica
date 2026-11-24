@@ -4222,6 +4222,7 @@ name = "pica-editor"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "criterion",
  "pica-buffer",
  "pica-markdown",
  "proptest",
@@ -4313,15 +4314,18 @@ dependencies = [
 name = "pica-workspace"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "ignore",
  "mermaid-rs-renderer",
  "pica-buffer",
  "pica-editor",
  "pica-markdown",
  "ratex-parser",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.8.23",
+ "yaml-rust2",
 ]
 
 [[package]]

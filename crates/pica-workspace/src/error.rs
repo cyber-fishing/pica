@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use pica_buffer::DecodeError;
+use pica_buffer::{DecodeError, Revision};
 
 use crate::session::DocumentId;
 
@@ -90,6 +90,24 @@ pub enum WorkspaceError {
     /// The document id is not (or no longer) open.
     #[error("unknown document {0:?}")]
     UnknownDocument(DocumentId),
+    /// An open document changed after a reference-update plan was captured.
+    #[error("revision conflict on {}: expected {expected:?}, current {current:?}", path.display())]
+    RevisionConflict {
+        /// The document path.
+        path: PathBuf,
+        /// Revision pinned by the plan.
+        expected: Revision,
+        /// Current revision.
+        current: Revision,
+    },
+    /// A planned text edit could not be applied.
+    #[error("cannot edit {}: {reason}", path.display())]
+    Edit {
+        /// The document path.
+        path: PathBuf,
+        /// The transaction failure.
+        reason: String,
+    },
     /// The search query is invalid.
     #[error("invalid search: {0}")]
     Search(String),

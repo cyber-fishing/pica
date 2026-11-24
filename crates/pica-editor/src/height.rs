@@ -125,6 +125,10 @@ impl Dimension<HeightSummary> for YDim {
 #[derive(Clone, Debug, Default)]
 pub struct HeightSumTree {
     tree: SumTree<Entry>,
+    /// `None` preserves the states supplied to `from_blocks`; once a width
+    /// change occurs, stale state is derived at read time instead of rewriting
+    /// every entry.
+    current_width_epoch: Option<u64>,
 }
 
 impl HeightSumTree {
@@ -139,6 +143,7 @@ impl HeightSumTree {
     pub fn from_blocks(blocks: impl IntoIterator<Item = BlockHeight>) -> Self {
         Self {
             tree: blocks.into_iter().map(Entry).collect(),
+            current_width_epoch: None,
         }
     }
 
@@ -162,7 +167,7 @@ impl HeightSumTree {
 
     /// Iterates over the blocks in document order.
     pub fn iter(&self) -> impl Iterator<Item = BlockHeight> + '_ {
-        self.tree.iter().map(|entry| entry.0)
+        self.tree.iter().map(|entry| self.visible_height(entry.0))
     }
 
     /// Returns the block at `index`. O(log N).
@@ -170,7 +175,7 @@ impl HeightSumTree {
     pub fn get(&self, index: usize) -> Option<BlockHeight> {
         let mut cursor = self.tree.cursor();
         cursor.seek(&CountDim(index), Bias::Right);
-        cursor.item().map(|entry| entry.0)
+        cursor.item().map(|entry| self.visible_height(entry.0))
     }
 
     /// Replaces the entries in `old` with `new_blocks`, for example after an
@@ -207,20 +212,19 @@ impl HeightSumTree {
     }
 
     /// Marks every [`HeightState::Measured`] entry whose width epoch differs
-    /// from `width_epoch` as [`HeightState::Stale`]; estimated entries stay
-    /// estimated. O(N): a width change invalidates everything anyway.
+    /// from `width_epoch` as [`HeightState::Stale`] when read; estimated
+    /// entries stay estimated. O(1): no leaf or summary is rewritten.
     pub fn mark_stale_except(&mut self, width_epoch: u64) {
-        let marked = self.iter().map(|block| {
-            if block.state == HeightState::Measured && block.width_epoch != width_epoch {
-                BlockHeight {
-                    state: HeightState::Stale,
-                    ..block
-                }
-            } else {
-                block
-            }
-        });
-        self.tree = marked.map(Entry).collect();
+        self.current_width_epoch = Some(width_epoch);
+    }
+
+    fn visible_height(&self, mut block: BlockHeight) -> BlockHeight {
+        if self.current_width_epoch.is_some_and(|current| {
+            block.state == HeightState::Measured && block.width_epoch != current
+        }) {
+            block.state = HeightState::Stale;
+        }
+        block
     }
 
     /// Returns the block containing vertical position `y` and the y of its top

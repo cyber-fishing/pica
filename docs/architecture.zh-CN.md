@@ -288,7 +288,8 @@ bitflags! {
 1. **两级高度与 `O(log N)` `HeightSumTree`**：
    - 渲染态以顶层视觉块为节点，源码态以逻辑行/行块为节点；每节点记录 `(height_px, state: Estimated | Measured | Stale, width_epoch)`；
    - 未进视口项采用极廉价的宽度感知高度估算（基于 `content_width` 与块类型边距，**绝不调用 `shape_text`**）；进视口布局后回填精确 `Measured` 高度；
-   - `scroll_y → 首个可见项` 与文档总高查询均为 **`O(log N)`**。
+   - `scroll_y → 首个可见项` 与文档总高查询均为 **`O(log N)`**；
+   - 宽度切换只在树上记录当前 `width_epoch`，`get` / `iter` 读取时把不匹配的旧 `Measured` 派生为 `Stale`，不重写整棵树；显式 `Stale` / `Estimated` 状态保持不变，新测量仍通过 `splice` 以 `O(log N)` 回填。
 2. **锚点补偿（`ScrollAnchor`）**：
    - 维护当前阅读锚点 `ScrollAnchor { buffer_offset, viewport_offset_y }`（视口顶部第一条可见内容距视口顶边的像素偏移）；
    - 当任何位于锚点**上方**的项因首次实测、异步图片/公式到达或宽度变化产生高度差 `Δh` 时，同步修正 `scroll_y += Δh`，确保用户视线聚焦行在屏幕上的像素位置**纹丝不动**。
@@ -296,7 +297,7 @@ bitflags! {
 ### 8.4 窗口缩放、超长单行防护与异步子渲染
 
 - **窗口缩放（Resize）视口优先策略**：
-  - 正文栏宽变化时仅将全局 `width_epoch += 1`（`O(1)`），不遍历全文档；
+  - 正文栏宽变化时仅将全局 `width_epoch += 1`（`O(1)`），不遍历全文档；`HeightSumTree::mark_stale_except` 同样只记录 epoch，旧测量在读取时派生为 `Stale`；
   - 当前帧只对视口内的 ~20–50 项按新宽度重新 `shape_text` 并通过 `ScrollAnchor` 锁死当前阅读行，保证拖拽窗口 120fps 跟手；
   - 离屏项在滚入视口时（或空闲帧时间片内按批）根据最新 `width_epoch` 惰性重估高度。
 - **超长单行硬防护（Anti-Stall Guard）**：
