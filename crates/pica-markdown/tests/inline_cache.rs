@@ -146,3 +146,21 @@ fn trees_are_send_and_sync() {
         assert_eq!(handle.join().unwrap().end.get(), 5);
     }
 }
+
+#[test]
+fn sibling_reparses_do_not_share_cached_results() {
+    let text = "[foo]\n\nx\n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let _ = tree.inline(text, &inline_contents(&tree.root())[0]);
+    let at = text.len() - 2;
+    let (defined, defined_text) = edit(&tree, text, at, at + 1, "[foo]: /a");
+    let (other, other_text) = edit(&tree, text, at, at + 1, "[bar]: /b");
+    assert_ne!(defined.reference_epoch(), other.reference_epoch());
+    let first = defined.inline(&defined_text, &inline_contents(&defined.root())[0]);
+    assert!(find_kind(&first, SyntaxKind::Link).is_some());
+    let second = other.inline(&other_text, &inline_contents(&other.root())[0]);
+    assert!(find_kind(&second, SyntaxKind::Link).is_none());
+    // An unrelated tree parsed from scratch has an epoch of its own, too.
+    let fresh = SyntaxTree::parse(other_text.as_str(), DialectFlags::pica());
+    assert_ne!(fresh.reference_epoch(), other.reference_epoch());
+}

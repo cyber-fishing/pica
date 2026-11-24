@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pica_buffer::{BufferOffset, InputEdit, TextSource};
 
@@ -20,6 +21,17 @@ use crate::inline::{InlineCache, parse_inline};
 use crate::red::RedNode;
 use crate::refs::{BlockReferences, ReferenceIndex};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
+
+/// The source of reference epochs. Every new epoch comes from this one
+/// process-wide counter, so two trees that hold different reference indexes
+/// never share an epoch, even when they are siblings reparsed from the same
+/// parent.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Allocates an epoch no tree has used before.
+fn fresh_epoch() -> u64 {
+    NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Per-top-level-block information kept beside the green tree.
 #[derive(Clone, Debug)]
@@ -134,8 +146,9 @@ impl SyntaxTree {
     }
 
     /// Builds the tree from its top-level blocks. With `previous`, the
-    /// reference epoch continues from that tree; with `same_references` its
-    /// index is known to be unchanged and is shared without merging.
+    /// reference epoch is inherited from that tree when the index is
+    /// unchanged; with `same_references` its index is known to be unchanged and
+    /// is shared without merging.
     fn assemble(
         top: Vec<TopBlock>,
         dialect: DialectFlags,
@@ -166,8 +179,7 @@ impl SyntaxTree {
                     Some(previous) if *previous.references == merged => {
                         (Arc::clone(&previous.references), previous.reference_epoch)
                     }
-                    Some(previous) => (Arc::new(merged), previous.reference_epoch.wrapping_add(1)),
-                    None => (Arc::new(merged), 0),
+                    _ => (Arc::new(merged), fresh_epoch()),
                 }
             }
         };
@@ -202,8 +214,12 @@ impl SyntaxTree {
         &self.references
     }
 
-    /// Returns a counter that changes exactly when the content of
-    /// [`SyntaxTree::references`] changes across reparses.
+    /// Returns the epoch of [`SyntaxTree::references`]. A tree gets a new,
+    /// process-unique epoch exactly when its reference index differs from its
+    /// parent's (or when it is parsed from scratch); a reparse that leaves
+    /// the references unchanged keeps the epoch. Equal epochs therefore imply
+    /// equal references, which is what keeps the shared inline cache sound.
+    /// Epochs are identifiers: only equality is meaningful, not their order.
     #[must_use]
     pub fn reference_epoch(&self) -> u64 {
         self.reference_epoch
