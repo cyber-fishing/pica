@@ -30,6 +30,30 @@ pica/
     └── pica-desktop       # 桌面应用入口: Single-Instance IPC 宿主, 文件监听与平台集成
 ```
 
+## 当前状态（V0 初版）
+
+全部九个 crate 已有可运行的初版，`./scripts/check.sh` 是合并门禁（fmt、clippy `-D warnings`、全部测试、`gpui` 依赖边界）。
+
+已可用：
+
+- **语法前端**：CommonMark 0.31.2 规范用例 652/652，GFM / Pica 扩展 / Frontmatter，增量解析与全量解析同构（属性测试），诊断与 QuickFix，默认安全的 HTML 渲染与净化器。
+- **编辑内核**：`Rope`、事务与撤销、多窗格同步、`DisplayMap` 折叠、结构化编辑命令（先重解析验证再提交）、表格改写、查找替换。
+- **工作区**：路径沙箱、`.gitignore` 文件树、跨文件搜索、原子保存、磁盘改动核对。
+- **MCP Server（Headless）**：`pica mcp --workspace <目录> [--mode read-only|review-required|auto-apply]`，文档读写、大纲、按节编辑、诊断与 QuickFix、表格编辑；所有写操作要求 `expected_revision`。
+- **导出**：`pica export <文件> --to <格式>`，CST → Pandoc JSON AST → pandoc（html / docx / epub / odt / rtf / latex / typst / plain / markdown；pdf 需本机有排版引擎）。
+- **桌面应用**：直绘编辑画布（Live / 源码两种模式）、键盘与输入法、文件树 / 大纲 / 搜索侧栏、标签页、查找栏、状态栏、原生公式渲染（块级与行内）。表格目前按源码显示，网格渲染正在开发。
+
+尚未实现（见下方里程碑 M5 及各设计文档）：Live-Attached MCP 与审阅界面、单元格内直接编辑的 2D 表格、Mermaid 与图片预览、代码高亮、双链 / Frontmatter 索引、崩溃恢复、i18n、Windows / Linux 验证、安装包签名与公证。
+
+## 构建与运行
+
+```bash
+./scripts/check.sh                       # 全量门禁
+cargo run -p pica-desktop -- <文件夹或 .md 文件>
+cargo run -p pica-cli -- --help
+./scripts/package-macos.sh               # 生成 dist/Pica-<版本>-<架构>.dmg（ad-hoc 签名，未公证）
+```
+
 ## 里程碑计划
 
 1. **M1**：`pica-buffer` + `pica-markdown`（CommonMark 652/652 + GFM/Pica/Frontmatter + Heading Slug + 增量同构 Fuzz）。
