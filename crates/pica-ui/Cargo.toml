@@ -14,6 +14,12 @@ pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-markdown.workspace = true
 pica-workspace.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
+image.workspace = true
+resvg.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true
 

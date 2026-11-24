@@ -37,6 +37,14 @@ unicode-properties = "0.1"
 unicode-segmentation = "1"
 yaml-rust2 = "0.13"
 
+# LaTeX math: RaTeX typesetting (parse, layout, SVG) and the rasteriser for its output.
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+image = { version = "0.25", default-features = false }
+resvg = { version = "0.45", default-features = false }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
