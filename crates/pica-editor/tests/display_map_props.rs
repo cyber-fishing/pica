@@ -45,6 +45,9 @@ const FRAGMENTS: &[&str] = &[
     "你好",
     "😀",
     "é",
+    "\u{301}",
+    "\u{200d}",
+    "👨\u{200d}👩",
     "text ",
     "word",
     " ",
@@ -89,6 +92,7 @@ fn boundaries(text: &str) -> Vec<usize> {
 }
 
 fn check_invariants(text: &str, map: &DisplayMap) {
+    let rope = Rope::from(text);
     let folds = all_folds(map);
     assert_eq!(folds.len(), map.fold_count());
 
@@ -99,6 +103,12 @@ fn check_invariants(text: &str, map: &DisplayMap) {
         let (s, e) = (fold.range.start.get(), fold.range.end.get());
         assert!(s < e && s >= end && e <= text.len(), "{folds:?}");
         assert!(text.is_char_boundary(s) && text.is_char_boundary(e));
+        // Both ends are grapheme cluster boundaries, so a fold never cuts a
+        // delimiter from the combining mark that follows it.
+        for edge in [s, e] {
+            let boundary = rope.is_grapheme_boundary(BufferOffset::new(edge));
+            assert!(boundary, "fold edge {edge} splits a cluster in {text:?}");
+        }
         for edge in [s, e] {
             let split = edge > 0
                 && edge < text.len()
@@ -201,9 +211,14 @@ proptest! {
 
     #[test]
     fn revealed_syntax_stays_visible(text in document(), picks in reveal_strategy()) {
-        // Revealing everything leaves no fold at all.
+        // Revealing everything leaves only container markers folded: block
+        // markers that are not heading markers.
         let (_, map) = live(&text, &[0..0, 0..text.len()]);
-        prop_assert_eq!(map.fold_count(), 0);
+        for fold in all_folds(&map) {
+            prop_assert_eq!(fold.kind, pica_editor::FoldKind::BlockMarker);
+            let source = &text[fold.range.start.get()..fold.range.end.get()];
+            prop_assert!(!source.trim_start().starts_with('#'), "{source:?}");
+        }
         // Folds only ever shrink when more is revealed.
         let reveal = reveal_for(&text, &picks);
         let (_, some) = live(&text, &reveal);

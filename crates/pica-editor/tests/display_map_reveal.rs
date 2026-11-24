@@ -95,35 +95,40 @@ fn heading_marker_is_revealed_only_for_the_caret_heading() {
 }
 
 #[test]
-fn quote_and_list_markers_are_revealed_only_when_touched() {
+fn container_markers_are_never_revealed() {
+    // Quote, list and task markers stay folded whatever the reveal set holds:
+    // the canvas draws bars, bullets and checkboxes from structure.
     let quote = "> a\n> b\n";
-    assert_eq!(shown_with(quote, &[caret(1)]), "> a\nb\n");
-    assert_eq!(shown_with(quote, &[caret(2)]), "> a\nb\n");
-    assert_eq!(shown_with(quote, &[caret(3)]), "a\nb\n");
-    assert_eq!(shown_with(quote, &[caret(4)]), "a\n> b\n");
-    assert_eq!(shown_with(quote, &[caret(7)]), "a\nb\n");
+    for at in 0..=quote.len() {
+        assert_eq!(shown_with(quote, &[caret(at)]), "a\nb\n", "caret {at}");
+    }
+    assert_eq!(shown_with(quote, &[span(0, quote.len())]), "a\nb\n");
 
     let list = "- a\n- b\n";
-    assert_eq!(shown_with(list, &[caret(2)]), "- a\nb\n");
-    assert_eq!(shown_with(list, &[caret(7)]), "a\nb\n");
-    assert_eq!(shown_with(list, &[caret(6)]), "a\n- b\n");
+    for at in 0..=list.len() {
+        assert_eq!(shown_with(list, &[caret(at)]), "a\nb\n", "caret {at}");
+    }
 
+    // A caret in the checkbox reveals neither the checkbox nor the marker.
     let task = "- [ ] t\n";
-    // A caret in the checkbox reveals the checkbox but not the list marker.
-    assert_eq!(shown_with(task, &[caret(4)]), "[ ] t\n");
-    assert_eq!(shown_with(task, &[caret(1)]), "- t\n");
-    assert_eq!(shown_with(task, &[caret(7)]), "t\n");
-    assert_eq!(shown_with(task, &[caret(6)]), "[ ] t\n");
+    for at in 0..=task.len() {
+        assert_eq!(shown_with(task, &[caret(at)]), "t\n", "caret {at}");
+    }
     assert_eq!(shown_with("- [ ] ta\n", &[caret(8)]), "ta\n");
+
+    // Heading markers keep the owner-based reveal next to container markers.
+    let mixed = "> a\n\n# h\n";
+    assert_eq!(shown_with(mixed, &[caret(7)]), "a\n\n# h\n");
+    assert_eq!(shown_with(mixed, &[caret(1)]), "a\n\nh\n");
 }
 
 #[test]
-fn continuation_prefix_follows_its_own_reveal() {
+fn continuation_prefixes_are_never_revealed() {
     let text = "> a\n> b\n";
     // The second line's prefix is `> ` at 4..6; text "b" is at 6.
-    assert_eq!(shown_with(text, &[span(4, 6)]), "a\n> b\n");
+    assert_eq!(shown_with(text, &[span(4, 6)]), "a\nb\n");
     let list = "- a\n  b\n";
-    assert_eq!(shown_with(list, &[caret(5)]), "a\n  b\n");
+    assert_eq!(shown_with(list, &[caret(5)]), "a\nb\n");
     assert_eq!(shown_with(list, &[caret(8)]), "a\nb\n");
 }
 
@@ -153,10 +158,14 @@ fn ime_marked_range_keeps_adjacent_delimiters_visible() {
 }
 
 #[test]
-fn reveal_of_whole_document_shows_the_source() {
+fn reveal_of_whole_document_shows_the_source_except_container_markers() {
     let text = "# h\n\n> *a* [l](u)\n\n```\nc\n```\n- [ ] \\* x\n";
-    assert_eq!(shown_with(text, &[span(0, text.len())]), text);
-    assert_eq!(live(text, &[span(0, text.len())]).1.fold_count(), 0);
+    assert_eq!(
+        shown_with(text, &[span(0, text.len())]),
+        "# h\n\n*a* [l](u)\n\n```\nc\n```\n\\* x\n"
+    );
+    // The quote marker, the list marker and the checkbox remain.
+    assert_eq!(live(text, &[span(0, text.len())]).1.fold_count(), 3);
 }
 
 #[test]

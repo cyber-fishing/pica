@@ -117,8 +117,8 @@ fn paste_inserts_text_with_the_lines_ending() {
     check("a|", "ax\ny\nz\nw|", pasting("x\ny\r\nz\rw"));
     check("a|b|c", "aX|bX|c", pasting("X"));
     check("a«b»c", "aX|c", pasting("X"));
-    check("- a|", "- a你好\n🙂|", pasting("你好\r\n🙂"));
-    check("> a|", "> a\n\n|", pasting("\n\n"));
+    check("- a|", "- a你好\n  🙂|", pasting("你好\r\n🙂"));
+    check("> a|", "> a\n>\n> |", pasting("\n\n"));
     check_none("a|", pasting(""));
 }
 

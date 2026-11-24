@@ -58,7 +58,7 @@ fn backspace_removes_the_previous_cluster() {
         ("你好|", "你|"),
         ("a«bc»d", "a|d"),
         ("ab|c|d", "a|d"),
-        ("- a\n  |b", "- a\n |b"),
+        ("- a\n  |b", "- a|b"),
         ("# T|", "# |"),
         ("#| T", "| T"),
         ("> a|", "> |"),
@@ -93,8 +93,8 @@ fn backspace_strips_a_list_marker_and_checkbox() {
         ("- [ ] |a", "|a"),
         ("- [x] |a", "|a"),
         ("- |[ ] a", "|a"),
-        ("- a\n- |b", "- a\n|b"),
-        ("- a\n  - b\n  - |c", "- a\n  - b\n  |c"),
+        ("- a\n- |b", "- a\n\n|b"),
+        ("- a\n  - b\n  - |c", "- a\n  - b\n\n  |c"),
         ("> - |a", "> |a"),
         ("- |", "|"),
         ("- |你好 🙂", "|你好 🙂"),
@@ -107,10 +107,10 @@ fn backspace_strips_the_innermost_quote_marker() {
         ("> |a", "|a"),
         (">|a", "|a"),
         ("> > |a", "> |a"),
-        ("> a\n> |b", "> a\n|b"),
+        ("> a\n> |b", "> a|b"),
         ("> |", "|"),
-        ("> [!NOTE]\n> |b", "> [!NOTE]\n|b"),
-        ("> 你好\n> |🙂", "> 你好\n|🙂"),
+        ("> [!NOTE]\n> |b", "> [!NOTE]\n\n|b"),
+        ("> 你好\n> |🙂", "> 你好|🙂"),
     ]);
 }
 
@@ -119,11 +119,15 @@ fn backspace_cleans_up_an_empty_paired_fence() {
     bs(&[
         ("```\n|\n```\n", "```|\n"),
         ("```rust\n|\n```", "```rust|"),
-        ("~~~\n|\n~~~\nrest\n", "~~~|\nrest\n"),
         ("$$\n|\n$$", "$$|"),
         ("> ```\n> |\n> ```", "> ```|"),
         ("> > $$\n> > |\n> > $$\n", "> > $$|\n"),
         ("- ```\n  |\n  ```\n", "- ```|\n"),
+        // The closer is not the last line: removing it would turn the text
+        // after it into code, so this is a plain deletion.
+        ("~~~\n|\n~~~\nrest\n", "~~~|\n~~~\nrest\n"),
+        ("```\n|\n```\nafter text", "```|\n```\nafter text"),
+        ("> ```\n> |\n> ```\n\nrest", "> ```|\n\nrest"),
         // Not an untouched pair: plain deletion.
         ("```\n\n|\n```\n", "```\n|\n```\n"),
         ("```\n |\n```\n", "```\n|\n```\n"),

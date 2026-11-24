@@ -3,14 +3,63 @@
 mod commands_support;
 
 use commands_support::{check, check_none, open};
-use pica_buffer::BufferOffset;
+use pica_buffer::{BufferOffset, Transaction};
 use pica_editor::commands::{
     InlineFormat, backspace, delete_forward, enter, indent, insert_link, insert_text, outdent,
     paste, set_heading_level, toggle_inline, toggle_task,
 };
+use pica_editor::{DocumentSession, PaneState};
+
+type Command = Box<dyn Fn(&DocumentSession, &PaneState) -> Option<Transaction>>;
+
+/// Every exported command that the IME composition freezes, by name. Adding
+/// a command to `pica_editor::commands` means adding it here: the test below
+/// runs each entry on every composition document.
+fn frozen_commands() -> Vec<(&'static str, Command)> {
+    let mut commands: Vec<(&'static str, Command)> = vec![
+        ("enter", Box::new(enter)),
+        ("backspace", Box::new(backspace)),
+        ("delete_forward", Box::new(delete_forward)),
+        ("indent", Box::new(indent)),
+        ("outdent", Box::new(outdent)),
+        (
+            "set_heading_level",
+            Box::new(|s, p| set_heading_level(s, p, 2)),
+        ),
+        (
+            "set_heading_level(0)",
+            Box::new(|s, p| set_heading_level(s, p, 0)),
+        ),
+        (
+            "insert_link",
+            Box::new(|s, p| insert_link(s, p, "https://x.y")),
+        ),
+        ("paste url", Box::new(|s, p| paste(s, p, "https://x.y"))),
+        ("paste text", Box::new(|s, p| paste(s, p, "a\nb"))),
+        (
+            "toggle_task",
+            Box::new(|s, p| {
+                // Every offset of the document, so the checkbox is hit.
+                (0..=s.text().len()).find_map(|at| toggle_task(s, p, BufferOffset::new(at)))
+            }),
+        ),
+    ];
+    for format in [
+        InlineFormat::Strong,
+        InlineFormat::Emphasis,
+        InlineFormat::Code,
+        InlineFormat::Strikethrough,
+    ] {
+        commands.push((
+            "toggle_inline",
+            Box::new(move |s, p| toggle_inline(s, p, format)),
+        ));
+    }
+    commands
+}
 
 #[test]
-fn every_structural_command_returns_none_during_composition() {
+fn every_command_but_text_entry_returns_none_during_composition() {
     for notation in [
         "- a\n- ⟦b⟧|",
         "```|⟦x⟧",
@@ -19,45 +68,37 @@ fn every_structural_command_returns_none_during_composition() {
         "«a»⟦b⟧",
         "a ⟦你好⟧|",
         "- a\n  - ⟦b⟧|",
+        "a⟦b⟧|c",
     ] {
-        check_none(notation, enter);
-        check_none(notation, backspace);
-        check_none(notation, indent);
-        check_none(notation, outdent);
-        check_none(notation, |s, p| set_heading_level(s, p, 2));
-        check_none(notation, |s, p| insert_link(s, p, "https://x.y"));
-        check_none(notation, |s, p| paste(s, p, "https://x.y"));
-        for format in [
-            InlineFormat::Strong,
-            InlineFormat::Emphasis,
-            InlineFormat::Code,
-            InlineFormat::Strikethrough,
-        ] {
-            check_none(notation, |s, p| toggle_inline(s, p, format));
+        for (name, command) in frozen_commands() {
+            check_none(notation, |s, p| command(s, p));
+            let _ = name;
         }
     }
 }
 
 #[test]
-fn text_entry_and_forward_deletion_are_not_frozen() {
-    check("a⟦b⟧|", "abX|", |s, p| insert_text(s, p, "X"));
-    check("a⟦b⟧|c", "ab|", delete_forward);
+fn the_commands_do_apply_without_a_composition() {
+    // The same commands on the same documents with the composition removed:
+    // the freeze, not the document, is what returns `None` above.
+    let applicable = [
+        ("- a\n- b|", "indent"),
+        ("a|b", "delete_forward"),
+        ("- [ ] t|", "toggle_task"),
+    ];
+    for (notation, wanted) in applicable {
+        let editor = open(notation, false);
+        let applied = frozen_commands()
+            .into_iter()
+            .filter(|(name, _)| *name == wanted)
+            .any(|(_, command)| command(&editor.session, editor.pane_state()).is_some());
+        assert!(applied, "{wanted} on {notation:?}");
+    }
 }
 
 #[test]
-fn toggle_task_is_not_a_keyboard_command_and_ignores_composition() {
-    let mut editor = open("- [ ] a⟦b⟧|", false);
-    let transaction = toggle_task(&editor.session, BufferOffset::new(3)).unwrap();
-    editor
-        .session
-        .commit(
-            Some(editor.pane),
-            &transaction,
-            None,
-            pica_buffer::Timestamp::from_millis(1),
-        )
-        .unwrap();
-    assert!(editor.session.text().to_string().starts_with("- [x]"));
+fn text_entry_is_not_frozen() {
+    check("a⟦b⟧|", "abX|", |s, p| insert_text(s, p, "X"));
 }
 
 #[test]

@@ -103,7 +103,7 @@ fn other_blocks_and_selections_do_not_apply() {
 
 fn task(input: &str, expected: &str) {
     check(input, expected, |session, pane| {
-        toggle_task(session, pane.selections().primary().head)
+        toggle_task(session, pane, pane.selections().primary().head)
     });
 }
 
@@ -135,16 +135,20 @@ fn toggle_task_only_applies_inside_a_checkbox() {
     ] {
         let editor = open(notation, false);
         let at = editor.pane_state().selections().primary().head;
-        assert!(toggle_task(&editor.session, at).is_none(), "{notation:?}");
+        assert!(
+            toggle_task(&editor.session, editor.pane_state(), at).is_none(),
+            "{notation:?}"
+        );
     }
     let editor = open("- [ ] a", false);
-    assert!(toggle_task(&editor.session, BufferOffset::new(99)).is_none());
+    assert!(toggle_task(&editor.session, editor.pane_state(), BufferOffset::new(99)).is_none());
 }
 
 #[test]
 fn toggle_task_is_a_one_byte_edit_without_a_selection() {
     let editor = open("- [ ] a|", false);
-    let transaction = toggle_task(&editor.session, BufferOffset::new(3)).unwrap();
+    let transaction =
+        toggle_task(&editor.session, editor.pane_state(), BufferOffset::new(3)).unwrap();
     assert!(transaction.selection.is_none());
     assert_eq!(transaction.edits.len(), 1);
     assert_eq!(transaction.edits[0].removed_len(), 1);

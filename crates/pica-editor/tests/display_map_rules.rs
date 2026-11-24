@@ -185,3 +185,20 @@ fn deeply_nested_documents_do_not_overflow_the_stack() {
         .collect::<String>();
     assert_eq!(shown(&lists), "x\n".repeat(20));
 }
+
+#[test]
+fn folds_never_end_inside_a_grapheme_cluster() {
+    // The closing `**` is followed by a combining mark: the cluster is
+    // `*` + U+0301, so the fold that would end between them is dropped and
+    // the delimiter stays visible.
+    assert_eq!(shown("**a**\u{301}"), "a**\u{301}");
+    assert_eq!(shown("*a*\u{301}"), "a*\u{301}");
+    assert_eq!(shown("`a`\u{301}"), "a`\u{301}");
+    // A mark before an opening delimiter is cut from the cluster of the
+    // character it modifies, which stays whole.
+    assert_eq!(shown("x\u{301}**a**"), "x\u{301}a");
+    assert_eq!(shown("**a**\u{200d}"), "a**\u{200d}");
+    // Ordinary neighbours are unaffected.
+    assert_eq!(shown("**a**é"), "aé");
+    assert_eq!(shown("**a**😀"), "a😀");
+}

@@ -210,3 +210,43 @@ pub fn check_none(
         );
     }
 }
+
+/// Opens `notation`, runs `command`, commits the result and returns the
+/// editor, or `None` when the command does not apply.
+pub fn apply(
+    notation: &str,
+    crlf: bool,
+    command: impl Fn(&DocumentSession, &PaneState) -> Option<Transaction>,
+) -> Option<Editor> {
+    let mut editor = open(notation, crlf);
+    let transaction = command(&editor.session, editor.pane_state())?;
+    commit_and_check_undo(&mut editor, &transaction);
+    Some(editor)
+}
+
+/// The syntax kinds of the nodes containing `offset`, outermost first.
+pub fn chain_kinds(editor: &Editor, offset: BufferOffset) -> Vec<pica_markdown::SyntaxKind> {
+    let Some(top) = editor.session.syntax().top_level_block_at(offset) else {
+        return Vec::new();
+    };
+    let mut chain = vec![top];
+    while let Some(last) = chain.last() {
+        let next = last
+            .child_nodes()
+            .find(|c| c.range().start <= offset && offset < c.range().end);
+        match next {
+            Some(node) => chain.push(node),
+            None => break,
+        }
+    }
+    chain.iter().map(|node| node.kind()).collect()
+}
+
+/// The HTML the parser's renderer produces for the current text.
+pub fn html(editor: &Editor) -> String {
+    pica_markdown::render_html(
+        editor.session.syntax(),
+        editor.session.text(),
+        pica_markdown::HtmlOptions::default(),
+    )
+}

@@ -28,6 +28,7 @@ const BARE_NO_EOL: &str = "a | b\n--|--\n1 | 2";
 const ESCAPED: &str = "| a \\| x | `c\\|d` |\n|---|---|\n| 1 | 2 |\n";
 const HEADER_ONLY: &str = "| a | b |\n|---|---|\n";
 const RAGGED: &str = "| a | b |\n|---|---|\n| 1 |\n| 3 | 4 | 5 |\n";
+const PIPELESS_BODY: &str = "| a | b |\n|---|---|\nc | d\ne | f\n";
 const INDENTED: &str = "para\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\nafter\n";
 
 const SHAPES: &[&str] = &[
@@ -44,6 +45,7 @@ const SHAPES: &[&str] = &[
     ESCAPED,
     HEADER_ONLY,
     RAGGED,
+    PIPELESS_BODY,
     INDENTED,
 ];
 
@@ -750,6 +752,13 @@ fn text_choice() -> impl Strategy<Value = String> {
         "中🙂",
         "x\\|y",
         "`q`",
+        "- x",
+        "> x",
+        "# x",
+        "```",
+        "1. x",
+        "- [ ] x",
+        "C:\\\nz",
     ])
     .prop_map(str::to_owned)
 }
@@ -806,4 +815,72 @@ fn deleting_the_last_cell_never_leaves_a_blank_edge_cell() {
         "| |\n| --- "
     );
     check(src, &TableOp::DeleteColumn { column: 1 });
+}
+
+#[test]
+fn a_view_of_an_older_revision_is_stale_even_at_the_same_range() {
+    // `| a | bb |` becomes `| aa | b |`: same length, same table position,
+    // different cells. The old view must not be applied to the new text.
+    let before = "| a | bb |\n|---|----|\n| 1 | 2 |\n";
+    let after = "| aa | b |\n|---|----|\n| 1 | 2 |\n";
+    assert_eq!(before.len(), after.len());
+    let (_, _, view) = setup(before);
+    let rope = Rope::from(after);
+    let syntax = SyntaxTree::parse(&rope, gfm());
+    assert_eq!(
+        table_rewrite(&rope, &syntax, &view, &set(0, 1, "X")).unwrap_err(),
+        TableError::StaleView
+    );
+    // A fresh view of the same text is accepted.
+    let fresh = TableView::at(&syntax, off(0)).unwrap();
+    assert!(table_rewrite(&rope, &syntax, &fresh, &set(0, 1, "X")).is_ok());
+    // The view of the unchanged text is accepted too, also after a reparse
+    // that left the table node untouched.
+    let (rope, syntax, view) = setup(before);
+    assert!(table_rewrite(&rope, &syntax, &view, &set(0, 1, "X")).is_ok());
+    assert!(!TableError::StaleView.to_string().is_empty());
+}
+
+#[test]
+fn setting_the_first_cell_of_a_row_without_a_leading_pipe_keeps_one_table() {
+    for text in [
+        "- x", "> x", "# x", "```", "~~~", "1. x", "- [ ] x", "+ x", "    x", "---",
+    ] {
+        for src in [PIPELESS_BODY, BARE, BARE_NO_EOL, TRAIL] {
+            let (_, _, view) = setup(src);
+            for row in 0..=view.body_row_count() {
+                let after = check(src, &set(row, 0, text));
+                let (_, _, after_view) = setup(&after);
+                assert_eq!(
+                    after_view.body_row_count(),
+                    view.body_row_count(),
+                    "{after:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        run(PIPELESS_BODY, &set(1, 0, "- x")).unwrap(),
+        "| a | b |\n|---|---|\n| - x | d\ne | f\n"
+    );
+    // Rows that already have a leading pipe are edited in place.
+    assert_eq!(
+        run(FULL, &set(1, 0, "- x")).unwrap(),
+        "| a | b |\n|---|:-:|\n| - x | 2 |\n| 3 | 4 |\n"
+    );
+}
+
+#[test]
+fn escaped_line_breaks_never_follow_an_unpaired_backslash() {
+    assert_eq!(escape_cell_text("C:\\\nx"), "C:\\ <br>x");
+    assert_eq!(escape_cell_text("a\\\r\nb"), "a\\ <br>b");
+    assert_eq!(escape_cell_text("a\\\rb"), "a\\ <br>b");
+    assert_eq!(escape_cell_text("a\\\\\nb"), "a\\\\<br>b");
+    assert_eq!(escape_cell_text("a\\\\\\\nb"), "a\\\\\\ <br>b");
+    assert_eq!(escape_cell_text("a\nb\\\nc"), "a<br>b\\ <br>c");
+    // The result stays one cell with the break as `<br>`, not an escape.
+    let src = "| a |\n|---|\n| x |\n";
+    let op = set(1, 0, "C:\\\nx");
+    assert_eq!(run(src, &op).unwrap(), "| a |\n|---|\n| C:\\ <br>x |\n");
+    check(src, &op);
 }
