@@ -1,0 +1,27 @@
+//! One module per subcommand.
+
+use std::process::ExitCode;
+
+pub mod check;
+pub mod export;
+pub mod mcp;
+pub mod search;
+
+/// How a command that ran to completion ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing to report: exit code 0.
+    Success,
+    /// The command ran fine and found problems (`check` only): exit code 1.
+    Problems,
+}
+
+impl Outcome {
+    /// The process exit code.
+    pub fn exit_code(self) -> ExitCode {
+        match self {
+            Self::Success => ExitCode::SUCCESS,
+            Self::Problems => ExitCode::from(1),
+        }
+    }
+}

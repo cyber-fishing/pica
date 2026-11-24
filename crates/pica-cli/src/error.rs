@@ -1,0 +1,97 @@
+//! The error type of every command and its exit-code mapping.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use pica_buffer::DecodeError;
+use pica_export::ExportError;
+use pica_workspace::WorkspaceError;
+use thiserror::Error;
+
+/// Why a command could not run to completion. Every variant exits with code 2.
+#[derive(Debug, Error)]
+pub enum CliError {
+    /// A workspace operation failed (sandbox, missing file, bad pattern).
+    #[error("{0}")]
+    Workspace(#[from] WorkspaceError),
+    /// The export pipeline failed.
+    #[error("{}", describe_export(.0))]
+    Export(ExportError),
+    /// A file or stream could not be read or written.
+    #[error("{context}: {source}")]
+    Io {
+        /// What was being done.
+        context: String,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// A file is not valid UTF-8 text.
+    #[error("cannot decode {}: {source}", path.display())]
+    Decode {
+        /// The file.
+        path: PathBuf,
+        /// The decoding failure.
+        source: DecodeError,
+    },
+    /// Output could not be serialised.
+    #[error("cannot serialise output: {0}")]
+    Json(#[from] serde_json::Error),
+    /// The arguments are valid for the parser but not for the command.
+    #[error("{0}")]
+    Usage(String),
+}
+
+impl CliError {
+    /// Wraps an I/O error with a description of the operation.
+    #[must_use]
+    pub fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
+
+    /// The process exit code: always 2 (usage or runtime error).
+    pub fn exit_code(&self) -> ExitCode {
+        ExitCode::from(2)
+    }
+
+    /// The message on a single line, whatever the cause contained.
+    #[must_use]
+    pub fn one_line(&self) -> String {
+        self.to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+impl From<ExportError> for CliError {
+    fn from(error: ExportError) -> Self {
+        Self::Export(error)
+    }
+}
+
+/// A user-facing message for an export failure.
+fn describe_export(error: &ExportError) -> String {
+    match error {
+        ExportError::PandocNotFound => "pandoc not found; install pandoc 3.0 or newer, point to \
+             it with --pandoc <PATH>, or set the PANDOC environment variable"
+            .to_owned(),
+        ExportError::UnsupportedVersion { found } => {
+            format!("unsupported pandoc version ({found}); pandoc 3.0 or newer is required")
+        }
+        ExportError::NoPdfEngine => "no PDF engine available; install typst, xelatex, lualatex \
+             or weasyprint, or choose one with --pdf-engine"
+            .to_owned(),
+        ExportError::Timeout => {
+            "pandoc timed out; raise the limit with --timeout <SECONDS>".to_owned()
+        }
+        ExportError::Cancelled => "export cancelled".to_owned(),
+        ExportError::Failed { status, stderr } => match status {
+            Some(code) => format!("pandoc failed with status {code}: {}", stderr.trim()),
+            None => format!("pandoc was terminated by a signal: {}", stderr.trim()),
+        },
+        ExportError::Io { context, source } => format!("{context}: {source}"),
+    }
+}

@@ -1,0 +1,137 @@
+//! `pica check`: Markdown diagnostics.
+
+use std::io::Write;
+
+use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_markdown::{CodeActionKind, DiagnosticSeverity, diagnostics};
+use pica_workspace::{WorkspaceConfig, WorkspacePath, WorkspaceSession};
+use serde::Serialize;
+
+use super::Outcome;
+use crate::cli::{CheckArgs, OutputFormat};
+use crate::error::CliError;
+use crate::output::{write_json, write_line};
+
+/// A byte range.
+#[derive(Serialize)]
+struct RangeOut {
+    start: usize,
+    end: usize,
+}
+
+/// One diagnostic as printed.
+#[derive(Serialize)]
+struct Finding {
+    path: String,
+    code: &'static str,
+    severity: DiagnosticSeverity,
+    message: String,
+    range: RangeOut,
+    line: u32,
+    column: usize,
+    fixes: Vec<CodeActionKind>,
+}
+
+/// Checks the given files, or the whole workspace, and prints the findings.
+///
+/// # Errors
+///
+/// Returns the workspace failure (sandbox, missing or undecodable file) or an
+/// output error.
+pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
+    let mut session = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
+    let mut paths = if args.paths.is_empty() {
+        session.markdown_files()?
+    } else {
+        args.paths
+            .iter()
+            .map(|path| session.resolve(&path.to_string_lossy()))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    paths.dedup();
+
+    let mut findings = Vec::new();
+    for path in &paths {
+        check_file(&mut session, path, &mut findings)?;
+    }
+
+    match args.format {
+        OutputFormat::Json => write_json(out, &findings)?,
+        OutputFormat::Text => {
+            for finding in &findings {
+                write_line(
+                    out,
+                    &format!(
+                        "{}:{}:{}: {}[{}]: {}",
+                        finding.path,
+                        finding.line,
+                        finding.column,
+                        severity_name(finding.severity),
+                        finding.code,
+                        finding.message
+                    ),
+                )?;
+            }
+        }
+    }
+    let failed = findings
+        .iter()
+        .any(|finding| finding.severity == DiagnosticSeverity::Error);
+    Ok(if failed {
+        Outcome::Problems
+    } else {
+        Outcome::Success
+    })
+}
+
+/// Appends the diagnostics of one file, in document order.
+fn check_file(
+    session: &mut WorkspaceSession,
+    path: &WorkspacePath,
+    findings: &mut Vec<Finding>,
+) -> Result<(), CliError> {
+    let id = session.open_document(path)?;
+    if let Some(document) = session.document(id) {
+        let text = document.text();
+        for diagnostic in &diagnostics(document.syntax(), text) {
+            let (line, column) = position(text, diagnostic.span.start);
+            findings.push(Finding {
+                path: path.as_str().to_owned(),
+                code: diagnostic.code.as_str(),
+                severity: diagnostic.severity,
+                message: diagnostic.fallback_message.clone(),
+                range: RangeOut {
+                    start: diagnostic.span.start.get(),
+                    end: diagnostic.span.end.get(),
+                },
+                line,
+                column,
+                fixes: diagnostic.fixes.iter().map(|fix| fix.kind).collect(),
+            });
+        }
+    }
+    session.close_document(id);
+    Ok(())
+}
+
+/// The 1-based line and the 1-based column, in Unicode scalar values, of
+/// `offset`. An offset inside a CRLF terminator reports the end of its line.
+fn position(text: &Rope, offset: BufferOffset) -> (u32, usize) {
+    let point = text.offset_to_point(offset);
+    let line = point.row.saturating_add(1);
+    let column = text.line_range(point.row).map_or(1, |row| {
+        let upto = offset.min(row.end);
+        text.slice(row.start..upto).chars().count() + 1
+    });
+    (line, column)
+}
+
+/// The severity as written in text output.
+fn severity_name(severity: DiagnosticSeverity) -> &'static str {
+    match severity {
+        DiagnosticSeverity::Error => "error",
+        DiagnosticSeverity::Warning => "warning",
+        DiagnosticSeverity::Info => "info",
+    }
+}
