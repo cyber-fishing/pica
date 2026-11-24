@@ -9,7 +9,10 @@ mod diagnostics_support;
 use diagnostics_support::{
     UNCLOSED, apply, assert_closes, codes, diags, only_fix, spanned, with_code,
 };
-use pica_markdown::{CodeActionKind, DiagnosticCode, DiagnosticSeverity, SyntaxKind};
+use pica_markdown::{
+    CodeActionKind, DiagnosticCode, DiagnosticSeverity, DialectFlags, RedNode, SyntaxKind,
+    SyntaxTree,
+};
 
 /// How each container shape starts a block and continues it.
 const CONTAINERS: &[(&str, &str)] = &[
@@ -62,7 +65,7 @@ fn check(text: &str, code: DiagnosticCode, kind: SyntaxKind, has_break: bool) {
             [
                 CodeActionKind::CloseFenceAtBreak,
                 CodeActionKind::CloseFenceAtEnd,
-                CodeActionKind::RemoveOpeningFence
+                CodeActionKind::DisableOpeningFence
             ],
             "{text:?}"
         );
@@ -72,7 +75,7 @@ fn check(text: &str, code: DiagnosticCode, kind: SyntaxKind, has_break: bool) {
             kinds,
             [
                 CodeActionKind::CloseFenceAtEnd,
-                CodeActionKind::RemoveOpeningFence
+                CodeActionKind::DisableOpeningFence
             ],
             "{text:?}"
         );
@@ -80,7 +83,7 @@ fn check(text: &str, code: DiagnosticCode, kind: SyntaxKind, has_break: bool) {
     }
     for fix in &diagnostic.fixes {
         match fix.kind {
-            CodeActionKind::RemoveOpeningFence => {
+            CodeActionKind::DisableOpeningFence => {
                 let fixed = apply(text, fix);
                 assert!(
                     diags(&fixed).iter().all(|d| !UNCLOSED.contains(&d.code)),
@@ -210,14 +213,16 @@ fn the_inserted_fence_copies_the_opener() {
 
 #[test]
 fn removing_the_fence_keeps_container_markers() {
+    // A fence that shares its line with a marker is escaped, not deleted:
+    // a marker-only line could turn into something else.
     let text = "> ```rust\n> a\n";
-    let fix = only_fix(text, CodeActionKind::RemoveOpeningFence).unwrap();
-    assert_eq!(apply(text, &fix), "> \n> a\n");
+    let fix = only_fix(text, CodeActionKind::DisableOpeningFence).unwrap();
+    assert_eq!(apply(text, &fix), "> \\```rust\n> a\n");
     let text = "intro\n\n```js\ncode\n";
-    let fix = only_fix(text, CodeActionKind::RemoveOpeningFence).unwrap();
+    let fix = only_fix(text, CodeActionKind::DisableOpeningFence).unwrap();
     assert_eq!(apply(text, &fix), "intro\n\ncode\n");
     let text = "- a\n  ```\n  b\n";
-    let fix = only_fix(text, CodeActionKind::RemoveOpeningFence).unwrap();
+    let fix = only_fix(text, CodeActionKind::DisableOpeningFence).unwrap();
     assert_eq!(apply(text, &fix), "- a\n  b\n");
 }
 
@@ -296,4 +301,80 @@ fn the_result_is_sorted_and_serialises() {
     assert_eq!(value[0]["fixes"][0]["kind"], "close_fence_at_break");
     assert_eq!(value[0]["fixes"][0]["is_preferred"], true);
     assert_eq!(value[0]["span"]["start"], 0);
+}
+
+/// The nodes above a line: `(kind, start, end)` of those that end before it
+/// and `(kind, start)` of those that start before it.
+type Above = (Vec<(SyntaxKind, usize, usize)>, Vec<(SyntaxKind, usize)>);
+
+/// Every node that ends before `line_start` as `(kind, range)`, and every
+/// node that starts before it as `(kind, start)`.
+fn structure_above(text: &str, line_start: usize) -> Above {
+    fn walk(
+        node: &RedNode,
+        line_start: usize,
+        ended: &mut Vec<(SyntaxKind, usize, usize)>,
+        started: &mut Vec<(SyntaxKind, usize)>,
+    ) {
+        let range = node.range();
+        let (start, end) = (range.start.get(), range.end.get());
+        if end <= line_start {
+            ended.push((node.kind(), start, end));
+        }
+        if start < line_start {
+            started.push((node.kind(), start));
+        }
+        for child in node.child_nodes() {
+            walk(&child, line_start, ended, started);
+        }
+    }
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let (mut ended, mut started) = (Vec::new(), Vec::new());
+    walk(&tree.root(), line_start, &mut ended, &mut started);
+    (ended, started)
+}
+
+#[test]
+fn escaping_the_fence_keeps_the_structure_above_it() {
+    for (text, fence) in [
+        ("- a\n  - ```\n    x\n", "```"),
+        ("- a\n  - ```rust\n    x\n\n    y\n", "```"),
+        ("> a\n> > ```\n> > x\n", "```"),
+        ("1. a\n   1. ~~~\n      x\n", "~~~"),
+        ("- a\r\n  - ```\r\n    x\r\n", "```"),
+        ("- a\n  - $$\n    x\n", "$$"),
+        ("- 中文\n  - ```\n    x\n", "```"),
+        ("> - a\n> - ```\n>   x\n", "```"),
+    ] {
+        let at = text.find(fence).unwrap();
+        let line_start = text[..at].rfind('\n').map_or(0, |index| index + 1);
+        let fix = only_fix(text, CodeActionKind::DisableOpeningFence).unwrap();
+        let fixed = apply(text, &fix);
+        assert_eq!(
+            fixed,
+            format!("{}\\{}", &text[..at], &text[at..]),
+            "{text:?}"
+        );
+        assert_eq!(
+            structure_above(text, line_start),
+            structure_above(&fixed, line_start),
+            "{text:?} -> {fixed:?}"
+        );
+        assert!(
+            diags(&fixed).iter().all(|d| !UNCLOSED.contains(&d.code)),
+            "{fixed:?}"
+        );
+    }
+}
+
+#[test]
+fn an_opener_alone_on_its_line_is_still_deleted() {
+    for (text, expected) in [
+        ("- a\n  ```\n  b\n", "- a\n  b\n"),
+        ("> a\n> ```\n> b\n", "> a\n> b\n"),
+        ("a\n\n  ~~~~ x\nb\n", "a\n\nb\n"),
+    ] {
+        let fix = only_fix(text, CodeActionKind::DisableOpeningFence).unwrap();
+        assert_eq!(apply(text, &fix), expected, "{text:?}");
+    }
 }

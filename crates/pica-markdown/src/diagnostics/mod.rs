@@ -90,8 +90,10 @@ pub enum CodeActionKind {
     CloseFenceAtBreak,
     /// Insert a closing fence at the end of the block.
     CloseFenceAtEnd,
-    /// Delete the opening fence line.
-    RemoveOpeningFence,
+    /// Turn the opening fence back into text: delete its line when the fence
+    /// stands alone, or escape the fence run when a container marker shares
+    /// the line, so the marker survives.
+    DisableOpeningFence,
     /// Append the missing empty cells to a table row.
     PadTableRow,
 }
@@ -103,7 +105,7 @@ impl CodeActionKind {
         match self {
             Self::CloseFenceAtBreak => "close_fence_at_break",
             Self::CloseFenceAtEnd => "close_fence_at_end",
-            Self::RemoveOpeningFence => "remove_opening_fence",
+            Self::DisableOpeningFence => "disable_opening_fence",
             Self::PadTableRow => "pad_table_row",
         }
     }

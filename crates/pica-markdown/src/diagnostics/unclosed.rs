@@ -131,9 +131,16 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
         edits: vec![TextEdit::insert(block_end, text)],
     });
 
-    // A block that starts its line owns the whole opening line. One that
-    // shares the line with a container marker (`> ` or `- `) must keep the
-    // marker, so only the fence and info string go.
+    // A block that starts its line owns the whole opening line: it is
+    // deleted. One that shares the line with a container marker (`> `, `- `,
+    // `1. `) cannot be deleted without leaving a marker-only line, which can
+    // turn into something else (an item that is now a setext underline), so
+    // the fence is escaped with a backslash instead and the line becomes
+    // ordinary paragraph text inside the same container.
+    //
+    // Either way the body lines are no longer literal text: they are read as
+    // Markdown again once the fence is gone, so the result can differ from
+    // what the author meant. That is why this action is never preferred.
     let starts_line = block
         .parent()
         .is_some_and(|parent| parent.kind() == SyntaxKind::Document)
@@ -141,16 +148,23 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
             elements.first(),
             Some(RedElement::Node(node)) if node.kind() == SyntaxKind::ContainerPrefix
         );
-    let removal_end = if starts_line {
-        opening_eol.as_ref().map_or(info_end, |range| range.end)
+    let (fallback_title, edit) = if starts_line {
+        let removal_end = opening_eol.as_ref().map_or(info_end, |range| range.end);
+        (
+            "Remove the opening fence",
+            TextEdit::delete(block.range().start..removal_end),
+        )
     } else {
-        info_end
+        (
+            "Escape the opening fence",
+            TextEdit::insert(opener.range().start, "\\".to_owned()),
+        )
     };
     fixes.push(CodeAction {
-        kind: CodeActionKind::RemoveOpeningFence,
-        fallback_title: "Remove the opening fence".to_owned(),
+        kind: CodeActionKind::DisableOpeningFence,
+        fallback_title: fallback_title.to_owned(),
         is_preferred: false,
-        edits: vec![TextEdit::delete(block.range().start..removal_end)],
+        edits: vec![edit],
     });
 
     let mut diagnostic = Diagnostic::new(
