@@ -19,6 +19,7 @@ use crate::canvas::{
     scroll_by,
 };
 use crate::editor::DirtyFlags;
+use crate::highlight::code_body_range;
 use crate::math::MathContext;
 use crate::media::MediaContext;
 use crate::theme::Theme;
@@ -138,6 +139,7 @@ impl EditorView {
         self.cache.end_frame();
         self.spawn_math(cx);
         self.spawn_media(cx);
+        self.spawn_highlighting(cx);
         let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
         let after = self.cache.stats();
         self.stats = FrameStats {
@@ -245,6 +247,8 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
+                highlighting: &self.highlighting,
+                revision: document.revision(),
                 syntax: document.syntax(),
             },
             text: document.text(),
@@ -329,6 +333,7 @@ impl EditorView {
         };
         let reveal: Vec<Range<BufferOffset>> =
             pane.selections().iter().map(|s| s.range()).collect();
+        self.highlighting.advance_revision(document.revision());
         let map = DisplayMap::build(
             document.text(),
             document.syntax(),
@@ -428,6 +433,8 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
+                highlighting: &self.highlighting,
+                revision: document.revision(),
                 syntax: document.syntax(),
             },
             text: document.text(),
@@ -562,11 +569,19 @@ fn layout_visible(
         document_path: Arc::clone(&source.document_path),
     };
     let reveal = source.build.math.reveal;
+    let code_body = code_body_range(&node);
     let current = |layout: &BlockLayout| layout.is_current(range.start, reveal, source.scale_bits);
     let layout = cache.get_or_insert_checked(key, current, || {
         present_block(source.text, source.syntax, source.map, index)
             .map(|presentation| {
-                layout_block(&source.build, source.text, range.start, &presentation, last)
+                layout_block(
+                    &source.build,
+                    source.text,
+                    range.start,
+                    &presentation,
+                    last,
+                    code_body,
+                )
             })
             .unwrap_or_else(|| empty_layout(&range))
     });
@@ -580,6 +595,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
         math: Vec::new(),
         media: Vec::new(),
+        highlight: None,
     }
 }
 

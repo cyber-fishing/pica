@@ -11,12 +11,13 @@ use pica_buffer::{BufferOffset, Rope};
 use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 
 use super::link::link_target;
-use super::types::{LinkTarget, RunStyle};
+use super::types::{LinkTarget, RunStyle, TokenClass};
 
 /// A styled range of leaf text, before folds are removed.
 pub(super) struct Span {
     pub(super) range: Range<BufferOffset>,
     pub(super) style: RunStyle,
+    pub(super) class: TokenClass,
     pub(super) link: Option<Rc<LinkTarget>>,
     /// The span is one line ending.
     pub(super) line_ending: bool,
@@ -26,6 +27,7 @@ pub(super) struct Span {
 #[derive(Clone)]
 struct Ctx {
     style: RunStyle,
+    class: TokenClass,
     link: Option<Rc<LinkTarget>>,
 }
 
@@ -45,6 +47,7 @@ impl Walk<'_> {
     pub(super) fn spans(&self, roots: Vec<RedElement>) -> Vec<Span> {
         let start = Ctx {
             style: self.base,
+            class: TokenClass::Text,
             link: None,
         };
         let mut stack: Vec<(RedElement, Ctx)> = roots
@@ -61,6 +64,7 @@ impl Walk<'_> {
                         spans.push(Span {
                             range,
                             style: ctx.style,
+                            class: ctx.class,
                             link: ctx.link,
                             line_ending: token.kind() == TokenKind::LineEnding,
                         });
@@ -77,6 +81,7 @@ impl Walk<'_> {
         let kind = node.kind();
         let mut inner = ctx.clone();
         inner.style |= node_style(kind);
+        inner.class = node_class(kind).unwrap_or(inner.class);
         if matches!(
             kind,
             SyntaxKind::Link | SyntaxKind::Image | SyntaxKind::Autolink
@@ -107,6 +112,12 @@ impl Walk<'_> {
                 {
                     child_ctx.style |= RunStyle::SYNTAX;
                 }
+                if leading && matches!(child, RedElement::Token(_)) {
+                    child_ctx.class = TokenClass::Marker;
+                }
+                if let Some(class) = child_class(kind, &child, index == 0, index + 1 == count) {
+                    child_ctx.class = class;
+                }
                 (child, child_ctx)
             })
             .collect();
@@ -130,6 +141,112 @@ fn node_style(kind: SyntaxKind) -> RunStyle {
         SyntaxKind::FootnoteRef => RunStyle::FOOTNOTE_REF,
         SyntaxKind::HardBreak => RunStyle::HARD_BREAK,
         _ => RunStyle::empty(),
+    }
+}
+
+/// The semantic class a node adds to its descendants.
+fn node_class(kind: SyntaxKind) -> Option<TokenClass> {
+    match kind {
+        SyntaxKind::Heading => Some(TokenClass::Heading),
+        SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::CodeSpan => {
+            Some(TokenClass::Code)
+        }
+        SyntaxKind::MathBlock | SyntaxKind::InlineMath => Some(TokenClass::Math),
+        SyntaxKind::Link | SyntaxKind::Image | SyntaxKind::Autolink | SyntaxKind::FootnoteRef => {
+            Some(TokenClass::Link)
+        }
+        SyntaxKind::Destination | SyntaxKind::Title => Some(TokenClass::LinkTarget),
+        SyntaxKind::Frontmatter | SyntaxKind::FrontmatterBody => Some(TokenClass::Frontmatter),
+        SyntaxKind::Table
+        | SyntaxKind::TableHeaderRow
+        | SyntaxKind::TableDelimiterRow
+        | SyntaxKind::TableBodyRow
+        | SyntaxKind::TableCell => Some(TokenClass::Table),
+        SyntaxKind::HtmlBlock | SyntaxKind::InlineHtml => Some(TokenClass::Html),
+        _ => None,
+    }
+}
+
+/// The role of a structural child, before its own node class is applied.
+fn child_class(
+    parent: SyntaxKind,
+    child: &RedElement,
+    first: bool,
+    last: bool,
+) -> Option<TokenClass> {
+    match child {
+        RedElement::Node(node) => match node.kind() {
+            SyntaxKind::ContainerPrefix
+            | SyntaxKind::HeadingMarker
+            | SyntaxKind::QuoteMarker
+            | SyntaxKind::ListMarker
+            | SyntaxKind::TaskCheckbox
+            | SyntaxKind::FootnoteMarker
+            | SyntaxKind::InfoString => Some(TokenClass::Marker),
+            SyntaxKind::OpenDelim
+            | SyntaxKind::CloseDelim
+            | SyntaxKind::OpenMathDelim
+            | SyntaxKind::CloseMathDelim
+            | SyntaxKind::OpenFence
+            | SyntaxKind::CloseFence
+            | SyntaxKind::OpenMathFence
+            | SyntaxKind::CloseMathFence => Some(TokenClass::Delimiter),
+            _ if matches!(parent, SyntaxKind::Link | SyntaxKind::Image)
+                && node.kind() != SyntaxKind::LinkText
+                && !matches!(node.kind(), SyntaxKind::Destination | SyntaxKind::Title) =>
+            {
+                Some(TokenClass::Delimiter)
+            }
+            _ => None,
+        },
+        RedElement::Token(token) => {
+            let kind = token.kind();
+            match parent {
+                SyntaxKind::Heading if kind == TokenKind::Whitespace => Some(TokenClass::Marker),
+                SyntaxKind::Link | SyntaxKind::Image => Some(TokenClass::Delimiter),
+                SyntaxKind::LinkText
+                    if (first && kind == TokenKind::OpenBracket)
+                        || (last && kind == TokenKind::CloseBracket) =>
+                {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::Escape if first && kind == TokenKind::Backslash => {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::HardBreak if kind == TokenKind::Backslash => {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::Autolink
+                    if (first && kind == TokenKind::LessThan)
+                        || (last && kind == TokenKind::GreaterThan) =>
+                {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::CalloutHeader if kind != TokenKind::Whitespace => {
+                    Some(TokenClass::Marker)
+                }
+                SyntaxKind::ThematicBreak if kind != TokenKind::LineEnding => {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::Table | SyntaxKind::TableHeaderRow | SyntaxKind::TableBodyRow
+                    if kind == TokenKind::Pipe =>
+                {
+                    Some(TokenClass::Delimiter)
+                }
+                SyntaxKind::TableDelimiterRow
+                    if matches!(
+                        kind,
+                        TokenKind::Pipe
+                            | TokenKind::HyphenRun
+                            | TokenKind::EqualsRun
+                            | TokenKind::Colon
+                    ) =>
+                {
+                    Some(TokenClass::Delimiter)
+                }
+                _ => None,
+            }
+        }
     }
 }
 

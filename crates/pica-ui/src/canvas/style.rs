@@ -2,7 +2,8 @@
 //! rules are unit-testable. [`layout`](super::layout) turns the result into
 //! fonts and colours with the theme.
 
-use pica_editor::{LeafKind, ProjectionPolicy, RunStyle};
+use crate::highlight::CodeScope;
+use pica_editor::{LeafKind, ProjectionPolicy, RunStyle, TokenClass};
 
 /// How a block is presented: the Live WYSIWYG view or the raw source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +34,10 @@ pub enum ColorRole {
     Muted,
     /// Links, images and footnote references.
     Link,
+    /// A CST-derived Markdown token in Source mode.
+    Token(TokenClass),
+    /// A Tree-sitter code scope in Source mode.
+    Scope(CodeScope),
 }
 
 /// The resolved look of a styled run.
@@ -62,12 +67,26 @@ pub struct ResolvedStyle {
 /// leaf colours all its runs, and inline code on a leaf's own surface needs no
 /// extra background.
 #[must_use]
-pub fn resolve_run(style: RunStyle, linked: bool, leaf: &LeafStyle) -> ResolvedStyle {
+pub fn resolve_run(
+    style: RunStyle,
+    class: TokenClass,
+    scope: Option<CodeScope>,
+    linked: bool,
+    leaf: &LeafStyle,
+) -> ResolvedStyle {
     let syntax = style.contains(RunStyle::SYNTAX);
     let link =
         linked || style.intersects(RunStyle::LINK | RunStyle::IMAGE | RunStyle::FOOTNOTE_REF);
     let raw = style.intersects(RunStyle::CODE | RunStyle::MATH | RunStyle::HTML);
-    let color = if syntax || style.contains(RunStyle::HTML) || leaf.muted {
+    let color = if leaf.token_colors {
+        if let Some(scope) = scope {
+            ColorRole::Scope(scope)
+        } else if class == TokenClass::Text && (syntax || leaf.muted) {
+            ColorRole::Muted
+        } else {
+            ColorRole::Token(class)
+        }
+    } else if syntax || style.contains(RunStyle::HTML) || leaf.muted {
         ColorRole::Muted
     } else if link {
         ColorRole::Link
@@ -117,6 +136,8 @@ pub struct LeafStyle {
     pub mono: bool,
     /// Everything muted.
     pub muted: bool,
+    /// Resolve CST token and Tree-sitter scope colours.
+    pub token_colors: bool,
     /// The surface behind the text, if any.
     pub surface: Option<Surface>,
 }
@@ -130,11 +151,13 @@ pub fn leaf_style(kind: &LeafKind, mode: Mode) -> LeafStyle {
         semibold: false,
         mono: false,
         muted: false,
+        token_colors: false,
         surface: None,
     };
     if mode == Mode::Source {
         return LeafStyle {
             mono: true,
+            token_colors: true,
             ..plain
         };
     }
@@ -178,6 +201,7 @@ pub fn cell_style(header: bool) -> LeafStyle {
         semibold: header,
         mono: false,
         muted: false,
+        token_colors: false,
         surface: None,
     }
 }
@@ -190,37 +214,41 @@ mod tests {
         leaf_style(&LeafKind::Paragraph, Mode::Live)
     }
 
+    fn resolve_plain(style: RunStyle, linked: bool, leaf: &LeafStyle) -> ResolvedStyle {
+        resolve_run(style, TokenClass::Text, None, linked, leaf)
+    }
+
     #[test]
     fn strong_emphasis_and_strike_combine() {
         let style = RunStyle::STRONG | RunStyle::EMPHASIS | RunStyle::STRIKETHROUGH;
-        let resolved = resolve_run(style, false, &body());
+        let resolved = resolve_plain(style, false, &body());
         assert!(resolved.bold && resolved.italic && resolved.strike);
         assert_eq!(resolved.color, ColorRole::Text);
     }
 
     #[test]
     fn syntax_runs_are_muted_and_never_bold() {
-        let resolved = resolve_run(RunStyle::SYNTAX | RunStyle::STRONG, false, &body());
+        let resolved = resolve_plain(RunStyle::SYNTAX | RunStyle::STRONG, false, &body());
         assert_eq!(resolved.color, ColorRole::Muted);
         assert!(!resolved.bold && !resolved.italic);
     }
 
     #[test]
     fn links_are_coloured_and_underlined() {
-        let resolved = resolve_run(RunStyle::LINK, true, &body());
+        let resolved = resolve_plain(RunStyle::LINK, true, &body());
         assert_eq!(resolved.color, ColorRole::Link);
         assert!(resolved.underline);
-        let footnote = resolve_run(RunStyle::FOOTNOTE_REF, false, &body());
+        let footnote = resolve_plain(RunStyle::FOOTNOTE_REF, false, &body());
         assert_eq!(footnote.color, ColorRole::Link);
         assert!(!footnote.underline);
     }
 
     #[test]
     fn inline_code_is_monospace_with_a_background_but_not_in_a_code_block() {
-        let inline = resolve_run(RunStyle::CODE, false, &body());
+        let inline = resolve_plain(RunStyle::CODE, false, &body());
         assert!(inline.mono && inline.code_background);
         let block = leaf_style(&LeafKind::CodeBlock { language: None }, Mode::Live);
-        let in_block = resolve_run(RunStyle::CODE, false, &block);
+        let in_block = resolve_plain(RunStyle::CODE, false, &block);
         assert!(in_block.mono && !in_block.code_background);
     }
 
@@ -228,11 +256,11 @@ mod tests {
     fn headings_are_bold_and_sized() {
         let style = leaf_style(&LeafKind::Heading { level: 2 }, Mode::Live);
         assert_eq!(style.size, SizeRole::Heading(2));
-        assert!(resolve_run(RunStyle::empty(), false, &style).bold);
+        assert!(resolve_plain(RunStyle::empty(), false, &style).bold);
     }
 
     #[test]
-    fn source_mode_is_plain_monospace() {
+    fn source_mode_is_monospace_with_semantic_token_colours() {
         for kind in [
             LeafKind::Heading { level: 1 },
             LeafKind::Table,
@@ -241,7 +269,39 @@ mod tests {
             let style = leaf_style(&kind, Mode::Source);
             assert_eq!(style.size, SizeRole::Body);
             assert!(style.mono && !style.bold && style.surface.is_none());
+            assert!(style.token_colors);
         }
+        let source = leaf_style(&LeafKind::Paragraph, Mode::Source);
+        for (class, expected) in [
+            (TokenClass::Heading, TokenClass::Heading),
+            (TokenClass::Marker, TokenClass::Marker),
+            (TokenClass::Delimiter, TokenClass::Delimiter),
+            (TokenClass::Code, TokenClass::Code),
+            (TokenClass::Math, TokenClass::Math),
+            (TokenClass::LinkTarget, TokenClass::LinkTarget),
+            (TokenClass::Frontmatter, TokenClass::Frontmatter),
+            (TokenClass::Table, TokenClass::Table),
+        ] {
+            assert_eq!(
+                resolve_run(RunStyle::SYNTAX, class, None, false, &source).color,
+                ColorRole::Token(expected)
+            );
+        }
+        assert_eq!(
+            resolve_run(
+                RunStyle::CODE,
+                TokenClass::Code,
+                Some(CodeScope::Keyword),
+                false,
+                &source,
+            )
+            .color,
+            ColorRole::Scope(CodeScope::Keyword)
+        );
+        assert_eq!(
+            resolve_run(RunStyle::SYNTAX, TokenClass::Text, None, false, &source).color,
+            ColorRole::Muted
+        );
     }
 
     #[test]
@@ -260,9 +320,9 @@ mod tests {
     #[test]
     fn header_cells_are_semibold_and_strong_wins() {
         let header = cell_style(true);
-        assert!(resolve_run(RunStyle::empty(), false, &header).semibold);
-        assert!(!resolve_run(RunStyle::empty(), false, &cell_style(false)).semibold);
-        assert!(!resolve_run(RunStyle::SYNTAX, false, &header).semibold);
+        assert!(resolve_plain(RunStyle::empty(), false, &header).semibold);
+        assert!(!resolve_plain(RunStyle::empty(), false, &cell_style(false)).semibold);
+        assert!(!resolve_plain(RunStyle::SYNTAX, false, &header).semibold);
     }
 
     #[test]

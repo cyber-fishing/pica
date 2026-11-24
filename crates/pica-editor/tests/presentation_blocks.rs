@@ -75,7 +75,7 @@ fn fenced_code_with_language() {
         "```rust ignore\nlet x = 1;\n```",
         &["- | Code(rust) | CODE:\"let x = 1;\""],
         &[
-            "- | Code(rust) | CODE|SYNTAX:\"```rust ignore\" CODE:\"\\n\" CODE:\"let x = 1;\" CODE:\"\\n\" CODE|SYNTAX:\"```\"",
+            "- | Code(rust) | CODE|SYNTAX:\"```\" CODE|SYNTAX:\"rust ignore\" CODE:\"\\n\" CODE:\"let x = 1;\" CODE:\"\\n\" CODE|SYNTAX:\"```\"",
         ],
     );
 }
@@ -134,10 +134,10 @@ fn table_keeps_every_delimiter_but_styles_the_inline_markup() {
     check(
         "| a | b |\n|---|---|\n| **1** | 2 |",
         &[
-            "- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" | 2 |\"",
+            "- | Table | _:\"|\" _:\" a \" _:\"|\" _:\" b \" _:\"|\" _:\"\\n\" _:\"|\" _:\"---\" _:\"|\" _:\"---\" _:\"|\" _:\"\\n\" _:\"|\" _:\" \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" \" _:\"|\" _:\" 2 \" _:\"|\"",
         ],
         &[
-            "- | Table | _:\"| a | b |\" _:\"\\n\" _:\"|---|---|\" _:\"\\n\" _:\"| \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" | 2 |\"",
+            "- | Table | _:\"|\" _:\" a \" _:\"|\" _:\" b \" _:\"|\" _:\"\\n\" _:\"|\" _:\"---\" _:\"|\" _:\"---\" _:\"|\" _:\"\\n\" _:\"|\" _:\" \" STRONG|SYNTAX:\"**\" STRONG:\"1\" STRONG|SYNTAX:\"**\" _:\" \" _:\"|\" _:\" 2 \" _:\"|\"",
         ],
     );
 }
@@ -163,8 +163,8 @@ fn frontmatter() {
 fn link_reference_definition() {
     check(
         "[a]: /u \"t\"",
-        &["- | Definition | _:\"[a]: /u \\\"t\\\"\""],
-        &["- | Definition | _:\"[a]: /u \\\"t\\\"\""],
+        &["- | Definition | _:\"[a]: \" _:\"/u\" _:\" \" _:\"\\\"t\\\"\""],
+        &["- | Definition | _:\"[a]: \" _:\"/u\" _:\" \" _:\"\\\"t\\\"\""],
     );
 }
 
@@ -410,7 +410,7 @@ fn code_in_quote() {
         "> ```rust\n> code\n> ```",
         &["Q | Code(rust) | CODE:\"code\""],
         &[
-            "Q | Code(rust) | SYNTAX:\"> \" CODE|SYNTAX:\"```rust\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE:\"code\" CODE:\"\\n\" CODE|SYNTAX:\"> ```\"",
+            "Q | Code(rust) | SYNTAX:\"> \" CODE|SYNTAX:\"```\" CODE|SYNTAX:\"rust\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE:\"code\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE|SYNTAX:\"```\"",
         ],
     );
 }
@@ -425,7 +425,7 @@ fn code_in_list_item() {
             "L:b | Code | CODE:\"    ind\"",
         ],
         &[
-            "L:b^ | Code | SYNTAX:\"- \" CODE|SYNTAX:\"```\" CODE:\"\\n\" CODE|SYNTAX:\"  \" CODE:\"x\" CODE:\"\\n\" CODE|SYNTAX:\"  ```\"",
+            "L:b^ | Code | SYNTAX:\"- \" CODE|SYNTAX:\"```\" CODE:\"\\n\" CODE|SYNTAX:\"  \" CODE:\"x\" CODE:\"\\n\" CODE|SYNTAX:\"  \" CODE|SYNTAX:\"```\"",
             "L:b | Blank",
             "L:b | Code | CODE|SYNTAX:\"  \" CODE:\"    ind\"",
         ],
@@ -456,7 +456,7 @@ fn cjk_headings_and_code_in_quote() {
         &["Q | Heading1 | _:\"标题😀\"", "Q | Code | CODE:\"代码😀\""],
         &[
             "Q | Heading1 | SYNTAX:\"> # \" _:\"标题😀\"",
-            "Q | Code | CODE|SYNTAX:\"> ```\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE:\"代码😀\" CODE:\"\\n\" CODE|SYNTAX:\"> ```\"",
+            "Q | Code | CODE|SYNTAX:\"> \" CODE|SYNTAX:\"```\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE:\"代码😀\" CODE:\"\\n\" CODE|SYNTAX:\"> \" CODE|SYNTAX:\"```\"",
         ],
     );
 }
