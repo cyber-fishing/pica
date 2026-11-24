@@ -76,10 +76,11 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `Rope` / `BufferMetadata` | `pica-buffer` | 唯一文本字节、UTF-8/UTF-16/行号摘要、编码/BOM/默认行尾、Anchor | 文档会话（CoW 版本化） | 语法、布局、GPUI |
 | `UndoHistory` | `pica-buffer` | CoW `Rope` 版本指针、选区、`saved_revision`、合并时间戳 | 文档会话 | 操控 UI 实体 |
 | `SyntaxTree` | `pica-markdown` | Green/Red CST、Heading Slug、`ReferenceIndex`、`reference_epoch`、Outline | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
-| `DiagnosticSet` | `pica-markdown` | 块内/文档级/嵌入式诊断与结构化 `QuickFix` | 按 `GreenNode` / epoch 缓存 | 篡改标准 CST |
+| `DiagnosticSet` | `pica-markdown` | 块内/文档级结构诊断、语义诊断与结构化 `QuickFix` | 按 `GreenNode` / `reference_epoch` / 换行上下文缓存 | 篡改标准 CST、访问文件系统 |
 | `DocumentSession` | `pica-editor` | `Rope` + `SyntaxTree` + `UndoHistory` + `DiagnosticSet` + 文件监视态 | 单个打开的文档 | 选区、滚动、绘制 |
 | `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
-| `WorkspaceSession` | `pica-workspace` | `DocumentRegistry`、文件树、全局跨文件搜索、双链与 Frontmatter 索引 | 工作区生命周期 | 文本排版与绘制 |
+| `WorkspaceSession` | `pica-workspace` | `DocumentRegistry`、文件树、全局跨文件搜索、双链与 Frontmatter 索引、子语言/资源诊断适配 | 工作区生命周期 | 文本排版与绘制 |
+| `AnalysisSnapshot` | `pica-workspace` | 不可变 `Rope` / `SyntaxTree` 克隆、revision、资源路径 | 单次后台分析 | 把 LaTeX/Mermaid/资源 I/O 放到 UI 前台 |
 | `McpServer` | `pica-mcp` | MCP Resources/Tools、乐观锁校验、路径沙箱、待审 Agent 提案 | stdio / 本地 IPC 会话 | 绕过 `Transaction` 改写 |
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
 | `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
@@ -153,7 +154,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 详细设计见 [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)。架构级核心约束如下：
 
 1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
-2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 `O(1)` 复用其余全部子树。
+2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点复用其余全部子树。文档根 children 与顶层块元数据以持久 `SumTree` 保存，增量 splice 为 `O(log N + M)`，不在每次按键时重建全量数组。
 3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存，打开 10 MB 文件只解析视口内可见块。
 4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
@@ -341,24 +342,32 @@ pub struct BlockLayoutKey {
 1. **结构与定界符层（块内同步、按 `GreenNode` 缓存）**：
    - `VMD001`（Error）：未闭合代码围栏；
    - `VMD002`（Error）：未闭合块级公式 `$$`；
-   - `VMD003`（Warning）：严格模式下可疑未闭合行内代码 `` ` ``；
-   - `VMD004`（Warning）：严格模式下可疑未闭合行内公式 `$`（内置常见货币模式过滤，避免正常金额如 `$100` 误报）；
+   - `VMD003`（Warning）：严格诊断下 suspicious unmatched inline-code run；只读取 resolved inline CST 中未被 Code Span 匹配的 `BacktickRun`；
+   - `VMD004`（Warning）：严格诊断下 suspicious unmatched inline-math run；排除转义、已匹配结构，以及 `$` 后直接跟 ASCII 数字的常见货币正文，避免 `$100` 等误报；
    - `VMD005`（Error）：文档首行未闭合 Frontmatter（`---` / `+++`）。
 2. **文档级语义层（依赖 `ReferenceIndex`，仅在 `reference_epoch` 变更时重算）**：
    - `VMD101`：悬空链接/图片引用定义（`[text][missing]`）；
    - `VMD102`：未定义或未使用的脚注（`[^id]`）；
    - `VMD103`：重复定义的引用/脚注 ID；
    - `VMD104`：Pipe Table 行列数不对齐。
-3. **嵌入式子语言与资源层（按块缓存或后台异步校验）**：
-   - `VMD201`：LaTeX 公式语法错误（`ratex-parser` 偏移直接映射到 `BufferOffset`）；
-   - `VMD202`：Mermaid 语法错误（精确映射到块内出错行）；
-   - `VMD203`：本地相对路径图片/文件断链（后台异步校验，按文档版本回写，不阻塞 UI）；
+3. **嵌入式子语言与资源层（宿主适配，统一后台快照）**：
+   - `VMD201`：LaTeX 公式语法错误（`pica-workspace` 调用 `ratex-parser`，经 UTF-8 边界映射到 `BufferOffset`）；
+   - `VMD202`：Mermaid 语法错误（`pica-workspace` 调用独立子语言 parser，将结构化行列映射到块内真实位置）；
+   - `VMD203`：本地相对路径图片/文件断链（剥离 query/fragment、百分号解码、词法规范化与 symlink 沙箱检查）；
    - `VMD204`：不安全 HTML 标签/属性被安全过滤提示。
+
+   `VMD201`–`VMD203` 不在 `pica-markdown` 内执行子语言解析或 I/O。UI 只捕获不可变 `AnalysisSnapshot`，在后台完成行内提取、子语言解析和资源检查，并仅向相同 `revision` 回写；CLI/MCP 同步消费同一快照。`VMD003`/`VMD004` 提供只插入一个反斜杠的 `EscapeInlineDelimiter` QuickFix；任意 LaTeX/Mermaid 错误或资源缺失没有可靠通用修复，不得伪造自动改写。
 4. **共享风格 lint 层（默认只诊断）**：`VML001` 非 hard-break 行尾空白、`VML002` 相邻无序列表混用 marker、`VML003` 超过上限的连续空行。规则只读取现有 CST，由工作区根目录 `.pica-lint.toml` 配置 off/warn/error 和少量参数；UI、CLI 与 MCP 消费同一结果。详细边界见 [Markdown linter ADR](markdown-lint.zh-CN.md)。
 
 所有核心诊断输出 **`DiagnosticCode` + 结构化参数**（附默认英文描述），由 `pica-ui` / `pica-cli` 按当前 i18n 语言包格式化展示，核心层不硬编码自然语言文案。
 
-### 9.2 未闭合围栏/公式块的防级联组合契约（架构强约束）
+### 9.2 缓存身份、坐标重定位与换行上下文
+
+结构诊断块缓存以 **`Arc<GreenNode>` 身份 + `reference_epoch` + 文档首个换行风格（None/LF/CRLF/CR）** 为键；entry 保留 `Arc` 并做指针一致性校验，不能只信任可能被复用的裸地址。未触及块移动后，命中项必须同步 rebase 诊断 span、owning block、QuickFix 的全部 `TextEdit` 与文档事实。首个换行符由 Green 汇总定位，再通过 `TextSource::slice` 读取，保证 CRLF 跨 Rope chunk 仍正确。
+
+同一不可变文档根另保留一条完整诊断结果，避免大文档顺序扫描时有界块缓存循环淘汰。缓存只改变计算路径，不得改变增量与全量诊断的任何字段。
+
+### 9.3 未闭合围栏/公式块的防级联组合契约（架构强约束）
 
 为同时满足 **“写作零惊吓”** 与 **“语义 100% 统一、绝不篡改标准文法”**，必须同时实施以下两项机制的组合：
 
@@ -380,7 +389,7 @@ pub struct BlockLayoutKey {
      2. **在容器/文档末尾闭合**（保底操作）：在块尾补入闭合围栏；
      3. **取消围栏 / 转为纯文本**：移除或转义开围栏，立即恢复后文块结构。
 
-### 9.3 三种呈现与对外接口
+### 9.4 三种呈现与对外接口
 
 所有诊断经统一的 `DisplayMap::buffer_range_to_display_range` 投影：
 
@@ -499,6 +508,8 @@ pica/
 | 滚动、拖窗缩放与光标闪烁 | 稳定 120 fps（光标帧 < 0.1 ms） | `EditorCanvasElement` 直绘 + `DirtyFlags` + `BlockLayoutCache` + `ScrollAnchor` |
 | 超长单行（如 100 KB base64/JSON） | 帧率不跌落 | 渲染态折叠占位 + 源码/代码块 Visual Wrap Chunks 分片 + 跳过超长行高亮 |
 | 内存占用 | Token/CST ≤ 4 B/char | Span-based Lexer + `GreenNode` 结构共享 |
+
+固定 Buffer/Markdown 基准已经落地。2026-11-25 的本机复测中，10 MiB 单键增量 reparse 为 898.07 µs，达到 `<1 ms`；但富 Markdown retained Green CST 为 22.223 B/source-byte，**内存预算未达到**，不得以缩小统计口径记为通过。完整环境、统计范围和其他语料见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
 
 **可观测性与防回归基线**：
 

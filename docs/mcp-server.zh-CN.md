@@ -88,7 +88,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_outline` | `path` | 返回结构化大纲与每个章节精确范围 |
 | `doc_frontmatter` | `path` | 返回解析后的 YAML/TOML Frontmatter 结构化对象 |
 | `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
-| `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204` 结构诊断与 `VML001–VML003` 风格 lint，以及每条诊断对应的 `CodeAction` ID |
+| `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204`、子语言/沙箱资源检查与 `VML001–VML003` 风格 lint，以及实际存在的 `CodeAction`；CLI/MCP 在同一不可变 revision 快照上同步检查，未提供修复的子语言/资源诊断不得伪造 action |
 | `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
 | `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
 

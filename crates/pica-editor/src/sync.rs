@@ -55,7 +55,7 @@ impl Mapping<'_> {
 }
 
 fn block_node(tree: &SyntaxTree, index: usize) -> Option<&Arc<GreenNode>> {
-    tree.green().children().get(index)?.as_node()
+    tree.top_level_green(index)
 }
 
 fn same_block(old: &SyntaxTree, old_index: usize, new: &SyntaxTree, new_index: usize) -> bool {

@@ -55,6 +55,7 @@ mod cursor;
 mod node;
 
 use std::fmt;
+use std::mem::size_of;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -159,6 +160,37 @@ impl<T: Item> SumTree<T> {
     #[must_use]
     pub fn iter(&self) -> Iter<'_, T> {
         Iter::new(self)
+    }
+
+    /// Heap bytes retained by this persistent tree, including Arc headers and
+    /// Vec capacities but excluding any resources owned internally by `T`.
+    /// Shared nodes are counted once.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        fn visit<T: Item>(
+            node: &Arc<Node<T>>,
+            seen: &mut std::collections::HashSet<usize>,
+        ) -> usize {
+            if !seen.insert(Arc::as_ptr(node) as usize) {
+                return 0;
+            }
+            let mut bytes = 2 * size_of::<usize>() + size_of::<Node<T>>();
+            match &node.kind {
+                Kind::Leaf { items, summaries } => {
+                    bytes += items.capacity() * size_of::<T>();
+                    bytes += summaries.capacity() * size_of::<T::Summary>();
+                }
+                Kind::Internal { children, .. } => {
+                    bytes += children.capacity() * size_of::<Arc<Node<T>>>();
+                    for child in children {
+                        bytes += visit(child, seen);
+                    }
+                }
+            }
+            bytes
+        }
+        visit(&self.root, &mut std::collections::HashSet::new())
     }
 
     /// Returns the first item. O(log N).

@@ -181,7 +181,9 @@ impl OutlinePanel {
     /// Creates an empty panel; call [`OutlinePanel::set_document`].
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let ModelEvent::DocumentChanged(id) = event;
+            let ModelEvent::DocumentChanged(id) = event else {
+                return;
+            };
             if this.doc == Some(*id) {
                 this.recompute(cx);
             }

@@ -1,22 +1,22 @@
 //! The parsed document: full parsing and incremental reparsing.
 //!
-//! Incremental reparsing (spec §5.1) reuses the old top-level blocks before
-//! the edit, rescans from the last point at which the old parse was in a
-//! clean state, and stops at the first line where the new parse is clean
-//! again and lines up with the start of an untouched old top-level block;
-//! the remaining old blocks are spliced in unchanged. Because the block
-//! parser only looks forward and its whole state at such a point is "only
-//! the document is open", the result is identical to a full parse.
+//! Incremental reparsing reuses the old top-level blocks before the edit,
+//! rescans from the last clean parser state, and stops at the first clean line
+//! aligned with an untouched old block. The document root and block metadata
+//! are persistent `SumTree`s, so splicing that changed range costs
+//! `O(log N + M)` instead of rebuilding every top-level array.
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pica_buffer::{BufferOffset, InputEdit, TextSource};
+use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
+use pica_buffer::{Bias, BufferOffset, InputEdit, TextSource};
 
 use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
+use crate::diagnostics::{DiagnosticCache, DiagnosticCacheStats};
 use crate::dialect::DialectFlags;
-use crate::green::{GreenChild, GreenNode, NodeFlags};
+use crate::green::{GreenChild, GreenNode};
 use crate::inline::{InlineCache, parse_inline};
 use crate::red::RedNode;
 use crate::refs::{BlockReferences, ReferenceIndex};
@@ -36,21 +36,65 @@ fn fresh_epoch() -> u64 {
 /// Per-top-level-block information kept beside the green tree.
 #[derive(Clone, Debug)]
 struct BlockMeta {
+    green: Arc<GreenNode>,
     clean: bool,
     refs: Option<Arc<BlockReferences>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct BlockSummary {
+    text_len: usize,
+    count: usize,
+}
+
+impl Summary for BlockSummary {
+    fn add_summary(&mut self, other: &Self) {
+        self.text_len = self.text_len.saturating_add(other.text_len);
+        self.count = self.count.saturating_add(other.count);
+    }
+}
+
+impl Item for BlockMeta {
+    type Summary = BlockSummary;
+
+    fn summary(&self) -> Self::Summary {
+        BlockSummary {
+            text_len: self.green.text_len() as usize,
+            count: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockIndex(usize);
+
+impl Dimension<BlockSummary> for BlockIndex {
+    fn accumulate(&mut self, summary: &BlockSummary) {
+        self.0 = self.0.saturating_add(summary.count);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockOffset(usize);
+
+impl Dimension<BlockSummary> for BlockOffset {
+    fn accumulate(&mut self, summary: &BlockSummary) {
+        self.0 = self.0.saturating_add(summary.text_len);
+    }
 }
 
 /// An immutable parsed document. Cloning it is cheap.
 #[derive(Clone, Debug)]
 pub struct SyntaxTree {
     green: Arc<GreenNode>,
-    blocks: Arc<[BlockMeta]>,
-    starts: Arc<[usize]>,
+    blocks: SumTree<BlockMeta>,
     references: Arc<ReferenceIndex>,
     reference_epoch: u64,
     dialect: DialectFlags,
     /// Resolved inline content, shared with the trees derived by `reparse`.
     inline_cache: Arc<InlineCache>,
+    /// Per-block structural and semantic analyses, shared across reparses.
+    diagnostic_cache: Arc<DiagnosticCache>,
 }
 
 impl SyntaxTree {
@@ -76,7 +120,7 @@ impl SyntaxTree {
                 .checked_sub(old_end - start)
                 .and_then(|kept| kept.checked_add(new_end - start))
                 == Some(new_source.len());
-        let count = self.blocks.len();
+        let count = self.blocks.summary().count;
         if !consistent || count == 0 || old_len >= u32::MAX as usize {
             let (top, _) = parse_blocks(new_source, self.dialect, Resume::default(), None);
             return Self::assemble(top, self.dialect, Some(self), false);
@@ -87,23 +131,21 @@ impl SyntaxTree {
         let mut restart = if start >= old_len {
             count - 1
         } else {
-            self.starts
-                .partition_point(|&block| block <= start)
-                .saturating_sub(1)
+            self.index_at(start).unwrap_or(0)
         };
         // Text inserted right after a block ending in a lone `\r` may turn it
         // into `\r\n`, which changes that block.
         if restart > 0
-            && self.starts.get(restart) == Some(&start)
+            && self.block_start(restart) == Some(start)
             && self.ends_with_cr(restart - 1, new_source)
         {
             restart -= 1;
         }
-        while restart > 0 && !self.blocks.get(restart).is_some_and(|meta| meta.clean) {
+        while restart > 0 && !self.blocks_item(restart).is_some_and(|meta| meta.clean) {
             restart -= 1;
         }
         let mut resume = Resume {
-            position: self.starts.get(restart).copied().unwrap_or(0),
+            position: self.block_start(restart).unwrap_or(0),
             ..Resume::default()
         };
         let mut keep = restart;
@@ -111,13 +153,12 @@ impl SyntaxTree {
             if previous.kind() == SyntaxKind::BlankLines {
                 keep = restart - 1;
                 resume.pending_blank = previous.children().to_vec();
-                resume.pending_clean = self.blocks.get(keep).is_some_and(|meta| meta.clean);
+                resume.pending_clean = self.blocks_item(keep).is_some_and(|meta| meta.clean);
             }
         }
 
         let mut probe = Probe {
-            starts: &self.starts,
-            blocks: &self.blocks,
+            tree: self,
             old_end,
             new_end,
             cursor: restart,
@@ -125,49 +166,70 @@ impl SyntaxTree {
         };
         let (parsed, _) = parse_blocks(new_source, self.dialect, resume, Some(&mut probe));
         let resume_at = probe.synced.unwrap_or(count);
-
-        let mut top = Vec::with_capacity(keep + parsed.len() + count - resume_at);
-        let reuse = |index: usize| -> Option<TopBlock> {
-            Some(TopBlock {
-                green: Arc::clone(self.child(index)?),
-                clean: self.blocks.get(index)?.clean,
-                refs: self.blocks.get(index)?.refs.clone(),
-            })
-        };
-        top.extend((0..keep).filter_map(reuse));
         let references_touched = parsed.iter().any(|block| block.refs.is_some())
-            || self
-                .blocks
-                .get(keep..resume_at)
-                .is_some_and(|removed| removed.iter().any(|meta| meta.refs.is_some()));
-        top.extend(parsed);
-        top.extend((resume_at..count).filter_map(reuse));
-        Self::assemble(top, self.dialect, Some(self), !references_touched)
+            || (keep..resume_at).any(|index| {
+                self.blocks_item(index)
+                    .is_some_and(|meta| meta.refs.is_some())
+            });
+        self.assemble_splice(parsed, keep, resume_at, !references_touched)
     }
 
-    /// Builds the tree from its top-level blocks. With `previous`, the
-    /// reference epoch is inherited from that tree when the index is
-    /// unchanged; with `same_references` its index is known to be unchanged and
-    /// is shared without merging.
+    /// Builds a tree from newly parsed top-level blocks.
     fn assemble(
         top: Vec<TopBlock>,
         dialect: DialectFlags,
         previous: Option<&Self>,
         same_references: bool,
     ) -> Self {
-        let mut starts = Vec::with_capacity(top.len());
-        let mut children = Vec::with_capacity(top.len());
-        let mut blocks = Vec::with_capacity(top.len());
-        let mut offset = 0_usize;
-        for block in top {
-            starts.push(offset);
-            offset += block.green.text_len() as usize;
-            children.push(GreenChild::Node(block.green));
-            blocks.push(BlockMeta {
+        let blocks: SumTree<BlockMeta> = top
+            .into_iter()
+            .map(|block| BlockMeta {
+                green: block.green,
                 clean: block.clean,
                 refs: block.refs,
-            });
-        }
+            })
+            .collect();
+        let children = blocks
+            .iter()
+            .map(|block| GreenChild::Node(Arc::clone(&block.green)))
+            .collect();
+        let green = GreenNode::new_document(children);
+        Self::finish(green, blocks, dialect, previous, same_references)
+    }
+
+    /// Splices only the changed top-level range into the previous trees.
+    fn assemble_splice(
+        &self,
+        parsed: Vec<TopBlock>,
+        keep: usize,
+        resume_at: usize,
+        same_references: bool,
+    ) -> Self {
+        let replacements = parsed
+            .iter()
+            .map(|block| GreenChild::Node(Arc::clone(&block.green)))
+            .collect();
+        let green = GreenNode::splice_document(&self.green, keep..resume_at, replacements);
+        let mut blocks = self.blocks.clone();
+        blocks.splice(
+            BlockIndex(keep)..BlockIndex(resume_at),
+            Bias::Right,
+            parsed.into_iter().map(|block| BlockMeta {
+                green: block.green,
+                clean: block.clean,
+                refs: block.refs,
+            }),
+        );
+        Self::finish(green, blocks, self.dialect, Some(self), same_references)
+    }
+
+    fn finish(
+        green: Arc<GreenNode>,
+        blocks: SumTree<BlockMeta>,
+        dialect: DialectFlags,
+        previous: Option<&Self>,
+        same_references: bool,
+    ) -> Self {
         let (references, reference_epoch) = match previous {
             Some(previous) if same_references => {
                 (Arc::clone(&previous.references), previous.reference_epoch)
@@ -184,15 +246,26 @@ impl SyntaxTree {
             }
         };
         Self {
-            green: GreenNode::new(SyntaxKind::Document, NodeFlags::empty(), children),
-            blocks: blocks.into(),
-            starts: starts.into(),
+            green,
+            blocks,
             references,
             reference_epoch,
             dialect,
             inline_cache: previous
                 .map_or_else(Arc::default, |previous| Arc::clone(&previous.inline_cache)),
+            diagnostic_cache: previous.map_or_else(Arc::default, |previous| {
+                Arc::clone(&previous.diagnostic_cache)
+            }),
         }
+    }
+
+    /// Heap bytes retained by the green CST and its persistent root index.
+    /// The source Rope, block metadata, red views and lazy inline/diagnostic
+    /// caches are deliberately excluded.
+    #[must_use]
+    pub fn green_memory_bytes(&self) -> usize {
+        self.green
+            .retained_bytes(&mut std::collections::HashSet::new())
     }
 
     /// Returns the green `Document` node; its children are the top-level
@@ -265,10 +338,40 @@ impl SyntaxTree {
         self.dialect
     }
 
+    pub(crate) fn diagnostic_cache(&self) -> &DiagnosticCache {
+        &self.diagnostic_cache
+    }
+
+    /// The document's first line ending, found through the persistent root
+    /// summary without walking every block.
+    pub(crate) fn first_line_ending(
+        &self,
+        source: &(impl TextSource + ?Sized),
+    ) -> Option<&'static str> {
+        let offset = BufferOffset::new(self.green.first_line_ending()? as usize);
+        let ending = source.slice(offset..offset + 2);
+        if ending.starts_with("\r\n") {
+            Some("\r\n")
+        } else if ending.starts_with('\r') {
+            Some("\r")
+        } else if ending.starts_with('\n') {
+            Some("\n")
+        } else {
+            None
+        }
+    }
+
+    /// Cache activity for structural/semantic diagnostics. The counters are
+    /// shared with trees derived by [`reparse`](Self::reparse).
+    #[must_use]
+    pub fn diagnostic_cache_stats(&self) -> DiagnosticCacheStats {
+        self.diagnostic_cache.stats()
+    }
+
     /// Returns the number of top-level blocks.
     #[must_use]
     pub fn top_level_count(&self) -> usize {
-        self.blocks.len()
+        self.blocks.summary().count
     }
 
     /// Returns `true` when the top-level block at `index` ends with a lone
@@ -276,18 +379,19 @@ impl SyntaxTree {
     /// byte before the block end, a character boundary because the last token
     /// is a one-byte line ending.
     fn ends_with_cr(&self, index: usize, source: &(impl TextSource + ?Sized)) -> bool {
-        let Some(mut node) = self.child(index) else {
+        let Some(mut node) = self.child(index).cloned() else {
             return false;
         };
         let token = loop {
             match node.children().last() {
-                Some(GreenChild::Node(child)) => node = child,
+                Some(GreenChild::Node(child)) => node = Arc::clone(child),
                 Some(GreenChild::Token(token)) => break *token,
                 None => return false,
             }
         };
-        let end = self.starts.get(index).copied().unwrap_or(0)
-            + self.child(index).map_or(0, |n| n.text_len() as usize);
+        let end = self
+            .top_level_range(index)
+            .map_or(0, |range| range.end.get());
         token.kind == TokenKind::LineEnding
             && token.len == 1
             && end > 0
@@ -296,15 +400,43 @@ impl SyntaxTree {
                 .starts_with('\r')
     }
 
+    fn blocks_item(&self, index: usize) -> Option<&BlockMeta> {
+        let mut cursor = self.blocks.cursor();
+        cursor.seek(&BlockIndex(index), Bias::Right);
+        cursor.item()
+    }
+
+    fn block_start(&self, index: usize) -> Option<usize> {
+        if index >= self.top_level_count() {
+            return None;
+        }
+        let mut cursor = self.blocks.cursor();
+        cursor.seek(&BlockIndex(index), Bias::Right);
+        cursor.item()?;
+        Some(cursor.start().text_len)
+    }
+
+    fn index_at(&self, offset: usize) -> Option<usize> {
+        let mut cursor = self.blocks.cursor();
+        cursor.seek(&BlockOffset(offset), Bias::Right);
+        cursor.item()?;
+        Some(cursor.start().count)
+    }
+
     /// Returns the green node of the top-level block at `index`.
+    #[must_use]
+    pub fn top_level_green(&self, index: usize) -> Option<&Arc<GreenNode>> {
+        self.blocks_item(index).map(|meta| &meta.green)
+    }
+
     fn child(&self, index: usize) -> Option<&Arc<GreenNode>> {
-        self.green.children().get(index)?.as_node()
+        self.top_level_green(index)
     }
 
     /// Returns the byte range of the top-level block at `index`.
     #[must_use]
     pub fn top_level_range(&self, index: usize) -> Option<Range<BufferOffset>> {
-        let start = *self.starts.get(index)?;
+        let start = self.block_start(index)?;
         let len = self.child(index)?.text_len() as usize;
         Some(BufferOffset::new(start)..BufferOffset::new(start + len))
     }
@@ -313,20 +445,20 @@ impl SyntaxTree {
     /// of the document belongs to the last block.
     #[must_use]
     pub fn top_level_index_at(&self, offset: BufferOffset) -> Option<usize> {
-        let index = self
-            .starts
-            .partition_point(|&start| start <= offset.get())
-            .checked_sub(1)?;
-        let range = self.top_level_range(index)?;
-        let at_end = index + 1 == self.blocks.len() && offset == range.end;
-        (offset < range.end || at_end).then_some(index)
+        if self.top_level_count() == 0 || offset.get() > self.green.text_len() as usize {
+            return None;
+        }
+        if offset.get() == self.green.text_len() as usize {
+            return self.top_level_count().checked_sub(1);
+        }
+        self.index_at(offset.get())
     }
 
     /// Returns the red node of the top-level block at `index`.
     #[must_use]
     pub fn top_level_block(&self, index: usize) -> Option<RedNode> {
         let green = Arc::clone(self.child(index)?);
-        let start = *self.starts.get(index)?;
+        let start = self.block_start(index)?;
         Some(
             self.root()
                 .child_node(green, BufferOffset::new(start), index),
@@ -343,8 +475,7 @@ impl SyntaxTree {
 /// Stops a resumed parse at the first clean line aligned with an untouched
 /// old top-level block.
 struct Probe<'a> {
-    starts: &'a [usize],
-    blocks: &'a [BlockMeta],
+    tree: &'a SyntaxTree,
     old_end: usize,
     new_end: usize,
     cursor: usize,
@@ -360,14 +491,17 @@ impl SyncProbe for Probe<'_> {
             return false;
         };
         while self
-            .starts
-            .get(self.cursor)
-            .is_some_and(|&start| start < old_position)
+            .tree
+            .block_start(self.cursor)
+            .is_some_and(|start| start < old_position)
         {
             self.cursor += 1;
         }
-        let aligned = self.starts.get(self.cursor) == Some(&old_position);
-        let clean = self.blocks.get(self.cursor).is_some_and(|meta| meta.clean);
+        let aligned = self.tree.block_start(self.cursor) == Some(old_position);
+        let clean = self
+            .tree
+            .blocks_item(self.cursor)
+            .is_some_and(|meta| meta.clean);
         // Offset 0 is special (byte order mark, frontmatter) on both sides.
         if aligned && clean && position > 0 && old_position > 0 && (!pending_blank || !line_blank) {
             self.synced = Some(self.cursor);

@@ -1,0 +1,107 @@
+//! Sandboxed local link and image diagnostics.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+
+use pica_markdown::DiagnosticCode;
+use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+
+fn open(root: &Path, source: &str) -> (WorkspaceSession, pica_workspace::DocumentId) {
+    std::fs::create_dir_all(root.join("docs/assets")).unwrap();
+    std::fs::write(root.join("docs/note.md"), source).unwrap();
+    std::fs::write(root.join("docs/assets/存在🙂.png"), b"image").unwrap();
+    std::fs::write(root.join("docs/assets/a b.png"), b"image").unwrap();
+    std::fs::write(root.join("index.md"), b"index").unwrap();
+    let mut workspace = WorkspaceSession::open(root, WorkspaceConfig::default()).unwrap();
+    let id = workspace
+        .open_document(&workspace.resolve("docs/note.md").unwrap())
+        .unwrap();
+    (workspace, id)
+}
+
+#[test]
+fn existing_local_targets_and_external_uris_are_quiet() {
+    let source = concat!(
+        "![ok](assets/%E5%AD%98%E5%9C%A8%F0%9F%99%82.png)\n",
+        "![space](<assets/a%20b.png>)\n",
+        "[parent](../index.md#section)\n",
+        "[web](https://example.com/missing) [mail](mailto:a@example.com) [anchor](#x)\n",
+        "[absolute](/not-a-workspace-file) [empty]()\n",
+        "[ref][ok]\n\n[ok]: assets/a%20b.png \"title\"\n",
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (workspace, id) = open(root.path(), source);
+    let set = workspace.diagnostics_with_resources(id);
+    assert!(
+        !set.iter().any(|d| d.code == DiagnosticCode::Vmd203),
+        "{set:?}"
+    );
+}
+
+#[test]
+fn missing_targets_and_workspace_escape_are_reported_without_io_writes() {
+    let source = concat!(
+        "![missing](assets/不存在🙂.png)\n",
+        "[outside](../../outside.md)\n",
+        "[missing ref][bad]\n\n[bad]: assets/missing.md\n",
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (workspace, id) = open(root.path(), source);
+    let snapshot = workspace.analysis_snapshot(id).unwrap();
+    assert_eq!(
+        snapshot.revision(),
+        workspace.document(id).unwrap().revision()
+    );
+    let report = snapshot.check();
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::Vmd203)
+        .collect();
+    assert_eq!(found.len(), 3, "{:?}", report.diagnostics);
+    for diagnostic in found {
+        assert!(diagnostic.span.start >= diagnostic.owning_block.start);
+        assert!(diagnostic.span.end <= diagnostic.owning_block.end);
+        assert!(diagnostic.fixes.is_empty());
+    }
+    assert!(!root.path().join("outside.md").exists());
+}
+
+#[test]
+fn malformed_or_encoded_absolute_targets_are_not_silently_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    let (workspace, id) = open(
+        root.path(),
+        "[absolute](%2Fetc/passwd) [invalid](assets/%ZZ.png)\n",
+    );
+    let set = workspace.diagnostics_with_resources(id);
+    let found: Vec<_> = set
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::Vmd203)
+        .collect();
+    assert_eq!(found.len(), 2, "{set:?}");
+    assert!(found.iter().all(|diagnostic| diagnostic.fixes.is_empty()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_cannot_escape_the_workspace() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    let source = "[secret](assets/link.txt)\n";
+    let (workspace, id) = open(root.path(), source);
+    symlink(
+        outside.path().join("secret.txt"),
+        root.path().join("docs/assets/link.txt"),
+    )
+    .unwrap();
+    let set = workspace.diagnostics_with_resources(id);
+    assert!(
+        set.iter().any(|d| d.code == DiagnosticCode::Vmd203),
+        "{set:?}"
+    );
+}

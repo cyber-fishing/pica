@@ -166,7 +166,7 @@ impl ProblemsPanel {
     /// Creates an empty panel; the workbench points it at the active document.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let ModelEvent::DocumentChanged(id) = event;
+            let (ModelEvent::DocumentChanged(id) | ModelEvent::DiagnosticsChanged(id)) = event;
             if this.doc == Some(*id) {
                 this.recompute(cx);
             }
@@ -221,24 +221,22 @@ impl ProblemsPanel {
 
     /// Recomputes only when the focused document's revision changed.
     pub fn recompute(&mut self, cx: &mut Context<Self>) {
-        let current = {
-            let model = self.model.read(cx);
-            self.doc.and_then(|doc| {
-                model.document(doc).map(|document| {
-                    let revision = document.revision();
-                    let mut diagnostics = model.session().diagnostics(document).as_slice().to_vec();
-                    diagnostics.sort_by(|a, b| {
-                        (a.severity, a.code, a.span.start, a.span.end).cmp(&(
-                            b.severity,
-                            b.code,
-                            b.span.start,
-                            b.span.end,
-                        ))
-                    });
-                    (revision, diagnostics)
-                })
+        let current = self.doc.and_then(|doc| {
+            self.model.update(cx, |model, cx| {
+                let revision = model.document(doc)?.revision();
+                let set = model.diagnostics(doc, cx)?;
+                let mut diagnostics = set.as_slice().to_vec();
+                diagnostics.sort_by(|a, b| {
+                    (a.severity, a.code, a.span.start, a.span.end).cmp(&(
+                        b.severity,
+                        b.code,
+                        b.span.start,
+                        b.span.end,
+                    ))
+                });
+                Some((revision, diagnostics))
             })
-        };
+        });
         let Some((revision, diagnostics)) = current else {
             if self.revision.take().is_some() || !self.rows.is_empty() {
                 self.rows.clear();
@@ -247,7 +245,13 @@ impl ProblemsPanel {
             }
             return;
         };
-        if self.revision == Some(revision) {
+        if self.revision == Some(revision)
+            && self
+                .rows
+                .iter()
+                .map(|row| &row.diagnostic)
+                .eq(diagnostics.iter())
+        {
             return;
         }
         self.rows = diagnostics

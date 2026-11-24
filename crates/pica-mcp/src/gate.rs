@@ -112,9 +112,10 @@ impl DocGate<'_> {
         self.workspace.document(id).ok_or_else(missing_document)
     }
 
-    /// Structural, semantic, and workspace-configured lint diagnostics.
+    /// Structural, semantic, embedded-language, resource and configured lint diagnostics.
     pub(crate) fn diagnostics(&self, id: DocumentId) -> Result<DiagnosticSet, ToolFailure> {
-        Ok(self.workspace.diagnostics(self.session(id)?))
+        self.session(id)?;
+        Ok(self.workspace.diagnostics_with_resources(id))
     }
 
     /// The edits as a proposal action on `opened`, after checking that they

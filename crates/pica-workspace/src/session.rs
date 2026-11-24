@@ -116,6 +116,9 @@ impl WorkspaceSession {
     }
 
     /// Structural/semantic diagnostics and this workspace's configured lints.
+    /// Embedded-language parsing and file-system checks belong to
+    /// [`WorkspaceSession::analysis_snapshot`], so this pure function can run
+    /// on a UI foreground thread.
     #[must_use]
     pub fn diagnostics(&self, document: &DocumentSession) -> DiagnosticSet {
         diagnostics_with_lints(document.syntax(), document.text(), &self.lint)
