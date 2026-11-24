@@ -1,0 +1,166 @@
+//! `insert_link` and `paste`.
+
+mod commands_support;
+
+use commands_support::{check, check_none, commit_and_check_undo, open};
+use pica_buffer::UndoPolicy;
+use pica_editor::commands::{insert_link, paste};
+use pica_editor::{DocumentSession, PaneState};
+
+type Tx = Option<pica_buffer::Transaction>;
+
+fn link(url: &'static str) -> impl Fn(&DocumentSession, &PaneState) -> Tx {
+    move |session, pane| insert_link(session, pane, url)
+}
+
+fn pasting(text: &'static str) -> impl Fn(&DocumentSession, &PaneState) -> Tx {
+    move |session, pane| paste(session, pane, text)
+}
+
+#[test]
+fn a_selection_becomes_link_text() {
+    check("a «b» c", "a [«b»](https://x.y) c", link("https://x.y"));
+    check("a |b", "a [|](https://x.y)b", link("https://x.y"));
+    check("a |", "a [|](https://x.y)", link("https://x.y"));
+    check("# «T»", "# [«T»](https://x.y)", link("https://x.y"));
+    check(
+        "> - «你好 🙂»",
+        "> - [«你好 🙂»](https://x.y)",
+        link("https://x.y"),
+    );
+    check("«a\nb»", "[«a\nb»](https://x.y)", link("https://x.y"));
+    check("«![a](i.png)»", "[«![a](i.png)»](u)", link("u"));
+    check("x «y `z` w»", "x [«y `z` w»](u)", link("u"));
+    check("«`a`»", "[«`a`»](u)", link("u"));
+    check("«a\\]b»", "[«a\\]b»](u)", link("u"));
+    check("«[a]»", "[«[a]»](u)", link("u"));
+}
+
+#[test]
+fn destinations_are_escaped() {
+    check("«b»", "[«b»](<a b.md>)", link("a b.md"));
+    check("«b»", "[«b»](https://x/a(b))", link("https://x/a(b)"));
+    check("«b»", "[«b»](<https://x/a(b>)", link("https://x/a(b"));
+    check("«b»", "[«b»](<https://x/a)b>)", link("https://x/a)b"));
+    check("«b»", "[«b»](<a\\<b\\>c.md>)", link("a<b>c.md"));
+    check("«b»", "[«b»](a\\\\b)", link("a\\b"));
+    check("«b»", "[«b»](https://x.y/你好)", link("https://x.y/你好"));
+    check("«b»", "[«b»](https://x.y)", link("  https://x.y  "));
+}
+
+#[test]
+fn only_allowlisted_or_relative_urls_are_accepted() {
+    for url in [
+        "https://x.y",
+        "HTTP://x.y",
+        "mailto:a@b.c",
+        "tel:+123",
+        "docs/a.md",
+        "./a.md",
+        "../a",
+        "#section",
+        "a.md#x",
+        "/abs/path",
+        "?q=1",
+    ] {
+        let editor = open("«b»", false);
+        assert!(
+            insert_link(&editor.session, editor.pane_state(), url).is_some(),
+            "{url}"
+        );
+    }
+    for url in [
+        "javascript:alert(1)",
+        "JaVaScRiPt:x",
+        "data:text/html,x",
+        "file:///etc/passwd",
+        "ftp://x",
+        "vbscript:x",
+        "C:\\dir",
+        "",
+        "   ",
+        "a\nb",
+        "a\tb",
+        "x\u{0}y",
+    ] {
+        let editor = open("«b»", false);
+        assert!(
+            insert_link(&editor.session, editor.pane_state(), url).is_none(),
+            "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn links_are_refused_where_they_would_break() {
+    let l = link("u");
+    check_none("«a\n\nb»", &l);
+    check_none("a|b|c", &l);
+    check_none("[«a»](x)", &l);
+    check_none("[a|](x)", &l);
+    check_none("«[a](x)»", &l);
+    check_none("«a [b](x) c»", &l);
+    check_none("«a [b»](x)", &l);
+    check_none("`«a»`", &l);
+    check_none("«x `y» z`", &l);
+    check_none("$«a»$", &l);
+    check_none("<https://x.y/«z»>", &l);
+    check_none("«a]b»", &l);
+    check_none("«[a»", &l);
+    check_none("```\n«x»\n```\n", &l);
+    check_none("«a» ⟦b⟧", &l);
+}
+
+#[test]
+fn paste_inserts_text_with_the_lines_ending() {
+    check("a|b", "aXY|b", pasting("XY"));
+    check("a|", "ax\ny\nz\nw|", pasting("x\ny\r\nz\rw"));
+    check("a|b|c", "aX|bX|c", pasting("X"));
+    check("a«b»c", "aX|c", pasting("X"));
+    check("- a|", "- a你好\n🙂|", pasting("你好\r\n🙂"));
+    check("> a|", "> a\n\n|", pasting("\n\n"));
+    check_none("a|", pasting(""));
+}
+
+#[test]
+fn pasting_a_url_over_a_selection_makes_a_link() {
+    check("a «b» c", "a [«b»](https://x.y) c", pasting("https://x.y"));
+    check(
+        "a «b» c",
+        "a [«b»](https://x.y/z?q=1) c",
+        pasting("https://x.y/z?q=1\n"),
+    );
+    check("«b»", "[«b»](mailto:a@b.c)", pasting("mailto:a@b.c"));
+    check(
+        "«你好»",
+        "[«你好»](https://x.y/你好)",
+        pasting("https://x.y/你好"),
+    );
+}
+
+#[test]
+fn pasting_other_text_replaces_the_selection() {
+    check("a «b» c", "a javascript:x| c", pasting("javascript:x"));
+    check("a «b» c", "a https://x.y z| c", pasting("https://x.y z"));
+    check("a «b» c", "a docs/a.md| c", pasting("docs/a.md"));
+    check("a |b", "a https://x.y|b", pasting("https://x.y"));
+    check(
+        "a|b|c",
+        "ahttps://x.y|bhttps://x.y|c",
+        pasting("https://x.y"),
+    );
+    // The link does not apply inside a code span, so the text is pasted.
+    check("`a «b» c`", "`a https://x.y| c`", pasting("https://x.y"));
+}
+
+#[test]
+fn paste_and_link_start_a_new_undo_step_and_freeze_during_composition() {
+    let editor = open("a «b»", false);
+    let transaction = paste(&editor.session, editor.pane_state(), "https://x.y").unwrap();
+    assert_eq!(transaction.undo_policy, UndoPolicy::Boundary);
+    check_none("a ⟦b⟧|", pasting("x"));
+    check_none("a «b»⟦c⟧", pasting("https://x.y"));
+    let mut editor = open("«b»", true);
+    let transaction = insert_link(&editor.session, editor.pane_state(), "u").unwrap();
+    commit_and_check_undo(&mut editor, &transaction);
+}
