@@ -21,6 +21,7 @@ pica-mcp = { path = "crates/pica-mcp" }
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
+html5ever = "0.40"
 ignore = "0.4"
 proptest = "1"
 regex = "1"
