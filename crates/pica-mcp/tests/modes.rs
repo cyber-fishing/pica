@@ -46,9 +46,35 @@ fn read_only_rejects_every_write_tool() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     writers.sort_unstable();
-    assert_eq!(writers, ["doc_apply_edits", "doc_create", "doc_rename"]);
+    assert_eq!(
+        writers,
+        [
+            "doc_apply_edits",
+            "doc_apply_quickfix",
+            "doc_create",
+            "doc_edit_section",
+            "doc_edit_table",
+            "doc_rename"
+        ]
+    );
 
-    for (name, args) in write_calls() {
+    let mut calls = write_calls();
+    calls.push((
+        "doc_edit_section",
+        json!({ "path": "a.md", "expected_revision": 0, "section_slug": "x",
+                "mode": "append", "markdown": "t" }),
+    ));
+    calls.push((
+        "doc_apply_quickfix",
+        json!({ "path": "a.md", "expected_revision": 0, "diagnostic_code": "VMD001",
+                "span": { "start": 0, "end": 1 }, "action_kind": "close_fence_at_end" }),
+    ));
+    calls.push((
+        "doc_edit_table",
+        json!({ "path": "a.md", "expected_revision": 0, "table_index": 0,
+                "op": { "type": "delete_row", "row": 1 } }),
+    ));
+    for (name, args) in calls {
         let reply = f.fail(name, args);
         assert_eq!(reply.code(), "WRITE_FORBIDDEN", "{name}");
     }

@@ -124,4 +124,24 @@ impl Fixture {
             .as_u64()
             .unwrap()
     }
+
+    /// Undoes the last step of an open document once and returns its text;
+    /// the history must hold nothing further.
+    pub fn undo(&mut self, name: &str) -> String {
+        let workspace = self.server.workspace_mut();
+        let path = workspace.resolve(name).unwrap();
+        let id = workspace.find_open(&path).unwrap();
+        let document = workspace.document_mut(id).unwrap();
+        assert!(document.undo(None).unwrap().is_some(), "nothing to undo");
+        assert!(!document.can_undo(), "the edit was more than one undo step");
+        document.text().to_string()
+    }
+
+    /// The text of an open document.
+    pub fn text(&mut self, name: &str) -> String {
+        self.ok("doc_read", serde_json::json!({ "path": name }))["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
 }

@@ -236,16 +236,13 @@ fn resources_list_templates_and_read() {
     }
 
     let templates = f.rpc("resources/templates/list", json!({}));
-    let template = &templates["result"]["resourceTemplates"][0];
-    assert_eq!(template["uriTemplate"], "pica://doc/{path}");
+    let listed = templates["result"]["resourceTemplates"].as_array().unwrap();
+    let template = listed
+        .iter()
+        .find(|t| t["uriTemplate"] == "pica://doc/{path}")
+        .unwrap();
     assert_eq!(template["mimeType"], "text/markdown");
-    assert_eq!(
-        templates["result"]["resourceTemplates"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(listed.len(), 2);
 
     let tree = f.rpc("resources/read", json!({ "uri": "pica://workspace/tree" }));
     let content = &tree["result"]["contents"][0];

@@ -186,7 +186,12 @@ fn every_tool_declares_a_closed_object_schema() {
             "doc_read",
             "doc_apply_edits",
             "doc_create",
-            "doc_rename"
+            "doc_rename",
+            "doc_outline",
+            "doc_edit_section",
+            "doc_diagnostics",
+            "doc_apply_quickfix",
+            "doc_edit_table"
         ]
     );
     for tool in tools {
@@ -196,6 +201,76 @@ fn every_tool_declares_a_closed_object_schema() {
         assert!(schema["properties"].is_object());
         assert!(schema["required"].is_array());
         assert_eq!(schema["additionalProperties"], false);
+    }
+}
+
+/// Every object schema reachable from `value` is closed.
+fn assert_all_objects_closed(value: &Value, at: &str) {
+    match value {
+        Value::Object(map) => {
+            if map.get("type") == Some(&json!("object")) {
+                assert_eq!(map.get("additionalProperties"), Some(&json!(false)), "{at}");
+            }
+            for (key, child) in map {
+                assert_all_objects_closed(child, &format!("{at}/{key}"));
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter().enumerate() {
+                assert_all_objects_closed(child, &format!("{at}/{index}"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn nested_schemas_of_the_semantic_tools_are_closed() {
+    let mut fixture = fixture(WriteMode::ReviewRequired, &[]);
+    let listed = fixture.rpc("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    for tool in tools {
+        assert_all_objects_closed(&tool["inputSchema"], tool["name"].as_str().unwrap());
+    }
+    let table = tools
+        .iter()
+        .find(|tool| tool["name"] == "doc_edit_table")
+        .unwrap();
+    let variants = table["inputSchema"]["properties"]["op"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let kinds: Vec<&str> = variants
+        .iter()
+        .map(|variant| variant["properties"]["type"]["const"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "set_cell",
+            "insert_row",
+            "delete_row",
+            "insert_column",
+            "delete_column",
+            "set_alignment"
+        ]
+    );
+    for variant in variants {
+        assert!(
+            variant["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("type"))
+        );
+    }
+    for name in ["doc_edit_section", "doc_apply_quickfix", "doc_edit_table"] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert!(
+            tool["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("expected_revision")),
+            "{name}"
+        );
     }
 }
 
