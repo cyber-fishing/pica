@@ -45,7 +45,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 
 1. **单一文本真相**：不可变 `Rope` 是编辑器唯一的持久化与运行时真相，系统不维护第二份独立可变文档树；`DocumentSession` 与窗格级 `PaneState` 分离，单实例 `DocumentRegistry` 保证同文件全局共享且多窗格选区实时偏移同步。
 2. **单一语法事实**：全系统只有 `pica-markdown` 一套统一前端，同时驱动渲染编辑、源码高亮、块级与文档级诊断、工作区知识索引、统一 Pandoc 导出及 MCP 语义工具，禁止多套解析器并存。
-3. **极简两套坐标**：核心层只存在 `BufferOffset`（UTF-8 字节偏移）与 `DisplayPoint`（视觉投影坐标）；UTF-16 严格限制在 OS IME 边界并通过 `Rope` 摘要 $O(\log N)$ 换算。
+3. **极简两套坐标**：核心层只存在 `BufferOffset`（UTF-8 字节偏移）与 `DisplayPoint`（视觉投影坐标）；UTF-16 严格限制在 OS IME 边界并通过 `Rope` 摘要 `O(log N)` 换算。
 4. **全程无损与安全持久化**：一切合法 Markdown 都按 CST 规则原生渲染或原样展示，完整保留原始换行、空白与定界符；通过原子写入落盘 `Rope` 并结合外部变更监听与崩溃恢复保障文件安全。
 5. **正文直绘与精确脏位**：正文视口通过单一 `EditorCanvasElement` 绕过 Taffy 直绘，配合 `DirtyFlags`、`BlockLayoutCache`、`HeightSumTree` + `ScrollAnchor` 补偿与全异步子渲染，确保 120fps 与零跳屏。
 6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。

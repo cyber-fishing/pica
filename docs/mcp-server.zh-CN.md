@@ -101,7 +101,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_apply_edits` | `path`, `expected_revision`, `edits: [{ range, replacement }]` | 多处字节/行列替换合并为单次原子 `Transaction` |
 | `doc_edit_section` | `path`, `expected_revision`, `section_slug`, `mode(replace\|append\|prepend\|insert_after)`, `markdown` | 由 CST 精确定位标题章节边界（含子标题范围），避免行号错位 |
 | `doc_update_frontmatter` | `path`, `expected_revision`, `patch` / `remove_keys` | 精确更新/创建 YAML/TOML Frontmatter 键值，保持正文零改动 |
-| `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义 `\|` 与 `<br>`，绝不破坏表格对齐 |
+| `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义管道符与 `<br>`，绝不破坏表格对齐 |
 | `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列） |
 | `doc_create` | `path`, `content`, `overwrite=false` | 在工作区内新建 Markdown 文档并原子落盘 |
 | `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并可选基于 `WorkspaceIndex` 批量原子更新引用链接 |

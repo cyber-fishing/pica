@@ -35,7 +35,7 @@
 | 修改范围 | 必须验证 |
 | --- | --- |
 | `pica-buffer`（`Rope` / `BufferMetadata` / `Transaction` / Undo） | UTF-8/UTF-16/行号摘要一致性、BOM/CRLF/Emoji/Grapheme 边界、CoW Undo/Redo 与 `saved_revision` |
-| `pica-markdown`（Lexer / CST / Slug / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、表格内 `` `a\|b` ``、Heading Slug、增量 vs 全量同构 Fuzz |
+| `pica-markdown`（Lexer / CST / Slug / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、GFM §4.10 表格转义、Heading Slug、增量 vs 全量同构 Fuzz |
 | 诊断与 QuickFix | 块级隔离无级联、未闭合围栏/公式/Frontmatter 的自动配对与三种 QuickFix、正常文本（如 `$100`）零误报、i18n 结构化参数 |
 | `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、多窗格选区偏移同步、嵌套容器与表格命令、跨折叠查找与原子批量替换 |
 | `pica-workspace`（工作区 / 文件树 / 全局搜索 / 双链） | `DocumentRegistry` 规范化路径去重、`.gitignore` 过滤、全局搜索内存优先、重命名更新相对链接 |
@@ -59,6 +59,7 @@
 ## 7. PR 要求
 
 PR 描述应包含：
+
 1. 改动背景与对应里程碑（M1–M5）；
 2. 涉及 crate 与模块边界说明；
 3. 对增量同构、坐标映射、无损保存或诊断策略的影响；

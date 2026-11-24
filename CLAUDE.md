@@ -19,7 +19,7 @@ Read these before designing or implementing any crate:
 ## Non-negotiable architectural invariants
 
 1. **Single source of truth (`Rope`) & single-instance sharing**: The immutable Copy-on-Write `Rope` buffer is the sole persistent and runtime text truth. Saving writes `Rope` bytes atomically (preserving CRLF/LF and untouched formatting). `DocumentRegistry` ensures the same canonical file shares one `DocumentSession`; every committed `Transaction` broadcasts its `Vec<TextEdit>` to adjust selections/anchors across all attached `PaneState`s, and `dirty` is derived from `saved_revision`.
-2. **Two core coordinate spaces**: Use strong newtypes `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint` (post-`DisplayMap` projection). Never pass raw `usize` across layers. UTF-16 exists **only** at the OS/GPUI `EntityInputHandler` boundary via `Rope`'s $O(\log N)$ UTF-16 summary.
+2. **Two core coordinate spaces**: Use strong newtypes `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint` (post-`DisplayMap` projection). Never pass raw `usize` across layers. UTF-16 exists **only** at the OS/GPUI `EntityInputHandler` boundary via `Rope`'s `O(log N)` UTF-16 summary.
 3. **One parser across the whole product (`pica-markdown`)**: Live WYSIWYG, source mode, structural editing commands, diagnostics, workspace outline/backlinks, Pandoc JSON AST export (for all file formats: HTML, PDF, DOCX, EPUB, etc.), and `pica-mcp` must all consume the same incremental lossless Green/Red CST. Never add a second Markdown parser or regex preprocessor; Pandoc only receives JSON AST via `--from=json` and never parses Markdown.
 4. **Incremental equivalence**: Incremental CST reparsing must produce a Green Tree, `ReferenceIndex`, and `DiagnosticSet` 100% identical to a full reparse from scratch. Verify with property-based random-edit fuzzing.
 5. **Unclosed fence/math contract**: Combine **container-aware auto-closing pair transactions** (frozen during IME composition, with guardrails against duplicate closing fences) on input with **strict spec parsing + single non-cascading `VMD001`/`VMD002` diagnostic + multi-strategy QuickFix `CodeAction`s** when malformed. Never mutate standard grammar rules to hide errors.
@@ -30,6 +30,7 @@ Read these before designing or implementing any crate:
 ## Implementation order
 
 Follow the milestones in `docs/architecture.zh-CN.md` §14:
+
 - **M1**: `pica-buffer` + `pica-markdown`
 - **M2**: `pica-editor` + `pica-workspace` (headless state, commands, `DisplayMap`, `HeightSumTree`, folder workspace, cross-file search, backlink index, benchmarks)
 - **M3**: `pica-export` + `pica-mcp` (CST → Pandoc JSON AST export; Headless MCP server & tools)

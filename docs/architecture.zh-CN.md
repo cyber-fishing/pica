@@ -106,13 +106,15 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - `first_line_len` / `last_line_len` / `max_line_len`。
 
 `BufferMetadata` 记录打开文件时探测到的元信息：
+
 - **编码与 BOM**：默认 UTF-8，探测并记录是否含 UTF-8 BOM；遇到非法 UTF-8 字节序列时以明确错误或只读提示拦截，绝不静默丢字；
 - **原生行尾风格**：探测文件主行尾（`Lf` / `Crlf`），所有结构化命令插入新行时自动遵循文档原生行尾；
 - **边界步进**：内部存储使用 UTF-8 字节边界，用户级光标步进与选词严格遵循 **UAX #29 Extended Grapheme Cluster**（完整保护复合 Emoji、变音组合字符、CJK 与藏文等复杂脚本）及中英文混排词边界。
 
 核心复杂度保证：
-- 插入、删除、切片、行号↔字节互转、UTF-8↔UTF-16 互转全部 **$O(\log N)$**；
-- 克隆任意历史版本是 **$O(1)$ 的 `Arc` 指针复制**。
+
+- 插入、删除、切片、行号↔字节互转、UTF-8↔UTF-16 互转全部 **`O(log N)`**；
+- 克隆任意历史版本是 **`O(1)` 的 `Arc` 指针复制**。
 
 ### 4.2 `Transaction` 与纯函数命令层
 
@@ -151,7 +153,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 详细设计见 [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)。架构级核心约束如下：
 
 1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
-2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 $O(1)$ 复用其余全部子树。
+2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 `O(1)` 复用其余全部子树。
 3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存，打开 10 MB 文件只解析视口内可见块。
 4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
@@ -167,8 +169,8 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 | `DisplayPoint` / `DisplayOffset` | `struct DisplayOffset(usize)` | 经 `DisplayMap` 折叠/替换/软折行后的视觉坐标 | 文本排版、命中测试、光标与选区绘制 |
 
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
-- **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 $O(\log N)$ UTF-16 摘要即时转换，核心层永不出现 UTF-16。
-- **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **$O(\log K)$**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
+- **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 `O(log N)` UTF-16 摘要即时转换，核心层永不出现 UTF-16。
+- **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **`O(log K)`**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
@@ -204,7 +206,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 - **2D Pipe Table Island**：
   - `DisplayMap` 将整张 `Table` CST 节点的 `Range<BufferOffset>` 投影为一个视口内挂载的 2D 表格视图；
   - 每个单元格直接绑定其 CST `TableCell` 的 `Range<BufferOffset>`，**不维护独立的 `TableData` 副本**；
-  - 表格列切分严格遵循 CST（行内代码 `` `a|b` `` 中的 `|` 不会被误切为列边界）；单元格内输入字面 `|` 自动转义为 `\|`，粘贴多行文本自动转为 `<br>`；
+  - 表格列切分严格遵循 GFM §4.10（块级按未转义 `|` 切分单元格，并将单元格内的 `\|`（含行内代码中）解转义为字面 `|` 后再做行内解析）；用户在 2D 表格视图中键入字面 `|` 时，由命令层自动在 `Rope` 中写入 `\|`，粘贴多行文本自动转为 `<br>`；
   - 列数不齐的表格（伴随 `VMD104` 警告）按最大列数安全补齐视觉占位格，绝不崩溃或截断数据；
   - 当光标位于 `Table` CST 节点内时，`TableNavPolicy` 接管 `Tab`/`Shift+Tab`/`Up`/`Down` 按单元格与列对齐导航；跨表格内外的框选自动退化为线性 `BufferOffset` 范围高亮，复制与删除精确作用于 `Rope`；增删/对齐行列通过纯函数 `table_rewrite(&Rope, &RedCst, op) -> Transaction` 完成。
 - **块级公式（`$$...$$`）与 Mermaid**：未聚焦时渲染缓存的原生 SVG（`ratex-svg` / `mermaid-rs-renderer`）；聚焦时以“源码编辑区 + 实时预览”形态展开，直接编辑 `Rope` 中对应源码区间。
@@ -242,7 +244,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 - Taffy Flexbox **仅负责外围窗口壳**（标题栏、侧边栏、状态栏、查找栏、浮动 Popover）；
 - **整个文档正文视口是一个单一自定义 `gpui::Element`（`EditorCanvasElement`）**，彻底绕过文档正文的 Taffy 节点树开销：
-  1. **`request_layout`（$O(1)$）**：仅向 Taffy 申请 1 个 `size_full()` 区域；
+  1. **`request_layout`（`O(1)`）**：仅向 Taffy 申请 1 个 `size_full()` 区域；
   2. **`prepaint`（仅处理视口）**：查 `HeightSumTree` 定位可见 + overdraw 区间 `[first..last]`（约 20–50 项），从 `BlockLayoutCache` 取出或计算 `Arc<BlockLayout>`，回填实测高度并执行锚点补偿，产出不可变 `VisibleFrameSnapshot`（含选中区 quad、IME 下划线、光标 quad 与命中几何）；
   3. **`paint`（按 GPU 合批顺序绘制）**：在 `window.with_content_mask(viewport)` 内按图元类型分批提交以最小化 draw call 切换：
      1. 块背景、Callout 卡片、代码块底色、引用竖条、表格网格线（`paint_quad`）；
@@ -273,16 +275,16 @@ bitflags! {
 
 - **光标闪烁（2Hz）**：走 `CARET_ONLY`，直接复用 `VisibleFrameSnapshot`，单帧耗时 **< 0.1 ms**；
 - **鼠标移动 / Hover**：在 `VisibleFrameSnapshot` 上二分定位块 + `WrappedLine::closest_index_for_position`，仅在命中的交互目标变化时才触发 `OVERLAY_ONLY` 重绘；
-- **单键输入**：走 `LOCAL_EDIT`，只重新 shape 1 个发生变化的 `GreenNode` 并更新 `HeightSumTree` 1 个叶子（$O(\log N)$），屏幕上其余 ~30 块 100% 命中缓存。
+- **单键输入**：走 `LOCAL_EDIT`，只重新 shape 1 个发生变化的 `GreenNode` 并更新 `HeightSumTree` 1 个叶子（`O(log N)`），屏幕上其余 ~30 块 100% 命中缓存。
 
 ### 8.3 `HeightSumTree` 与视口锚点补偿（Scroll Anchoring）
 
 为解决变高虚拟列表在滚动和异步加载时的跳屏问题，采用两级高度 + 锚点补偿：
 
-1. **两级高度与 $O(\log N)$ `HeightSumTree`**：
+1. **两级高度与 `O(log N)` `HeightSumTree`**：
    - 渲染态以顶层视觉块为节点，源码态以逻辑行/行块为节点；每节点记录 `(height_px, state: Estimated | Measured | Stale, width_epoch)`；
    - 未进视口项采用极廉价的宽度感知高度估算（基于 `content_width` 与块类型边距，**绝不调用 `shape_text`**）；进视口布局后回填精确 `Measured` 高度；
-   - `scroll_y → 首个可见项` 与文档总高查询均为 **$O(\log N)$**。
+   - `scroll_y → 首个可见项` 与文档总高查询均为 **`O(log N)`**。
 2. **锚点补偿（`ScrollAnchor`）**：
    - 维护当前阅读锚点 `ScrollAnchor { buffer_offset, viewport_offset_y }`（视口顶部第一条可见内容距视口顶边的像素偏移）；
    - 当任何位于锚点**上方**的项因首次实测、异步图片/公式到达或宽度变化产生高度差 `Δh` 时，同步修正 `scroll_y += Δh`，确保用户视线聚焦行在屏幕上的像素位置**纹丝不动**。
@@ -290,7 +292,7 @@ bitflags! {
 ### 8.4 窗口缩放、超长单行防护与异步子渲染
 
 - **窗口缩放（Resize）视口优先策略**：
-  - 正文栏宽变化时仅将全局 `width_epoch += 1`（$O(1)$），不遍历全文档；
+  - 正文栏宽变化时仅将全局 `width_epoch += 1`（`O(1)`），不遍历全文档；
   - 当前帧只对视口内的 ~20–50 项按新宽度重新 `shape_text` 并通过 `ScrollAnchor` 锁死当前阅读行，保证拖拽窗口 120fps 跟手；
   - 离屏项在滚入视口时（或空闲帧时间片内按批）根据最新 `width_epoch` 惰性重估高度。
 - **超长单行硬防护（Anti-Stall Guard）**：
@@ -356,9 +358,11 @@ pub struct BlockLayoutKey {
 
 1. **输入期：容器感知的自动配对补全（Command Layer）**
    - 当光标位于块首（允许 0–3 空格，自动识别并继承外层 `> ` / 列表缩进前缀），不在已有代码块或公式块内部，且不处于 IME 组合态时，键入 ```` ```[lang] ````、`~~~[lang]` 或 `$$` 后按 `Enter`，通过单次原子 `Transaction` 插入：
+
      ```text
      \n<container_prefix>\n<container_prefix><closing_fence>
      ```
+
      并将光标置于中间行内容起点。
    - **防误补护栏**：若同容器下方已存在孤立的匹配闭合围栏（例如用户在已有代码上方补开围栏），则抑制自动补全，避免产生多余围栏。
    - **退格清理**：在刚自动生成的空围栏内直接按 `Backspace` 时，连带清理自动插入的空闭合行。
@@ -373,6 +377,7 @@ pub struct BlockLayoutKey {
 ### 9.3 三种呈现与对外接口
 
 所有诊断经统一的 `DisplayMap::buffer_range_to_display_range` 投影：
+
 - **未聚焦 WYSIWYG**：按顶层块聚合，仅显示 1 个克制摘要角标（数量 + 最高级别），点击展开详情或跳转到对应位置；未闭合围栏/公式块额外在块头提供主 QuickFix 按钮。
 - **聚焦编辑态**：在当前块精确范围画波浪线并提供提示与一键 QuickFix。
 - **源码模式**：在原始 `BufferOffset` 精确范围画波浪线，行号槽显示级别指示。
@@ -467,6 +472,7 @@ pica/
 ```
 
 **依赖禁令（由编译器强制保证）**：
+
 - `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-cli` **严禁依赖 `gpui`**；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
 - 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
@@ -480,13 +486,14 @@ pica/
 | 指标 | 目标 | 架构保障 |
 | --- | --- | --- |
 | 打开 10 MB / 10 万行 Markdown | < 100 ms 首屏可交互 | 增量块扫描 + 懒加载行内 CST + `HeightSumTree` 估算 |
-| 大文档单次按键延迟（渲染/源码） | < 1 ms 核心更新 | $O(\log N)$ `Rope` 编辑 + 局部块重解析 + `LOCAL_EDIT` 单块失效 |
+| 大文档单次按键延迟（渲染/源码） | < 1 ms 核心更新 | `O(log N)` `Rope` 编辑 + 局部块重解析 + `LOCAL_EDIT` 单块失效 |
 | 渲染/源码模式切换 | < 5 ms（0 重解析） | 仅切换 `PaneState` 的 `ProjectionPolicy` |
 | 滚动、拖窗缩放与光标闪烁 | 稳定 120 fps（光标帧 < 0.1 ms） | `EditorCanvasElement` 直绘 + `DirtyFlags` + `BlockLayoutCache` + `ScrollAnchor` |
 | 超长单行（如 100 KB base64/JSON） | 帧率不跌落 | 渲染态折叠占位 + 源码/代码块 Visual Wrap Chunks 分片 + 跳过超长行高亮 |
 | 内存占用 | Token/CST ≤ 4 B/char | Span-based Lexer + `GreenNode` 结构共享 |
 
 **可观测性与防回归基线**：
+
 - 内置零外发、可开关的本地 `tracing` 性能探针与开发者帧耗时统计；
 - 全局 Panic Hook 在异常崩溃时落盘本地诊断日志并确保崩溃恢复草稿完整；
 - 仓库内建立固定合成压测套件（10 MB 文档、500 张表格、100 KB 单行、50 层嵌套容器、高密度中英混排+Emoji）进入 `cargo bench`，持续监控性能退化。

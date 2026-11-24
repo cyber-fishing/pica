@@ -24,7 +24,7 @@ Markdown 在 Pica 中同时服务于：
 
 1. **唯一事实来源**：全系统只有 `pica-markdown` 判定 Markdown 语义；下游（UI 投影、编辑命令、导出）只消费 CST，不得重新扫描猜测语法。
 2. **Span 无损可恢复**：叶子 token 完整覆盖输入全文，拼接所有叶子区间必须逐字节还原原始源码（含 CRLF、Tab、空白与未闭合标记）。
-3. **Green/Red 分离**：底层 Green Tree 不可变、只存相对字节长度并通过 `Arc` 结构共享；Red Tree 按需构造父指针与绝对 `BufferOffset`，天然支持 $O(1)$ 增量复用。
+3. **Green/Red 分离**：底层 Green Tree 不可变、只存相对字节长度并通过 `Arc` 结构共享；Red Tree 按需构造父指针与绝对 `BufferOffset`，天然支持 `O(1)` 增量复用。
 4. **增量与全量 100% 同构**：增量重解析产出的 CST、引用表与诊断，必须与对修改后全文重新解析的结果完全一致。
 5. **标准优先、方言正交**：CommonMark 0.31.2 为严格基线；GFM 与 Pica 扩展通过 `DialectFlags` 显式开关，关闭扩展时不得改变任何 CommonMark 官方案例语义。
 6. **诊断与语义分离**：严格诊断与 QuickFix 是挂在不可变 CST 之上的纯查询通道，绝不为迁就提示或防报错而篡改标准语法树。
@@ -55,7 +55,7 @@ pub struct DialectFlags {
 完整覆盖：Tab 与 4 列虚拟缩进、反斜杠转义、HTML 实体与数字字符引用、Thematic Break、ATX/Setext Heading、Indented/Fenced Code Block、HTML Block（全部 7 类规则）、Link Reference Definition、Paragraph、Blank Line、BlockQuote、Tight/Loose List 与 ListItem、Lazy Continuation、Code Span、Emphasis/Strong（完整 Unicode flanking 与 3 的倍数规则）、Link/Image 优先级与括号嵌套、Autolink、Raw HTML、Hard/Soft Break。
 
 ### 3.2 GFM 层
-在块容器栈与行内栈中作为一等规则扩展：Pipe Table（含表头、对齐分隔行、单元格边界；单元格切分严格保护转义 `\|` 与行内代码 `` `a|b` `` 内的管道符）、Task List（`[ ]`/`[x]`/`[X]`）、Strikethrough（`~`/`~~`）、GFM Autolink 扩展。
+在块容器栈与行内栈中作为一等规则扩展：Pipe Table（严格遵循 GFM §4.10：块级阶段先按未转义 `|` 切分单元格，并将单元格内的 `\|`（包括行内代码中）解转义为字面 `|` 后再执行行内解析）、Task List（`[ ]`/`[x]`/`[X]`）、Strikethrough（`~`/`~~`）、GFM Autolink 扩展。
 
 ### 3.3 Pica 层
 - **Frontmatter**：仅在文档起始位置（偏移 `0`，允许跳过 UTF-8 BOM）匹配独占一行的 `---`（YAML）或 `+++`（TOML）作为开围栏并向后匹配同符闭合行，防止元数据被误判为 Setext H2 标题或分割线；关闭扩展时按严格 CommonMark 规则解析。
@@ -115,6 +115,7 @@ pub struct GreenToken {
 ```
 
 **关键不变量**：
+
 1. 词法分析器不复制文本字符串，仅记录 `kind` 与 `len`（8 字节/Token）；
 2. 任意切分不得拆散 UTF-8 多字节字符或 Unicode scalar；
 3. CRLF 作为单个 `LineEnding` token（`len = 2`）完整保留；
@@ -137,10 +138,11 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 **增量重解析算法（保证与全量解析 100% 同构）**：
 
 当 `Rope` 在字节区间 `[edit_start, edit_end)` 发生替换（净长度变化 `delta`）时：
-1. **前缀复用**：在旧树的顶层子节点中定位覆盖 `edit_start` 的顶层块索引 `k`，向前退 1 个非空顶层块（`start_idx = prev_nonblank(k)`，用于覆盖 Setext 下划线影响前一段、空白行影响前一个列表 Tight/Loose 或列表合并等回溯场景）。`0..start_idx` 的顶层 `Arc<GreenNode>` **直接 $O(1)$ 复用**。
+
+1. **前缀复用**：在旧树的顶层子节点中定位覆盖 `edit_start` 的顶层块索引 `k`，向前退 1 个非空顶层块（`start_idx = prev_nonblank(k)`，用于覆盖 Setext 下划线影响前一段、空白行影响前一个列表 Tight/Loose 或列表合并等回溯场景）。`0..start_idx` 的顶层 `Arc<GreenNode>` **直接 `O(1)` 复用**。
 2. **局部重扫与同步停止**：从 `start_idx` 的起始字节运行块解析器：
    - 每当解析完一个顶层块且**活跃容器栈回到仅剩 `Document`**，检查当前新流位置 `pos` 是否对齐旧树中某尚未处理的顶层块起点（`old_start + delta == pos`），且不处于会影响前一块的续行条件（例如紧跟 Setext 下划线或同类列表项）；
-   - 一旦满足干净同步条件，立即**停止重扫**，将旧树剩余全部顶层 `Arc<GreenNode>` **$O(1)$ 拼接到结果中**。
+   - 一旦满足干净同步条件，立即**停止重扫**，将旧树剩余全部顶层 `Arc<GreenNode>` **`O(1)` 拼接到结果中**。
 3. **非局部场景自然兜底**：如果用户删掉了闭合围栏导致未闭合 ```` ``` ```` 吞并后文，容器栈内仍存在开放的 `FencedCodeBlock`，不会误触发提前同步，自然向后扫描直至闭合或 EOF——**永远保证与全量解析 100% 一致**。
 
 ### 5.2 引用索引与 Heading Slug（`ReferenceIndex`）
@@ -201,7 +203,7 @@ pub struct RedNode {
 | `List` / `ListItem` | `ListMarker`（`-`/`*`/`+`/`1.`/`1)`）、可选 `TaskCheckbox`（`[ ]`/`[x]`）、`tight` 标记、子块 | 保留原始标号/起始数、复选框 1 字节翻转、Tab 缩进 |
 | `FencedCodeBlock` | `OpenFence`、`InfoString`（含语言）、`CodeBody`、可选 `CloseFence`（缺失置 `MISSING_CLOSE`） | Tree-sitter 高亮、自动配对、Mermaid、`VMD001` |
 | `MathBlock` | `OpenMathFence`（`$$`）、`MathBody`、可选 `CloseMathFence`（缺失置 `MISSING_CLOSE`） | `ratex-svg` 渲染、`VMD002`、`VMD201` |
-| `Table` | `TableHeaderRow`、`TableDelimiterRow`（列对齐）、`TableBodyRow*`；每行含 `Pipe` 与 `TableCell`（保护 `` `a|b` ``） | 2D 表格 Island（单元格直绑 `BufferOffset`）、`VMD104` |
+| `Table` | `TableHeaderRow`、`TableDelimiterRow`（列对齐）、`TableBodyRow*`；每行含 `Pipe` 与 `TableCell`（遵循 GFM §4.10 转义规则） | 2D 表格 Island（单元格直绑 `BufferOffset`）、`VMD104` |
 | `HtmlBlock` / `InlineHtml` | 原始标签与属性区间、白名单语义安全分类标记 | 安全原生渲染、安全导出、`VMD204` |
 | `Link` / `Image` | `OpenBracket`、`Label/Alt`（可含嵌套行内节点）、`CloseBracket`、`Destination`、`Title`、`RefLabel` | 折叠 URL、Popover 编辑、`VMD101`、图片加载 |
 | `Emphasis` / `Strong` / `Strikethrough` / `CodeSpan` | `OpenDelim`、`InlineContent`、`CloseDelim` | 光标触碰显露定界符、格式化快捷键剥离 |
