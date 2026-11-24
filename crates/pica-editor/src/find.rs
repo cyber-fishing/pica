@@ -4,6 +4,7 @@
 //! search runs row by row, so the document is never copied into one `String`
 //! and a match never spans a line break in this version.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextEdit, TextSource, Transaction, UndoPolicy};
@@ -181,58 +182,88 @@ impl FindState {
     }
 
     /// Builds a transaction replacing the active match, or `None` when there
-    /// is none. See [`FindState::replace_all`] for how `replacement` is read.
+    /// is none or the match no longer reproduces against `text`. See
+    /// [`FindState::replace_all`] for how `replacement` is read.
     #[must_use]
     pub fn replace_active(&self, text: &Rope, replacement: &str) -> Option<Transaction> {
         let range = self.matches.get(self.active?)?;
-        let edit = self.edit_for(text, range, replacement)?;
+        let (line, content) = row_containing(text, range)?;
+        let edit = self.edit_for(range, &line, &content, replacement)?;
         Some(Transaction::new(vec![edit]))
     }
 
     /// Builds ONE transaction (a single undo step) replacing every match, or
-    /// `None` when there are no matches.
+    /// `None` when there is nothing to replace.
     ///
     /// In regex mode `replacement` may reference captures (`$1`, `${name}`)
-    /// as described by [`regex::Captures::expand`]; otherwise it is literal.
-    /// A match that no longer reproduces against `text` (the text changed
-    /// since the search) is left out.
+    /// as described by [`regex::Captures::expand`]; in literal mode it is
+    /// inserted verbatim. In both modes a stored match is replaced only if it
+    /// is still valid for `text` and the search matcher, run on the match's
+    /// row, reproduces exactly that range; every other (stale) match is left
+    /// out, so a text change since the search can never corrupt unrelated
+    /// bytes.
     #[must_use]
     pub fn replace_all(&self, text: &Rope, replacement: &str) -> Option<Transaction> {
-        let edits: Vec<TextEdit> = self
-            .matches
-            .iter()
-            .filter_map(|range| self.edit_for(text, range, replacement))
-            .collect();
+        let mut edits = Vec::new();
+        // Matches are in ascending order, so one row is sliced once and reused
+        // for all consecutive matches on it.
+        let mut row: Option<(Range<BufferOffset>, Cow<'_, str>)> = None;
+        for range in &self.matches {
+            let cached = row
+                .as_ref()
+                .is_some_and(|(line, _)| line.start <= range.start && range.end <= line.end);
+            if !cached {
+                row = row_containing(text, range);
+            }
+            let Some((line, content)) = &row else {
+                continue;
+            };
+            edits.extend(self.edit_for(range, line, content, replacement));
+        }
         if edits.is_empty() {
             return None;
         }
         Some(Transaction::new(edits).with_undo_policy(UndoPolicy::Boundary))
     }
 
-    /// Builds the edit replacing `range`, expanding capture references in
-    /// regex mode by matching again inside the match's own row, which keeps
-    /// `\b` and anchors correct.
+    /// Builds the edit replacing `range`, or `None` when the search matcher
+    /// does not reproduce exactly `range` inside its row (`line`, whose text
+    /// is `content`). Matching again inside the row keeps `\b` and anchors
+    /// correct and yields the captures to expand in regex mode.
     fn edit_for(
         &self,
-        text: &Rope,
         range: &Range<BufferOffset>,
+        line: &Range<BufferOffset>,
+        content: &str,
         replacement: &str,
     ) -> Option<TextEdit> {
-        if !self.options.regex {
-            return Some(TextEdit::replace(range.clone(), replacement));
-        }
         let pattern = self.pattern.as_ref()?;
-        let row = text.offset_to_point(range.start).row;
-        let line = text.line_range(row)?;
-        let content = text.slice(line.clone());
+        if range.start < line.start || range.end > line.end {
+            return None;
+        }
         let local = range.start.bytes_since(line.start);
-        let captures = pattern.captures_at(&content, local)?;
+        let captures = pattern.captures_at(content, local)?;
         let whole = captures.get(0)?;
         if line.start + whole.start() != range.start || line.start + whole.end() != range.end {
             return None;
+        }
+        if !self.options.regex {
+            return Some(TextEdit::replace(range.clone(), replacement));
         }
         let mut expanded = String::new();
         captures.expand(replacement, &mut expanded);
         Some(TextEdit::replace(range.clone(), expanded))
     }
+}
+
+/// Returns the row containing the start of `range` and its text, or `None`
+/// when `range` is not a valid range of `text`.
+fn row_containing<'t>(
+    text: &'t Rope,
+    range: &Range<BufferOffset>,
+) -> Option<(Range<BufferOffset>, Cow<'t, str>)> {
+    text.check_range(range).ok()?;
+    let line = text.line_range(text.offset_to_point(range.start).row)?;
+    let content = text.slice(line.clone());
+    Some((line, content))
 }

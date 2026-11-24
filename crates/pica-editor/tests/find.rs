@@ -248,3 +248,114 @@ fn regex_whole_word_uses_boundaries_on_both_sides() {
     let hits = found("cat concat cat", "cat|dog", opts(true, true, true));
     assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), [0, 11]);
 }
+
+fn search_state(text: &str, query: &str, options: FindOptions) -> FindState {
+    let mut state = FindState::new();
+    state.set_query(query, options).unwrap();
+    state.search(&Rope::from(text), Revision::new(0));
+    state
+}
+
+fn insert_at(text: &Rope, offset: usize, inserted: &str) -> Rope {
+    let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+        BufferOffset::new(offset),
+        inserted,
+    )]);
+    edit.apply(text, &SelectionSet::caret(BufferOffset::ZERO))
+        .unwrap()
+        .0
+}
+
+fn apply(text: &Rope, transaction: &pica_buffer::Transaction) -> String {
+    transaction
+        .apply(text, &SelectionSet::caret(BufferOffset::ZERO))
+        .unwrap()
+        .0
+        .to_string()
+}
+
+#[test]
+fn stale_matches_are_never_replaced_in_any_mode() {
+    let modes = [
+        ("foo", opts(true, false, false)),
+        ("foo", opts(false, false, false)),
+        ("foo", opts(false, true, false)),
+        (r"fo+", opts(true, false, true)),
+    ];
+    for (query, options) in modes {
+        let state = search_state("foo bar foo\n", query, options);
+        assert_eq!(state.matches().len(), 2, "{options:?}");
+        let changed = insert_at(&Rope::from("foo bar foo\n"), 0, "XX");
+        assert!(state.replace_all(&changed, "Q").is_none(), "{options:?}");
+
+        let mut active = state.clone();
+        active.select_next(BufferOffset::ZERO);
+        assert!(
+            active.replace_active(&changed, "Q").is_none(),
+            "{options:?}"
+        );
+    }
+}
+
+#[test]
+fn only_still_valid_matches_are_replaced() {
+    let original = Rope::from("foo bar foo\n");
+    for (query, options) in [
+        ("foo", opts(true, false, false)),
+        (r"fo+", opts(true, false, true)),
+    ] {
+        let state = search_state("foo bar foo\n", query, options);
+        // The edit sits after the first match, so only the second is stale.
+        let changed = insert_at(&original, 4, "XX");
+        assert_eq!(changed.to_string(), "foo XXbar foo\n");
+        let transaction = state.replace_all(&changed, "Q").unwrap();
+        assert_eq!(apply(&changed, &transaction), "Q XXbar foo\n");
+    }
+}
+
+#[test]
+fn a_match_whose_text_changed_in_place_is_skipped() {
+    let state = search_state("foo foo\n", "foo", opts(true, false, false));
+    let changed = Rope::from("fox foo\n");
+    let transaction = state.replace_all(&changed, "Q").unwrap();
+    assert_eq!(apply(&changed, &transaction), "fox Q\n");
+}
+
+#[test]
+fn stale_multibyte_ranges_do_not_corrupt_the_text() {
+    let original = Rope::from("é foo\n");
+    let state = search_state("é foo\n", "foo", opts(true, false, false));
+    // "é" (two bytes) becomes "e" (one byte): the stored range now points past
+    // the real match.
+    let shrink = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+        BufferOffset::ZERO..BufferOffset::new(2),
+        "e",
+    )]);
+    let changed = Rope::from(apply(&original, &shrink).as_str());
+    assert_eq!(changed.to_string(), "e foo\n");
+    let result = state
+        .replace_all(&changed, "Q")
+        .map_or_else(|| changed.to_string(), |t| apply(&changed, &t));
+    assert_eq!(result, "e foo\n");
+    assert!(result.ends_with('\n'));
+
+    // A stored range that splits a character is rejected, not applied.
+    let wide = Rope::from("日本 foo\n");
+    let split = search_state("日本 foo\n", "foo", opts(true, false, false));
+    let narrow = Rope::from("日 foo\n");
+    assert!(split.replace_all(&narrow, "Q").is_none());
+    assert_eq!(wide.to_string(), "日本 foo\n");
+}
+
+#[test]
+fn replace_all_on_one_long_line_is_linear() {
+    let line = "ab ".repeat(100_000);
+    let text = format!("{line}\n");
+    let rope = Rope::from(text.as_str());
+    let state = search_state(&text, "ab", opts(true, false, false));
+    assert_eq!(state.matches().len(), 100_000);
+    let started = std::time::Instant::now();
+    let transaction = state.replace_all(&rope, "x").unwrap();
+    assert_eq!(transaction.edits.len(), 100_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
