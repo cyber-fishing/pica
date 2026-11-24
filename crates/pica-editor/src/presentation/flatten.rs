@@ -10,7 +10,7 @@ use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, Token
 
 use super::runs::into_runs;
 use super::text::{node_text, tokens_text};
-use super::types::{Container, Leaf, LeafKind, ListMarker, RunStyle};
+use super::types::{Container, Leaf, LeafKind, ListMarker, RunStyle, TokenClass};
 use super::walk::{Span, Walk};
 use crate::DisplayMap;
 
@@ -315,6 +315,7 @@ impl Flattener<'_> {
         let span = Span {
             range: ending.clone(),
             style: RunStyle::SYNTAX,
+            class: TokenClass::Marker,
             link: None,
             line_ending: true,
         };
@@ -426,6 +427,7 @@ impl Flattener<'_> {
             .map(|token| Span {
                 range: token.range(),
                 style: RunStyle::SYNTAX,
+                class: TokenClass::Marker,
                 link: None,
                 line_ending: token.kind() == TokenKind::LineEnding,
             })

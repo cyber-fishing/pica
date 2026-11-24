@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::WindowTextSystem;
-use pica_buffer::{BufferOffset, Rope};
+use pica_buffer::{BufferOffset, Revision, Rope};
 use pica_editor::{BlockPresentation, Container, Leaf, LeafKind};
 use pica_markdown::SyntaxTree;
 
@@ -13,10 +13,13 @@ use crate::canvas::decor::{
 };
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
-use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep, MediaBox, MediaDep};
+use crate::canvas::layout::{
+    BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep,
+};
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
 use crate::canvas::textmap::BlockOffset;
+use crate::highlight::{BufferScopeSpan, CodeSource, HighlightSlot, HighlightStore};
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
@@ -40,13 +43,18 @@ pub struct BuildContext<'a> {
     pub math: MathContext<'a>,
     /// Where decoded local Markdown images come from.
     pub media: MediaContext<'a>,
+    /// The bounded Tree-sitter scope cache.
+    pub highlighting: &'a HighlightStore,
+    /// The document revision queued jobs must belong to.
+    pub revision: Revision,
     /// The syntax tree of the document, for the structure of tables.
     pub syntax: &'a SyntaxTree,
 }
 
 /// Lays out `block`, which starts at `origin` in `text`. `at_document_end`
 /// marks the last block of the document, whose final line break is shown as an
-/// empty last line.
+/// empty last line. `code_body` is the CST body range when this is a fenced
+/// code block.
 #[must_use]
 pub fn layout_block(
     cx: &BuildContext<'_>,
@@ -54,8 +62,10 @@ pub fn layout_block(
     origin: BufferOffset,
     block: &BlockPresentation,
     at_document_end: bool,
+    code_body: Option<std::ops::Range<BufferOffset>>,
 ) -> BlockLayout {
     let live = cx.mode == Mode::Live;
+    let (highlight_scopes, highlight) = highlight_block(cx, text, block, code_body.as_ref());
     let gap = if live { cx.theme.leaf_spacing } else { 0.0 };
     let mut y = 0.0;
     let mut math = Vec::new();
@@ -70,7 +80,15 @@ pub fn layout_block(
             next,
             last_of_document,
         };
-        let laid = layout_leaf(cx, text, leaf, site, &mut math, &mut media);
+        let laid = layout_leaf(
+            cx,
+            text,
+            leaf,
+            site,
+            &mut math,
+            &mut media,
+            &highlight_scopes,
+        );
         y += laid.height;
         if let Some(next) = next
             && !is_blank(leaf)
@@ -111,6 +129,47 @@ pub fn layout_block(
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
         media,
+        highlight,
+    }
+}
+
+fn highlight_block(
+    cx: &BuildContext<'_>,
+    text: &Rope,
+    block: &BlockPresentation,
+    body: Option<&std::ops::Range<BufferOffset>>,
+) -> (Vec<BufferScopeSpan>, Option<HighlightDep>) {
+    if cx.mode != Mode::Source {
+        return (Vec::new(), None);
+    }
+    let Some(body) = body else {
+        return (Vec::new(), None);
+    };
+    let Some(leaf) = block.leaves.first() else {
+        return (Vec::new(), None);
+    };
+    let LeafKind::CodeBlock {
+        language: Some(language),
+    } = &leaf.kind
+    else {
+        return (Vec::new(), None);
+    };
+    let Some(source) = CodeSource::from_runs(text, body, &leaf.runs) else {
+        return (Vec::new(), None);
+    };
+    let Some((key, slot)) = cx.highlighting.lookup(&source, language, cx.revision) else {
+        return (Vec::new(), None);
+    };
+    match slot {
+        HighlightSlot::Pending => (Vec::new(), Some(HighlightDep { key })),
+        HighlightSlot::Failed => (Vec::new(), None),
+        HighlightSlot::Ready(scopes) => {
+            let mut mapped = Vec::new();
+            for span in scopes.iter() {
+                mapped.extend(source.map_scope(&span.range, span.scope));
+            }
+            (mapped, None)
+        }
     }
 }
 
@@ -194,6 +253,7 @@ fn layout_leaf(
     site: Site<'_>,
     deps: &mut Vec<MathDep>,
     media_deps: &mut Vec<MediaDep>,
+    highlight_scopes: &[BufferScopeSpan],
 ) -> LeafLayout {
     let Site {
         origin,
@@ -285,6 +345,7 @@ fn layout_leaf(
             fallback: leaf.content_range.start,
             runs: if shows_text { &leaf.runs } else { &[] },
             formulas: &formulas.inline,
+            scopes: highlight_scopes,
             tail,
             strip_syntax: false,
         },

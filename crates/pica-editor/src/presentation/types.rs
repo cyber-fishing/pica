@@ -131,6 +131,38 @@ pub enum ListMarker {
     },
 }
 
+/// The semantic role of a run in the Markdown concrete syntax tree.
+///
+/// Unlike [`RunStyle`], which describes inline presentation such as bold and
+/// italic, this class survives in Raw Source mode and lets a theme colour
+/// structural tokens without reparsing their text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TokenClass {
+    /// Ordinary prose or code without a more specific role.
+    #[default]
+    Text,
+    /// Heading content.
+    Heading,
+    /// Block quote, list, task, footnote and callout markers.
+    Marker,
+    /// Emphasis, code, math, link and fence delimiters.
+    Delimiter,
+    /// Literal code content.
+    Code,
+    /// Mathematical source.
+    Math,
+    /// Link text or image alt text.
+    Link,
+    /// A link/image destination or title.
+    LinkTarget,
+    /// Frontmatter content.
+    Frontmatter,
+    /// Table content.
+    Table,
+    /// Raw HTML.
+    Html,
+}
+
 /// A piece of a leaf's display text with one style.
 ///
 /// The runs of a leaf tile its text exactly: concatenating `text[run.range]`
@@ -143,6 +175,8 @@ pub struct Run {
     pub range: Range<BufferOffset>,
     /// How the run is styled.
     pub style: RunStyle,
+    /// The source-level semantic token, derived from the CST.
+    pub class: TokenClass,
     /// The link or image the run belongs to.
     pub link: Option<LinkTarget>,
 }

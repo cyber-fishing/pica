@@ -1,13 +1,20 @@
-//! The Outline panel: the headings of the active document.
+//! The Outline panel: fixed-height rows with inline formatting and formulas
+//! derived from the same CST and display projection as the editor.
+
+use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px, uniform_list,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, img, px, uniform_list,
 };
-use pica_buffer::BufferOffset;
-use pica_markdown::OutlineItem;
+use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_editor::{DisplayMap, ProjectionPolicy, Run, RunStyle, present_block};
+use pica_markdown::{SyntaxKind, SyntaxTree};
 use pica_workspace::DocumentId;
 
+use crate::math::render::MathError;
+use crate::math::source::inline_formulas;
+use crate::math::{MathImage, MathKey, MathStore, Slot, render_key};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::shell::widgets::list_row;
 use crate::theme::Theme;
@@ -15,33 +22,141 @@ use crate::theme::Theme;
 /// Shown for a heading without text.
 const UNTITLED: &str = "(untitled)";
 
-/// One line of the outline.
+/// One semantic piece of a heading. Text and math source are derived view
+/// data; the document's Rope remains the only editable text truth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutlinePart {
+    /// Visible text after folding Markdown control markers.
+    Text {
+        /// Readable text, including link labels and image alt text.
+        text: String,
+        /// Inline semantics preserved from the editor's presentation runs.
+        style: RunStyle,
+    },
+    /// A formula discovered from `InlineMath` runs, never by scanning dollars.
+    Math {
+        /// LaTeX between the delimiters, also used as pending/failure text.
+        source: String,
+        /// Whether the source used display-style delimiters.
+        display: bool,
+    },
+}
+
+/// One fixed-height line of the outline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutlineRow {
     /// The heading level, `1` to `6`.
     pub level: u8,
-    /// The heading text, or a placeholder when it is empty.
+    /// Plain readable text for accessibility, empty states and tests.
     pub title: String,
+    /// Rich inline content derived from the heading's resolved CST.
+    pub parts: Vec<OutlinePart>,
     /// Where the caret goes when the row is clicked: the start of the
-    /// heading's title.
+    /// heading's source title, independent of the render cache.
     pub target: BufferOffset,
 }
 
-/// Turns the headings of a document into outline rows.
+/// Turns top-level headings into rich rows through the editor's DisplayMap and
+/// presentation runs. No Markdown text is reparsed or scanned here.
 #[must_use]
-pub fn outline_rows(items: &[OutlineItem]) -> Vec<OutlineRow> {
-    items
-        .iter()
-        .map(|item| OutlineRow {
+pub fn outline_rows(text: &Rope, syntax: &SyntaxTree) -> Vec<OutlineRow> {
+    let items = pica_markdown::outline(syntax, text);
+    let map = DisplayMap::build(text, syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let mut rows = Vec::with_capacity(items.len());
+    let mut item_index = 0;
+    for block_index in 0..syntax.top_level_count() {
+        let Some(block) = syntax.top_level_block(block_index) else {
+            continue;
+        };
+        if block.kind() != SyntaxKind::Heading {
+            continue;
+        }
+        let Some(item) = items.get(item_index) else {
+            continue;
+        };
+        item_index += 1;
+        let runs = present_block(text, syntax, &map, block_index)
+            .and_then(|block| block.leaves.into_iter().next())
+            .map(|leaf| {
+                leaf.runs
+                    .into_iter()
+                    .filter(|run| {
+                        run.range.start >= item.title_range.start
+                            && run.range.end <= item.title_range.end
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let empty = item.title.trim().is_empty();
+        let title = if empty {
+            UNTITLED.to_owned()
+        } else {
+            item.title.clone()
+        };
+        let parts = if empty {
+            vec![OutlinePart::Text {
+                text: UNTITLED.to_owned(),
+                style: RunStyle::empty(),
+            }]
+        } else {
+            inline_parts(text, &runs)
+        };
+        rows.push(OutlineRow {
             level: item.level,
-            title: if item.title.trim().is_empty() {
-                UNTITLED.to_owned()
-            } else {
-                item.title.clone()
-            },
+            title,
+            parts,
             target: item.title_range.start,
-        })
-        .collect()
+        });
+    }
+    rows
+}
+
+fn inline_parts(text: &Rope, runs: &[Run]) -> Vec<OutlinePart> {
+    let formulas = inline_formulas(text, runs);
+    let mut parts = Vec::new();
+    let mut at = 0;
+    for formula in formulas {
+        for run in runs.get(at..formula.runs.start).unwrap_or_default() {
+            push_text(&mut parts, text, run);
+        }
+        let source = text.slice(formula.body.clone());
+        if source.trim().is_empty() {
+            for run in runs.get(formula.runs.clone()).unwrap_or_default() {
+                push_text(&mut parts, text, run);
+            }
+        } else {
+            parts.push(OutlinePart::Math {
+                source: source.trim().to_owned(),
+                display: formula.display,
+            });
+        }
+        at = formula.runs.end;
+    }
+    for run in runs.get(at..).unwrap_or_default() {
+        push_text(&mut parts, text, run);
+    }
+    parts
+}
+
+fn push_text(parts: &mut Vec<OutlinePart>, source: &Rope, run: &Run) {
+    let raw = source.slice(run.range.clone());
+    let text = raw.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    if text.is_empty() {
+        return;
+    }
+    if let Some(OutlinePart::Text {
+        text: previous,
+        style,
+    }) = parts.last_mut()
+        && *style == run.style
+    {
+        previous.push_str(&text);
+        return;
+    }
+    parts.push(OutlinePart::Text {
+        text,
+        style: run.style,
+    });
 }
 
 /// What the Outline panel announces.
@@ -56,6 +171,7 @@ pub struct OutlinePanel {
     model: Entity<WorkspaceModel>,
     doc: Option<DocumentId>,
     rows: Vec<OutlineRow>,
+    math: MathStore,
     _model_events: Subscription,
 }
 
@@ -74,6 +190,7 @@ impl OutlinePanel {
             model,
             doc: None,
             rows: Vec::new(),
+            math: MathStore::new(),
             _model_events: events,
         }
     }
@@ -82,6 +199,12 @@ impl OutlinePanel {
     #[must_use]
     pub fn rows(&self) -> &[OutlineRow] {
         &self.rows
+    }
+
+    /// The bounded, single-flight RaTeX cache used by visible rows.
+    #[must_use]
+    pub fn math(&self) -> &MathStore {
+        &self.math
     }
 
     /// Shows the outline of `doc` (or nothing).
@@ -94,9 +217,7 @@ impl OutlinePanel {
         self.rows = self
             .doc
             .and_then(|doc| self.model.read(cx).document(doc))
-            .map(|document| {
-                outline_rows(&pica_markdown::outline(document.syntax(), document.text()))
-            })
+            .map(|document| outline_rows(document.text(), document.syntax()))
             .unwrap_or_default();
         cx.notify();
     }
@@ -107,6 +228,108 @@ impl OutlinePanel {
             cx.emit(OutlineEvent::Jump(row.target));
         }
     }
+
+    fn spawn_math(&mut self, cx: &mut Context<Self>) {
+        for key in self.math.take_requests() {
+            cx.spawn(async move |this, cx| {
+                let work = key.clone();
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move { render_key(&work) })
+                    .await;
+                this.update(cx, |this, cx| this.math_ready(key, outcome, cx))
+                    .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn math_ready(
+        &mut self,
+        key: MathKey,
+        outcome: Result<MathImage, MathError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.math.complete(key, outcome);
+        // Row height is fixed; only the visible inline content changes.
+        cx.notify();
+    }
+}
+
+fn text_part(text: &str, style: RunStyle, failed: bool, last: bool, theme: &Theme) -> AnyElement {
+    let mut element = div().whitespace_nowrap().child(text.to_owned());
+    element = if last {
+        element.flex_1().min_w_0().truncate()
+    } else {
+        element.flex_none()
+    };
+    if style.contains(RunStyle::STRONG) {
+        element = element.font_weight(FontWeight::BOLD);
+    }
+    if style.intersects(RunStyle::EMPHASIS | RunStyle::IMAGE) {
+        element = element.italic();
+    }
+    if style.intersects(RunStyle::CODE | RunStyle::MATH) {
+        element = element.font_family(theme.mono_font.clone());
+    }
+    if style.intersects(RunStyle::LINK | RunStyle::IMAGE | RunStyle::FOOTNOTE_REF) {
+        element = element.text_color(theme.link);
+    } else if failed || style.intersects(RunStyle::SYNTAX | RunStyle::HTML) {
+        element = element.text_color(theme.text_muted);
+    }
+    if style.contains(RunStyle::STRIKETHROUGH) {
+        element = element.line_through();
+    }
+    element.into_any_element()
+}
+
+fn formula_part(
+    source: &str,
+    display: bool,
+    theme: &Theme,
+    math: &MathStore,
+    scale: f32,
+) -> AnyElement {
+    let key = MathKey::new(source, display, theme.shell.ui_font_size, theme.text, scale);
+    match math.lookup(&key) {
+        Slot::Ready(image) => {
+            let max_height = (theme.shell.row_height - 4.0).max(1.0);
+            let fit = (max_height / image.height.max(0.01)).min(1.0);
+            img(Arc::clone(&image.image))
+                .flex_none()
+                .w(px(image.width * fit))
+                .h(px(image.height * fit))
+                .into_any_element()
+        }
+        Slot::Pending => text_part(source, RunStyle::MATH, false, false, theme),
+        Slot::Failed(_) => text_part(source, RunStyle::MATH, true, false, theme),
+    }
+}
+
+fn render_title(row: &OutlineRow, theme: &Theme, math: &MathStore, scale: f32) -> AnyElement {
+    let last = row.parts.len().saturating_sub(1);
+    let parts = row
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| match part {
+            OutlinePart::Text { text, style } => {
+                text_part(text, *style, false, index == last, theme)
+            }
+            OutlinePart::Math { source, display } => {
+                formula_part(source, *display, theme, math, scale)
+            }
+        });
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .overflow_hidden()
+        .children(parts)
+        .into_any_element()
 }
 
 impl Render for OutlinePanel {
@@ -116,22 +339,25 @@ impl Render for OutlinePanel {
             uniform_list(
                 "outline",
                 count,
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                     let theme = Theme::current(cx);
+                    let scale = window.scale_factor();
                     let rows: Vec<_> = range
                         .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
                         .map(|(index, row)| {
                             let depth = f32::from(row.level.saturating_sub(1));
+                            let title = render_title(row, &theme, &this.math, scale);
                             list_row(("outline-row", index), &theme, false)
                                 .pl(px(
                                     theme.shell.panel_padding + depth * theme.shell.indent_step
                                 ))
-                                .child(div().flex_1().truncate().child(row.title.clone()))
+                                .child(title)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.click_row(index, cx);
                                 }))
                         })
                         .collect();
+                    this.spawn_math(cx);
                     rows
                 }),
             )
@@ -143,13 +369,12 @@ impl Render for OutlinePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pica_buffer::Rope;
-    use pica_markdown::{DialectFlags, SyntaxTree};
+    use pica_markdown::DialectFlags;
 
     fn rows_of(source: &str) -> Vec<OutlineRow> {
         let text = Rope::from(source);
         let tree = SyntaxTree::parse(&text, DialectFlags::pica());
-        outline_rows(&pica_markdown::outline(&tree, &text))
+        outline_rows(&text, &tree)
     }
 
     #[test]
@@ -163,6 +388,65 @@ mod tests {
             summary,
             [(1, "One", 2), (2, "二级 😀", 16), (3, UNTITLED, 32)]
         );
+        assert!(rows[2].parts.iter().any(|part| matches!(
+            part,
+            OutlinePart::Text { text, .. } if text == UNTITLED
+        )));
+    }
+
+    #[test]
+    fn inline_markup_math_multiple_formulas_and_alt_text_are_preserved() {
+        let rows = rows_of(
+            "# 欧拉 $e^{i\\pi}$ 与 **公式** `code` [链接](https://example.com) ![图解](image.png) $x^2$ 😀\n",
+        );
+        let row = &rows[0];
+        assert_eq!(row.title, "欧拉 e^{i\\pi} 与 公式 code 链接 图解 x^2 😀");
+        assert_eq!(row.target, BufferOffset::new(2));
+        let math: Vec<_> = row
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                OutlinePart::Math { source, display } => Some((source.as_str(), *display)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(math, [("e^{i\\pi}", false), ("x^2", false)]);
+        assert!(row.parts.iter().any(|part| matches!(
+            part,
+            OutlinePart::Text { text, style }
+                if text == "公式" && style.contains(RunStyle::STRONG)
+        )));
+        assert!(row.parts.iter().any(|part| matches!(
+            part,
+            OutlinePart::Text { text, style }
+                if text == "code" && style.contains(RunStyle::CODE)
+        )));
+        assert!(row.parts.iter().any(|part| matches!(
+            part,
+            OutlinePart::Text { text, style }
+                if text == "链接" && style.contains(RunStyle::LINK)
+        )));
+        assert!(row.parts.iter().any(|part| matches!(
+            part,
+            OutlinePart::Text { text, style }
+                if text == "图解" && style.contains(RunStyle::IMAGE)
+        )));
+        assert!(row.parts.iter().all(|part| match part {
+            OutlinePart::Text { text, .. } => {
+                !text.contains(['$', '*', '`', '[', ']', '(', ')'])
+            }
+            OutlinePart::Math { .. } => true,
+        }));
+    }
+
+    #[test]
+    fn setext_markers_do_not_leak_into_the_rich_title() {
+        let rows = rows_of("Title **bold**\n===\n");
+        assert_eq!(rows[0].title, "Title bold");
+        assert!(rows[0].parts.iter().all(|part| match part {
+            OutlinePart::Text { text, .. } => !text.contains('='),
+            OutlinePart::Math { .. } => true,
+        }));
     }
 
     #[test]

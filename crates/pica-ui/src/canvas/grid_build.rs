@@ -224,6 +224,7 @@ fn prepare(
             fallback: range.start,
             runs: &cell_leaf.runs,
             formulas: &formulas,
+            scopes: &[],
             tail: None,
             strip_syntax: true,
         },
