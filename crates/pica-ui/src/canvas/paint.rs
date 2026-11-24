@@ -1,9 +1,11 @@
 //! Painting a prepared frame. Only draws: all measuring and shaping happened
 //! in prepaint, and nothing here parses or blocks.
 
+use std::sync::Arc;
+
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Pixels, Point, TextAlign, Window, fill, point, px, quad,
-    size, transparent_black,
+    App, BorderStyle, Bounds, ContentMask, Corners, Pixels, Point, TextAlign, Window, fill, point,
+    px, quad, size, transparent_black,
 };
 
 use crate::canvas::decor::Decoration;
@@ -191,6 +193,21 @@ fn paint_leaf_text(
             let at = point(origin.x + px(dx + x), origin.y + px(dy + y));
             line.paint(at, px(*line_height), window, cx).ok();
         }
+    }
+    for math in &leaf.math {
+        let bounds = Bounds::new(
+            point(origin.x + px(dx + math.x), origin.y + px(dy + math.y)),
+            size(px(math.w), px(math.h)),
+        );
+        window
+            .paint_image(
+                bounds,
+                Corners::default(),
+                Arc::clone(&math.image.image),
+                0,
+                false,
+            )
+            .ok();
     }
     let height = f32::from(frame.bounds.size.height);
     for row in &leaf.rows {

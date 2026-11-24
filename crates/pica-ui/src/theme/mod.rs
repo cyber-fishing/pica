@@ -84,6 +84,12 @@ pub struct Theme {
     pub caret_blink_ms: u64,
     /// Tokens of the workbench chrome around the editor.
     pub shell: ShellTheme,
+    /// The outline of a formula that failed to typeset.
+    pub math_error: Hsla,
+    /// The size of a block formula relative to the base font size.
+    pub math_block_scale: f32,
+    /// Vertical padding above and below a typeset block formula.
+    pub math_block_padding: f32,
 }
 
 impl Theme {
@@ -124,6 +130,9 @@ impl Theme {
             caret_width: 2.0,
             caret_blink_ms: 530,
             shell: ShellTheme::from_palette(palette),
+            math_error: palette.red,
+            math_block_scale: 1.25,
+            math_block_padding: 8.0,
         }
     }
 

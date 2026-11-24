@@ -118,6 +118,31 @@ impl<V> BlockLayoutCache<V> {
         value
     }
 
+    /// Like [`BlockLayoutCache::get_or_insert_with`], but an entry that
+    /// `is_current` rejects is laid out again: some inputs of a layout (which
+    /// formulas are revealed) are not part of the key.
+    pub fn get_or_insert_checked(
+        &mut self,
+        key: LayoutKey,
+        is_current: impl FnOnce(&V) -> bool,
+        layout: impl FnOnce() -> V,
+    ) -> Arc<V> {
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|entry| !is_current(&entry.value))
+        {
+            self.entries.remove(&key);
+        }
+        self.get_or_insert_with(key, layout)
+    }
+
+    /// Drops the entries whose layout `stale` selects, so only those blocks
+    /// are laid out again.
+    pub fn evict_where(&mut self, stale: impl Fn(&V) -> bool) {
+        self.entries.retain(|_, entry| !stale(&entry.value));
+    }
+
     /// Drops every entry.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -232,5 +257,18 @@ mod tests {
         cache.begin_frame();
         cache.get_or_insert_with(key(&b), || 2);
         assert_eq!(cache.stats().misses, 3, "b was evicted and laid out again");
+    }
+
+    #[test]
+    fn a_rejected_entry_is_laid_out_again_and_stale_ones_are_evicted() {
+        let (a, b) = (green("# a\n"), green("# b\n"));
+        let mut cache = BlockLayoutCache::new();
+        cache.begin_frame();
+        cache.get_or_insert_with(key(&a), || 1);
+        cache.get_or_insert_with(key(&b), || 2);
+        assert_eq!(*cache.get_or_insert_checked(key(&a), |v| *v == 1, || 9), 1);
+        assert_eq!(*cache.get_or_insert_checked(key(&a), |_| false, || 9), 9);
+        cache.evict_where(|v| *v == 2);
+        assert_eq!(cache.len(), 1);
     }
 }

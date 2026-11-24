@@ -17,6 +17,7 @@ use crate::canvas::{
     BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
     PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block, scroll_by,
 };
+use crate::math::MathContext;
 use crate::theme::Theme;
 
 /// How many times a reveal re-resolves the frame while it homes in.
@@ -70,6 +71,7 @@ struct LayoutSource<'a> {
     map: &'a DisplayMap,
     width_bits: u32,
     theme_epoch: u64,
+    scale_bits: u32,
 }
 
 /// The inputs of one frame's layout that do not change while measuring.
@@ -124,6 +126,7 @@ impl EditorView {
         }
         let (blocks, scroll_top) = resolved;
         self.cache.end_frame();
+        self.spawn_math(cx);
         let frame = Arc::new(self.geometry(&theme, &metrics, bounds, blocks, scroll_top, cx));
         let after = self.cache.stats();
         self.stats = FrameStats {
@@ -201,18 +204,29 @@ impl EditorView {
         let model = self.model.clone();
         let document = model.read(cx).document(self.doc)?;
         let map = self.map.as_ref()?;
+        let reveal: Vec<Range<BufferOffset>> = document
+            .pane(self.pane)
+            .map(|pane| pane.selections().iter().map(|s| s.range()).collect())
+            .unwrap_or_default();
+        let scale = window.scale_factor();
         let source = LayoutSource {
             build: BuildContext {
                 theme: &theme,
                 text_system: window.text_system(),
                 width,
                 mode: Mode::of(map.policy()),
+                math: MathContext {
+                    store: &self.math,
+                    reveal: &reveal,
+                    scale,
+                },
             },
             text: document.text(),
             syntax: document.syntax(),
             map,
             width_bits: width.to_bits(),
             theme_epoch: theme.epoch,
+            scale_bits: scale.to_bits(),
         };
         let last = index + 1 == document.syntax().top_level_count();
         layout_visible(&mut self.cache, &source, index, last)
@@ -360,18 +374,27 @@ impl EditorView {
         let anchor = pane.scroll_anchor();
         let clamped = clamp_anchor(pane.heights(), anchor, metrics.viewport);
         let frame = compute(pane.heights(), clamped, metrics.viewport);
+        let reveal: Vec<Range<BufferOffset>> =
+            pane.selections().iter().map(|s| s.range()).collect();
+        let scale = window.scale_factor();
         let source = LayoutSource {
             build: BuildContext {
                 theme,
                 text_system: window.text_system(),
                 width: metrics.width,
                 mode: metrics.mode,
+                math: MathContext {
+                    store: &self.math,
+                    reveal: &reveal,
+                    scale,
+                },
             },
             text: document.text(),
             syntax: document.syntax(),
             map,
             width_bits: metrics.width.to_bits(),
             theme_epoch: metrics.theme_epoch,
+            scale_bits: scale.to_bits(),
         };
         let block_count = document.syntax().top_level_count();
         let mut blocks = Vec::with_capacity(frame.blocks.len());
@@ -486,7 +509,10 @@ fn layout_visible(
         fold_state: fold_state(source.map, &range, last),
         reference_epoch: source.syntax.reference_epoch(),
     };
-    let layout = cache.get_or_insert_with(key, || {
+    let reveal = source.build.math.reveal;
+    let current =
+        |layout: &BlockLayout| layout.math_is_current(range.start, reveal, source.scale_bits);
+    let layout = cache.get_or_insert_checked(key, current, || {
         present_block(source.text, source.syntax, source.map, index)
             .map(|presentation| {
                 layout_block(&source.build, source.text, range.start, &presentation, last)
@@ -501,6 +527,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         height: 0.0,
         leaves: Vec::new(),
         range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
+        math: Vec::new(),
     }
 }
 

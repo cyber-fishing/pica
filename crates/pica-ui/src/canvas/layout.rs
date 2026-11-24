@@ -6,6 +6,7 @@
 //! valid when the block merely moves in the document.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{Pixels, Point, WrappedLine, point, px};
 
@@ -13,7 +14,9 @@ use crate::canvas::decor::Decoration;
 use crate::canvas::geometry::{self, Rect, RowShape};
 use crate::canvas::style::Surface;
 use crate::canvas::textmap::{BlockOffset, ShapedIndex, TextMap};
-use pica_buffer::Bias;
+use crate::math::inline::Placeholder;
+use crate::math::{MathImage, MathKey};
+use pica_buffer::{Bias, BufferOffset};
 
 /// One hard line of a leaf, shaped and wrapped.
 pub struct Row {
@@ -53,6 +56,34 @@ impl RowShape for Row {
     }
 }
 
+/// A typeset formula placed in a leaf, in block-local coordinates.
+pub struct MathBox {
+    /// The image to paint.
+    pub image: Arc<MathImage>,
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Painted width.
+    pub w: f32,
+    /// Painted height.
+    pub h: f32,
+}
+
+/// What a block's layout assumed about one formula; when it no longer holds
+/// the layout is stale.
+pub struct MathDep {
+    /// The part of the block whose being touched by a selection reveals the
+    /// formula's source.
+    pub range: Range<BlockOffset>,
+    /// Whether the layout showed the source because of a selection.
+    pub revealed: bool,
+    /// The formula.
+    pub key: MathKey,
+    /// Whether the layout is waiting for the render of `key`.
+    pub pending: bool,
+}
+
 /// One leaf block, laid out.
 pub struct LeafLayout {
     /// The block-relative buffer range the leaf covers (see `Leaf::range`).
@@ -77,6 +108,8 @@ pub struct LeafLayout {
     pub rows: Vec<Row>,
     /// The shaped-text map.
     pub map: TextMap,
+    /// The typeset formulas painted over this leaf.
+    pub math: Vec<MathBox>,
     /// The width a selected line break is drawn with.
     pub newline_width: f32,
     /// `true` for the last leaf of the document, which has no line break
@@ -161,6 +194,34 @@ impl LeafLayout {
         rects
     }
 
+    /// The images of the inline formulas in `placeholders`, each centred on
+    /// the room reserved for it and sitting on the text baseline.
+    #[must_use]
+    pub fn place_inline(&self, placeholders: &[Placeholder]) -> Vec<MathBox> {
+        let mut boxes = Vec::with_capacity(placeholders.len());
+        for placeholder in placeholders {
+            let Some(row) = self.row_of(placeholder.range.start) else {
+                continue;
+            };
+            let (x, line_top) = geometry::caret_origin(row, placeholder.range.start);
+            let reserved = (row.x_at(placeholder.range.end.min(row.range.end))
+                - row.x_at(placeholder.range.start))
+            .max(0.0);
+            let layout = &row.line.unwrapped_layout;
+            let (ascent, descent) = (f32::from(layout.ascent), f32::from(layout.descent));
+            let padding = (row.line_height - ascent - descent) / 2.0;
+            let image = &placeholder.image;
+            boxes.push(MathBox {
+                image: Arc::clone(image),
+                x: self.text_left + x + (reserved - image.width) / 2.0,
+                y: self.text_top + row.top + line_top + padding + ascent - image.baseline,
+                w: image.width,
+                h: image.height,
+            });
+        }
+        boxes
+    }
+
     /// The shaped position nearest to the block-local point `(x, y)`.
     #[must_use]
     pub fn index_at(&self, x: f32, y: f32) -> ShapedIndex {
@@ -199,9 +260,34 @@ pub struct BlockLayout {
     pub leaves: Vec<LeafLayout>,
     /// The block's extent, `0..len`.
     pub range: Range<BlockOffset>,
+    /// The formulas the layout depends on.
+    pub math: Vec<MathDep>,
 }
 
 impl BlockLayout {
+    /// Whether the formulas of the layout still look the way they were laid
+    /// out: the same ones are revealed by `reveal` and the images were made
+    /// for the same display scale. `origin` is where the block starts.
+    #[must_use]
+    pub fn math_is_current(
+        &self,
+        origin: BufferOffset,
+        reveal: &[Range<BufferOffset>],
+        scale_bits: u32,
+    ) -> bool {
+        self.math.iter().all(|dep| {
+            let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
+            dep.key.scale_bits == scale_bits
+                && crate::math::source::touched(reveal, &range) == dep.revealed
+        })
+    }
+
+    /// Whether the layout is waiting for the render of `key`.
+    #[must_use]
+    pub fn waits_on(&self, key: &MathKey) -> bool {
+        self.math.iter().any(|dep| dep.pending && dep.key == *key)
+    }
+
     /// The leaf that owns `offset`, falling back to the first or last leaf.
     #[must_use]
     pub fn leaf_for(&self, offset: BlockOffset) -> Option<&LeafLayout> {

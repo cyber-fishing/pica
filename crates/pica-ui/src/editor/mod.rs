@@ -27,6 +27,7 @@ pub use motion::Motion;
 pub use prepare::FrameStats;
 
 use crate::canvas::{BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame};
+use crate::math::MathStore;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
 
@@ -77,6 +78,7 @@ pub struct EditorView {
     pub(crate) dirty: DirtyFlags,
     pub(crate) map: Option<DisplayMap>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
+    pub(crate) math: MathStore,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
     pub(crate) width_epoch: u64,
@@ -163,6 +165,7 @@ impl EditorView {
             dirty: DirtyFlags::all(),
             map: None,
             cache: BlockLayoutCache::new(),
+            math: MathStore::new(),
             prepared: None,
             signature: None,
             width_epoch: 0,
