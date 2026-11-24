@@ -90,14 +90,27 @@ impl Flattener<'_> {
                         continue;
                     };
                     if child.kind() == SyntaxKind::CalloutHeader {
-                        let ending = match elements.get(index + 1) {
-                            Some(RedElement::Token(token))
-                                if token.kind() == TokenKind::LineEnding =>
-                            {
-                                Some(token.clone())
-                            }
-                            _ => None,
-                        };
+                        // The line ending after the header, past any
+                        // trailing whitespace.
+                        let ending = elements
+                            .iter()
+                            .skip(index + 1)
+                            .find_map(|element| match element {
+                                RedElement::Token(token)
+                                    if token.kind() == TokenKind::Whitespace =>
+                                {
+                                    None
+                                }
+                                other => Some(other),
+                            })
+                            .and_then(|element| match element {
+                                RedElement::Token(token)
+                                    if token.kind() == TokenKind::LineEnding =>
+                                {
+                                    Some(token.clone())
+                                }
+                                _ => None,
+                            });
                         stack.push(Work::Title(child.clone(), ending));
                     } else {
                         stack.push(Work::Visit(child.clone(), None));
@@ -158,6 +171,7 @@ impl Flattener<'_> {
 
     /// Opens `container` for the children of `node`.
     fn open(&mut self, node: RedNode, container: Container, stack: &mut Vec<Work>) {
+        self.flush_lines(node.range().start);
         self.containers.push(container);
         self.opened.push(self.pending.len());
         let children: Vec<RedNode> = node.child_nodes().collect();
@@ -286,27 +300,63 @@ impl Flattener<'_> {
                 _ => None,
             });
             let end = node.range().end;
-            let range = ending.unwrap_or(end..end);
-            self.push_leaf(range, LeafKind::Blank, Vec::new());
+            match ending {
+                Some(ending) => self.blank_line(ending),
+                None => self.record(end..end, LeafKind::Blank, Vec::new()),
+            }
         }
         self.containers.pop();
     }
 
-    /// Presents the title line of a callout as a paragraph.
-    fn title(&mut self, header: &RedNode, ending: Option<RedToken>) {
-        let mut roots = vec![RedElement::Node(header.clone())];
-        let mut range = header.range();
-        if let Some(ending) = ending {
-            range.end = ending.range().end;
-            roots.push(RedElement::Token(ending));
+    /// Records a `Blank` leaf for one line holding only container markers; the
+    /// line ending is its last one, like any other leaf's.
+    fn blank_line(&mut self, ending: Range<BufferOffset>) {
+        let span = Span {
+            range: ending.clone(),
+            style: RunStyle::SYNTAX,
+            link: None,
+            line_ending: true,
+        };
+        self.record(ending, LeafKind::Blank, vec![span]);
+    }
+
+    /// Gives every line between the previous leaf and `until` that holds no
+    /// leaf of its own (the opening line of a container whose first child
+    /// starts later) a `Blank` leaf in the containers open at that line, so
+    /// each line that starts a container maps to a distinct leaf.
+    fn flush_lines(&mut self, until: BufferOffset) {
+        let first = self
+            .tokens
+            .partition_point(|token| token.range().start < self.cursor);
+        let endings: Vec<Range<BufferOffset>> = self
+            .tokens
+            .iter()
+            .skip(first)
+            .take_while(|token| token.range().end <= until)
+            .filter(|token| token.kind() == TokenKind::LineEnding)
+            .map(RedToken::range)
+            .filter(|range| range.start < range.end)
+            .collect();
+        for ending in endings {
+            self.blank_line(ending);
         }
+    }
+
+    /// Presents the title line of a callout as a paragraph: the header, the
+    /// whitespace after it and the line ending.
+    fn title(&mut self, header: &RedNode, ending: Option<RedToken>) {
         let walk = Walk {
             text: self.text,
             syntax: self.syntax,
             base: RunStyle::empty(),
             resolve_inline: true,
         };
-        let spans = walk.spans(roots);
+        let mut spans = walk.spans(vec![RedElement::Node(header.clone())]);
+        let mut range = header.range();
+        if let Some(ending) = ending {
+            range.end = ending.range().end;
+            spans.extend(self.marker_spans(header.range().end..range.end));
+        }
         self.push_leaf(range, LeafKind::Paragraph, spans);
     }
 
@@ -322,9 +372,15 @@ impl Flattener<'_> {
         self.push_leaf(node.range(), kind, spans);
     }
 
+    /// Records a leaf after the empty lines before it.
+    fn push_leaf(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, spans: Vec<Span>) {
+        self.flush_lines(content_range.start);
+        self.record(content_range, kind, spans);
+    }
+
     /// Records a leaf in the current containers and marks them as no longer
     /// waiting for their first leaf.
-    fn push_leaf(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, spans: Vec<Span>) {
+    fn record(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, spans: Vec<Span>) {
         let containers = self.containers.clone();
         for container in &mut self.containers {
             match container {
