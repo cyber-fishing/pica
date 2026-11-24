@@ -1,0 +1,142 @@
+//! `pica check`: diagnostics, columns, JSON shape, exit codes, sandbox.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
+
+mod common;
+
+use common::{run, s, workspace};
+use pica_cli::{CliError, Outcome};
+use serde_json::Value;
+
+const UNCLOSED: &str = "# T\n\n```rust\nfn main() {}\n";
+
+#[test]
+fn clean_file_prints_nothing_and_succeeds() {
+    let dir = workspace(&[("ok.md", b"# Title\n\nbody\n")]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    assert_eq!(r.result.unwrap(), Outcome::Success);
+    assert_eq!(r.stdout, "");
+}
+
+#[test]
+fn unclosed_fence_is_an_error_with_exit_one() {
+    let dir = workspace(&[("bad.md", UNCLOSED.as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path()), "bad.md"]);
+    assert_eq!(r.result.unwrap(), Outcome::Problems);
+    let line = r.stdout.lines().next().unwrap();
+    assert!(line.starts_with("bad.md:3:1: error[VMD001]: "), "{line}");
+    assert_eq!(r.stdout.lines().count(), 1);
+}
+
+#[test]
+fn warnings_alone_do_not_fail() {
+    let dir = workspace(&[("w.md", b"see [a][missing]\n")]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    assert_eq!(r.result.unwrap(), Outcome::Success);
+    assert!(
+        r.stdout.contains("w.md:1:5: warning[VMD101]: "),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn columns_count_scalar_values_not_bytes_or_utf16() {
+    // Two CJK characters (3 bytes each) and one emoji (4 bytes, 2 UTF-16 units).
+    let dir = workspace(&[("u.md", "中文😀 [a][missing]\n".as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    assert!(
+        r.stdout.starts_with("u.md:1:5: warning[VMD101]: "),
+        "{}",
+        r.stdout
+    );
+}
+
+#[test]
+fn crlf_files_report_one_based_lines_and_columns() {
+    let dir = workspace(&[("c.md", "中\r\n😀 x\r\n[a][missing]\r\n".as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    assert!(
+        r.stdout.starts_with("c.md:3:1: warning[VMD101]: "),
+        "{}",
+        r.stdout
+    );
+
+    let dir = workspace(&[("c.md", "a\r\n你好😀[a][missing]\r\n".as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path()), "--format", "json"]);
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(json[0]["line"], 2);
+    assert_eq!(json[0]["column"], 4);
+    assert_eq!(json[0]["range"]["start"], 3 + 3 + 3 + 4);
+}
+
+#[test]
+fn json_has_the_documented_shape() {
+    let dir = workspace(&[("bad.md", UNCLOSED.as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path()), "--format", "json"]);
+    assert_eq!(r.result.unwrap(), Outcome::Problems);
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    let item = &json.as_array().unwrap()[0];
+    assert_eq!(item["path"], "bad.md");
+    assert_eq!(item["code"], "VMD001");
+    assert_eq!(item["severity"], "error");
+    assert!(item["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(item["range"]["start"].is_u64() && item["range"]["end"].is_u64());
+    assert_eq!(item["line"], 3);
+    assert_eq!(item["column"], 1);
+    let fixes = item["fixes"].as_array().unwrap();
+    assert!(!fixes.is_empty());
+    assert!(fixes.iter().all(Value::is_string));
+}
+
+#[test]
+fn json_of_a_clean_workspace_is_an_empty_array() {
+    let dir = workspace(&[("ok.md", b"fine\n")]);
+    let r = run(&["check", "--workspace", s(dir.path()), "--format", "json"]);
+    assert_eq!(r.stdout.trim(), "[]");
+}
+
+#[test]
+fn output_is_sorted_by_path_then_offset() {
+    let dir = workspace(&[
+        ("b.md", b"[x][one]\n\n[y][two]\n"),
+        ("a/z.md", b"[x][one]\n"),
+        ("a.md", b"[x][one]\n"),
+    ]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    let prefixes: Vec<_> = r
+        .stdout
+        .lines()
+        .map(|l| l.split(':').take(2).collect::<Vec<_>>().join(":"))
+        .collect();
+    assert_eq!(prefixes, ["a.md:1", "a/z.md:1", "b.md:1", "b.md:3"]);
+}
+
+#[test]
+fn absolute_paths_inside_the_workspace_are_accepted() {
+    let dir = workspace(&[("bad.md", UNCLOSED.as_bytes())]);
+    let abs = dir.path().canonicalize().unwrap().join("bad.md");
+    let r = run(&["check", "--workspace", s(dir.path()), s(&abs)]);
+    assert_eq!(r.result.unwrap(), Outcome::Problems);
+    assert!(r.stdout.starts_with("bad.md:"), "{}", r.stdout);
+}
+
+#[test]
+fn paths_outside_the_workspace_are_refused() {
+    let dir = workspace(&[("ok.md", b"x\n")]);
+    let other = workspace(&[("secret.md", b"x\n")]);
+    let outside = other.path().join("secret.md");
+    for target in [s(&outside), "../secret.md"] {
+        let r = run(&["check", "--workspace", s(dir.path()), target]);
+        let error = r.result.unwrap_err();
+        assert!(matches!(error, CliError::Workspace(_)), "{error}");
+        assert_eq!(r.stdout, "");
+    }
+}
+
+#[test]
+fn missing_file_is_a_runtime_error() {
+    let dir = workspace(&[]);
+    let r = run(&["check", "--workspace", s(dir.path()), "nope.md"]);
+    assert!(r.result.is_err());
+}
