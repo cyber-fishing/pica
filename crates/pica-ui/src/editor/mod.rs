@@ -28,6 +28,7 @@ pub use prepare::FrameStats;
 
 use crate::canvas::{BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame};
 use crate::math::MathStore;
+use crate::media::MediaStore;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
 
@@ -79,6 +80,7 @@ pub struct EditorView {
     pub(crate) map: Option<DisplayMap>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     pub(crate) math: MathStore,
+    pub(crate) media: MediaStore,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
     pub(crate) width_epoch: u64,
@@ -166,6 +168,7 @@ impl EditorView {
             map: None,
             cache: BlockLayoutCache::new(),
             math: MathStore::new(),
+            media: MediaStore::new(),
             prepared: None,
             signature: None,
             width_epoch: 0,

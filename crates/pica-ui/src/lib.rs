@@ -13,6 +13,7 @@ pub mod editor;
 pub mod findbar;
 pub mod keymap;
 pub mod math;
+pub mod media;
 pub mod model;
 pub mod shell;
 pub mod sidebar;

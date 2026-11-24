@@ -10,13 +10,14 @@ use pica_markdown::SyntaxTree;
 use crate::canvas::decor::{Decoration, DecorationInput, decorations};
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
-use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep};
+use crate::canvas::layout::{BlockLayout, LeafLayout, MathBox, MathDep, MediaBox, MediaDep};
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
 use crate::canvas::textmap::BlockOffset;
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
+use crate::media::{self, MediaBlock, MediaContext};
 use crate::theme::Theme;
 
 /// The narrowest text area a leaf is shaped for.
@@ -34,6 +35,8 @@ pub struct BuildContext<'a> {
     pub mode: Mode,
     /// Where typeset formulas come from.
     pub math: MathContext<'a>,
+    /// Where decoded local Markdown images come from.
+    pub media: MediaContext<'a>,
     /// The syntax tree of the document, for the structure of tables.
     pub syntax: &'a SyntaxTree,
 }
@@ -53,6 +56,7 @@ pub fn layout_block(
     let gap = if live { cx.theme.leaf_spacing } else { 0.0 };
     let mut y = 0.0;
     let mut math = Vec::new();
+    let mut media = Vec::new();
     let mut leaves = Vec::with_capacity(block.leaves.len());
     for (at, leaf) in block.leaves.iter().enumerate() {
         let next = block.leaves.get(at + 1);
@@ -63,7 +67,7 @@ pub fn layout_block(
             next,
             last_of_document,
         };
-        let laid = layout_leaf(cx, text, leaf, site, &mut math);
+        let laid = layout_leaf(cx, text, leaf, site, &mut math, &mut media);
         y += laid.height;
         if let Some(next) = next
             && !is_blank(leaf)
@@ -85,6 +89,7 @@ pub fn layout_block(
         leaves,
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
+        media,
     }
 }
 
@@ -150,10 +155,14 @@ fn formulas_of(
 
 /// The size of `image` painted into `available` logical pixels of width.
 fn fit(image: &MathImage, available: f32) -> (f32, f32) {
-    if image.width > available && image.width > 0.0 {
-        (available, image.height * available / image.width)
+    fit_size(image.width, image.height, available)
+}
+
+fn fit_size(width: f32, height: f32, available: f32) -> (f32, f32) {
+    if width > available && width > 0.0 {
+        (available, height * available / width)
     } else {
-        (image.width, image.height)
+        (width, height)
     }
 }
 
@@ -163,6 +172,7 @@ fn layout_leaf(
     leaf: &Leaf,
     site: Site<'_>,
     deps: &mut Vec<MathDep>,
+    media_deps: &mut Vec<MediaDep>,
 ) -> LeafLayout {
     let Site {
         origin,
@@ -184,12 +194,18 @@ fn layout_leaf(
         0.0
     };
     let (grid, table) = layout_table(cx, text, (origin, leaf), top, indent, deps);
-    let formulas = if grid.is_some() {
+    let media_block = if live && grid.is_none() {
+        media::present(&cx.media, text, cx.syntax, origin, leaf, media_deps)
+    } else {
+        None
+    };
+    let has_media = media_block.is_some();
+    let formulas = if grid.is_some() || has_media {
         Formulas::default()
     } else {
         formulas_of(cx, text, origin, leaf, font_size, deps)
     };
-    let surface = if formulas.rendered.is_some() || grid.is_some() {
+    let surface = if formulas.rendered.is_some() || grid.is_some() || has_media {
         None
     } else {
         style.surface
@@ -202,7 +218,7 @@ fn layout_leaf(
     let text_left = indent + pad;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
-    let shows_text = !formulas.hides_source && grid.is_none();
+    let shows_text = !formulas.hides_source && grid.is_none() && !has_media;
     let tail = if last_of_document && shows_text {
         tail_range(text, leaf)
     } else {
@@ -228,7 +244,7 @@ fn layout_leaf(
         width: available,
         blank_row: (live && is_blank(leaf)).then_some(line_height * theme.blank_line_ratio),
     };
-    let (rows, row_top) = if formulas.rendered.is_some() || grid.is_some() {
+    let (rows, row_top) = if formulas.rendered.is_some() || grid.is_some() || has_media {
         (Vec::new(), 0.0)
     } else {
         shape_rows(cx, &shaped, &style, &metrics, &placeholders)
@@ -262,6 +278,23 @@ fn layout_leaf(
         });
         height += gap + h;
     }
+    let mut media_images = Vec::new();
+    let media_placeholder = matches!(media_block, Some(MediaBlock::Placeholder));
+    match media_block {
+        Some(MediaBlock::Rendered(image)) => {
+            let (w, h) = fit_size(image.width, image.height, room.max(MIN_TEXT_WIDTH));
+            height = h;
+            media_images.push(MediaBox {
+                image,
+                x: centred(w),
+                y: top,
+                w,
+                h,
+            });
+        }
+        Some(MediaBlock::Placeholder) => height = theme.base_font_size * 10.0,
+        None => {}
+    }
     let text_top = top + pad;
     let markers_folded = live
         && leaf
@@ -291,6 +324,19 @@ fn layout_leaf(
     } else {
         Vec::new()
     };
+    if media_placeholder {
+        decorations.push(Decoration::Outline {
+            rect: Rect {
+                x: indent,
+                y: top,
+                w: room.max(0.0),
+                h: height,
+            },
+            color: theme.rule,
+            width: 1.0,
+            radius: theme.corner_radius,
+        });
+    }
     if formulas.failed {
         decorations.push(Decoration::Outline {
             rect: Rect {
@@ -318,6 +364,7 @@ fn layout_leaf(
         rows,
         map: shaped.map,
         math,
+        media: media_images,
         grid,
         table,
         newline_width: font_size * 0.4,

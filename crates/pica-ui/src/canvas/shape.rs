@@ -60,7 +60,11 @@ pub(super) fn shape_text(
     let face = font_of(cx.theme, &resolve_run(RunStyle::empty(), false, style));
     let system = cx.text_system;
     let unit = system
-        .advance(system.resolve_font(&face), px(font_size), '.')
+        .advance(
+            system.resolve_font(&face),
+            px(font_size),
+            inline::PLACEHOLDER,
+        )
         .map_or(font_size * 0.3, |advance| f32::from(advance.width));
     let source = inline::Substituted::new(text, formulas, unit);
     let runs = visible(&inline::replace_runs(runs, formulas));
@@ -136,7 +140,15 @@ fn shape_row(
         .spans_in(line)
         .map(|(len, span)| {
             let mut run = text_run(theme, len, &resolve_run(span.style, span.linked, leaf));
-            if placeholders.iter().any(|room| room.range == span.range) {
+            let start = span.range.start.max(line.start);
+            let end = span.range.end.min(line.end);
+            if placeholders.iter().any(|room| {
+                // `spans_in` clips a style span at a long-line chunk boundary
+                // but returns the original span. Containment also hides the
+                // clipped pieces of an atomic placeholder, not just an exact
+                // whole-span match.
+                start < end && room.range.start <= start && end <= room.range.end
+            }) {
                 // The room of an inline formula: the image is painted over it.
                 run.color = transparent_black();
             }

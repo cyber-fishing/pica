@@ -210,7 +210,8 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
   - 列数不齐的表格（伴随 `VMD104` 警告）按最大列数安全补齐视觉占位格，绝不崩溃或截断数据；
   - 当光标位于 `Table` CST 节点内时，`TableNavPolicy` 接管 `Tab`/`Shift+Tab`/`Up`/`Down` 按单元格与列对齐导航；跨表格内外的框选自动退化为线性 `BufferOffset` 范围高亮，复制与删除精确作用于 `Rope`；增删/对齐行列通过纯函数 `table_rewrite(&Rope, &RedCst, op) -> Transaction` 完成。
 - **块级公式（`$$...$$`）与 Mermaid**：未聚焦时渲染缓存的原生 SVG（`ratex-svg` / `mermaid-rs-renderer`）；聚焦时以“源码编辑区 + 实时预览”形态展开，直接编辑 `Rope` 中对应源码区间。
-- **内联原子盒（`$x^2$`、内联图片、脚注角标）**：向 GPUI `shape_text` 提供精确测量宽高的内联占位 run，在 `paint` 阶段按 `position_for_index` 精确定位绘制缓存 SVG/纹理/角标；跨原子盒框选与复制直接提取原始 `Rope` 文本（如 `$x^2$`）。
+- **内联原子盒（`$x^2$`、内联图片、脚注角标）**：向 GPUI `shape_text` 提供精确测量宽高的内联占位 run，在 `paint` 阶段按 `position_for_index` 精确定位绘制缓存 SVG/纹理/角标；跨原子盒框选与复制直接提取原始 `Rope` 文本（如 `$x^2$`）。长度不同的原子替换（包括公式占位串长于 `$...$` 源码）没有内部显示坐标，源码区间内部与终点必须映射到整个占位串的终点，禁止按源码字节数走进替换文本；图片最后覆盖透明、无墨迹且不可在内部折行的占位 run。
+- **独立本地图片（V0.1 增量实现）**：一个段落只含一个 `Image` CST 节点时，`pica-ui` 可将其投影为图片块；目的地按当前文档的 `WorkspacePath` 做纯词法归一化，后台读取前再次 canonicalize 并确认仍位于工作区内。首版仅加载工作区内相对路径，不自动请求 HTTP(S)、`data:` 或 `pica:` 资源；加载失败或遇到不支持的目标时保留原 Markdown 投影及 alt 文本。内联图片仍保留为后续增量。
 - **语义 HTML 白名单**：`<details>/<summary>`、`<kbd>`、`<u>`、`<sup>`/`<sub>`、`<br>`、白名单 CSS `<span style>`、`<img>`、`<table>` 在 `LiveWysiwyg` 中原生渲染（`<details>` 展开态属于 `ViewportState`，不 dirty 文档）；`<script>`、`<iframe>`、`on*` 事件属性与 `javascript:` URL 强制拦截并以安全源码形式展示，同时发射 `VMD204`。
 
 ### 7.4 IME 组合输入与跨折叠光标导航状态机
@@ -303,8 +304,8 @@ bitflags! {
 - **重型子渲染全异步（Stale-While-Revalidate）与安全边界**：
   - `ratex-svg`（LaTeX）、`mermaid-rs-renderer`、本地/远程图片解码与代码块 Tree-sitter 高亮**严禁同步运行在 `prepaint`/`paint` 线程**，全部交由后台线程池（`cx.background_executor()`）异步计算并写入有界缓存；
   - **Tree-sitter 高亮解耦与熔断**：后台每工作线程复用单个 `tree_sitter::Parser` 并设置超时/取消标记防畸形代码挂死；缓存按 `(content_hash, language_id)` 仅存**语义 Scope 编号**，绘制时查 `ColorPalette`（切换暗/亮主题零重算高亮）；未编译对应语言 grammar 时优雅降级为等宽纯文本（`--no-default-features` 始终可编译）；
-  - **网络图片安全与缓存（`ImagePipeline`）**：对相同 URL 做在途请求去重，强制下载体积上限、解码最大像素尺寸上限（防解压炸弹）与内网/本地地址防护（防 SSRF），维护有界内存/磁盘 LRU 缓存；默认加载 `https://` 并在配置中提供“仅点击加载远程图片”隐私选项；Pandoc 导出时复用已缓存的本地图片资产实现离线可导出；
-  - 加载期间优先沿用上一版本缓存纹理/尺寸，首次加载采用图片头元数据或固定宽高比占位；完成后通知窗格局部失效并配合 `ScrollAnchor` 无跳变替换。
+  - **网络图片安全与缓存（`ImagePipeline`）**：对相同 URL 做在途请求去重，强制下载体积上限、解码最大像素尺寸上限（防解压炸弹）与内网/本地地址防护（防 SSRF），维护有界内存/磁盘 LRU 缓存；默认加载 `https://` 并在配置中提供“仅点击加载远程图片”隐私选项；Pandoc 导出时复用已缓存的本地图片资产实现离线可导出。**当前实现仅完成本地独立图片管线**：有界字节读取、解码宽高/内存限制、单飞去重与按解码字节数及完成条目数双重约束的内存 LRU（在途条目不淘汰）；远程 URL 的默认加载、隐私开关与磁盘缓存仍未实现。
+  - 加载期间优先沿用上一版本缓存纹理/尺寸，首次加载采用图片头元数据或固定宽高比占位；完成后通知窗格局部失效并配合 `ScrollAnchor` 无跳变替换。当前本地图片首载使用固定高度占位；旧纹理保留与文件变更自动刷新仍待实现。
 
 ### 8.5 `BlockLayoutCache`、主题双分层与多屏 DPI 适配
 
@@ -312,6 +313,7 @@ bitflags! {
 pub struct BlockLayoutKey {
     pub green_node_ptr: usize,            // GreenNode Arc 地址，内容未变则恒定
     pub reference_epoch: u64,             // 引用/脚注表变化才失效含引用块
+    pub document_path: Arc<str>,          // 文档重命名后重新解析相对媒体路径
     pub content_width_px: u32,            // 量化后的正文栏宽（0.5px 步进）
     pub scale_factor_bits: u32,           // 显示器 HiDPI scale factor
     pub theme_metric_rev: u64,            // 字体/字号/行高/间距版本
