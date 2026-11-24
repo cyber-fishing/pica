@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext, Application, Bounds, Global, WindowBounds, WindowOptions, px, size};
 
 use super::{ShellError, WorkbenchView};
 use crate::keymap;
@@ -32,13 +32,57 @@ impl ThemeChoice {
         }
     }
 
-    fn theme(self) -> Theme {
+    /// A fresh semantic token set for this built-in choice.
+    #[must_use]
+    pub fn theme(self) -> Theme {
         match self {
             Self::Light => Theme::light(),
             Self::Dark => Theme::dark(),
         }
     }
+
+    /// The value used by `PICA_THEME` and by the future persisted settings.
+    #[must_use]
+    pub const fn as_setting(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// The other built-in theme.
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+
+    /// The selected built-in theme, defaulting to light before installation.
+    #[must_use]
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    /// Installs the semantic tokens and selection, then refreshes every open
+    /// window so all chrome and canvases observe the same theme epoch.
+    pub fn install(self, cx: &mut App) {
+        self.theme().install(cx);
+        cx.set_global(self);
+        cx.refresh_windows();
+    }
+
+    /// Switches every open window between Light and Dark and returns the new
+    /// selection for the settings layer to persist later.
+    pub fn toggle(cx: &mut App) -> Self {
+        let choice = Self::current(cx).toggled();
+        choice.install(cx);
+        choice
+    }
 }
+
+impl Global for ThemeChoice {}
 
 /// What the command line asks to open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +139,7 @@ pub fn launch(arg: Option<&Path>, theme: ThemeChoice) -> Result<(), ShellError> 
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
     Application::new().run(move |cx: &mut App| {
-        theme.theme().install(cx);
+        theme.install(cx);
         keymap::install(cx);
         // The workbench handles `Quit` itself (it asks about unsaved work);
         // this is the fallback when no workbench has focus.
@@ -184,5 +228,9 @@ mod tests {
         assert_eq!(ThemeChoice::from_setting(Some("light")), ThemeChoice::Light);
         assert_eq!(ThemeChoice::from_setting(Some("???")), ThemeChoice::Light);
         assert_eq!(ThemeChoice::from_setting(None), ThemeChoice::Light);
+        assert_eq!(ThemeChoice::Dark.as_setting(), "dark");
+        assert_eq!(ThemeChoice::Light.as_setting(), "light");
+        assert_eq!(ThemeChoice::Light.toggled(), ThemeChoice::Dark);
+        assert_eq!(ThemeChoice::Dark.toggled(), ThemeChoice::Light);
     }
 }

@@ -11,10 +11,10 @@ use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_markdown::{CodeActionKind, DiagnosticCode};
-use pica_ui::keymap::Save;
+use pica_ui::keymap::{Save, ToggleTheme};
 use pica_ui::sidebar::search::DEBOUNCE;
 use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
-use pica_ui::{Theme, WorkbenchView};
+use pica_ui::{Theme, ThemeChoice, WorkbenchView};
 use pica_workspace::DocumentId;
 
 struct Fixture {
@@ -459,6 +459,124 @@ fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppCont
         "quux bar foo baz foo\n",
         "one undo reverts all"
     );
+}
+
+#[gpui::test]
+fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| ThemeChoice::Light.install(cx));
+    let mut source = (0..60)
+        .map(|line| format!("Paragraph {line} 中文 🙂\n\n"))
+        .collect::<String>();
+    source.push_str(
+        "> [!NOTE]\n> 中文 🙂\n\n| Name | Value |\n| --- | --- |\n| 数学 | 42 |\n\n$$\n\\alpha + \\beta\n$$\n\n```rust\nunclosed\n",
+    );
+    std::fs::write(fx.dir.path().join("a.md"), &source).expect("complex source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    cx.simulate_keystrokes("cmd-down");
+    cx.run_until_parked();
+    let initial = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats())
+            .unwrap_or_default()
+    });
+    assert!(initial.scroll_top > 500.0, "{initial:?}");
+    let anchor = |cx: &mut VisualTestContext| {
+        let pane = fx
+            .view
+            .read_with(cx, |v, cx| {
+                v.active_editor().map(|editor| editor.read(cx).pane_id())
+            })
+            .expect("editor");
+        model(&fx, cx).read_with(cx, |model, _| {
+            model
+                .document(doc)
+                .and_then(|document| document.pane(pane))
+                .map(|pane| pane.scroll_anchor())
+                .expect("scroll anchor")
+        })
+    };
+    let initial_anchor = anchor(cx);
+
+    for expected in [
+        ThemeChoice::Dark,
+        ThemeChoice::Light,
+        ThemeChoice::Dark,
+        ThemeChoice::Light,
+    ] {
+        let old_epoch = cx.update(|_, cx| Theme::current(cx).epoch);
+        cx.dispatch_action(ToggleTheme);
+        cx.run_until_parked();
+        let (actual, text_color, epoch) = cx.update(|_, cx| {
+            let theme = Theme::current(cx);
+            (ThemeChoice::current(cx), theme.text, theme.epoch)
+        });
+        assert_eq!(actual, expected);
+        assert_eq!(text_color, expected.theme().text);
+        assert!(epoch > old_epoch);
+        let stats = fx.view.read_with(cx, |v, cx| {
+            v.active_editor()
+                .map(|editor| editor.read(cx).stats())
+                .unwrap_or_default()
+        });
+        assert!(!stats.reused, "stale frame after {expected:?}: {stats:?}");
+        assert!(
+            stats.layouts > 0,
+            "stale layouts after {expected:?}: {stats:?}"
+        );
+        assert_eq!(
+            anchor(cx),
+            initial_anchor,
+            "viewport content moved after {expected:?}: {stats:?}"
+        );
+        assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+        assert_eq!(text(&fx, cx, doc), source);
+    }
+}
+
+#[gpui::test]
+fn a_font_metric_theme_change_updates_measured_heights(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    let height = |cx: &mut VisualTestContext| {
+        let pane = fx
+            .view
+            .read_with(cx, |v, cx| {
+                v.active_editor().map(|editor| editor.read(cx).pane_id())
+            })
+            .expect("editor");
+        model(&fx, cx).read_with(cx, |model, _| {
+            model
+                .document(doc)
+                .and_then(|document| document.pane(pane))
+                .and_then(|pane| pane.heights().get(0))
+                .map(|block| block.height.get())
+                .expect("measured heading")
+        })
+    };
+    let before = height(cx);
+    cx.update(|_, cx| {
+        let mut theme = Theme::current(cx);
+        theme.base_font_size += 4.0;
+        theme.install(cx);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    let after = height(cx);
+    assert!(after > before, "stale height: {before} -> {after}");
+    let stats = fx.view.read_with(cx, |v, cx| {
+        v.active_editor()
+            .map(|editor| editor.read(cx).stats())
+            .unwrap_or_default()
+    });
+    assert!(!stats.reused && stats.layouts > 0, "{stats:?}");
 }
 
 #[gpui::test]

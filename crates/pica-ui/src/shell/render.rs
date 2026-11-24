@@ -6,10 +6,10 @@ use gpui::{
 };
 
 use super::widgets::{dirty_dot, toggle};
-use super::{Open, WorkbenchView};
+use super::{Open, ThemeChoice, WorkbenchView};
 use crate::keymap::{
     CloseTab, Find, NextTab, OpenFolder, PreviousTab, Quit, RenameEntry, Save, SearchInWorkspace,
-    ToggleProjection,
+    ToggleProjection, ToggleTheme,
 };
 use crate::sidebar::SidebarPanel;
 use crate::theme::Theme;
@@ -40,6 +40,9 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
             .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
                 this.show_panel(SidebarPanel::Search, window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
+                ThemeChoice::toggle(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
                 this.toggle_projection(cx);

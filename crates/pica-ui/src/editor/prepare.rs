@@ -12,12 +12,13 @@ use pica_buffer::{BufferOffset, Rope};
 use pica_editor::{DisplayMap, HeightState, ProjectionPolicy, ScrollAnchor, present_block};
 use pica_markdown::SyntaxTree;
 
-use super::{EditorView, LayoutSignature};
+use super::{EditorView, LayoutSignature, estimator_of};
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
     PreparedFrame, Rect, ScrollbarGeometry, caret_rect, clamp_anchor, compute, layout_block,
     scroll_by,
 };
+use crate::editor::DirtyFlags;
 use crate::math::MathContext;
 use crate::media::MediaContext;
 use crate::theme::Theme;
@@ -97,7 +98,14 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Arc<PreparedFrame> {
         let started = Instant::now();
-        let dirty = std::mem::take(&mut self.dirty);
+        let theme = Theme::current(cx);
+        let mut dirty = std::mem::take(&mut self.dirty);
+        if self
+            .signature
+            .is_some_and(|signature| signature.theme_epoch != theme.epoch)
+        {
+            dirty |= DirtyFlags::THEME;
+        }
         if dirty.is_caret_only()
             && let Some(previous) = &self.prepared
             && previous.bounds == bounds
@@ -111,7 +119,6 @@ impl EditorView {
             };
             return Arc::clone(previous);
         }
-        let theme = Theme::current(cx);
         let metrics = self.metrics(&theme, bounds, cx);
         if self.map.is_none() || dirty.needs_display_map() {
             self.rebuild_map(cx);
@@ -167,7 +174,12 @@ impl EditorView {
             self.width_epoch += 1;
             let (doc, pane, epoch) = (self.doc, self.pane, self.width_epoch);
             self.model.update(cx, |model, _| {
-                model.update_pane(doc, pane, |state| state.mark_heights_stale_except(epoch));
+                model.configure_document(doc, |document| {
+                    document.set_height_estimator(estimator_of(theme));
+                    if let Some(state) = document.pane_mut(pane) {
+                        state.mark_heights_stale_except(epoch);
+                    }
+                });
             });
         }
         let padding_top = if policy == ProjectionPolicy::RawSource {

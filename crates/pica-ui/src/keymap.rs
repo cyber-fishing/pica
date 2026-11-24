@@ -19,6 +19,8 @@ actions!(
         Find,
         /// Shows the Search panel and focuses its field (cmd-shift-f).
         SearchInWorkspace,
+        /// Switches every window between the Light and Dark themes.
+        ToggleTheme,
         /// Switches the active editor between Live and Source (cmd-/).
         ToggleProjection,
         /// Activates the previous tab (cmd-shift-[).
@@ -95,6 +97,8 @@ pub fn menus() -> Vec<Menu> {
         Menu {
             name: "View".into(),
             items: vec![
+                MenuItem::action("Toggle Light / Dark Theme", ToggleTheme),
+                MenuItem::separator(),
                 MenuItem::action("Toggle Live / Source", ToggleProjection),
                 MenuItem::separator(),
                 MenuItem::action("Previous Tab", PreviousTab),
