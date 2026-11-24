@@ -1,0 +1,17 @@
+[package]
+name = "pica-buffer"
+description = "Copy-on-write Rope text buffer, coordinates, transactions and undo history for Pica."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

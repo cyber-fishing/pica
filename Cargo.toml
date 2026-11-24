@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+repository = "https://github.com/shihuaidexianyu/pica"
+
+[workspace.dependencies]
+# Internal crates (strict one-way DAG, see docs/architecture.zh-CN.md §12).
+pica-buffer = { path = "crates/pica-buffer" }
+pica-markdown = { path = "crates/pica-markdown" }
+pica-editor = { path = "crates/pica-editor" }
+pica-workspace = { path = "crates/pica-workspace" }
+pica-export = { path = "crates/pica-export" }
+pica-mcp = { path = "crates/pica-mcp" }
+
+# Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
+bitflags = "2"
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+proptest = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+toml = "0.8"
+unicode-segmentation = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"

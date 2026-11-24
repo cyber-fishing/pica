@@ -1,0 +1,103 @@
+//! Layered dialect configuration.
+//!
+//! CommonMark 0.31.2 is the strict baseline. GFM and Pica extensions are
+//! explicit, orthogonal switches; turning them all off must not change the
+//! meaning of any official CommonMark example.
+//! See `docs/markdown-frontend.zh-CN.md` §3.
+
+/// Which GFM and Pica extensions the parser recognises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DialectFlags {
+    /// GFM pipe tables.
+    pub tables: bool,
+    /// GFM strikethrough (`~x~`, `~~x~~`).
+    pub strikethrough: bool,
+    /// GFM task list items (`- [ ]`, `- [x]`).
+    pub task_lists: bool,
+    /// GFM extended autolinks.
+    pub gfm_autolinks: bool,
+    /// A leading YAML (`---`) or TOML (`+++`) metadata block.
+    pub frontmatter: bool,
+    /// Math: `$...$`, `$$...$$`, `\(...\)`, `\[...\]`.
+    pub math: bool,
+    /// Semantic recognition of `mermaid` fenced code blocks.
+    pub mermaid: bool,
+    /// Footnote references and definitions.
+    pub footnotes: bool,
+    /// Callouts (`> [!NOTE]`).
+    pub callouts: bool,
+    /// Superscript (`^x^`) and subscript (`~x~`).
+    pub superscript_subscript: bool,
+    /// Recognition of the semantic inline HTML allowlist.
+    pub safe_inline_html: bool,
+}
+
+impl DialectFlags {
+    /// Strict CommonMark 0.31.2 with every extension disabled.
+    #[must_use]
+    pub const fn commonmark() -> Self {
+        Self {
+            tables: false,
+            strikethrough: false,
+            task_lists: false,
+            gfm_autolinks: false,
+            frontmatter: false,
+            math: false,
+            mermaid: false,
+            footnotes: false,
+            callouts: false,
+            superscript_subscript: false,
+            safe_inline_html: false,
+        }
+    }
+
+    /// CommonMark plus the GFM layer.
+    #[must_use]
+    pub const fn gfm() -> Self {
+        Self {
+            tables: true,
+            strikethrough: true,
+            task_lists: true,
+            gfm_autolinks: true,
+            ..Self::commonmark()
+        }
+    }
+
+    /// CommonMark plus the GFM and Pica layers: the editor default.
+    #[must_use]
+    pub const fn pica() -> Self {
+        Self {
+            frontmatter: true,
+            math: true,
+            mermaid: true,
+            footnotes: true,
+            callouts: true,
+            superscript_subscript: true,
+            safe_inline_html: true,
+            ..Self::gfm()
+        }
+    }
+}
+
+impl Default for DialectFlags {
+    fn default() -> Self {
+        Self::pica()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_are_strict_supersets() {
+        let commonmark = DialectFlags::commonmark();
+        let gfm = DialectFlags::gfm();
+        let pica = DialectFlags::pica();
+
+        assert!(!commonmark.tables && !commonmark.math);
+        assert!(gfm.tables && gfm.task_lists && !gfm.math && !gfm.frontmatter);
+        assert!(pica.tables && pica.math && pica.frontmatter && pica.callouts);
+        assert_eq!(DialectFlags::default(), pica);
+    }
+}
