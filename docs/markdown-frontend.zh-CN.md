@@ -67,7 +67,7 @@ pub struct DialectFlags {
 
 ## 4. Span-based Lossless Lexer
 
-抛弃“每 Unicode 字符一个结构体（~57 B/char）”的重型做法，采用**合并连续同质文本的 Span Lexer**：
+词法阶段采用**合并连续同质文本的 Span Lexer**：
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +126,7 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 
 ### 5.1 块级阶段：Open-Container Stack + 增量复用
 
-块解析器严格按 **CommonMark Appendix A 的 Open-Container Stack** 逐行推进（彻底淘汰递归切行重扫，消除深层嵌套 $O(D \cdot N)$ 退化）：
+块解析器严格按 **CommonMark Appendix A 的 Open-Container Stack** 逐行推进，避免深层嵌套导致的重复扫描：
 
 1. 匹配当前活跃容器栈（`Document → BlockQuote → List → ListItem → ...`）的延续前缀，记录每行容器前缀对应的 `ContainerPrefix` token（保留 Tab 虚拟列消耗）；
 2. 检查剩余部分是否开启新容器、新叶块（ATX/Setext Heading、Fenced/Indented Code、Math Block、HTML Block、Thematic Break、Pipe Table、Link/Footnote Definition），或延续当前 Paragraph（含 Lazy Continuation）；
@@ -216,7 +216,7 @@ pub struct RedNode {
    - 查询 `red_root.token_at_offset(caret)` 与祖先链，直接读取父容器每行需要延续的真实前缀字符串、列表起始序号、当前是否在代码块/公式块/表格内，生成最小 `Transaction`。
 3. **统一导出（`pica-export`）**：
    - 直接遍历同一份 CST + `ReferenceIndex` 输出 HTML、Native PDF（如 Typst）或 Pandoc JSON AST；
-   - 不得接入 `pulldown-cmark` 或任何基于正则的 Markdown 字符串预处理。
+   - 不得引入额外 Markdown 解析器或基于正则的 Markdown 字符串预处理。
 
 ---
 

@@ -1,6 +1,6 @@
 # Pica 原生 Markdown 编辑器目标架构
 
-> 文档性质：最终目标架构设计（全新绿地蓝图）。
+> 文档性质：目标架构设计。
 > 标准基线：CommonMark 0.31.2，显式分层 GFM 与 Pica 扩展。
 > 产品形态：Rust + GPUI 原生桌面编辑器，不使用 Electron、Tauri 或 WebView 作为编辑核心。
 
@@ -8,27 +8,20 @@
 
 ## 1. 设计目标与核心范式
 
-Pica 要解决的是：让一份纯文本 Markdown 文件在**所见即所得写作、源码精修、大文档浏览、语法诊断与一键修复、跨格式导出、以及未来语言服务/AI 工具**中始终共享**唯一真相、零损耗、零分叉、亚毫秒响应**。
+### 1.1 设计目标
 
-### 1.1 为什么彻底放弃“可变 DocumentTree 双主模型”
+Pica 旨在让一份纯文本 Markdown 文件在**所见即所得写作、源码精修、大文档浏览、语法诊断与一键修复、跨格式导出，以及语言服务/AI 工具**中始终共享**唯一真相、零损耗、零分叉、亚毫秒响应**。
 
-传统块编辑器（维护一套独立的 `BlockRecord` + `InlineTextTree` 树，在保存/切换模式时做 canonical 序列化并反算 source mapping）在 Markdown 场景存在四个结构性硬伤：
+### 1.2 核心范式：Buffer-First + 增量 CST + 统一投影
 
-1. **双主模型脑裂**：一旦在渲染态修改块树，原始文本与 CST 立刻失效，不得不另写一套行内实时解析器，最终演变为多套解析器并存。
-2. **无损与有损错配**：即便前端做了无损 CST，只要中间块树模型表达力低于完整 Markdown，就会被迫频繁降级到不可编辑的 `RawMarkdown` 黑盒，并在保存时整文件 canonical 重写，污染 git diff。
-3. **坐标系与映射表爆炸**：被迫维护原始源码、规范化源码、干净文本、临时投影文本四五套坐标与逐字节稠密数组，映射规则与序列化器极易漂移。
-4. **性能与生命周期陷阱**：依赖全文序列化快照做 Undo/选区同步、为每块和每个表格单元格创建重型 UI Entity，在大文档上产生 $O(N)$ 按键开销和跨块选区/树重建崩溃风险。
-
-### 1.2 新范式：Buffer-First + 增量 CST + 统一投影
-
-Pica 新架构确立单一铁律：
+Pica 架构确立单一铁律：
 
 > **不可变 `Rope` 文本缓冲是整个系统唯一的持久化与运行时真相。一切结构、样式、隐藏标记、2D 表格、公式/图片卡片、高亮、诊断和导出，都是 `Rope + 增量 CST` 的纯函数投影。**
 
 - **编辑** = 纯函数命令读取 `(Rope, RedCst, Selection)`，生成原子 `Transaction` 作用于 `Rope`；
 - **渲染态 vs 源码态** = 同一份 `EditorState` 上的两种 `DisplayMap` 投影策略（`LiveWysiwyg` 与 `RawSource`）；
 - **保存** = 直接将 `Rope` 原样写入磁盘，零重写、零丢字节、最小化 git diff；
-- **导出** = 直接遍历同一份 `SyntaxDocument` CST 生成目标格式，彻底消除外部 Markdown 解析器分叉。
+- **导出** = 直接遍历同一份 `SyntaxDocument` CST 生成目标格式，保证编辑器与导出共享同一语法语义。
 
 ---
 
@@ -132,8 +125,8 @@ command(&EditorState, Args) -> Option<Transaction>
 
 ### 4.3 O(1) 结构共享撤销与重做
 
-- `UndoHistory` 保存 `(Rope, SelectionSet, timestamp, group_id)`（利用 `Rope` 的 CoW 结构共享，保留 1,000 步历史仅占用增量字节内存，不再复制整篇 `String`）。
-- Undo / Redo 只需将当前 `Rope` 切换至目标版本，增量更新 CST 与受影响的视口缓存：**零实体销毁重建，零聚焦丢失，彻底消灭全树重建导致的崩溃隐患**。
+- `UndoHistory` 保存 `(Rope, SelectionSet, timestamp, group_id)`，利用 `Rope` 的 CoW 结构共享，保留 1,000 步历史仅占用增量字节内存。
+- Undo / Redo 只需将当前 `Rope` 切换至目标版本，增量更新 CST 与受影响的视口缓存：**零实体销毁重建，零聚焦丢失**。
 
 ---
 
@@ -141,10 +134,10 @@ command(&EditorState, Args) -> Option<Transaction>
 
 详细设计见 [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)。架构级核心约束如下：
 
-1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token（而非逐 Unicode 字符分配结构体），叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
+1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
 2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点 $O(1)$ 复用其余全部子树。
 3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存，打开 10 MB 文件只解析视口内可见块。
-4. **零 `RawMarkdown` 黑盒**：CST 完整表达所有标准与扩展节点及其开闭定界符；任意合法 CommonMark 结构（嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等）均可直接呈现与编辑。
+4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
 ---
 
@@ -159,7 +152,7 @@ command(&EditorState, Args) -> Option<Transaction>
 
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
 - **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 $O(\log N)$ UTF-16 摘要即时转换，核心层永不出现 UTF-16。
-- **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **$O(\log K)$**（`K` 为折叠/替换区间数），彻底淘汰逐字节 `Vec<usize>` 数组。
+- **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **$O(\log K)$**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
@@ -171,7 +164,7 @@ command(&EditorState, Args) -> Option<Transaction>
 
 ## 7. WYSIWYG 交互与轻量化 Interactive Islands
 
-Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + 轻量化 Island + 纯函数结构命令”** 实现媲美甚至超越传统块编辑器的所见即所得体验：
+Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + 轻量化 Island + 纯函数结构命令”** 提供流畅的所见即所得编辑体验：
 
 ### 7.1 块级容器呈现与结构化命令
 
@@ -205,11 +198,11 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 ## 8. 单一 GPUI `EditorView`、测量与双向视口虚拟化
 
-### 8.1 彻底消灭“每块一个 GPUI Entity”
+### 8.1 单一 `EditorView` 实体模型
 
 整个编辑区仅由 **1 个 `EditorView` GPUI Entity** 承载，拥有 **1 个 `FocusHandle`** 与 **1 个 `EntityInputHandler`**：
 
-- 跨块拖选、跨块键盘扩展选区、`Cmd+A`、跨块复制/剪切/粘贴、跨块 IME 输入、多光标均为**原生能力**，彻底消除多 Entity 焦点接力与跨块选区拼装逻辑；
+- 跨块拖选、跨块键盘扩展选区、`Cmd+A`、跨块复制/剪切/粘贴、跨块 IME 输入、多光标均为**原生能力**，统一由单一焦点与输入上下文处理；
 - 复杂交互控件（表格、图片工具栏、公式/Mermaid 预览、浮动 Popover）仅对视口内可见项按需轻量挂载，离开视口即回收，文档规模增长不导致 Entity 数量爆炸。
 
 ### 8.2 统一双向视口虚拟化（渲染态与源码态共享）
@@ -285,14 +278,13 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 - 无论在渲染态还是源码态，保存均**直接输出 `Rope` 的精确字节**。
 - 保留未编辑区域的原始换行、空白、标记风格和引用定义位置，最小化版本控制 diff。
 
-### 10.2 统一 CST 导出（彻底淘汰 `pulldown-cmark` 与正则改写）
+### 10.2 统一 CST 导出
 
 - **HTML 导出**：`pica-export` 直接遍历 `pica-markdown` 的 CST + `ReferenceIndex` 生成语义 HTML，内联集成 `ratex-svg`（LaTeX）、`mermaid-rs-renderer`（Mermaid）、Tree-sitter 代码高亮、Callout、脚注与安全 HTML 过滤。**不引入第二套 Markdown 解析器，不做行级字符串改写**，从根源锁死编辑器与导出语义 100% 一致。
 - **PDF 导出**：
   - 优先评估/支持**纯 Rust 原生排版路径**（由同一 CST 生成 Typst 文档并本地离线编译 PDF），实现无外部浏览器依赖、亚秒级、高质量原生 PDF；
   - 如需与导出 HTML 像素级一致的网页打印能力，可保留本地 Chromium/Edge（无 shell 插值，独立工作线程）作为可选后端。
 - **Pandoc 额外格式（DOCX / EPUB / ODT / RTF / LaTeX）**：
-  - 不再把原始 Markdown 交给语义存在差异的 `--from=markdown+...`；
   - 由 `pica-markdown` CST 直接序列化 **Pandoc JSON AST**（预渲染 Mermaid SVG、精准映射 Callout/表格/公式/脚注），通过参数数组调用 `pandoc --from=json`（不经 shell），明确处理未安装、取消与错误诊断。
 
 ---

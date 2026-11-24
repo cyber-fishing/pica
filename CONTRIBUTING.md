@@ -1,6 +1,6 @@
 # 参与 Pica 开发
 
-欢迎协作。Pica 正在按全新架构从零构建，请先阅读目标设计文档，再按 Cargo Workspace 边界做小步、可验证的提交。
+欢迎协作。请先阅读架构设计文档，并严格按照 Cargo Workspace 边界进行小步、可验证的提交。
 
 ## 1. 文档入口
 
@@ -25,7 +25,7 @@
 
 - `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-export` **不得引入 `gpui` 依赖**；
 - `pica-markdown` 不得执行文件 IO 或网络请求；
-- 不得引入第二套 Markdown 解析器（如 `pulldown-cmark`）或基于正则的 Markdown 字符串预处理；
+- 不得引入第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理；
 - 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset`。
 
 ## 4. 改动检查矩阵

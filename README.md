@@ -2,7 +2,7 @@
 
 Pica 是一个使用 Rust 与 GPUI 构建的原生 Markdown 桌面编辑器，不依赖 Electron、Tauri 或 WebView 作为编辑核心。
 
-目前仓库已清空旧实现，正基于全新的 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化 GPUI 视图** 架构从零重建。
+Pica 采用 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化 GPUI 视图** 架构。
 
 ## 技术设计文档
 
@@ -31,6 +31,6 @@ pica/
 
 1. **M1**：`pica-buffer` + `pica-markdown`（CommonMark 652/652 + GFM/Pica + 增量同构 Fuzz）。
 2. **M2**：`pica-editor` 无头内核（`DisplayMap`、`HeightSumTree`、结构化命令、10 MB 压测）。
-3. **M3**：`pica-export` 统一导出（直读 CST，无 `pulldown-cmark` / 正则改写）。
+3. **M3**：`pica-export` 统一导出（直接基于同一 CST 输出 HTML / PDF / Pandoc JSON AST）。
 4. **M4**：`pica-ui` 单 `EditorView` 虚拟化宿主（渲染/源码 0ms 切换、分屏、IME、诊断三态）。
 5. **M5**：2D 表格 / 公式 / Mermaid / 图片 Islands、工作区、主题、i18n 与多平台打包。

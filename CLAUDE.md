@@ -2,9 +2,9 @@
 
 This file provides guidance to AI coding assistants working in this repository.
 
-## Project status
+## Project overview
 
-Pica is a native Markdown desktop editor built in Rust with GPUI (no Electron, Tauri, or WebView editing core). The repository has been intentionally cleared to start cleanly from the new target architecture defined in `docs/`. Do **not** reintroduce legacy dual-model patterns (such as mutable `BlockRecord`/`InlineTextTree` trees, canonical save rewriting, `RawMarkdown` fallback hacks, `source_mapping.rs`, per-block `Entity<Block>` allocations, or `pulldown-cmark` export pipelines).
+Pica is a native Markdown desktop editor built in Rust with GPUI (no Electron, Tauri, or WebView editing core). It uses a **Buffer-First** architecture centered on an immutable Copy-on-Write `Rope`, an incremental lossless Green/Red CST (`pica-markdown`), a unified `DisplayMap` projection pipeline, and a single virtualized GPUI `EditorView`.
 
 ## Source of truth documentation
 
