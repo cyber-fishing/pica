@@ -113,7 +113,7 @@ proptest! {
                             entry.height = Pixels::new(height as f32);
                             entry.state = HeightState::Measured;
                             entry.width_epoch = epoch;
-                            prop_assert_eq!(change, Some(delta));
+                            prop_assert_eq!(change, Some(Pixels::new(delta)));
                         }
                         None => prop_assert_eq!(change, None),
                     }
@@ -148,10 +148,37 @@ fn stale_marking_only_touches_other_epochs() {
         [
             HeightState::Measured,
             HeightState::Stale,
-            HeightState::Stale
+            HeightState::Estimated
         ]
     );
     assert_eq!(tree.get(1).unwrap().height, Pixels::new(12.0));
+}
+
+#[test]
+fn stale_marking_leaves_estimated_entries_estimated() {
+    let mut tree = HeightSumTree::from_blocks([block(4, 10), block(4, 10), block(4, 10)]);
+    tree.set_measured(1, Pixels::new(12.0), 3);
+    tree.set_measured(2, Pixels::new(12.0), 9);
+    tree.mark_stale_except(9);
+    let entries: Vec<(HeightState, u64)> = tree.iter().map(|b| (b.state, b.width_epoch)).collect();
+    assert_eq!(
+        entries,
+        [
+            (HeightState::Estimated, 0),
+            (HeightState::Stale, 3),
+            (HeightState::Measured, 9)
+        ]
+    );
+}
+
+#[test]
+fn set_measured_reports_the_signed_height_change() {
+    let mut tree = HeightSumTree::from_blocks([block(4, 10)]);
+    assert_eq!(
+        tree.set_measured(0, Pixels::new(4.0), 1),
+        Some(Pixels::new(-6.0))
+    );
+    assert_eq!(tree.set_measured(1, Pixels::new(4.0), 1), None);
 }
 
 #[test]

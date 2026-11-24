@@ -187,9 +187,14 @@ impl HeightSumTree {
     }
 
     /// Records a measured height for block `index` and returns the signed
-    /// change in pixels (new minus old), or `None` when there is no such
-    /// block. O(log N).
-    pub fn set_measured(&mut self, index: usize, height: Pixels, width_epoch: u64) -> Option<f32> {
+    /// change in height (new minus old; negative when the block shrank), or
+    /// `None` when there is no such block. O(log N).
+    pub fn set_measured(
+        &mut self,
+        index: usize,
+        height: Pixels,
+        width_epoch: u64,
+    ) -> Option<Pixels> {
         let old = self.get(index)?;
         let measured = BlockHeight {
             height,
@@ -198,21 +203,21 @@ impl HeightSumTree {
             ..old
         };
         self.splice(index..index + 1, [measured]);
-        Some(height.get() - old.height.get())
+        Some(height - old.height)
     }
 
-    /// Marks every entry whose width epoch differs from `width_epoch` as
-    /// [`HeightState::Stale`]. O(N): a width change invalidates everything
-    /// anyway.
+    /// Marks every [`HeightState::Measured`] entry whose width epoch differs
+    /// from `width_epoch` as [`HeightState::Stale`]; estimated entries stay
+    /// estimated. O(N): a width change invalidates everything anyway.
     pub fn mark_stale_except(&mut self, width_epoch: u64) {
         let marked = self.iter().map(|block| {
-            if block.width_epoch == width_epoch {
-                block
-            } else {
+            if block.state == HeightState::Measured && block.width_epoch != width_epoch {
                 BlockHeight {
                     state: HeightState::Stale,
                     ..block
                 }
+            } else {
+                block
             }
         });
         self.tree = marked.map(Entry).collect();

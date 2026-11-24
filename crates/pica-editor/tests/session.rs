@@ -189,11 +189,9 @@ fn single_paragraph_edit_replaces_one_block_and_keeps_measurements() {
     let target = DOC.find("second").unwrap();
     let index = s.syntax().top_level_index_at(offset(target)).unwrap();
     for block in 0..count {
-        s.pane_mut(pane).unwrap().heights_mut().set_measured(
-            block,
-            Pixels::new(100.0 + block as f32),
-            1,
-        );
+        s.pane_mut(pane)
+            .unwrap()
+            .set_block_measured(block, Pixels::new(100.0 + block as f32), 1);
     }
 
     let change = s
@@ -313,8 +311,7 @@ fn estimator_change_reestimates_only_unmeasured_blocks() {
     let pane = s.attach_pane();
     s.pane_mut(pane)
         .unwrap()
-        .heights_mut()
-        .set_measured(0, Pixels::new(77.0), 1);
+        .set_block_measured(0, Pixels::new(77.0), 1);
     let before = s.pane(pane).unwrap().heights().get(1).unwrap().height;
     s.set_height_estimator(HeightEstimator {
         line_height: Pixels::new(50.0),
@@ -473,8 +470,8 @@ proptest! {
                 Step::Measure(pane, index, height) => {
                     let count = s.syntax().top_level_count();
                     if count > 0 {
-                        s.pane_mut(pick(pane)).unwrap().heights_mut()
-                            .set_measured(index % count, Pixels::new(height as f32), 1);
+                        s.pane_mut(pick(pane)).unwrap()
+                            .set_block_measured(index % count, Pixels::new(height as f32), 1);
                     }
                 }
             }

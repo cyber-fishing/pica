@@ -6,6 +6,7 @@ use pica_buffer::{BufferOffset, SelectionSet};
 
 use crate::find::FindState;
 use crate::height::HeightSumTree;
+use crate::pixels::Pixels;
 use crate::projection::ProjectionPolicy;
 use crate::scroll::ScrollAnchor;
 
@@ -88,10 +89,22 @@ impl PaneState {
         &self.heights
     }
 
-    /// Returns the block heights for recording measurements. The session keeps
-    /// them in step with the document; callers must only change heights.
-    pub fn heights_mut(&mut self) -> &mut HeightSumTree {
-        &mut self.heights
+    /// Records a measured height for top-level block `index` at
+    /// `width_epoch` and returns the signed height change, or `None` when
+    /// there is no such block. See [`HeightSumTree::set_measured`].
+    pub fn set_block_measured(
+        &mut self,
+        index: usize,
+        height: Pixels,
+        width_epoch: u64,
+    ) -> Option<Pixels> {
+        self.heights.set_measured(index, height, width_epoch)
+    }
+
+    /// Marks measured heights of other width epochs stale. See
+    /// [`HeightSumTree::mark_stale_except`].
+    pub fn mark_heights_stale_except(&mut self, width_epoch: u64) {
+        self.heights.mark_stale_except(width_epoch);
     }
 
     /// Returns the scroll anchor.
