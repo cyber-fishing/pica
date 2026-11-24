@@ -24,17 +24,17 @@ const ALLOWED_STYLE_PROPERTIES: &[&str] = &[
 /// CSS fragments that can load resources or run code.
 const FORBIDDEN_STYLE_FRAGMENTS: &[&str] = &["url(", "expression(", "\\", "/*", "@import"];
 
-/// The stand-in for a named reference that is not decoded: it is not a valid
-/// scheme character, which is all the checks need to know about it.
-const OPAQUE: char = '\u{FFFD}';
+/// The stand-in for a reference that is not decoded: a noncharacter that
+/// URLs never contain, so its presence means "this could be anything".
+const OPAQUE: char = '\u{FFFF}';
 
 /// Decodes the character references of an attribute value as far as the
 /// checks need.
 ///
 /// Numeric references are decoded exactly. Of the named references only
-/// `&Tab;`, `&NewLine;` and `&colon;` can influence a URL scheme (no
-/// reference produces an ASCII letter or digit), so those are decoded and
-/// every other terminated name becomes [`OPAQUE`].
+/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&Tab;`, `&NewLine;` and
+/// `&colon;` are decoded; every other terminated name becomes [`OPAQUE`]
+/// because the HTML5 entity table is not carried here.
 pub(super) fn decode_references(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -91,6 +91,11 @@ fn decode_one(after: &str) -> (Option<char>, usize) {
         Some("Tab") => '\t',
         Some("NewLine") => '\n',
         Some("colon") => ':',
+        Some("amp") => '&',
+        Some("lt") => '<',
+        Some("gt") => '>',
+        Some("quot") => '"',
+        Some("apos") => '\'',
         _ => OPAQUE,
     };
     (Some(c), len + 1)
@@ -100,15 +105,26 @@ fn decode_one(after: &str) -> (Option<char>, usize) {
 ///
 /// ASCII whitespace and control characters are ignored and character
 /// references are decoded before the scheme is read, so obfuscated schemes
-/// like `java&#x73;cript:` are seen for what they are. Relative URLs and
-/// fragments are safe. `data:` image URLs are safe only when
-/// `allow_data_image` is set.
+/// like `java&#x73;cript:` are seen for what they are. A named reference
+/// that is not decoded before the first `:`, `/`, `?` or `#` makes the URL
+/// unsafe. Relative URLs and fragments are safe. `data:` image URLs are safe
+/// only when `allow_data_image` is set.
 pub(super) fn is_safe_url(value: &str, allow_data_image: bool) -> bool {
-    let cleaned: String = decode_references(value)
+    is_safe_decoded_url(&decode_references(value), allow_data_image)
+}
+
+/// [`is_safe_url`] for a value whose references are already decoded.
+fn is_safe_decoded_url(decoded: &str, allow_data_image: bool) -> bool {
+    let cleaned: String = decoded
         .chars()
         .filter(|c| !c.is_ascii_control() && *c != ' ')
         .collect();
-    let Some(colon) = cleaned.find([':', '/', '?', '#']) else {
+    let colon = cleaned.find([':', '/', '?', '#']);
+    let prefix = cleaned.get(..colon.unwrap_or(cleaned.len()));
+    if prefix.is_none_or(|prefix| prefix.contains(OPAQUE)) {
+        return false;
+    }
+    let Some(colon) = colon else {
         return true;
     };
     if !cleaned
@@ -133,19 +149,64 @@ pub(super) fn is_safe_url(value: &str, allow_data_image: bool) -> bool {
 }
 
 /// Returns `true` when every candidate URL of a `srcset` value is safe.
+///
+/// References are decoded first, then the candidates are split the way the
+/// HTML `srcset` algorithm does: leading whitespace and commas are skipped,
+/// the URL is the next run of non-whitespace (trailing commas dropped), and
+/// the descriptors run to the next comma outside parentheses. A value with an
+/// undecoded reference is refused, since it could hide a candidate boundary.
 pub(super) fn is_safe_srcset(value: &str) -> bool {
-    value.split(',').all(|candidate| {
-        candidate
-            .split_whitespace()
-            .next()
-            .is_none_or(|url| is_safe_url(url, false))
-    })
+    let decoded = decode_references(value);
+    if decoded.contains(OPAQUE) {
+        return false;
+    }
+    let mut rest = decoded.as_str();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            return true;
+        }
+        let url_end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let (token, after) = rest.split_at(url_end);
+        let url = token.trim_end_matches(',');
+        if !is_safe_decoded_url(url, false) {
+            return false;
+        }
+        rest = if url.len() == token.len() {
+            skip_descriptors(after)
+        } else {
+            after
+        };
+    }
+}
+
+/// Skips to the next comma outside parentheses.
+fn skip_descriptors(text: &str) -> &str {
+    let mut depth = 0_u32;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => return text.get(index..).unwrap_or_default(),
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// Returns `true` when an inline style only sets allowed properties to
 /// values that cannot load resources or run code.
+///
+/// A value that contains `&` is refused without any decoding attempt: named
+/// references can spell `(`, `;`, `/`, `*` and `\`, and the table is not
+/// carried here.
 pub(super) fn is_safe_style(value: &str) -> bool {
-    let decoded = decode_references(value).to_ascii_lowercase();
+    if value.contains('&') {
+        return false;
+    }
+    let decoded = value.to_ascii_lowercase();
     let squeezed: String = decoded.chars().filter(|c| !c.is_ascii_control()).collect();
     if FORBIDDEN_STYLE_FRAGMENTS
         .iter()

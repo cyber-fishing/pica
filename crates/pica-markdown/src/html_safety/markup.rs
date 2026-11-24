@@ -34,8 +34,11 @@ pub(super) struct Tag {
 
 /// A markup construct that starts with `<`.
 pub(super) enum Markup {
-    /// A comment; the text after `end` is outside it.
+    /// A complete comment; the text after `end` is outside it.
     Comment { end: usize },
+    /// A `<!--` that no `-->` or `--!>` ever ends: a browser would read the
+    /// rest of the page as comment.
+    UnterminatedComment,
     /// A start or end tag.
     Tag(Tag),
     /// A processing instruction, declaration, CDATA section or bogus
@@ -48,11 +51,29 @@ pub(super) fn is_html_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
 }
 
+/// Remembers what earlier scans proved, so that no construct rescans the
+/// rest of the fragment once per occurrence.
+#[derive(Default)]
+pub(super) struct Memo {
+    /// No comment terminator exists after some earlier `<!--`, hence none
+    /// exists after any later one.
+    comment_end_missing: bool,
+}
+
 /// Classifies the `<` at byte `lt`; `None` means it is plain text.
-pub(super) fn parse_markup(text: &str, lt: usize) -> Option<Markup> {
+///
+/// A `<` or `</` that ends the text is reported as markup: followed by more
+/// text it would start a tag or a bogus comment.
+pub(super) fn parse_markup(text: &str, lt: usize, memo: &mut Memo) -> Option<Markup> {
     let bytes = text.as_bytes();
-    match *bytes.get(lt + 1)? {
-        b'!' => Some(bang(text, lt)),
+    let Some(&next) = bytes.get(lt + 1) else {
+        return Some(Markup::Other {
+            end: lt + 1,
+            name: "<".to_owned(),
+        });
+    };
+    match next {
+        b'!' => Some(bang(text, lt, memo)),
         b'?' => Some(other_until_gt(text, lt + 2, "?")),
         b'/' => match bytes.get(lt + 2) {
             Some(byte) if byte.is_ascii_alphabetic() => Some(Markup::Tag(tag(text, lt, true))),
@@ -61,7 +82,10 @@ pub(super) fn parse_markup(text: &str, lt: usize) -> Option<Markup> {
                 name: "/".to_owned(),
             }),
             Some(_) => Some(other_until_gt(text, lt + 2, "/")),
-            None => None,
+            None => Some(Markup::Other {
+                end: lt + 2,
+                name: "/".to_owned(),
+            }),
         },
         byte if byte.is_ascii_alphabetic() => Some(Markup::Tag(tag(text, lt, false))),
         _ => None,
@@ -89,6 +113,23 @@ pub(super) fn find_end_tag(text: &str, from: usize, name: &str) -> Option<usize>
     None
 }
 
+/// One forward scan for the first `-->` or `--!>`; returns the offset just
+/// after it.
+fn comment_end(body: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while let Some(&byte) = body.get(at) {
+        if byte == b'-' && body.get(at + 1) == Some(&b'-') {
+            match (body.get(at + 2), body.get(at + 3)) {
+                (Some(b'>'), _) => return Some(at + 3),
+                (Some(b'!'), Some(b'>')) => return Some(at + 4),
+                _ => {}
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
 fn other_until_gt(text: &str, from: usize, name: &str) -> Markup {
     let end = text
         .get(from..)
@@ -101,23 +142,22 @@ fn other_until_gt(text: &str, from: usize, name: &str) -> Markup {
 }
 
 /// `<!--` comments, `<![CDATA[`, `<!DOCTYPE` and other `<!` constructs.
-fn bang(text: &str, lt: usize) -> Markup {
+fn bang(text: &str, lt: usize, memo: &mut Memo) -> Markup {
     let rest = text.get(lt..).unwrap_or_default();
     if let Some(body) = rest.strip_prefix("<!--") {
-        let body_start = lt + 4;
         if body.starts_with('>') {
             return Markup::Comment { end: lt + 5 };
         }
         if body.starts_with("->") {
             return Markup::Comment { end: lt + 6 };
         }
-        let close = [("-->", 3), ("--!>", 4)]
-            .iter()
-            .filter_map(|&(pattern, len)| body.find(pattern).map(|at| body_start + at + len))
-            .min();
-        return Markup::Comment {
-            end: close.unwrap_or(text.len()),
-        };
+        if !memo.comment_end_missing {
+            if let Some(end) = comment_end(body.as_bytes()) {
+                return Markup::Comment { end: lt + 4 + end };
+            }
+            memo.comment_end_missing = true;
+        }
+        return Markup::UnterminatedComment;
     }
     let letters: String = text
         .get(lt + 2..)

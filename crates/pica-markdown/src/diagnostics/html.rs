@@ -89,6 +89,9 @@ fn diagnostic<S: TextSource + ?Sized>(
         HtmlIssueKind::EventHandlerAttribute => {
             format!("Event handler attribute `{}` is not allowed", issue.name)
         }
+        HtmlIssueKind::ForbiddenAttribute => {
+            format!("Attribute `{}` is not allowed", issue.name)
+        }
         HtmlIssueKind::UnsafeUrl => format!("Unsafe URL in attribute `{}`", issue.name),
         HtmlIssueKind::UnsafeStyle => "Unsafe inline style".to_owned(),
     };
