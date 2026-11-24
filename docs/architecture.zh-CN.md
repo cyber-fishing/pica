@@ -46,10 +46,10 @@ Pure Command Layer (pica-editor, 零 GPUI 依赖)
         ├──────────────────────────────┬────────────────────┐
         ▼                              ▼                    ▼
 PaneState (每窗格独立)           Export Pipeline       LSP / AI CLI
-  ├─ SelectionSet / IME 态        CST → HTML           直接消费 CST、
-  ├─ DisplayMap (Live/Raw)        CST → PDF            ReferenceIndex、
-  ├─ FindState / ScrollAnchor     CST → Pandoc AST     Diagnostics
-  └─ HeightSumTree / DirtyFlags
+  ├─ SelectionSet / IME 态        CST → Pandoc JSON    直接消费 CST、
+  ├─ DisplayMap (Live/Raw)        AST (stdin) →        ReferenceIndex、
+  ├─ FindState / ScrollAnchor     pandoc --from=json   Diagnostics
+  └─ HeightSumTree / DirtyFlags   → HTML/PDF/DOCX/...
         │
         ▼
 BlockLayoutCache (LRU) + Async Sub-Renderers (LaTeX / Mermaid / Image / Tree-sitter)
@@ -76,7 +76,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
 | `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
-| `ExportPipeline` | `pica-export` | CST → HTML / PDF / Pandoc JSON AST 渲染器 | 单次导出任务 | 反向修改编辑器状态 |
+| `ExportPipeline` | `pica-export` | CST → Pandoc JSON AST → `pandoc --from=json` 统一导出管线 | 单次导出任务 | 反向修改编辑器状态 |
 
 ### 3.1 持久状态与瞬态严格分离
 
@@ -398,14 +398,36 @@ pub struct BlockLayoutKey {
 - **本地崩溃恢复（Crash Recovery）**：
   - 有未保存修改时，按防抖周期将增量/草稿状态异步写入本地应用数据目录；正常保存或主动放弃关闭后清理草稿；异常退出重启时提供一键恢复。
 
-### 11.2 统一 CST 导出
+### 11.2 全格式统一 Pandoc 导出管线
 
-- **HTML 导出**：`pica-export` 直接遍历 `pica-markdown` 的 CST + `ReferenceIndex` 生成语义 HTML，内联集成 `ratex-svg`（LaTeX）、`mermaid-rs-renderer`（Mermaid）、Tree-sitter 代码高亮、Callout、脚注与安全 HTML 过滤。**不引入第二套 Markdown 解析器，不做行级字符串改写**，从根源锁死编辑器与导出语义 100% 一致。
-- **PDF 导出**：
-  - 优先支持**纯 Rust 原生排版路径**（由同一 CST 生成 Typst 文档并本地离线编译 PDF），实现无外部浏览器依赖、亚秒级、高质量原生 PDF；
-  - 如需与导出 HTML 像素级一致的网页打印能力，可保留本地 Chromium/Edge（无 shell 插值，独立工作线程）作为可选后端。
-- **Pandoc 额外格式（DOCX / EPUB / ODT / RTF / LaTeX）**：
-  - 由 `pica-markdown` CST 直接序列化 **Pandoc JSON AST**（预渲染 Mermaid SVG、精准映射 Callout/表格/公式/脚注），通过参数数组调用 `pandoc --from=json`（不经 shell），明确处理未安装、取消与错误诊断。
+所有文档文件导出格式（HTML、PDF、DOCX、EPUB、ODT、RTF、LaTeX、Typst、PPTX 等）全部通过 **单一管线** 完成，彻底消除多套导出渲染器与 Markdown 语法分叉：
+
+```text
+pica-markdown CST + ReferenceIndex
+        │  (安全 HTML 净化 + Mermaid 预渲染临时资产)
+        ▼
+Pandoc JSON AST (经 stdin 管道直传，无需临时 .md 文件)
+        │
+        ▼
+pandoc --from=json --to=<target> --resource-path=<doc_dir>:<temp_assets>
+```
+
+- **Pandoc 不解析 Markdown**：`pica-export` 直接把 `pica-markdown` 的 CST 序列化为 Pandoc JSON AST，由 `pandoc --from=json` 负责目标格式排版与打包，确保编辑器与所有导出格式 100% 共享同一语义事实。
+- **Pica 扩展精确映射**：
+  - `Frontmatter`（YAML/TOML）→ Pandoc `Meta` 元数据；
+  - `Callout`（`> [!TYPE]`）→ 带 `callout` / `callout-<type>` class 的结构化 `Div`（结合主题导出 CSS / 模板变量呈现）；
+  - `MathBlock` / `InlineMath` → 原生 Pandoc `Math DisplayMath` / `InlineMath`；
+  - `Mermaid` → 导出前由 `mermaid-rs-renderer` 预渲染至临时资产目录（HTML/EPUB/Typst 可用 SVG，DOCX/LaTeX 等对 SVG 兼容较弱的格式按需光栅化为高 DPI PNG），生成标准 Pandoc `Image` 节点并通过 `--resource-path` 引用，任务结束自动清理；
+  - `HtmlBlock` / `InlineHtml` → 经白名单安全净化后输出 `RawBlock` / `RawInline`，不安全标签与事件属性在进入 AST 前即被剔除；
+  - `Table`、`TaskList`、`Footnote`、`CodeBlock`（保留语言 info）无损映射为原生 Pandoc AST 节点。
+- **PDF 引擎与主题/字体传递**：
+  - 导出 PDF 通过 `--pdf-engine` 驱动本地引擎，按可配置优先级自动探测（推荐 `typst` → `xelatex` → `lualatex` → `weasyprint`，支持用户在配置中显式指定）；
+  - HTML/PDF 导出自动注入当前主题色板/字体的样式表或模板变量（如 `mainfont`、`CJKmainfont`、`--css`），并支持 `--embed-resources --standalone` 生成单文件 HTML；未检测到可用 PDF 引擎时给出明确可操作提示。
+- **进程安全、版本探测与取消机制**：
+  - 可执行文件查找顺序：`ConfigStore` 指定路径 → `PANDOC` 环境变量 → 应用内置路径（可选）→ 系统 `PATH`；
+  - 探测并缓存 `pandoc --version` 与 `pandoc-api-version` 兼容性（面向 Pandoc 3.x / API `1.23.1`），缺失或版本过旧时清晰报错；
+  - 全程在后台工作线程执行，严格使用参数数组（严禁 shell 插值），支持超时与用户主动取消（立即终止子进程），stderr 转为结构化错误提示。
+- **与剪贴板的职责划分**：编辑器内 `Cmd+C` 生成的 `text/html` 剪贴板片段（以及 CommonMark 652/652 规范测试）由 `pica-markdown` 内置的极轻量纯 Rust 语义 HTML 片段序列化器同步产出，不启动外部 `pandoc` 进程。
 
 ---
 
@@ -421,7 +443,7 @@ pica/
 │   ├── pica-buffer             # Rope(SumTree: UTF-8/UTF-16/Line/Anchor), BufferMetadata, Transaction, CoW Undo
 │   ├── pica-markdown           # Span Lexer, 增量 Green/Red CST, ReferenceIndex, Layered Diagnostics & QuickFix
 │   ├── pica-editor             # DocumentSession, PaneState, 纯函数 Commands, DisplayMap, HeightSumTree, FindState
-│   ├── pica-export             # CST → HTML / PDF / Pandoc JSON AST + 资源与安全过滤
+│   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, Islands, Theme/i18n/Keymap/ConfigStore
 │   └── pica-cli                # 无头校验 / 导出 / LSP / AI JSON 工具
 └── apps/
@@ -451,7 +473,7 @@ pica/
 ### 13.2 安全与隐私
 
 - 正文不安全 HTML 默认做白名单语义净化，绝不执行任意正文脚本。
-- 外部进程（Pandoc、可选 Chromium）严格使用参数数组，严禁 shell 字符串插值。
+- 外部进程（Pandoc 及其 PDF 引擎）严格使用参数数组，严禁 shell 字符串插值。
 - 远程图片加载、文件路径校验与资源上传完全异步解耦，不阻塞主线程。
 - 私有本地文档与个人配置不得未经明确授权发送至外部服务。
 
@@ -463,7 +485,7 @@ pica/
 
 1. **M1 — `pica-buffer` + `pica-markdown`**：完成 `Rope`、`BufferMetadata`、`Transaction`、CoW Undo、Span Lexer、Open-Container Stack 增量 Green/Red CST（CommonMark 0.31.2 + GFM + Pica + Frontmatter）、`ReferenceIndex` 与三层诊断/QuickFix。
 2. **M2 — `pica-editor` 无头内核**：完成 `DocumentSession`、`PaneState`、`DisplayMap`（`LiveWysiwyg` & `RawSource`）、`HeightSumTree`、`ScrollAnchor`、`FindState`、结构化编辑命令（含自动配对、IME 冻结契约、表格重写、列表/引用/Callout 操作）与全套无头测试。
-3. **M3 — `pica-export` 统一导出**：完成基于 CST 的 HTML、PDF 与 Pandoc JSON AST 导出及安全过滤。
+3. **M3 — `pica-export` 统一 Pandoc 导出**：完成 CST → Pandoc JSON AST 映射（含安全 HTML 净化、Mermaid 预渲染资产、Callout/Frontmatter/公式/表格/脚注）、Pandoc 版本与 PDF 引擎探测，及多格式真实文件验收。
 4. **M4 — `pica-ui` 单视图直绘 GPUI 宿主**：跑通 `EditorView` + `EditorCanvasElement` 直绘、`DirtyFlags`、`BlockLayoutCache`、双向虚拟化、超长单行防护、IME 候选框定位、跨块选区、0ms 模式切换与分屏、查找替换、诊断三态与 QuickFix 交互。
 5. **M5 — Islands、文件安全与产品化**：接入 2D 表格 Island、异步公式/Mermaid/图片预览与浮动 Popover、双格式剪贴板与 `AssetStore`、原子保存/外部文件监听/崩溃恢复、工作区大纲、双层主题、i18n、打包与更新。
 
@@ -473,4 +495,4 @@ pica/
 - **无损、I/O 与坐标**：原子保存精确保留未编辑区域原始字节（含 CRLF/BOM）；外部变更热重载与脏冲突提示可靠；中文/Emoji/组合字符下 `BufferOffset ↔ DisplayPoint ↔ UTF-16`、IME 预编辑冻结、跨块选区、双格式剪贴板与 Undo/Redo 零偏差。
 - **布局与重绘**：10 万行文档在渲染态、源码态与分屏态均 120fps 流畅滚动、无跳屏（`ScrollAnchor` 生效）、拖窗跟手、光标闪烁零 shaping、超长单行不卡顿。
 - **诊断与防级联**：自动配对在嵌套引用/列表中行为准确且带防误补护栏；损坏态严格按规范解析、单点报错不级联、三种 QuickFix 均可执行并可撤销；合法文本零误报。
-- **统一导出**：编辑器呈现与 HTML/PDF/Pandoc 导出语义完全一致，安全 HTML 过滤无脚本执行风险。
+- **统一导出**：所有导出格式经同一 CST → Pandoc JSON AST 管线生成，语义与编辑器呈现完全一致，安全 HTML 净化无脚本执行风险。

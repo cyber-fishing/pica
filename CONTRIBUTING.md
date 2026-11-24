@@ -36,7 +36,7 @@
 | `pica-markdown`（Lexer / CST / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、表格内 `` `a\|b` ``、增量 vs 全量同构 Fuzz |
 | 诊断与 QuickFix | 块级隔离无级联、未闭合围栏/公式/Frontmatter 的自动配对与三种 QuickFix、正常文本（如 `$100`）零误报、i18n 结构化参数 |
 | `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、嵌套容器与表格命令、跨折叠查找与原子批量替换、分屏同步 |
-| `pica-export`（HTML / PDF / Pandoc） | 与编辑器 CST 语义一致、安全 HTML 过滤、资源路径解析、外部进程无 shell 插值 |
+| `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、PDF 引擎/版本探测、参数数组无 shell 插值 |
 | `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、异步媒体占位、双格式剪贴板、原子保存与外部变更冲突 |
 
 ## 5. 测试与质量要求
@@ -50,7 +50,7 @@
 - 不得绕过系统权限控制；
 - 私有文档、截图与个人配置不得在未获明确授权时上传或写入仓库；
 - 外部网络与导出测试一律使用本地假数据或示例域名；
-- 外部可执行程序（如 Pandoc、可选 Chromium）一律以参数数组调用，禁止 shell 拼接。
+- 外部可执行程序（如 Pandoc 及其 PDF 引擎）一律以参数数组调用，禁止 shell 拼接。
 
 ## 7. PR 要求
 

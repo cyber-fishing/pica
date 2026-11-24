@@ -20,7 +20,7 @@ pica/
 │   ├── pica-buffer        # Rope (SumTree: UTF-8/UTF-16/Line/Anchor), BufferMetadata, Transaction, CoW Undo
 │   ├── pica-markdown      # Span Lexer, 增量 Green/Red CST (CommonMark/GFM/Pica/Frontmatter), Diagnostics & QuickFix
 │   ├── pica-editor        # DocumentSession, PaneState, 纯函数编辑命令, DisplayMap, HeightSumTree, FindState
-│   ├── pica-export        # 基于同一 CST 的 HTML / PDF / Pandoc JSON AST 导出
+│   ├── pica-export        # CST → Pandoc JSON AST → pandoc 全格式统一导出
 │   ├── pica-ui            # 薄 GPUI 宿主: EditorView, EditorCanvasElement 直绘, Islands, Theme/i18n/Config
 │   └── pica-cli           # 无头校验 / 导出 / LSP / AI JSON 工具
 └── apps/
@@ -31,6 +31,6 @@ pica/
 
 1. **M1**：`pica-buffer` + `pica-markdown`（CommonMark 652/652 + GFM/Pica/Frontmatter + 增量同构 Fuzz）。
 2. **M2**：`pica-editor` 无头内核（`DocumentSession`/`PaneState`、`DisplayMap`、`HeightSumTree`、`ScrollAnchor`、`FindState`、结构化命令、10 MB 压测）。
-3. **M3**：`pica-export` 统一导出（直接基于同一 CST 输出 HTML / PDF / Pandoc JSON AST）。
+3. **M3**：`pica-export` 统一 Pandoc 导出（CST → Pandoc JSON AST → `pandoc --from=json` 输出 HTML / PDF / DOCX / EPUB 等全格式）。
 4. **M4**：`pica-ui` 直绘 GPUI 宿主（`EditorCanvasElement`、`DirtyFlags`、超长行防护、0ms 模式切换与分屏、IME、查找、诊断三态）。
 5. **M5**：2D 表格 / 异步公式 / Mermaid / 图片 Islands、双格式剪贴板与 `AssetStore`、原子保存/外部监听/崩溃恢复、双层主题、i18n 与打包。

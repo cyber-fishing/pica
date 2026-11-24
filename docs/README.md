@@ -25,9 +25,9 @@ DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共�
         ├──────────────────────────────┬────────────────────┐
         ▼                              ▼                    ▼
 PaneState (每窗格独立)           Export Pipeline       LSP / AI CLI
-  ├─ DisplayMap (Live / Raw)      CST → HTML / PDF     直接消费 CST、
-  ├─ FindState / ScrollAnchor     CST → Pandoc AST     诊断与 QuickFix
-  └─ HeightSumTree / DirtyFlags
+  ├─ DisplayMap (Live / Raw)      CST → Pandoc JSON    直接消费 CST、
+  ├─ FindState / ScrollAnchor     AST (stdin) →        诊断与 QuickFix
+  └─ HeightSumTree / DirtyFlags   pandoc --from=json
         │
         ▼
 BlockLayoutCache (LRU) + Async Sub-Renderers (LaTeX / Mermaid / Image / Tree-sitter)

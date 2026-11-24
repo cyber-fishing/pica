@@ -14,7 +14,7 @@ Markdown 在 Pica 中同时服务于：
 - 源码模式精确高亮、行内悬停与定义跳转；
 - 结构化编辑命令（Enter 续写、Tab 缩进、自动配对、表格行列重写、快捷键包裹）；
 - 三层诊断分析与一键 QuickFix；
-- HTML / PDF / Pandoc 统一导出。
+- 经由 Pandoc JSON AST 驱动全格式统一导出（HTML / PDF / DOCX / EPUB / LaTeX 等）。
 
 如果以上路径各自扫描字符串或接入不同解析器，必然产生语法分叉、重复维护和性能雪崩。因此 `pica-markdown` 必须作为 **独立、零 GPUI 依赖、零 IO 依赖的纯 Rust 增量前端**，产出唯一的无损 Green/Red CST 与分析视图。
 
@@ -218,9 +218,9 @@ pub struct RedNode {
    - `RawSource` 遍历视口内 `RedNode` 的 token，直接按 `SyntaxKind` 映射主题色 `TextRun`，零折叠。
 2. **结构化编辑命令（`pica-editor`）**：
    - 查询 `red_root.token_at_offset(caret)` 与祖先链，直接读取父容器每行需要延续的真实前缀字符串、列表起始序号、当前是否在代码块/公式块/表格内，生成最小 `Transaction`。
-3. **统一导出（`pica-export`）**：
-   - 直接遍历同一份 CST + `ReferenceIndex` 输出 HTML、Native PDF（如 Typst）或 Pandoc JSON AST；
-   - 不得引入额外 Markdown 解析器或基于正则的 Markdown 字符串预处理。
+3. **统一 Pandoc 导出（`pica-export`）**：
+   - 直接遍历同一份 CST + `ReferenceIndex` 输出 **Pandoc JSON AST**（经 stdin 传给 `pandoc --from=json` 生成 HTML / PDF / DOCX / EPUB / ODT / RTF / LaTeX / Typst 等全部导出格式）；
+   - 不得引入额外 Markdown 解析器或基于正则的 Markdown 字符串预处理；Pandoc 仅负责目标格式渲染，不执行 Markdown 解析。
 
 ---
 
