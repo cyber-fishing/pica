@@ -18,7 +18,7 @@ use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
 
 pub use types::{
-    BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle,
+    BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle, TokenClass,
 };
 
 use crate::DisplayMap;

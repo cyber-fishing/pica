@@ -25,6 +25,7 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 html5ever = "0.40"
+futures = "0.3"
 ignore = "0.4"
 proptest = "1"
 regex = "1"
@@ -36,6 +37,14 @@ thiserror = "2"
 toml = "0.8"
 unicode-properties = "0.1"
 unicode-segmentation = "1"
+
+# Optional fenced-code highlighting in pica-ui. Grammars share the same
+# Tree-sitter ABI; no-default-features excludes the entire native backend.
+tree-sitter-highlight = "0.26"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-json = "0.24"
 yaml-rust2 = "0.13"
 
 # LaTeX math: RaTeX typesetting (parse, layout, SVG) and the rasteriser for its output.
