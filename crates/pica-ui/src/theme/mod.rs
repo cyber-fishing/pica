@@ -1,0 +1,192 @@
+//! The two-layer theme: a raw [`Palette`] and semantic [`Theme`] tokens.
+//!
+//! No colour or size literal exists outside this module; the canvas reads only
+//! tokens. All lengths are logical pixels.
+
+mod palette;
+
+use gpui::{App, Global, Hsla, SharedString};
+
+pub use palette::Palette;
+
+/// Semantic style tokens, installed as a gpui [`Global`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    /// Changes whenever the theme does; layout caches key on it.
+    pub epoch: u64,
+    /// The editor background.
+    pub editor_background: Hsla,
+    /// Body text.
+    pub text: Hsla,
+    /// Revealed Markdown syntax and other de-emphasised text.
+    pub text_muted: Hsla,
+    /// Links.
+    pub link: Hsla,
+    /// Code, math and HTML block backgrounds, and inline code.
+    pub code_background: Hsla,
+    /// Table background.
+    pub table_background: Hsla,
+    /// The bar of a block quote.
+    pub quote_bar: Hsla,
+    /// Selection rectangles.
+    pub selection: Hsla,
+    /// The caret.
+    pub caret: Hsla,
+    /// Bullets, numbers and checkbox outlines.
+    pub marker: Hsla,
+    /// Thematic breaks.
+    pub rule: Hsla,
+    /// Checked task boxes.
+    pub checkbox_fill: Hsla,
+    /// Informational callout accent.
+    pub callout_info: Hsla,
+    /// Tip and success callout accent.
+    pub callout_tip: Hsla,
+    /// Warning callout accent.
+    pub callout_warning: Hsla,
+    /// Danger callout accent.
+    pub callout_danger: Hsla,
+    /// Font size multipliers of heading levels 1 to 6.
+    pub heading_scale: [f32; 6],
+    /// The body font family.
+    pub body_font: SharedString,
+    /// The monospace font family.
+    pub mono_font: SharedString,
+    /// The base font size.
+    pub base_font_size: f32,
+    /// Line height as a multiple of the font size.
+    pub line_height_ratio: f32,
+    /// Height of an empty line in Live mode as a multiple of a line.
+    pub blank_line_ratio: f32,
+    /// Vertical space below every top-level block.
+    pub block_spacing: f32,
+    /// Vertical space between the leaves of one block.
+    pub leaf_spacing: f32,
+    /// Horizontal indent of one container level.
+    pub container_indent: f32,
+    /// Padding inside code-like surfaces.
+    pub surface_padding: f32,
+    /// Corner radius of surfaces.
+    pub corner_radius: f32,
+    /// Width of quote and callout bars.
+    pub bar_width: f32,
+    /// Side margin of the text column.
+    pub page_margin: f32,
+    /// Widest the text column grows.
+    pub column_max_width: f32,
+    /// Vertical margin above the first and below the last block.
+    pub page_padding_y: f32,
+    /// Caret width.
+    pub caret_width: f32,
+    /// Caret blink period (half cycle) in milliseconds.
+    pub caret_blink_ms: u64,
+}
+
+impl Theme {
+    fn from_palette(palette: &Palette) -> Self {
+        Self {
+            epoch: 0,
+            editor_background: palette.paper,
+            text: palette.ink,
+            text_muted: palette.ink_muted,
+            link: palette.accent,
+            code_background: palette.paper_sunken,
+            table_background: palette.paper_sunken,
+            quote_bar: palette.ink_faint,
+            selection: palette.accent_wash,
+            caret: palette.accent,
+            marker: palette.ink_muted,
+            rule: palette.ink_faint,
+            checkbox_fill: palette.accent,
+            callout_info: palette.blue,
+            callout_tip: palette.green,
+            callout_warning: palette.amber,
+            callout_danger: palette.red,
+            heading_scale: [2.0, 1.6, 1.35, 1.2, 1.1, 1.0],
+            body_font: SharedString::from(".SystemUIFont"),
+            mono_font: SharedString::from("Menlo"),
+            base_font_size: 16.0,
+            line_height_ratio: 1.6,
+            blank_line_ratio: 0.5,
+            block_spacing: 6.0,
+            leaf_spacing: 3.0,
+            container_indent: 26.0,
+            surface_padding: 10.0,
+            corner_radius: 6.0,
+            bar_width: 3.0,
+            page_margin: 32.0,
+            column_max_width: 820.0,
+            page_padding_y: 24.0,
+            caret_width: 2.0,
+            caret_blink_ms: 530,
+        }
+    }
+
+    /// The light theme.
+    #[must_use]
+    pub fn light() -> Self {
+        Self::from_palette(&Palette::light())
+    }
+
+    /// The dark theme.
+    #[must_use]
+    pub fn dark() -> Self {
+        Self::from_palette(&Palette::dark())
+    }
+
+    /// Installs the theme as the global one and gives it a fresh epoch, so
+    /// every cached layout made under the previous theme is dropped.
+    pub fn install(mut self, cx: &mut App) {
+        self.epoch = cx.try_global::<Self>().map_or(1, |old| old.epoch + 1);
+        cx.set_global(self);
+    }
+
+    /// The installed theme, or the light theme when none was installed.
+    #[must_use]
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_else(Self::light)
+    }
+
+    /// The accent colour of a callout of `kind` (lowercase, `note` for
+    /// `[!NOTE]`).
+    #[must_use]
+    pub fn callout_accent(&self, kind: &str) -> Hsla {
+        match kind {
+            "tip" | "success" | "check" | "done" => self.callout_tip,
+            "warning" | "caution" | "attention" | "question" => self.callout_warning,
+            "danger" | "error" | "bug" | "failure" => self.callout_danger,
+            _ => self.callout_info,
+        }
+    }
+
+    /// The font size of a heading of `level` (1 to 6; other values clamp).
+    #[must_use]
+    pub fn heading_size(&self, level: u8) -> f32 {
+        let index = usize::from(level.clamp(1, 6) - 1);
+        self.base_font_size * self.heading_scale.get(index).copied().unwrap_or(1.0)
+    }
+}
+
+impl Global for Theme {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_size_clamps_and_scales() {
+        let theme = Theme::light();
+        assert_eq!(theme.heading_size(1), theme.base_font_size * 2.0);
+        assert_eq!(theme.heading_size(0), theme.heading_size(1));
+        assert_eq!(theme.heading_size(9), theme.heading_size(6));
+    }
+
+    #[test]
+    fn light_and_dark_differ() {
+        assert_ne!(Theme::light(), Theme::dark());
+        assert_ne!(
+            Theme::light().callout_accent("note"),
+            Theme::light().callout_accent("danger")
+        );
+    }
+}

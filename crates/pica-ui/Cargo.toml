@@ -1,0 +1,25 @@
+[package]
+name = "pica-ui"
+description = "GPUI views for Pica: the direct-painted editor canvas and its theme."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+bitflags.workspace = true
+gpui.workspace = true
+pica-buffer.workspace = true
+pica-editor.workspace = true
+pica-markdown.workspace = true
+pica-workspace.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

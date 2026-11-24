@@ -1,0 +1,69 @@
+//! The raw colour layer of the theme: named swatches without any meaning.
+
+use gpui::{Hsla, rgb, rgba};
+
+/// A set of raw swatches. Semantic tokens in [`Theme`](super::Theme) pick from
+/// it; nothing else in the crate names a colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    /// The page colour.
+    pub paper: Hsla,
+    /// A slightly sunken surface (code, tables).
+    pub paper_sunken: Hsla,
+    /// Primary text.
+    pub ink: Hsla,
+    /// Secondary text and revealed syntax.
+    pub ink_muted: Hsla,
+    /// Hairlines and bars.
+    pub ink_faint: Hsla,
+    /// The accent colour (links, caret, checked boxes).
+    pub accent: Hsla,
+    /// A translucent accent for selections.
+    pub accent_wash: Hsla,
+    /// Informational callouts.
+    pub blue: Hsla,
+    /// Success and tip callouts.
+    pub green: Hsla,
+    /// Warning callouts.
+    pub amber: Hsla,
+    /// Danger callouts.
+    pub red: Hsla,
+}
+
+impl Palette {
+    /// The light palette.
+    #[must_use]
+    pub fn light() -> Self {
+        Self {
+            paper: rgb(0xfbfaf7).into(),
+            paper_sunken: rgb(0xf0eee8).into(),
+            ink: rgb(0x26231f).into(),
+            ink_muted: rgb(0x9a958b).into(),
+            ink_faint: rgb(0xd5d1c7).into(),
+            accent: rgb(0x2f6fd0).into(),
+            accent_wash: rgba(0x2f6fd038).into(),
+            blue: rgb(0x2f6fd0).into(),
+            green: rgb(0x2e8b57).into(),
+            amber: rgb(0xc98a12).into(),
+            red: rgb(0xc8453b).into(),
+        }
+    }
+
+    /// The dark palette.
+    #[must_use]
+    pub fn dark() -> Self {
+        Self {
+            paper: rgb(0x1c1b19).into(),
+            paper_sunken: rgb(0x262522).into(),
+            ink: rgb(0xe6e2d9).into(),
+            ink_muted: rgb(0x7d786f).into(),
+            ink_faint: rgb(0x45423c).into(),
+            accent: rgb(0x6aa1f0).into(),
+            accent_wash: rgba(0x6aa1f040).into(),
+            blue: rgb(0x6aa1f0).into(),
+            green: rgb(0x58b583).into(),
+            amber: rgb(0xe0aa3e).into(),
+            red: rgb(0xe56b60).into(),
+        }
+    }
+}
