@@ -354,6 +354,7 @@ pub struct BlockLayoutKey {
    - `VMD202`：Mermaid 语法错误（精确映射到块内出错行）；
    - `VMD203`：本地相对路径图片/文件断链（后台异步校验，按文档版本回写，不阻塞 UI）；
    - `VMD204`：不安全 HTML 标签/属性被安全过滤提示。
+4. **共享风格 lint 层（默认只诊断）**：`VML001` 非 hard-break 行尾空白、`VML002` 相邻无序列表混用 marker、`VML003` 超过上限的连续空行。规则只读取现有 CST，由工作区根目录 `.pica-lint.toml` 配置 off/warn/error 和少量参数；UI、CLI 与 MCP 消费同一结果。详细边界见 [Markdown linter ADR](markdown-lint.zh-CN.md)。
 
 所有核心诊断输出 **`DiagnosticCode` + 结构化参数**（附默认英文描述），由 `pica-ui` / `pica-cli` 按当前 i18n 语言包格式化展示，核心层不硬编码自然语言文案。
 

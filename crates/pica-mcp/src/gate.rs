@@ -8,6 +8,7 @@
 
 use pica_buffer::TextEdit;
 use pica_editor::DocumentSession;
+use pica_markdown::DiagnosticSet;
 use pica_workspace::{DiskState, DocumentId, WorkspacePath, WorkspaceSession};
 
 use crate::cache::DocumentCache;
@@ -109,6 +110,11 @@ impl DocGate<'_> {
     /// Returns [`ErrorCode::Internal`] if the document is gone.
     pub(crate) fn session(&self, id: DocumentId) -> Result<&DocumentSession, ToolFailure> {
         self.workspace.document(id).ok_or_else(missing_document)
+    }
+
+    /// Structural, semantic, and workspace-configured lint diagnostics.
+    pub(crate) fn diagnostics(&self, id: DocumentId) -> Result<DiagnosticSet, ToolFailure> {
+        Ok(self.workspace.diagnostics(self.session(id)?))
     }
 
     /// The edits as a proposal action on `opened`, after checking that they

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use pica_editor::DocumentSession;
-use pica_markdown::DialectFlags;
+use pica_markdown::{DiagnosticSet, DialectFlags, LintConfig, diagnostics_with_lints};
 
 use crate::disk::{Fingerprint, read_with_metadata};
 use crate::error::WorkspaceError;
@@ -56,10 +56,14 @@ pub struct TreeEntry {
     pub kind: EntryKind,
 }
 
+/// The workspace-shared Markdown lint configuration file.
+pub const LINT_CONFIG_FILE: &str = ".pica-lint.toml";
+
 /// A folder workspace: a sandboxed root, its open documents and file operations.
 pub struct WorkspaceSession {
     pub(crate) root: PathBuf,
     config: WorkspaceConfig,
+    lint: LintConfig,
     pub(crate) registry: Registry,
 }
 
@@ -75,16 +79,20 @@ impl WorkspaceSession {
     /// # Errors
     ///
     /// Returns [`WorkspaceError::NotFound`], [`WorkspaceError::NotAFile`] (not
-    /// a directory) or [`WorkspaceError::Io`].
+    /// a directory), [`WorkspaceError::InvalidLintConfig`] for invalid TOML,
+    /// schema, versions or parameters, or the sandbox and I/O errors of the
+    /// workspace root and `.pica-lint.toml`.
     pub fn open(root: &Path, config: WorkspaceConfig) -> Result<Self, WorkspaceError> {
         let canonical =
             std::fs::canonicalize(root).map_err(|error| WorkspaceError::from_io(root, error))?;
         if !canonical.is_dir() {
             return Err(WorkspaceError::NotAFile { path: canonical });
         }
+        let lint = load_lint_config(&canonical)?;
         Ok(Self {
             root: canonical,
             config,
+            lint,
             registry: Registry::default(),
         })
     }
@@ -99,6 +107,18 @@ impl WorkspaceSession {
     #[must_use]
     pub fn config(&self) -> &WorkspaceConfig {
         &self.config
+    }
+
+    /// The validated `.pica-lint.toml`, or the shared defaults when it is absent.
+    #[must_use]
+    pub fn lint_config(&self) -> &LintConfig {
+        &self.lint
+    }
+
+    /// Structural/semantic diagnostics and this workspace's configured lints.
+    #[must_use]
+    pub fn diagnostics(&self, document: &DocumentSession) -> DiagnosticSet {
+        diagnostics_with_lints(document.syntax(), document.text(), &self.lint)
     }
 
     /// The sandbox gate. Accepts a workspace-relative path, or an absolute path
@@ -262,4 +282,31 @@ impl WorkspaceSession {
     pub fn close_document(&mut self, id: DocumentId) -> Option<DocumentSession> {
         self.registry.remove(id).map(|open| open.session)
     }
+}
+
+/// Loads the one fixed, workspace-shared configuration through the same sandbox
+/// as document I/O. Absence means defaults; malformed content never falls back.
+fn load_lint_config(root: &Path) -> Result<LintConfig, WorkspaceError> {
+    let shown = Path::new(LINT_CONFIG_FILE);
+    let path = sandbox::resolve(root, LINT_CONFIG_FILE)?;
+    let real = sandbox::check_real(root, &path, shown)?;
+    let input = match std::fs::read_to_string(real) {
+        Ok(input) => input,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LintConfig::default());
+        }
+        Err(error) => return Err(WorkspaceError::from_io(shown, error)),
+    };
+    let config: LintConfig =
+        toml::from_str(&input).map_err(|error| WorkspaceError::InvalidLintConfig {
+            path: shown.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    config
+        .validate()
+        .map_err(|error| WorkspaceError::InvalidLintConfig {
+            path: shown.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+    Ok(config)
 }

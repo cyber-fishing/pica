@@ -8,10 +8,12 @@
 //! Every code has its own analyser working on one block or one document
 //! fact list, so a per-block cache can be added without touching them.
 
+mod config;
 mod duplicates;
 mod facts;
 mod html;
 mod inline;
+mod lint;
 mod prefix;
 mod table;
 mod unclosed;
@@ -23,6 +25,12 @@ use pica_buffer::{BufferOffset, TextEdit, TextSource};
 use serde::Serialize;
 
 use crate::tree::SyntaxTree;
+
+pub use config::{
+    LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintLevel, LintOptions, LintRules,
+    MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES,
+};
+pub use lint::{LintFixError, preferred_lint_edits};
 
 /// The stable identifier of a diagnostic rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -51,6 +59,15 @@ pub enum DiagnosticCode {
     /// Raw HTML that the safety policy does not allow.
     #[serde(rename = "VMD204")]
     Vmd204,
+    /// Trailing whitespace that is not a CommonMark hard break.
+    #[serde(rename = "VML001")]
+    Vml001,
+    /// A bullet marker that differs from its adjacent visual list.
+    #[serde(rename = "VML002")]
+    Vml002,
+    /// More consecutive blank lines than the configured maximum.
+    #[serde(rename = "VML003")]
+    Vml003,
 }
 
 impl DiagnosticCode {
@@ -66,7 +83,17 @@ impl DiagnosticCode {
             Self::Vmd103 => "VMD103",
             Self::Vmd104 => "VMD104",
             Self::Vmd204 => "VMD204",
+            Self::Vml001 => "VML001",
+            Self::Vml002 => "VML002",
+            Self::Vml003 => "VML003",
         }
+    }
+
+    /// Whether this is a configurable style lint rather than a structural or
+    /// semantic Markdown diagnostic.
+    #[must_use]
+    pub const fn is_lint(self) -> bool {
+        matches!(self, Self::Vml001 | Self::Vml002 | Self::Vml003)
     }
 }
 
@@ -96,6 +123,12 @@ pub enum CodeActionKind {
     DisableOpeningFence,
     /// Append the missing empty cells to a table row.
     PadTableRow,
+    /// Delete one non-hard-break trailing whitespace token.
+    RemoveTrailingWhitespace,
+    /// Replace one bullet marker with the adjacent list's first marker.
+    NormalizeListMarker,
+    /// Delete whole blank lines beyond the configured maximum.
+    CollapseBlankLines,
 }
 
 impl CodeActionKind {
@@ -107,6 +140,9 @@ impl CodeActionKind {
             Self::CloseFenceAtEnd => "close_fence_at_end",
             Self::DisableOpeningFence => "disable_opening_fence",
             Self::PadTableRow => "pad_table_row",
+            Self::RemoveTrailingWhitespace => "remove_trailing_whitespace",
+            Self::NormalizeListMarker => "normalize_list_marker",
+            Self::CollapseBlankLines => "collapse_blank_lines",
         }
     }
 }
@@ -233,6 +269,23 @@ impl<'a> IntoIterator for &'a DiagnosticSet {
 #[must_use]
 pub fn diagnostics(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
     let mut items = walk::analyse_document(tree, source);
+    items.sort_by(|a, b| {
+        (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
+    });
+    DiagnosticSet { items }
+}
+
+/// Computes structural/semantic diagnostics and the enabled workspace lints.
+/// `config` must have passed [`LintConfig::validate`]; workspace sessions do so
+/// when they load `.pica-lint.toml`.
+#[must_use]
+pub fn diagnostics_with_lints(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    config: &LintConfig,
+) -> DiagnosticSet {
+    let mut items = walk::analyse_document(tree, source);
+    items.extend(lint::analyse(tree, source, config));
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
     });

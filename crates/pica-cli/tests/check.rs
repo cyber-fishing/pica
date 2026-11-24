@@ -19,6 +19,65 @@ fn clean_file_prints_nothing_and_succeeds() {
 }
 
 #[test]
+fn default_style_lints_are_warnings_and_share_the_workspace_configuration() {
+    let dir = workspace(&[("lint.md", "中文😀 \n\n\n- one\n* two\n".as_bytes())]);
+    let r = run(&["check", "--workspace", s(dir.path()), "--format", "json"]);
+    assert_eq!(r.result.unwrap(), Outcome::Success);
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    let codes: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["code"].as_str().unwrap())
+        .collect();
+    for code in ["VML001", "VML002", "VML003"] {
+        assert!(codes.contains(&code), "{codes:?}");
+    }
+    assert!(
+        json.as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["severity"] == "warning")
+    );
+
+    let configured = workspace(&[
+        ("lint.md", "中文😀 \n\n\n\n- one\n* two\n".as_bytes()),
+        (
+            ".pica-lint.toml",
+            b"version = 1\n[rules]\ntrailing_whitespace = \"error\"\nmixed_list_markers = \"off\"\n[options]\nmax_consecutive_blank_lines = 3\n",
+        ),
+    ]);
+    let r = run(&[
+        "check",
+        "--workspace",
+        s(configured.path()),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(r.result.unwrap(), Outcome::Problems);
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json[0]["code"], "VML001");
+    assert_eq!(json[0]["severity"], "error");
+    assert_eq!(json[0]["fixes"][0], "remove_trailing_whitespace");
+}
+
+#[test]
+fn an_invalid_shared_lint_configuration_is_not_silently_replaced() {
+    let dir = workspace(&[
+        ("ok.md", b"fine\n"),
+        (".pica-lint.toml", b"version = 1\nunknown = true\n"),
+    ]);
+    let r = run(&["check", "--workspace", s(dir.path())]);
+    let error = r.result.unwrap_err();
+    assert!(matches!(error, CliError::Workspace(_)));
+    let message = error.one_line();
+    assert!(message.contains(".pica-lint.toml"), "{message}");
+    assert!(message.contains("unknown"), "{message}");
+    assert_eq!(r.stdout, "");
+}
+
+#[test]
 fn unclosed_fence_is_an_error_with_exit_one() {
     let dir = workspace(&[("bad.md", UNCLOSED.as_bytes())]);
     let r = run(&["check", "--workspace", s(dir.path()), "bad.md"]);

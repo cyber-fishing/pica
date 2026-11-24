@@ -50,6 +50,7 @@ fn read_only_rejects_every_write_tool() {
         writers,
         [
             "doc_apply_edits",
+            "doc_apply_lint_fixes",
             "doc_apply_quickfix",
             "doc_create",
             "doc_edit_section",
@@ -73,6 +74,10 @@ fn read_only_rejects_every_write_tool() {
         "doc_edit_table",
         json!({ "path": "a.md", "expected_revision": 0, "table_index": 0,
                 "op": { "type": "delete_row", "row": 1 } }),
+    ));
+    calls.push((
+        "doc_apply_lint_fixes",
+        json!({ "path": "a.md", "expected_revision": 0 }),
     ));
     for (name, args) in calls {
         let reply = f.fail(name, args);

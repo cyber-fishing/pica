@@ -88,7 +88,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_outline` | `path` | 返回结构化大纲与每个章节精确范围 |
 | `doc_frontmatter` | `path` | 返回解析后的 YAML/TOML Frontmatter 结构化对象 |
 | `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
-| `doc_diagnostics` | `path` | 返回 `VMD001–VMD204` 结构化诊断及每条诊断对应的 `CodeAction` ID |
+| `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204` 结构诊断与 `VML001–VML003` 风格 lint，以及每条诊断对应的 `CodeAction` ID |
 | `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
 | `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
 
@@ -112,7 +112,8 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_edit_section` | `path`, `expected_revision`, `section_slug`, `mode(replace\|append\|prepend\|insert_after)`, `markdown` | 由 CST 精确定位标题章节边界（含子标题范围），避免行号错位 |
 | `doc_update_frontmatter` | `path`, `expected_revision`, `patch` / `remove_keys` | 精确更新/创建 YAML/TOML Frontmatter 键值，保持正文零改动 |
 | `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义管道符与 `<br>`，绝不破坏表格对齐 |
-| `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列） |
+| `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列、单项 lint 修复） |
+| `doc_apply_lint_fixes` | `path`, `expected_revision` | 显式将当前全部兼容 lint 首选修复合并为一次原子事务；继续走审阅/自动应用策略，不触及其他文件或保存时自动修复 |
 | `doc_create` | `path`, `content`, `overwrite=false`, `expected_revision?` | 新建 Markdown 文档并原子落盘（只创建新文件）。目标已存在时必须 `overwrite=true` 且携带 `expected_revision`（缺失为 `INVALID_ARGUMENT`），此时按 `doc_apply_edits` 同一路径整文替换（同一闸门、同为一次可撤回事务，对已打开文档同样适用）；目标不存在时 `overwrite` 无意义 |
 | `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并可选基于 `WorkspaceIndex` 批量原子更新引用链接 |
 | `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|...)`, `output_path` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件 |

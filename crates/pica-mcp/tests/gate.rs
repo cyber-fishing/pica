@@ -43,6 +43,10 @@ fn doc_calls(path: &str) -> Vec<(&'static str, Value)> {
                     "span": { "start": 0, "end": 1 }, "action_kind": "close_fence_at_end" }),
         ),
         (
+            "doc_apply_lint_fixes",
+            json!({ "path": path, "expected_revision": 1 }),
+        ),
+        (
             "doc_edit_table",
             json!({ "path": path, "expected_revision": 1, "table_index": 0,
                     "op": { "type": "insert_row", "at": 1 } }),

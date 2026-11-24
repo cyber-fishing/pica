@@ -10,7 +10,7 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
-use pica_markdown::{CodeActionKind, DiagnosticCode};
+use pica_markdown::{CodeActionKind, DiagnosticCode, DiagnosticSeverity};
 use pica_ui::keymap::{Save, ToggleTheme};
 use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
@@ -28,11 +28,21 @@ const NOTES_B: &str = "# 笔记\n\n搜索词 here and 搜索词 again\n";
 const FOO: &str = "foo bar foo baz foo\n";
 
 fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    fixture_with_lint_config(cx, None)
+}
+
+fn fixture_with_lint_config<'a>(
+    cx: &'a mut TestAppContext,
+    lint_config: Option<&str>,
+) -> (Fixture, &'a mut VisualTestContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(dir.path().join("notes")).expect("dir");
     std::fs::write(dir.path().join("a.md"), ALPHA).expect("a");
     std::fs::write(dir.path().join("notes/b.md"), NOTES_B).expect("b");
     std::fs::write(dir.path().join("c.md"), FOO).expect("c");
+    if let Some(config) = lint_config {
+        std::fs::write(dir.path().join(".pica-lint.toml"), config).expect("lint config");
+    }
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::keymap::install(cx);
@@ -361,6 +371,93 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
     assert_eq!(error, QuickFixError::ActionUnavailable);
     assert_eq!(text(&fx, cx, doc), unchanged);
     assert!(problems.read_with(cx, |p, _| p.error().is_some()));
+}
+
+#[gpui::test]
+fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "中文😀 \r\n\r\n \r\n\r\n- one\r\n* two\r\n";
+    let fixed = "中文😀\r\n\r\n- one\r\n- two\r\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("lint source");
+    let doc = open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    for code in [
+        DiagnosticCode::Vml001,
+        DiagnosticCode::Vml002,
+        DiagnosticCode::Vml003,
+    ] {
+        assert!(
+            problems.read_with(cx, |p, _| p
+                .rows()
+                .iter()
+                .any(|row| row.diagnostic.code == code)),
+            "missing {code:?}"
+        );
+    }
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    let count = problems.read_with(cx, |p, _| p.rows().len());
+    assert_eq!(
+        status.update(cx, |s, cx| s.diagnostic_count(cx)),
+        Some(count)
+    );
+
+    problems
+        .update(cx, |p, cx| p.apply_lint_fixes(cx))
+        .expect("batch lint fix");
+    assert_eq!(text(&fx, cx, doc), fixed);
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
+    assert!(dirty(&fx, cx, doc));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("a.md")).expect("unsaved file"),
+        source,
+        "an explicit fix does not save or rewrite other bytes"
+    );
+
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(text(&fx, cx, doc), source);
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), count);
+}
+
+#[gpui::test]
+fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture_with_lint_config(
+        cx,
+        Some(
+            "version = 1\n[rules]\ntrailing_whitespace = \"error\"\nmixed_list_markers = \"off\"\n[options]\nmax_consecutive_blank_lines = 3\n",
+        ),
+    );
+    std::fs::write(
+        fx.dir.path().join("a.md"),
+        "中文😀 \r\n\r\n\r\n\r\n- one\r\n* two\r\n",
+    )
+    .expect("configured lint source");
+    open_doc(&fx, cx, "a.md");
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_eq!(row.diagnostic.code, DiagnosticCode::Vml001);
+    assert_eq!(row.diagnostic.severity, DiagnosticSeverity::Error);
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(1));
+    problems
+        .update(cx, |p, cx| p.apply_quickfix(0, 0, cx))
+        .expect("configured lint QuickFix");
+    assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+    assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
 }
 
 #[gpui::test]

@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_markdown::{CodeActionKind, DiagnosticSeverity, diagnostics};
+use pica_markdown::{CodeActionKind, DiagnosticSeverity};
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession};
 use serde::Serialize;
 
@@ -109,7 +109,8 @@ fn check_file(
     let id = session.open_document(path)?;
     if let Some(document) = session.document(id) {
         let text = document.text();
-        for diagnostic in &diagnostics(document.syntax(), text) {
+        let set = session.diagnostics(document);
+        for diagnostic in &set {
             let (line, column) = position(text, diagnostic.span.start);
             findings.push(Finding {
                 path: path.as_str().to_owned(),

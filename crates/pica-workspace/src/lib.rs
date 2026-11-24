@@ -20,4 +20,6 @@ pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use path::WorkspacePath;
 pub use search::{SearchHit, SearchQuery, SearchResults};
-pub use session::{DocumentId, EntryKind, TreeEntry, WorkspaceConfig, WorkspaceSession};
+pub use session::{
+    DocumentId, EntryKind, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig, WorkspaceSession,
+};

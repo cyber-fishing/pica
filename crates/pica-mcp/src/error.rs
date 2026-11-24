@@ -150,7 +150,9 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
             WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
-            WorkspaceError::Search(_) => ErrorCode::InvalidArgument,
+            WorkspaceError::Search(_) | WorkspaceError::InvalidLintConfig { .. } => {
+                ErrorCode::InvalidArgument
+            }
         };
         Self::new(code, error.to_string())
     }

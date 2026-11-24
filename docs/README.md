@@ -60,7 +60,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    定义 Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内解析、Heading Slug、Frontmatter、`ReferenceIndex`、Green/Red CST 数据模型、分层诊断引擎与 Property Fuzz 验收矩阵。
 3. [工作区与内置 MCP Server（AI-Native）技术设计](mcp-server.zh-CN.md)
    定义轻量笔记工作台（`pica-workspace`、`DocumentRegistry`、文件树、全局搜索、双链索引）与内置 `pica-mcp` Server（Live-Attached / Headless 双模式、Resources/Tools 契约、乐观锁、人机审阅流与安全沙箱）。
-4. [协作与开发指南](../CONTRIBUTING.md)
+4. [可共享配置的 Markdown linter](markdown-lint.zh-CN.md)
+   定义 `.pica-lint.toml`、默认 lint 规则及误报边界、统一诊断结果和 revision 保护的单项/批量修复。
+5. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 设计提案（未验收）

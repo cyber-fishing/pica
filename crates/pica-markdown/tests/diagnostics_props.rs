@@ -9,11 +9,11 @@ mod common;
 mod diagnostics_support;
 
 use common::Chunked;
-use diagnostics_support::{UNCLOSED, apply, diags};
-use pica_buffer::BufferOffset;
+use diagnostics_support::{UNCLOSED, apply, apply_edits, diags};
+use pica_buffer::{BufferOffset, InputEdit};
 use pica_markdown::{
-    CodeActionKind, DiagnosticSet, DialectFlags, NodeFlags, RedNode, SyntaxKind, SyntaxTree,
-    diagnostics,
+    CodeActionKind, DiagnosticSet, DialectFlags, LintConfig, NodeFlags, RedNode, SyntaxKind,
+    SyntaxTree, diagnostics, diagnostics_with_lints, preferred_lint_edits,
 };
 use proptest::prelude::*;
 
@@ -143,11 +143,21 @@ proptest! {
         for dialect in [DialectFlags::pica(), DialectFlags::commonmark()] {
             let tree = SyntaxTree::parse(text.as_str(), dialect);
             let set = diagnostics(&tree, text.as_str());
+            let linted = diagnostics_with_lints(&tree, text.as_str(), &LintConfig::default());
             check_positions(&text, &set);
+            check_positions(&text, &linted);
             prop_assert_eq!(&set, &diagnostics(&tree, text.as_str()));
+            prop_assert_eq!(
+                &linted,
+                &diagnostics_with_lints(&tree, text.as_str(), &LintConfig::default())
+            );
             let chunked = Chunked::new(&text, 3);
             let tree = SyntaxTree::parse(&chunked, dialect);
             prop_assert_eq!(&set, &diagnostics(&tree, &chunked));
+            prop_assert_eq!(
+                &linted,
+                &diagnostics_with_lints(&tree, &chunked, &LintConfig::default())
+            );
         }
     }
 
@@ -180,8 +190,29 @@ proptest! {
     }
 
     #[test]
+    fn lint_batch_fixes_preserve_incremental_equivalence(text in document()) {
+        let before = SyntaxTree::parse(text.as_str(), DialectFlags::pica());
+        let set = diagnostics_with_lints(&before, text.as_str(), &LintConfig::default());
+        let edits = preferred_lint_edits(&set).expect("generated lint fixes are compatible");
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let fixed = apply_edits(&text, &edits);
+        let input = InputEdit::covering(&edits).expect("a nonempty lint fix has a hull");
+        let incremental = before.reparse(fixed.as_str(), input);
+        let full = SyntaxTree::parse(fixed.as_str(), DialectFlags::pica());
+        prop_assert_eq!(incremental.green(), full.green());
+        prop_assert_eq!(incremental.references(), full.references());
+        prop_assert_eq!(
+            diagnostics_with_lints(&incremental, fixed.as_str(), &LintConfig::default()),
+            diagnostics_with_lints(&full, fixed.as_str(), &LintConfig::default())
+        );
+    }
+
+    #[test]
     fn arbitrary_unicode_is_accepted(text in any::<String>()) {
-        let set = diags(&text);
+        let tree = SyntaxTree::parse(text.as_str(), DialectFlags::pica());
+        let set = diagnostics_with_lints(&tree, text.as_str(), &LintConfig::default());
         check_positions(&text, &set);
     }
 }

@@ -1,6 +1,5 @@
 //! `doc_diagnostics`: the diagnostics of a document with their quick fixes.
 
-use pica_markdown::diagnostics;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,9 +21,10 @@ impl Tool for DocDiagnostics {
     }
 
     fn description(&self) -> &'static str {
-        "List the diagnostics of a document at its current revision: code, severity, span \
-         {start, end} in UTF-8 bytes, the 1-based line, a message and the available fixes \
-         (each with a kind and its edits). Apply a fix with doc_apply_quickfix."
+        "List the structural, semantic, and configured style-lint diagnostics of a document at \
+         its current revision: code, severity, span {start, end} in UTF-8 bytes, the 1-based \
+         line, a message and the available fixes (each with a kind and its edits). Apply one \
+         fix with doc_apply_quickfix, or all preferred VML fixes with doc_apply_lint_fixes."
     }
 
     fn input_schema(&self) -> Value {
@@ -42,7 +42,7 @@ impl Tool for DocDiagnostics {
         let args: Args = parse_args(args)?;
         let opened = ctx.gate.open(&args.path)?;
         let document = ctx.gate.session(opened.id)?;
-        let set = diagnostics(document.syntax(), document.text());
+        let set = ctx.gate.diagnostics(opened.id)?;
         let mut items = Vec::with_capacity(set.len());
         for diagnostic in &set {
             let mut value = serde_json::to_value(diagnostic).map_err(|error| {

@@ -191,6 +191,7 @@ fn every_tool_declares_a_closed_object_schema() {
             "doc_edit_section",
             "doc_diagnostics",
             "doc_apply_quickfix",
+            "doc_apply_lint_fixes",
             "doc_edit_table"
         ]
     );
@@ -262,7 +263,12 @@ fn nested_schemas_of_the_semantic_tools_are_closed() {
                 .contains(&json!("type"))
         );
     }
-    for name in ["doc_edit_section", "doc_apply_quickfix", "doc_edit_table"] {
+    for name in [
+        "doc_edit_section",
+        "doc_apply_quickfix",
+        "doc_apply_lint_fixes",
+        "doc_edit_table",
+    ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert!(
             tool["inputSchema"]["required"]

@@ -1,6 +1,5 @@
 //! `doc_apply_quickfix`: apply one fix of one diagnostic.
 
-use pica_markdown::diagnostics;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,9 +70,8 @@ impl Tool for DocApplyQuickfix {
         policy::submit(ctx, |gate| {
             let opened =
                 gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
-            let document = gate.session(opened.id)?;
             let span = args.span.range()?;
-            let set = diagnostics(document.syntax(), document.text());
+            let set = gate.diagnostics(opened.id)?;
             let edits = set
                 .iter()
                 .filter(|diagnostic| {
