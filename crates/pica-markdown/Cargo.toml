@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 bitflags.workspace = true
 pica-buffer.workspace = true
+serde.workspace = true
 unicode-properties.workspace = true
 
 [lints]

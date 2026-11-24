@@ -234,6 +234,7 @@ dependencies = [
  "bitflags",
  "pica-buffer",
  "proptest",
+ "serde",
  "serde_json",
  "unicode-properties",
 ]

@@ -1,0 +1,116 @@
+//! The walk over the blocks of a document that dispatches to the analysers.
+
+use pica_buffer::TextSource;
+
+use super::facts::{Ctx, Definition, Facts, footnote_id, key_of, text_of};
+use super::{Diagnostic, duplicates, html, inline, table, unclosed};
+use crate::cst::child_of_kind;
+use crate::red::RedNode;
+use crate::syntax_kind::SyntaxKind;
+use crate::tree::SyntaxTree;
+
+/// Runs every analyser over the document and returns the diagnostics in no
+/// particular order.
+pub(super) fn analyse_document<S: TextSource + ?Sized>(
+    tree: &SyntaxTree,
+    source: &S,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let mut facts = Facts::default();
+    for index in 0..tree.top_level_count() {
+        let (Some(block), Some(owning)) =
+            (tree.top_level_block(index), tree.top_level_range(index))
+        else {
+            continue;
+        };
+        let ctx = Ctx {
+            tree,
+            source,
+            owning,
+        };
+        walk_block(&ctx, block, &mut out, &mut facts);
+    }
+    duplicates::analyse(&facts, &mut out);
+    out
+}
+
+/// Visits the nodes of one top-level block in document order. Literal
+/// blocks (code, math, frontmatter, HTML) are analysed as a whole and never
+/// entered, so nothing is derived from their bodies.
+fn walk_block<S: TextSource + ?Sized>(
+    ctx: &Ctx<'_, S>,
+    block: RedNode,
+    out: &mut Vec<Diagnostic>,
+    facts: &mut Facts,
+) {
+    let mut stack = vec![block];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            SyntaxKind::FencedCodeBlock | SyntaxKind::MathBlock | SyntaxKind::Frontmatter => {
+                out.extend(unclosed::analyse(ctx, &node));
+                continue;
+            }
+            SyntaxKind::HtmlBlock => {
+                out.extend(html::analyse_node(ctx, &node));
+                continue;
+            }
+            SyntaxKind::InlineContent => {
+                inline::analyse(ctx, &node, out, facts);
+                continue;
+            }
+            SyntaxKind::LinkReferenceDefinition => {
+                record_link_definition(ctx, &node, facts);
+                continue;
+            }
+            SyntaxKind::FootnoteDefinition => record_footnote_definition(ctx, &node, facts),
+            SyntaxKind::Table => out.extend(table::analyse(ctx, &node)),
+            _ => {}
+        }
+        let children: Vec<RedNode> = node.child_nodes().collect();
+        stack.extend(children.into_iter().rev());
+    }
+}
+
+fn record_link_definition<S: TextSource + ?Sized>(
+    ctx: &Ctx<'_, S>,
+    node: &RedNode,
+    facts: &mut Facts,
+) {
+    let Some(label_node) = child_of_kind(node, SyntaxKind::RefLabel) else {
+        return;
+    };
+    let text = text_of(ctx.source, &label_node);
+    let label = text
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(&text);
+    if let Some(key) = key_of(label) {
+        facts.links.push(Definition {
+            key,
+            label: label.to_owned(),
+            span: label_node.range(),
+            owning: ctx.owning.clone(),
+        });
+    }
+}
+
+fn record_footnote_definition<S: TextSource + ?Sized>(
+    ctx: &Ctx<'_, S>,
+    node: &RedNode,
+    facts: &mut Facts,
+) {
+    let Some(marker) = child_of_kind(node, SyntaxKind::FootnoteMarker) else {
+        return;
+    };
+    let Some(id) = footnote_id(ctx.source, node) else {
+        return;
+    };
+    if let Some(key) = key_of(&id) {
+        facts.footnotes.push(Definition {
+            key,
+            label: id,
+            span: marker.range(),
+            owning: ctx.owning.clone(),
+        });
+    }
+}
