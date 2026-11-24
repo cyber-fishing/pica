@@ -15,7 +15,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::spec_examples;
-use pica_markdown::{DialectFlags, HtmlOptions, RawHtml, SyntaxTree, render_html};
+use pica_markdown::{DialectFlags, HtmlOptions, RawHtml, SyntaxTree, UrlPolicy, render_html};
 
 fn known_failures() -> BTreeSet<u64> {
     include_str!("spec/known_failures.txt")
@@ -32,6 +32,7 @@ fn commonmark_examples_render_like_the_reference_implementation() {
     assert_eq!(examples.len(), 652);
     let options = HtmlOptions {
         raw_html: RawHtml::Passthrough,
+        urls: UrlPolicy::AsWritten,
     };
     let mut failing = BTreeSet::new();
     let mut report = Vec::new();

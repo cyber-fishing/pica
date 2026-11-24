@@ -4,8 +4,8 @@
 #![allow(dead_code)]
 
 use pica_markdown::{
-    DialectFlags, HtmlOptions, RawHtml, RedElement, RedNode, SyntaxKind, SyntaxTree, render_html,
-    token_text_matches,
+    DialectFlags, HtmlOptions, RawHtml, RedElement, RedNode, SyntaxKind, SyntaxTree, UrlPolicy,
+    render_html, token_text_matches,
 };
 
 /// Collects every `InlineContent` node of the tree in document order.
@@ -94,6 +94,7 @@ pub fn html(text: &str, dialect: DialectFlags) -> String {
         text,
         HtmlOptions {
             raw_html: RawHtml::Passthrough,
+            urls: UrlPolicy::AsWritten,
         },
     )
 }

@@ -217,7 +217,7 @@ fn math_blocks_and_frontmatter() {
 
 #[test]
 fn raw_html_escape_mode() {
-    use pica_markdown::{HtmlOptions, RawHtml, SyntaxTree, render_html};
+    use pica_markdown::{HtmlOptions, RawHtml, SyntaxTree, UrlPolicy, render_html};
     let text = "<div>\nx\n</div>\n\na <b>b</b>\n";
     let tree = SyntaxTree::parse(text, DialectFlags::commonmark());
     let escaped = render_html(&tree, text, HtmlOptions::default());
@@ -230,6 +230,7 @@ fn raw_html_escape_mode() {
         text,
         HtmlOptions {
             raw_html: RawHtml::Passthrough,
+            urls: UrlPolicy::AsWritten,
         },
     );
     assert_eq!(raw, "<div>\nx\n</div>\n<p>a <b>b</b></p>\n");
