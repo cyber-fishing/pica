@@ -1,0 +1,210 @@
+//! Painting a prepared frame. Only draws: all measuring and shaping happened
+//! in prepaint, and nothing here parses or blocks.
+
+use gpui::{
+    App, BorderStyle, Bounds, ContentMask, Pixels, Point, TextAlign, Window, fill, point, px, quad,
+    size, transparent_black,
+};
+
+use crate::canvas::decor::Decoration;
+use crate::canvas::element::{PlacedBlock, PreparedFrame};
+use crate::canvas::geometry::Rect;
+use crate::canvas::layout::LeafLayout;
+use crate::canvas::style::Surface;
+use crate::theme::Theme;
+
+/// The thickness of the marked-range underline.
+const UNDERLINE_THICKNESS: f32 = 1.0;
+/// Thickness of a thematic break.
+const RULE_THICKNESS: f32 = 1.0;
+
+/// Paints `frame`: background, block surfaces and decorations, selections,
+/// text, the IME underline and the carets, in that order.
+pub fn paint_frame(
+    frame: &PreparedFrame,
+    theme: &Theme,
+    caret_visible: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mask = ContentMask {
+        bounds: frame.bounds,
+    };
+    window.with_content_mask(Some(mask), |window| {
+        window.paint_quad(fill(frame.bounds, theme.editor_background));
+        let origin = frame.bounds.origin;
+        for block in &frame.blocks {
+            for leaf in &block.layout.leaves {
+                paint_leaf_background(frame, block, leaf, theme, window);
+            }
+        }
+        for rect in &frame.selections {
+            window.paint_quad(fill(to_bounds(*rect, origin), theme.selection));
+        }
+        for block in &frame.blocks {
+            for leaf in &block.layout.leaves {
+                paint_leaf_text(frame, block, leaf, window, cx);
+            }
+        }
+        for rect in &frame.marked {
+            let line = Rect {
+                y: rect.y + rect.h - UNDERLINE_THICKNESS,
+                h: UNDERLINE_THICKNESS,
+                ..*rect
+            };
+            window.paint_quad(fill(to_bounds(line, origin), theme.text));
+        }
+        if caret_visible {
+            for rect in &frame.carets {
+                window.paint_quad(fill(to_bounds(*rect, origin), theme.caret));
+            }
+        }
+    });
+}
+
+fn to_bounds(rect: Rect, origin: Point<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(origin.x + px(rect.x), origin.y + px(rect.y)),
+        size(px(rect.w), px(rect.h)),
+    )
+}
+
+/// Where a block's local coordinates start, relative to the canvas.
+fn block_shift(frame: &PreparedFrame, block: &PlacedBlock) -> (f32, f32) {
+    (frame.content_left, frame.padding_top + block.top)
+}
+
+fn on_screen(frame: &PreparedFrame, block: &PlacedBlock, top: f32, height: f32) -> bool {
+    let y = frame.padding_top + block.top + top;
+    y + height >= 0.0 && y <= f32::from(frame.bounds.size.height)
+}
+
+fn paint_leaf_background(
+    frame: &PreparedFrame,
+    block: &PlacedBlock,
+    leaf: &LeafLayout,
+    theme: &Theme,
+    window: &mut Window,
+) {
+    if !on_screen(frame, block, leaf.top, leaf.height) {
+        return;
+    }
+    let (dx, dy) = block_shift(frame, block);
+    let origin = frame.bounds.origin;
+    let corner = px(theme.corner_radius);
+    if let Some(surface) = leaf.surface {
+        let color = match surface {
+            Surface::Code => theme.code_background,
+            Surface::Table => theme.table_background,
+        };
+        let rect = Rect {
+            x: leaf.box_left,
+            y: leaf.top,
+            w: (frame.content_width - leaf.box_left).max(0.0),
+            h: leaf.height,
+        }
+        .translated(dx, dy);
+        window.paint_quad(quad(
+            to_bounds(rect, origin),
+            corner,
+            color,
+            0.0,
+            transparent_black(),
+            BorderStyle::default(),
+        ));
+    }
+    if leaf.rule {
+        let rect = Rect {
+            x: leaf.box_left,
+            y: leaf.top + (leaf.height - RULE_THICKNESS) / 2.0,
+            w: (frame.content_width - leaf.box_left).max(0.0),
+            h: RULE_THICKNESS,
+        }
+        .translated(dx, dy);
+        window.paint_quad(fill(to_bounds(rect, origin), theme.rule));
+    }
+    for decoration in &leaf.decorations {
+        paint_decoration(decoration, (dx, dy), origin, window);
+    }
+}
+
+fn paint_decoration(
+    decoration: &Decoration,
+    (dx, dy): (f32, f32),
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    match decoration {
+        Decoration::Fill {
+            rect,
+            color,
+            radius,
+        } => {
+            window.paint_quad(quad(
+                to_bounds(rect.translated(dx, dy), origin),
+                px(*radius),
+                *color,
+                0.0,
+                transparent_black(),
+                BorderStyle::default(),
+            ));
+        }
+        Decoration::Outline {
+            rect,
+            color,
+            width,
+            radius,
+        } => {
+            window.paint_quad(quad(
+                to_bounds(rect.translated(dx, dy), origin),
+                px(*radius),
+                transparent_black(),
+                px(*width),
+                *color,
+                BorderStyle::default(),
+            ));
+        }
+        Decoration::Label { .. } => {}
+    }
+}
+
+fn paint_leaf_text(
+    frame: &PreparedFrame,
+    block: &PlacedBlock,
+    leaf: &LeafLayout,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !on_screen(frame, block, leaf.top, leaf.height) {
+        return;
+    }
+    let (dx, dy) = block_shift(frame, block);
+    let origin = frame.bounds.origin;
+    for decoration in &leaf.decorations {
+        if let Decoration::Label {
+            x,
+            y,
+            line_height,
+            line,
+        } = decoration
+        {
+            let at = point(origin.x + px(dx + x), origin.y + px(dy + y));
+            line.paint(at, px(*line_height), window, cx).ok();
+        }
+    }
+    let height = f32::from(frame.bounds.size.height);
+    for row in &leaf.rows {
+        let top = dy + leaf.text_top + row.top;
+        if top + row.height < 0.0 || top > height {
+            continue;
+        }
+        let at = point(origin.x + px(dx + leaf.text_left), origin.y + px(top));
+        let line_height = px(row.line_height);
+        row.line
+            .paint_background(at, line_height, TextAlign::Left, None, window, cx)
+            .ok();
+        row.line
+            .paint(at, line_height, TextAlign::Left, None, window, cx)
+            .ok();
+    }
+}
