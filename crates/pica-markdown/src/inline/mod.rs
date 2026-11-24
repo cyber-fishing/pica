@@ -13,6 +13,7 @@ mod autolink;
 mod build;
 mod cache;
 mod chars;
+mod closers;
 mod code;
 mod emphasis;
 mod entities;
@@ -28,6 +29,7 @@ use pica_buffer::{BufferOffset, TextSource};
 
 use self::build::{Builder, Gap};
 use self::chars::next_boundary;
+use self::closers::CloserMemo;
 use self::emphasis::DelimStack;
 use self::links::Bracket;
 use self::span::Span;
@@ -129,6 +131,9 @@ struct Parser<'a> {
     math_failed_from: [Option<usize>; 3],
     /// The same for `\(...\)`.
     paren_math_failed_from: Option<usize>,
+    /// Closers (`>`, `?>`, `-->`, `]]>`, `]`) known not to occur from some
+    /// offset on.
+    closers: CloserMemo,
     /// Whitespace characters before each byte, built on first use.
     whitespace_counts: Option<Vec<u32>>,
 }
@@ -167,6 +172,7 @@ impl<'a> Parser<'a> {
             ticks: None,
             math_failed_from: [None; 3],
             paren_math_failed_from: None,
+            closers: CloserMemo::default(),
             whitespace_counts: None,
         }
     }
@@ -287,10 +293,10 @@ impl<'a> Parser<'a> {
     /// A `<`: an autolink, raw HTML, or plain text.
     fn angle(&mut self) {
         let at = self.pos;
-        if let Some(end) = autolink::angle_autolink(self.text, at) {
+        if let Some(end) = autolink::angle_autolink(self.text, at, &mut self.closers) {
             self.spans.push(Span::flat(SyntaxKind::Autolink, at, end));
             self.pos = end;
-        } else if let Some(end) = html_tag::inline_html(self.text, at) {
+        } else if let Some(end) = html_tag::inline_html(self.text, at, &mut self.closers) {
             self.spans.push(Span::flat(SyntaxKind::InlineHtml, at, end));
             self.pos = end;
         } else {

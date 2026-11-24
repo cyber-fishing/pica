@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::spec_examples;
 use inline_support::{assert_inline_lossless, html};
-use pica_markdown::DialectFlags;
+use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 use proptest::prelude::*;
 
 /// Every dialect layer.
@@ -124,7 +124,9 @@ proptest! {
     }
 }
 
-/// Input that is quadratic for a careless parser.
+/// Input that is quadratic for a careless parser. The unmatched-opener
+/// patterns that scan forward for a closer are in
+/// `unmatched_openers_are_linear`.
 fn pathological() -> Vec<(&'static str, String)> {
     let n = 10_000;
     vec![
@@ -132,7 +134,6 @@ fn pathological() -> Vec<(&'static str, String)> {
         ("open brackets", "[".repeat(n)),
         ("backticks", "`".repeat(n)),
         ("alternating backticks", "` ".repeat(n / 2)),
-        ("angle brackets", "<".repeat(n)),
         (
             "nested brackets",
             format!("{}a{}", "[".repeat(n / 2), "]".repeat(n / 2)),
@@ -151,11 +152,6 @@ fn pathological() -> Vec<(&'static str, String)> {
         ("tildes", "~a ".repeat(n / 3)),
         ("carets", "^a ".repeat(n / 3)),
         ("dollars", "$a ".repeat(n / 3)),
-        ("link openers", "[a](".repeat(n / 4)),
-        ("angle destinations", "[a](<".repeat(n / 5)),
-        ("unclosed comments", "<!--".repeat(n / 4)),
-        ("unclosed pi", "<?".repeat(n / 2)),
-        ("unclosed cdata", "<![CDATA[".repeat(n / 9)),
         ("open tags", "<a ".repeat(n / 3)),
         ("references", "[a][b]".repeat(n / 6)),
         ("footnote refs", "[^1]".repeat(n / 4)),
@@ -179,6 +175,42 @@ fn pathological_input_terminates_quickly() {
             assert!(
                 started.elapsed() < Duration::from_secs(1),
                 "{name} took {:?}",
+                started.elapsed()
+            );
+        }
+    }
+}
+
+/// Openers whose closer never comes; each makes a naive parser scan to the
+/// end of the text.
+const UNMATCHED_OPENERS: &[&str] = &[
+    "[a](",
+    "<?",
+    "<!--",
+    "<![CDATA[",
+    "</",
+    "<",
+    "<a:",
+    "[^",
+    "[a](<",
+    "<!A ",
+];
+
+#[test]
+fn unmatched_openers_are_linear() {
+    for opener in UNMATCHED_OPENERS {
+        // The prefix keeps the line from starting an HTML block, so that the
+        // text reaches the inline parser.
+        let text = format!("a {}", opener.repeat(200_000 / opener.len()));
+        for dialect in DIALECTS {
+            let tree = SyntaxTree::parse(text.as_str(), dialect());
+            let first = tree.top_level_block(0).map(|block| block.kind());
+            assert_eq!(first, Some(SyntaxKind::Paragraph), "{opener:?}");
+            let started = Instant::now();
+            assert_inline_lossless(&text, dialect());
+            assert!(
+                started.elapsed() < Duration::from_millis(1500),
+                "{opener:?} took {:?}",
                 started.elapsed()
             );
         }

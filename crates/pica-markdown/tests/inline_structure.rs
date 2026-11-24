@@ -239,3 +239,54 @@ fn nesting_depth_is_capped() {
     let rendered = html(&text, DialectFlags::pica());
     assert!(rendered.starts_with("<p><em>a <em>a "));
 }
+
+/// Asserts that every `Destination`, `Title`, `RefLabel` and `LinkText` sits
+/// directly in a `Link` or `Image`, and that it lies inside that node.
+fn assert_link_parts_belong_to_their_node(text: &str, dialect: DialectFlags) {
+    let mut stack = resolved(text, dialect);
+    while let Some(node) = stack.pop() {
+        let part = matches!(
+            node.kind(),
+            SyntaxKind::Destination
+                | SyntaxKind::Title
+                | SyntaxKind::RefLabel
+                | SyntaxKind::LinkText
+        );
+        if part {
+            let parent = node.parent().expect("a part has a parent");
+            assert!(
+                matches!(parent.kind(), SyntaxKind::Link | SyntaxKind::Image),
+                "{:?} sits in {:?}",
+                node.kind(),
+                parent.kind()
+            );
+            let (inner, outer) = (node.range(), parent.range());
+            assert!(outer.start <= inner.start && inner.end <= outer.end);
+        }
+        stack.extend(node.child_nodes());
+    }
+}
+
+#[test]
+fn a_span_over_the_depth_cap_takes_its_nested_spans_with_it() {
+    let text = format!(
+        "a {}[see ![b](evil)](good){}\n",
+        "*a ".repeat(62),
+        " c*".repeat(62)
+    );
+    assert_inline_lossless(&text, DialectFlags::pica());
+    assert_link_parts_belong_to_their_node(&text, DialectFlags::pica());
+    let rendered = html(&text, DialectFlags::pica());
+    // The text of the dropped link stays; no link or image points anywhere.
+    assert!(!rendered.contains("href=") && !rendered.contains("src="));
+    assert!(rendered.contains("[see ![b](evil)](good)"), "{rendered}");
+}
+
+#[test]
+fn nested_images_beyond_the_cap_keep_their_text() {
+    let text = format!("{}x{}\n", "![".repeat(70), "](u)".repeat(70));
+    assert_inline_lossless(&text, DialectFlags::pica());
+    assert_link_parts_belong_to_their_node(&text, DialectFlags::pica());
+    let rendered = html(&text, DialectFlags::pica());
+    assert!(rendered.contains('x'), "{rendered}");
+}

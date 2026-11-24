@@ -8,6 +8,11 @@ use super::chars::{is_ascii_punctuation, is_markup_whitespace};
 /// The most characters a link label may contain.
 const MAX_LABEL_CHARS: usize = 1000;
 
+/// The deepest nesting of parentheses in a link destination, as in the
+/// reference implementation (cmark). Deeper nesting is not a destination,
+/// which also bounds the scan of an unmatched `(`.
+const MAX_PAREN_DEPTH: usize = 32;
+
 /// Skips spaces and tabs, at most one line ending, and spaces and tabs again.
 pub(super) fn skip_spnl(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
@@ -57,6 +62,9 @@ pub(super) fn destination(text: &str, at: usize) -> Option<usize> {
             b'\\' if escapes_next(bytes, i) => i += 2,
             b'(' => {
                 depth += 1;
+                if depth > MAX_PAREN_DEPTH {
+                    return None;
+                }
                 i += 1;
             }
             b')' if depth == 0 => break,

@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use super::Parser;
+use super::closers::Closer;
 use super::link_syntax::{destination, label, skip_spnl, title, whitespace_before};
 use super::span::Span;
 use crate::syntax_kind::SyntaxKind;
@@ -179,14 +180,16 @@ impl Parser<'_> {
 
     /// Returns the end of a `[^id]` footnote reference at `at` whose id is
     /// defined in the document.
-    fn footnote_reference_end(&self, at: usize) -> Option<usize> {
-        let rest = self.text.get(at..)?.strip_prefix("[^")?;
-        let close = rest.find(']')?;
-        let id = rest.get(..close)?;
+    fn footnote_reference_end(&mut self, at: usize) -> Option<usize> {
+        if !self.text.get(at..)?.starts_with("[^") {
+            return None;
+        }
+        let close = self.closers.find(self.text, at + 2, Closer::Bracket)?;
+        let id = self.text.get(at + 2..close)?;
         let valid = !id.is_empty()
             && !id.contains([' ', '\t', '\n', '\r', '[', '\0'])
             && self.references.footnote(id).is_some();
-        valid.then_some(at + 2 + close + 1)
+        valid.then_some(close + 1)
     }
 
     /// Records the footnote reference `[^id]` spanning `start..end`.

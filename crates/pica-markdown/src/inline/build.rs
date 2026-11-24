@@ -50,6 +50,9 @@ pub(super) struct Builder<'a> {
     next_gap: usize,
     autolinks: bool,
     stack: Vec<Frame>,
+    /// The end of the last span dropped for exceeding [`MAX_DEPTH`]; every
+    /// span that starts before it belongs to the dropped subtree.
+    dropped_until: usize,
 }
 
 impl<'a> Builder<'a> {
@@ -62,6 +65,7 @@ impl<'a> Builder<'a> {
             next_gap: 0,
             autolinks,
             stack: Vec::new(),
+            dropped_until: 0,
         }
     }
 
@@ -186,6 +190,9 @@ impl<'a> Builder<'a> {
 
     /// Places one span.
     fn add(&mut self, span: Span) {
+        if span.start < self.dropped_until {
+            return;
+        }
         while self.stack.len() > 1 && self.stack.last().is_some_and(|top| top.end <= span.start) {
             self.finish_top();
         }
@@ -206,7 +213,14 @@ impl<'a> Builder<'a> {
                 self.lex(&mut tokens, span.start, span.end);
                 self.push_child(GreenChild::Node(node(span.kind, tokens)), span.end);
             }
-            Shape::Delimited { .. } if self.stack.len() >= MAX_DEPTH => {}
+            Shape::Delimited { .. }
+                if self.stack.len() + Self::reserved(span.kind) >= MAX_DEPTH =>
+            {
+                // The spans are laminar, so everything that starts before
+                // this span ends is nested in it and goes with it; their
+                // bytes stay plain text of the open node.
+                self.dropped_until = span.end;
+            }
             Shape::Delimited {
                 open_end,
                 close_start,
@@ -233,6 +247,16 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// The levels a node of `kind` needs below itself for the children that
+    /// it cannot do without; a node whose required child would not fit is
+    /// dropped whole, so a link never loses its `LinkText`.
+    fn reserved(kind: SyntaxKind) -> usize {
+        match kind {
+            SyntaxKind::Link | SyntaxKind::Image | SyntaxKind::FootnoteRef => 1,
+            _ => 0,
         }
     }
 

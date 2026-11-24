@@ -4,19 +4,22 @@
 use std::ops::Range;
 
 use super::chars::char_before;
+use super::closers::{Closer, CloserMemo};
 
 /// The longest scheme of a `<scheme:...>` autolink.
 const MAX_SCHEME: usize = 32;
 
 /// Returns the end of the `<...>` autolink (URI or email) starting at `at`.
-pub(super) fn angle_autolink(text: &str, at: usize) -> Option<usize> {
-    let rest = text.get(at..)?.strip_prefix('<')?;
-    let close = rest.find('>')?;
-    let inner = rest.get(..close)?;
+pub(super) fn angle_autolink(text: &str, at: usize, closers: &mut CloserMemo) -> Option<usize> {
+    if text.as_bytes().get(at) != Some(&b'<') {
+        return None;
+    }
+    let close = closers.find(text, at + 1, Closer::AngleBracket)?;
+    let inner = text.get(at + 1..close)?;
     if inner.bytes().any(|b| b <= 0x20 || b == b'<') {
         return None;
     }
-    (is_uri(inner) || is_email(inner)).then_some(at + 1 + close + 1)
+    (is_uri(inner) || is_email(inner)).then_some(close + 1)
 }
 
 /// Returns `true` for `scheme:` followed by anything without spaces,
@@ -231,13 +234,31 @@ mod tests {
 
     #[test]
     fn angle_autolinks() {
-        assert_eq!(angle_autolink("<http://a.b>", 0), Some(12));
-        assert_eq!(angle_autolink("<ab:c>", 0), Some(6));
-        assert_eq!(angle_autolink("<m:abc>", 0), None);
-        assert_eq!(angle_autolink("<foo@bar.example.com>", 0), Some(21));
-        assert_eq!(angle_autolink("<http://a b>", 0), None);
-        assert_eq!(angle_autolink("<a:b>", 0), None);
-        assert_eq!(angle_autolink("<foo\\+@bar.example.com>", 0), None);
+        assert_eq!(
+            angle_autolink("<http://a.b>", 0, &mut CloserMemo::default()),
+            Some(12)
+        );
+        assert_eq!(
+            angle_autolink("<ab:c>", 0, &mut CloserMemo::default()),
+            Some(6)
+        );
+        assert_eq!(
+            angle_autolink("<m:abc>", 0, &mut CloserMemo::default()),
+            None
+        );
+        assert_eq!(
+            angle_autolink("<foo@bar.example.com>", 0, &mut CloserMemo::default()),
+            Some(21)
+        );
+        assert_eq!(
+            angle_autolink("<http://a b>", 0, &mut CloserMemo::default()),
+            None
+        );
+        assert_eq!(angle_autolink("<a:b>", 0, &mut CloserMemo::default()), None);
+        assert_eq!(
+            angle_autolink("<foo\\+@bar.example.com>", 0, &mut CloserMemo::default()),
+            None
+        );
     }
 
     #[test]

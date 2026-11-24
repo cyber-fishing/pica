@@ -2,15 +2,17 @@
 //! processing instructions, declarations and CDATA sections.
 
 use super::chars::is_markup_whitespace;
+use super::closers::{Closer, CloserMemo};
 
 /// Returns the end of the raw HTML construct starting with the `<` at `at`.
-pub(super) fn inline_html(text: &str, at: usize) -> Option<usize> {
+pub(super) fn inline_html(text: &str, at: usize, closers: &mut CloserMemo) -> Option<usize> {
     let bytes = text.as_bytes();
-    let rest = text.get(at..)?;
     match *bytes.get(at + 1)? {
         b'/' => closing_tag(bytes, at + 2),
-        b'?' => rest.get(2..)?.find("?>").map(|close| at + 2 + close + 2),
-        b'!' => bang_construct(text, at),
+        b'?' => closers
+            .find(text, at + 2, Closer::ProcessingInstruction)
+            .map(|close| close + 2),
+        b'!' => bang_construct(text, at, closers),
         first if first.is_ascii_alphabetic() => open_tag(bytes, at + 1),
         _ => None,
     }
@@ -101,7 +103,7 @@ fn open_tag(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// `<!-- ... -->`, `<![CDATA[ ... ]]>` and `<!DECLARATION ...>`.
-fn bang_construct(text: &str, at: usize) -> Option<usize> {
+fn bang_construct(text: &str, at: usize, closers: &mut CloserMemo) -> Option<usize> {
     let rest = text.get(at..)?;
     if rest.starts_with("<!-->") {
         return Some(at + 5);
@@ -109,11 +111,15 @@ fn bang_construct(text: &str, at: usize) -> Option<usize> {
     if rest.starts_with("<!--->") {
         return Some(at + 6);
     }
-    if let Some(body) = rest.strip_prefix("<!--") {
-        return body.find("-->").map(|close| at + 4 + close + 3);
+    if rest.starts_with("<!--") {
+        return closers
+            .find(text, at + 4, Closer::Comment)
+            .map(|close| close + 3);
     }
-    if let Some(body) = rest.strip_prefix("<![CDATA[") {
-        return body.find("]]>").map(|close| at + 9 + close + 3);
+    if rest.starts_with("<![CDATA[") {
+        return closers
+            .find(text, at + 9, Closer::Cdata)
+            .map(|close| close + 3);
     }
     let body = rest.strip_prefix("<!")?;
     let letters = body.bytes().take_while(u8::is_ascii_alphabetic).count();
@@ -121,8 +127,8 @@ fn bang_construct(text: &str, at: usize) -> Option<usize> {
     if letters == 0 || !is_markup_whitespace(after) {
         return None;
     }
-    let close = body.get(letters..)?.find('>')?;
-    Some(at + 2 + letters + close + 1)
+    let close = closers.find(text, at + 2 + letters, Closer::AngleBracket)?;
+    Some(close + 1)
 }
 
 #[cfg(test)]
@@ -130,7 +136,7 @@ mod tests {
     use super::*;
 
     fn end(text: &str) -> Option<usize> {
-        inline_html(text, 0)
+        inline_html(text, 0, &mut CloserMemo::default())
     }
 
     #[test]
