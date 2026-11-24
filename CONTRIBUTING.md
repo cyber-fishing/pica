@@ -9,6 +9,7 @@
 1. [技术设计索引](docs/README.md)
 2. [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)
 3. [Markdown 统一增量语法前端技术设计](docs/markdown-frontend.zh-CN.md)
+4. [工作区与内置 MCP Server（AI-Native）技术设计](docs/mcp-server.zh-CN.md)
 
 任何涉及数据流、模块边界、坐标系、增量失效或诊断契约的改动，必须先更新 `docs/` 再写代码。
 
@@ -23,21 +24,24 @@
 
 代码落地进入 Cargo Workspace 后，必须严格遵守以下依赖规则：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-export` **不得引入 `gpui` 依赖**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-cli` **不得引入 `gpui` 依赖**；
 - `pica-markdown` 不得执行文件 IO 或网络请求；
 - 不得引入第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理；
-- 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset`。
+- 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset`；
+- 可选语法高亮 feature 必须保持 `--no-default-features` 可干净编译。
 
 ## 4. 改动检查矩阵
 
 | 修改范围 | 必须验证 |
 | --- | --- |
-| `pica-buffer`（`Rope` / `BufferMetadata` / `Transaction` / Undo） | UTF-8/UTF-16/行号摘要一致性、BOM/CRLF/Emoji/Grapheme 边界、CoW Undo/Redo 往返 |
-| `pica-markdown`（Lexer / CST / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、表格内 `` `a\|b` ``、增量 vs 全量同构 Fuzz |
+| `pica-buffer`（`Rope` / `BufferMetadata` / `Transaction` / Undo） | UTF-8/UTF-16/行号摘要一致性、BOM/CRLF/Emoji/Grapheme 边界、CoW Undo/Redo 与 `saved_revision` |
+| `pica-markdown`（Lexer / CST / Slug / 引用） | 叶子无损拼接还原、CommonMark 652/652、GFM/Pica/Frontmatter 开关隔离、表格内 `` `a\|b` ``、Heading Slug、增量 vs 全量同构 Fuzz |
 | 诊断与 QuickFix | 块级隔离无级联、未闭合围栏/公式/Frontmatter 的自动配对与三种 QuickFix、正常文本（如 `$100`）零误报、i18n 结构化参数 |
-| `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、嵌套容器与表格命令、跨折叠查找与原子批量替换、分屏同步 |
+| `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、多窗格选区偏移同步、嵌套容器与表格命令、跨折叠查找与原子批量替换 |
+| `pica-workspace`（工作区 / 文件树 / 全局搜索 / 双链） | `DocumentRegistry` 规范化路径去重、`.gitignore` 过滤、全局搜索内存优先、重命名更新相对链接 |
+| `pica-mcp`（内置 MCP Server） | Live-Attached 与 Headless 双模式、`expected_revision` 冲突拒绝、工作区路径沙箱（含防符号链接逃逸）、三级权限与审阅流 |
 | `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、PDF 引擎/版本探测、参数数组无 shell 插值 |
-| `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、异步媒体占位、双格式剪贴板、原子保存与外部变更冲突 |
+| `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、Tree-sitter 超时熔断、安全图片管线、URI 白名单、双格式剪贴板、原子保存与外部变更冲突 |
 
 ## 5. 测试与质量要求
 

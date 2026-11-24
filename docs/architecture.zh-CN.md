@@ -2,7 +2,7 @@
 
 > 文档性质：目标架构设计。
 > 标准基线：CommonMark 0.31.2，显式分层 GFM 与 Pica 扩展。
-> 产品形态：Rust + GPUI 原生桌面编辑器，不使用 Electron、Tauri 或 WebView 作为编辑核心。
+> 产品形态：Rust + GPUI 原生轻量 Markdown 笔记工作台（带文件夹工作区与内置 MCP Server），不使用 Electron、Tauri 或 WebView 作为编辑核心。
 
 ---
 
@@ -10,7 +10,9 @@
 
 ### 1.1 设计目标
 
-Pica 旨在让一份纯文本 Markdown 文件在**所见即所得写作、源码精修、大文档浏览、语法诊断与一键修复、跨格式导出，以及语言服务/AI 工具**中始终共享**唯一真相、零损耗、零分叉、亚毫秒响应**。
+Pica 旨在打造轻量、高速、AI 原生的 Markdown 笔记工作台，让一份纯文本 Markdown 文档及所在工作区在**所见即所得写作、源码精修、文件夹浏览与跨文件检索、大文档浏览、语法诊断与一键修复、统一多格式导出，以及通过内置 MCP Server 与 AI Agent 精准协作**中，始终共享**唯一真相、零损耗、零分叉、亚毫秒响应**。
+
+（当前范围聚焦核心编辑、工作区与 MCP 协作，不引入脚本插件沙箱与系统拼写检查，后续按需演进。）
 
 ### 1.2 核心范式：Buffer-First + 增量 CST + 统一投影
 
@@ -28,27 +30,30 @@ Pica 架构确立单一铁律：
 ## 2. 总体数据流
 
 ```text
-User Input / Key / Pointer / IME / Widget Action
-        │
-        ▼
-Pure Command Layer (pica-editor, 零 GPUI 依赖)
-  (DocumentSession, PaneState, Command) → Transaction { edits, next_selection, undo_policy }
-        │
-        ▼
+User Input / Key / Pointer / IME / Widget      External AI Agents (MCP)
+        │                                               │
+        ▼                                               ▼
+Pure Command Layer (pica-editor)           pica-mcp (stdio / Local IPC)
+  → atomic Transaction(origin: User)         → atomic Transaction(origin: Agent)
+        │                                               │
+        └───────────────────────┬───────────────────────┘
+                                ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共享)  │
-│  ├─ Rope + BufferMetadata (UTF-8/UTF-16/Line/Anchor/CRLF)   │
-│  ├─ UndoHistory (O(1) CoW Rope 快照 + 反向 Transaction)       │
-│  ├─ Incremental Green/Red CST + ReferenceIndex + Outline    │
-│  └─ Layered Diagnostics + QuickFix (全部锚定 BufferOffset)    │
+│ WorkspaceSession & DocumentRegistry (pica-workspace)        │
+│  ├─ 文件夹工作区 / .gitignore 文件树 / 全局搜索 / 双链索引    │
+│  └─ DocumentSession (文档级共享真相，CoW 结构共享，支持分屏)  │
+│       ├─ Rope + BufferMetadata (UTF-8/UTF-16/Line/CRLF)     │
+│       ├─ UndoHistory (O(1) CoW Rope + saved_revision)       │
+│       ├─ Incremental Green/Red CST + Slug + ReferenceIndex  │
+│       └─ Layered Diagnostics + QuickFix (BufferOffset)      │
 └─────────────────────────────────────────────────────────────┘
         │
         ├──────────────────────────────┬────────────────────┐
         ▼                              ▼                    ▼
-PaneState (每窗格独立)           Export Pipeline       LSP / AI CLI
-  ├─ SelectionSet / IME 态        CST → Pandoc JSON    直接消费 CST、
-  ├─ DisplayMap (Live/Raw)        AST (stdin) →        ReferenceIndex、
-  ├─ FindState / ScrollAnchor     pandoc --from=json   Diagnostics
+PaneState (每窗格独立，同步偏移)   Export Pipeline       MCP Resources / CLI
+  ├─ SelectionSet / IME 态        CST → Pandoc JSON    实时上下文 / 章节 /
+  ├─ DisplayMap (Live/Raw)        AST (stdin) →        表格 / 诊断 / 审阅流
+  ├─ FindState / ScrollAnchor     pandoc --from=json
   └─ HeightSumTree / DirtyFlags   → HTML/PDF/DOCX/...
         │
         ▼
@@ -57,30 +62,34 @@ BlockLayoutCache (LRU) + Async Sub-Renderers (LaTeX / Mermaid / Image / Tree-sit
         ▼
 Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
   ├─ GPU 分批绘制 (背景/选区/字形/SVG/波浪线/光标/滚动条)
-  └─ Viewport-Mounted Islands (2D 表格 / 浮动 Popover / 工具浮层)
+  └─ 侧边栏工作区(文件树/搜索/大纲) + Viewport Islands (2D 表格 / Popover / Agent Diff)
 ```
 
 ---
 
 ## 3. 状态分层与所有权
 
-为原生支持**左右分屏与同文件多窗格**，状态严格划分为 **文档级共享真相（`DocumentSession`）** 与 **窗格级视图状态（`PaneState`）**：
+为原生支持**文件夹工作区、同文件单实例共享、左右分屏与 MCP 实时协作**，状态严格划分为 **工作区层（`WorkspaceSession`）**、**文档级共享真相（`DocumentSession`）** 与 **窗格级视图状态（`PaneState`）**：
 
 | 状态层 | 所在 Crate | 拥有内容 | 生命周期 | 明确不负责 |
 | --- | --- | --- | --- | --- |
 | `Rope` / `BufferMetadata` | `pica-buffer` | 唯一文本字节、UTF-8/UTF-16/行号摘要、编码/BOM/默认行尾、Anchor | 文档会话（CoW 版本化） | 语法、布局、GPUI |
-| `UndoHistory` | `pica-buffer` | CoW `Rope` 版本指针、选区、合并时间戳 | 文档会话 | 操控 UI 实体 |
-| `SyntaxTree` | `pica-markdown` | Green/Red CST、`ReferenceIndex`、`reference_epoch`、零拷贝 Outline | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
+| `UndoHistory` | `pica-buffer` | CoW `Rope` 版本指针、选区、`saved_revision`、合并时间戳 | 文档会话 | 操控 UI 实体 |
+| `SyntaxTree` | `pica-markdown` | Green/Red CST、Heading Slug、`ReferenceIndex`、`reference_epoch`、Outline | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
 | `DiagnosticSet` | `pica-markdown` | 块内/文档级/嵌入式诊断与结构化 `QuickFix` | 按 `GreenNode` / epoch 缓存 | 篡改标准 CST |
 | `DocumentSession` | `pica-editor` | `Rope` + `SyntaxTree` + `UndoHistory` + `DiagnosticSet` + 文件监视态 | 单个打开的文档 | 选区、滚动、绘制 |
 | `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
+| `WorkspaceSession` | `pica-workspace` | `DocumentRegistry`、文件树、全局跨文件搜索、双链与 Frontmatter 索引 | 工作区生命周期 | 文本排版与绘制 |
+| `McpServer` | `pica-mcp` | MCP Resources/Tools、乐观锁校验、路径沙箱、待审 Agent 提案 | stdio / 本地 IPC 会话 | 绕过 `Transaction` 改写 |
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
 | `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
 | `ExportPipeline` | `pica-export` | CST → Pandoc JSON AST → `pandoc --from=json` 统一导出管线 | 单次导出任务 | 反向修改编辑器状态 |
 
-### 3.1 持久状态与瞬态严格分离
+### 3.1 持久状态、多窗格同步与瞬态严格分离
 
-- 只有提交到 `DocumentSession` 的 `Transaction` 才能改变文档内容、置位 `dirty` 并压入 Undo 栈。
+- 只有提交到 `DocumentSession` 的 `Transaction`（可携带 `TransactionOrigin::User | Agent`）才能改变文档内容并压入 Undo 栈。
+- **精确脏态追踪**：`DocumentSession` 维护 `saved_revision: u64`，与当前 `Rope` 版本号直接比对决定 `dirty`——用户输入后撤销回已保存版本时，`dirty` 与窗口未保存指示自动清零。
+- **多窗格偏移同步**：当某一窗格或 MCP Agent 向 `DocumentSession` 提交 `Transaction` 时，其 `Vec<TextEdit>` 会广播给挂载在该文档上的所有其他 `PaneState`，自动修正其余窗格的 `SelectionSet` 与 `ScrollAnchor`（Anchor Adjustment），确保分屏或多窗下光标永不越界或落入 UTF-8 字符中间。
 - 光标移动触发的定界符显露、诊断摘要展开/折叠、浮动链接/图片 Popover 开关、HTML `<details>` 展开、查找面板高亮、视口滚动与高度实测更新都属于窗格瞬态：**只置位对应 `DirtyFlags` 并刷新受影响区域，绝不产生 `Transaction`，绝不 dirty 文档，绝不污染 Undo**。
 
 ---
@@ -287,8 +296,10 @@ bitflags! {
 - **超长单行硬防护（Anti-Stall Guard）**：
   - 渲染态下，超长 URL / `data:image/...;base64,...` 由 `DisplayMap` 折叠为短占位符，绝不送入 `shape_text`；
   - 源码态与代码块中，超过单行安全阈值（如 4,096 字节）的超长逻辑行自动切分为固定字节宽度的 **Visual Wrap Chunks** 分片虚拟化排版，并对超长行自动跳过 Tree-sitter 语法高亮，防止压缩 JSON / base64 行拖死帧率。
-- **重型子渲染全异步（Stale-While-Revalidate）**：
-  - `ratex-svg`（LaTeX）、`mermaid-rs-renderer`、本地/远程图片解码与大代码块 Tree-sitter 高亮**严禁同步运行在 `prepaint`/`paint` 线程**，全部交由后台线程池（`cx.background_executor()`）按 `(content_hash, theme_rev, target_width)` 异步渲染并写入并发缓存；
+- **重型子渲染全异步（Stale-While-Revalidate）与安全边界**：
+  - `ratex-svg`（LaTeX）、`mermaid-rs-renderer`、本地/远程图片解码与代码块 Tree-sitter 高亮**严禁同步运行在 `prepaint`/`paint` 线程**，全部交由后台线程池（`cx.background_executor()`）异步计算并写入有界缓存；
+  - **Tree-sitter 高亮解耦与熔断**：后台每工作线程复用单个 `tree_sitter::Parser` 并设置超时/取消标记防畸形代码挂死；缓存按 `(content_hash, language_id)` 仅存**语义 Scope 编号**，绘制时查 `ColorPalette`（切换暗/亮主题零重算高亮）；未编译对应语言 grammar 时优雅降级为等宽纯文本（`--no-default-features` 始终可编译）；
+  - **网络图片安全与缓存（`ImagePipeline`）**：对相同 URL 做在途请求去重，强制下载体积上限、解码最大像素尺寸上限（防解压炸弹）与内网/本地地址防护（防 SSRF），维护有界内存/磁盘 LRU 缓存；默认加载 `https://` 并在配置中提供“仅点击加载远程图片”隐私选项；Pandoc 导出时复用已缓存的本地图片资产实现离线可导出；
   - 加载期间优先沿用上一版本缓存纹理/尺寸，首次加载采用图片头元数据或固定宽高比占位；完成后通知窗格局部失效并配合 `ScrollAnchor` 无跳变替换。
 
 ### 8.5 `BlockLayoutCache`、主题双分层与多屏 DPI 适配
@@ -377,10 +388,13 @@ pub struct BlockLayoutKey {
 - **折叠区间感知**：在 `LiveWysiwyg` 模式下，当当前激活的搜索命中落在被折叠的语法区间内（如链接 URL、强调定界符、公式源码）时，自动局部展开该节点（或唤起对应 Popover）并高亮命中范围。
 - **原子批量替换**：`Replace All` 将所有匹配项收口为 **单次原子 `Transaction`**（单批 `Vec<TextEdit>`），支持一次 `Cmd+Z` 完整撤销。
 
-### 10.2 零拷贝大纲（Outline）与文内跳转
+### 10.2 零拷贝大纲（Outline）、链接安全与工作区导航
 
-- 大纲直接作为 `SyntaxTree` 顶层 `Heading` 节点的轻量视图 `(level, BufferOffset, title_range, slug)`，随增量块解析自动刷新，零二次扫描。
-- 点击大纲项、文内 `#heading-slug` 锚点或脚注引用/回跳角标时，直接更新 `SelectionSet` 并通过 `ScrollAnchor` 平滑滚动到目标 `BufferOffset`。
+- **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。
+- **链接点击安全白名单**：
+  - 外部链接强制 **URI Scheme 白名单**（仅允许 `http` / `https` / `mailto` 交由系统打开；拦截或强警示 `file://`、`javascript:`、`smb://` 等危险协议）；悬停链接时在状态栏展示真实目标防钓鱼；
+  - 相对路径 `.md` 链接（如 `./other.md#section`）直接在 Pica 工作区内打开并跳转对应锚点。
+- **轻量笔记工作台与内置 MCP Server**：文件夹工作区、侧边栏文件树、快速跳转（`Cmd+P`）、全局跨文件搜索（`Cmd+Shift+F`）、双链索引、`DocumentRegistry`、单实例 IPC，以及内置 `pica-mcp` Server（Live-Attached / Headless 双模式、CST 级读写工具、乐观锁与人机审阅流）详见 [工作区与内置 MCP Server（AI-Native）技术设计](mcp-server.zh-CN.md)。
 
 ---
 
@@ -438,28 +452,30 @@ pandoc --from=json --to=<target> --resource-path=<doc_dir>:<temp_assets>
 ```text
 pica/
 ├── Cargo.toml                  # Workspace 定义与统一依赖版本管理
-├── docs/                       # 架构与前端技术设计
+├── docs/                       # 架构、前端与 MCP 技术设计
 ├── crates/
 │   ├── pica-buffer             # Rope(SumTree: UTF-8/UTF-16/Line/Anchor), BufferMetadata, Transaction, CoW Undo
-│   ├── pica-markdown           # Span Lexer, 增量 Green/Red CST, ReferenceIndex, Layered Diagnostics & QuickFix
-│   ├── pica-editor             # DocumentSession, PaneState, 纯函数 Commands, DisplayMap, HeightSumTree, FindState
+│   ├── pica-markdown           # Span Lexer, 增量 Green/Red CST, Heading Slug, ReferenceIndex, Diagnostics & QuickFix
+│   ├── pica-editor             # DocumentSession, PaneState, 多窗格同步, Commands, DisplayMap, HeightSumTree, FindState
+│   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
-│   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, Islands, Theme/i18n/Keymap/ConfigStore
-│   └── pica-cli                # 无头校验 / 导出 / LSP / AI JSON 工具
+│   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
+│   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI
+│   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
 └── apps/
-    └── pica-desktop            # 桌面应用入口、系统菜单、文件关联、文件监听与更新器
+    └── pica-desktop            # 桌面应用入口: Single-Instance IPC 宿主, 系统菜单, 文件关联, 文件监听与更新器
 ```
 
 **依赖禁令（由编译器强制保证）**：
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-export` **严禁依赖 `gpui`**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-cli` **严禁依赖 `gpui`**；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore`（TOML + JSON Schema 校验 + 热重载派发对应 `DirtyFlags`）均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。
 
 ---
 
-## 13. 性能预算、安全与降级
+## 13. 性能预算、可观测性与安全
 
-### 13.1 性能目标
+### 13.1 性能目标与压测基线
 
 | 指标 | 目标 | 架构保障 |
 | --- | --- | --- |
@@ -470,11 +486,17 @@ pica/
 | 超长单行（如 100 KB base64/JSON） | 帧率不跌落 | 渲染态折叠占位 + 源码/代码块 Visual Wrap Chunks 分片 + 跳过超长行高亮 |
 | 内存占用 | Token/CST ≤ 4 B/char | Span-based Lexer + `GreenNode` 结构共享 |
 
+**可观测性与防回归基线**：
+- 内置零外发、可开关的本地 `tracing` 性能探针与开发者帧耗时统计；
+- 全局 Panic Hook 在异常崩溃时落盘本地诊断日志并确保崩溃恢复草稿完整；
+- 仓库内建立固定合成压测套件（10 MB 文档、500 张表格、100 KB 单行、50 层嵌套容器、高密度中英混排+Emoji）进入 `cargo bench`，持续监控性能退化。
+
 ### 13.2 安全与隐私
 
-- 正文不安全 HTML 默认做白名单语义净化，绝不执行任意正文脚本。
+- 正文不安全 HTML 默认做白名单语义净化，绝不执行任意正文脚本；外部链接强制 URI Scheme 白名单。
+- 远程图片执行请求去重、下载体积与解码像素尺寸双上限（防解压炸弹）及内网 SSRF 防护。
 - 外部进程（Pandoc 及其 PDF 引擎）严格使用参数数组，严禁 shell 字符串插值。
-- 远程图片加载、文件路径校验与资源上传完全异步解耦，不阻塞主线程。
+- MCP Server 严格执行工作区路径沙箱、本机单用户 IPC / `stdio` 传输与 `expected_revision` 乐观锁。
 - 私有本地文档与个人配置不得未经明确授权发送至外部服务。
 
 ---
@@ -483,16 +505,16 @@ pica/
 
 ### 14.1 自底向上里程碑
 
-1. **M1 — `pica-buffer` + `pica-markdown`**：完成 `Rope`、`BufferMetadata`、`Transaction`、CoW Undo、Span Lexer、Open-Container Stack 增量 Green/Red CST（CommonMark 0.31.2 + GFM + Pica + Frontmatter）、`ReferenceIndex` 与三层诊断/QuickFix。
-2. **M2 — `pica-editor` 无头内核**：完成 `DocumentSession`、`PaneState`、`DisplayMap`（`LiveWysiwyg` & `RawSource`）、`HeightSumTree`、`ScrollAnchor`、`FindState`、结构化编辑命令（含自动配对、IME 冻结契约、表格重写、列表/引用/Callout 操作）与全套无头测试。
-3. **M3 — `pica-export` 统一 Pandoc 导出**：完成 CST → Pandoc JSON AST 映射（含安全 HTML 净化、Mermaid 预渲染资产、Callout/Frontmatter/公式/表格/脚注）、Pandoc 版本与 PDF 引擎探测，及多格式真实文件验收。
-4. **M4 — `pica-ui` 单视图直绘 GPUI 宿主**：跑通 `EditorView` + `EditorCanvasElement` 直绘、`DirtyFlags`、`BlockLayoutCache`、双向虚拟化、超长单行防护、IME 候选框定位、跨块选区、0ms 模式切换与分屏、查找替换、诊断三态与 QuickFix 交互。
-5. **M5 — Islands、文件安全与产品化**：接入 2D 表格 Island、异步公式/Mermaid/图片预览与浮动 Popover、双格式剪贴板与 `AssetStore`、原子保存/外部文件监听/崩溃恢复、工作区大纲、双层主题、i18n、打包与更新。
+1. **M1 — `pica-buffer` + `pica-markdown`**：完成 `Rope`、`BufferMetadata`、`Transaction`、CoW Undo、Span Lexer、Open-Container Stack 增量 Green/Red CST（CommonMark 0.31.2 + GFM + Pica + Frontmatter）、Heading Slug、`ReferenceIndex` 与三层诊断/QuickFix。
+2. **M2 — `pica-editor` + `pica-workspace` 无头内核**：完成 `DocumentSession`、`PaneState`、多窗格偏移同步与 `saved_revision`、`DisplayMap`、`HeightSumTree`、`ScrollAnchor`、`FindState`、结构化编辑命令、`DocumentRegistry`、文件夹工作区（`.gitignore` 文件树、全局跨文件搜索、双链与元数据索引）及合成压测基准。
+3. **M3 — `pica-export` + `pica-mcp`（Headless 就绪）**：完成 CST → Pandoc JSON AST 全格式统一导出与安全净化；完成 `pica-mcp` 标准 MCP Resources/Tools、工作区沙箱、`expected_revision` 乐观锁与 Headless 模式验收。
+4. **M4 — `pica-ui` 直绘 GPUI 宿主与工作台**：跑通 `EditorView` + `EditorCanvasElement` 直绘、`DirtyFlags`、`BlockLayoutCache`、双向虚拟化、超长单行防护、IME 候选框定位、跨块选区、0ms 模式切换与分屏、侧边栏文件树/全局搜索/大纲、诊断三态与 QuickFix 交互。
+5. **M5 — Islands、Live MCP 协同与产品化**：接入 Single-Instance IPC 与 Live-Attached MCP（含 Agent 变更审阅流 `review_required` / `auto_apply`）、2D 表格 Island、异步公式/Mermaid/安全图片管线与浮动 Popover、双格式剪贴板与 `AssetStore`、原子保存/外部监听/崩溃恢复、双层主题、i18n、打包与更新。
 
 ### 14.2 最终验收矩阵
 
 - **语法与增量正确性**：CommonMark 0.31.2 官方 652/652 全绿；GFM/Pica/Frontmatter 独立正反向测试全绿；任意随机编辑 Fuzz 证明 **增量 CST 与全量重解析 100% 同构**；任意输入通过 CST 叶子拼接精确还原原始字节。
-- **无损、I/O 与坐标**：原子保存精确保留未编辑区域原始字节（含 CRLF/BOM）；外部变更热重载与脏冲突提示可靠；中文/Emoji/组合字符下 `BufferOffset ↔ DisplayPoint ↔ UTF-16`、IME 预编辑冻结、跨块选区、双格式剪贴板与 Undo/Redo 零偏差。
-- **布局与重绘**：10 万行文档在渲染态、源码态与分屏态均 120fps 流畅滚动、无跳屏（`ScrollAnchor` 生效）、拖窗跟手、光标闪烁零 shaping、超长单行不卡顿。
+- **无损、I/O 与坐标**：原子保存精确保留未编辑区域原始字节（含 CRLF/BOM）；撤销回已保存点精确清零 `dirty`；外部变更热重载与脏冲突提示可靠；中文/Emoji/组合字符下 `BufferOffset ↔ DisplayPoint ↔ UTF-16`、IME 预编辑冻结、多窗格选区同步、双格式剪贴板与 Undo/Redo 零偏差。
+- **布局与重绘**：10 万行文档在渲染态、源码态与分屏态均 120fps 流畅滚动、无跳屏（`ScrollAnchor` 生效）、拖窗跟手、光标闪烁零 shaping、超长单行与畸形代码块不卡顿。
 - **诊断与防级联**：自动配对在嵌套引用/列表中行为准确且带防误补护栏；损坏态严格按规范解析、单点报错不级联、三种 QuickFix 均可执行并可撤销；合法文本零误报。
-- **统一导出**：所有导出格式经同一 CST → Pandoc JSON AST 管线生成，语义与编辑器呈现完全一致，安全 HTML 净化无脚本执行风险。
+- **工作区、MCP 与统一导出**：单实例同文件共享 `DocumentSession`；全局搜索、文件树与双链索引准确；MCP Live-Attached 与 Headless 双模式通过乐观锁、路径沙箱与审阅流验收；所有导出格式经同一 CST → Pandoc JSON AST 管线生成，语义一致且安全无脚本执行风险。

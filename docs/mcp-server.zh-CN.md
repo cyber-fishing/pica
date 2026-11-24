@@ -1,0 +1,122 @@
+# Pica 工作区与内置 MCP Server（AI-Native）技术设计
+
+> 文档性质：目标架构设计（`pica-workspace` 与 `pica-mcp` 纯 Rust Crate 规范）。
+> 产品定位：轻量 Markdown 笔记工作台 + 原生可被外部 AI Agent 精确读写与协作的编辑内核。
+
+---
+
+## 1. 设计目标
+
+传统 AI Agent 操作本地 Markdown 笔记存在三类痛点：直接改磁盘文件会与编辑器内存缓冲冲突并丢失撤销历史、不了解用户当前光标/选区上下文、靠行号或正则改写极易破坏表格/围栏/Frontmatter。
+
+Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegistry`**，将 **文件夹工作区** 与 **内置 MCP Server** 建成一等架构模块：
+
+1. **同一真相协作**：AI Agent 通过 MCP 访问的是编辑器内实时 `DocumentSession`（含未保存内容、精准选区与诊断），写入直接走原子 `Transaction`，用户实时可见且随时可一键 `Cmd+Z` 撤销；
+2. **CST 语义级操作**：Agent 可按标题章节（Heading Slug）、Frontmatter 键、2D 表格单元格、诊断 QuickFix 精确读写，大幅减少 Token 消耗并杜绝正则改坏格式；
+3. **双运行模式**：既可挂载到运行中的桌面端（Live-Attached），也可在无 GUI 环境下独立无头运行（Headless）；
+4. **默认安全可控**：严格工作区沙箱、乐观锁防并发覆盖、权限分级与可视化变更审阅。
+
+---
+
+## 2. 轻量笔记工作台（`pica-workspace`）
+
+`pica-workspace` 为纯 Rust、零 GPUI 依赖的工作区引擎，统一支撑单文件打开与文件夹工作区两种形态：
+
+### 2.1 `DocumentRegistry` 与单实例共享
+- 进程内维护按 **规范化真实路径 / inode** 索引的 `DocumentRegistry`（正确处理符号链接及 macOS/Windows 大小写不敏感路径）；
+- 同一文件被多个窗口、分屏窗格、侧边栏点击或 MCP 请求访问时，永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
+
+### 2.2 文件夹工作区、侧边栏文件树与增量索引
+- **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；
+- **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
+- **全局跨文件搜索（`Cmd+Shift+F`）**：后台多线程流式扫描（普通文本 / 大小写 / 整词 / 正则 / Frontmatter 条件），返回精确 `(path, BufferOffset, line, preview)`；已打开文档优先检索内存 `Rope`，未打开文档流式检索磁盘；
+- **知识库轻量索引（`WorkspaceIndex`）**：后台通过 `pica-markdown` 增量块解析维护工作区元数据（无需打开每个文件的 UI）：
+  - 全库大纲（所有文档的 Heading 与 Slug）；
+  - 全库 Frontmatter 元数据（`title`、`tags`、`aliases` 及自定义键值）；
+  - 跨文件相对链接与反向链接图（Backlinks）及断链检测；
+  - 重命名/移动 `.md` 文件时支持基于 CST 精确批量更新引用该文件的相对路径。
+
+---
+
+## 3. 内置 MCP Server 拓扑（`pica-mcp`）
+
+`pica-mcp` 实现标准 Model Context Protocol（JSON-RPC 2.0），通过 `pica-cli` 提供统一入口 `pica mcp`，支持两种无缝切换的运行形态：
+
+```text
+External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
+        │  MCP over stdio (`pica mcp`) 或本地受限 HTTP/Socket
+        ▼
+   pica-mcp Server
+        │
+        ├─[检测到运行中的 Pica Desktop]──▶ Single-Instance Local IPC (Unix Socket 0600 / Named Pipe)
+        │                                     └─ 直连 DocumentRegistry & DocumentSession
+        │                                        (读实时内存 Rope/选区，写原子 Transaction)
+        │
+        └─[无桌面实例 / --headless]──────▶ 直接加载 pica-workspace + pica-export
+                                              (原子读写磁盘，零 GUI 依赖)
+```
+
+- **Live-Attached 模式（主形态）**：通过与 Single-Instance 共用的本机 IPC 通道接入运行中的桌面端：
+  - 读取的是实时 `Rope`（包含未保存改动）以及当前活跃窗格上下文（文件路径、光标/选区、当前章节、实时诊断）；
+  - 写入转为带来源标记的 `Transaction { origin: TransactionOrigin::Agent { .. } }`，自动广播给所有关联窗格修正光标与锚点；
+- **Headless 模式**：无桌面端时通过 `pica mcp --workspace <dir>` 独立运行，共用同一套 `pica-workspace`、`pica-markdown` 与 `pica-export` 代码，所有写操作依然通过原子写入落盘。
+
+---
+
+## 4. MCP Resources（只读结构化上下文）
+
+| Resource URI | 内容 | 说明 |
+| --- | --- | --- |
+| `pica://workspace/info` | 工作区根目录、打开文档列表、权限模式 | 供 Agent 了解当前工作台状态 |
+| `pica://workspace/tree` | 目录树与 Markdown 文档清单 | 遵守 `.gitignore` 与沙箱边界 |
+| `pica://editor/active` | 当前活跃文件路径、`revision`、光标/选区 `BufferOffset`、选中文本、所属章节 Slug | 仅 Live-Attached 模式有活跃窗格态 |
+| `pica://doc/{rel_path}` | 文档完整 Markdown 源码与当前 `revision` | 优先返回内存实时 `Rope` |
+| `pica://doc/{rel_path}/outline` | 标题层级树（`level`、`title`、`slug`、`buffer_range`、`line_range`） | 零拷贝大纲视图 |
+| `pica://doc/{rel_path}/ast` | Frontmatter、表格、引用定义与诊断摘要 JSON | 直接由 `pica-markdown` CST 生成 |
+| `pica://doc/{rel_path}/backlinks` | 指向本文档与本文档指出的跨文件链接列表 | 来自 `WorkspaceIndex` |
+
+---
+
+## 5. MCP Tools（语义级查询、精准编辑与导出）
+
+### 5.1 查询与导航类 Tools（只读）
+
+| Tool | 核心参数 | 返回内容与用途 |
+| --- | --- | --- |
+| `workspace_search` | `query`, `regex`, `case_sensitive`, `frontmatter_filter`, `limit` | 全局跨文件搜索，返回文件路径、行号、精确 `BufferOffset` 与上下文摘要 |
+| `doc_read` | `path`, `section_slug?` 或 `line_range?` | 支持按 **Heading Slug 章节** 或行范围局部读取，附带当前 `revision`，大幅节省上下文 |
+| `doc_outline` | `path` | 返回结构化大纲与每个章节精确范围 |
+| `doc_frontmatter` | `path` | 返回解析后的 YAML/TOML Frontmatter 结构化对象 |
+| `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
+| `doc_diagnostics` | `path` | 返回 `VMD001–VMD204` 结构化诊断及每条诊断对应的 `CodeAction` ID |
+| `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
+| `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
+
+### 5.2 精准写入类 Tools（强并发保护 + 原子事务）
+
+**核心并发不变量**：所有文档写工具**必须携带 `expected_revision: u64`**。若期间用户手动编辑导致 `Rope` 版本变化，工具立即返回 `REVISION_CONFLICT` 错误（附带最新 `revision`），绝不在过期偏移上盲写破坏文档。
+
+| Tool | 核心参数 | 行为与语义保障 |
+| --- | --- | --- |
+| `doc_apply_edits` | `path`, `expected_revision`, `edits: [{ range, replacement }]` | 多处字节/行列替换合并为单次原子 `Transaction` |
+| `doc_edit_section` | `path`, `expected_revision`, `section_slug`, `mode(replace\|append\|prepend\|insert_after)`, `markdown` | 由 CST 精确定位标题章节边界（含子标题范围），避免行号错位 |
+| `doc_update_frontmatter` | `path`, `expected_revision`, `patch` / `remove_keys` | 精确更新/创建 YAML/TOML Frontmatter 键值，保持正文零改动 |
+| `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义 `\|` 与 `<br>`，绝不破坏表格对齐 |
+| `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列） |
+| `doc_create` | `path`, `content`, `overwrite=false` | 在工作区内新建 Markdown 文档并原子落盘 |
+| `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并可选基于 `WorkspaceIndex` 批量原子更新引用链接 |
+| `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|...)`, `output_path` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件 |
+
+---
+
+## 6. 权限模型、人机协同审阅与安全边界
+
+### 6.1 三级工作区写入策略（可按工作区配置）
+1. **`read_only`**：仅开放查询、大纲、诊断与导出只读能力，拦截所有写入工具；
+2. **`review_required`（推荐默认）**：Agent 提交的写入工具生成 **待审提案（`PendingAgentProposal`）**，在编辑器侧栏/行内以轻量 Diff 高亮展示，用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；
+3. **`auto_apply`**：Agent 写入直接作为原子 `Transaction`（标记 `TransactionOrigin::Agent`）生效，界面短暂提示变更行槽并支持一步 `Cmd+Z` 完整撤回整次 Agent 事务。
+
+### 6.2 严格安全护栏
+- **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；
+- **仅限本机单用户传输**：默认仅提供 `stdio`（由宿主进程直接拉起）与当前操作系统用户独占权限的本机 IPC（Unix Socket `0600` / Windows 当前用户 Named Pipe）；**禁止默认监听任何非 loopback 网络端口**；如未来提供本地 HTTP（Streamable HTTP），必须绑定 `127.0.0.1` 并强制每会话随机 Bearer Token；
+- **零隐私外泄**：`pica-mcp` 仅响应用户本地显式配置的 AI 客户端请求，Pica 自身不主动向任何第三方云端上报文档或配置。

@@ -6,27 +6,30 @@
 
 ## 核心架构一览
 
-Pica 采用 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化直绘 GPUI 视图** 架构：
+Pica 定位为 **轻量原生 Markdown 笔记工作台 + AI-Native 编辑内核**，采用 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化直绘 GPUI 视图 + 内置 MCP Server** 架构：
 
 ```text
-User Input / Key / Pointer / IME / Widget Action
-        │
-        ▼
-Pure Command Layer (pica-editor, 零 GPUI 依赖)
-  Inspects (DocumentSession, PaneState) → atomic Transaction(Vec<Edit>, Selection)
-        │
-        ▼
-DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共享)
-  ├─ Rope + BufferMetadata (UTF-8 / UTF-16 / Line / Anchor / CRLF)
-  ├─ UndoHistory (O(1) CoW Rope 快照 + 反向 Transaction)
-  ├─ Incremental Green/Red CST + ReferenceIndex + Outline
-  └─ Layered Diagnostics + QuickFix (全部锚定 BufferOffset)
-        │
-        ├──────────────────────────────┬────────────────────┐
-        ▼                              ▼                    ▼
-PaneState (每窗格独立)           Export Pipeline       LSP / AI CLI
-  ├─ DisplayMap (Live / Raw)      CST → Pandoc JSON    直接消费 CST、
-  ├─ FindState / ScrollAnchor     AST (stdin) →        诊断与 QuickFix
+User Input / Key / Pointer / IME / Widget      External AI Agents (MCP)
+        │                                               │
+        ▼                                               ▼
+Pure Command Layer (pica-editor)           pica-mcp (stdio / Local IPC)
+  → atomic Transaction(origin: User)         → atomic Transaction(origin: Agent)
+        │                                               │
+        └───────────────────────┬───────────────────────┘
+                                ▼
+WorkspaceSession & DocumentRegistry (pica-workspace, 单实例共享)
+  ├─ 文件夹工作区 / .gitignore 文件树 / 全局跨文件搜索 / 反向链接索引
+  └─ DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共享)
+       ├─ Rope + BufferMetadata (UTF-8 / UTF-16 / Line / Anchor / CRLF)
+       ├─ UndoHistory (O(1) CoW Rope 快照 + saved_revision 精确脏态)
+       ├─ Incremental Green/Red CST + Heading Slug + ReferenceIndex + Outline
+       └─ Layered Diagnostics + QuickFix (全部锚定 BufferOffset)
+                                │
+        ├───────────────────────┴───────┬────────────────────┐
+        ▼                               ▼                    ▼
+PaneState (每窗格独立，自动同步偏移) Export Pipeline      MCP Resources / CLI
+  ├─ DisplayMap (Live / Raw)      CST → Pandoc JSON    实时上下文 / 章节 /
+  ├─ FindState / ScrollAnchor     AST (stdin) →        表格 / 诊断 / 审阅流
   └─ HeightSumTree / DirtyFlags   pandoc --from=json
         │
         ▼
@@ -35,26 +38,29 @@ BlockLayoutCache (LRU) + Async Sub-Renderers (LaTeX / Mermaid / Image / Tree-sit
         ▼
 Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
   ├─ GPU 分批绘制 (背景 / 选区 / 字形 / SVG / 波浪线 / 光标 / 滚动条)
-  └─ Viewport-Mounted Islands (2D 表格 / 浮动 Popover / 工具浮层)
+  └─ 侧边栏工作区(文件树/搜索/大纲) + Viewport Islands (2D 表格 / Popover / Agent Diff)
 ```
 
 ## 架构铁律
 
-1. **单一文本真相**：不可变 `Rope` 是编辑器唯一的持久化与运行时真相，系统不维护第二份独立可变文档树；`DocumentSession` 与窗格级 `PaneState` 分离，原生支持分屏与多窗格。
-2. **单一语法事实**：全系统只有 `pica-markdown` 一套统一前端，同时驱动渲染编辑、源码高亮、块级与文档级诊断、导出后端及未来 LSP/AI 工具，禁止多套解析器并存。
+1. **单一文本真相**：不可变 `Rope` 是编辑器唯一的持久化与运行时真相，系统不维护第二份独立可变文档树；`DocumentSession` 与窗格级 `PaneState` 分离，单实例 `DocumentRegistry` 保证同文件全局共享且多窗格选区实时偏移同步。
+2. **单一语法事实**：全系统只有 `pica-markdown` 一套统一前端，同时驱动渲染编辑、源码高亮、块级与文档级诊断、工作区知识索引、统一 Pandoc 导出及 MCP 语义工具，禁止多套解析器并存。
 3. **极简两套坐标**：核心层只存在 `BufferOffset`（UTF-8 字节偏移）与 `DisplayPoint`（视觉投影坐标）；UTF-16 严格限制在 OS IME 边界并通过 `Rope` 摘要 $O(\log N)$ 换算。
 4. **全程无损与安全持久化**：一切合法 Markdown 都按 CST 规则原生渲染或原样展示，完整保留原始换行、空白与定界符；通过原子写入落盘 `Rope` 并结合外部变更监听与崩溃恢复保障文件安全。
 5. **正文直绘与精确脏位**：正文视口通过单一 `EditorCanvasElement` 绕过 Taffy 直绘，配合 `DirtyFlags`、`BlockLayoutCache`、`HeightSumTree` + `ScrollAnchor` 补偿与全异步子渲染，确保 120fps 与零跳屏。
 6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。
-7. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-export`）与薄 GPUI 宿主（`pica-ui`）彻底分离。
+7. **AI 原生与安全受控**：内置 `pica-mcp` 支持 Live-Attached 与 Headless 双模式，所有写工具强制 `expected_revision` 乐观锁、工作区路径沙箱与 `read_only` / `review_required` / `auto_apply` 三级权限。
+8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`）与薄 GPUI 宿主（`pica-ui`）彻底分离。
 
 ## 阅读顺序
 
 1. [原生 Markdown 编辑器目标架构](architecture.zh-CN.md)
-   定义 Buffer-First 范式、`DocumentSession`/`PaneState` 分层、`Rope`/`Transaction`/CoW Undo、`DisplayMap` 投影、WYSIWYG/IME/剪贴板契约、`EditorCanvasElement` 直绘与 `DirtyFlags`/`ScrollAnchor`、分层诊断与 QuickFix、查找大纲、原子保存与统一导出、Workspace 边界及里程碑规划。
+   定义 Buffer-First 范式、`DocumentSession`/`PaneState` 与多窗格同步、`Rope`/`Transaction`/CoW Undo、`DisplayMap` 投影、WYSIWYG/IME/剪贴板/链接安全、`EditorCanvasElement` 直绘与 `DirtyFlags`/`ScrollAnchor`、分层诊断与 QuickFix、查找大纲、原子保存与统一 Pandoc 导出、可观测性及里程碑规划。
 2. [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)
-   定义 Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内解析与 `ReferenceIndex`、Frontmatter、Green/Red CST 数据模型、消费适配器、分层诊断引擎与 Property Fuzz 验收矩阵。
-3. [协作与开发指南](../CONTRIBUTING.md)
+   定义 Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内解析、Heading Slug、Frontmatter、`ReferenceIndex`、Green/Red CST 数据模型、分层诊断引擎与 Property Fuzz 验收矩阵。
+3. [工作区与内置 MCP Server（AI-Native）技术设计](mcp-server.zh-CN.md)
+   定义轻量笔记工作台（`pica-workspace`、`DocumentRegistry`、文件树、全局搜索、双链索引）与内置 `pica-mcp` Server（Live-Attached / Headless 双模式、Resources/Tools 契约、乐观锁、人机审阅流与安全沙箱）。
+4. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 文档维护

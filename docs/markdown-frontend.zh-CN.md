@@ -143,10 +143,10 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
    - 一旦满足干净同步条件，立即**停止重扫**，将旧树剩余全部顶层 `Arc<GreenNode>` **$O(1)$ 拼接到结果中**。
 3. **非局部场景自然兜底**：如果用户删掉了闭合围栏导致未闭合 ```` ``` ```` 吞并后文，容器栈内仍存在开放的 `FencedCodeBlock`，不会误触发提前同步，自然向后扫描直至闭合或 EOF——**永远保证与全量解析 100% 一致**。
 
-### 5.2 引用索引阶段（`ReferenceIndex`）
+### 5.2 引用索引与 Heading Slug（`ReferenceIndex`）
 
-- 每个顶层 `GreenBlock` 在构建时附带一份极小的 `BlockReferences` 摘要（本块内含有的 Link Reference Definitions 与 Footnote Definitions；99% 的块为空）。
-- 顶层块树组装完成后，合并各块摘要构建文档级 `ReferenceIndex`（Link label 按 Unicode case-fold + 空白折叠归一化，遵循 CommonMark 先定义优先规则；Footnote 定义按首次出现顺序分配序号）。
+- 每个顶层 `GreenBlock` 在构建时附带极小的块摘要（本块内含有的 Link Reference Definitions、Footnote Definitions 与顶层 Heading 信息；大多数块为空）。
+- 顶层块树组装完成后，合并各块摘要构建文档级 `ReferenceIndex`（Link label 按 Unicode case-fold + 空白折叠归一化，遵循 CommonMark 先定义优先规则；Footnote 定义按首次出现顺序分配序号）与零拷贝 `Outline`（Heading Slug 遵循统一规则：Unicode 小写、保留 CJK、空白转 `-`、同文档重名递增 `-1`/`-2`，确保大纲、文内 `#anchor`、MCP `section_slug` 与 Pandoc 导出锚点完全一致）。
 - 仅当合并后的 `ReferenceIndex` 内容实质变化时递增 `reference_epoch: u64`。
 
 ### 5.3 行内阶段：按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存
