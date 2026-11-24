@@ -4,10 +4,12 @@
 //! tokens. All lengths are logical pixels.
 
 mod palette;
+mod shell;
 
 use gpui::{App, Global, Hsla, SharedString};
 
 pub use palette::Palette;
+pub use shell::ShellTheme;
 
 /// Semantic style tokens, installed as a gpui [`Global`].
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,8 @@ pub struct Theme {
     pub caret_width: f32,
     /// Caret blink period (half cycle) in milliseconds.
     pub caret_blink_ms: u64,
+    /// Tokens of the workbench chrome around the editor.
+    pub shell: ShellTheme,
 }
 
 impl Theme {
@@ -119,6 +123,7 @@ impl Theme {
             page_padding_y: 24.0,
             caret_width: 2.0,
             caret_blink_ms: 530,
+            shell: ShellTheme::from_palette(palette),
         }
     }
 
