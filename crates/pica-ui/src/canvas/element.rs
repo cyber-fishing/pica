@@ -5,15 +5,27 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window,
-    relative,
+    point, px, relative, size,
 };
 use pica_buffer::BufferOffset;
+use pica_editor::ScrollbarMetrics;
 
 use crate::canvas::geometry::Rect;
 use crate::canvas::layout::BlockLayout;
 use crate::canvas::paint::paint_frame;
 use crate::editor::EditorView;
 use crate::theme::Theme;
+
+/// Width of the scrollbar's pointer hit target.
+const TRACK_WIDTH: f32 = 12.0;
+/// Width of the painted scrollbar thumb.
+const THUMB_WIDTH: f32 = 6.0;
+/// Space between the thumb and the window edge.
+const RIGHT_MARGIN: f32 = 2.0;
+/// Space above and below the scrollbar track.
+const VERTICAL_MARGIN: f32 = 4.0;
+/// Minimum thumb length for long documents.
+const MIN_THUMB_HEIGHT: f32 = 24.0;
 
 /// A visible block with its layout.
 #[derive(Clone)]
@@ -26,6 +38,54 @@ pub struct PlacedBlock {
     pub origin: BufferOffset,
     /// The shaped block.
     pub layout: Arc<BlockLayout>,
+}
+
+/// The window-space hit target and thumb of the editor's vertical scrollbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarGeometry {
+    /// The clickable and draggable track.
+    pub track: Bounds<Pixels>,
+    /// The proportional viewport indicator.
+    pub thumb: Bounds<Pixels>,
+    pub(crate) metrics: ScrollbarMetrics,
+}
+
+impl ScrollbarGeometry {
+    pub(crate) fn new(
+        bounds: Bounds<Pixels>,
+        scroll_top: f32,
+        content_height: pica_editor::Pixels,
+        viewport: f32,
+    ) -> Option<Self> {
+        let track_height = (f32::from(bounds.size.height) - 2.0 * VERTICAL_MARGIN).max(0.0);
+        let metrics = pica_editor::scrollbar_metrics(
+            pica_editor::Pixels::new(scroll_top),
+            content_height,
+            pica_editor::Pixels::new(viewport),
+            pica_editor::Pixels::new(track_height),
+            pica_editor::Pixels::new(MIN_THUMB_HEIGHT),
+        )?;
+        let right = bounds.origin.x + bounds.size.width;
+        let track = Bounds::new(
+            point(
+                right - px(TRACK_WIDTH),
+                bounds.origin.y + px(VERTICAL_MARGIN),
+            ),
+            size(px(TRACK_WIDTH), px(track_height)),
+        );
+        let thumb = Bounds::new(
+            point(
+                right - px(RIGHT_MARGIN + THUMB_WIDTH),
+                track.origin.y + px(metrics.thumb_offset.get()),
+            ),
+            size(px(THUMB_WIDTH), px(metrics.thumb_height.get())),
+        );
+        Some(Self {
+            track,
+            thumb,
+            metrics,
+        })
+    }
 }
 
 /// Everything painting and hit-testing need for one frame. Rectangles are
@@ -49,6 +109,8 @@ pub struct PreparedFrame {
     pub marked: Vec<Rect>,
     /// Caret rectangles, one per selection.
     pub carets: Vec<Rect>,
+    /// Vertical scrollbar, absent when the document fits in its viewport.
+    pub scrollbar: Option<ScrollbarGeometry>,
 }
 
 /// The single element that paints a document body.
@@ -145,6 +207,7 @@ impl Element for EditorCanvasElement {
             }
         });
         let caret_visible = self.view.read(cx).caret_visible() && focused;
-        paint_frame(frame, &theme, caret_visible, window, cx);
+        let scrollbar_active = self.view.read(cx).scrollbar_active();
+        paint_frame(frame, &theme, caret_visible, scrollbar_active, window, cx);
     }
 }

@@ -26,7 +26,9 @@ pub use dirty::DirtyFlags;
 pub use motion::Motion;
 pub use prepare::FrameStats;
 
-use crate::canvas::{BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame};
+use crate::canvas::{
+    BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame, ScrollbarGeometry,
+};
 use crate::math::MathStore;
 use crate::media::MediaStore;
 use crate::model::{ModelEvent, WorkspaceModel};
@@ -65,6 +67,12 @@ pub(crate) struct LayoutSignature {
     pub policy: ProjectionPolicy,
 }
 
+/// The pointer's offset inside a dragged scrollbar thumb.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollbarDrag {
+    pub grab_offset: f32,
+}
+
 /// An editor for one document, owning one pane of its session.
 ///
 /// One view has one [`FocusHandle`] and, once keyboard input lands, one input
@@ -89,6 +97,8 @@ pub struct EditorView {
     pub(crate) drag_anchor: Option<BufferOffset>,
     pub(crate) drag_position: Point<Pixels>,
     pub(crate) autoscroll: Option<Task<()>>,
+    pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
+    pub(crate) scrollbar_hovered: bool,
     pub(crate) goal_x: Option<f32>,
     pub(crate) pending_reveal: Option<BufferOffset>,
     pub(crate) started: Instant,
@@ -177,6 +187,8 @@ impl EditorView {
             drag_anchor: None,
             drag_position: Point::default(),
             autoscroll: None,
+            scrollbar_drag: None,
+            scrollbar_hovered: false,
             goal_x: None,
             pending_reveal: None,
             started: Instant::now(),
@@ -220,6 +232,17 @@ impl EditorView {
     #[must_use]
     pub fn stats(&self) -> FrameStats {
         self.stats
+    }
+
+    /// The scrollbar geometry of the last prepared frame, when the document
+    /// is taller than its viewport.
+    #[must_use]
+    pub fn scrollbar(&self) -> Option<ScrollbarGeometry> {
+        self.prepared.as_ref()?.scrollbar
+    }
+
+    pub(crate) fn scrollbar_active(&self) -> bool {
+        self.scrollbar_drag.is_some()
     }
 
     /// The projection the view is drawn in.
@@ -371,12 +394,17 @@ impl Focusable for EditorView {
 impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = Theme::current(cx).editor_background;
+        let cursor = if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::IBeam
+        };
         let root = div()
             .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(background)
-            .cursor(CursorStyle::IBeam)
+            .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorCanvasElement::new(cx.entity()));

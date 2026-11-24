@@ -19,7 +19,7 @@ mod style;
 mod textmap;
 
 pub use cache::{BlockLayoutCache, CacheStats, LayoutKey};
-pub use element::EditorCanvasElement;
+pub use element::{EditorCanvasElement, ScrollbarGeometry};
 pub use frame::{Frame, VisibleBlock};
 pub use geometry::Rect;
 pub use grid::{Grid, GridCell, TableDep};

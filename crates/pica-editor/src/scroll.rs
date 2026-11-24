@@ -56,3 +56,130 @@ impl ScrollAnchor {
         heights.y_of_block(index) - self.viewport_offset_y
     }
 }
+
+/// The visual geometry and inverse mapping of a vertical scrollbar thumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarMetrics {
+    /// Thumb distance from the top of the track.
+    pub thumb_offset: Pixels,
+    /// Thumb length, proportional to the visible fraction of the document.
+    pub thumb_height: Pixels,
+    track_height: Pixels,
+    max_scroll: Pixels,
+}
+
+impl ScrollbarMetrics {
+    /// Maps a thumb position back to a clamped visual scroll position.
+    #[must_use]
+    pub fn scroll_top_at(self, thumb_offset: Pixels) -> Pixels {
+        let travel = (self.track_height - self.thumb_height).get();
+        if travel <= 0.0 {
+            return Pixels::ZERO;
+        }
+        let offset = thumb_offset.get();
+        let offset = if offset.is_finite() {
+            offset.clamp(0.0, travel)
+        } else {
+            0.0
+        };
+        Pixels::new(offset / travel * self.max_scroll.get())
+    }
+}
+
+/// Resolves a scrollbar for a visual viewport, or `None` when everything fits.
+/// The thumb never becomes smaller than `min_thumb_height`, but it always fits
+/// inside the track.
+#[must_use]
+pub fn scrollbar_metrics(
+    scroll_top: Pixels,
+    content_height: Pixels,
+    viewport: Pixels,
+    track_height: Pixels,
+    min_thumb_height: Pixels,
+) -> Option<ScrollbarMetrics> {
+    let values = [
+        content_height.get(),
+        viewport.get(),
+        track_height.get(),
+        min_thumb_height.get(),
+    ];
+    if values.into_iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let content = content_height.get().max(0.0);
+    let viewport = viewport.get().max(0.0);
+    let track = track_height.get().max(0.0);
+    let max_scroll = content - viewport;
+    if max_scroll <= 0.0 || track <= 0.0 {
+        return None;
+    }
+    let minimum = min_thumb_height.get().clamp(0.0, track);
+    let thumb = (track * viewport / content).clamp(minimum, track);
+    let top = scroll_top.get();
+    let top = if top.is_finite() {
+        top.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    let thumb_offset = (track - thumb) * top / max_scroll;
+    Some(ScrollbarMetrics {
+        thumb_offset: Pixels::new(thumb_offset),
+        thumb_height: Pixels::new(thumb),
+        track_height: Pixels::new(track),
+        max_scroll: Pixels::new(max_scroll),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics(top: f32, content: f32, viewport: f32, track: f32) -> Option<ScrollbarMetrics> {
+        scrollbar_metrics(
+            Pixels::new(top),
+            Pixels::new(content),
+            Pixels::new(viewport),
+            Pixels::new(track),
+            Pixels::new(24.0),
+        )
+    }
+
+    #[test]
+    fn thumb_size_and_position_follow_the_visual_viewport() {
+        let top = metrics(0.0, 1_000.0, 250.0, 400.0).expect("scrollable");
+        assert_eq!(top.thumb_height.get(), 100.0);
+        assert_eq!(top.thumb_offset.get(), 0.0);
+        let middle = metrics(375.0, 1_000.0, 250.0, 400.0).expect("scrollable");
+        assert_eq!(middle.thumb_offset.get(), 150.0);
+        assert_eq!(middle.scroll_top_at(middle.thumb_offset).get(), 375.0);
+        let bottom = metrics(750.0, 1_000.0, 250.0, 400.0).expect("scrollable");
+        assert_eq!(bottom.thumb_offset.get(), 300.0);
+    }
+
+    #[test]
+    fn minimum_thumb_still_reaches_both_ends() {
+        let top = metrics(0.0, 10_000.0, 100.0, 400.0).expect("scrollable");
+        assert_eq!(top.thumb_height.get(), 24.0);
+        let bottom = metrics(9_900.0, 10_000.0, 100.0, 400.0).expect("scrollable");
+        assert_eq!(bottom.thumb_offset.get(), 376.0);
+        assert_eq!(bottom.scroll_top_at(Pixels::new(-10.0)).get(), 0.0);
+        assert_eq!(bottom.scroll_top_at(Pixels::new(1_000.0)).get(), 9_900.0);
+    }
+
+    #[test]
+    fn a_document_that_fits_has_no_scrollbar() {
+        assert!(metrics(0.0, 0.0, 500.0, 400.0).is_none());
+        assert!(metrics(0.0, 400.0, 500.0, 400.0).is_none());
+        assert!(metrics(0.0, 500.0, 500.0, 400.0).is_none());
+        assert!(metrics(0.0, 1_000.0, 500.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn invalid_geometry_cannot_escape_the_scrollable_range() {
+        assert!(metrics(0.0, f32::NAN, 500.0, 400.0).is_none());
+        assert!(metrics(0.0, 1_000.0, f32::INFINITY, 400.0).is_none());
+        let top = metrics(f32::NAN, 1_000.0, 250.0, 400.0).expect("scrollable");
+        assert_eq!(top.thumb_offset.get(), 0.0);
+        assert_eq!(top.scroll_top_at(Pixels::new(f32::NAN)).get(), 0.0);
+    }
+}

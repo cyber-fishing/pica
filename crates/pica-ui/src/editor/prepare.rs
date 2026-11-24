@@ -15,7 +15,8 @@ use pica_markdown::SyntaxTree;
 use super::{EditorView, LayoutSignature};
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, LayoutKey, Mode, PlacedBlock,
-    PreparedFrame, Rect, caret_rect, clamp_anchor, compute, layout_block, scroll_by,
+    PreparedFrame, Rect, ScrollbarGeometry, caret_rect, clamp_anchor, compute, layout_block,
+    scroll_by,
 };
 use crate::math::MathContext;
 use crate::media::MediaContext;
@@ -507,6 +508,14 @@ impl EditorView {
                 .map(|r| r.translated(0.0, metrics.padding_top))
                 .collect()
         };
+        let scrollbar = pane.and_then(|pane| {
+            ScrollbarGeometry::new(
+                bounds,
+                scroll_top,
+                pane.heights().total_height(),
+                metrics.viewport,
+            )
+        });
         PreparedFrame {
             bounds,
             content_left: metrics.content_left,
@@ -517,6 +526,7 @@ impl EditorView {
             selections: shift(selections),
             marked: shift(marked),
             carets: shift(carets),
+            scrollbar,
         }
     }
 }

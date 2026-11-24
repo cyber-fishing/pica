@@ -22,11 +22,12 @@ const UNDERLINE_THICKNESS: f32 = 1.0;
 const RULE_THICKNESS: f32 = 1.0;
 
 /// Paints `frame`: background, block surfaces and decorations, selections,
-/// text, the IME underline and the carets, in that order.
+/// text, the IME underline, carets and the scrollbar, in that order.
 pub fn paint_frame(
     frame: &PreparedFrame,
     theme: &Theme,
     caret_visible: bool,
+    scrollbar_active: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -61,6 +62,22 @@ pub fn paint_frame(
             for rect in &frame.carets {
                 window.paint_quad(fill(to_bounds(*rect, origin), theme.caret));
             }
+        }
+        if let Some(scrollbar) = frame.scrollbar {
+            let color = if scrollbar_active {
+                theme.link
+            } else {
+                theme.text_muted.opacity(0.55)
+            };
+            let radius = px(f32::from(scrollbar.thumb.size.width) / 2.0);
+            window.paint_quad(quad(
+                scrollbar.thumb,
+                radius,
+                color,
+                0.0,
+                transparent_black(),
+                BorderStyle::default(),
+            ));
         }
     });
 }
