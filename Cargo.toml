@@ -1,0 +1,178 @@
+[package]
+name = "pica"
+version = "0.7.8"
+edition = "2024"
+repository = "https://github.com/shihuaidexianyu/pica"
+publish = false
+
+[lints.clippy]
+# Allow stylistic patterns the project doesn't enforce. These mirror the
+# spirit of gpui-component's workspace lints — categorically silence
+# noise (range-loop indexing, identical-block flagging, helper-arg
+# counts, "future detached via let _") while keeping real correctness
+# lints active.
+if_same_then_else = "allow"
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+let_underscore_future = "allow"
+manual_div_ceil = "allow"
+manual_checked_ops = "allow"
+manual_clamp = "allow"
+module_inception = "allow"
+obfuscated_if_else = "allow"
+question_mark = "allow"
+collapsible_if = "allow"
+collapsible_else_if = "allow"
+
+[features]
+default = ["code-highlight-core", "code-highlight-official", "code-highlight-config", "html-native"]
+code-highlight-core = ["dep:tree-sitter", "dep:tree-sitter-highlight"]
+html-native = ["dep:tree-sitter", "dep:tree-sitter-html"]
+code-highlight-official = [
+    "code-highlight-core",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-typescript",
+    "dep:tree-sitter-json",
+    "dep:tree-sitter-md",
+    "dep:tree-sitter-bash",
+    "dep:tree-sitter-c",
+    "dep:tree-sitter-cpp",
+    "dep:tree-sitter-c-sharp",
+    "dep:tree-sitter-css",
+    "dep:tree-sitter-go",
+    "dep:tree-sitter-html",
+    "dep:tree-sitter-java",
+    "dep:tree-sitter-php",
+    "dep:tree-sitter-python",
+    "dep:tree-sitter-ruby",
+]
+code-highlight-config = [
+    "code-highlight-core",
+    "dep:tree-sitter-yaml",
+    "dep:tree-sitter-toml",
+]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+uuid = "1.23"
+gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+unicode-segmentation = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+futures = "0.3"
+semver = "1"
+tempfile = "3.27"
+zip = { version = "9.0", default-features = false, features = ["deflate-flate2"] }
+tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1"
+sha2 = "0.11"
+toml = "1"
+chromiumoxide = { version = "0.9.1", default-features = false, features = ["bytes"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+url = "2"
+pulldown-cmark = "0.13"
+cssparser = "0.38"
+directories = "6"
+ratex-layout = "0.1.9"
+ratex-parser = "0.1.9"
+ratex-svg = { version = "0.1.9", features = ["embed-fonts", "standalone"] }
+mermaid-rs-renderer = { version = "0.3.0", default-features = false }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "default-tls", "gzip"] }
+sys-locale = "0.3"
+tree-sitter = { version = "0.27.1", optional = true }
+tree-sitter-highlight = { version = "0.27.1", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-javascript = { version = "0.25", optional = true }
+tree-sitter-typescript = { version = "0.23", optional = true }
+tree-sitter-json = { version = "0.24", optional = true }
+tree-sitter-md = { version = "0.5", optional = true }
+tree-sitter-bash = { version = "0.25", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
+tree-sitter-c-sharp = { version = "0.23", optional = true }
+tree-sitter-css = { version = "0.25", optional = true }
+tree-sitter-go = { version = "0.25", optional = true }
+tree-sitter-html = { version = "0.23", optional = true }
+tree-sitter-java = { version = "0.23", optional = true }
+tree-sitter-php = { version = "0.25", optional = true }
+tree-sitter-python = { version = "0.25", optional = true }
+tree-sitter-ruby = { version = "0.23", optional = true }
+tree-sitter-yaml = { version = "0.7", optional = true }
+tree-sitter-toml = { package = "adot-tree-sitter-toml", version = "0.1", optional = true }
+unicode-general-category = "1.1.0"
+unicode-casefold = "0.2"
+html-escape = "0.2"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
+unicode-segmentation = "1.13"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[[bin]]
+name = "pica"
+path = "src/main.rs"
+bench = false
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Keep our own code in dev (fast incremental compile, debuggable), but
+# build the heavy framework/IO crates at release-level optimization so debug
+# runs aren't dominated by their per-call overhead. The hot path on every
+# render goes through gpui/taffy/text-shaping; without these overrides each
+# block in a long document costs hundreds of µs/frame purely from O0 code.
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+gpui-pre-windows = { opt-level = 3 }
+gpui-pre-linux = { opt-level = 3 }
+gpui-pre-macos = { opt-level = 3 }
+gpui-pre-apple = { opt-level = 3 }
+gpui-pre-wgpu = { opt-level = 3 }
+gpui-pre-scheduler = { opt-level = 3 }
+gpui-pre-macros = { opt-level = 3 }
+gpui-pre-http-client = { opt-level = 3 }
+gpui-pre-sum-tree = { opt-level = 3 }
+gpui-pre-util = { opt-level = 3 }
+gpui-pre-collections = { opt-level = 3 }
+gpui-pre-refineable = { opt-level = 3 }
+taffy = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+zed-font-kit = { opt-level = 3 }
+unicode-segmentation = { opt-level = 3 }
+pulldown-cmark = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+tree-sitter-highlight = { opt-level = 3 }
+ratex-layout = { opt-level = 3 }
+ratex-parser = { opt-level = 3 }
+ratex-svg = { opt-level = 3 }
+smol = { opt-level = 3 }
+async-task = { opt-level = 3 }
+parking_lot = { opt-level = 3 }
+parking_lot_core = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+smallvec = { opt-level = 3 }
+lyon = { opt-level = 3 }
+lyon_geom = { opt-level = 3 }
+lyon_path = { opt-level = 3 }
+lyon_tessellation = { opt-level = 3 }
+etagere = { opt-level = 3 }
+image = { opt-level = 3 }
+serde = { opt-level = 3 }
+serde_json = { opt-level = 3 }

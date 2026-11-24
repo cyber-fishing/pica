@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+    <title>Pica</title>
+    <welcome>Pica is a block-based Markdown editor built with Rust and GPUI.</welcome>
+    <options customize="never" require-scripts="true" rootVolumeOnly="true"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="10.15"/>
+        </allowed-os-versions>
+    </volume-check>
+    <choices-outline>
+        <line choice="default">
+            <line choice="Pica"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="Pica" title="Install Pica" description="Install Pica to /Applications">
+        <pkg-ref id="com.shihuaidexianyu.Pica"/>
+    </choice>
+    <pkg-ref id="com.shihuaidexianyu.Pica" version="__PICA_VERSION__" onConclusion="none">#Pica-component.pkg</pkg-ref>
+</installer-gui-script>
