@@ -4,7 +4,7 @@ pub mod files;
 pub mod outline;
 pub mod search;
 
-pub use files::{FileTree, FilesEvent, FilesPanel, TreeRow};
+pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
 pub use outline::{OutlineEvent, OutlinePanel, OutlineRow, outline_rows};
 pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
 

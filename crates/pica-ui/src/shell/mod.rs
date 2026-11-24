@@ -131,7 +131,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let model = cx.new(|_| WorkspaceModel::new(session));
-        let files = cx.new(|cx| FilesPanel::new(model.clone(), cx));
+        let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), cx));

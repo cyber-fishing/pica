@@ -12,7 +12,7 @@ use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_ui::keymap::Save;
 use pica_ui::sidebar::search::DEBOUNCE;
-use pica_ui::sidebar::{SearchRow, SidebarPanel};
+use pica_ui::sidebar::{CreateKind, SearchRow, SidebarPanel};
 use pica_ui::{Theme, WorkbenchView};
 use pica_workspace::DocumentId;
 
@@ -502,4 +502,161 @@ fn the_search_field_takes_typed_and_composed_text(cx: &mut TestAppContext) {
     cx.executor().advance_clock(DEBOUNCE);
     cx.run_until_parked();
     assert_eq!(search.read_with(cx, |s, _| s.rows().len()), 3);
+}
+
+fn files_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::FilesPanel> {
+    fx.view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files")
+}
+
+fn set_create_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
+    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    field.update(cx, |field, cx| field.set_text(name, cx));
+}
+
+#[gpui::test]
+fn creating_a_root_markdown_file_opens_it_immediately(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files_panel(&fx, cx);
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::MarkdownFile, None, window, cx);
+    });
+    set_create_name(&files, cx, "中文 note 🙂");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(fx.dir.path().join("中文 note 🙂.md").is_file());
+    assert!(files.read_with(cx, |files, _| files.creating().is_none()));
+    assert!(files.read_with(cx, |files, _| files.error().is_none()));
+    let doc = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .expect("new file opened");
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().document_path(doc).map(ToString::to_string)
+    });
+    assert_eq!(path.as_deref(), Some("中文 note 🙂.md"));
+    assert!(names(&fx, cx).contains(&"中文 note 🙂.md".to_owned()));
+}
+
+#[gpui::test]
+fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    let files = files_panel(&fx, cx);
+    files.update(cx, |files, cx| files.open_context_menu(0, cx));
+    assert_eq!(
+        files.read_with(cx, |files, _| {
+            files
+                .context_directory()
+                .map(|dir| dir.map(ToString::to_string))
+        }),
+        Some(Some("notes".to_owned()))
+    );
+    files.update_in(cx, |files, window, cx| {
+        files.create_from_context(CreateKind::Directory, window, cx);
+    });
+    set_create_name(&files, cx, "子 folder");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(fx.dir.path().join("notes/子 folder").is_dir());
+    let new_dir = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("notes/子 folder").expect("new dir")
+    });
+    assert!(files.read_with(cx, |files, _| files.is_expanded(&new_dir)));
+    assert!(names(&fx, cx).contains(&"子 folder".to_owned()));
+
+    let index = files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.path == new_dir)
+            .expect("new directory row")
+    });
+    files.update(cx, |files, cx| files.open_context_menu(index, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.create_from_context(CreateKind::MarkdownFile, window, cx);
+    });
+    set_create_name(&files, cx, "nested.markdown");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        fx.dir
+            .path()
+            .join("notes/子 folder/nested.markdown")
+            .is_file()
+    );
+    let active = fx.view.read_with(cx, |view, cx| {
+        view.active_document().and_then(|doc| {
+            view.model()?
+                .read(cx)
+                .session()
+                .document_path(doc)
+                .map(ToString::to_string)
+        })
+    });
+    assert_eq!(active.as_deref(), Some("notes/子 folder/nested.markdown"));
+}
+
+#[gpui::test]
+fn create_validation_and_cancel_leave_the_tree_untouched(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let before = names(&fx, cx);
+    let files = files_panel(&fx, cx);
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::MarkdownFile, None, window, cx);
+    });
+    for invalid in ["", "../escape", "a.md"] {
+        set_create_name(&files, cx, invalid);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            files.read_with(cx, |files, _| files.error().is_some()),
+            "{invalid:?}"
+        );
+        assert_eq!(names(&fx, cx), before);
+        assert!(fx.view.read_with(cx, |view, _| view.tabs().is_empty()));
+    }
+    assert!(
+        !fx.dir
+            .path()
+            .parent()
+            .expect("parent")
+            .join("escape.md")
+            .exists()
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(files.read_with(cx, |files, _| files.creating().is_none()));
+    assert!(files.read_with(cx, |files, _| files.error().is_none()));
+}
+
+#[gpui::test]
+fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    let before = names(&fx, cx);
+    let files = files_panel(&fx, cx);
+    let notes = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("notes").expect("notes")
+    });
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::Directory, Some(notes), window, cx);
+    });
+    set_create_name(&files, cx, "blocked");
+    std::fs::remove_dir_all(fx.dir.path().join("notes")).expect("remove directory");
+    std::fs::write(fx.dir.path().join("notes"), "not a directory").expect("replace with file");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(files.read_with(cx, |files, _| files.error().is_some()));
+    assert_eq!(
+        files.read_with(cx, |files, cx| {
+            files.name_field().read(cx).text().to_owned()
+        }),
+        "blocked"
+    );
+    assert!(files.read_with(cx, |files, _| files.creating().is_some()));
+    assert_eq!(names(&fx, cx), before);
 }
