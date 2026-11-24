@@ -400,6 +400,7 @@ pub struct BlockLayoutKey {
 ### 10.2 零拷贝大纲（Outline）、链接安全与工作区导航
 
 - **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。
+- **大纲行内投影**：标题复用同一 `DisplayMap` / `present_block` 与 resolved inline CST，保留粗体、代码、链接文本和图片 alt 等可读样式；`InlineMath` 经共享 RaTeX `MathStore` 在后台渲染，pending/失败时显示可读源码。列表保持固定行高并在窄侧栏不换行截断；渲染缓存只保存派生视图数据，点击目标始终取原始 `title_range.start`，主题、字号与设备缩放进入公式缓存键。
 - **链接点击安全白名单**：
   - 外部链接强制 **URI Scheme 白名单**（仅允许 `http` / `https` / `mailto` 交由系统打开；拦截或强警示 `file://`、`javascript:`、`smb://` 等危险协议）；悬停链接时在状态栏展示真实目标防钓鱼；
   - 相对路径 `.md` 链接（如 `./other.md#section`）直接在 Pica 工作区内打开并跳转对应锚点。
