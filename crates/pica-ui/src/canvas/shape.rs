@@ -8,12 +8,13 @@ use gpui::{
     transparent_black,
 };
 use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_editor::{Leaf, Run, RunStyle};
+use pica_editor::{Leaf, Run, RunStyle, TokenClass};
 
 use crate::canvas::build::BuildContext;
 use crate::canvas::layout::Row;
 use crate::canvas::style::{ColorRole, LeafStyle, ResolvedStyle, resolve_run};
 use crate::canvas::textmap::{LeafText, ShapedIndex};
+use crate::highlight::BufferScopeSpan;
 use crate::math::inline::{self, Formula, Placeholder};
 use crate::theme::Theme;
 
@@ -27,6 +28,8 @@ pub(super) struct TextSpec<'a> {
     pub runs: &'a [Run],
     /// Inline formulas drawn over their placeholders.
     pub formulas: &'a [Formula],
+    /// Fenced-code scopes in original buffer coordinates.
+    pub scopes: &'a [BufferScopeSpan],
     /// The final line ending of the document to show as an empty last line.
     pub tail: Option<Range<BufferOffset>>,
     /// Leave out the syntax of inline markup (rendered table cells).
@@ -45,6 +48,7 @@ pub(super) fn shape_text(
         fallback,
         runs,
         formulas,
+        scopes,
         tail,
         strip_syntax,
     } = spec;
@@ -55,9 +59,12 @@ pub(super) fn shape_text(
             .collect()
     };
     if formulas.is_empty() {
-        return LeafText::build(text, origin, fallback, &visible(runs), tail);
+        return LeafText::build_with_scopes(text, origin, fallback, &visible(runs), scopes, tail);
     }
-    let face = font_of(cx.theme, &resolve_run(RunStyle::empty(), false, style));
+    let face = font_of(
+        cx.theme,
+        &resolve_run(RunStyle::empty(), TokenClass::Text, None, false, style),
+    );
     let system = cx.text_system;
     let unit = system
         .advance(
@@ -68,7 +75,7 @@ pub(super) fn shape_text(
         .map_or(font_size * 0.3, |advance| f32::from(advance.width));
     let source = inline::Substituted::new(text, formulas, unit);
     let runs = visible(&inline::replace_runs(runs, formulas));
-    LeafText::build(&source, origin, fallback, &runs, tail)
+    LeafText::build_with_scopes(&source, origin, fallback, &runs, scopes, tail)
 }
 
 /// The buffer range of the final line break of a leaf at the end of the
@@ -139,7 +146,11 @@ fn shape_row(
     let runs: Vec<TextRun> = shaped
         .spans_in(line)
         .map(|(len, span)| {
-            let mut run = text_run(theme, len, &resolve_run(span.style, span.linked, leaf));
+            let mut run = text_run(
+                theme,
+                len,
+                &resolve_run(span.style, span.class, span.scope, span.linked, leaf),
+            );
             let start = span.range.start.max(line.start);
             let end = span.range.end.min(line.end);
             if placeholders.iter().any(|room| {
@@ -223,6 +234,8 @@ fn text_run(theme: &Theme, len: usize, style: &ResolvedStyle) -> TextRun {
         ColorRole::Text => theme.text,
         ColorRole::Muted => theme.text_muted,
         ColorRole::Link => theme.link,
+        ColorRole::Token(token) => theme.token_color(token),
+        ColorRole::Scope(scope) => theme.scope_color(scope),
     };
     TextRun {
         len,

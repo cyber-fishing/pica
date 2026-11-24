@@ -29,6 +29,7 @@ pub use prepare::FrameStats;
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame, ScrollbarGeometry,
 };
+use crate::highlight::{HighlightCacheStats, HighlightStore};
 use crate::math::MathStore;
 use crate::media::MediaStore;
 use crate::model::{ModelEvent, WorkspaceModel};
@@ -88,6 +89,7 @@ pub struct EditorView {
     pub(crate) map: Option<DisplayMap>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     pub(crate) math: MathStore,
+    pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
@@ -178,6 +180,7 @@ impl EditorView {
             map: None,
             cache: BlockLayoutCache::new(),
             math: MathStore::new(),
+            highlighting: HighlightStore::new(),
             media: MediaStore::new(),
             prepared: None,
             signature: None,
@@ -232,6 +235,12 @@ impl EditorView {
     #[must_use]
     pub fn stats(&self) -> FrameStats {
         self.stats
+    }
+
+    /// Counters of the asynchronous fenced-code scope cache.
+    #[must_use]
+    pub fn highlight_stats(&self) -> HighlightCacheStats {
+        self.highlighting.stats()
     }
 
     /// The scrollbar geometry of the last prepared frame, when the document

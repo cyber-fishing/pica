@@ -6,7 +6,7 @@ pub mod problems;
 pub mod search;
 
 pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
-pub use outline::{OutlineEvent, OutlinePanel, OutlineRow, outline_rows};
+pub use outline::{OutlineEvent, OutlinePanel, OutlinePart, OutlineRow, outline_rows};
 pub use problems::{ProblemRow, ProblemsEvent, ProblemsPanel, QuickFixError};
 pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
 

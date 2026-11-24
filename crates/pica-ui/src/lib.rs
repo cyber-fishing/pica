@@ -11,6 +11,7 @@
 pub mod canvas;
 pub mod editor;
 pub mod findbar;
+pub mod highlight;
 pub mod keymap;
 pub mod math;
 pub mod media;

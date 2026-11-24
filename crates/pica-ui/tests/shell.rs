@@ -12,6 +12,7 @@ use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_markdown::{CodeActionKind, DiagnosticCode};
 use pica_ui::keymap::{Save, ToggleTheme};
+use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
 use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
 use pica_ui::{Theme, ThemeChoice, WorkbenchView};
@@ -196,6 +197,61 @@ fn the_outline_lists_headings_and_follows_edits(cx: &mut TestAppContext) {
         })
         .expect("editor");
     assert_eq!(head.get(), ALPHA.find("Beta").expect("Beta"));
+}
+
+#[gpui::test]
+fn outline_math_is_async_stable_and_source_targets_survive_restyling(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "# 欧拉 $e^{i\\pi}$ 与 **公式** $x^2$ 😀\n\n## Failed $\\frac{$\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("outline source");
+    open_doc(&fx, cx, "a.md");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Outline, window, cx);
+    });
+    cx.run_until_parked();
+    let outline = fx
+        .view
+        .read_with(cx, |view, _| view.outline().cloned())
+        .expect("outline");
+    let scale = cx.update(|window, _| window.scale_factor());
+    let theme = Theme::light();
+    let key = |source: &str, theme: &Theme| {
+        MathKey::new(source, false, theme.shell.ui_font_size, theme.text, scale)
+    };
+    let slot = |source: &str, theme: &Theme, cx: &mut VisualTestContext| {
+        let key = key(source, theme);
+        outline.read_with(cx, |outline, _| outline.math().lookup(&key))
+    };
+    assert!(matches!(slot("e^{i\\pi}", &theme, cx), Slot::Ready(_)));
+    assert!(matches!(slot("x^2", &theme, cx), Slot::Ready(_)));
+    assert!(matches!(slot("\\frac{", &theme, cx), Slot::Failed(_)));
+
+    outline.update(cx, |outline, cx| outline.click_row(0, cx));
+    cx.run_until_parked();
+    let head = fx.view.read_with(cx, |view, cx| {
+        view.active_editor()
+            .map(|editor| editor.read(cx).selections(cx).primary().head)
+    });
+    assert_eq!(head, Some(BufferOffset::new(2)));
+
+    // A new color and sidebar font size produce new keys and fresh renders;
+    // the uniform row model and original source target do not change.
+    let mut dark = Theme::dark();
+    dark.shell.ui_font_size = theme.shell.ui_font_size + 2.0;
+    cx.update(|_, cx| {
+        dark.clone().install(cx);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    assert!(matches!(slot("e^{i\\pi}", &dark, cx), Slot::Ready(_)));
+    assert!(matches!(slot("x^2", &dark, cx), Slot::Ready(_)));
+    assert!(matches!(slot("\\frac{", &dark, cx), Slot::Failed(_)));
+
+    cx.simulate_resize(size(px(220.0), px(500.0)));
+    cx.run_until_parked();
+    let row = outline.read_with(cx, |outline, _| outline.rows()[0].clone());
+    assert_eq!(row.title, "欧拉 e^{i\\pi} 与 公式 x^2 😀");
+    assert_eq!(row.target, BufferOffset::new(2));
 }
 
 #[gpui::test]
