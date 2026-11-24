@@ -2,6 +2,7 @@
 //! before its effect runs, and [`apply`] is the one place effects happen.
 
 use pica_buffer::{Revision, Transaction, TransactionOrigin, UndoPolicy};
+use pica_editor::DocumentSession;
 use pica_workspace::{DocumentId, WorkspacePath, WorkspaceSession};
 use serde_json::{Value, json};
 
@@ -22,11 +23,7 @@ pub(crate) fn submit(
     prepare: impl FnOnce(&mut WorkspaceSession) -> Result<ProposalAction, ToolFailure>,
 ) -> Result<Value, ToolError> {
     match ctx.mode {
-        WriteMode::ReadOnly => Err(ToolFailure::new(
-            ErrorCode::WriteForbidden,
-            "the server runs in read_only mode; writes are disabled",
-        )
-        .into()),
+        WriteMode::ReadOnly => Err(write_forbidden().into()),
         WriteMode::ReviewRequired => {
             let action = prepare(ctx.workspace)?;
             validate(ctx.workspace, &action)?;
@@ -39,6 +36,28 @@ pub(crate) fn submit(
             Ok(outcome.to_value())
         }
     }
+}
+
+/// The failure of a write attempted in `read_only` mode.
+pub(crate) fn write_forbidden() -> ToolFailure {
+    ToolFailure::new(
+        ErrorCode::WriteForbidden,
+        "the server runs in read_only mode; writes are disabled",
+    )
+}
+
+/// Opens `path`, checks that it is at `expected` and returns the document.
+///
+/// # Errors
+///
+/// Returns the open failure or [`ErrorCode::RevisionConflict`].
+pub(crate) fn document_at_revision<'w>(
+    workspace: &'w mut WorkspaceSession,
+    path: &WorkspacePath,
+    expected: Revision,
+) -> Result<&'w DocumentSession, ToolFailure> {
+    let id = open_at_revision(workspace, path, expected)?;
+    workspace.document(id).ok_or_else(missing_document)
 }
 
 /// Opens `path` and checks that it is at `expected`.
@@ -92,7 +111,8 @@ fn validate(workspace: &mut WorkspaceSession, action: &ProposalAction) -> Result
 /// # Errors
 ///
 /// Returns [`ErrorCode::DocumentOpen`], [`ErrorCode::AlreadyExists`],
-/// [`ErrorCode::InvalidPath`] or [`ErrorCode::IoError`].
+/// [`ErrorCode::InvalidPath`], [`ErrorCode::OutsideWorkspace`] or
+/// [`ErrorCode::IoError`].
 pub(crate) fn validate_create(
     workspace: &WorkspaceSession,
     path: &WorkspacePath,
@@ -104,6 +124,8 @@ pub(crate) fn validate_create(
             format!("a document is open for {path}; edit it with doc_apply_edits"),
         ));
     }
+    // Re-run the sandbox check at use time, like the operation itself does.
+    let path = &workspace.resolve(path.as_str())?;
     match std::fs::metadata(workspace.absolute(path)) {
         Ok(_) if !overwrite => Err(ToolFailure::new(
             ErrorCode::AlreadyExists,
@@ -125,12 +147,17 @@ pub(crate) fn validate_create(
 /// # Errors
 ///
 /// Returns [`ErrorCode::NotFound`], [`ErrorCode::AlreadyExists`] or
-/// [`ErrorCode::IoError`].
+/// [`ErrorCode::OutsideWorkspace`] or [`ErrorCode::IoError`].
 pub(crate) fn validate_rename(
     workspace: &WorkspaceSession,
     from: &WorkspacePath,
     to: &WorkspacePath,
 ) -> Result<(), ToolFailure> {
+    // Re-run the sandbox check at use time, like the operation itself does.
+    let (from, to) = (
+        &workspace.resolve(from.as_str())?,
+        &workspace.resolve(to.as_str())?,
+    );
     let exists = |path: &WorkspacePath| {
         std::fs::symlink_metadata(workspace.absolute(path))
             .map(|_| true)

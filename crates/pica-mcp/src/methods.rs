@@ -80,7 +80,7 @@ impl McpServer {
             proposals: &mut self.proposals,
         };
         let arguments = params.arguments.unwrap_or_else(|| json!({}));
-        tools::call_result(tool.call(&mut context, arguments)).map_err(|message| {
+        tools::call_result(tools::run(&**tool, &mut context, arguments)).map_err(|message| {
             RpcError::new(INVALID_PARAMS, format!("invalid arguments: {message}"))
         })
     }
@@ -112,7 +112,7 @@ impl McpServer {
         let resource = self
             .resources
             .iter()
-            .find(|resource| resource.matches(&uri))
+            .find(|resource| resource.matches(&self.workspace, &uri))
             .ok_or_else(not_found)?;
         let mut context = ResourceContext {
             workspace: &mut self.workspace,

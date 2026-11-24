@@ -6,11 +6,17 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
+use crate::policy;
 use crate::proposal::ProposalStore;
 use crate::server::WriteMode;
 
 mod doc_apply_edits;
+mod doc_apply_quickfix;
 mod doc_create;
+mod doc_diagnostics;
+mod doc_edit_section;
+mod doc_edit_table;
+mod doc_outline;
 mod doc_read;
 mod doc_rename;
 mod workspace_list;
@@ -56,7 +62,26 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_apply_edits::DocApplyEdits),
         Box::new(doc_create::DocCreate),
         Box::new(doc_rename::DocRename),
+        Box::new(doc_outline::DocOutline),
+        Box::new(doc_edit_section::DocEditSection),
+        Box::new(doc_diagnostics::DocDiagnostics),
+        Box::new(doc_apply_quickfix::DocApplyQuickfix),
+        Box::new(doc_edit_table::DocEditTable),
     ]
+}
+
+/// Runs `tool`, refusing a `Write` tool in `read_only` mode before its code
+/// executes. [`crate::policy::submit`] enforces the same rule again, so a
+/// tool that forgets the gate still cannot write.
+pub(crate) fn run(
+    tool: &dyn Tool,
+    ctx: &mut ToolContext<'_>,
+    args: Value,
+) -> Result<Value, ToolError> {
+    if tool.kind() == ToolKind::Write && ctx.mode == WriteMode::ReadOnly {
+        return Err(policy::write_forbidden().into());
+    }
+    tool.call(ctx, args)
 }
 
 /// The `tools/list` entry of a tool.
@@ -98,4 +123,115 @@ pub(crate) fn call_result(outcome: Result<Value, ToolError>) -> Result<Value, St
         "structuredContent": structured,
         "isError": is_error,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use pica_workspace::WorkspaceConfig;
+
+    use super::*;
+
+    const DOC: &str = "# A\n\ntext\n\n| h | i |\n|---|---|\n| 1 | 2 |\n\n## B\n\n```\nopen\n";
+
+    /// Valid arguments for every registered tool against `a.md`. A tool
+    /// without an entry fails the test, so a new tool must be covered here.
+    fn valid_args(name: &str) -> Value {
+        match name {
+            "workspace_search" => json!({ "query": "text" }),
+            "workspace_list" => json!({}),
+            "doc_read" => json!({ "path": "a.md" }),
+            "doc_apply_edits" => json!({ "path": "a.md", "expected_revision": 0,
+                "edits": [{ "range": { "start": 0, "end": 1 }, "replacement": "X" }] }),
+            "doc_create" => json!({ "path": "new.md", "content": "hi" }),
+            "doc_rename" => json!({ "from_path": "a.md", "to_path": "b.md" }),
+            "doc_outline" | "doc_diagnostics" => json!({ "path": "a.md" }),
+            "doc_edit_section" => json!({ "path": "a.md", "expected_revision": 0,
+                "section_slug": "b", "mode": "append", "markdown": "more" }),
+            "doc_apply_quickfix" => json!({ "path": "a.md", "expected_revision": 0,
+                "diagnostic_code": "VMD001", "span": { "start": 0, "end": 1 },
+                "action_kind": "close_fence_at_end" }),
+            "doc_edit_table" => json!({ "path": "a.md", "expected_revision": 0,
+                "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
+            other => panic!("no valid arguments for tool {other}; add them to valid_args"),
+        }
+    }
+
+    fn workspace(dir: &std::path::Path) -> WorkspaceSession {
+        std::fs::write(dir.join("a.md"), DOC).unwrap();
+        let root = dir.canonicalize().unwrap();
+        WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap()
+    }
+
+    fn call(
+        tool: &dyn Tool,
+        workspace: &mut WorkspaceSession,
+        mode: WriteMode,
+        proposals: &mut ProposalStore,
+    ) -> Result<Value, ToolError> {
+        let mut ctx = ToolContext {
+            workspace,
+            mode,
+            client: "test",
+            proposals,
+        };
+        run(tool, &mut ctx, valid_args(tool.name()))
+    }
+
+    #[test]
+    fn read_only_mode_refuses_every_write_tool_before_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workspace = workspace(dir.path());
+        let mut proposals = ProposalStore::default();
+        let mut writers = 0;
+        for tool in registry().iter().filter(|t| t.kind() == ToolKind::Write) {
+            writers += 1;
+            let outcome = call(&**tool, &mut workspace, WriteMode::ReadOnly, &mut proposals);
+            assert!(
+                matches!(&outcome, Err(ToolError::Failed(f)) if f.code == crate::error::ErrorCode::WriteForbidden),
+                "{} was not refused: {outcome:?}",
+                tool.name()
+            );
+        }
+        assert!(writers >= 6, "the registry lost write tools");
+        assert_eq!(proposals.iter().count(), 0);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
+            DOC
+        );
+    }
+
+    #[test]
+    fn declared_read_tools_change_nothing_even_in_review_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workspace = workspace(dir.path());
+        let mut proposals = ProposalStore::default();
+        let id = workspace
+            .open_document(&workspace.resolve("a.md").unwrap())
+            .unwrap();
+        let revision = workspace.document(id).unwrap().revision();
+        let mut readers = 0;
+        for tool in registry().iter().filter(|t| t.kind() == ToolKind::Read) {
+            readers += 1;
+            let outcome = call(
+                &**tool,
+                &mut workspace,
+                WriteMode::ReviewRequired,
+                &mut proposals,
+            );
+            assert!(outcome.is_ok(), "{} failed: {outcome:?}", tool.name());
+            assert_eq!(
+                proposals.iter().count(),
+                0,
+                "{} made a proposal",
+                tool.name()
+            );
+            assert_eq!(workspace.document(id).unwrap().revision(), revision);
+            assert!(!workspace.document(id).unwrap().is_dirty());
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
+                DOC
+            );
+        }
+        assert!(readers >= 5, "the registry lost read tools");
+    }
 }
