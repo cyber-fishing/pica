@@ -67,6 +67,10 @@ pub enum TokenKind {
     Semicolon,
     /// Any other punctuation, kept separate for flanking classification.
     OtherPunct,
+    /// A UTF-8 byte order mark (`U+FEFF`) at offset `0`. The lexer itself
+    /// never produces it; the block parser emits it only at the very start of
+    /// a document, where it is not part of the first line's content.
+    ByteOrderMark,
 }
 
 /// The kind of an interior node of the concrete syntax tree.

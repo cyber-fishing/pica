@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 bitflags.workspace = true
+pica-buffer.workspace = true
 
 [lints]
 workspace = true
