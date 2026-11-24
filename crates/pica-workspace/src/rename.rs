@@ -2,18 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use pica_buffer::{Revision, TextEdit, Timestamp, Transaction};
+use pica_buffer::{Revision, TextEdit, Timestamp, Transaction, TransactionOrigin};
 use pica_editor::SessionError;
 
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
 use crate::index::index_document;
 use crate::path::WorkspacePath;
+use crate::registry::file_id;
 use crate::session::{DocumentId, WorkspaceSession, shown};
 use crate::snapshot::WorkspaceSnapshot;
 
 /// The edits needed in one referencing document.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReferenceUpdate {
     /// Document path before the rename.
     pub path: WorkspacePath,
@@ -27,7 +28,7 @@ pub struct ReferenceUpdate {
 }
 
 /// A complete, revision-pinned reference-update plan for one rename.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameReferences {
     /// Entry before the rename.
     pub from: WorkspacePath,
@@ -175,6 +176,21 @@ impl WorkspaceSession {
         &mut self,
         plan: RenameReferences,
     ) -> Result<Vec<DocumentId>, WorkspaceError> {
+        self.apply_rename_references_with_origin(plan, TransactionOrigin::User)
+    }
+
+    /// Applies a reference plan with an explicit transaction origin. MCP uses
+    /// this to make every open-document edit an attributed, undoable agent step.
+    ///
+    /// # Errors
+    ///
+    /// Has the same preflight and non-transactional multi-file semantics as
+    /// [`WorkspaceSession::apply_rename_references`].
+    pub fn apply_rename_references_with_origin(
+        &mut self,
+        plan: RenameReferences,
+        origin: TransactionOrigin,
+    ) -> Result<Vec<DocumentId>, WorkspaceError> {
         self.check_rename(&plan.from, &plan.to)?;
         self.preflight_references(&plan)?;
         self.rename(&plan.from, &plan.to)?;
@@ -195,7 +211,7 @@ impl WorkspaceSession {
                     .session
                     .commit(
                         None,
-                        &Transaction::new(update.edits),
+                        &Transaction::new(update.edits).with_origin(origin.clone()),
                         update.revision,
                         Timestamp::default(),
                     )
@@ -248,6 +264,11 @@ impl WorkspaceSession {
                 let real = self.checked_real(&update.path)?;
                 let metadata = std::fs::metadata(&real)
                     .map_err(|error| WorkspaceError::from_io(shown(&update.path), error))?;
+                if self.registry.lookup(&real, file_id(&metadata)).is_some() {
+                    return Err(WorkspaceError::DocumentOpen {
+                        path: shown(&update.path),
+                    });
+                }
                 if metadata.permissions().readonly() {
                     return Err(WorkspaceError::ReadOnly {
                         path: shown(&update.path),

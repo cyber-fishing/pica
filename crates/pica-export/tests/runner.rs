@@ -64,6 +64,8 @@ fn request<'a>(
         output,
         standalone: false,
         resource_paths: &[],
+        stylesheets: &[],
+        embed_resources: false,
         pdf_engine: None,
         metadata: &[],
         timeout: 10 * SECOND,
@@ -277,6 +279,10 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     let fake = script(tools.path(), "pandoc", RECORDER);
     let doc = document("# Hi 中文\n");
     let resources = [PathBuf::from("/res one"), PathBuf::from("/two")];
+    let stylesheets = [
+        PathBuf::from("/themes/dark.css"),
+        PathBuf::from("/two/print.css"),
+    ];
     let metadata = [
         ("title".to_owned(), "A \"quoted\" title".to_owned()),
         (
@@ -287,12 +293,14 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.standalone = true;
     req.resource_paths = &resources;
+    req.stylesheets = &stylesheets;
+    req.embed_resources = true;
     req.metadata = &metadata;
     run_export(&info(&fake), &req).unwrap();
 
     let args = fs::read_to_string(tools.path().join("args.txt")).unwrap();
     let args: Vec<&str> = args.lines().collect();
-    assert_eq!(args.len(), 7, "{args:?}");
+    assert_eq!(args.len(), 10, "{args:?}");
     assert_eq!(args[0], "--from=json");
     assert_eq!(args[1], "--to=html5");
     let temp = args[2].strip_prefix("--output=").unwrap();
@@ -301,9 +309,12 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     assert_ne!(Path::new(temp), output);
     assert_eq!(args[3], "--standalone");
     assert_eq!(args[4], "--resource-path=/res one:/two");
-    assert_eq!(args[5], "--metadata=title=A \"quoted\" title");
+    assert_eq!(args[5], "--css=/themes/dark.css");
+    assert_eq!(args[6], "--css=/two/print.css");
+    assert_eq!(args[7], "--embed-resources");
+    assert_eq!(args[8], "--metadata=title=A \"quoted\" title");
     assert_eq!(
-        args[6],
+        args[9],
         "--metadata=evil=$(touch pwned); `touch pwned`; & | > x"
     );
 
@@ -676,6 +687,7 @@ fn formats_map_to_writers_and_extensions() {
         (ExportFormat::Rtf, "rtf", "rtf"),
         (ExportFormat::Latex, "latex", "tex"),
         (ExportFormat::Typst, "typst", "typ"),
+        (ExportFormat::Pptx, "pptx", "pptx"),
         (ExportFormat::Pdf, "pdf", "pdf"),
         (ExportFormat::Plain, "plain", "txt"),
         (ExportFormat::Markdown, "markdown", "md"),

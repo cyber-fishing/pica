@@ -8,6 +8,7 @@
 pub mod commands;
 mod display_map;
 mod find;
+mod frontmatter;
 mod height;
 mod pane;
 mod pixels;
@@ -23,6 +24,7 @@ pub use display_map::{
     Direction, DisplayMap, DisplayMapError, DisplayOffset, DisplayPoint, Fold, FoldKind, caret_step,
 };
 pub use find::{FindError, FindOptions, FindState};
+pub use frontmatter::{FrontmatterError, frontmatter_metadata, frontmatter_rewrite};
 pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
 pub use pane::{PaneId, PaneState};
 pub use pixels::Pixels;

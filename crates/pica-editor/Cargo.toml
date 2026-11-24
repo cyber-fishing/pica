@@ -12,7 +12,10 @@ bitflags.workspace = true
 pica-buffer.workspace = true
 pica-markdown.workspace = true
 regex.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
+yaml-rust2.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

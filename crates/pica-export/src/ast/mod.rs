@@ -4,7 +4,7 @@
 //! Markdown text is scanned. See `docs/architecture.zh-CN.md` §11.2.
 
 mod blocks;
-mod image;
+pub(crate) mod image;
 mod inlines;
 mod meta;
 mod node;
@@ -50,6 +50,18 @@ pub enum ImagePolicy {
     AllowRemote,
 }
 
+/// How fenced Mermaid blocks are projected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MermaidPolicy {
+    /// Preserve the code block. This is the pure AST converter's default.
+    #[default]
+    Code,
+    /// Reference a task-generated SVG asset.
+    Svg,
+    /// Reference a task-generated high-resolution PNG asset.
+    Png,
+}
+
 /// Options for [`to_pandoc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AstOptions {
@@ -57,6 +69,8 @@ pub struct AstOptions {
     pub raw_html: RawHtmlPolicy,
     /// Which images are kept.
     pub images: ImagePolicy,
+    /// Whether Mermaid code is preserved or references prepared assets.
+    pub mermaid: MermaidPolicy,
     /// The most bytes of footnote content (as compact JSON) emitted in one
     /// document. References beyond it are emitted as plain superscript
     /// markers.
@@ -68,6 +82,7 @@ impl Default for AstOptions {
         Self {
             raw_html: RawHtmlPolicy::default(),
             images: ImagePolicy::default(),
+            mermaid: MermaidPolicy::default(),
             max_note_bytes: DEFAULT_MAX_NOTE_BYTES,
         }
     }
@@ -91,6 +106,11 @@ impl PandocDocument {
     #[must_use]
     pub fn as_value(&self) -> &Value {
         &self.value
+    }
+
+    /// Mutable AST access for the crate's resource materialization pass.
+    pub(crate) fn as_value_mut(&mut self) -> &mut Value {
+        &mut self.value
     }
 
     /// The `title` metadata field, when it is a plain string.
@@ -139,6 +159,8 @@ struct Converter<'a, S: TextSource + ?Sized> {
     source: &'a S,
     policy: RawHtmlPolicy,
     images: ImagePolicy,
+    mermaid: MermaidPolicy,
+    mermaid_index: usize,
     /// Heading slugs by start offset of the top-level heading.
     slugs: HashMap<usize, String>,
     /// The first definition of every footnote, by normalised label.
@@ -166,6 +188,8 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             source,
             policy: options.raw_html,
             images: options.images,
+            mermaid: options.mermaid,
+            mermaid_index: 0,
             slugs,
             footnotes: HashMap::new(),
             notes: HashMap::new(),

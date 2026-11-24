@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
-use crate::gate::{DocGate, missing_document};
-use crate::proposal::{ProposalAction, ProposalOutcome};
+use crate::gate::{DocGate, missing_document, revision_conflict};
+use crate::proposal::{ProposalAction, ProposalOutcome, RenameUpdateOutcome};
 use crate::server::WriteMode;
 use crate::tools::ToolContext;
 
@@ -103,13 +103,72 @@ pub(crate) fn apply(
             gate.workspace.create_file(path, content, false)?;
             Ok(ProposalOutcome::Created { path: path.clone() })
         }
-        ProposalAction::Rename { from, to } => {
+        ProposalAction::Rename {
+            from,
+            to,
+            references,
+        } => {
             gate.check_existing_source(from)?;
             gate.check_new_target(to)?;
-            gate.workspace.rename(from, to)?;
+            gate.open(from.as_str())?;
+            if let Some(plan) = references {
+                // Reconcile and compare every open document before the rename.
+                // Only opaque tokens are exposed if one is stale.
+                for update in plan.updates() {
+                    if update.revision.is_none() {
+                        continue;
+                    }
+                    let opened = gate.open(update.path.as_str())?;
+                    let current = gate.session(opened.id)?.revision();
+                    if Some(current) != update.revision {
+                        return Err(revision_conflict(opened.revision));
+                    }
+                }
+                gate.workspace.apply_rename_references_with_origin(
+                    plan.clone(),
+                    pica_buffer::TransactionOrigin::Agent {
+                        client: client.to_owned(),
+                    },
+                )?;
+            } else {
+                gate.workspace.rename(from, to)?;
+            }
+            let mut updates = Vec::new();
+            if let Some(plan) = references {
+                for update in plan.updates() {
+                    let path = update
+                        .path
+                        .rebase(from, to)
+                        .unwrap_or_else(|| update.path.clone());
+                    let (revision, save_error) = if update.revision.is_some() {
+                        let id = gate.workspace.find_open(&path).ok_or_else(|| {
+                            ToolFailure::new(
+                                ErrorCode::Internal,
+                                format!("updated document is not open after rename: {path}"),
+                            )
+                        })?;
+                        let current = gate.session(id)?.revision();
+                        let revision = gate.ledger.token(id, current);
+                        let save_error = gate
+                            .workspace
+                            .save_document(id)
+                            .err()
+                            .map(ToolFailure::from);
+                        (Some(revision), save_error)
+                    } else {
+                        (None, None)
+                    };
+                    updates.push(RenameUpdateOutcome {
+                        path,
+                        revision,
+                        save_error,
+                    });
+                }
+            }
             Ok(ProposalOutcome::Renamed {
                 from: from.clone(),
                 to: to.clone(),
+                updates,
             })
         }
     }

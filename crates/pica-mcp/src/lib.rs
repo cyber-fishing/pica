@@ -21,8 +21,11 @@ mod sections;
 mod server;
 mod splice;
 mod tools;
+mod views;
 
 pub use error::{ErrorCode, McpError, ToolFailure};
-pub use proposal::{PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome};
+pub use proposal::{
+    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, RenameUpdateOutcome,
+};
 pub use revision::RevisionToken;
 pub use server::{McpServer, ServerConfig, WriteMode};

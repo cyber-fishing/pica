@@ -4227,15 +4227,20 @@ dependencies = [
  "pica-markdown",
  "proptest",
  "regex",
+ "serde_json",
  "thiserror 2.0.21",
+ "toml 0.8.23",
+ "yaml-rust2",
 ]
 
 [[package]]
 name = "pica-export"
 version = "0.1.0"
 dependencies = [
+ "mermaid-rs-renderer",
  "pica-buffer",
  "pica-markdown",
+ "resvg",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
@@ -4264,6 +4269,7 @@ version = "0.1.0"
 dependencies = [
  "pica-buffer",
  "pica-editor",
+ "pica-export",
  "pica-markdown",
  "pica-workspace",
  "serde",
@@ -4325,7 +4331,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.8.23",
- "yaml-rust2",
 ]
 
 [[package]]

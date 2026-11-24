@@ -453,9 +453,12 @@ pandoc --from=json --to=<target> --resource-path=<doc_dir>:<temp_assets>
   - `Frontmatter`（YAML/TOML）→ Pandoc `Meta` 元数据；
   - `Callout`（`> [!TYPE]`）→ 带 `callout` / `callout-<type>` class 的结构化 `Div`（结合主题导出 CSS / 模板变量呈现）；
   - `MathBlock` / `InlineMath` → 原生 Pandoc `Math DisplayMath` / `InlineMath`；
-  - `Mermaid` → 导出前由 `mermaid-rs-renderer` 预渲染至临时资产目录（HTML/EPUB/Typst 可用 SVG，DOCX/LaTeX 等对 SVG 兼容较弱的格式按需光栅化为高 DPI PNG），生成标准 Pandoc `Image` 节点并通过 `--resource-path` 引用，任务结束自动清理；
+  - `Mermaid` → `pica-export` 的高层任务准备阶段从同一 CST 提取 fenced `mermaid` 块，由 `mermaid-rs-renderer` 预渲染至任务私有临时资产目录（HTML/EPUB 使用 SVG，DOCX/ODT/RTF/PDF/PPTX 等对 SVG 兼容较弱的格式光栅化为 2× PNG），AST 中生成标准 Pandoc `Image` 节点并通过 `--resource-path` 引用，任务结束自动清理；纯 AST 转换的默认策略仍保留 `CodeBlock`，只有显式准备导出资产时才启用 Image 投影。LaTeX/Typst/Plain/Markdown 等源码产物保留 Mermaid `CodeBlock` 与原始安全相对图片路径，不引用任务结束后即删除的临时资产。渲染失败是结构化导出错误，不静默改成另一套 Markdown 渲染；
   - `HtmlBlock` / `InlineHtml` → 经白名单安全净化后输出 `RawBlock` / `RawInline`，不安全标签与事件属性在进入 AST 前即被剔除；
   - `Table`、`TaskList`、`Footnote`、`CodeBlock`（保留语言 info）无损映射为原生 Pandoc AST 节点。
+- **资源与主题边界**：
+  - `ImagePolicy::LocalOnly` 是默认值，也是 MCP 唯一可用策略；远程 HTTP(S)、绝对路径、`~`、反斜杠逃逸与重复百分号编码的 `..` 均不得进入 Pandoc AST。交互宿主未来即使提供远程资源选项，也必须另行实现下载体积、像素、DNS/IP 与 SSRF 防线，不能把 `AllowRemote` 当作这些防线的替代品；
+  - 高层导出可注入 light/dark `ExportTheme`，生成确定性的本地 HTML CSS（正文、代码、链接、引用、表格、Callout），并为 HTML 请求增加 `--css`；MCP 不提供任意外部 CSS/模板路径，Pandoc 只收到固定参数数组和任务内生成的资源。
 - **PDF 引擎与主题/字体传递**：
   - 导出 PDF 通过 `--pdf-engine` 驱动本地引擎，按可配置优先级自动探测（推荐 `typst` → `xelatex` → `lualatex` → `weasyprint`，支持用户在配置中显式指定）；
   - HTML/PDF 导出自动注入当前主题色板/字体的样式表或模板变量（如 `mainfont`、`CJKmainfont`、`--css`），并支持 `--embed-resources --standalone` 生成单文件 HTML；未检测到可用 PDF 引擎时给出明确可操作提示。

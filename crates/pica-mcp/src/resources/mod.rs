@@ -9,6 +9,7 @@ use crate::gate::DocGate;
 use crate::server::WriteMode;
 
 mod doc;
+mod doc_metadata;
 mod doc_outline;
 mod workspace_info;
 mod workspace_tree;
@@ -82,6 +83,9 @@ pub(crate) fn registry() -> Vec<Box<dyn Resource>> {
         Box::new(workspace_info::WorkspaceInfo),
         Box::new(workspace_tree::WorkspaceTree),
         Box::new(doc_outline::DocOutline),
+        Box::new(doc_metadata::DocFrontmatterResource),
+        Box::new(doc_metadata::DocAstResource),
+        Box::new(doc_metadata::DocBacklinksResource),
         Box::new(doc::Doc),
     ]
 }
