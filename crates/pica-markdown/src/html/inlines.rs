@@ -6,11 +6,12 @@
 use pica_buffer::TextSource;
 
 use super::escape::{escape_into, normalize_newlines};
-use super::{RawHtml, Renderer};
+use super::{RawHtml, Renderer, UrlPolicy};
 use crate::cst::{
     InlinePiece, child_of_kind, code_span_text, has_token, inline_pieces, strip_outer,
     text_without_prefixes,
 };
+use crate::html_safety::{is_safe_url, sanitize_html};
 use crate::inline::{decode_reference, normalize_uri, unescape};
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -96,6 +97,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
                 match self.options.raw_html {
                     RawHtml::Passthrough => self.out.lit(&raw),
                     RawHtml::Escape => self.out.text(&raw),
+                    RawHtml::Sanitize => self.out.lit(&sanitize_html(&raw)),
                 }
             }
             SyntaxKind::FootnoteRef => {
@@ -132,7 +134,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
 
     /// The destination and title of a link or image, from the node itself or
     /// from the link reference definition it refers to.
-    fn target(&self, node: &RedNode) -> Target {
+    fn target(&self, node: &RedNode, image: bool) -> Target {
         let raw = |kind| {
             child_of_kind(node, kind)
                 .map(|child| normalize_newlines(&text_without_prefixes(self.source, &child)))
@@ -144,7 +146,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
                 None => destination,
             };
             return Target {
-                href: normalize_uri(&unescape(&destination)),
+                href: self.checked_href(&unescape(&destination), image),
                 title: raw(SyntaxKind::Title)
                     .map(|title| unescape(strip_outer(&title)))
                     .unwrap_or_default(),
@@ -164,7 +166,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         };
         match self.tree.references().link(&label) {
             Some(definition) => Target {
-                href: normalize_uri(&unescape(&definition.destination)),
+                href: self.checked_href(&unescape(&definition.destination), image),
                 title: definition
                     .title
                     .as_deref()
@@ -178,8 +180,17 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         }
     }
 
+    /// The attribute value for `destination` under the configured URL policy:
+    /// the percent-encoded destination, or empty when the policy refuses it.
+    fn checked_href(&self, destination: &str, image: bool) -> String {
+        if self.options.urls == UrlPolicy::SafeOnly && !is_safe_url(destination, image) {
+            return String::new();
+        }
+        normalize_uri(destination)
+    }
+
     fn link(&mut self, node: &RedNode) {
-        let target = self.target(node);
+        let target = self.target(node, false);
         let mut open = format!("<a href=\"{}\"", escaped(&target.href));
         if !target.title.is_empty() {
             open.push_str(&format!(" title=\"{}\"", escaped(&target.title)));
@@ -193,7 +204,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     }
 
     fn image(&mut self, node: &RedNode) {
-        let target = self.target(node);
+        let target = self.target(node, true);
         if !self.out.suppressed() {
             self.out
                 .lit(&format!("<img src=\"{}\" alt=\"", escaped(&target.href)));
@@ -238,8 +249,8 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
                 (raw.clone(), href)
             }
         };
-        self.out
-            .tag(&format!("<a href=\"{}\">", escaped(&normalize_uri(&href))));
+        let href = self.checked_href(&href, false);
+        self.out.tag(&format!("<a href=\"{}\">", escaped(&href)));
         self.out.text(&text);
         self.out.tag("</a>");
     }

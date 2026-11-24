@@ -10,6 +10,7 @@ use super::Renderer;
 use super::escape::normalize_newlines;
 use crate::cst::{child_of_kind, first_token, text_without_prefixes, token_text};
 use crate::green::NodeFlags;
+use crate::html_safety::sanitize_html;
 use crate::red::RedNode;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
@@ -125,6 +126,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         match self.options.raw_html {
             RawHtml::Passthrough => self.out.lit(literal),
             RawHtml::Escape => self.out.text(literal),
+            RawHtml::Sanitize => self.out.lit(&sanitize_html(literal)),
         }
         self.out.cr();
     }

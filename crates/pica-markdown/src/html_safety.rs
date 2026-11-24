@@ -44,6 +44,7 @@ use serde::Serialize;
 
 use markup::{Markup, Memo, Tag, find_end_tag, is_html_whitespace, parse_markup};
 use policy::{attribute_issue, is_allowed_tag};
+pub(crate) use values::is_safe_url;
 
 /// The kind of a violation of the HTML policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

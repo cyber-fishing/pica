@@ -31,7 +31,7 @@ pub use diagnostics::{
 };
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
-pub use html::{HtmlOptions, RawHtml, render_html};
+pub use html::{HtmlOptions, RawHtml, UrlPolicy, render_html};
 pub use html_safety::{HtmlIssue, HtmlIssueKind, sanitize_html, scan_html};
 pub use inline::{decode_reference, parse_inline, unescape};
 pub use lexer::{Tokens, token_text_matches, tokenize};

@@ -28,6 +28,22 @@ pub enum RawHtml {
     /// Emit them as escaped text.
     #[default]
     Escape,
+    /// Emit them through [`sanitize_html`](crate::sanitize_html): allowlisted
+    /// markup survives, everything else is neutralised.
+    Sanitize,
+}
+
+/// What to do with the destination of links, images and autolinks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UrlPolicy {
+    /// Emit destinations exactly as written (still percent-encoded).
+    AsWritten,
+    /// Refuse destinations a browser must not follow or load, using the same
+    /// policy as the HTML sanitiser for `href` and `src`. A refused
+    /// destination is emitted as an empty attribute; text, alt text and title
+    /// are unaffected. `data:image/` is allowed for images only.
+    #[default]
+    SafeOnly,
 }
 
 /// Options for [`render_html`].
@@ -35,6 +51,8 @@ pub enum RawHtml {
 pub struct HtmlOptions {
     /// How raw HTML is rendered.
     pub raw_html: RawHtml,
+    /// How link, image and autolink destinations are rendered.
+    pub urls: UrlPolicy,
 }
 
 /// Renders the whole document as an HTML fragment.
