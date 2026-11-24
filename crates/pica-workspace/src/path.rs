@@ -1,0 +1,84 @@
+//! Workspace-relative paths that have passed the sandbox check.
+
+use std::fmt;
+
+/// A normalised path relative to the workspace root: forward slashes, no
+/// leading slash, no `.` or `..` components, never empty.
+///
+/// It can only be obtained from `WorkspaceSession::resolve`, so holding one
+/// proves the path was inside the sandbox *when it was resolved*. The file
+/// system may change afterwards (for example a directory replaced by a
+/// symbolic link), so every operation re-validates the path at use time.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkspacePath {
+    normalized: String,
+}
+
+impl WorkspacePath {
+    /// Wraps an already normalised string. Only the sandbox may call this.
+    pub(crate) fn from_normalized(normalized: String) -> Self {
+        Self { normalized }
+    }
+
+    /// Returns the path with forward slashes.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.normalized
+    }
+
+    /// Returns the last component.
+    #[must_use]
+    pub fn file_name(&self) -> &str {
+        self.normalized
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.normalized)
+    }
+
+    /// Whether the file name ends in `.md` or `.markdown` (ASCII case-insensitive).
+    #[must_use]
+    pub fn is_markdown(&self) -> bool {
+        is_markdown_name(self.file_name())
+    }
+
+    /// Appends one already validated child name.
+    pub(crate) fn join(&self, name: &str) -> Self {
+        Self {
+            normalized: format!("{}/{name}", self.normalized),
+        }
+    }
+
+    /// Returns the components, outermost first.
+    pub(crate) fn components(&self) -> impl Iterator<Item = &str> {
+        self.normalized.split('/')
+    }
+
+    /// Replaces the leading `from` prefix with `to`; `None` if `self` is not
+    /// `from` or inside it.
+    pub(crate) fn rebase(&self, from: &Self, to: &Self) -> Option<Self> {
+        if self == from {
+            return Some(to.clone());
+        }
+        let rest = self
+            .normalized
+            .strip_prefix(from.as_str())?
+            .strip_prefix('/')?;
+        Some(Self {
+            normalized: format!("{}/{rest}", to.as_str()),
+        })
+    }
+}
+
+/// Whether `name` has a Markdown extension.
+pub(crate) fn is_markdown_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
+    })
+}
+
+impl fmt::Display for WorkspacePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.normalized)
+    }
+}

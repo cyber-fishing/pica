@@ -1,0 +1,93 @@
+//! Errors reported by the workspace engine.
+
+use std::path::PathBuf;
+
+use pica_buffer::DecodeError;
+
+use crate::session::DocumentId;
+
+/// Why a workspace operation failed.
+///
+/// Paths are for display only and are never used to make decisions.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    /// The path resolves to a location outside the workspace root.
+    #[error("path is outside the workspace: {}", path.display())]
+    OutsideWorkspace {
+        /// The path as given.
+        path: PathBuf,
+    },
+    /// The path is malformed or cannot be addressed inside the workspace.
+    #[error("invalid path {}: {reason}", path.display())]
+    InvalidPath {
+        /// The path as given.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// Nothing exists at the path.
+    #[error("not found: {}", path.display())]
+    NotFound {
+        /// The missing path.
+        path: PathBuf,
+    },
+    /// Something already exists at the path.
+    #[error("already exists: {}", path.display())]
+    AlreadyExists {
+        /// The occupied path.
+        path: PathBuf,
+    },
+    /// The operation needs a regular file (or a directory) and found another kind.
+    #[error("not a file: {}", path.display())]
+    NotAFile {
+        /// The offending path.
+        path: PathBuf,
+    },
+    /// An open document exists for the file; edit it through its
+    /// `DocumentSession` instead of rewriting the file.
+    #[error("a document is open for {}", path.display())]
+    DocumentOpen {
+        /// The path as given.
+        path: PathBuf,
+    },
+    /// The file is read-only and is not replaced.
+    #[error("file is read-only: {}", path.display())]
+    ReadOnly {
+        /// The path as given.
+        path: PathBuf,
+    },
+    /// The file is not valid UTF-8 text.
+    #[error("cannot decode {}: {source}", path.display())]
+    Decode {
+        /// The file that failed to decode.
+        path: PathBuf,
+        /// The decoding failure.
+        source: DecodeError,
+    },
+    /// An I/O operation failed.
+    #[error("i/o error on {}: {source}", path.display())]
+    Io {
+        /// The path being accessed.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// The document id is not (or no longer) open.
+    #[error("unknown document {0:?}")]
+    UnknownDocument(DocumentId),
+    /// The search query is invalid.
+    #[error("invalid search: {0}")]
+    Search(String),
+}
+
+impl WorkspaceError {
+    /// Maps an I/O error on `path` to the most specific variant.
+    pub(crate) fn from_io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        let path = path.into();
+        match source.kind() {
+            std::io::ErrorKind::NotFound => Self::NotFound { path },
+            std::io::ErrorKind::AlreadyExists => Self::AlreadyExists { path },
+            _ => Self::Io { path, source },
+        }
+    }
+}
