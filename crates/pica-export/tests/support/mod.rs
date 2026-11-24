@@ -15,9 +15,16 @@ pub fn convert(markdown: &str) -> Value {
 /// Converts Markdown with a raw HTML policy.
 pub fn convert_with(markdown: &str, raw_html: RawHtmlPolicy) -> Value {
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
-    to_pandoc(&tree, markdown, &AstOptions { raw_html })
-        .as_value()
-        .clone()
+    to_pandoc(
+        &tree,
+        markdown,
+        &AstOptions {
+            raw_html,
+            ..AstOptions::default()
+        },
+    )
+    .as_value()
+    .clone()
 }
 
 /// The `blocks` array of a converted document.

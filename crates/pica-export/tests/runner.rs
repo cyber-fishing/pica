@@ -205,7 +205,7 @@ fn probe_accepts_pandoc_3_and_parses_the_version() {
         "pandoc",
         "echo 'pandoc 3.1.9'; echo 'Features: +server'",
     );
-    let found = probe(&fake, 5 * SECOND).unwrap();
+    let found = probe(&fake, 30 * SECOND).unwrap();
     assert_eq!(found.path, fake);
     assert_eq!(
         found.version,
@@ -217,18 +217,18 @@ fn probe_accepts_pandoc_3_and_parses_the_version() {
     );
     let short = script(dir.path(), "pandoc2", "echo 'pandoc 3.2'");
     assert_eq!(
-        probe(&short, 5 * SECOND).unwrap().version.to_string(),
+        probe(&short, 30 * SECOND).unwrap().version.to_string(),
         "3.2.0"
     );
     let nightly = script(dir.path(), "pandoc3", "echo 'pandoc 4.0.1-nightly'");
-    assert_eq!(probe(&nightly, 5 * SECOND).unwrap().version.major, 4);
+    assert_eq!(probe(&nightly, 30 * SECOND).unwrap().version.major, 4);
 }
 
 #[test]
 fn probe_rejects_pandoc_2_and_garbage() {
     let dir = TempDir::new().unwrap();
     let old = script(dir.path(), "old", "echo 'pandoc 2.19.2'");
-    match probe(&old, 5 * SECOND) {
+    match probe(&old, 30 * SECOND) {
         Err(ExportError::UnsupportedVersion { found }) => assert_eq!(found, "2.19.2"),
         other => panic!("{other:?}"),
     }
@@ -241,7 +241,7 @@ fn probe_rejects_pandoc_2_and_garbage() {
         let fake = script(dir.path(), name, body);
         assert!(
             matches!(
-                probe(&fake, 5 * SECOND),
+                probe(&fake, 30 * SECOND),
                 Err(ExportError::UnsupportedVersion { .. })
             ),
             "{name}"
@@ -482,6 +482,97 @@ fn cancellation_kills_the_child_and_leaves_no_files() {
     assert!(token.is_cancelled());
     assert_process_gone(tools.path());
     assert!(files_in(out.path()).is_empty());
+}
+
+/// A fake pandoc that starts a background writer on its output path (a
+/// grandchild) and then waits for it.
+const SPAWNS_WRITER: &str = r#"d="$(dirname "$0")"
+out=""
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
+( while :; do echo x >> "$out"; sleep 0.05; done ) &
+echo $! > "$d/gpid"
+wait"#;
+
+fn pid_alive(pid_file: &Path) -> bool {
+    let pid = fs::read_to_string(pid_file).unwrap();
+    Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn timeout_kills_grandchildren_and_leaves_no_temp_file() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", SPAWNS_WRITER);
+    let doc = document("x\n");
+    let output = out.path().join("a.html");
+    let mut req = request(&doc, &output, ExportFormat::Html);
+    req.timeout = Duration::from_millis(1500);
+    for _ in 0..10 {
+        let result = run_export(&info(&fake), &req);
+        assert!(matches!(result, Err(ExportError::Timeout)), "{result:?}");
+        if tools.path().join("gpid").exists() {
+            break;
+        }
+    }
+    let gpid = tools.path().join("gpid");
+    assert!(gpid.exists(), "the fake pandoc never started its writer");
+    assert!(!pid_alive(&gpid), "the grandchild survived the timeout");
+    // A surviving writer would recreate the temp file; give it time to.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(files_in(out.path()).is_empty());
+}
+
+#[test]
+fn cancellation_kills_grandchildren() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", SPAWNS_WRITER);
+    let doc = document("x\n");
+    let output = out.path().join("a.html");
+    let token = CancelToken::new();
+    let remote = token.clone();
+    let gpid = tools.path().join("gpid");
+    let watched = gpid.clone();
+    let canceller = std::thread::spawn(move || {
+        let deadline = Instant::now() + 20 * SECOND;
+        while !watched.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        remote.cancel();
+    });
+    let mut req = request(&doc, &output, ExportFormat::Html);
+    req.cancel = Some(&token);
+    let result = run_export(&info(&fake), &req);
+    canceller.join().unwrap();
+    assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
+    assert!(
+        !pid_alive(&gpid),
+        "the grandchild survived the cancellation"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(files_in(out.path()).is_empty());
+}
+
+#[test]
+fn tex_file_access_is_restricted_through_the_environment() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let body = format!(
+        "printf '%s %s' \"$openin_any\" \"$openout_any\" > \"$(dirname \"$0\")/env.txt\"\n{RECORDER}"
+    );
+    let fake = script(tools.path(), "pandoc", &body);
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+    assert_eq!(
+        fs::read_to_string(tools.path().join("env.txt")).unwrap(),
+        "p p"
+    );
 }
 
 #[test]

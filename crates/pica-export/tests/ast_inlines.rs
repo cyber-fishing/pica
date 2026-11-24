@@ -160,12 +160,15 @@ fn unsafe_url_schemes_are_blanked() {
 }
 
 #[test]
-fn data_image_urls_survive_on_images_only() {
+fn data_images_become_alt_text_and_data_links_are_blanked() {
+    // Changed: `data:image/...` images used to be kept; the image policy now
+    // lets only relative and (opt-in) http(s) images reach pandoc.
     let got = inlines(
         "![i](data:image/png;base64,AAAA) ![j](data:text/html,x) [k](data:image/png;base64,AAAA)\n",
     );
-    assert_eq!(got[0]["c"][2][0], "data:image/png;base64,AAAA");
-    assert_eq!(got[2]["c"][2][0], "");
+    assert_eq!(got[0], s("i"));
+    assert_eq!(got[2], s("j"));
+    assert_eq!(got[4]["t"], "Link");
     assert_eq!(got[4]["c"][2][0], "");
 }
 
@@ -209,15 +212,13 @@ fn a_footnote_shared_by_two_references_is_embedded_twice() {
 }
 
 #[test]
-fn nested_footnotes_are_expanded_inside_notes() {
+fn footnote_references_inside_notes_become_markers() {
     let got = blocks("a[^1]\n\n[^1]: one[^2]\n[^2]: two\n");
     assert_eq!(
         got,
         json!([para(vec![
             s("a"),
-            note(vec![para(
-                vec![s("one"), note(vec![para(vec![s("two")])]),]
-            )]),
+            note(vec![para(vec![s("one"), superscript("2")])]),
         ])])
     );
 }
@@ -227,17 +228,24 @@ fn self_referencing_footnotes_terminate() {
     let got = blocks("a[^1]\n\n[^1]: loop[^1]\n");
     assert_eq!(
         got,
-        json!([para(vec![s("a"), note(vec![para(vec![s("loop[^1]")])]),])])
+        json!([para(vec![
+            s("a"),
+            note(vec![para(vec![s("loop"), superscript("1")])]),
+        ])])
     );
-    // A cycle through two footnotes ends at the first one again.
+    // A cycle through two footnotes ends at the first reference.
     let got = blocks("a[^1]\n\n[^1]: x[^2]\n[^2]: y[^1]\n");
     assert_eq!(
         got,
         json!([para(vec![
             s("a"),
-            note(vec![para(vec![s("x"), note(vec![para(vec![s("y[^1]")])])])]),
+            note(vec![para(vec![s("x"), superscript("2")])]),
         ])])
     );
+}
+
+fn superscript(label: &str) -> Value {
+    json!({"t": "Superscript", "c": [s(label)]})
 }
 
 #[test]

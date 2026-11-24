@@ -94,7 +94,14 @@ fn random_documents_convert_to_valid_json() {
             .collect();
         let tree = SyntaxTree::parse(markdown.as_str(), DialectFlags::pica());
         for raw_html in [RawHtmlPolicy::Sanitize, RawHtmlPolicy::Drop] {
-            let doc = to_pandoc(&tree, markdown.as_str(), &AstOptions { raw_html });
+            let doc = to_pandoc(
+                &tree,
+                markdown.as_str(),
+                &AstOptions {
+                    raw_html,
+                    ..AstOptions::default()
+                },
+            );
             let parsed: Value = serde_json::from_str(&doc.to_json())
                 .unwrap_or_else(|error| panic!("round {round}: {error}\n{markdown:?}"));
             assert_eq!(
