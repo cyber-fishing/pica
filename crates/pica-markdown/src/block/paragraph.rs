@@ -277,17 +277,22 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
     }
 
     /// Appends the definition nodes and returns the first line after them.
-    fn append_definitions(&mut self, lines: &Lines<'_>, clean: &mut bool) -> usize {
-        let (definitions, starts) = lines.definitions();
+    fn append_definitions(
+        &mut self,
+        lines: &Lines<'_>,
+        definitions: &[Definition],
+        starts: &[usize],
+        clean: &mut bool,
+    ) -> usize {
         let mut next_line = 0;
-        for definition in &definitions {
-            let green = definition_node(lines, &starts, definition);
+        for definition in definitions {
+            let green = definition_node(lines, starts, definition);
             let refs = BlockReferences {
                 links: vec![definition.value.clone()],
                 footnotes: Vec::new(),
             };
             self.append(green, refs, std::mem::take(clean));
-            next_line = position(&starts, definition.end.saturating_sub(1)).line + 1;
+            next_line = position(starts, definition.end.saturating_sub(1)).line + 1;
         }
         next_line
     }
@@ -297,7 +302,8 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
         let source = self.source;
         let lines = Lines::load(source, &paragraph.lines);
         let mut clean = clean;
-        let first = self.append_definitions(&lines, &mut clean);
+        let (definitions, starts) = lines.definitions();
+        let first = self.append_definitions(&lines, &definitions, &starts, &mut clean);
         if first >= paragraph.lines.len() {
             return;
         }
@@ -417,7 +423,7 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
             return Step::No;
         }
         let mut clean = block.clean;
-        let first = self.append_definitions(&lines, &mut clean);
+        let first = self.append_definitions(&lines, &definitions, &starts, &mut clean);
         let mut children = lines.paragraph_children(
             Pos {
                 line: first,
