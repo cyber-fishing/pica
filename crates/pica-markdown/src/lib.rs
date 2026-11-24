@@ -8,10 +8,14 @@
 //! This crate performs no file or network I/O and must never depend on `gpui`.
 
 mod block;
+mod cst;
 mod debug;
 mod dialect;
 mod green;
+mod html;
+mod inline;
 mod lexer;
+mod outline;
 mod red;
 mod refs;
 mod syntax_kind;
@@ -21,7 +25,10 @@ mod tree;
 pub use debug::debug_tree;
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
+pub use html::{HtmlOptions, RawHtml, render_html};
+pub use inline::parse_inline;
 pub use lexer::{Tokens, token_text_matches, tokenize};
+pub use outline::{OutlineItem, outline, slugify};
 /// The change hull accepted by [`SyntaxTree::reparse`], re-exported from
 /// `pica-buffer` so the buffer and the parser share one definition.
 pub use pica_buffer::InputEdit;

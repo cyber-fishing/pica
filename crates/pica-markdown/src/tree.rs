@@ -16,6 +16,7 @@ use pica_buffer::{BufferOffset, InputEdit, TextSource};
 use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
 use crate::dialect::DialectFlags;
 use crate::green::{GreenChild, GreenNode, NodeFlags};
+use crate::inline::{InlineCache, parse_inline};
 use crate::red::RedNode;
 use crate::refs::{BlockReferences, ReferenceIndex};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -36,6 +37,8 @@ pub struct SyntaxTree {
     references: Arc<ReferenceIndex>,
     reference_epoch: u64,
     dialect: DialectFlags,
+    /// Resolved inline content, shared with the trees derived by `reparse`.
+    inline_cache: Arc<InlineCache>,
 }
 
 impl SyntaxTree {
@@ -175,6 +178,8 @@ impl SyntaxTree {
             references,
             reference_epoch,
             dialect,
+            inline_cache: previous
+                .map_or_else(Arc::default, |previous| Arc::clone(&previous.inline_cache)),
         }
     }
 
@@ -202,6 +207,40 @@ impl SyntaxTree {
     #[must_use]
     pub fn reference_epoch(&self) -> u64 {
         self.reference_epoch
+    }
+
+    /// Resolves the inline structure of `content`, an `InlineContent` node of
+    /// this tree, and returns it as a node at the same position whose green
+    /// tree holds the inline nodes. `source` is the text this tree was parsed
+    /// from.
+    ///
+    /// Results are cached by the identity of the unresolved green node and
+    /// the [`reference_epoch`](Self::reference_epoch), and the cache is shared
+    /// with the trees derived by [`reparse`](Self::reparse), so a paragraph an
+    /// edit did not touch is not resolved again. A node of another kind is
+    /// returned unchanged.
+    #[must_use]
+    pub fn inline(&self, source: &(impl TextSource + ?Sized), content: &RedNode) -> RedNode {
+        if content.kind() != SyntaxKind::InlineContent {
+            return content.clone();
+        }
+        let key = content.green();
+        let resolved = self
+            .inline_cache
+            .get(key, self.reference_epoch)
+            .unwrap_or_else(|| {
+                let resolved = parse_inline(
+                    source,
+                    key,
+                    content.range().start,
+                    &self.references,
+                    self.dialect,
+                );
+                self.inline_cache
+                    .insert(key, self.reference_epoch, &resolved);
+                resolved
+            });
+        content.with_green(resolved)
     }
 
     /// Returns the dialect the tree was parsed with.

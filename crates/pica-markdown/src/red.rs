@@ -80,6 +80,18 @@ impl RedNode {
         }))
     }
 
+    /// Returns a node with the same parent, position and index whose green
+    /// tree is `green`; used to put a resolved inline tree where the
+    /// unresolved one was.
+    pub(crate) fn with_green(&self, green: Arc<GreenNode>) -> Self {
+        Self(Arc::new(RedData {
+            green,
+            parent: self.0.parent.clone(),
+            offset: self.0.offset,
+            index: self.0.index,
+        }))
+    }
+
     /// Returns the node kind.
     #[must_use]
     pub fn kind(&self) -> SyntaxKind {
