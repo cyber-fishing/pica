@@ -240,6 +240,16 @@ dependencies = [
 [[package]]
 name = "pica-mcp"
 version = "0.1.0"
+dependencies = [
+ "pica-buffer",
+ "pica-editor",
+ "pica-markdown",
+ "pica-workspace",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "pica-workspace"

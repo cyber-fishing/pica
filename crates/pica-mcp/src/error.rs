@@ -1,0 +1,189 @@
+//! Error types: tool failures reported to the client and the Rust-facing
+//! [`McpError`].
+
+use std::fmt;
+
+use pica_buffer::{EditError, TransactionError};
+use pica_editor::SessionError;
+use pica_workspace::WorkspaceError;
+use serde_json::{Map, Value, json};
+
+use crate::proposal::ProposalId;
+
+/// Machine-readable code of a tool-level failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// `expected_revision` is not the document's current revision.
+    RevisionConflict,
+    /// The path resolves to a location outside the workspace.
+    OutsideWorkspace,
+    /// The path is malformed.
+    InvalidPath,
+    /// Nothing exists at the path.
+    NotFound,
+    /// Something already exists at the path.
+    AlreadyExists,
+    /// A document is open for the file, so it cannot be rewritten directly.
+    DocumentOpen,
+    /// The file is read-only.
+    ReadOnlyFile,
+    /// The server runs in `read_only` mode.
+    WriteForbidden,
+    /// An edit range is invalid or the edits overlap.
+    InvalidEdit,
+    /// An argument is semantically invalid.
+    InvalidArgument,
+    /// Reading or writing the file system failed.
+    IoError,
+    /// An internal invariant was violated.
+    Internal,
+}
+
+impl ErrorCode {
+    /// The `SCREAMING_SNAKE_CASE` code sent to clients.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RevisionConflict => "REVISION_CONFLICT",
+            Self::OutsideWorkspace => "OUTSIDE_WORKSPACE",
+            Self::InvalidPath => "INVALID_PATH",
+            Self::NotFound => "NOT_FOUND",
+            Self::AlreadyExists => "ALREADY_EXISTS",
+            Self::DocumentOpen => "DOCUMENT_OPEN",
+            Self::ReadOnlyFile => "READ_ONLY_FILE",
+            Self::WriteForbidden => "WRITE_FORBIDDEN",
+            Self::InvalidEdit => "INVALID_EDIT",
+            Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::IoError => "IO_ERROR",
+            Self::Internal => "INTERNAL_ERROR",
+        }
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A tool-level failure: reported to the client as `isError: true`, never as a
+/// JSON-RPC error.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct ToolFailure {
+    /// The machine-readable code.
+    pub code: ErrorCode,
+    /// A human-readable explanation.
+    pub message: String,
+    /// Additional fields merged into the structured result (for example
+    /// `current_revision`).
+    pub extra: Map<String, Value>,
+}
+
+impl ToolFailure {
+    /// A failure with no extra fields.
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            extra: Map::new(),
+        }
+    }
+
+    /// Adds an extra structured field.
+    #[must_use]
+    pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.extra.insert(key.to_owned(), value.into());
+        self
+    }
+
+    /// Prefixes the message with `context`.
+    #[must_use]
+    pub fn context(mut self, context: &str) -> Self {
+        self.message = format!("{context}: {}", self.message);
+        self
+    }
+
+    /// The structured content sent to the client.
+    pub(crate) fn to_value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("code".to_owned(), json!(self.code.as_str()));
+        object.insert("message".to_owned(), json!(self.message));
+        for (key, value) in &self.extra {
+            object.insert(key.clone(), value.clone());
+        }
+        Value::Object(object)
+    }
+}
+
+impl From<WorkspaceError> for ToolFailure {
+    fn from(error: WorkspaceError) -> Self {
+        let code = match &error {
+            WorkspaceError::OutsideWorkspace { .. } => ErrorCode::OutsideWorkspace,
+            WorkspaceError::InvalidPath { .. } | WorkspaceError::NotAFile { .. } => {
+                ErrorCode::InvalidPath
+            }
+            WorkspaceError::NotFound { .. } => ErrorCode::NotFound,
+            WorkspaceError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
+            WorkspaceError::DocumentOpen { .. } => ErrorCode::DocumentOpen,
+            WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
+            WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
+            WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
+            WorkspaceError::Search(_) => ErrorCode::InvalidArgument,
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl From<SessionError> for ToolFailure {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::RevisionConflict { current, .. } => Self::new(
+                ErrorCode::RevisionConflict,
+                "the document changed since expected_revision; re-read it and retry",
+            )
+            .with("current_revision", current.get()),
+            SessionError::UnknownPane(_) => Self::new(ErrorCode::Internal, error.to_string()),
+            SessionError::Transaction(inner) => Self::from(inner),
+        }
+    }
+}
+
+impl From<TransactionError> for ToolFailure {
+    fn from(error: TransactionError) -> Self {
+        Self::new(ErrorCode::InvalidEdit, error.to_string())
+    }
+}
+
+impl From<EditError> for ToolFailure {
+    fn from(error: EditError) -> Self {
+        Self::new(ErrorCode::InvalidEdit, error.to_string())
+    }
+}
+
+/// What a tool can fail with.
+#[derive(Debug)]
+pub(crate) enum ToolError {
+    /// The arguments do not match the input schema: a JSON-RPC `-32602`.
+    InvalidParams(String),
+    /// The call was understood but failed: an `isError` result.
+    Failed(ToolFailure),
+}
+
+impl<E: Into<ToolFailure>> From<E> for ToolError {
+    fn from(error: E) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+/// Errors of the Rust-facing human-in-the-loop API.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum McpError {
+    /// No pending proposal has this id.
+    #[error("no pending proposal {0:?}")]
+    ProposalNotFound(ProposalId),
+    /// Applying the proposal failed; it stays pending.
+    #[error(transparent)]
+    Apply(#[from] ToolFailure),
+}
