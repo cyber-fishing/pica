@@ -147,6 +147,8 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
             WorkspaceError::DocumentOpen { .. } => ErrorCode::DocumentOpen,
             WorkspaceError::DiskChanged { .. } => ErrorCode::DiskConflict,
+            WorkspaceError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            WorkspaceError::Edit { .. } => ErrorCode::InvalidEdit,
             WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
             WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,

@@ -1,10 +1,10 @@
 //! The Search panel: cross-file search with grouped results.
 //!
-//! The search runs synchronously on the main thread through the
-//! [`WorkspaceModel`] after a 200 ms debounce. That is acceptable for notes
-//! folders of ordinary size in this version; moving it onto the background
-//! executor needs a snapshot of the workspace, which the session does not
-//! offer yet.
+//! Capturing the immutable workspace snapshot is cheap; directory traversal,
+//! disk reads and matching run on the background executor. A generation token
+//! prevents an older query from replacing newer results. Open-document
+//! revisions are rechecked before publication; a stale result triggers a fresh
+//! snapshot rather than exposing old buffer offsets.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -101,6 +101,7 @@ pub struct SearchPanel {
     rows: Vec<SearchRow>,
     summary: SharedString,
     debounce: Option<Task<()>>,
+    generation: u64,
     _field_events: Subscription,
 }
 
@@ -122,6 +123,7 @@ impl SearchPanel {
             rows: Vec::new(),
             summary: SharedString::default(),
             debounce: None,
+            generation: 0,
             _field_events: events,
         }
     }
@@ -165,6 +167,7 @@ impl SearchPanel {
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
             this.update(cx, |this, cx| this.run(cx)).ok();
@@ -174,6 +177,8 @@ impl SearchPanel {
     /// Runs the search for the current query and options right now.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         self.debounce = None;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
         let pattern = self.field.read(cx).text().to_owned();
         if pattern.is_empty() {
             self.rows.clear();
@@ -186,17 +191,46 @@ impl SearchPanel {
             options: self.options,
             limit: HIT_LIMIT,
         };
-        match self.model.read(cx).session().search(&query) {
-            Ok(results) => {
-                self.rows = group_hits(&results);
-                self.summary = summarize(&results).into();
-            }
-            Err(error) => {
-                self.rows.clear();
-                self.summary = error.to_string().into();
-            }
-        }
+        let snapshot = self.model.read(cx).session().snapshot();
+        self.rows.clear();
+        self.summary = "Searching…".into();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { snapshot.search(&query) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(results) => {
+                        let stale = {
+                            let model = this.model.read(cx);
+                            results.open_revisions.iter().any(|(id, revision)| {
+                                model
+                                    .document(*id)
+                                    .is_none_or(|document| document.revision() != *revision)
+                            })
+                        };
+                        if stale {
+                            this.run(cx);
+                            return;
+                        }
+                        this.rows = group_hits(&results);
+                        this.summary = summarize(&results).into();
+                    }
+                    Err(error) => {
+                        this.rows.clear();
+                        this.summary = error.to_string().into();
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Handles a click on row `index`.

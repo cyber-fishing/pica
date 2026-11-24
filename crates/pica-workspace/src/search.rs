@@ -2,18 +2,18 @@
 //!
 //! Matching is delegated to [`FindState`], so the product has a single matcher.
 //! Open documents are searched from memory, so unsaved edits are found and stale
-//! disk content is not.
+//! disk content is not. [`crate::WorkspaceSnapshot`] owns the off-thread scan.
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::PathBuf;
 
-use pica_buffer::{BufferMetadata, BufferOffset, Revision, Rope, TextSource};
+use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{FindOptions, FindState};
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
-use crate::session::WorkspaceSession;
+use crate::session::{DocumentId, WorkspaceSession};
+use crate::snapshot::WorkspaceSnapshot;
 
 /// Longest preview, in characters.
 const PREVIEW_CHARS: usize = 200;
@@ -52,65 +52,54 @@ pub struct SearchResults {
     pub hits: Vec<SearchHit>,
     /// Whether more matches exist beyond `limit`.
     pub truncated: bool,
+    /// Open-document revisions scanned into this result. Interactive callers
+    /// compare these before publishing offsets captured in the background.
+    pub open_revisions: BTreeMap<DocumentId, Revision>,
     /// Files that could not be read or are not valid UTF-8.
     pub skipped: Vec<WorkspacePath>,
 }
 
 impl WorkspaceSession {
-    /// Searches every Markdown file in the workspace.
+    /// Searches every Markdown file synchronously. Interactive callers should
+    /// capture [`WorkspaceSession::snapshot`] and run its `search` in the
+    /// background; both paths use exactly the same visibility and matcher.
     ///
     /// # Errors
     ///
     /// Returns [`WorkspaceError::Search`] for an invalid pattern.
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResults, WorkspaceError> {
-        let mut finder = FindState::new();
-        finder
-            .set_query(&query.pattern, query.options)
-            .map_err(|error| WorkspaceError::Search(error.to_string()))?;
-
-        let mut results = SearchResults::default();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        for path in self.markdown_files()? {
-            let Ok(real) = self.checked_real(&path) else {
-                results.skipped.push(path);
-                continue;
-            };
-            // The same file reached through a symlink or hard link is searched
-            // once; the first path in order wins.
-            if !seen.insert(real.clone()) {
-                continue;
-            }
-            let loaded;
-            let (text, revision): (&Rope, Revision) = match self.find_open(&path) {
-                Some(id) => match self.document(id) {
-                    Some(document) => (document.text(), document.revision()),
-                    None => continue,
-                },
-                None => match std::fs::read(&real)
-                    .ok()
-                    .and_then(|bytes| BufferMetadata::decode(&bytes).ok())
-                {
-                    Some((rope, _)) => {
-                        loaded = rope;
-                        (&loaded, Revision::default())
-                    }
-                    None => {
-                        results.skipped.push(path);
-                        continue;
-                    }
-                },
-            };
-            finder.search(text, revision);
-            for range in finder.matches() {
-                if results.hits.len() >= query.limit {
-                    results.truncated = true;
-                    return Ok(results);
-                }
-                results.hits.push(make_hit(&path, text, range));
-            }
-        }
-        Ok(results)
+        self.snapshot().search(query)
     }
+}
+
+pub(crate) fn search_snapshot(
+    snapshot: &WorkspaceSnapshot,
+    query: &SearchQuery,
+) -> Result<SearchResults, WorkspaceError> {
+    // Compile the query before any directory traversal or disk read.
+    let mut finder = FindState::new();
+    finder
+        .set_query(&query.pattern, query.options)
+        .map_err(|error| WorkspaceError::Search(error.to_string()))?;
+
+    let mut results = SearchResults::default();
+    results.skipped = snapshot.scan(|document| {
+        if let (Some(id), Some(revision)) = (document.id, document.revision) {
+            results.open_revisions.insert(id, revision);
+        }
+        finder.search(&document.text, document.revision.unwrap_or_default());
+        for range in finder.matches() {
+            if results.hits.len() >= query.limit {
+                results.truncated = true;
+                return false;
+            }
+            results
+                .hits
+                .push(make_hit(&document.path, &document.text, range));
+        }
+        true
+    });
+    Ok(results)
 }
 
 /// Builds the hit for one match.

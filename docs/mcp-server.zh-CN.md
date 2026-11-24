@@ -29,12 +29,13 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
 - **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；
 - **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
-- **全局跨文件搜索（`Cmd+Shift+F`）**：后台多线程流式扫描（普通文本 / 大小写 / 整词 / 正则 / Frontmatter 条件），返回精确 `(path, BufferOffset, line, preview)`；已打开文档优先检索内存 `Rope`，未打开文档流式检索磁盘；
-- **知识库轻量索引（`WorkspaceIndex`）**：后台通过 `pica-markdown` 增量块解析维护工作区元数据（无需打开每个文件的 UI）：
-  - 全库大纲（所有文档的 Heading 与 Slug）；
-  - 全库 Frontmatter 元数据（`title`、`tags`、`aliases` 及自定义键值）；
-  - 跨文件相对链接与反向链接图（Backlinks）及断链检测；
-  - 重命名/移动 `.md` 文件时支持基于 CST 精确批量更新引用该文件的相对路径。
+- **全局跨文件搜索（`Cmd+Shift+F`）**：`WorkspaceSession::snapshot()` 只克隆 root/config 和打开文档的不可变 `Rope` / `SyntaxTree` / revision；`WorkspaceSnapshot` 在后台逐文件扫描（普通文本 / 大小写 / 整词 / 正则），返回精确 `(path, BufferOffset, line, preview)`。已打开文档优先使用内存，未打开文档在后台读取磁盘；同一 canonical path / inode 只扫描一次。UI 以单调 generation 丢弃旧 query 的完成结果，并在打开文档 revision 变化后自动重跑，避免发布旧 `BufferOffset`；
+- **知识库轻量索引（`WorkspaceIndex`）**：由同一后台快照逐文件构建，打开文档复用增量 CST，未打开文档通过 `pica-markdown` 全量解析，不打开 UI 文档：
+  - 全库大纲直接复用 `pica_markdown::outline` 的 Heading / Slug / buffer ranges；
+  - 闭合 YAML/TOML Frontmatter 解析为 JSON 元数据，保留 `title`、`tags`、`aliases` 及自定义键值；未闭合或非法 frontmatter 不进入元数据索引，语法诊断仍由统一 CST 诊断负责；
+  - 行内链接/图片和 link reference definition 共用同一 CST `Destination` walker；比较百分号解码并词法规范化后的 `WorkspacePath`，提供出链、Backlinks 与断链状态，外部 URI、纯锚点和空目标不进入跨文件图；
+  - 重命名/移动 `.md` 文件或目录时，流式 `RenameReferences` 计划只改写引用该路径的 CST `Destination` 内部区间，保留标题、query/fragment 和其余正文；目录移动同时按源文档的新位置重新计算相对路径；
+  - 引用计划在写入前固定打开文档 revision 与未打开文档原始字节。应用时再次检查 rename 前置条件、revision 和磁盘内容；打开文档经 `Transaction` 提交，未打开文档按原 BOM/换行原子写入。多文件写入不是一个跨文件事务：运行期 I/O 失败会明确报错，调用方不得把已返回的错误理解为全部回滚。当前 MCP `doc_rename` 保持原有审阅语义，不在 review diff 之外隐式追加多文件编辑。
 
 ---
 

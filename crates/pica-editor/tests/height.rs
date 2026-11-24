@@ -172,6 +172,39 @@ fn stale_marking_leaves_estimated_entries_estimated() {
 }
 
 #[test]
+fn width_epochs_are_derived_without_destroying_old_measurements() {
+    let mut tree = HeightSumTree::from_blocks([block(4, 10), block(4, 10), block(4, 10)]);
+    tree.set_measured(0, Pixels::new(20.0), 1);
+    tree.set_measured(1, Pixels::new(30.0), 2);
+    tree.mark_stale_except(7);
+    assert_eq!(tree.get(0).unwrap().state, HeightState::Stale);
+    assert_eq!(tree.get(1).unwrap().state, HeightState::Stale);
+    assert_eq!(tree.get(2).unwrap().state, HeightState::Estimated);
+    assert_eq!(tree.total_height(), Pixels::new(60.0));
+
+    // Remeasuring one leaf does not rebuild or change any other leaf.
+    assert_eq!(
+        tree.set_measured(1, Pixels::new(32.0), 7),
+        Some(Pixels::new(2.0))
+    );
+    assert_eq!(tree.get(1).unwrap().state, HeightState::Measured);
+    tree.mark_stale_except(1);
+    assert_eq!(tree.get(0).unwrap().state, HeightState::Measured);
+    assert_eq!(tree.get(1).unwrap().state, HeightState::Stale);
+    assert_eq!(tree.get(0).unwrap().width_epoch, 1);
+}
+
+#[test]
+fn explicit_stale_state_does_not_become_measured_on_epoch_reuse() {
+    let mut tree = HeightSumTree::from_blocks([BlockHeight {
+        state: HeightState::Stale,
+        ..block(4, 10)
+    }]);
+    tree.mark_stale_except(0);
+    assert_eq!(tree.get(0).unwrap().state, HeightState::Stale);
+}
+
+#[test]
 fn set_measured_reports_the_signed_height_change() {
     let mut tree = HeightSumTree::from_blocks([block(4, 10)]);
     assert_eq!(

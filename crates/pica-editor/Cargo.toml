@@ -15,7 +15,12 @@ regex.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "height"
+harness = false
 
 [lints]
 workspace = true
