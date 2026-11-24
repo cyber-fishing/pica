@@ -101,7 +101,9 @@ fn decode_one(after: &str) -> (Option<char>, usize) {
     (Some(c), len + 1)
 }
 
-/// Returns `true` when `value` is a URL a browser may load or follow.
+/// Returns `true` when `value` is a URL a browser may load or follow: the
+/// scheme is `http`, `https`, `mailto` or `tel` (or a `data:` image type when
+/// `allow_data_image` is set), or there is none.
 ///
 /// ASCII whitespace and control characters are ignored and character
 /// references are decoded before the scheme is read, so obfuscated schemes
@@ -109,7 +111,7 @@ fn decode_one(after: &str) -> (Option<char>, usize) {
 /// that is not decoded before the first `:`, `/`, `?` or `#` makes the URL
 /// unsafe. Relative URLs and fragments are safe. `data:` image URLs are safe
 /// only when `allow_data_image` is set.
-pub(crate) fn is_safe_url(value: &str, allow_data_image: bool) -> bool {
+pub fn is_safe_url(value: &str, allow_data_image: bool) -> bool {
     is_safe_decoded_url(&decode_references(value), allow_data_image)
 }
 

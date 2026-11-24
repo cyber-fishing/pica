@@ -30,31 +30,3 @@ fn in_container_prefix(token: &RedToken) -> bool {
         .ancestors()
         .any(|node| node.kind() == SyntaxKind::ContainerPrefix)
 }
-
-/// Removes the backslash of every backslash escape (a backslash before ASCII
-/// punctuation), as CommonMark does for destinations and titles.
-pub(super) fn unescape(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\'
-            && let Some(next) = chars.next_if(char::is_ascii_punctuation)
-        {
-            out.push(next);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::unescape;
-
-    #[test]
-    fn unescape_drops_backslashes_before_punctuation_only() {
-        assert_eq!(unescape(r"a\*b\\c\d\"), r"a*b\c\d\");
-        assert_eq!(unescape("中\\)文"), "中)文");
-    }
-}

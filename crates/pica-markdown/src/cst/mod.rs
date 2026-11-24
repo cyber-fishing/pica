@@ -2,8 +2,10 @@
 //! outline, export); no parsing logic.
 
 mod code;
+mod link;
 
 pub use code::code_block_text;
+pub use link::{LinkTarget, link_target};
 
 use pica_buffer::TextSource;
 

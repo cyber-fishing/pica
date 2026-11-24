@@ -1,82 +1,69 @@
 //! Resolving where links, images and autolinks point.
 
 use pica_buffer::Rope;
-use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::cst::link_target as resolve;
+use pica_markdown::{RedNode, SyntaxTree};
 
-use super::text::{node_text, tokens_text, unescape};
 use super::types::LinkTarget;
 
-/// The target of a `Link`, `Image` or `Autolink` node.
+/// The target of a `Link`, `Image` or `Autolink` node. The destination is the
+/// one `pica-markdown` resolves for the HTML renderer and export: escapes and
+/// character references decoded, empty when a reference has no definition.
 pub(super) fn link_target(text: &Rope, syntax: &SyntaxTree, node: &RedNode) -> LinkTarget {
-    let destination = if node.kind() == SyntaxKind::Autolink {
-        autolink_destination(text, node)
-    } else {
-        link_destination(text, syntax, node)
-    };
     LinkTarget {
-        destination,
+        destination: resolve(text, syntax, node)
+            .map(|target| target.destination)
+            .unwrap_or_default(),
         node: node.range(),
     }
 }
 
-/// The destination of an inline link or image, or the destination of the
-/// definition a reference link or image points to; empty when there is none.
-fn link_destination(text: &Rope, syntax: &SyntaxTree, node: &RedNode) -> String {
-    let child = |kind| node.child_nodes().find(|child| child.kind() == kind);
-    let inline = node.children().any(
-        |element| matches!(element, RedElement::Token(token) if token.kind() == TokenKind::OpenParen),
-    );
-    if inline {
-        let raw = child(SyntaxKind::Destination)
-            .map(|destination| node_text(text, &destination))
-            .unwrap_or_default();
-        let inner = raw.strip_prefix('<').map_or(raw.as_str(), |inner| {
-            inner.strip_suffix('>').unwrap_or(inner)
-        });
-        return unescape(inner);
-    }
-    let bracketed = |raw: &str| {
-        raw.strip_prefix('[')
-            .and_then(|raw| raw.strip_suffix(']'))
-            .map(str::to_owned)
-    };
-    let explicit = child(SyntaxKind::RefLabel)
-        .and_then(|label| bracketed(&node_text(text, &label)))
-        .filter(|label| !label.is_empty());
-    let label = explicit.or_else(|| {
-        child(SyntaxKind::LinkText).and_then(|content| bracketed(&node_text(text, &content)))
-    });
-    label
-        .and_then(|label| {
-            syntax
-                .references()
-                .link(&label)
-                .map(|d| unescape(&d.destination))
-        })
-        .unwrap_or_default()
-}
+#[cfg(test)]
+mod tests {
+    use pica_buffer::Rope;
+    use pica_markdown::cst::child_of_kind;
+    use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 
-/// The destination of an autolink: `<...>` and extended autolinks, with
-/// `mailto:` and `http://` added where the text has no scheme.
-fn autolink_destination(text: &Rope, node: &RedNode) -> String {
-    let tokens = node.descendant_tokens();
-    let raw = tokens_text(text, &tokens);
-    match raw.strip_prefix('<') {
-        Some(inner) => {
-            let inner = inner.strip_suffix('>').unwrap_or(inner);
-            if inner.contains(':') {
-                inner.to_owned()
-            } else {
-                format!("mailto:{inner}")
-            }
-        }
-        None if raw
-            .get(..4)
-            .is_some_and(|head| head.eq_ignore_ascii_case("www.")) =>
-        {
-            format!("http://{raw}")
-        }
-        None if raw.contains("://") => raw,
-        None => format!("mailto:{raw}"),
+    use super::link_target;
+
+    /// The destinations of the first paragraph's links, images and autolinks.
+    fn destinations(markdown: &str) -> Vec<String> {
+        let text = Rope::from(markdown);
+        let tree = SyntaxTree::parse(&text, DialectFlags::pica());
+        let paragraph = tree
+            .root()
+            .child_nodes()
+            .find(|node| node.kind() == SyntaxKind::Paragraph);
+        let content = paragraph.and_then(|p| child_of_kind(&p, SyntaxKind::InlineContent));
+        let Some(content) = content else {
+            return Vec::new();
+        };
+        tree.inline(&text, &content)
+            .child_nodes()
+            .filter(|node| {
+                matches!(
+                    node.kind(),
+                    SyntaxKind::Link | SyntaxKind::Image | SyntaxKind::Autolink
+                )
+            })
+            .map(|node| link_target(&text, &tree, &node).destination)
+            .collect()
+    }
+
+    #[test]
+    fn destinations_match_the_html_renderer() {
+        assert_eq!(
+            destinations("[t](/u?a=1&amp;b=2) [j](&#106;avascript:x) <me@x.org> [中](/文\\_a)\n"),
+            ["/u?a=1&b=2", "javascript:x", "mailto:me@x.org", "/文_a"]
+        );
+        assert_eq!(
+            destinations(
+                "[a][r] [b]
+
+[r]: /r&amp;1
+"
+            ),
+            ["/r&1"]
+        );
     }
 }

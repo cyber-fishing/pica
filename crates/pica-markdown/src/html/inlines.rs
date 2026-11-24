@@ -8,13 +8,12 @@ use pica_buffer::TextSource;
 use super::escape::{escape_into, normalize_newlines};
 use super::{RawHtml, Renderer, UrlPolicy};
 use crate::cst::{
-    InlinePiece, child_of_kind, code_span_text, has_token, inline_pieces, strip_outer,
-    text_without_prefixes,
+    InlinePiece, child_of_kind, code_span_text, inline_pieces, link_target, text_without_prefixes,
 };
 use crate::html_safety::{is_safe_url, sanitize_html};
-use crate::inline::{decode_reference, normalize_uri, unescape};
+use crate::inline::{decode_reference, normalize_uri};
 use crate::red::{RedElement, RedNode};
-use crate::syntax_kind::{SyntaxKind, TokenKind};
+use crate::syntax_kind::SyntaxKind;
 
 /// The destination and title of a link or image.
 struct Target {
@@ -132,51 +131,12 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         self.out.tag("</code>");
     }
 
-    /// The destination and title of a link or image, from the node itself or
-    /// from the link reference definition it refers to.
+    /// The destination and title of a link or image.
     fn target(&self, node: &RedNode, image: bool) -> Target {
-        let raw = |kind| {
-            child_of_kind(node, kind)
-                .map(|child| normalize_newlines(&text_without_prefixes(self.source, &child)))
-        };
-        if has_token(node, TokenKind::OpenParen) {
-            let destination = raw(SyntaxKind::Destination).unwrap_or_default();
-            let destination = match destination.strip_prefix('<') {
-                Some(inner) => inner.strip_suffix('>').unwrap_or(inner).to_owned(),
-                None => destination,
-            };
-            return Target {
-                href: self.checked_href(&unescape(&destination), image),
-                title: raw(SyntaxKind::Title)
-                    .map(|title| unescape(strip_outer(&title)))
-                    .unwrap_or_default(),
-            };
-        }
-        let label = match raw(SyntaxKind::RefLabel) {
-            Some(label) if label.len() > 2 => strip_outer(&label).to_owned(),
-            _ => child_of_kind(node, SyntaxKind::LinkText)
-                .map(|text| {
-                    strip_outer(&normalize_newlines(&text_without_prefixes(
-                        self.source,
-                        &text,
-                    )))
-                    .to_owned()
-                })
-                .unwrap_or_default(),
-        };
-        match self.tree.references().link(&label) {
-            Some(definition) => Target {
-                href: self.checked_href(&unescape(&definition.destination), image),
-                title: definition
-                    .title
-                    .as_deref()
-                    .map(unescape)
-                    .unwrap_or_default(),
-            },
-            None => Target {
-                href: String::new(),
-                title: String::new(),
-            },
+        let resolved = link_target(self.source, self.tree, node).unwrap_or_default();
+        Target {
+            href: self.checked_href(&resolved.destination, image),
+            title: resolved.title.unwrap_or_default(),
         }
     }
 
@@ -225,33 +185,15 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
 
     fn autolink(&mut self, node: &RedNode) {
         let raw = text_without_prefixes(self.source, node);
-        let (text, href) = match raw.strip_prefix('<') {
-            Some(inner) => {
-                let inner = inner.strip_suffix('>').unwrap_or(inner);
-                let href = if inner.contains(':') {
-                    inner.to_owned()
-                } else {
-                    format!("mailto:{inner}")
-                };
-                (inner.to_owned(), href)
-            }
-            None => {
-                let href = if raw
-                    .get(..4)
-                    .is_some_and(|head| head.eq_ignore_ascii_case("www."))
-                {
-                    format!("http://{raw}")
-                } else if raw.contains("://") {
-                    raw.clone()
-                } else {
-                    format!("mailto:{raw}")
-                };
-                (raw.clone(), href)
-            }
-        };
+        let text = raw.strip_prefix('<').map_or(raw.as_str(), |inner| {
+            inner.strip_suffix('>').unwrap_or(inner)
+        });
+        let href = link_target(self.source, self.tree, node)
+            .map(|target| target.destination)
+            .unwrap_or_default();
         let href = self.checked_href(&href, false);
         self.out.tag(&format!("<a href=\"{}\">", escaped(&href)));
-        self.out.text(&text);
+        self.out.text(text);
         self.out.tag("</a>");
     }
 }
