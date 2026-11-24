@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use pica_buffer::BufferOffset;
 use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
-use presentation_common::{check_tiling, parse};
+use presentation_common::{check_same_shape, check_structure, check_tiling, parse};
 use proptest::prelude::*;
 
 /// Markdown fragments that, glued together, hit most block and inline rules.
@@ -73,6 +73,19 @@ const FRAGMENTS: &[&str] = &[
     "&amp;",
     "<div>\n",
     "\u{feff}",
+    // A lone carriage return, a tab, a combining mark after a delimiter.
+    "\r",
+    "\t",
+    "**a**\u{301}",
+    // A quote marker without its space, a callout with a title.
+    ">",
+    "> [!TIP] Title\n",
+    // A table with an escaped pipe.
+    "|a\\|b|c|\n|-|-|\n|1|2|\n",
+    // An empty item followed by a nested item, an empty quote line followed
+    // by a nested quote.
+    "- \n  - ",
+    ">\n> > ",
 ];
 
 fn document() -> impl Strategy<Value = String> {
@@ -102,26 +115,45 @@ fn reveal_ranges(text: &str, fractions: &[(u16, u16)]) -> Vec<Range<BufferOffset
         .collect()
 }
 
+/// 512 cases by default; `PROPTEST_CASES` overrides it.
+fn config() -> ProptestConfig {
+    let mut config = ProptestConfig::default();
+    if std::env::var("PROPTEST_CASES").is_err() {
+        config.cases = 512;
+    }
+    config
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(config())]
 
     #[test]
     fn runs_tile_the_visible_text(text in document(), fractions in reveals(), raw in any::<bool>()) {
         let (rope, tree) = parse(&text);
-        let policy = if raw { ProjectionPolicy::RawSource } else { ProjectionPolicy::LiveWysiwyg };
-        let map = DisplayMap::build(&rope, &tree, policy, &reveal_ranges(&text, &fractions), None);
+        let reveal = reveal_ranges(&text, &fractions);
+        let live = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &reveal, None);
+        let source = DisplayMap::build(&rope, &tree, ProjectionPolicy::RawSource, &reveal, None);
+        // The policy under test also picks which presentation is checked
+        // first, so a failure names it.
+        let maps = if raw { [&source, &live] } else { [&live, &source] };
         let mut end = BufferOffset::ZERO;
         for block in 0..tree.top_level_count() {
-            let presentation = present_block(&rope, &tree, &map, block).unwrap();
-            prop_assert_eq!(presentation.range.start, end);
-            end = presentation.range.end;
-            check_tiling(&rope, &map, &presentation);
-            prop_assert!(
-                presentation.leaves.is_empty()
-                    || presentation.leaves.first().map(|l| l.range.start) == Some(presentation.range.start)
-            );
+            let mut shapes = Vec::new();
+            for map in maps {
+                let presentation = present_block(&rope, &tree, map, block).unwrap();
+                prop_assert_eq!(presentation.range.start, end);
+                check_tiling(&rope, map, &presentation);
+                check_structure(&rope, &presentation);
+                prop_assert!(
+                    presentation.leaves.is_empty()
+                        || presentation.leaves.first().map(|l| l.range.start) == Some(presentation.range.start)
+                );
+                shapes.push(presentation);
+            }
+            end = shapes[0].range.end;
+            check_same_shape(&shapes[0], &shapes[1]);
         }
-        prop_assert!(present_block(&rope, &tree, &map, tree.top_level_count()).is_none());
+        prop_assert!(present_block(&rope, &tree, maps[0], tree.top_level_count()).is_none());
     }
 }
 
@@ -143,6 +175,7 @@ fn deep_nesting_does_not_overflow_the_stack() {
             for block in 0..tree.top_level_count() {
                 let presentation = present_block(&rope, &tree, &map, block).unwrap();
                 check_tiling(&rope, &map, &presentation);
+                check_structure(&rope, &presentation);
                 if index < 2 {
                     // The parser caps container nesting; what it keeps must
                     // all show up in the leaf.

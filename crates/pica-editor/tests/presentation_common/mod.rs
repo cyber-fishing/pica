@@ -186,24 +186,36 @@ pub fn check_tiling(rope: &Rope, map: &DisplayMap, presentation: &BlockPresentat
         if !std::ptr::eq(leaf, presentation.leaves.last().unwrap()) {
             assert_eq!(content.end, full.end, "only the last leaf takes a tail");
         }
-        let mut expected = String::new();
+        // The visible pieces of the leaf, in order: its range minus the folds.
+        let mut pieces: Vec<Range<BufferOffset>> = Vec::new();
         let mut cut = full.start;
         for fold in map.folds_in(&full) {
             let start = fold.range.start.max(full.start);
             if cut < start {
-                expected.push_str(&rope.slice(cut..start));
+                pieces.push(cut..start);
             }
             cut = cut.max(fold.range.end);
         }
         if cut < full.end {
-            expected.push_str(&rope.slice(cut..full.end));
+            pieces.push(cut..full.end);
         }
-        for ending in ["\r\n", "\n", "\r"] {
-            if let Some(stripped) = expected.strip_suffix(ending) {
-                expected = stripped.to_owned();
-                break;
+        // The last visible line ending is a whole line ending token at the
+        // end of the last piece: `\r\n` is one token, a lone `\r` or `\n` is
+        // another. Judge it by that piece alone, never by the joined text:
+        // a `\r`, a fold and a `\n` are two endings, not one.
+        if let Some(last) = pieces.last_mut() {
+            let piece = rope.slice(last.clone());
+            let ending = ["\r\n", "\n", "\r"]
+                .into_iter()
+                .find(|ending| piece.ends_with(ending));
+            if let Some(ending) = ending {
+                last.end = BufferOffset::new(last.end.get() - ending.len());
             }
         }
+        let expected: String = pieces
+            .iter()
+            .map(|piece| rope.slice(piece.clone()).to_string())
+            .collect();
         let mut actual = String::new();
         let mut previous_end = full.start;
         for run in &leaf.runs {
@@ -233,4 +245,105 @@ pub fn check_tiling(rope: &Rope, map: &DisplayMap, presentation: &BlockPresentat
     }
     assert_eq!(at, presentation.range.end, "leaves do not cover the block");
     assert_eq!(actual_block, expected_block);
+}
+
+/// The structural rules of the leaves of one block, beyond tiling:
+///
+/// - every leaf starts at a line start and, but for the last, is non-empty and
+///   ends at one (a `\r\n` is never split), so leaves start on distinct lines;
+/// - the bytes before a leaf's content hold no line ending;
+/// - a list item or footnote has exactly one `first` leaf, the first of the
+///   item, and deeper items opened on that line are `first` as well;
+/// - an item that is not `first` continues the item of the previous leaf, with
+///   the same containers around it, so the stack only pops and pushes at the
+///   tail (sibling bullets look alike, so a `first` leaf is never doubted).
+#[track_caller]
+pub fn check_structure(rope: &Rope, presentation: &BlockPresentation) {
+    let leaves = &presentation.leaves;
+    for (index, leaf) in leaves.iter().enumerate() {
+        let start = leaf.range.start.get();
+        let end = leaf.range.end.get();
+        let last = index + 1 == leaves.len();
+        if !last {
+            assert!(start < end, "empty leaf in the middle: {leaf:?}");
+        }
+        // The markers in front of the content sit on the content's own line:
+        // a line ending there is a line without a leaf of its own.
+        assert!(
+            !rope
+                .slice(leaf.range.start..leaf.content_range.start)
+                .contains(['\n', '\r']),
+            "a line before the content has no leaf: {leaf:?}"
+        );
+        for (name, at, needed) in [("start", start, true), ("end", end, !last)] {
+            if !needed || at == presentation.range.start.get() && name == "start" {
+                continue;
+            }
+            let before = rope.slice(BufferOffset::new(at - 1)..BufferOffset::new(at));
+            assert!(
+                matches!(&*before, "\n" | "\r"),
+                "leaf {name} is not at a line start: {leaf:?}"
+            );
+            let after =
+                rope.slice(BufferOffset::new(at)..BufferOffset::new((at + 1).min(rope.len())));
+            assert!(
+                !(&*before == "\r" && &*after == "\n"),
+                "leaf {name} splits a CRLF: {leaf:?}"
+            );
+        }
+        for (depth, container) in leaf.containers.iter().enumerate() {
+            let Some(first) = first_flag(container) else {
+                continue;
+            };
+            let previous = index
+                .checked_sub(1)
+                .and_then(|p| leaves[p].containers.get(depth));
+            let continues = previous.is_some_and(|before| {
+                same_item(before, container)
+                    && leaves[index - 1].containers[..depth]
+                        .iter()
+                        .zip(&leaf.containers[..depth])
+                        .all(|(a, b)| same_item(a, b))
+            });
+            if first {
+                // A deeper item opened on the same line is new as well.
+                for deeper in &leaf.containers[depth + 1..] {
+                    assert_ne!(first_flag(deeper), Some(false), "old item in new: {leaf:?}");
+                }
+            } else {
+                assert!(continues, "item continues from nowhere: {leaf:?}");
+            }
+        }
+    }
+}
+
+/// The `first` flag of an item or footnote; `None` for a quote or callout.
+fn first_flag(container: &Container) -> Option<bool> {
+    match container {
+        Container::ListItem { first, .. } | Container::Footnote { first, .. } => Some(*first),
+        Container::Quote | Container::Callout { .. } => None,
+    }
+}
+
+/// Whether two containers are equal but for their `first` flag.
+fn same_item(a: &Container, b: &Container) -> bool {
+    match (a, b) {
+        (Container::ListItem { marker: x, .. }, Container::ListItem { marker: y, .. }) => x == y,
+        (Container::Footnote { id: x, .. }, Container::Footnote { id: y, .. }) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Two presentations of one block under different projection policies have
+/// the same shape: as many leaves, with equal ranges, kinds and containers.
+#[track_caller]
+pub fn check_same_shape(live: &BlockPresentation, raw: &BlockPresentation) {
+    assert_eq!(live.range, raw.range);
+    assert_eq!(live.leaves.len(), raw.leaves.len(), "leaf counts differ");
+    for (a, b) in live.leaves.iter().zip(&raw.leaves) {
+        assert_eq!(a.range, b.range);
+        assert_eq!(a.content_range, b.content_range);
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(a.containers, b.containers);
+    }
 }
