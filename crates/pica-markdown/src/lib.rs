@@ -27,7 +27,9 @@ mod tree;
 pub use debug::debug_tree;
 pub use diagnostics::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, DiagnosticSet, DiagnosticSeverity,
-    diagnostics,
+    LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintFixError, LintLevel, LintOptions,
+    LintRules, MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES, diagnostics,
+    diagnostics_with_lints, preferred_lint_edits,
 };
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};

@@ -129,3 +129,88 @@ fn modes_gate_the_quickfix() {
     let reply = fix(&mut ro, 0, "VMD001", &json!({ "start": 0, "end": 1 }), "x");
     assert_eq!(reply.code(), "WRITE_FORBIDDEN");
 }
+
+#[test]
+fn lint_diagnostics_and_single_fixes_use_the_shared_configuration() {
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[
+            ("n.md", "中文😀 \r\n".as_bytes()),
+            (
+                ".pica-lint.toml",
+                b"version = 1\n[rules]\ntrailing_whitespace = \"error\"\n",
+            ),
+        ],
+    );
+    let found = diagnostics(&mut f);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["code"], "VML001");
+    assert_eq!(found[0]["severity"], "error");
+    let reply = fix(
+        &mut f,
+        1,
+        "VML001",
+        &found[0]["span"],
+        "remove_trailing_whitespace",
+    );
+    assert!(!reply.is_error, "{}", reply.content);
+    assert_eq!(f.text("n.md"), "中文😀\r\n");
+    assert!(diagnostics(&mut f).is_empty());
+    assert_eq!(f.undo("n.md"), "中文😀 \r\n");
+}
+
+#[test]
+fn batch_lint_fixes_are_atomic_revision_guarded_and_one_undo_step() {
+    const SOURCE: &str = "中文😀 \r\n\r\n \r\n\r\n- one\r\n* two\r\n";
+    const FIXED: &str = "中文😀\r\n\r\n- one\r\n- two\r\n";
+    let mut f = fixture(WriteMode::AutoApply, &[("n.md", SOURCE.as_bytes())]);
+    let found = diagnostics(&mut f);
+    for code in ["VML001", "VML002", "VML003"] {
+        assert!(found.iter().any(|d| d["code"] == code), "{found:?}");
+    }
+    let reply = f.ok(
+        "doc_apply_lint_fixes",
+        json!({ "path": "n.md", "expected_revision": 1 }),
+    );
+    assert_eq!(reply["revision"], 2);
+    assert_eq!(f.text("n.md"), FIXED);
+    assert_eq!(f.read("n.md"), FIXED.as_bytes());
+    assert!(diagnostics(&mut f).is_empty());
+
+    let stale = f.fail(
+        "doc_apply_lint_fixes",
+        json!({ "path": "n.md", "expected_revision": 1 }),
+    );
+    assert_eq!(stale.code(), "REVISION_CONFLICT");
+    assert_eq!(stale.content["current_revision"], 2);
+    assert_eq!(f.undo("n.md"), SOURCE);
+    assert_eq!(
+        f.read("n.md"),
+        FIXED.as_bytes(),
+        "undo stays in memory until saved"
+    );
+}
+
+#[test]
+fn batch_lint_fixes_support_human_review_and_report_an_empty_fix_set() {
+    let mut f = fixture(WriteMode::ReviewRequired, &[("n.md", b"title \n")]);
+    let reply = f.ok(
+        "doc_apply_lint_fixes",
+        json!({ "path": "n.md", "expected_revision": 1 }),
+    );
+    assert_eq!(reply["status"], "pending_review");
+    assert_eq!(f.text("n.md"), "title \n");
+    assert_eq!(f.read("n.md"), b"title \n");
+    let id = f.server.proposals().next().unwrap().id;
+    f.server.accept_proposal(id).unwrap();
+    assert_eq!(f.text("n.md"), "title\n");
+    assert_eq!(f.undo("n.md"), "title \n");
+
+    let mut clean = fixture(WriteMode::AutoApply, &[("n.md", b"title\n")]);
+    let reply = clean.fail(
+        "doc_apply_lint_fixes",
+        json!({ "path": "n.md", "expected_revision": 1 }),
+    );
+    assert_eq!(reply.code(), "QUICKFIX_NOT_FOUND");
+    assert_eq!(clean.text("n.md"), "title\n");
+}

@@ -11,6 +11,7 @@ use crate::proposal::ProposalStore;
 use crate::server::WriteMode;
 
 mod doc_apply_edits;
+mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;
 mod doc_create;
 mod doc_diagnostics;
@@ -69,6 +70,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_edit_section::DocEditSection),
         Box::new(doc_diagnostics::DocDiagnostics),
         Box::new(doc_apply_quickfix::DocApplyQuickfix),
+        Box::new(doc_apply_lint_fixes::DocApplyLintFixes),
         Box::new(doc_edit_table::DocEditTable),
     ]
 }
@@ -178,6 +180,7 @@ mod tests {
             "doc_apply_quickfix" => json!({ "path": "a.md", "expected_revision": 0,
                 "diagnostic_code": "VMD001", "span": { "start": 0, "end": 1 },
                 "action_kind": "close_fence_at_end" }),
+            "doc_apply_lint_fixes" => json!({ "path": "a.md", "expected_revision": 0 }),
             "doc_edit_table" => json!({ "path": "a.md", "expected_revision": 0,
                 "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),

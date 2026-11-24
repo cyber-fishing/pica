@@ -82,14 +82,15 @@ impl StatusBar {
     /// when its revision changed.
     pub fn diagnostic_count(&mut self, cx: &gpui::App) -> Option<usize> {
         let doc = self.target.as_ref()?.read(cx).document_id();
-        let document = self.model.read(cx).document(doc)?;
+        let model = self.model.read(cx);
+        let document = model.document(doc)?;
         let revision = document.revision();
         if let Some((id, seen, count)) = self.diagnostics {
             if id == doc && seen == revision {
                 return Some(count);
             }
         }
-        let count = pica_markdown::diagnostics(document.syntax(), document.text()).len();
+        let count = model.session().diagnostics(document).len();
         self.diagnostics = Some((doc, revision, count));
         Some(count)
     }

@@ -71,6 +71,14 @@ pub enum WorkspaceError {
         /// The decoding failure.
         source: DecodeError,
     },
+    /// The shared Markdown lint configuration is malformed or unsupported.
+    #[error("invalid lint configuration {}: {reason}", path.display())]
+    InvalidLintConfig {
+        /// The workspace-relative configuration path.
+        path: PathBuf,
+        /// The TOML, schema, version, or parameter error.
+        reason: String,
+    },
     /// An I/O operation failed.
     #[error("i/o error on {}: {source}", path.display())]
     Io {

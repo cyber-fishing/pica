@@ -14,6 +14,7 @@ pica-markdown.workspace = true
 ignore.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

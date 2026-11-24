@@ -10,7 +10,10 @@ use gpui::{
 };
 use pica_buffer::{BufferOffset, Revision, Timestamp, Transaction};
 use pica_editor::{DocumentSession, SessionError};
-use pica_markdown::{Diagnostic, DiagnosticCode, DiagnosticSeverity, diagnostics};
+use pica_markdown::{
+    Diagnostic, DiagnosticCode, DiagnosticSeverity, LintConfig, LintFixError,
+    diagnostics_with_lints, preferred_lint_edits,
+};
 use pica_workspace::DocumentId;
 
 use crate::model::{ModelEvent, WorkspaceModel};
@@ -50,6 +53,9 @@ pub enum QuickFixError {
     /// The current CST no longer has this diagnostic/action.
     #[error("the diagnostic or QuickFix is no longer available")]
     ActionUnavailable,
+    /// The lint fixes cannot form one non-overlapping transaction.
+    #[error(transparent)]
+    Lint(#[from] LintFixError),
     /// The document session rejected the transaction.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -82,6 +88,7 @@ struct PreparedFix {
 /// the fresh diagnostic, never copied from a potentially stale row.
 fn prepare_quickfix(
     document: &DocumentSession,
+    config: &LintConfig,
     row: &ProblemRow,
     action_index: usize,
 ) -> Result<PreparedFix, QuickFixError> {
@@ -95,7 +102,7 @@ fn prepare_quickfix(
     let Some(requested_action) = row.diagnostic.fixes.get(action_index) else {
         return Err(QuickFixError::ActionUnavailable);
     };
-    let current_diagnostics = diagnostics(document.syntax(), document.text());
+    let current_diagnostics = diagnostics_with_lints(document.syntax(), document.text(), config);
     let Some(current_diagnostic) = current_diagnostics
         .iter()
         .find(|candidate| **candidate == row.diagnostic)
@@ -113,6 +120,32 @@ fn prepare_quickfix(
         transaction: Transaction::new(action.edits.clone()),
         revision: current,
         target: current_diagnostic.span.start,
+    })
+}
+
+struct PreparedLintFixes {
+    transaction: Transaction,
+    revision: Revision,
+}
+
+/// Recomputes all preferred lint fixes at the revision shown by the panel.
+fn prepare_lint_fixes(
+    document: &DocumentSession,
+    config: &LintConfig,
+    expected: Revision,
+) -> Result<PreparedLintFixes, QuickFixError> {
+    let current = document.revision();
+    if current != expected {
+        return Err(QuickFixError::Stale { expected, current });
+    }
+    let set = diagnostics_with_lints(document.syntax(), document.text(), config);
+    let edits = preferred_lint_edits(&set)?;
+    if edits.is_empty() {
+        return Err(QuickFixError::ActionUnavailable);
+    }
+    Ok(PreparedLintFixes {
+        transaction: Transaction::new(edits),
+        revision: current,
     })
 }
 
@@ -188,23 +221,24 @@ impl ProblemsPanel {
 
     /// Recomputes only when the focused document's revision changed.
     pub fn recompute(&mut self, cx: &mut Context<Self>) {
-        let current = self.doc.and_then(|doc| {
-            self.model.read(cx).document(doc).map(|document| {
-                let revision = document.revision();
-                let mut diagnostics = diagnostics(document.syntax(), document.text())
-                    .as_slice()
-                    .to_vec();
-                diagnostics.sort_by(|a, b| {
-                    (a.severity, a.code, a.span.start, a.span.end).cmp(&(
-                        b.severity,
-                        b.code,
-                        b.span.start,
-                        b.span.end,
-                    ))
-                });
-                (revision, diagnostics)
+        let current = {
+            let model = self.model.read(cx);
+            self.doc.and_then(|doc| {
+                model.document(doc).map(|document| {
+                    let revision = document.revision();
+                    let mut diagnostics = model.session().diagnostics(document).as_slice().to_vec();
+                    diagnostics.sort_by(|a, b| {
+                        (a.severity, a.code, a.span.start, a.span.end).cmp(&(
+                            b.severity,
+                            b.code,
+                            b.span.start,
+                            b.span.end,
+                        ))
+                    });
+                    (revision, diagnostics)
+                })
             })
-        });
+        };
         let Some((revision, diagnostics)) = current else {
             if self.revision.take().is_some() || !self.rows.is_empty() {
                 self.rows.clear();
@@ -281,12 +315,11 @@ impl ProblemsPanel {
             .get(index)
             .cloned()
             .ok_or(QuickFixError::ActionUnavailable)?;
-        let prepared = self
-            .model
-            .read(cx)
-            .document(doc)
-            .ok_or(QuickFixError::NoDocument)
-            .and_then(|document| prepare_quickfix(document, &row, action_index))?;
+        let prepared = {
+            let model = self.model.read(cx);
+            let document = model.document(doc).ok_or(QuickFixError::NoDocument)?;
+            prepare_quickfix(document, model.session().lint_config(), &row, action_index)?
+        };
         let committed = self
             .model
             .update(cx, |model, cx| {
@@ -312,6 +345,47 @@ impl ProblemsPanel {
         cx.emit(ProblemsEvent::Reveal(target..target));
         Ok(committed.revision)
     }
+
+    /// Applies every preferred lint fix as one explicit, undoable transaction.
+    /// Structural diagnostics and files other than the focused document are not touched.
+    pub fn apply_lint_fixes(&mut self, cx: &mut Context<Self>) -> Result<Revision, QuickFixError> {
+        let result = self.apply_lint_fixes_inner(cx);
+        if let Err(error) = &result {
+            self.recompute(cx);
+            self.error = Some(error.to_string().into());
+            cx.notify();
+        }
+        result
+    }
+
+    fn apply_lint_fixes_inner(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<Revision, QuickFixError> {
+        let doc = self.doc.ok_or(QuickFixError::NoDocument)?;
+        let expected = self.revision.ok_or(QuickFixError::ActionUnavailable)?;
+        let prepared = {
+            let model = self.model.read(cx);
+            let document = model.document(doc).ok_or(QuickFixError::NoDocument)?;
+            prepare_lint_fixes(document, model.session().lint_config(), expected)?
+        };
+        let committed = self
+            .model
+            .update(cx, |model, cx| {
+                model.update_document(doc, cx, |document| {
+                    document.commit(
+                        None,
+                        &prepared.transaction,
+                        Some(prepared.revision),
+                        Timestamp::from_millis(0),
+                    )
+                })
+            })
+            .ok_or(QuickFixError::NoDocument)??;
+        self.error = None;
+        self.recompute(cx);
+        Ok(committed.revision)
+    }
 }
 
 fn severity_label(severity: DiagnosticSeverity) -> &'static str {
@@ -334,6 +408,10 @@ impl Render for ProblemsPanel {
                 if count == 1 { "problem" } else { "problems" }
             ),
         };
+        let has_lint_fixes = self
+            .rows
+            .iter()
+            .any(|row| row.diagnostic.code.is_lint() && !row.diagnostic.fixes.is_empty());
         let rows = self.rows.iter().enumerate().map(|(index, row)| {
             let diagnostic = &row.diagnostic;
             let expanded = self.is_expanded(index);
@@ -443,7 +521,14 @@ impl Render for ProblemsPanel {
                     .flex_none()
                     .p(px(shell.panel_padding))
                     .text_color(theme.text_muted)
-                    .child(summary),
+                    .child(summary)
+                    .children(has_lint_fixes.then(|| {
+                        toggle("fix-all-lints", "Fix all lint problems", false, &theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let _ = this.apply_lint_fixes(cx);
+                            }),
+                        )
+                    })),
             )
             .children(self.error.clone().map(|error| {
                 div()
@@ -467,7 +552,7 @@ impl Render for ProblemsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pica_markdown::DialectFlags;
+    use pica_markdown::{DialectFlags, diagnostics};
 
     fn document(source: &str) -> DocumentSession {
         DocumentSession::from_bytes(source.as_bytes(), DialectFlags::pica()).expect("document")
@@ -497,7 +582,8 @@ mod tests {
             let mut document = document(source);
             let row = row(&document, code);
             assert!(row.diagnostic.fixes.len() >= 2);
-            let prepared = prepare_quickfix(&document, &row, 0).expect("fresh fix");
+            let prepared =
+                prepare_quickfix(&document, &LintConfig::default(), &row, 0).expect("fresh fix");
             document
                 .commit(
                     None,
@@ -512,7 +598,7 @@ mod tests {
                     .any(|d| d.code == code)
             );
             assert!(matches!(
-                prepare_quickfix(&document, &row, 0),
+                prepare_quickfix(&document, &LintConfig::default(), &row, 0),
                 Err(QuickFixError::Stale { .. })
             ));
         }
@@ -523,7 +609,7 @@ mod tests {
         let source = "| 名 🙂 | B |\r\n| --- | --- |\r\n| 值 |\r\n";
         let mut document = document(source);
         let row = row(&document, DiagnosticCode::Vmd104);
-        let prepared = prepare_quickfix(&document, &row, 0).expect("fix");
+        let prepared = prepare_quickfix(&document, &LintConfig::default(), &row, 0).expect("fix");
         document
             .commit(
                 None,
@@ -548,7 +634,7 @@ mod tests {
         let document = document("```\nbody\n");
         let row = row(&document, DiagnosticCode::Vmd001);
         assert!(matches!(
-            prepare_quickfix(&document, &row, usize::MAX),
+            prepare_quickfix(&document, &LintConfig::default(), &row, usize::MAX),
             Err(QuickFixError::ActionUnavailable)
         ));
     }
