@@ -8,7 +8,7 @@ use gpui::{
 use super::widgets::{dirty_dot, toggle};
 use super::{Open, WorkbenchView};
 use crate::keymap::{
-    CloseTab, Find, NextTab, OpenFolder, PreviousTab, Quit, Save, SearchInWorkspace,
+    CloseTab, Find, NextTab, OpenFolder, PreviousTab, Quit, RenameEntry, Save, SearchInWorkspace,
     ToggleProjection,
 };
 use crate::sidebar::SidebarPanel;
@@ -31,6 +31,11 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                if let Some(files) = this.open.as_ref().map(|open| open.files.clone()) {
+                    files.update(cx, |files, cx| files.rename_selected(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
             .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {

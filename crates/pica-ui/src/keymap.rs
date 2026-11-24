@@ -13,6 +13,8 @@ actions!(
         Save,
         /// Closes the active tab (cmd-w).
         CloseTab,
+        /// Renames the selected file or directory (F2).
+        RenameEntry,
         /// Shows the find bar above the editor (cmd-f).
         Find,
         /// Shows the Search panel and focuses its field (cmd-shift-f).
@@ -38,6 +40,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("f2", RenameEntry, None),
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-shift-f", SearchInWorkspace, None),
         KeyBinding::new("cmd-/", ToggleProjection, None),
@@ -78,6 +81,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
+                MenuItem::action("Rename File or Folder…", RenameEntry),
                 MenuItem::action("Close Tab", CloseTab),
             ],
         },

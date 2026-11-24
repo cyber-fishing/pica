@@ -510,7 +510,7 @@ fn files_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::File
         .expect("files")
 }
 
-fn set_create_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
+fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
     let field = files.read_with(cx, |files, _| files.name_field().clone());
     field.update(cx, |field, cx| field.set_text(name, cx));
 }
@@ -522,7 +522,7 @@ fn creating_a_root_markdown_file_opens_it_immediately(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
-    set_create_name(&files, cx, "中文 note 🙂");
+    set_entry_name(&files, cx, "中文 note 🙂");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -557,7 +557,7 @@ fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.create_from_context(CreateKind::Directory, window, cx);
     });
-    set_create_name(&files, cx, "子 folder");
+    set_entry_name(&files, cx, "子 folder");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -579,7 +579,7 @@ fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.create_from_context(CreateKind::MarkdownFile, window, cx);
     });
-    set_create_name(&files, cx, "nested.markdown");
+    set_entry_name(&files, cx, "nested.markdown");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(
@@ -609,7 +609,7 @@ fn create_validation_and_cancel_leave_the_tree_untouched(cx: &mut TestAppContext
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
     for invalid in ["", "../escape", "a.md"] {
-        set_create_name(&files, cx, invalid);
+        set_entry_name(&files, cx, invalid);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(
@@ -644,7 +644,7 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::Directory, Some(notes), window, cx);
     });
-    set_create_name(&files, cx, "blocked");
+    set_entry_name(&files, cx, "blocked");
     std::fs::remove_dir_all(fx.dir.path().join("notes")).expect("remove directory");
     std::fs::write(fx.dir.path().join("notes"), "not a directory").expect("replace with file");
     cx.simulate_keystrokes("enter");
@@ -659,4 +659,147 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     );
     assert!(files.read_with(cx, |files, _| files.creating().is_some()));
     assert_eq!(names(&fx, cx), before);
+}
+
+#[gpui::test]
+fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, doc, 0, "new ");
+    assert!(dirty(&fx, cx, doc));
+
+    cx.simulate_keystrokes("f2");
+    let files = files_panel(&fx, cx);
+    assert_eq!(
+        files.read_with(cx, |files, _| files.renaming().map(ToString::to_string)),
+        Some("a.md".to_owned())
+    );
+    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    assert_eq!(
+        field.read_with(cx, |field, _| field.text().to_owned()),
+        "a.md"
+    );
+    set_entry_name(&files, cx, "新 name.markdown");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!fx.dir.path().join("a.md").exists());
+    assert!(fx.dir.path().join("新 name.markdown").is_file());
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    assert!(dirty(&fx, cx, doc));
+    assert!(text(&fx, cx, doc).starts_with("new # Alpha"));
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().document_path(doc).map(ToString::to_string)
+    });
+    assert_eq!(path.as_deref(), Some("新 name.markdown"));
+    assert!(names(&fx, cx).contains(&"新 name.markdown".to_owned()));
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert!(!dirty(&fx, cx, doc));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("新 name.markdown")).expect("saved"),
+        text(&fx, cx, doc)
+    );
+}
+
+#[gpui::test]
+fn renaming_a_directory_preserves_open_documents_and_expansion(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    click_file(&fx, cx, "notes");
+    let doc = open_doc(&fx, cx, "b.md");
+    insert(&fx, cx, doc, 0, "dirty ");
+    let files = files_panel(&fx, cx);
+    files.update(cx, |files, cx| files.open_context_menu(0, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.rename_from_context(window, cx)
+    });
+    assert_eq!(
+        files.read_with(cx, |files, cx| files
+            .name_field()
+            .read(cx)
+            .text()
+            .to_owned()),
+        "notes"
+    );
+    set_entry_name(&files, cx, "文件 夹");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let renamed = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("文件 夹").expect("renamed")
+    });
+    assert!(files.read_with(cx, |files, _| files.is_expanded(&renamed)));
+    assert!(names(&fx, cx).contains(&"b.md".to_owned()));
+    assert_eq!(
+        model(&fx, cx)
+            .read_with(cx, |model, _| {
+                model.session().document_path(doc).map(ToString::to_string)
+            })
+            .as_deref(),
+        Some("文件 夹/b.md")
+    );
+    assert!(dirty(&fx, cx, doc));
+    assert!(text(&fx, cx, doc).starts_with("dirty # 笔记"));
+
+    files.update_in(cx, |files, window, cx| {
+        files.start_rename(renamed, window, cx);
+    });
+    set_entry_name(&files, cx, "discarded");
+    cx.simulate_keystrokes("escape");
+    assert!(fx.dir.path().join("文件 夹/b.md").is_file());
+    assert!(!fx.dir.path().join("discarded").exists());
+    assert!(files.read_with(cx, |files, _| files.renaming().is_none()));
+}
+
+#[gpui::test]
+fn rename_conflicts_and_invalid_names_are_recoverable(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    cx.simulate_keystrokes("f2");
+    let files = files_panel(&fx, cx);
+    for invalid in ["c.md", "../escape", ""] {
+        set_entry_name(&files, cx, invalid);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            files.read_with(cx, |files, _| files.error().is_some()),
+            "{invalid:?}"
+        );
+        assert!(fx.dir.path().join("a.md").is_file());
+    }
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        model(&fx, cx)
+            .read_with(cx, |model, _| {
+                model.session().document_path(doc).map(ToString::to_string)
+            })
+            .as_deref(),
+        Some("a.md")
+    );
+
+    std::fs::write(fx.dir.path().join("raw.txt"), "plain").expect("plain file");
+    files.update(cx, |files, cx| files.refresh(cx));
+    let raw = files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.name == "raw.txt")
+            .expect("raw row")
+    });
+    files.update(cx, |files, cx| files.open_context_menu(raw, cx));
+    files.update_in(cx, |files, window, cx| {
+        files.rename_from_context(window, cx)
+    });
+    set_entry_name(&files, cx, "文本 file.txt");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("文本 file.txt")).expect("renamed plain file"),
+        "plain"
+    );
+    assert!(!fx.dir.path().join("raw.txt").exists());
 }
