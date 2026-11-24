@@ -1,198 +1,334 @@
-# Pica 系统架构
+# Pica 原生 Markdown 编辑器目标架构
 
-本文说明编辑器当前的运行时所有权、文档生命周期、呈现与测量、坐标体系、诊断及导出边界。CommonMark 的专门迁移路线见 [Markdown 前端路线](markdown-frontend.zh-CN.md)。
+> 文档性质：最终目标设计，而非当前实现快照。
+> 标准基线：CommonMark 0.31.2，显式 GFM/Pica 扩展。
+> 产品形态：Rust + GPUI 原生桌面编辑器，不使用 WebView 作为正文编辑核心。
 
-## 1. 总体结构
+## 1. 设计目标
 
-Pica 是单一 Rust binary crate，使用 GPUI 原生绘制编辑器，不以 Electron、Tauri 或 WebView 作为编辑核心。
+Pica 要解决的不是单独“解析 Markdown”或“显示 Markdown”，而是让一份可编辑源码在以下场景中始终保持一致：
+
+- 所见即所得的块级编辑；
+- 聚焦后临时显露源码和控件；
+- 完整 Markdown 源码编辑；
+- 精确高亮、局部诊断和未来语言服务；
+- 保存、撤销、选区和跨模式切换；
+- 大文档滚动、测量与按需挂载；
+- HTML、PDF 和可选多格式导出。
+
+最终系统必须避免“导入器、inline 渲染器、高亮器和诊断器各自理解一套 Markdown”。独立导出后端必须通过语义对照与编辑器保持一致，但不向编辑器反向提供另一套语法事实。CommonMark 兼容是正确性基础，统一语法信息驱动原生编辑体验才是产品目标。
+
+## 2. 总体数据流
 
 ```text
-Markdown 文件
-   │
-   ├─ 渲染模式导入：editor/document.rs（当前生产路径）
-   │       └─ BlockRecord + InlineTextTree
-   │               └─ DocumentTree（结构唯一所有者）
-   │                       └─ GPUI Block entities
-   │                              ├─ 普通渲染呈现
-   │                              ├─ 临时编辑投影
-   │                              └─ 字面源码 + token 装饰
-   │
-   ├─ 源码模式：单一 raw source block
-   │       └─ 保存时直接写原始 buffer
-   │
-   └─ 导出：保存用 Markdown → 独立 HTML/PDF/Pandoc 管线
+Markdown Source Buffer
+        │
+        ▼
+Lossless Lexer
+  每个 Unicode scalar 的 token、trivia、原始 UTF-8 span
+        │
+        ▼
+CommonMark / GFM / Pica Parser
+  块容器树 + 行内 CST + 引用解析 + 方言规则
+        │
+        ▼
+SyntaxDocument
+  节点身份、SourceSpan、定界符/内容范围、tokens、references、diagnostics
+        │
+        ├──────────────────────────────┐
+        │                              │
+        ▼                              ▼
+Native Document Adapter          Source Analysis Adapter
+  BlockRecord                    字面文本的 TextRun decoration
+  InlineTextTree                 诊断范围
+  TableData / Math / Image       hover、引用和脚注索引
+  RawMarkdown fallback           可序列化分析结果
+        │                              │
+        ▼                              ▼
+DocumentTree                     Source Text Element
+  唯一结构所有者                   原样 source buffer + overlay
+        │
+        ▼
+Block Runtime + Presentation Projection
+        │
+        ├─ 普通渲染呈现
+        ├─ 临时编辑投影
+        └─ 字面源码呈现
+        │
+        ▼
+BlockPresentation.measure + Viewport Windowing + GPUI Paint
 ```
 
-新 CommonMark CST 和 Native Adapter 位于旁路，尚未替换上图的生产导入。
+Parser 不直接操作 GPUI，GPUI 不重新判断 Markdown 语义。CST 是语法事实来源，DocumentTree 是可变文档结构所有者，Block Runtime 是交互与临时呈现状态所有者。
 
-## 2. 所有权与状态分层
+## 3. 状态分层与所有权
 
-### `DocumentTree`
+| 状态层 | 拥有内容 | 生命周期 | 明确不负责 |
+| --- | --- | --- | --- |
+| Source Buffer | 当前原始或 canonical Markdown 文本 | 一次文档/源码编辑会话 | GPUI 布局和控件状态 |
+| SyntaxDocument | CST、tokens、trivia、span、引用和诊断 | 一次分析 revision | 直接修改文档结构 |
+| DocumentTree | root 顺序、parent/child、UUID、可见 DFS | 文档运行时 | 文本度量和主题绘制 |
+| BlockRecord / InlineTextTree | 可序列化块与行内内容 | 持久文档状态 | focus、IME、disclosure |
+| Block Runtime | caret、selection、IME、投影、缓存 | GPUI entity 生命周期 | 擅自改变持久内容 |
+| Presentation Snapshot | 一次布局/绘制使用的显示文本和映射 | 一次呈现 revision | 成为第二份文档事实 |
+| Export Model | 保存用 Markdown 与输出资源上下文 | 一次导出任务 | 反向修改编辑器状态 |
 
-`src/editor/tree.rs` 中的 `DocumentTree` 是 root 顺序和 parent/child 结构的唯一可变所有者，并维护可见 DFS 快照及反向索引。
+### 3.1 DocumentTree 是唯一结构所有者
 
-结构修改必须优先经过 `with_structure_mutation`，使以下元数据在同一批次重建：
+所有 root 顺序和 parent/child 结构变更必须经过 DocumentTree，优先通过一个结构事务批量完成。事务结束时统一重建：
 
-- root 顺序、父子关系和 UUID 链接；
-- 可见 DFS 顺序及 entity/location 索引；
-- list ordinal、render depth、quote/callout/footnote ancestry；
-- 最后可见后代等结构查询信息。
+- 可见 DFS 快照和反向索引；
+- parent/content UUID 链接；
+- list ordinal、render depth 和 ancestry；
+- grouped row 等结构查询信息。
 
-协作者不应在多个模块分别修补这些字段，也不应在结构变化后继续复用旧行索引。
+其他模块不得分别修补这些元数据，也不得在结构 revision 改变后复用旧行索引。
 
-### `BlockRecord` 与 `InlineTextTree`
+### 3.2 持久内容与临时状态分离
 
-它们保存可序列化的文档数据：
+`BlockEvent::Changed` 表示文档内容改变，必须进入 dirty/undo 流程。`BlockEvent::PresentationChanged` 只表示高度或绘制状态改变，只使布局失效，不得 dirty 文档或增加内容撤销项。
 
-- block kind、UUID、parent/content 关系；
-- clean inline fragments 与样式；
-- table、HTML 和 raw fallback 等持久数据。
+诊断展开、HTML 展开、图片控件、焦点和 delimiter 投影都属于后者。
 
-Raw fallback 是保留源码的策略，不是错误状态，也不是允许随意丢失结构的兜底。
+## 4. 统一语法前端
 
-### GPUI `Block` entity
+完整设计见 [Markdown 统一语法前端技术设计](markdown-frontend.zh-CN.md)。系统级约束如下：
 
-`Block` 在持久记录之外保存临时运行状态：
+1. Lexer 无损覆盖全文，空白、换行、CRLF 和非法标记均有原始 span。
+2. Parser 先建立 CommonMark 块容器树，再在相应块内容范围解析行内 CST。
+3. 标准、GFM 和 Pica 扩展分层，扩展不得改变标准模式的语义。
+4. 节点保留编辑器需要的定界符、内容、属性范围和节点元数据，而不只是 HTML 所需信息。
+5. 未被完整识别的候选标记保持普通文本，不留下半套样式或伪造错误。
+6. 高亮、诊断和 Native Adapter 必须消费同一 SyntaxDocument。
 
-- focus、selection、IME、caret affinity；
-- inline projection 及 display/clean 映射；
-- 高亮、图片、表格和布局缓存；
-- 诊断摘要、disclosure 和输入呈现状态。
+## 5. Native Document 构建
 
-这些临时状态不得被序列化，也不得因为展开或聚焦而改变文档 dirty 状态。
+Native Adapter 是 SyntaxDocument 到原生可变文档的唯一目标入口：
 
-### `Editor`
+```text
+块 CST   → BlockRecord + 父子关系 + 原生组件数据
+行内 CST → InlineTextTree fragments + style/link/image/math 数据
+引用表   → link/image/footnote registries
+```
 
-`Editor` 负责窗口级协调：模式切换、保存、撤销、选择、焦点、滚动、导出以及所有 block/table-cell 事件。局部文本编辑可以发生在 `Block`，跨块结构变化由 `src/editor/events.rs` 集中处理。
+适配器不得把已经理解的行内源码再次交给另一个 parser 猜测。无法安全映射的结构进入 Raw Markdown fallback，保留对应原始源码和边界。
 
-表格 cell 是独立 `Block` entities，登记在 `Editor::table_cells`，不是 `DocumentTree` 节点。cell 编辑必须同步回表格的可序列化 `TableData`。
+### 5.1 直接映射原则
 
-## 3. 文档生命周期
+- Heading、Paragraph、List、Quote、Code 等映射为对应原生块。
+- Emphasis、Strong、CodeSpan、Link、Image 等直接生成行内片段和属性。
+- Table 生成可序列化 TableData；cell 仍是独立 Block entity，不是 DocumentTree 节点。
+- Math/Mermaid 使用 Parser 给出的 body 和 delimiter 范围，渲染器不重新扫描。
+- 引用定义既有可查询 registry，也必须有可保存的源码表示，不得导入后消失。
 
-### 渲染模式导入
+### 5.2 Raw fallback
 
-`Editor::from_markdown` 规范化换行后调用 `src/editor/document.rs`。当前导入器是自定义的逐行 block parser，不是 `pulldown-cmark` AST 的直接转换。
+当原生模型或 canonical serializer 无法安全表达节点时，选择能够完整保存语义的最小安全块范围作为 Raw Markdown。fallback 不得：
 
-### 保存
+- 删除或重写原文；
+- 自动产生标准语法错误；
+- 级联把无关兄弟块全部标记为错误；
+- 以“以后可能支持”为理由丢弃结构信息。
 
-- 渲染模式：由 block tree 序列化为 canonical Markdown。
-- 源码模式：逐字保存 raw source buffer。
+## 6. Block 的三种呈现
 
-因此，从原始文件进入渲染模式再切到源码模式，展示的可能是 canonical serialization，而不是最初的字节序列。不支持或无法安全往返的语法必须保留 raw source，不能用近似结构悄悄替换。
+同一个持久块可以有多种呈现，但呈现不是文档内容。
 
-### 模式切换与撤销
+### 6.1 普通渲染呈现
 
-跨模式选择和撤销使用 **canonical source 的 UTF-8 byte offset**。撤销保存完整 source text 与 source-coordinate selection，恢复渲染模式时重新解析。
+显示 clean inline content、块样式和原生组件。普通阅读状态应尽量克制，不显示所有源码 delimiter 和编辑控件。
 
-`src/editor/source_mapping.rs` 必须精确复现序列化产生的前缀、缩进、fence、table 和 root separator；不能只按可见字符位置猜测。
+### 6.2 临时编辑投影
 
-## 4. 三种呈现必须分开
+聚焦、点击或进入特定编辑状态时，投影可以显露：
 
-### 普通渲染呈现
+- inline emphasis/link/code/math delimiter；
+- 图片属性、Math/Mermaid source；
+- code language、table cell 编辑控件；
+- 局部诊断详情。
 
-这是 block 的默认排列和绘制状态。`src/components/block/presentation.rs` 提供：
+投影可以定义为：
+
+```text
+project(BlockRecord, SyntaxNode, FocusState) → ProjectedBlock
+```
+
+`ProjectedBlock` 必须同时提供显示文本、样式范围和 projected ↔ clean 映射。它只存在于运行时，不写回 BlockRecord。
+
+### 6.3 字面源码呈现
+
+源码模式直接显示 source buffer。token 和 diagnostic 只添加 decoration，不参与生成显示字符串，因此空白、换行、非法语法和 Raw fallback 都能原样显示。
+
+## 7. 测量、滚动与 GPUI 挂载
+
+### 7.1 统一尺寸协议
+
+每种块通过同一协议向布局系统提供尺寸：
 
 ```rust
-fn measure(&self, context: BlockLayoutContext, theme: &Theme) -> BlockMeasurement;
+fn measure(
+    &self,
+    context: BlockLayoutContext,
+    theme: &Theme,
+) -> BlockMeasurement;
 ```
 
-`BlockLayoutContext` 同时包含：
+`BlockLayoutContext` 至少区分：
 
-- `content_width`：实际居中正文栏宽，决定 wrapping 和高度；
-- `viewport_width`：只用于需要视口上限的图形等内容。
+- `content_width`：真实居中正文栏宽，决定 wrapping 和块高度；
+- `viewport_width`：视口上限，服务于需要限制显示尺寸的媒体内容。
 
-测量和绘制必须消费同一正文宽度，不能各自从整个窗口宽度重新推导。
+测量和绘制必须消费同一个 content width，禁止一个按正文栏、另一个按整个窗口计算。
 
-### 临时编辑投影
+### 7.2 两级几何
 
-点击或聚焦后，block 可以临时展示 inline delimiter、Math/Mermaid source、图片属性、code language 或 table cell 编辑状态。投影有自己的 display text 和 display ↔ clean 映射，但它不是新的文档状态。
+1. 未挂载行使用便宜、内容感知、宽度相关的高度估算，提前建立完整滚动范围。
+2. 已挂载行使用真实 GPUI layout bounds 计算精确 stride，并替换估算。
 
-### 字面源码呈现
+估算用于滚动几何，真实 bounds 是挂载行的权威结果。系统不得为了获得滚动条总高而挂载全部块。
 
-源码 text 保持字面不变。token 只添加颜色、样式和诊断 decoration，不能根据 token 重建 source string。源码模式下的选择、IME 和高亮都使用同一显示 buffer 的 UTF-8 byte range。
+### 7.3 视口与 focused island
 
-## 5. 大文档测量与滚动
+只挂载 viewport、overdraw 和保持 caret 所需的 focused island。离屏 focused row 必须维持必要状态，但不能因此扩大为全文挂载。
 
-滚动使用两级尺寸：
+### 7.4 缓存身份与失效
 
-1. 未挂载行通过 `BlockPresentation::measure` 获得便宜、内容感知、宽度相关的估算。
-2. 已挂载行通过相邻真实 layout bounds 得到精确 stride，并替换估算。
+目标缓存键必须能区分：
 
-只挂载 viewport、overdraw 和必要的 focused island。完整文档的滚动范围来自所有行的估算/测量缓存，不要求挂载所有 block。
+- Block 身份和结构 revision；
+- 内容 revision 与呈现 revision；
+- 布局宽度和影响字体的主题 revision。
 
-注意：
+callout、footnote 等组合视觉行以视觉行 owner 为缓存身份。组内任意块改变，都必须定位并使整个视觉行的 stride 失效。
 
-- row cache 以视觉行的第一个 block entity ID 为 key；
-- callout/footnote 可能把多个 block 组成一个视觉行；
-- 编辑组内任意 block，都必须定位并使该视觉行 owner 的缓存失效；
-- 结构变化不能继续沿用旧 row index；
-- 宽度变化会清除尺寸缓存；普通滚动不应向所有 block 重复分发上下文。
+## 8. 坐标系统与映射
 
-## 6. 内容事件与呈现事件
-
-| 事件 | 含义 | 是否 dirty | 是否使布局失效 |
-| --- | --- | --- | --- |
-| `BlockEvent::Changed` | 内容或 kind 变化 | 是 | 是 |
-| `BlockEvent::PresentationChanged` | 焦点、投影或 disclosure 等临时高度变化 | 否 | 是 |
-
-诊断展开和 HTML disclosure 不得产生 undo 内容快照。临时呈现变化也不应触发不必要的全文结构重建。
-
-## 7. 坐标体系
-
-| 坐标 | 所属文本 | 主要消费者 |
+| 坐标类型 | 所属文本 | 消费者 |
 | --- | --- | --- |
-| 原始 source span | 输入 Markdown 原文 | lossless lexer、CommonMark CST |
-| canonical source offset | 渲染树序列化后的 Markdown | 跨模式选择、撤销、source mapping |
-| clean display offset | 不含临时 delimiter 的 inline visible text | 普通 inline 渲染与样式 |
-| projected display offset | 临时展开 delimiter 后的 text | 编辑态 caret、selection、IME、局部高亮 |
+| Original Source Span | 导入时的原始 Markdown | Lexer、CST、原始诊断 |
+| Canonical Source Offset | 原生树序列化后的 Markdown | 跨模式选择、撤销、保存映射 |
+| Clean Display Offset | 普通 inline 可见文本 | 普通呈现和 clean 样式 |
+| Projected Display Offset | 临时显露 delimiter 的文本 | 编辑 caret、selection、IME、局部 decoration |
 
-这些坐标都是 UTF-8 **byte offset**，不是字符数、UTF-16 code unit 或显示列。跨层传递时必须显式映射，禁止混用。
+内部编辑坐标统一使用 UTF-8 **byte offset**。UTF-16 code unit 只允许出现在 GPUI IME 等外部接口边界，并立即显式转换。不得使用字符数或显示列代替 byte offset。
 
-## 8. 块级诊断
+目标实现应使用不同类型或显式 wrapper 区分坐标，禁止把 `usize` 在各层无声传递。序列化与 source mapping 必须同源生成，避免两个实现分别猜测 fence、prefix、indent 和 table 格式。
 
-当前生产诊断来自 `src/components/markdown/syntax.rs` 的近似 `MarkdownParser`，不是 CommonMark CST。
+## 9. 编辑事务与撤销
 
-原则：
+一次编辑事务按以下顺序处理：
 
-- 每个 block 逻辑上拥有自己的 diagnostics；不做跨块级联报错。
-- 普通 WYSIWYG 只显示一个可展开摘要，使用最高严重级别和数量。
-- 编辑态和源码态可以显示精确本地 range。
-- Raw fallback 和合法 CommonMark 文本不能自动算作错误。
-- unmatched delimiter 按 CommonMark 规则可能只是普通文本；严格错误只用于明确的 Pica 扩展或严格策略。
-- 诊断是 runtime-derived state，不进入持久文档内容。
+1. 在当前正确坐标系中确定 replacement range。
+2. 修改持久文本或块内容。
+3. 若是跨块结构变化，交由 Editor/DocumentTree 集中执行。
+4. 更新关联 table data、引用 registry 和内容 revision。
+5. 使受影响 SyntaxDocument、显示映射和测量缓存失效。
+6. 产生 Changed 或 PresentationChanged，并调度绘制。
 
-现有严格代码 `VMD001`–`VMD004` 分别覆盖 code fence、math block、code span 和 inline math。它们不能被解释为 CommonMark 官方错误码。
+撤销的初始正确性方案可以保存完整 canonical source 和 source-coordinate selection；恢复时重新建立 CST 和 DocumentTree。未来增量撤销只有在等价回归全部通过后才能替换它。
 
-## 9. 导出与外部进程
+## 10. 块级诊断与语言服务
 
-`src/export/` 从保存用 Markdown 开始，独立于 live-editor 导入：
+### 10.1 诊断边界
 
-- HTML 使用 `pulldown-cmark` 和主题 CSS；
-- PDF 复用 themed print HTML，通过本地 Chrome/Chromium/Edge 生成；
-- 额外格式后端通过可选的本地 Pandoc 进程，`PANDOC` 可指定 executable；当前菜单使用的 `ExportFormat` 仍只有 HTML/PDF，Pandoc 尚未接入完整 UI 工作流。
+诊断归属于产生它的最小语法块或扩展结构。一个 malformed block 不得向后续兄弟块级联报错。
 
-Pandoc 不得成为 lexer、parser、DocumentTree 或 GPUI 的核心依赖。调用外部进程使用参数数组，不拼接 shell 命令。
+### 10.2 三种呈现策略
 
-## 10. 配置、主题和语言
+- 普通 WYSIWYG：每块一个克制摘要，显示数量和最高严重级别，可展开。
+- 聚焦编辑：显示当前块精确 range 和建议。
+- 源码模式：在原始 source span 上显示精确 decoration。
 
-用户状态位于平台 `ProjectDirs` 的 `com.shihuaidexianyu.Pica` 目录，包括 `config.toml`、`.history`、`themes/` 和 `languages/`。
+诊断从原始 span 映射到 projected display 后才能绘制，不能直接套坐标。Raw fallback、合法 unmatched delimiter 和独立 code highlighting 不得自动制造伪诊断。
 
-- 主题与语言包是部分配置，缺失项继承内置基值。
-- 导入接受 JSON/JSONC；规范化保存为严格 JSON。
-- UI 文本进入 i18n，视觉 token 进入 theme，不硬编码进编辑逻辑。
-- 自动更新代码仍存在，但私有仓库的匿名 manifest/release 分发方式尚未确定，不能视为已验收能力。
+### 10.3 语言服务演进
 
-## 11. 修改语法时的联动清单
+统一分析结果首先支持编辑器内 diagnostics、hover、引用/脚注跳转和可序列化 JSON。独立 LSP 进程与 AI CLI 是同一核心的后续接口，不另建语法实现。
 
-任何影响语法或序列化的修改，都应检查以下路径，而不是只改当前渲染效果：
+## 11. 保存与导出
 
-1. `editor/document.rs` 生产导入；
-2. block/tree serializers 与 raw fallback；
-3. `editor/source_mapping.rs`；
-4. inline model、projection 和 display/clean 映射；
-5. 选择、IME、模式切换与撤销；
-6. HTML/PDF/Pandoc 导出预处理；
-7. CommonMark shadow/native 测试（若触及新前端）；
-8. 大文档测量与诊断坐标。
+### 11.1 保存语义
 
-提交前按 [协作与开发指南](../CONTRIBUTING.md) 执行验证，并在 PR 中明确实际覆盖范围。
+- 渲染模式保存 DocumentTree 的 canonical Markdown。
+- 源码模式逐字保存当前 raw source buffer。
+- 从原始文件进入渲染模式后，canonical serialization 不承诺与导入字节完全相同。
+- Raw fallback 和源码模式必须保留其承诺范围内的原始内容。
+
+### 11.2 HTML/PDF
+
+导出从保存用 Markdown 开始，使用面向浏览器的输出适配器和主题资源。HTML 与 PDF 共用 themed print HTML；PDF 由本地 Chromium 系浏览器生成。
+
+导出后端与编辑器绘制可以不同，但支持的语法语义必须一致。新增语法必须同时定义编辑器呈现和导出行为。
+
+### 11.3 Pandoc
+
+DOCX、EPUB、ODT、RTF、LaTeX 等额外格式交给可选本地 Pandoc：
+
+- 输入是已保存 Markdown 文件；
+- 使用参数数组，不经过 shell；
+- 明确 resource path、错误、取消和未安装状态；
+- 对 Pica 扩展先做明确支持判断或预处理；
+- 不进入 Lexer、Parser、DocumentTree 或 GPUI 核心依赖。
+
+## 12. 性能演进
+
+性能优化按正确性层级推进：
+
+1. **正确性优先**：逐字符 token、全量分析、完整规范与 round-trip 测试。
+2. **消除重复工作**：按 source revision 缓存 SyntaxDocument，复用引用索引和 decoration，绘制时不重新解析。
+3. **局部失效**：按受影响块/容器重分析，并保持引用定义变化的全局影响可被追踪。
+4. **存储优化**：有 profiling 证据后再合并 Text token、使用 arena 或紧凑 NodeId。
+5. **持续虚拟化**：viewport windowing 与解析缓存各自独立优化，不能用视口挂载掩盖重复全文分析。
+
+任何优化都必须保持无损、标准语义、坐标和编辑回归不变。
+
+## 13. 安全与降级
+
+- 不安全 HTML 和不支持结构使用 Raw fallback，不执行任意正文脚本。
+- 外部资源加载与正文语义分析分离。
+- Pandoc、Chromium 等进程使用显式参数和可诊断错误，不做 shell 插值。
+- 扩展解析失败优先退回原文，不能因追求严格而破坏 CommonMark 合法文本。
+- 私有文档和本地配置不得被分析、测试或更新功能擅自发送到外部服务。
+
+## 14. 最终验收定义
+
+目标架构完成必须同时满足：
+
+### 语法与保真
+
+- CommonMark 0.31.2 官方案例全部通过；GFM/Pica 扩展有独立测试。
+- 任意 token 流可按 span 重建原文，覆盖 Unicode、CRLF、空白行和非法输入。
+- Native Document 经 canonical serialization 和 reparse 后无未解释的实质语义差异。
+- Raw fallback 可验证地保留源码。
+
+### 原生编辑
+
+- 生产导入由统一 SyntaxDocument 构建，不再重复解析 inline 语义。
+- 渲染/源码切换、选择、IME、Enter、Backspace、paste 和 undo/redo 坐标一致。
+- 表格 cell、引用 registry、图片和脚注在两种模式下保持一致。
+
+### 呈现与性能
+
+- 普通呈现、临时投影和字面源码互不污染持久状态。
+- 投影/disclosure 只触发布局失效，不 dirty 文档。
+- 测量和绘制共享宽度；大文档无需全文挂载即可形成稳定滚动几何。
+- 普通 repaint 不触发重复全文语法分析。
+
+### 诊断与导出
+
+- 诊断块级隔离，Raw fallback 和合法文本无伪错误。
+- HTML/PDF 与编辑器语义一致；每种发布的 Pandoc 格式完成真实文件验证。
+- 全部已发布流程都有实际回归测试，而不是仅有接口和参数测试。
+
+## 附录：当前实现与目标的差异（非目标约束）
+
+截至 2026-11-24：
+
+- CommonMark 0.31.2 官方语义基线已达到 652/652。
+- Native Adapter 能直接构建原生块和行内数据，并在测试中挂载真实 DocumentTree；生产导入仍使用旧 `editor/document.rs`。
+- 当前生产高亮/诊断仍主要消费近似 MarkdownParser，而非统一 CST。
+- BlockPresentation、两级测量、临时投影和块级诊断摘要已具备部分目标实现。
+- 当前 canonical 基线为 622 个官方案例 byte-identical，30 个仅末尾 Raw HTML 最终换行不同；这些数字不是生产迁移完成证明。
+- Pandoc 后端已有参数封装，尚未接入完整菜单和真实发布格式验收。
+
+迁移期间允许旧链路暂时存在，但最终不得以“旧链路仍可工作”为由保留两套永久语法事实来源。实际测试例外和已知故障见 [CONTRIBUTING.md](../CONTRIBUTING.md)。

@@ -4,11 +4,11 @@
 
 ## 1. 文档入口
 
-- [技术文档索引](docs/README.md)
-- [系统架构](docs/architecture.zh-CN.md)
-- [Markdown 前端路线](docs/markdown-frontend.zh-CN.md)
+- [技术设计索引](docs/README.md)
+- [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)
+- [Markdown 统一语法前端技术设计](docs/markdown-frontend.zh-CN.md)
 
-修改解析、保存、source mapping、选择或撤销时，前三份都应阅读。纯 UI/主题修改至少需要理解块呈现和事件边界。
+前两份描述最终目标，不是当前功能清单。修改解析、保存、source mapping、选择或撤销时，三份都应阅读；纯 UI/主题修改至少需要理解块呈现和事件边界。实现现状和已知失败以本指南及实际代码为准。
 
 ## 2. 环境
 

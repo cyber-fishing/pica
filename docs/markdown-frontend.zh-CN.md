@@ -1,186 +1,406 @@
-# Markdown 前端技术路线
+# Pica Markdown 统一语法前端技术设计
 
-本文区分当前生产编辑器、正在建设中的 CommonMark 前端，以及后续生产迁移门禁。目标是让同一份源码信息可靠地支持 GPUI 渲染、编辑投影、源码高亮、诊断和导出，而不是再增加一个彼此不一致的预览解析器。
+> 文档性质：最终目标设计。
+> 首要标准：CommonMark 0.31.2。
+> 核心消费者：Pica Native Document、GPUI Block 呈现、源码编辑和块级诊断。
 
-## 1. 目标与非目标
+## 1. 为什么需要统一语法前端
 
-### 目标
+Pica 的渲染编辑、临时源码投影、源码高亮、诊断、保存和导出都依赖 Markdown 边界。如果这些路径分别扫描字符串，会出现：
 
-- 以 CommonMark 0.31.2 为标准语义基线。
-- lexer 保留所有字符、trivia、空白、换行和原始 UTF-8 span。
-- CST 节点保留原始 source range 与结构关系。
-- Native Adapter 只在运行时能安全表达时生成原生结构，否则保守保留 Raw Markdown。
-- 渲染、保存、源码映射、选择和撤销使用可验证的一致坐标。
-- 诊断局部化，不让一个 malformed block 级联污染整篇文档。
+- 渲染与源码模式对同一标记的理解不同；
+- 高亮范围与真实语法节点不一致；
+- 链接、公式、代码和空白具有不同边界规则；
+- 一个语法修复需要修改多套实现；
+- source mapping、选区和撤销难以保持一致。
 
-### 非目标
+因此 Lexer 和 Parser 可以在实现上分阶段，但在架构上必须组成**统一语法前端**：一次分析产生足够的信息，直接支撑原生渲染、源码装饰、诊断和编辑映射。
 
-- 不以 CommonMark 合规测试数量代替编辑器交互验收。
-- 不用 Pandoc 替换 Pica 原生 lexer、parser、DocumentTree 或 GPUI 渲染。
-- 不为了生成更漂亮的 block 而重写、丢弃或发明源文本。
-- 不把 unmatched delimiter 一概视为标准 Markdown 错误。
+## 2. 设计原则
 
-## 2. 两条当前路径
+1. **统一事实来源**：只有统一 Parser 判断 Markdown 语义，下游不重新猜测。
+2. **原生优先**：CST 首先服务 GPUI/DocumentTree，而不是只服务 HTML 测试。
+3. **无损可恢复**：所有 token、节点和 fallback 都能追溯原始 UTF-8 source span。
+4. **标准优先**：先完成 CommonMark，再叠加 GFM 和 Pica 方言。
+5. **默认普通文本**：候选结构未完整成立时保持 Text，不擅自改写或报错。
+6. **诊断与语义分离**：严格策略可以提示，但不能改变标准 CST。
+7. **正确性先于优化**：先保留大结构体和全量分析，再依据 profiling 优化。
 
-### 生产路径
+## 3. 分层方言
+
+### 3.1 CommonMark 0.31.2
+
+标准层必须覆盖：
+
+- Tabs、缩进和虚拟列；
+- 反斜杠转义、entity 和 numeric character reference；
+- thematic break、ATX/Setext heading；
+- indented/fenced code、HTML block；
+- link reference definition；
+- paragraph、blank line、block quote、list/list item；
+- code span、emphasis/strong；
+- link、image、autolink、raw HTML；
+- hard break、soft break 和 textual content。
+
+### 3.2 GFM 层
+
+通过显式方言配置增加：
+
+- pipe table；
+- strikethrough；
+- task list；
+- GFM autolink 扩展。
+
+扩展规则不得改变关闭扩展时的 CommonMark 测试结果。
+
+### 3.3 Pica 层
+
+独立扩展包括：
+
+- `$...$`、`$$...$$` 及 Pica 明确支持的其他数学定界形式；
+- Mermaid；
+- footnote；
+- superscript/subscript；
+- callout 等产品结构。
+
+CommonMark 核心把 `$` 当普通字符。Pica 数学扩展只在完整规则成立时提升 dollar delimiter；可能形成数学结构的字面 `$` 使用 `\$` 转义，未形成结构的 dollar 保留普通文本。扩展诊断不得反向污染标准 Parser。
+
+## 4. Lossless Lexer
+
+### 4.1 Token 模型
+
+第一阶段保留直接、可审计的结构：
+
+```rust
+struct LexToken {
+    kind: LexTokenKind,
+    span: SourceSpan, // 半开 UTF-8 byte range
+}
+```
+
+要求：
+
+- 每个 Unicode scalar value 对应一个 token；
+- token 按源码顺序排列并完整覆盖输入；
+- 拼接所有 span 对应的源码切片必须精确重建输入；
+- token 不复制字符文本，通过 span 从 Source Buffer 取值；
+- CRLF 中 CR 和 LF 各自保留；
+- 非 ASCII、emoji、组合字符不能按 byte 拆散 scalar。
+
+### 4.2 词法类别不是语法角色
+
+Lexer 只识别候选：
 
 ```text
-source
-  → src/editor/document.rs
-  → legacy InlineTextTree / BlockRecord
-  → DocumentTree
-  → GPUI editor
+*       → Asterisk
+$       → Dollar
+`       → Backtick
+[       → OpenBracket
+空格     → Whitespace
+换行     → Newline
 ```
 
-当前高亮和严格诊断另由近似 `MarkdownParser` 对 block 的 current display text 生成 token 和 diagnostics。
+Lexer 不寻找闭合标记，不判断 emphasis/math/link 是否成立，也不产生“未闭合公式”等诊断。Parser 另行为 token 赋予 `BlockMarker`、`Delimiter`、`MathDelimiter`、`Escape` 等语法角色。
 
-### 新前端路径
+### 4.3 Trivia 是一等信息
+
+`Whitespace`、`LineEnding` 和 `BlankLine` 不得全部折叠成 Text。它们影响容器 continuation、paragraph 边界、delimiter 范围和扩展终止条件。
+
+空白不是无意义噪声；它既可能属于正文，也可能决定缩进、列表内容列和块边界。
+
+## 5. Parser
+
+### 5.1 两阶段语法构建
+
+Parser 在统一分析中执行：
+
+1. 构建块容器树并确定每个叶块的行内内容范围；
+2. 收集并解析引用定义；
+3. 在 Paragraph、Heading 等内容节点上运行行内 Parser；
+4. 解析 GFM/Pica 扩展并生成结构化诊断；
+5. 输出不可变 SyntaxDocument revision。
+
+### 5.2 块 Parser
+
+CommonMark 块结构不是逐行正则着色。块 Parser 必须维护 open-container stack，并处理：
+
+- container continuation；
+- Tab stop 和 list content indentation；
+- lazy continuation；
+- paragraph interruption；
+- blank line 对容器和 tight/loose list 的影响；
+- link reference definition 的收集与作用域；
+- fence、HTML block 和扩展块的终止条件。
+
+典型结果：
 
 ```text
-source
-  → lossless lex(source)
-  → CommonMarkParser::parse
-  → source-preserving CommonMark CST
-  → to_native_document（当前仅测试内部）
-  → NativeBlockDocument
-  → 测试中的原生 BlockRecord / DocumentTree 验证
+Document
+  └─ List
+       └─ ListItem
+            └─ BlockQuote
+                 └─ Paragraph
 ```
 
-`src/components/markdown/commonmark.rs` 目前仅在 `#[cfg(test)]` 下导出 `NativeBlockDocument` 和 `to_native_document`。这意味着 Native Adapter 是真实实现，但尚未成为生产入口。
+### 5.3 行内 Parser
 
-## 3. Lossless lexer
+行内 Parser 只在块 Parser 确定的内容范围运行，必须实现：
 
-`src/components/markdown/syntax.rs` 的 `lex` 为每个 Unicode scalar value 生成一个 token，并保存半开 UTF-8 byte span。
+- delimiter-run 的 left/right flanking；
+- Unicode punctuation/symbol 分类；
+- 可跨 soft break 的 delimiter stack；
+- emphasis/strong 的 multiple-of-three 规则；
+- link/image 的括号嵌套、优先级和引用解析；
+- code span 内容规范化；
+- entity、autolink、raw HTML 和 hard break。
 
-原则：
+### 5.4 默认 Text，成功后提升
 
-- 不预先决定字符的语法角色；token kind 与 parser 的 grammatical class 分离。
-- 空白、换行和 blank line 不丢弃。
-- 未识别结构可以降级为 Text，不删除字符。
-- 所有 token 按原 source 顺序排列，可以用 span 切回原文。
+候选 token 初始保持普通文本/trivia。只有完整结构成立后，相关 token 才提升为语法角色。
 
-目前单字符 token 结构优先保证无损和可诊断性。只有在性能数据证明必要时，才考虑合并 token 或改变存储布局；优化不能改变 span 语义。
+例如未匹配的 `**` 不应留下“半个 Strong 节点”或两个红色错误；按 CommonMark 语义，它们可以只是正文。严格编辑器提示是独立分析结果。
 
-## 4. CommonMark CST
+## 6. SyntaxDocument 与 CST
 
-`CommonMarkParser` 在 lossless tokens 上构建 block 和 inline CST。节点包含：
+### 6.1 目标组成
 
-- `CommonMarkNodeKind`；
-- 原始 `SourceSpan`；
-- 有序 children；
-- fence info 等节点特定的 source metadata。
-
-标准 dialect 与 Pica 扩展分离。Math、Mermaid、footnote、superscript/subscript 等扩展不能反向改变标准 CommonMark 的 delimiter 和文本语义。
-
-测试 HTML renderer 只用于验证标准语义，不是产品 GPUI renderer。
-
-## 5. Native Adapter
-
-`src/components/markdown/commonmark/native.rs` 输出 `NativeBlockDocument`：
-
-- flat pre-order `BlockRecord` 列表；
-- root UUID 顺序和 parent/content 层次；
-- link reference registry；
-- image reference registry。
-
-Adapter 直接从 inline CST 构造 `InlineFragment`，避免把标准节点先转成另一种 Markdown 再重复解析。
-
-### Raw fallback 规则
-
-当现有 runtime/serializer 无法稳定表达某个结构时，Adapter 使用 Raw Markdown record 保存对应 source。典型风险包括：
-
-- 复杂嵌套或 container indentation；
-- ordered-list start 与复杂 child indentation；
-- 多行 heading、lazy continuation；
-- 嵌套 emphasis/link、空 link、link 内 image；
-- dangerous destination/entity 或容易重复转义的内容；
-- 空 code content 与单个 blank code line 等序列化歧义。
-
-Fallback preflight 应保持上下文化的单次 DFS，避免每个节点重复扫描整个 subtree 导致平方级开销。
-
-Raw fallback 不自动产生诊断，也不等于导入失败。
-
-## 6. 已有验证基线
-
-以下是最近完成前端工作时记录的基线，不是永久免回归声明：
-
-- CommonMark 0.31.2 官方案例：**652/652**。
-- canonical gate：622 个案例 byte-identical；30 个仅涉及 Raw HTML root 最终换行差异；没有已接受的实质语义差异。
-- legacy/native shadow report：276/652 结构完全一致。该数字只描述结构相似度，**不是正确率**。
-- Native records 已在测试中挂载为真实 GPUI Blocks 和 `DocumentTree`，再执行 canonical serialization、reparse 和官方 HTML 对比。
-
-任何后续结果必须附带实际命令、日期和差异分类。不能用 shadow 完全一致的比例代替语义、编辑和交互门禁。
-
-## 7. 坐标与诊断要求
-
-新 CST span 属于原始输入；编辑器撤销和跨模式选择属于 canonical source；投影选择属于 projected display。三者必须显式映射。
-
-当前诊断代码：
-
-| 代码 | 含义 | 性质 |
-| --- | --- | --- |
-| `VMD001` | 未闭合 code fence | 严格编辑器诊断 |
-| `VMD002` | 未闭合 math block | Pica 扩展诊断 |
-| `VMD003` | 未闭合 inline code span | 严格编辑器诊断 |
-| `VMD004` | 未闭合 inline math | Pica 扩展诊断 |
-
-这些不是 CommonMark 官方错误码。CommonMark 对许多未匹配 delimiter 的定义就是普通文本，不能为了“更严格”而改坏标准语义。
-
-后续让诊断直接消费 CST 时，还需要给出 CST source span → canonical/source display → projected display 的可靠映射，不能直接把原始 span 画到投影文本上。
-
-## 8. 生产迁移阶段
-
-### 阶段 A：补齐 Native 编辑回归
-
-- 覆盖 importer、serializer、source mapping 和 root/container 边界。
-- 覆盖 focus、caret、selection、IME、Enter、Backspace、paste、undo/redo。
-- 覆盖 table cell、reference registry、footnote 和图片上下文。
-- 覆盖大文档测量、结构变化与 grouped-row invalidation。
-- 保留所有 Raw fallback 和 canonical round-trip 测试。
-
-### 阶段 B：受控 shadow 运行
-
-- 在同一输入上运行 legacy 与 native，记录结构、canonical Markdown 和关键交互差异。
-- 将差异按“合法表示差异”“可接受 canonical 差异”“语义/编辑错误”分类。
-- shadow 不一致不能直接当作失败，但必须解释，不能静默忽略。
-
-### 阶段 C：显式开关接入生产
-
-- 增加明确的内部导入开关和回退策略。
-- 默认切换前通过完整编辑回归，而非只通过官方语义测试。
-- 不用静默 fallback 隐藏 native bug；测试模式应能暴露并定位失败。
-- 切换时同步更新本文档、架构状态表和协作者指南。
-
-### 阶段 D：统一诊断与源码装饰
-
-- 让 block 诊断消费标准 CST 或明确的扩展分析结果。
-- 保持 block-local 摘要与编辑/source 精确 range 的呈现策略。
-- 保持原始 source 字面不变，token 只负责 decoration。
-
-### 阶段 E：扩展方言
-
-在标准层稳定后，再系统化接入 GFM 和 Pica 扩展。扩展必须显式启用、独立测试，并验证编辑器与导出端的对应支持。
-
-## 9. 修改检查清单
-
-语法相关 PR 至少回答：
-
-- 原始 source 是否能无损保留？
-- canonical serialization 是否改变语义？
-- source mapping 是否覆盖新增 prefix/fence/table/indentation？
-- clean 与 projected display 的映射是否仍然成立？
-- 源码选择、IME 和撤销是否使用正确坐标？
-- Raw fallback 是否保守且不会产生伪诊断？
-- live editor 与 export 是否都需要修改？
-- 是否新增回归测试并实际运行？
-
-常用定向命令：
-
-```bash
-cargo test commonmark --locked
-cargo test native_ --locked
-cargo test diagnostic --locked -- --nocapture
-cargo test source_mapping --locked
+```text
+SyntaxDocument
+- source identity + analysis revision
+- token stream + grammatical roles
+- root block CST
+- inline CST
+- reference registries
+- diagnostics
+- source-to-node indexes
+- NodeId / SourceSpan mappings
 ```
 
-完整验证和已知例外见 [协作与开发指南](../CONTRIBUTING.md)。
+### 6.2 节点必须保存的信息
+
+```text
+SyntaxNode
+- stable analysis-local NodeId
+- kind
+- full SourceSpan
+- opening/closing delimiter spans（若存在）
+- semantic content span
+- ordered child NodeIds
+- node-specific metadata
+```
+
+典型元数据：
+
+| 节点 | 除整体 span 外必须保留 |
+| --- | --- |
+| Heading | level、开标记、正文范围 |
+| List | ordered、start、tight/loose、item 关系 |
+| Link | label children、destination、title、reference label |
+| Image | alt children、destination、title |
+| CodeBlock | fence、info/language、body |
+| Math | inline/display、delimiter、body |
+| Table | 行列、cell 范围、alignment、separator |
+| RawMarkdown | 原始范围和 fallback 原因 |
+
+NodeId 只在分析 revision 内稳定；持久文档身份使用 Block UUID，两者不得混用。
+
+### 6.3 不为 HTML 测试裁剪信息
+
+官方 HTML 对照只需要语义输出，而 Pica 还需要 delimiter、原始范围、空白和编辑边界。CST 必须保留这些额外信息，测试 HTML renderer 只是 SyntaxDocument 的一个测试消费者。
+
+## 7. Native Document Adapter
+
+### 7.1 直接映射
+
+```text
+Block CST  → BlockRecord / 子块关系 / TableData / 原生组件模型
+Inline CST → InlineTextTree fragments / InlineStyle / Link / Image / Math
+References → 共享 link/image/footnote registries
+```
+
+适配器禁止调用另一个 inline Markdown parser 重新分析已经理解的文本。GPUI 只消费适配后的模型和呈现 projection。
+
+### 7.2 映射责任
+
+Adapter 负责：
+
+- 建立稳定 Block UUID 与父子关系；
+- 生成 clean inline content 和样式；
+- 保留投影所需的 delimiter/source 映射；
+- 将表格 cell 内容与可序列化 TableData 关联；
+- 把资源引用和 registry 分发给普通块与 table cells；
+- 在无法安全表达时选择 Raw fallback。
+
+DocumentTree 负责后续所有结构变更。Adapter 不得在构建完成后绕过 DocumentTree 修改树。
+
+### 7.3 Raw fallback 粒度
+
+当结构无法稳定编辑或 canonical serialize 时，选择最小的完整安全范围。复杂 list 可能需要回退整个 list root，单个危险 inline 不应无故回退整篇文档。
+
+预检应是带上下文的 DFS，避免每个节点重复扫描整个 subtree。fallback 原因可以进入内部分析日志，但不自动成为用户可见语法错误。
+
+## 8. 序列化与 Source Mapping
+
+### 8.1 两种保存语义
+
+- Source Buffer 在源码模式逐字保存。
+- DocumentTree 在渲染模式生成 canonical Markdown。
+
+Canonical 的目标是明确、稳定、语义等价，不是所有输入都 byte-identical。Raw fallback 的范围则必须按保真契约保存。
+
+### 8.2 映射必须随序列化生成
+
+目标接口应让 serializer 同时输出：
+
+```text
+CanonicalDocument
+- markdown text
+- block/inline ↔ canonical source ranges
+- structural prefix/fence/indent/table mappings
+- root separator mappings
+```
+
+不得让 `source_mapping.rs` 与 serializer 分别实现一套格式规则。前缀、缩进、fence、table 和 root separator 都是映射的一部分。
+
+### 8.3 投影映射
+
+Native Adapter/Projection 还需提供：
+
+```text
+Original source span
+    ↔ canonical source range（经过原生序列化后）
+    ↔ clean display range
+    ↔ projected display range
+```
+
+不是每个原始字符都能在 canonical 文档中一一对应；无法一一映射时，应映射到拥有它的块/节点范围，而不是伪造精确位置。
+
+## 9. Source Analysis Adapter
+
+Source Analysis Adapter 将 SyntaxDocument 转为字面 source buffer 上的 overlay：
+
+- TextRun color/style；
+- token-aware hover；
+- 引用和脚注目标；
+- 精确 diagnostics；
+- 可序列化 JSON。
+
+它不得重建显示文本。所有 decoration 使用原始 source span；只有进入临时投影时才经过显式显示映射。
+
+## 10. 诊断模型
+
+目标诊断至少包含：
+
+```text
+Diagnostic
+- stable code
+- severity
+- original UTF-8 SourceSpan
+- owning SyntaxNode/Block identity
+- message
+- optional suggestion
+```
+
+规则：
+
+- 诊断由最小相关块持有，避免级联满屏错误。
+- 标准合法 unmatched delimiter 不自动成为标准错误。
+- Pica 扩展可以提供严格 Warning/Error，但不能改变 CommonMark CST。
+- Raw fallback 是保真策略，不等于 malformed syntax。
+- WYSIWYG 默认显示摘要；编辑和源码状态显示映射后的精确范围。
+
+## 11. 缓存与增量分析
+
+### 阶段一：全量正确性
+
+每次 source revision 全量分析，缓存完整 SyntaxDocument。绘制、滚动和 hover 只读缓存，不重新 parse。
+
+### 阶段二：局部失效
+
+根据编辑范围和 open-container 影响确定最小重分析范围。以下内容可能要求扩大范围：
+
+- paragraph/list continuation；
+- fence 开闭；
+- link reference definition；
+- footnote 或其他文档级 registry；
+- 影响后续 delimiter 的 inline 变化。
+
+### 阶段三：存储优化
+
+有 benchmark 证据后才考虑合并连续 Text token、arena、紧凑索引和增量复用子树。所有优化继续满足 token/source 无损和官方语义回归。
+
+## 12. 与导出的关系
+
+编辑器产品渲染始终是：
+
+```text
+SyntaxDocument → Native Adapter → DocumentTree → Block Presentation → GPUI
+```
+
+测试语义对照是：
+
+```text
+同一份 CommonMark CST → 测试 HTML renderer → 官方 spec 对照
+```
+
+HTML/PDF/Pandoc 是独立输出后端，从保存用 Markdown 和资源上下文工作。它们可以具有不同排版方式，但不得形成与编辑器互相矛盾的语法支持策略；新增或修改语法时必须同步定义导出行为。
+
+Pandoc 只承担额外格式转换，不进入统一语法前端或 GPUI 核心依赖。
+
+## 13. 最终测试矩阵
+
+### Lexer
+
+- 任意输入按 span 精确重建；
+- Unicode scalar、emoji、组合字符、CRLF、Tab、空白行；
+- 空文件、无最终换行和非法候选标记。
+
+### CommonMark/GFM/Pica
+
+- CommonMark 官方 652 个案例；
+- 每个 GFM/Pica 扩展的独立正反向案例；
+- 扩展开关不改变标准语义；
+- 未匹配 delimiter 的合法文本行为。
+
+### Native Document
+
+- CST 直接生成块和行内属性，无二次 inline parse；
+- UUID 唯一、父子链接一致、DFS 可达；
+- table cells 与 TableData 同步；
+- registry 在普通块和 cell 中一致；
+- fallback 不丢源码且范围最小。
+
+### Canonical 与坐标
+
+- Native → serialize → reparse 无未解释的实质语义差异；
+- prefix、indent、fence、table、separator 映射正确；
+- 中文、IME、跨块 selection 和 undo/redo 使用正确坐标；
+- projected range 不与 original/canonical range 混用。
+
+### 呈现与诊断
+
+- 一个 malformed block 不级联污染兄弟块；
+- Raw fallback 和合法文本无伪诊断；
+- 摘要在 WYSIWYG 克制显示，编辑/source 模式范围准确；
+- 投影和 disclosure 不 dirty 文档，只使对应视觉行失效。
+
+### 性能
+
+- repaint、滚动和 hover 不重复全文 parse；
+- 大文档无需全文挂载即可建立滚动几何；
+- 引用变化和容器边界变化的局部失效经过正确性测试；
+- 优化前后运行同一完整测试矩阵。
+
+## 14. 完成标准
+
+统一语法前端只有在以下条件同时成立时才视为完成：
+
+> **生产 Native Document、源码高亮、块级诊断和编辑映射都由同一 SyntaxDocument 驱动；CommonMark/GFM/Pica 语义明确，Raw fallback 保真，canonical round trip 和真实编辑交互全部通过。**
+
+仅实现 Lexer、仅通过 CommonMark 652 例、仅完成 Native Adapter 或仅让 GPUI 显示出内容，都不等于这套架构完成。
+
+## 附录：当前实施位置（非目标设计）
+
+当前已有 lossless lexer、CommonMark 0.31.2 CST、官方 652/652 测试语义基线和可生成原生块森林的 Native Adapter。Native Adapter 仍限于测试内部；生产导入、高亮和诊断尚在迁移过程中。
+
+当前 canonical 基线的 622 个 byte-identical 案例、30 个最终换行差异和 shadow 结构一致数量只用于定位实现差异，不是目标完成度评分。实际迁移工作必须按第 13 节的生产编辑矩阵验收，而不是继续堆叠孤立 parser 功能。

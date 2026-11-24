@@ -10,10 +10,10 @@ Rust 1.92 or newer is required, along with the platform-native dependencies need
 
 ## Documentation
 
-- `docs/README.md` is the documentation index and separates production behavior from experimental work.
-- `docs/architecture.zh-CN.md` documents ownership, presentation, measurement, coordinates, and diagnostics.
-- `docs/markdown-frontend.zh-CN.md` documents the CommonMark frontend and production migration gates.
-- `CONTRIBUTING.md` contains the collaboration workflow, verification commands, known failures, and change checklist. Update the relevant document whenever these contracts change.
+- `docs/README.md` is the target-design documentation index; current implementation differences are appendices, not the architectural goal.
+- `docs/architecture.zh-CN.md` defines the final native editor architecture: unified syntax data, native documents, block projections, measurement, coordinates, and diagnostics.
+- `docs/markdown-frontend.zh-CN.md` defines the final lossless lexer, layered parser, CST, native adapter, raw fallback, and source-analysis contracts.
+- `CONTRIBUTING.md` contains the collaboration workflow, current verification commands, known failures, and change checklist. Keep target design separate from temporary implementation status.
 
 ## Common commands
 

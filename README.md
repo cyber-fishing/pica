@@ -4,10 +4,10 @@ Pica 是一个使用 Rust 2024 与 GPUI 构建的原生 Markdown 桌面编辑器
 
 ## 文档与协作
 
-- [技术文档索引](docs/README.md)：当前能力、实验能力和文档维护规则。
-- [系统架构](docs/architecture.zh-CN.md)：文档所有权、块呈现、测量、坐标和诊断。
-- [Markdown 前端路线](docs/markdown-frontend.zh-CN.md)：CommonMark CST、Native Adapter 与生产迁移门禁。
-- [协作与开发指南](CONTRIBUTING.md)：环境、分支、测试、改动检查和 PR 要求。
+- [技术设计索引](docs/README.md)：最终目标架构及文档维护规则。
+- [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)：统一语法信息、Native Document、Block 投影、测量、坐标和诊断。
+- [Markdown 统一语法前端技术设计](docs/markdown-frontend.zh-CN.md)：lossless lexer、分层 Parser、CST、Native Adapter 与 Raw fallback。
+- [协作与开发指南](CONTRIBUTING.md)：环境、分支、当前测试、已知失败和 PR 要求。
 
 生产 Markdown 导入目前仍使用 `src/editor/document.rs`；CommonMark Native Adapter 尚未接管生产路径。
 
