@@ -1,5 +1,6 @@
 //! `pica://workspace/tree`.
 
+use pica_workspace::WorkspaceSession;
 use serde_json::json;
 
 use super::{Resource, ResourceContext, ResourceError};
@@ -29,7 +30,7 @@ impl Resource for WorkspaceTree {
         "application/json"
     }
 
-    fn matches(&self, uri: &str) -> bool {
+    fn matches(&self, _workspace: &WorkspaceSession, uri: &str) -> bool {
         uri == URI
     }
 

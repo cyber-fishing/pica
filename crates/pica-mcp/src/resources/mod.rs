@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::server::WriteMode;
 
 mod doc;
+mod doc_outline;
 mod workspace_info;
 mod workspace_tree;
 
@@ -37,8 +38,9 @@ pub(crate) trait Resource {
     fn description(&self) -> &'static str;
     /// The MIME type of the contents.
     fn mime_type(&self) -> &'static str;
-    /// Whether this resource serves `uri`.
-    fn matches(&self, uri: &str) -> bool;
+    /// Whether this resource serves `uri`. The workspace is readable because
+    /// some URIs are ambiguous until it says what exists.
+    fn matches(&self, workspace: &WorkspaceSession, uri: &str) -> bool;
     /// The text behind `uri`.
     fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError>;
 
@@ -63,6 +65,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Resource>> {
     vec![
         Box::new(workspace_info::WorkspaceInfo),
         Box::new(workspace_tree::WorkspaceTree),
+        Box::new(doc_outline::DocOutline),
         Box::new(doc::Doc),
     ]
 }

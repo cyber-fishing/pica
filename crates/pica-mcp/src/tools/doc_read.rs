@@ -1,4 +1,5 @@
-//! `doc_read`: the in-memory text of a document, whole or by line range.
+//! `doc_read`: the in-memory text of a document, whole, by line range or by
+//! heading section.
 
 use std::ops::Range;
 
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::sections::locate;
 
 pub(super) struct DocRead;
 
@@ -16,6 +18,7 @@ pub(super) struct DocRead;
 struct Args {
     path: String,
     line_range: Option<LineRange>,
+    section_slug: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +37,9 @@ impl Tool for DocRead {
         "Read a document's current text with its revision. Pass the revision back as \
          expected_revision when editing. line_range is 1-based and inclusive; the end is \
          clamped to the document and a start past the end returns empty text. The returned \
-         byte range is the slice of the document that text covers."
+         byte range is the slice of the document that text covers. Alternatively pass \
+         section_slug (from doc_outline) to read one heading section; it cannot be combined \
+         with line_range, and an unknown slug fails with SECTION_NOT_FOUND."
     }
 
     fn input_schema(&self) -> Value {
@@ -50,6 +55,7 @@ impl Tool for DocRead {
                     "required": ["start", "end"],
                     "additionalProperties": false,
                 },
+                "section_slug": { "type": "string", "description": "A slug from doc_outline." },
             }),
             &["path"],
         )
@@ -61,6 +67,11 @@ impl Tool for DocRead {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
+        if args.line_range.is_some() && args.section_slug.is_some() {
+            return Err(ToolError::InvalidParams(
+                "section_slug and line_range are mutually exclusive".to_owned(),
+            ));
+        }
         if let Some(range) = &args.line_range {
             if range.start == 0 || range.end == 0 {
                 return Err(ToolError::InvalidParams("lines are 1-based".to_owned()));
@@ -80,9 +91,10 @@ impl Tool for DocRead {
             .document(id)
             .ok_or_else(|| ToolFailure::new(ErrorCode::Internal, "an open document vanished"))?;
         let text = document.text();
-        let range = match &args.line_range {
-            None => BufferOffset::ZERO..text.end(),
-            Some(lines) => line_bytes(text, lines),
+        let range = match (&args.section_slug, &args.line_range) {
+            (Some(slug), _) => locate(document, slug)?.range,
+            (None, None) => BufferOffset::ZERO..text.end(),
+            (None, Some(lines)) => line_bytes(text, lines),
         };
         Ok(json!({
             "path": path.as_str(),
