@@ -11,6 +11,7 @@ Pica 采用 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`
 - [Markdown 统一增量语法前端技术设计](docs/markdown-frontend.zh-CN.md)：Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内 CST、Heading Slug、Frontmatter、`ReferenceIndex`、诊断引擎与增量同构 Fuzz 验收标准。
 - [工作区与内置 MCP Server（AI-Native）技术设计](docs/mcp-server.zh-CN.md)：文件夹工作区、侧边栏文件树、全局跨文件搜索、双链索引、`DocumentRegistry`，以及内置 `pica-mcp` Server 的 Live-Attached/Headless 双模式、CST 级工具、乐观锁与审阅流。
 - [协作与开发指南](CONTRIBUTING.md)：分支规范、Workspace 边界约束、验收矩阵与 PR 要求。
+- [托管资源与优雅降级设计提案](docs/managed-assets.zh-CN.md)（**Proposed / 待验证**）：Pica 托管 `AssetStore`、`pica://asset`、可选 HTTPS 图床、Git/协作分工及 Pandoc 导出降级；不代表相关格式或 API 已冻结。
 
 ## 目标 Workspace 结构
 
