@@ -57,10 +57,11 @@ impl WorkbenchView {
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         let model = open.model.clone();
         let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
-        if !open.editors.contains_key(&doc) {
+        let pane = open.active_pane;
+        if !open.panes[pane].editors.contains_key(&doc) {
             self.attach_editor(doc, window, cx)?;
         }
-        self.activate(doc, window, cx);
+        self.activate_in_pane(pane, doc, window, cx);
         if let Some(range) = selection {
             self.select_in_active(range, window, cx);
         }
@@ -83,16 +84,100 @@ impl WorkbenchView {
         self.open_file(&path, None, window, cx)
     }
 
-    /// Makes `doc` the active tab and points the panels at it.
+    /// Makes `doc` active, preferring its tab in the current pane.
     pub fn activate(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let pane = if open.active().editors.contains_key(&doc) {
+            open.active_pane
+        } else if let Some(pane) = open
+            .panes
+            .iter()
+            .position(|pane| pane.editors.contains_key(&doc))
+        {
+            pane
+        } else {
+            return;
+        };
+        self.activate_in_pane(pane, doc, window, cx);
+    }
+
+    /// Makes one pane and its document active.
+    pub fn activate_in_pane(
+        &mut self,
+        pane: usize,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if !open.editors.contains_key(&doc) {
+        if !open
+            .panes
+            .get(pane)
+            .is_some_and(|pane| pane.editors.contains_key(&doc))
+        {
             return;
         }
-        open.tabs.open(doc);
+        open.active_pane = pane;
+        open.active_mut().tabs.open(doc);
         self.retarget(window, cx);
+    }
+
+    /// Focuses a pane without changing its active document.
+    pub fn focus_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if pane >= open.panes.len() {
+            return;
+        }
+        open.active_pane = pane;
+        self.retarget(window, cx);
+        if self.active_editor().is_none() {
+            window.focus(&self.focus_handle);
+        }
+    }
+
+    /// Opens the active document in a second horizontal pane. Both editors
+    /// share the document session but keep independent pane-local state.
+    pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_document() else {
+            return;
+        };
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.panes.len() >= 2 {
+            let next = (open.active_pane + 1) % open.panes.len();
+            self.focus_pane(next, window, cx);
+            return;
+        }
+        let pane = open.active_pane + 1;
+        open.panes.insert(pane, super::EditorPane::new());
+        open.active_pane = pane;
+        if let Err(error) = self.attach_editor_in(pane, doc, window, cx) {
+            if let Some(open) = self.open.as_mut() {
+                open.panes.remove(pane);
+                open.active_pane = pane.saturating_sub(1);
+            }
+            self.report(format!("Cannot split the editor: {error}"), cx);
+            return;
+        }
+        self.activate_in_pane(pane, doc, window, cx);
+    }
+
+    /// Moves keyboard focus to the other horizontal pane.
+    pub fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        if open.panes.len() > 1 {
+            let next = (open.active_pane + 1) % open.panes.len();
+            self.focus_pane(next, window, cx);
+        }
     }
 
     /// Points the panels, the find bar and the status bar at the active tab
@@ -110,8 +195,8 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let active = open.tabs.active();
-        let editor = active.and_then(|doc| open.editors.get(&doc)).cloned();
+        let active = open.active_document();
+        let editor = open.active_editor().cloned();
         open.files
             .update(cx, |files, cx| files.set_active(active, cx));
         open.outline
@@ -149,7 +234,7 @@ impl WorkbenchView {
         if self
             .open
             .as_mut()
-            .and_then(|open| open.tabs.activate_next())
+            .and_then(|open| open.active_mut().tabs.activate_next())
             .is_some()
         {
             self.retarget(window, cx);
@@ -161,7 +246,7 @@ impl WorkbenchView {
         if self
             .open
             .as_mut()
-            .and_then(|open| open.tabs.activate_previous())
+            .and_then(|open| open.active_mut().tabs.activate_previous())
             .is_some()
         {
             self.retarget(window, cx);
@@ -186,7 +271,7 @@ impl WorkbenchView {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if open.tabs.active().is_none() {
+        if open.active_document().is_none() {
             return;
         }
         open.find_visible = true;
@@ -220,19 +305,53 @@ impl WorkbenchView {
             return Vec::new();
         };
         let model = open.model.read(cx);
-        open.tabs
-            .tabs()
-            .iter()
-            .filter(|&&doc| model.document(doc).is_some_and(|d| d.is_dirty()))
-            .filter_map(|&doc| {
+        open.documents()
+            .into_iter()
+            .filter(|&doc| model.document(doc).is_some_and(|d| d.is_dirty()))
+            .filter_map(|doc| {
                 let name = model.session().document_path(doc)?.file_name().to_owned();
                 Some((doc, name))
             })
             .collect()
     }
 
-    /// Closes a tab, asking first when it has unsaved edits.
+    /// Closes a tab, asking first when closing its last view would lose
+    /// unsaved edits. Closing one of two views of the same document needs no
+    /// prompt because the shared buffer stays open in the other pane.
     pub fn close_tab(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.tab_pane(doc) else {
+            return;
+        };
+        self.close_tab_in_pane(pane, doc, window, cx);
+    }
+
+    pub(crate) fn close_tab_in_pane(
+        &mut self,
+        pane: usize,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if !open
+            .panes
+            .get(pane)
+            .is_some_and(|pane| pane.tabs.contains(doc))
+        {
+            return;
+        }
+        open.active_pane = pane;
+        let shared = open
+            .panes
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != pane && other.tabs.contains(doc));
+        if shared {
+            self.close_tab_now(doc, window, cx);
+            return;
+        }
         let Some((_, name)) = self
             .dirty_documents(cx)
             .into_iter()
@@ -251,8 +370,10 @@ impl WorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else { return };
             this.update_in(cx, |this, window, cx| match choice {
-                0 if this.save(doc, window, cx) => this.close_tab_now(doc, window, cx),
-                1 => this.close_tab_now(doc, window, cx),
+                0 if this.save(doc, window, cx) => {
+                    this.close_tab_in_pane_now(pane, doc, window, cx)
+                }
+                1 => this.close_tab_in_pane_now(pane, doc, window, cx),
                 _ => {}
             })
             .ok();
@@ -267,26 +388,152 @@ impl WorkbenchView {
         }
     }
 
-    /// Closes a tab and its document, discarding unsaved edits.
-    pub fn close_tab_now(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the active horizontal pane. Dirty documents with no view in the
+    /// remaining pane are protected by the same save/discard prompt.
+    pub fn close_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        if open.panes.len() == 1 {
+            return;
+        }
+        let pane = open.active_pane;
+        self.close_pane(pane, window, cx);
+    }
+
+    pub(crate) fn close_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if !open.tabs.contains(doc) {
+        if open.panes.len() <= 1 || pane >= open.panes.len() {
             return;
         }
-        open.tabs.close(doc);
+        open.active_pane = pane;
+        let unique: Vec<DocumentId> = open.panes[pane]
+            .tabs
+            .tabs()
+            .iter()
+            .copied()
+            .filter(|doc| {
+                open.panes
+                    .iter()
+                    .enumerate()
+                    .all(|(index, other)| index == pane || !other.tabs.contains(*doc))
+            })
+            .collect();
+        let dirty: Vec<(DocumentId, String)> = self
+            .dirty_documents(cx)
+            .into_iter()
+            .filter(|(doc, _)| unique.contains(doc))
+            .collect();
+        if dirty.is_empty() {
+            self.close_pane_now(pane, window, cx);
+            return;
+        }
+        let names = dirty
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let documents: Vec<DocumentId> = dirty.into_iter().map(|(doc, _)| doc).collect();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "You have unsaved changes",
+            Some(&names),
+            &["Save All", "Discard", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            this.update_in(cx, |this, window, cx| match choice {
+                0 => {
+                    let mut saved = true;
+                    for doc in documents {
+                        saved = this.save(doc, window, cx) && saved;
+                    }
+                    if saved {
+                        this.close_pane_now(pane, window, cx);
+                    }
+                }
+                1 => this.close_pane_now(pane, window, cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_pane_now(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.panes.len() <= 1 || pane >= open.panes.len() {
+            return;
+        }
+        let removed = open.panes.remove(pane);
+        open.active_pane = if open.active_pane > pane {
+            open.active_pane - 1
+        } else {
+            open.active_pane.min(open.panes.len() - 1)
+        };
+        let model = open.model.clone();
+        for doc in removed.tabs.tabs() {
+            if !open.contains_document(*doc) {
+                model.update(cx, |model, cx| {
+                    model.session_mut().close_document(*doc);
+                    cx.notify();
+                });
+            }
+        }
         self.retarget(window, cx);
-        if let Some(open) = self.open.as_mut() {
-            open.editors.remove(&doc);
-            open.editor_events.remove(&doc);
+    }
+
+    /// Closes a tab and, when no other pane shows it, its document.
+    pub fn close_tab_now(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.tab_pane(doc) else {
+            return;
+        };
+        self.close_tab_in_pane_now(pane, doc, window, cx);
+    }
+
+    fn close_tab_in_pane_now(
+        &mut self,
+        pane: usize,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let Some(target) = open.panes.get_mut(pane) else {
+            return;
+        };
+        if !target.tabs.contains(doc) {
+            return;
+        }
+        target.tabs.close(doc);
+        target.editors.remove(&doc);
+        target.editor_events.remove(&doc);
+        let still_open = open.contains_document(doc);
+        if !still_open {
             let model = open.model.clone();
             model.update(cx, |model, cx| {
                 model.session_mut().close_document(doc);
                 cx.notify();
             });
         }
+        self.retarget(window, cx);
         cx.notify();
+    }
+
+    fn tab_pane(&self, doc: DocumentId) -> Option<usize> {
+        let open = self.open.as_ref()?;
+        if open.active().tabs.contains(doc) {
+            Some(open.active_pane)
+        } else {
+            open.panes.iter().position(|pane| pane.tabs.contains(doc))
+        }
     }
 
     /// Runs `then` once no document has unsaved edits: immediately when none

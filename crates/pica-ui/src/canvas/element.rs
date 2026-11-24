@@ -9,6 +9,7 @@ use gpui::{
 };
 use pica_buffer::BufferOffset;
 use pica_editor::ScrollbarMetrics;
+use pica_markdown::DiagnosticSeverity;
 
 use crate::canvas::geometry::Rect;
 use crate::canvas::layout::BlockLayout;
@@ -88,6 +89,13 @@ impl ScrollbarGeometry {
     }
 }
 
+/// One visible diagnostic segment. Multi-line spans produce one per row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DiagnosticUnderline {
+    pub rect: Rect,
+    pub severity: DiagnosticSeverity,
+}
+
 /// Everything painting and hit-testing need for one frame. Rectangles are
 /// relative to the canvas bounds.
 pub struct PreparedFrame {
@@ -105,6 +113,8 @@ pub struct PreparedFrame {
     pub blocks: Vec<PlacedBlock>,
     /// Selection rectangles.
     pub selections: Vec<Rect>,
+    /// Wavy source underlines for visible diagnostics.
+    pub(crate) diagnostics: Vec<DiagnosticUnderline>,
     /// IME composition rectangles, underlined when painted.
     pub marked: Vec<Rect>,
     /// Caret rectangles, one per selection.

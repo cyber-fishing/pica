@@ -191,8 +191,7 @@ impl WorkbenchView {
         };
         let model = open.model.read(cx);
         let current = open
-            .tabs
-            .active()
+            .active_document()
             .and_then(|doc| model.session().document_path(doc));
         match link_action(destination, current, model.session()) {
             LinkAction::OpenUrl(url) => cx.open_url(&url),
@@ -223,8 +222,7 @@ impl WorkbenchView {
             return;
         };
         let target: Option<Option<BufferOffset>> = open
-            .tabs
-            .active()
+            .active_document()
             .and_then(|doc| open.model.read(cx).document(doc))
             .map(|document| {
                 let items = pica_markdown::outline(document.syntax(), document.text());

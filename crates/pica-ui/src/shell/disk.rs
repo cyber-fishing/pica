@@ -41,7 +41,7 @@ impl WorkbenchView {
         };
         let files = open.files.clone();
         let mut notices = Vec::new();
-        for doc in open.tabs.tabs().to_vec() {
+        for doc in open.documents() {
             let name = self.file_name(doc, cx);
             let notice = match self.reconcile(doc, window, cx) {
                 Reconciled::Unchanged => continue,
@@ -128,11 +128,20 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.attach_editor(new, window, cx).is_err() {
-            return;
-        }
-        if let Some(open) = self.open.as_mut() {
-            open.tabs.replace(old, new);
+        let targets: Vec<usize> = self.open.as_ref().map_or_else(Vec::new, |open| {
+            open.panes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, pane)| pane.tabs.contains(old).then_some(index))
+                .collect()
+        });
+        for pane in targets {
+            if self.attach_editor_in(pane, new, window, cx).is_err() {
+                return;
+            }
+            if let Some(open) = self.open.as_mut() {
+                open.panes[pane].tabs.replace(old, new);
+            }
         }
         self.retarget_panels(cx);
         if let (true, Some(editor)) = (focused, self.editor(new)) {

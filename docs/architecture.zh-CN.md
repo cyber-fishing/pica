@@ -515,6 +515,8 @@ pica/
 
 固定 Buffer/Markdown 基准已经落地。2026-11-25 的本机复测中，10 MiB 单键增量 reparse 为 898.07 µs，达到 `<1 ms`；但富 Markdown retained Green CST 为 22.223 B/source-byte，**内存预算未达到**，不得以缩小统计口径记为通过。完整环境、统计范围和其他语料见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
 
+M4 已建立 GPUI test host 上的 100k 行 Live/Source/双 Pane 固定验收：本次模式往返、双向滚动、混合分屏、resize 和 caret-only prepare 均通过各自预算；但打开命令为 680.570 ms、打开加首帧为 845.564 ms，**首屏 `<100 ms` 仍未达到**。该语料不是 10 MiB，块内也只完成可见行 paint 虚拟化，尚未完成全部离屏行 lazy shaping。命令、统计边界与逐项结果见 [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)。
+
 **可观测性与防回归基线**：
 
 - 内置零外发、可开关的本地 `tracing` 性能探针与开发者帧耗时统计；

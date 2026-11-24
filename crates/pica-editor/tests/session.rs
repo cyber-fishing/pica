@@ -306,6 +306,60 @@ fn no_op_commit_reports_no_edit_and_keeps_the_revision() {
 }
 
 #[test]
+fn a_split_clones_view_state_without_aliasing_future_changes() {
+    let mut s = session(DOC);
+    let left = s.attach_pane();
+    s.pane_mut(left)
+        .unwrap()
+        .set_selections(SelectionSet::caret(offset(20)));
+    s.pane_mut(left)
+        .unwrap()
+        .set_projection(ProjectionPolicy::RawSource);
+    s.pane_mut(left).unwrap().set_scroll_anchor(ScrollAnchor {
+        offset: offset(20),
+        viewport_offset_y: Pixels::new(-12.0),
+    });
+    s.pane_mut(left)
+        .unwrap()
+        .set_block_measured(0, Pixels::new(77.0), 4);
+
+    let right = s.attach_pane_from(left).unwrap();
+    assert_ne!(left, right);
+    assert_eq!(
+        s.pane(right).unwrap().projection(),
+        ProjectionPolicy::RawSource
+    );
+    assert_eq!(
+        s.pane(right).unwrap().selections(),
+        s.pane(left).unwrap().selections()
+    );
+    assert_eq!(
+        s.pane(right).unwrap().scroll_anchor(),
+        s.pane(left).unwrap().scroll_anchor()
+    );
+    assert_eq!(
+        s.pane(right).unwrap().heights().get(0).unwrap().height,
+        Pixels::new(77.0)
+    );
+
+    s.pane_mut(right)
+        .unwrap()
+        .set_selections(SelectionSet::caret(offset(2)));
+    s.pane_mut(right)
+        .unwrap()
+        .set_projection(ProjectionPolicy::LiveWysiwyg);
+    assert_eq!(
+        s.pane(left).unwrap().selections().primary().head,
+        offset(20)
+    );
+    assert_eq!(
+        s.pane(left).unwrap().projection(),
+        ProjectionPolicy::RawSource
+    );
+    assert_consistent(&s);
+}
+
+#[test]
 fn estimator_change_reestimates_only_unmeasured_blocks() {
     let mut s = session(DOC);
     let pane = s.attach_pane();
@@ -322,6 +376,28 @@ fn estimator_change_reestimates_only_unmeasured_blocks() {
     assert!(heights.get(1).unwrap().height > before);
     assert_eq!(s.height_estimator().line_height, Pixels::new(50.0));
     assert_consistent(&s);
+}
+
+#[test]
+fn an_unchanged_estimator_does_not_rebuild_or_restale_heights() {
+    let mut s = session(DOC);
+    let pane = s.attach_pane();
+    let estimator = s.height_estimator();
+    s.pane_mut(pane)
+        .unwrap()
+        .set_block_measured(0, Pixels::new(77.0), 1);
+    s.pane_mut(pane).unwrap().mark_heights_stale_except(2);
+    assert_eq!(
+        s.pane(pane).unwrap().heights().get(0).unwrap().state,
+        HeightState::Stale
+    );
+
+    s.set_height_estimator(estimator);
+
+    let height = s.pane(pane).unwrap().heights().get(0).unwrap();
+    assert_eq!(height.height, Pixels::new(77.0));
+    assert_eq!(height.state, HeightState::Stale);
+    assert_eq!(height.width_epoch, 1);
 }
 
 #[test]
