@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use pica_editor::DocumentSession;
 use pica_markdown::{DiagnosticSet, DialectFlags, LintConfig, diagnostics_with_lints};
 
-use crate::disk::{Fingerprint, read_with_metadata};
+use crate::disk::{Fingerprint, read_regular};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 pub use crate::registry::DocumentId;
@@ -245,8 +245,7 @@ impl WorkspaceSession {
         if let Some(open) = self.registry.lookup(&canonical, id) {
             return Ok(open);
         }
-        let (bytes, metadata) = read_with_metadata(&canonical)
-            .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        let (bytes, metadata) = read_regular(&canonical, &shown(path))?;
         let session =
             DocumentSession::from_bytes(&bytes, self.config.dialect).map_err(|source| {
                 WorkspaceError::Decode {
