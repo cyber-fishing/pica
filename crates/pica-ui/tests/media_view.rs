@@ -216,3 +216,70 @@ fn an_image_finishing_in_source_mode_is_not_restored_as_a_placeholder(cx: &mut T
         "the decoded image is laid out: {ready} vs placeholder {placeholder}"
     );
 }
+
+/// A replaced image is reloaded: after 40×20 becomes 40×120 and the block
+/// is laid out again, the height follows the new pixels, not the cached
+/// ones (#57).
+#[gpui::test]
+fn replacing_the_file_behind_an_image_updates_its_height(cx: &mut TestAppContext) {
+    let text = "intro\n\n![diagram](pic.png)\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture(cx, text, Some(("pic.png", 40, 20)));
+    caret_at(&fx, cx, 0);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let before = block_height(&fx, cx, at);
+    assert!((before - 20.0 - Theme::light().block_spacing).abs() < 0.5);
+
+    let path = fx._dir.path().join("pic.png");
+    let pixels = image::ImageBuffer::from_pixel(40, 120, image::Rgba([200, 30, 30, 255]));
+    image::DynamicImage::ImageRgba8(pixels)
+        .save(path)
+        .expect("replace");
+    // Force the block to be laid out again without changing its source.
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(at + 3)), cx);
+    });
+    cx.run_until_parked();
+    caret_at(&fx, cx, 0);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let after = block_height(&fx, cx, at);
+    assert!(
+        (after - 120.0 - Theme::light().block_spacing).abs() < 0.5,
+        "{after} should follow the 120px image (was {before})"
+    );
+}
+
+/// A missing image that later appears loads instead of keeping its failure
+/// (#57).
+#[gpui::test]
+fn an_image_created_after_a_failure_loads(cx: &mut TestAppContext) {
+    let text = "intro\n\n![diagram](later.png)\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture(cx, text, None);
+    caret_at(&fx, cx, 0);
+    cx.run_until_parked();
+    assert!(
+        bounds_x(&fx, cx, at + 3).is_some(),
+        "a missing image keeps its source"
+    );
+    let failed = block_height(&fx, cx, at);
+
+    let pixels = image::ImageBuffer::from_pixel(40, 60, image::Rgba([20, 80, 200, 255]));
+    image::DynamicImage::ImageRgba8(pixels)
+        .save(fx._dir.path().join("later.png"))
+        .expect("create");
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(at + 3)), cx);
+    });
+    cx.run_until_parked();
+    caret_at(&fx, cx, 0);
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let loaded = block_height(&fx, cx, at);
+    assert!(
+        (loaded - 60.0 - Theme::light().block_spacing).abs() < 0.5,
+        "{loaded} should follow the created image (was {failed})"
+    );
+}
