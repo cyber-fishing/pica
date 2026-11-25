@@ -14,6 +14,7 @@ mod nav;
 mod ops;
 mod view;
 
+pub(crate) use escape::escaped_pipe_around;
 pub use escape::{escape_cell_insert, escape_cell_text};
 pub use nav::{TableNavPolicy, TableNavigation};
 pub use ops::{TableError, TableOp, table_rewrite};

@@ -13,24 +13,49 @@ use pica_buffer::{Bias, BufferOffset, LineEnding, Rope, Selection, SelectionSet,
 use pica_markdown::{RedNode, SyntaxKind};
 
 use crate::syntax_query::{is_container, is_leaf_block, node_chain_at};
+use crate::table::escaped_pipe_around;
 use crate::{DocumentSession, PaneState};
 
 pub(crate) use segments::{Segment, SegmentKind, continuation_text, line_segments};
 
 /// Returns the selections of `pane` with every end moved to a grapheme
 /// cluster boundary, so edits built from them never split a cluster.
+///
+/// An end between the two bytes of an escaped pipe in a table cell (`\|`)
+/// moves out of it too: a caret before the backslash, a selection outwards
+/// so it covers both bytes. An edit never separates the escape from its
+/// pipe (#55).
 pub(crate) fn snapped_selections(session: &DocumentSession, pane: &PaneState) -> SelectionSet {
     let text = session.text();
-    let snap = |offset: BufferOffset| {
+    let syntax = session.syntax();
+    let snap = |offset: BufferOffset, outward: Bias| {
         let offset = text.clip_offset(offset, Bias::Left);
-        if text.is_grapheme_boundary(offset) {
+        let offset = if text.is_grapheme_boundary(offset) {
             offset
         } else {
             text.prev_grapheme_boundary(offset)
+        };
+        match (escaped_pipe_around(syntax, offset), outward) {
+            (Some(pipe), Bias::Right) => pipe.end,
+            (Some(pipe), Bias::Left) => pipe.start,
+            (None, _) => offset,
         }
     };
     let selections = pane.selections();
-    let map = |selection: &Selection| Selection::new(snap(selection.anchor), snap(selection.head));
+    let map = |selection: &Selection| {
+        if selection.is_empty() {
+            return Selection::caret(snap(selection.head, Bias::Left));
+        }
+        let (start, end) = (
+            snap(selection.start(), Bias::Left),
+            snap(selection.end(), Bias::Right),
+        );
+        if selection.is_reversed() {
+            Selection::new(end, start)
+        } else {
+            Selection::new(start, end)
+        }
+    };
     SelectionSet::new(
         map(&selections.primary()),
         selections

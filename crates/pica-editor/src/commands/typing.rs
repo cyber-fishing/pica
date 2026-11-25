@@ -79,13 +79,16 @@ pub fn delete_forward(session: &DocumentSession, pane: &PaneState) -> Option<Tra
 }
 
 /// Deletes the selections or the neighbouring cluster, as the plain
-/// backspace and delete do.
+/// backspace and delete do. An escaped pipe in a table cell (`\|`) goes as
+/// one unit, so the pipe is never left unescaped (#55).
 pub(crate) fn delete_plain(
     session: &DocumentSession,
     selections: &pica_buffer::SelectionSet,
     step: Step,
 ) -> Option<Transaction> {
-    let (edits, after, only_carets) = delete_each(session.text(), selections, step)?;
+    let (edits, after, only_carets) = delete_each(session.text(), selections, step, |at| {
+        crate::table::escaped_pipe_around(session.syntax(), at)
+    })?;
     let policy = if only_carets {
         UndoPolicy::Coalesce
     } else {

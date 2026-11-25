@@ -75,3 +75,32 @@ fn push_break(out: &mut String, initial_backslashes: usize) {
     }
     out.push_str("<br>");
 }
+
+/// The two bytes of an escaped pipe (`\|`) inside a table cell when `offset`
+/// falls between them, else `None`.
+///
+/// The backslash is what keeps the pipe cell content; an edit boundary
+/// between the two bytes would separate them, and the pipe left behind
+/// would split the cell (or, in the header row, end the table). Read from
+/// the CST: a pipe token inside a `TableCell` is always an escaped one, and
+/// the backslash token right before it is its escape.
+pub(crate) fn escaped_pipe_around(
+    syntax: &pica_markdown::SyntaxTree,
+    offset: pica_buffer::BufferOffset,
+) -> Option<std::ops::Range<pica_buffer::BufferOffset>> {
+    use pica_markdown::{SyntaxKind, TokenKind};
+    let start = pica_buffer::BufferOffset::new(offset.get().checked_sub(1)?);
+    let block = syntax.top_level_block_at(offset)?;
+    let pipe = block.token_at_offset(offset)?;
+    let backslash = block.token_at_offset(start)?;
+    let in_cell = pipe
+        .parent()
+        .ancestors()
+        .any(|node| node.kind() == SyntaxKind::TableCell);
+    (pipe.kind() == TokenKind::Pipe
+        && pipe.range().start == offset
+        && backslash.kind() == TokenKind::Backslash
+        && backslash.range() == (start..offset)
+        && in_cell)
+        .then(|| start..pipe.range().end)
+}
