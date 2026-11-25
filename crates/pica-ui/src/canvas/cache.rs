@@ -143,8 +143,27 @@ impl<V> BlockLayoutCache<V> {
 
     /// Drops the entries whose layout `stale` selects, so only those blocks
     /// are laid out again.
-    pub fn evict_where(&mut self, stale: impl Fn(&V) -> bool) {
+    /// Drops the entries `stale` accepts here and in `inactive` (the other
+    /// projection's cache). An async result that completes while the other
+    /// projection is on screen must not leave its placeholder there (#56).
+    pub fn evict_waiting(
+        &mut self,
+        inactive: Option<&mut BlockLayoutCache<V>>,
+        stale: impl Fn(&V) -> bool,
+    ) {
+        if let Some(inactive) = inactive {
+            inactive.evict_where(&stale);
+        }
+        self.evict_where(stale);
+    }
+
+    fn evict_where(&mut self, stale: impl Fn(&V) -> bool) {
         self.entries.retain(|_, entry| !stale(&entry.value));
+    }
+
+    /// Every cached value, for inspection by tests and eviction checks.
+    pub fn entries(&self) -> impl Iterator<Item = &V> {
+        self.entries.values().map(|entry| entry.value.as_ref())
     }
 
     /// Drops every entry.
@@ -277,7 +296,47 @@ mod tests {
         cache.get_or_insert_with(key(&b), || 2);
         assert_eq!(*cache.get_or_insert_checked(key(&a), |v| *v == 1, || 9), 1);
         assert_eq!(*cache.get_or_insert_checked(key(&a), |_| false, || 9), 9);
-        cache.evict_where(|v| *v == 2);
+        cache.evict_waiting(None, |v| *v == 2);
         assert_eq!(cache.len(), 1);
+    }
+
+    /// A completion while the other projection is on screen: the layout that
+    /// waited for it goes out of both caches, the unrelated one stays (#56).
+    #[test]
+    fn a_waiting_entry_is_dropped_from_the_active_and_the_inactive_cache() {
+        let (waiting, other) = (
+            green(
+                "# a
+",
+            ),
+            green(
+                "# b
+",
+            ),
+        );
+        let mut active = BlockLayoutCache::new();
+        let mut inactive = BlockLayoutCache::new();
+        active.begin_frame();
+        inactive.begin_frame();
+        inactive.get_or_insert_with(key(&waiting), || "waiting");
+        inactive.get_or_insert_with(key(&other), || "other");
+        active.get_or_insert_with(key(&waiting), || "waiting");
+        active.get_or_insert_with(key(&other), || "other");
+
+        active.evict_waiting(Some(&mut inactive), |v| *v == "waiting");
+        assert_eq!(inactive.len(), 1, "the inactive placeholder went");
+        assert_eq!(active.len(), 1);
+        assert_eq!(inactive.stats().misses, 2);
+        inactive.begin_frame();
+        assert_eq!(
+            *inactive.get_or_insert_with(key(&other), || "laid out again"),
+            "other",
+            "an unrelated block still hits the cache"
+        );
+        assert_eq!(inactive.stats().misses, 2);
+        assert_eq!(
+            *inactive.get_or_insert_with(key(&waiting), || "laid out again"),
+            "laid out again"
+        );
     }
 }

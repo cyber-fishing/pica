@@ -106,6 +106,11 @@ pub struct EditorView {
     inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     pub(crate) math: MathStore,
+    /// Test seam: keep async work queued instead of spawning it, so a test
+    /// decides when it completes.
+    pub(crate) hold_media_for_test: bool,
+    pub(crate) hold_math_for_test: bool,
+    pub(crate) hold_highlight_for_test: bool,
     pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
     pub(crate) diagnostics: DiagnosticSet,
@@ -237,6 +242,9 @@ impl EditorView {
             map_reveal: Vec::new(),
             inactive_map: None,
             inactive_cache: None,
+            hold_media_for_test: false,
+            hold_math_for_test: false,
+            hold_highlight_for_test: false,
             cache: BlockLayoutCache::new(),
             math: MathStore::new(),
             highlighting: HighlightStore::new(),
@@ -384,6 +392,34 @@ impl EditorView {
         self.map = Some(snapshot.map);
         self.dirty
             .remove(DirtyFlags::SELECTION | DirtyFlags::LAYOUT | DirtyFlags::THEME);
+    }
+
+    /// Test seam: hold back background work so a test completes it by hand.
+    #[doc(hidden)]
+    pub fn hold_async_for_test(&mut self, hold: bool) {
+        self.hold_media_for_test = hold;
+        self.hold_math_for_test = hold;
+        self.hold_highlight_for_test = hold;
+    }
+
+    /// Test seam: the cached layouts of the active and the inactive
+    /// projection that wait for an async result, as `(active, inactive)`
+    /// counts.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn waiting_layouts_for_test(&self) -> (usize, usize) {
+        let waiting = |layout: &crate::canvas::BlockLayout| {
+            layout.math.iter().any(|dep| dep.pending)
+                || layout.media.iter().any(|dep| dep.pending)
+                || layout.highlight.is_some()
+        };
+        let count = |cache: &crate::canvas::BlockLayoutCache<crate::canvas::BlockLayout>| {
+            cache.entries().filter(|layout| waiting(layout)).count()
+        };
+        (
+            count(&self.cache),
+            self.inactive_cache.as_ref().map_or(0, |(_, c)| count(c)),
+        )
     }
 
     /// Replaces the selections; they must be valid for the document text.

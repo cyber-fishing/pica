@@ -35,6 +35,15 @@ fn fixture<'a>(
     markdown: &str,
     image: Option<(&str, u32, u32)>,
 ) -> (Fixture, &'a mut VisualTestContext) {
+    fixture_with_hold(cx, markdown, image, false)
+}
+
+fn fixture_with_hold<'a>(
+    cx: &'a mut TestAppContext,
+    markdown: &str,
+    image: Option<(&str, u32, u32)>,
+    hold: bool,
+) -> (Fixture, &'a mut VisualTestContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("doc.md"), markdown).expect("write sample");
     if let Some((name, width, height)) = image {
@@ -54,6 +63,7 @@ fn fixture<'a>(
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
         let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        opened.update(cx, |view, _| view.hold_async_for_test(hold));
         view = Some(opened.clone());
         Root(opened)
     });
@@ -150,4 +160,59 @@ fn source_mode_never_replaces_an_image(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(bounds_x(&fx, cx, at + 3).is_some());
+}
+
+/// Live → Source → the load finishes → Live: the placeholder must not come
+/// back from the inactive projection's cache (#56). The test holds the load
+/// back and completes it while Source is shown.
+#[gpui::test]
+fn an_image_finishing_in_source_mode_is_not_restored_as_a_placeholder(cx: &mut TestAppContext) {
+    let text = "intro\n\n![diagram](images/pic.png)\n\nlast\n";
+    let at = "intro\n\n".len();
+    let (fx, cx) = fixture_with_hold(cx, text, Some(("images/pic.png", 40, 20)), true);
+    cx.run_until_parked();
+    let pending = fx
+        .view
+        .read_with(cx, |view, _| view.take_pending_media_for_test());
+    assert_eq!(pending.len(), 1, "one load was queued");
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (1, 0),
+        "the Live layout is waiting"
+    );
+    let placeholder = block_height(&fx, cx, at);
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (0, 1),
+        "the pending Live layout is in the inactive cache"
+    );
+
+    let key = pending.into_iter().next().expect("key");
+    fx.view.update(cx, |view, cx| {
+        let outcome = pica_ui::media::load_for_test(&key);
+        view.complete_media_for_test(key, outcome, cx);
+    });
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (0, 0),
+        "the finished load dropped the inactive placeholder"
+    );
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    let ready = block_height(&fx, cx, at);
+    assert!(
+        (ready - 20.0).abs() < 30.0 && (ready - placeholder).abs() > 3.0,
+        "the decoded image is laid out: {ready} vs placeholder {placeholder}"
+    );
 }

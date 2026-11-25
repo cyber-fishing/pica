@@ -54,6 +54,15 @@ impl EditorView {
         committed
     }
 
+    /// Drops the cached layouts waiting on an async result from both the
+    /// active and the inactive projection cache. A result that completes
+    /// while the other projection is shown must not leave its placeholder
+    /// in the inactive cache, where nothing would ask for it again (#56).
+    pub(crate) fn evict_waiting(&mut self, stale: impl Fn(&crate::canvas::BlockLayout) -> bool) {
+        let inactive = self.inactive_cache.as_mut().map(|(_, cache)| cache);
+        self.cache.evict_waiting(inactive, stale);
+    }
+
     /// The bookkeeping shared by every text change made through this view.
     pub(crate) fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.goal_x = None;

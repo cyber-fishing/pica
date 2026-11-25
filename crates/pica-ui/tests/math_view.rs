@@ -33,6 +33,14 @@ struct Fixture {
 }
 
 fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut VisualTestContext) {
+    fixture_with_hold(cx, text, false)
+}
+
+fn fixture_with_hold<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    hold: bool,
+) -> (Fixture, &'a mut VisualTestContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("doc.md"), text).expect("write sample");
     let mut session =
@@ -44,6 +52,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
         let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        opened.update(cx, |view, _| view.hold_async_for_test(hold));
         view = Some(opened.clone());
         Root(opened)
     });
@@ -402,4 +411,57 @@ fn inline_math_works_in_callout_titles_and_bodies(cx: &mut TestAppContext) {
         let source = gap_at(&fx, cx, start);
         assert!((source - title_source).abs() < 0.01, "{source}");
     }
+}
+
+/// A formula whose render finishes while Raw Source is shown must not be
+/// restored as a placeholder when Live comes back (#56).
+#[gpui::test]
+fn a_formula_finishing_in_source_mode_is_not_restored_as_a_placeholder(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture_with_hold(cx, &format!("para\n\n{BLOCK}"), true);
+    let math_at = "para\n\n".len();
+    cx.run_until_parked();
+    let pending = fx
+        .view
+        .read_with(cx, |view, _| view.take_pending_math_for_test());
+    assert_eq!(pending.len(), 1, "one render was queued");
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (1, 0),
+        "the Live layout is waiting"
+    );
+    let placeholder = block_height(&fx, cx, math_at);
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (0, 1),
+        "the pending Live layout is in the inactive cache"
+    );
+
+    let key = pending.into_iter().next().expect("key");
+    fx.view.update(cx, |view, cx| {
+        let outcome = pica_ui::math::render_key(&key);
+        view.complete_math_for_test(key, outcome, cx);
+    });
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.waiting_layouts_for_test()),
+        (0, 0),
+        "the finished render dropped the inactive placeholder"
+    );
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    let typeset = block_height(&fx, cx, math_at);
+    assert!(
+        (typeset - placeholder).abs() > 3.0,
+        "the typeset formula is laid out: {typeset} vs placeholder {placeholder}"
+    );
 }
