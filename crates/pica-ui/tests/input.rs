@@ -613,3 +613,84 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     let a_caret = a.read_with(&cx_a, |view, cx| view.selections(cx).primary().head);
     assert_eq!(a_caret, off(1));
 }
+
+/// While an IME composition is active every delimiter its marked range
+/// touches stays visible, even when the IME's selected subrange is only the
+/// caret at the end of the composition (pinyin IMEs do this). Before the
+/// marked range joined the reveal set, `**` folded mid-composition and the
+/// text jumped left (#58).
+#[gpui::test]
+fn a_composition_keeps_its_delimiters_unfolded(cx: &mut TestAppContext) {
+    for crlf in [false, true] {
+        let original = if crlf {
+            "**粗**\r\n\r\n后面 🙂\r\n"
+        } else {
+            "**粗**\n\n后面 🙂\n"
+        };
+        let (fx, cx) = fixture(cx, original);
+        cx.run_until_parked();
+        // Caret in the other paragraph: the strong delimiters fold away.
+        set_selection(&fx, cx, original.len(), original.len());
+        let folded = spot(&fx, cx, 2);
+        assert!(folded.0 < 40.0, "{crlf}: `粗` starts at the text edge");
+
+        // Caret right after the closing `**`: its syntax is revealed.
+        set_selection(&fx, cx, 7, 7);
+        let revealed = spot(&fx, cx, 2);
+        assert!(revealed.0 > folded.0, "{crlf}: the delimiters are visible");
+
+        // Compose after the closing `**`; the IME puts its selection at the
+        // end of the marked text, not over the strong node.
+        fx.view.update_in(cx, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+        });
+        // UTF-16: `粗` is one unit, so the bytes 7..12 are the units 5..10.
+        let marked = fx
+            .view
+            .update_in(cx, |view, window, cx| view.marked_text_range(window, cx));
+        assert_eq!(marked, Some(5..10));
+        let marked = fx.view.read_with(cx, |view, cx| view.marked_range(cx));
+        assert_eq!(marked, Some(off(7)..off(12)));
+        assert_eq!(selection(&fx, cx).head, off(12));
+        let composing = spot(&fx, cx, 2);
+        assert_eq!(
+            composing.0, revealed.0,
+            "{crlf}: the delimiters stay unfolded during the composition"
+        );
+
+        // The composition grows and shrinks: still unfolded.
+        fx.view.update_in(cx, |view, window, cx| {
+            view.replace_and_mark_text_in_range(None, "zh", Some(2..2), window, cx);
+        });
+        assert_eq!(spot(&fx, cx, 2).0, revealed.0, "{crlf}: shrinking");
+
+        // Committing ends the composition; the caret is past `**` again.
+        fx.view.update_in(cx, |view, window, cx| {
+            view.replace_text_in_range(None, "中", window, cx);
+        });
+        assert!(text(&fx, cx).starts_with("**粗**中"));
+        // After the commit the caret sits at the end of 中, one grapheme
+        // away from the closing `**`: the reveal set no longer touches it.
+        assert_eq!(spot(&fx, cx, 2).0, folded.0, "{crlf}: committed");
+
+        // A caret elsewhere folds them again.
+        let end = text(&fx, cx).len();
+        set_selection(&fx, cx, end, end);
+        assert_eq!(spot(&fx, cx, 2).0, folded.0, "{crlf}: folded again");
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}
+
+/// Left edge and vertical middle of the caret at `offset`.
+fn spot(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> (f32, f32) {
+    fx.view.read_with(cx, |view, _| {
+        let bounds = view
+            .caret_bounds(BufferOffset::new(offset))
+            .expect("visible");
+        (
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0,
+        )
+    })
+}
