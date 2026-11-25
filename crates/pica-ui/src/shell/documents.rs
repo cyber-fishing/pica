@@ -758,12 +758,40 @@ impl WorkbenchView {
             let Ok(choice) = answer.await else { return };
             this.update_in(cx, |this, window, cx| match choice {
                 0 if this.save_all(window, cx) => then(this, window, cx),
-                1 => then(this, window, cx),
+                1 => {
+                    this.discard_dirty_recovery(cx);
+                    then(this, window, cx);
+                }
                 _ => {}
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Queues removal of the crash drafts of every document with unsaved
+    /// edits, which the user just chose to discard. Their identities are
+    /// taken now, while the documents are still open, so a quit, a closed
+    /// window or a replaced workspace cannot lose them; the writer drains the
+    /// queue in order, also on exit.
+    fn discard_dirty_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = self.model().cloned() else {
+            return;
+        };
+        let identities: Vec<_> = {
+            let model = model.read(cx);
+            let root = model.session().root().to_path_buf();
+            self.dirty_documents(cx)
+                .into_iter()
+                .filter_map(|(doc, _)| {
+                    let path = model.session().document_path(doc)?.clone();
+                    Some((doc, root.clone(), path))
+                })
+                .collect()
+        };
+        for (doc, root, path) in identities {
+            self.clear_recovery_path(doc, root, path, cx);
+        }
     }
 
     /// The window's close button: lets the window close when nothing is
