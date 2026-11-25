@@ -14,12 +14,14 @@ use super::widgets::{dirty_dot, toggle};
 use crate::components::test_target;
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::pdf::PdfView;
 use crate::theme::Theme;
 
 /// The status bar view; it follows one editor at a time.
 pub struct StatusBar {
     model: Entity<WorkspaceModel>,
     target: Option<Entity<EditorView>>,
+    pdf_target: Option<Entity<PdfView>>,
     notice: Option<SharedString>,
     diagnostics: Option<(DocumentId, Revision, usize)>,
     _model_changed: Subscription,
@@ -39,6 +41,7 @@ impl StatusBar {
         Self {
             model,
             target: None,
+            pdf_target: None,
             notice: None,
             diagnostics: None,
             _model_changed: model_changed,
@@ -50,7 +53,17 @@ impl StatusBar {
     /// model changes or the workbench calls [`StatusBar::refresh`] for an
     /// editor event; it does not watch the editor's repaints (caret blink).
     pub fn set_target(&mut self, editor: Option<Entity<EditorView>>, cx: &mut Context<Self>) {
+        self.set_targets(editor, None, cx);
+    }
+
+    pub(super) fn set_targets(
+        &mut self,
+        editor: Option<Entity<EditorView>>,
+        pdf: Option<Entity<PdfView>>,
+        cx: &mut Context<Self>,
+    ) {
         self.target = editor;
+        self.pdf_target = pdf;
         cx.notify();
     }
 
@@ -126,8 +139,8 @@ impl Render for StatusBar {
         let shell = theme.shell;
         let diagnostics = self.diagnostic_count(cx);
         let position = self.position(cx);
-        let (path, dirty, source) = match self.target.as_ref().map(|editor| editor.read(cx)) {
-            Some(editor) => {
+        let (path, dirty, source, page) =
+            if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
                 let path = model
                     .session()
@@ -141,10 +154,18 @@ impl Render for StatusBar {
                     path,
                     dirty,
                     editor.projection(cx) == ProjectionPolicy::RawSource,
+                    None,
                 )
-            }
-            None => (String::new(), false, false),
-        };
+            } else if let Some(pdf) = self.pdf_target.as_ref().map(|pdf| pdf.read(cx)) {
+                (
+                    pdf.path().as_str().to_owned(),
+                    false,
+                    false,
+                    pdf.current_page().zip(pdf.page_count()),
+                )
+            } else {
+                (String::new(), false, false, None)
+            };
         let has_target = self.target.is_some();
         let mut bar = div()
             .flex()
@@ -186,6 +207,16 @@ impl Render for StatusBar {
                     ("column".to_owned(), position.column.to_string()),
                 ],
                 &format!("Ln {}, Col {}", position.line, position.column),
+            ));
+        }
+        if let Some((page, count)) = page {
+            bar = bar.child(crate::i18n::text(
+                "pdf.page_status",
+                &[
+                    ("page".to_owned(), page.to_string()),
+                    ("count".to_owned(), count.to_string()),
+                ],
+                &format!("Page {page} / {count}"),
             ));
         }
         if let Some(count) = diagnostics {

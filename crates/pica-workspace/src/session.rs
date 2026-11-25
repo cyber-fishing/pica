@@ -41,6 +41,8 @@ pub enum EntryKind {
     Directory,
     /// A `.md` or `.markdown` file.
     Markdown,
+    /// A read-only PDF resource.
+    Pdf,
     /// Any other file.
     Other,
 }

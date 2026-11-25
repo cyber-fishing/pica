@@ -56,6 +56,14 @@ impl WorkbenchView {
             return;
         };
         let files = open.files.clone();
+        let pdfs: Vec<_> = open
+            .panes
+            .iter()
+            .flat_map(|pane| pane.pdfs.values().cloned())
+            .collect();
+        for pdf in pdfs {
+            pdf.update(cx, |pdf, cx| pdf.refresh(cx));
+        }
         let mut notices = Vec::new();
         for doc in open.documents() {
             let name = self.file_name(doc, cx);
@@ -221,7 +229,7 @@ impl WorkbenchView {
                 return;
             }
             if let Some(open) = self.open.as_mut() {
-                open.panes[pane].tabs.replace(old, new);
+                open.panes[pane].replace_document(old, new);
             }
         }
         self.retarget_panels(cx);

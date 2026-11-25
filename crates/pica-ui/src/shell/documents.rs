@@ -35,7 +35,12 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.open_file(path, selection, window, cx) {
+        let outcome = if path.is_pdf() {
+            self.open_pdf(path, window, cx).map(|_| None)
+        } else {
+            self.open_file(path, selection, window, cx).map(Some)
+        };
+        if let Err(error) = outcome {
             self.report(
                 crate::i18n::text(
                     "documents.cannot_open",
@@ -76,6 +81,90 @@ impl WorkbenchView {
             self.select_in_active(range, window, cx);
         }
         Ok(doc)
+    }
+
+    /// Opens a read-only PDF in the active pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShellError::NoWorkspace`] when no folder is open. Parsing and
+    /// rendering errors are reported asynchronously inside the PDF tab.
+    pub fn open_pdf(
+        &mut self,
+        path: &WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        if !path.is_pdf() {
+            return Err(ShellError::Path {
+                path: path.as_str().into(),
+                reason: "not a PDF file".to_owned(),
+            });
+        }
+        let pane = self
+            .open
+            .as_ref()
+            .ok_or(ShellError::NoWorkspace)?
+            .active_pane;
+        self.open_pdf_in_pane(pane, path, None, window, cx)
+    }
+
+    pub(crate) fn open_pdf_in_pane(
+        &mut self,
+        pane: usize,
+        path: &WorkspacePath,
+        page: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let id = {
+            let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
+            if pane >= open.panes.len() {
+                return Err(ShellError::NoWorkspace);
+            }
+            if let Some(id) = open.pdf_paths.get(path) {
+                *id
+            } else {
+                let id = super::PdfId(open.next_pdf_id);
+                open.next_pdf_id = open.next_pdf_id.wrapping_add(1);
+                open.pdf_paths.insert(path.clone(), id);
+                id
+            }
+        };
+        self.attach_pdf_in(pane, id, window, cx)?;
+        let pdf = {
+            let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
+            open.active_pane = pane;
+            open.panes[pane].open_pdf(id);
+            open.panes[pane].pdfs.get(&id).cloned()
+        };
+        if let Some(page) = page
+            && let Some(pdf) = pdf
+        {
+            pdf.update(cx, |pdf, cx| pdf.show_page(page, cx));
+        }
+        self.retarget(window, cx);
+        Ok(())
+    }
+
+    /// Opens either supported workspace resource by its relative name.
+    ///
+    /// # Errors
+    ///
+    /// Returns path, workspace or editor errors.
+    pub fn open_named(
+        &mut self,
+        relative: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        let path = open.model.read(cx).session().resolve(relative)?;
+        if path.is_pdf() {
+            self.open_pdf(&path, window, cx)
+        } else {
+            self.open_file(&path, None, window, cx).map(|_| ())
+        }
     }
 
     /// Opens the file at `relative`, a path inside the workspace.
@@ -122,7 +211,7 @@ impl WorkbenchView {
             self.open_folder(&target.root, window, cx)?;
         }
         if let Some(file) = target.file {
-            self.open_file_named(&file, window, cx)?;
+            self.open_named(&file, window, cx)?;
         }
         window.activate_window();
         Ok(())
@@ -266,7 +355,7 @@ impl WorkbenchView {
             return;
         }
         open.active_pane = pane;
-        open.active_mut().tabs.open(doc);
+        open.active_mut().open_document(doc);
         self.retarget(window, cx);
     }
 
@@ -280,19 +369,24 @@ impl WorkbenchView {
         }
         open.active_pane = pane;
         self.retarget(window, cx);
-        if self.active_editor().is_none() {
+        if self.active_editor().is_none() && self.active_pdf().is_none() {
             window.focus(&self.focus_handle, cx);
         }
     }
 
-    /// Opens the active document in a second horizontal pane. Both editors
-    /// share the document session but keep independent pane-local state.
+    /// Opens the active Markdown document or PDF in a second horizontal pane.
+    /// Markdown editors share their session; PDF views keep independent scroll
+    /// positions.
     pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_document() else {
+        let Some(open) = self.open.as_ref() else {
             return;
         };
-        let Some(open) = self.open.as_mut() else {
+        let Some(tab) = open.active().all_tabs.active() else {
             return;
+        };
+        let pdf_path = match tab {
+            super::PaneTab::Pdf(id) => open.pdf_path(id, cx),
+            super::PaneTab::Document(_) => None,
         };
         if open.panes.len() >= 2 {
             let next = (open.active_pane + 1) % open.panes.len();
@@ -300,9 +394,19 @@ impl WorkbenchView {
             return;
         }
         let pane = open.active_pane + 1;
-        open.panes.insert(pane, super::EditorPane::new());
-        open.active_pane = pane;
-        if let Err(error) = self.attach_editor_in(pane, doc, window, cx) {
+        if let Some(open) = self.open.as_mut() {
+            open.panes.insert(pane, super::EditorPane::new());
+        }
+        let result = match tab {
+            super::PaneTab::Document(doc) => self
+                .attach_editor_in(pane, doc, window, cx)
+                .map(|_| self.activate_in_pane(pane, doc, window, cx)),
+            super::PaneTab::Pdf(_) => match pdf_path {
+                Some(path) => self.open_pdf_in_pane(pane, &path, None, window, cx),
+                None => Ok(()),
+            },
+        };
+        if let Err(error) = result {
             if let Some(open) = self.open.as_mut() {
                 open.panes.remove(pane);
                 open.active_pane = pane.saturating_sub(1);
@@ -315,9 +419,7 @@ impl WorkbenchView {
                 ),
                 cx,
             );
-            return;
         }
-        self.activate_in_pane(pane, doc, window, cx);
     }
 
     /// Moves keyboard focus to the other horizontal pane.
@@ -337,6 +439,8 @@ impl WorkbenchView {
         self.retarget_panels(cx);
         if let Some(editor) = self.active_editor() {
             window.focus(&editor.read(cx).focus().clone(), cx);
+        } else if let Some(pdf) = self.active_pdf() {
+            window.focus(&pdf.read(cx).focus().clone(), cx);
         }
     }
 
@@ -348,6 +452,7 @@ impl WorkbenchView {
         };
         let active = open.active_document();
         let editor = open.active_editor().cloned();
+        let pdf = open.active_pdf().map(|(_, pdf)| pdf.clone());
         open.files
             .update(cx, |files, cx| files.set_active(active, cx));
         open.outline
@@ -357,7 +462,7 @@ impl WorkbenchView {
         open.find
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
         open.status
-            .update(cx, |status, cx| status.set_target(editor, cx));
+            .update(cx, |status, cx| status.set_targets(editor, pdf, cx));
         cx.notify();
     }
 
@@ -385,7 +490,7 @@ impl WorkbenchView {
         if self
             .open
             .as_mut()
-            .and_then(|open| open.active_mut().tabs.activate_next())
+            .and_then(|open| open.active_mut().step_tab(true))
             .is_some()
         {
             self.retarget(window, cx);
@@ -397,7 +502,7 @@ impl WorkbenchView {
         if self
             .open
             .as_mut()
-            .and_then(|open| open.active_mut().tabs.activate_previous())
+            .and_then(|open| open.active_mut().step_tab(false))
             .is_some()
         {
             self.retarget(window, cx);
@@ -541,10 +646,40 @@ impl WorkbenchView {
         .detach();
     }
 
+    /// Closes a PDF tab immediately. Read-only resources have no dirty prompt.
+    pub(crate) fn close_pdf_in_pane(
+        &mut self,
+        pane: usize,
+        id: super::PdfId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let Some(target) = open.panes.get_mut(pane) else {
+            return;
+        };
+        if !target.pdfs.contains_key(&id) {
+            return;
+        }
+        open.active_pane = pane;
+        target.close_pdf(id);
+        target.pdfs.remove(&id);
+        target.pdf_events.remove(&id);
+        self.retarget(window, cx);
+    }
+
     /// Closes the active tab, asking first when it has unsaved edits.
     pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(doc) = self.active_document() {
-            self.close_tab(doc, window, cx);
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let pane = open.active_pane;
+        match open.active().all_tabs.active() {
+            Some(super::PaneTab::Document(doc)) => self.close_tab(doc, window, cx),
+            Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
+            None => {}
         }
     }
 
@@ -692,7 +827,7 @@ impl WorkbenchView {
         if !target.tabs.contains(doc) {
             return;
         }
-        target.tabs.close(doc);
+        target.close_document(doc);
         target.editors.remove(&doc);
         target.editor_events.remove(&doc);
         let still_open = open.contains_document(doc);

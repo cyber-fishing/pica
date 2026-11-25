@@ -52,6 +52,7 @@ impl Tool for WorkspaceList {
                 let kind = match entry.kind {
                     EntryKind::Directory => "directory",
                     EntryKind::Markdown => "markdown",
+                    EntryKind::Pdf => "pdf",
                     EntryKind::Other => "other",
                 };
                 json!({ "path": entry.path.as_str(), "name": entry.name, "kind": kind })

@@ -277,6 +277,15 @@ impl EditorView {
         });
     }
 
+    /// Inserts text through the same user transaction path as typing. This is
+    /// deliberately inert while an IME marked range is active.
+    pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if self.marked_range(cx).is_some() {
+            return false;
+        }
+        self.type_text(text, None, cx)
+    }
+
     /// Commits plain text typed at the carets (or over the selections).
     pub(crate) fn type_text(
         &mut self,

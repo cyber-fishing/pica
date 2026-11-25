@@ -50,7 +50,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 5. **正文直绘与精确脏位**：正文视口通过单一 `EditorCanvasElement` 绕过 Taffy 直绘，配合 `DirtyFlags`、`BlockLayoutCache`、`HeightSumTree` + `ScrollAnchor` 补偿与全异步子渲染，确保 120fps 与零跳屏。
 6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。
 7. **AI 原生与安全受控**：内置 `pica-mcp` 支持 Live-Attached 与 Headless 双模式，所有写工具强制 `expected_revision` 乐观锁、工作区路径沙箱与 `read_only` / `review_required` / `auto_apply` 三级权限。
-8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。
+8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-pdf`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。PDF 是工作区只读资源，不进入 `Rope` 或 `DocumentRegistry`（见 ADR 0003）。
 
 ## 阅读顺序
 
@@ -77,6 +77,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 
 - [ADR 0001：外围 UI 组件层采用 gpui-component 0.11（经 gpui-kit）](adr/0001-ui-component-layer.zh-CN.md) — **已接受**：`pica_ui::components` 门面是唯一可使用组件库的位置；组件只用于窗口壳，正文仍由单一 `EditorView` 直绘、`pica-markdown` 唯一解析；`Palette → Theme → ShellTheme → 组件主题` 单向派生；`clippy.toml`、边界扫描测试与 `scripts/check-boundaries.sh` 机械护栏。
 - [ADR 0002：界面语言采用 rust-i18n 单一语言包](adr/0002-i18n.zh-CN.md) — **已接受**：语言包唯一存在于 `crates/pica-ui/locales/ui.yml`；`rust-i18n` 的进程级 locale 与组件库共享，一次 `set_locale` 同时切换两边并重建菜单；核心层只产出 `DiagnosticCode` + 结构化 `args` + 英文回退，译文在 `pica-ui` 组装；`tests/i18n_keys.rs` 机械校验“代码用到的键都存在”。
+- [ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接](adr/0003-pdf-notes.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-pdf`，PDF 不进入 `Rope`；连续滚动只光栅化可见页，宽度变化保持页内锚点；`[笔记](slides.pdf#page=3)` 是标准 Markdown 链接，可复用或自动创建相邻 PDF 窗格。
 ## 设计提案（未验收）
 
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。

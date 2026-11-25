@@ -31,6 +31,8 @@ actions!(
         Find,
         /// Shows the Search panel and focuses its field (cmd-shift-f).
         SearchInWorkspace,
+        /// Inserts a link to the current PDF page in another pane (cmd-alt-l).
+        InsertPdfPageLink,
         /// Switches every window between the Light and Dark themes.
         ToggleTheme,
         /// Switches the active editor between Live and Source (cmd-/).
@@ -60,6 +62,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("f2", RenameEntry, None),
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-shift-f", SearchInWorkspace, None),
+        KeyBinding::new("cmd-alt-l", InsertPdfPageLink, None),
         KeyBinding::new("cmd-/", ToggleProjection, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
@@ -98,6 +101,8 @@ pub fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action(tr("menu.find"), Find),
                 MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
+                MenuItem::separator(),
+                MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
             ],
         },
         Menu {
@@ -128,5 +133,6 @@ pub fn menus() -> Vec<Menu> {
 pub fn install(cx: &mut App) {
     cx.bind_keys(bindings());
     crate::editor::bind_keys(cx);
+    crate::pdf::bind_keys(cx);
     cx.set_menus(menus());
 }

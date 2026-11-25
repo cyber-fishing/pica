@@ -1,10 +1,11 @@
 //! Owning the editors of the open panes and reacting to what they announce.
 
-use gpui::{Context, Entity, Window};
+use gpui::{AppContext, Context, Entity, Window};
 use pica_workspace::DocumentId;
 
-use super::{ShellError, WorkbenchView};
+use super::{PdfId, ShellError, WorkbenchView};
 use crate::editor::{EditorEvent, EditorView};
+use crate::pdf::{PdfEvent, PdfView};
 
 impl WorkbenchView {
     /// Opens an editor for `doc` in the active pane and listens to it until
@@ -68,6 +69,47 @@ impl WorkbenchView {
             let pane = &mut open.panes[pane];
             pane.editors.insert(doc, editor);
             pane.editor_events.insert(doc, subscription);
+        }
+        Ok(())
+    }
+
+    /// Opens an independent PDF view in `pane` and follows its page changes.
+    pub(super) fn attach_pdf_in(
+        &mut self,
+        pane: usize,
+        id: PdfId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        if open
+            .panes
+            .get(pane)
+            .is_some_and(|pane| pane.pdfs.contains_key(&id))
+        {
+            return Ok(());
+        }
+        let path = open
+            .pdf_paths
+            .iter()
+            .find_map(|(path, candidate)| (*candidate == id).then_some(path.clone()))
+            .ok_or_else(|| ShellError::Path {
+                path: std::path::PathBuf::from("<unknown PDF>"),
+                reason: "the PDF is not registered in this workspace".to_owned(),
+            })?;
+        let root = open.model.read(cx).session().root().to_path_buf();
+        let pdf = cx.new(|cx| PdfView::open(&root, path, window, cx));
+        let subscription = cx.subscribe_in(&pdf, window, |this, pdf, _: &PdfEvent, _, cx| {
+            if this.active_pdf() == Some(pdf)
+                && let Some(open) = this.open.as_ref()
+            {
+                open.status.update(cx, |status, cx| status.refresh(cx));
+            }
+        });
+        if let Some(open) = self.open.as_mut() {
+            let pane = &mut open.panes[pane];
+            pane.pdfs.insert(id, pdf);
+            pane.pdf_events.insert(id, subscription);
         }
         Ok(())
     }

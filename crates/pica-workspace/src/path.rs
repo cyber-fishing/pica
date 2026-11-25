@@ -41,6 +41,12 @@ impl WorkspacePath {
         is_markdown_name(self.file_name())
     }
 
+    /// Whether the file name ends in `.pdf` (ASCII case-insensitive).
+    #[must_use]
+    pub fn is_pdf(&self) -> bool {
+        is_pdf_name(self.file_name())
+    }
+
     /// Returns the parent path, or `None` for a top-level entry.
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
@@ -86,6 +92,12 @@ pub(crate) fn is_markdown_name(name: &str) -> bool {
     })
 }
 
+/// Whether `name` has a PDF extension.
+pub(crate) fn is_pdf_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("pdf"))
+}
+
 impl fmt::Display for WorkspacePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.normalized)
@@ -112,5 +124,14 @@ mod tests {
             path("目录-other/a.md").rebase(&path("目录"), &path("new")),
             None
         );
+    }
+
+    #[test]
+    fn resource_extensions_require_a_stem_and_ignore_ascii_case() {
+        assert!(path("slides/课件 🙂.PDF").is_pdf());
+        assert!(path("deck.pdf").is_pdf());
+        assert!(!path(".pdf").is_pdf());
+        assert!(!path("deck.pdf.md").is_pdf());
+        assert!(!path("deck").is_pdf());
     }
 }
