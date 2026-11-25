@@ -257,7 +257,8 @@ fn paint_leaf_text(
         } = decoration
         {
             let at = point(origin.x + px(dx + x), origin.y + px(dy + y));
-            line.paint(at, px(*line_height), window, cx).ok();
+            line.paint(at, px(*line_height), TextAlign::Left, None, window, cx)
+                .ok();
         }
     }
     let height = f32::from(frame.bounds.size.height);
@@ -292,6 +293,7 @@ fn paint_leaf_text(
         window
             .paint_image(
                 bounds,
+                bounds,
                 Corners::default(),
                 Arc::clone(&math.image.image),
                 0,
@@ -309,6 +311,7 @@ fn paint_leaf_text(
         );
         window
             .paint_image(
+                bounds,
                 bounds,
                 Corners::default(),
                 Arc::clone(&media.image.image),

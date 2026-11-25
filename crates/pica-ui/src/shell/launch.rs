@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Global, WindowBounds, WindowHandle, WindowOptions, px,
-    size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Global, Window, WindowBounds,
+    WindowOptions, px, size,
 };
 use pica_ipc::{Endpoint, IpcClient, SingleInstance};
 use pica_settings::{SettingsStore, user_data_dir};
 use pica_workspace::RecoveryStore;
 
 use super::{ShellError, WorkbenchView};
+use crate::components;
 use crate::keymap;
 use crate::settings::SettingsManager;
 use crate::theme::Theme;
@@ -164,13 +165,14 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let instance: Option<SingleInstance> = None;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
-    Application::new().run(move |cx: &mut App| {
+    components::application().run(move |cx: &mut App| {
+        components::init(cx);
         SettingsManager::install(store, cx);
         keymap::install(cx);
         // The workbench handles `Quit` itself (it asks about unsaved work);
         // this is the fallback when no workbench has focus.
         cx.on_action(|_: &keymap::Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -181,7 +183,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..WindowOptions::default()
         };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = components::open_window(options, cx, |window, cx| {
             let view = cx.new(|cx| {
                 let mut view = WorkbenchView::new(window, cx);
                 view.enable_recovery(RecoveryStore::new(user_data_dir().join("recovery")), cx);
@@ -203,7 +205,8 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             view
         });
         match opened {
-            Ok(window) => {
+            Ok((window, view)) => {
+                let window = WorkbenchWindow::new(window, view);
                 watch_files(window.clone(), cx);
                 #[cfg(unix)]
                 if let Some(instance) = instance {
@@ -227,7 +230,42 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     }
 }
 
-fn watch_files(window: WindowHandle<WorkbenchView>, cx: &mut App) {
+/// A workbench window: the platform window and the [`WorkbenchView`] in it.
+///
+/// Every Pica window's root is the component layer's `WindowRoot` (dialogs,
+/// menus and toasts draw in it), so the workbench is reached through its
+/// entity rather than through a typed window handle.
+#[derive(Clone)]
+pub struct WorkbenchWindow {
+    window: AnyWindowHandle,
+    view: Entity<WorkbenchView>,
+}
+
+impl WorkbenchWindow {
+    /// Pairs a window with the workbench view it shows.
+    #[must_use]
+    pub fn new(window: AnyWindowHandle, view: Entity<WorkbenchView>) -> Self {
+        Self { window, view }
+    }
+
+    /// Runs `update` on the workbench in this window's foreground context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the window has been closed.
+    pub fn update<R>(
+        &self,
+        cx: &mut impl AppContext,
+        update: impl FnOnce(&mut WorkbenchView, &mut Window, &mut Context<WorkbenchView>) -> R,
+    ) -> gpui::Result<R> {
+        let view = self.view.clone();
+        self.window.update(cx, move |_, window, cx| {
+            view.update(cx, |view, cx| update(view, window, cx))
+        })
+    }
+}
+
+fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
@@ -252,7 +290,7 @@ fn watch_files(window: WindowHandle<WorkbenchView>, cx: &mut App) {
 /// Socket waits run on the background executor; document work runs in the
 /// window's foreground context.
 #[cfg(unix)]
-pub fn serve_ipc(instance: SingleInstance, window: WindowHandle<WorkbenchView>, cx: &mut App) {
+pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -268,7 +306,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WindowHandle<WorkbenchView>, 
     }
 
     async fn dispatch(
-        window: &WindowHandle<WorkbenchView>,
+        window: &WorkbenchWindow,
         kind: ClientKind,
         workspace: Option<PathBuf>,
         session: u64,
@@ -354,11 +392,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WindowHandle<WorkbenchView>, 
                     };
                     let kind = connection.kind();
                     let workspace = connection.workspace().map(Path::to_path_buf);
-                    loop {
-                        let request = match connection.receive() {
-                            Ok(Some(request)) => request,
-                            Ok(None) | Err(_) => break,
-                        };
+                    while let Ok(Some(request)) = connection.receive() {
                         let (respond, response) = std::sync::mpsc::sync_channel(1);
                         if requests
                             .unbounded_send((kind, workspace.clone(), request, respond))

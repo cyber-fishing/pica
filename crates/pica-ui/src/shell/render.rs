@@ -80,7 +80,10 @@ impl Render for WorkbenchView {
             .flex_col()
             .bg(theme.editor_background)
             .text_color(theme.text)
-            .font_family(theme.body_font.clone())
+            .font_family(theme.ui_font.clone())
+            // Pinned, not inherited from `rem`: the component layer's root
+            // rescales `rem` to size its own controls.
+            .text_size(px(theme.shell.ui_font_size_inherited))
             .child(body)
     }
 }

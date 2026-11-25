@@ -2,3 +2,41 @@ allow-dbg-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-unwrap-in-tests = true
+
+# gpui-component (through gpui-kit) is Pica's chrome component layer only; see
+# docs/adr/0001-ui-component-layer.zh-CN.md. Its rich-text views, Markdown and
+# HTML renderers, syntax highlighter and multi-line / code-editor inputs would
+# be a second Markdown parser or a second document editor, which invariants 3
+# and 6 forbid. These lints keep them unreachable; the source scan in
+# crates/pica-ui/tests/component_boundary.rs covers the type aliases clippy
+# cannot see through (`EditorState`, `TextareaState`).
+#
+# The `markdown::*` entries target markdown-rs, which gpui-base links. They are
+# `allow-invalid` because the pica-markdown bench target is itself named
+# `markdown`, so inside that bench the path resolves to the bench crate and
+# clippy would warn that the function does not exist. In every crate that links
+# markdown-rs the path resolves and the ban applies.
+disallowed-types = [
+    { path = "gpui_component::text::TextView", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_base::text::TextView", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_base::text::TextViewState", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_base::text::MarkdownNode", reason = "Markdown is parsed only by pica-markdown (invariant 3)" },
+    { path = "gpui_component::highlighter::SyntaxHighlighter", reason = "highlighting runs on the pica-markdown CST in EditorView (invariants 3 and 6)" },
+    { path = "gpui_component::input::Editor", reason = "the document editor is EditorView; chrome fields are single-line (invariant 6)" },
+    { path = "gpui_component::input::Textarea", reason = "the document editor is EditorView; chrome fields are single-line (invariant 6)" },
+    { path = "gpui_base::input::Editor", reason = "the document editor is EditorView; chrome fields are single-line (invariant 6)" },
+    { path = "gpui_base::input::Textarea", reason = "the document editor is EditorView; chrome fields are single-line (invariant 6)" },
+]
+disallowed-methods = [
+    { path = "gpui_component::text::markdown", reason = "Markdown is parsed only by pica-markdown (invariant 3)" },
+    { path = "gpui_component::text::html", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_component::text::TextView::markdown", reason = "Markdown is parsed only by pica-markdown (invariant 3)" },
+    { path = "gpui_component::text::TextView::html", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_base::text::markdown", reason = "Markdown is parsed only by pica-markdown (invariant 3)" },
+    { path = "gpui_base::text::html", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "gpui_base::text::TextView::markdown", reason = "Markdown is parsed only by pica-markdown (invariant 3)" },
+    { path = "gpui_base::text::TextView::html", reason = "documents are painted only by EditorView (invariants 3 and 6)" },
+    { path = "markdown::to_mdast", reason = "Markdown is parsed only by pica-markdown (invariant 3)", allow-invalid = true },
+    { path = "markdown::to_html", reason = "Markdown is parsed only by pica-markdown (invariant 3)", allow-invalid = true },
+    { path = "markdown::to_html_with_options", reason = "Markdown is parsed only by pica-markdown (invariant 3)", allow-invalid = true },
+]

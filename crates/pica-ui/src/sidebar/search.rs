@@ -161,7 +161,7 @@ impl SearchPanel {
     /// Moves keyboard focus into the query field.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
-            field.focus(window);
+            field.focus(window, cx);
             field.select_all_text(cx);
         });
     }

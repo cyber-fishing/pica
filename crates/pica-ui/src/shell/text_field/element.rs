@@ -2,7 +2,7 @@
 
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextRun,
+    InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, Style, TextAlign, TextRun,
     UnderlineStyle, Window, fill, point, px, relative, size,
 };
 
@@ -26,14 +26,6 @@ pub(super) struct Prepaint {
     caret: Option<PaintQuad>,
     selection: Option<PaintQuad>,
     scroll_x: Pixels,
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TextElement {
@@ -182,7 +174,10 @@ impl Element for TextElement {
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection);
             }
-            prepaint.line.paint(origin, line_height, window, cx).ok();
+            prepaint
+                .line
+                .paint(origin, line_height, TextAlign::Left, None, window, cx)
+                .ok();
             if focused {
                 if let Some(caret) = prepaint.caret.take() {
                     window.paint_quad(caret);

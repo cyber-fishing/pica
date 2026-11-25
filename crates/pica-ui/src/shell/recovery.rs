@@ -35,7 +35,7 @@ struct Write {
 }
 
 enum RecoveryCommand {
-    Write(Write),
+    Write(Box<Write>),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -57,7 +57,7 @@ impl RecoveryWriter {
                 while let Ok(command) = receiver.recv() {
                     match command {
                         RecoveryCommand::Write(write) => {
-                            if let Err(error) = write_snapshot(write) {
+                            if let Err(error) = write_snapshot(*write) {
                                 worker_errors
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -256,7 +256,7 @@ impl WorkbenchView {
             draft,
         };
         if let Some(writer) = &self.recovery_writer
-            && let Err(error) = writer.send(RecoveryCommand::Write(write))
+            && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
             self.report(format!("Crash draft not queued: {error}"), cx);
         }
@@ -285,7 +285,7 @@ impl WorkbenchView {
             draft: None,
         };
         if let Some(writer) = &self.recovery_writer
-            && let Err(error) = writer.send(RecoveryCommand::Write(write))
+            && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
             self.report(format!("Crash draft cleanup was not queued: {error}"), cx);
         }

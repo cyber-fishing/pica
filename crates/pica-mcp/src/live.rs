@@ -110,7 +110,7 @@ impl McpServer {
                 heading.range.start <= primary.head && primary.head < section.range.end
             })
             .map(|(heading, _)| heading.slug.clone())
-            .last();
+            .next_back();
         let revision = self.ledger.token(document, session.revision());
         let range = primary.range();
         self.editor_context = Some(json!({

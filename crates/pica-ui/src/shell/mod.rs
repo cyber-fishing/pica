@@ -34,7 +34,7 @@ use crate::sidebar::{
 
 #[cfg(unix)]
 pub use launch::serve_ipc;
-pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
+pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use position::{LineColumn, line_column};
 pub use status::StatusBar;
@@ -190,7 +190,7 @@ impl WorkbenchView {
             window,
             |this, _, _: &SettingsPanelEvent, window, cx| this.close_settings(window, cx),
         );
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
         Self {
             focus_handle,
             open: None,
@@ -304,7 +304,7 @@ impl WorkbenchView {
         self.error = None;
         self.recovery_drafts.clear();
         self.recovery_states.clear();
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
         cx.notify();
     }
@@ -313,7 +313,8 @@ impl WorkbenchView {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = true;
         self.settings.update(cx, |settings, cx| settings.reload(cx));
-        self.settings.read(cx).focus(window, cx);
+        self.settings
+            .update(cx, |settings, cx| settings.focus(window, cx));
         cx.notify();
     }
 
@@ -321,9 +322,9 @@ impl WorkbenchView {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         if let Some(editor) = self.active_editor() {
-            window.focus(&editor.read(cx).focus().clone());
+            window.focus(&editor.read(cx).focus().clone(), cx);
         } else {
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }

@@ -514,7 +514,7 @@ impl Render for EditorView {
             .bg(background)
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorCanvasElement::new(cx.entity()));
         actions::register(root, cx)
     }

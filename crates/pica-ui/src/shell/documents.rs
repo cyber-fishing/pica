@@ -271,7 +271,7 @@ impl WorkbenchView {
         open.active_pane = pane;
         self.retarget(window, cx);
         if self.active_editor().is_none() {
-            window.focus(&self.focus_handle);
+            window.focus(&self.focus_handle, cx);
         }
     }
 
@@ -319,7 +319,7 @@ impl WorkbenchView {
     fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.retarget_panels(cx);
         if let Some(editor) = self.active_editor() {
-            window.focus(&editor.read(cx).focus().clone());
+            window.focus(&editor.read(cx).focus().clone(), cx);
         }
     }
 
@@ -360,7 +360,7 @@ impl WorkbenchView {
             editor.set_selections(selection, cx);
             editor.reveal(range.start, cx);
         });
-        window.focus(&editor.read(cx).focus().clone());
+        window.focus(&editor.read(cx).focus().clone(), cx);
     }
 
     /// Activates the next tab, wrapping around.
@@ -420,7 +420,7 @@ impl WorkbenchView {
             open.find_visible = false;
         }
         if let Some(editor) = self.active_editor() {
-            window.focus(&editor.read(cx).focus().clone());
+            window.focus(&editor.read(cx).focus().clone(), cx);
         }
         cx.notify();
     }

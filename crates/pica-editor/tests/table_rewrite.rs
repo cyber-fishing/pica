@@ -249,7 +249,10 @@ fn ragged_rows_are_displayed_in_full_while_ops_follow_the_header() {
     assert_eq!(view.column_count(), 2, "the header's cells");
     assert_eq!(view.display_column_count(), 3, "the widest row");
     assert_eq!(view.alignments().len(), view.column_count());
-    assert!(view.cell_range(2, 2).is_some(), "the extra cell is reachable");
+    assert!(
+        view.cell_range(2, 2).is_some(),
+        "the extra cell is reachable"
+    );
 
     let (_, syntax, view) = setup(RAGGED);
     let past_the_header = TableOp::SetCell {

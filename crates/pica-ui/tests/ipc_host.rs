@@ -2,7 +2,12 @@
 //! shutdown when the last workbench window is removed.
 
 #![cfg(unix)]
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration tests fail loudly on a timeout or an unexpected response"
+)]
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -10,7 +15,10 @@ use std::time::Duration;
 use gpui::{TestAppContext, VisualTestContext};
 use pica_buffer::{TextEdit, Timestamp, Transaction};
 use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcError, Request, Response, SingleInstance};
-use pica_ui::{Theme, WorkbenchView, shell::serve_ipc};
+use pica_ui::{
+    Theme, WorkbenchView,
+    shell::{WorkbenchWindow, serve_ipc},
+};
 
 fn drive_until(cx: &mut VisualTestContext, mut done: impl FnMut() -> bool, description: &str) {
     for _ in 0..500 {
@@ -71,11 +79,14 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
                 .expect("unsaved edit");
         });
     });
+    // Connection threads are real OS threads: closing a socket drops a channel
+    // sender there and wakes a foreground task from outside the test thread.
+    // gpui's test scheduler rejects that unless the test declares that it mixes
+    // real I/O into a deterministic run, which this one does by design.
+    cx.executor().allow_parking();
+    let workbench = window.clone();
     cx.update(|raw_window, cx| {
-        let handle = raw_window
-            .window_handle()
-            .downcast::<WorkbenchView>()
-            .expect("workbench window");
+        let handle = WorkbenchWindow::new(raw_window.window_handle(), workbench);
         serve_ipc(instance, handle, cx);
     });
 
