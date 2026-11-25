@@ -7,6 +7,7 @@ use gpui::{
 
 use super::widgets::{dirty_dot, toggle};
 use super::{Open, WorkbenchView};
+use crate::components::test_target;
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
     RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection, ToggleTheme,
@@ -453,18 +454,19 @@ impl WorkbenchView {
                         tab.text_color(theme.text_muted)
                     }
                 })
-                .child(
+                .child(test_target(
                     div()
                         .id((
                             gpui::ElementId::from(("tab", pane_index)),
                             index.to_string(),
                         ))
                         .cursor(CursorStyle::PointingHand)
+                        .aria_label(name.clone())
                         .child(name)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.activate_in_pane(pane_index, doc, window, cx);
                         })),
-                )
+                ))
                 .child(
                     div()
                         .id((

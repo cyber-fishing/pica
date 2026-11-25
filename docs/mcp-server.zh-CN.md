@@ -27,7 +27,7 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 - 同一文件被多个窗口、分屏窗格、侧边栏点击或 MCP 请求访问时，永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
 
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
-- **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；
+- **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；
 - **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
 - **全局跨文件搜索（`Cmd+Shift+F`）**：`WorkspaceSession::snapshot()` 只克隆 root/config 和打开文档的不可变 `Rope` / `SyntaxTree` / revision；`WorkspaceSnapshot` 在后台逐文件扫描（普通文本 / 大小写 / 整词 / 正则），返回精确 `(path, BufferOffset, line, preview)`。已打开文档优先使用内存，未打开文档在后台读取磁盘；同一 canonical path / inode 只扫描一次。UI 以单调 generation 丢弃旧 query 的完成结果，并在打开文档 revision 变化后自动重跑，避免发布旧 `BufferOffset`；
 - **知识库轻量索引（`WorkspaceIndex`）**：由同一后台快照逐文件构建，打开文档复用增量 CST，未打开文档通过 `pica-markdown` 全量解析，不打开 UI 文档：

@@ -19,9 +19,11 @@ ratex-parser.workspace = true
 mermaid-rs-renderer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+trash.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+temp-env.workspace = true
 
 [[bench]]
 name = "workspace"

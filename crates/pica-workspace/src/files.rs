@@ -97,6 +97,67 @@ impl WorkspaceSession {
         std::fs::create_dir_all(&real).map_err(|error| WorkspaceError::from_io(shown(path), error))
     }
 
+    /// Moves a file, directory or symbolic link to the operating system's
+    /// trash. The entry itself is checked immediately before the operation;
+    /// a link is trashed as a link, never followed to its target.
+    ///
+    /// Deletion is refused when any open document is the target, is inside the
+    /// target directory, or has the same file identity. This conservative rule
+    /// protects dirty buffers and keeps every open document's path valid. A
+    /// trash failure is returned without permanently deleting the entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::DocumentOpen`] for an affected open document,
+    /// [`WorkspaceError::NotFound`] when the entry is missing,
+    /// [`WorkspaceError::OutsideWorkspace`] for a sandbox escape,
+    /// [`WorkspaceError::Trash`] when the system trash fails, or the sandbox's
+    /// other path and I/O errors.
+    pub fn delete(&mut self, path: &WorkspacePath) -> Result<(), WorkspaceError> {
+        let real = self.deletion_target(path)?;
+        trash::delete(&real).map_err(|error| WorkspaceError::Trash {
+            path: shown(path),
+            reason: error.to_string(),
+        })
+    }
+
+    /// Checks every precondition of [`WorkspaceSession::delete`] without
+    /// touching the directory entry or the system trash.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sandbox, missing-entry and [`WorkspaceError::DocumentOpen`]
+    /// errors of `delete`, but not errors that only the platform trash reports.
+    pub fn check_delete(&self, path: &WorkspacePath) -> Result<(), WorkspaceError> {
+        self.deletion_target(path).map(|_| ())
+    }
+
+    /// Revalidates the entry and protects all open documents in its scope.
+    fn deletion_target(&self, path: &WorkspacePath) -> Result<PathBuf, WorkspaceError> {
+        let real = self.checked_entry(path)?;
+        let metadata = std::fs::symlink_metadata(&real)
+            .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        let is_link = metadata.file_type().is_symlink();
+        let canonical = (!is_link)
+            .then(|| std::fs::canonicalize(&real))
+            .transpose()
+            .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        let identity = (!is_link && !metadata.is_dir())
+            .then(|| file_id(&metadata))
+            .flatten();
+        for (_, open) in self.registry.iter() {
+            let lexical = open.path.rebase(path, path).is_some();
+            let physical = canonical
+                .as_ref()
+                .is_some_and(|canonical| open.canonical.starts_with(canonical));
+            let same_file = identity.is_some() && identity == open.file_id;
+            if lexical || physical || same_file {
+                return Err(WorkspaceError::DocumentOpen { path: shown(path) });
+            }
+        }
+        Ok(real)
+    }
+
     /// Renames or moves a file or directory, creating missing parents of `to`.
     /// Open documents under `from` keep their [`DocumentId`] and get the new path.
     ///

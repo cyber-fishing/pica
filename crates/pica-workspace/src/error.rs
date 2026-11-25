@@ -50,6 +50,15 @@ pub enum WorkspaceError {
         /// The path as given.
         path: PathBuf,
     },
+    /// The system trash could not accept the entry. The entry is never
+    /// permanently removed as a fallback.
+    #[error("cannot move {} to the system trash: {reason}", path.display())]
+    Trash {
+        /// The workspace entry that was not deleted.
+        path: PathBuf,
+        /// The platform trash failure.
+        reason: String,
+    },
     /// The file is read-only and is not replaced.
     #[error("file is read-only: {}", path.display())]
     ReadOnly {

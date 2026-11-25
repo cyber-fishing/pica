@@ -137,6 +137,33 @@ files:
   rename_failed:
     en: "Cannot rename %{path}: %{error}"
     zh-CN: "无法重命名 %{path}：%{error}"
+  rename_extension_warning:
+    en: "Changing or removing the Markdown extension can stop this file opening as Markdown. Confirm again to apply this name."
+    zh-CN: "修改或去掉 Markdown 扩展名后，此文件可能不再作为 Markdown 打开。请再次确认以应用此名称。"
+  move_to_trash:
+    en: "Move to Trash"
+    zh-CN: "移到废纸篓"
+  delete:
+    en: "Move to Trash"
+    zh-CN: "移到废纸篓"
+  delete_named:
+    en: "Move %{name} to Trash?"
+    zh-CN: "将 %{name} 移到废纸篓？"
+  delete_confirm:
+    en: "Move %{path} to the system trash? Open documents inside it must be closed first."
+    zh-CN: "将 %{path} 移到系统废纸篓？其中的文档必须先关闭。"
+  delete_failed:
+    en: "Cannot delete %{path}: %{error}"
+    zh-CN: "无法删除 %{path}：%{error}"
+  copy_relative_path:
+    en: "Copy Relative Path"
+    zh-CN: "复制相对路径"
+  show_in_file_manager:
+    en: "Show in File Manager"
+    zh-CN: "在文件管理器中显示"
+  reveal_failed:
+    en: "Cannot show %{path} in the file manager: %{error}"
+    zh-CN: "无法在文件管理器中显示 %{path}：%{error}"
   open_file:
     en: "Open a Markdown file from the sidebar."
     zh-CN: "从侧栏打开一个 Markdown 文件。"

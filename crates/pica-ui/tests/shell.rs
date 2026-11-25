@@ -1138,7 +1138,9 @@ fn files_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::File
 }
 
 fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
-    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    let field = files.read_with(cx, |files, _| {
+        files.name_field().expect("active name dialog").clone()
+    });
     cx.update(|window, cx| {
         field.update(cx, |field, cx| field.set_text(name.to_owned(), window, cx))
     });
@@ -1148,7 +1150,9 @@ fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContex
 /// The inline error the create dialog shows under its field (#33).
 fn entry_error(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext) -> Option<String> {
     files.read_with(cx, |files, cx| {
-        files.name_field().read(cx).error().map(ToString::to_string)
+        files
+            .name_field()
+            .and_then(|field| field.read(cx).error().map(ToString::to_string))
     })
 }
 
@@ -1364,7 +1368,12 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     assert!(files.read_with(cx, |files, _| files.error().is_none()));
     assert_eq!(
         files.read_with(cx, |files, cx| {
-            files.name_field().read(cx).value(cx).to_string()
+            files
+                .name_field()
+                .expect("create dialog")
+                .read(cx)
+                .value(cx)
+                .to_string()
         }),
         "blocked"
     );
@@ -1510,7 +1519,17 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
         cx.update(|window, _| window.find(("file-row", 0usize)).bounds()),
         before
     );
-    assert_eq!(menu_labels(cx), ["Markdown file", "Folder", "Rename (F2)"]);
+    assert_eq!(
+        menu_labels(cx),
+        [
+            "Markdown file",
+            "Folder",
+            "Rename (F2)",
+            "Copy Relative Path",
+            "Show in File Manager",
+            "Move to Trash",
+        ]
+    );
     assert!(
         !files.read_with(cx, |files, _| files.context_directory().is_some()),
         "the menu actions capture their target instead of retaining panel state"
@@ -1580,6 +1599,155 @@ fn creating_reveals_a_previously_offscreen_entry(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_unchanged_rename_closes_without_an_error(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    open_doc(&fx, cx, "a.md");
+    cx.simulate_keystrokes("f2");
+    settle_ui(cx);
+    let files = files_panel(&fx, cx);
+    assert!(has_dialog(cx));
+    assert_eq!(entry_error(&files, cx), None);
+
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(files.read_with(cx, |files, _| files.renaming().is_none()));
+    assert_eq!(entry_error(&files, cx), None);
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("a.md")).expect("unchanged"),
+        ALPHA
+    );
+}
+
+#[gpui::test]
+fn rename_selects_only_the_markdown_stem_but_the_whole_directory_name(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("笔记🙂.md"), "# 笔记").expect("Unicode file");
+    let files = files_panel(&fx, cx);
+    files.update(cx, |files, cx| files.refresh(cx));
+    let from = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("笔记🙂.md").expect("Unicode path")
+    });
+    files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
+    let field = files.read_with(cx, |files, _| {
+        files.name_field().expect("rename dialog").clone()
+    });
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.selection(cx)),
+        0.."笔记🙂".len()
+    );
+    cx.simulate_keystrokes("escape");
+    settle_ui(cx);
+
+    let notes = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("notes").expect("directory")
+    });
+    files.update_in(cx, |files, window, cx| {
+        files.start_rename(notes, window, cx)
+    });
+    let field = files.read_with(cx, |files, _| {
+        files.name_field().expect("directory rename dialog").clone()
+    });
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.selection(cx)),
+        0.."notes".len()
+    );
+}
+
+#[gpui::test]
+fn f2_opens_a_visible_focused_dialog_while_outline_is_showing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    open_doc(&fx, cx, "a.md");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Outline, window, cx)
+    });
+    settle_ui(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.panel()),
+        Some(SidebarPanel::Outline)
+    );
+
+    cx.simulate_keystrokes("f2");
+    settle_ui(cx);
+    let files = files_panel(&fx, cx);
+    assert!(has_dialog(cx));
+    assert_eq!(
+        files.read_with(cx, |files, _| files.renaming().map(ToString::to_string)),
+        Some("a.md".to_owned())
+    );
+    let field = files.read_with(cx, |files, _| {
+        files
+            .name_field()
+            .expect("window-level rename dialog")
+            .clone()
+    });
+    assert!(cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)));
+    cx.simulate_input("新");
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
+        "新.md"
+    );
+
+    cx.simulate_keystrokes("escape");
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(fx.dir.path().join("a.md").is_file());
+    assert!(!fx.dir.path().join("新.md").exists());
+}
+
+#[gpui::test]
+fn removing_a_markdown_extension_warns_and_requires_a_second_confirmation(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files_panel(&fx, cx);
+    let from = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("a.md").expect("source")
+    });
+    files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
+    set_entry_name(&files, cx, "plain.txt");
+    assert!(files.read_with(cx, |files, cx| files.rename_warning(cx).is_some()));
+    assert_eq!(entry_error(&files, cx), None);
+    assert_eq!(confirm_disabled(cx), None);
+
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(has_dialog(cx));
+    assert!(fx.dir.path().join("a.md").is_file());
+    assert!(!fx.dir.path().join("plain.txt").exists());
+    assert_eq!(
+        entry_error(&files, cx),
+        None,
+        "the warning is not a validation error"
+    );
+
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(!fx.dir.path().join("a.md").exists());
+    assert!(fx.dir.path().join("plain.txt").is_file());
+}
+
+#[gpui::test]
+fn ascii_case_only_rename_does_not_trigger_the_extension_warning(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files_panel(&fx, cx);
+    let from = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("a.md").expect("source")
+    });
+    files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
+    set_entry_name(&files, cx, "A.MD");
+    assert_eq!(
+        files.read_with(cx, |files, cx| files.rename_warning(cx)),
+        None
+    );
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+
+    assert!(!has_dialog(cx));
+    assert!(fx.dir.path().join("A.MD").is_file());
+    assert!(!fx.dir.path().join("a.md").exists() || cfg!(not(target_os = "linux")));
+}
+
+#[gpui::test]
 fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     std::fs::write(fx.dir.path().join("c.md"), "before [a](a.md#alpha) after\n")
@@ -1594,12 +1762,22 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
         files.read_with(cx, |files, _| files.renaming().map(ToString::to_string)),
         Some("a.md".to_owned())
     );
-    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    let field = files.read_with(cx, |files, _| {
+        files.name_field().expect("active name dialog").clone()
+    });
     assert_eq!(
         field.read_with(cx, |field, cx| field.value(cx).to_string()),
         "a.md"
     );
     set_entry_name(&files, cx, "新 name.markdown");
+    assert!(files.read_with(cx, |files, cx| files.rename_warning(cx).is_some()));
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(
+        has_dialog(cx),
+        "the extension change needs a second confirmation"
+    );
+    assert!(fx.dir.path().join("a.md").is_file());
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -1620,6 +1798,33 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
     });
     assert_eq!(path.as_deref(), Some("新 name.markdown"));
     assert!(names(&fx, cx).contains(&"新 name.markdown".to_owned()));
+    assert!(fx.view.read_with(cx, |view, _| view.tabs().contains(&doc)));
+
+    let outline = fx
+        .view
+        .read_with(cx, |view, _| view.outline().cloned())
+        .expect("outline");
+    let end = text(&fx, cx, doc).len();
+    insert(&fx, cx, doc, end, "\n### 改名后\n");
+    assert!(
+        outline
+            .read_with(cx, |outline, _| outline
+                .rows()
+                .iter()
+                .map(|row| row.title.clone())
+                .collect::<Vec<_>>())
+            .contains(&"改名后".to_owned()),
+        "Outline follows the same dirty DocumentSession after the rename"
+    );
+    settle_ui(cx);
+    let title = cx.window_title().expect("window title");
+    assert!(title.contains("新 name.markdown"), "{title}");
+    let name_occurrences =
+        cx.update(|window, _| window.find_all_by_label("新 name.markdown").len());
+    assert!(
+        name_occurrences >= 2,
+        "tab and status path both expose the new name"
+    );
 
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
@@ -1644,6 +1849,7 @@ fn renaming_a_directory_preserves_open_documents_and_expansion(cx: &mut TestAppC
     assert_eq!(
         files.read_with(cx, |files, cx| files
             .name_field()
+            .expect("rename dialog")
             .read(cx)
             .value(cx)
             .to_string()),
@@ -1674,6 +1880,7 @@ fn renaming_a_directory_preserves_open_documents_and_expansion(cx: &mut TestAppC
     });
     set_entry_name(&files, cx, "discarded");
     cx.simulate_keystrokes("escape");
+    settle_ui(cx);
     assert!(fx.dir.path().join("文件 夹/b.md").is_file());
     assert!(!fx.dir.path().join("discarded").exists());
     assert!(files.read_with(cx, |files, _| files.renaming().is_none()));
@@ -1689,13 +1896,11 @@ fn rename_conflicts_and_invalid_names_are_recoverable(cx: &mut TestAppContext) {
         set_entry_name(&files, cx, invalid);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert!(
-            files.read_with(cx, |files, _| files.error().is_some()),
-            "{invalid:?}"
-        );
+        assert!(entry_error(&files, cx).is_some(), "{invalid:?}");
         assert!(fx.dir.path().join("a.md").is_file());
     }
     cx.simulate_keystrokes("escape");
+    settle_ui(cx);
     assert_eq!(
         model(&fx, cx)
             .read_with(cx, |model, _| {
@@ -1726,4 +1931,100 @@ fn rename_conflicts_and_invalid_names_are_recoverable(cx: &mut TestAppContext) {
         "plain"
     );
     assert!(!fx.dir.path().join("raw.txt").exists());
+}
+
+#[gpui::test]
+fn the_context_menu_copies_the_exact_workspace_relative_path(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
+    cx.update(|window, cx| window.right_click(("file-row", 0usize), cx));
+    settle_ui(cx);
+    let copy = cx.update(|window, _| window.find_by_label("Copy Relative Path").bounds().center());
+    cx.simulate_click(copy, gpui::Modifiers::default());
+    settle_ui(cx);
+
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("notes")
+    );
+    assert!(menu_labels(cx).is_empty());
+}
+
+#[gpui::test]
+fn cancelling_delete_leaves_the_entry_untouched(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("c.md").expect("delete target")
+    });
+    files.update_in(cx, |files, window, cx| files.start_delete(path, window, cx));
+    settle_ui(cx);
+    assert!(has_dialog(cx));
+
+    cx.simulate_keystrokes("escape");
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("kept"),
+        FOO
+    );
+    assert!(files.read_with(cx, |files, _| files.error().is_none()));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[gpui::test]
+fn confirmed_delete_uses_the_trash_and_a_trash_failure_preserves_the_entry(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    let data_home = tempfile::tempdir().expect("isolated trash home");
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model.session().resolve("c.md").expect("delete target")
+    });
+    files.update_in(cx, |files, window, cx| files.start_delete(path, window, cx));
+    settle_ui(cx);
+    temp_env::with_var("XDG_DATA_HOME", Some(data_home.path()), || {
+        cx.update(|window, cx| window.click(pica_ui::components::CONFIRM_BUTTON, cx));
+        settle_ui(cx);
+    });
+    assert!(!has_dialog(cx));
+    assert!(!fx.dir.path().join("c.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(data_home.path().join("Trash/files/c.md")).expect("trashed"),
+        FOO
+    );
+    assert!(!names(&fx, cx).contains(&"c.md".to_owned()));
+
+    let blocked = tempfile::NamedTempFile::new().expect("blocked trash home");
+    let path = model(&fx, cx).read_with(cx, |model, _| {
+        model
+            .session()
+            .resolve("a.md")
+            .expect("second delete target")
+    });
+    files.update_in(cx, |files, window, cx| files.start_delete(path, window, cx));
+    settle_ui(cx);
+    temp_env::with_var("XDG_DATA_HOME", Some(blocked.path()), || {
+        cx.update(|window, cx| window.click(pica_ui::components::CONFIRM_BUTTON, cx));
+        settle_ui(cx);
+    });
+    assert!(!has_dialog(cx));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("a.md")).expect("preserved"),
+        ALPHA
+    );
+    let error = files.read_with(cx, |files, _| files.error().map(ToString::to_string));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("Cannot delete")),
+        "{error:?}"
+    );
 }

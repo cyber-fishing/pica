@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_ui::WorkbenchView;
 use pica_workspace::RecoveryStore;
@@ -289,19 +289,28 @@ fn a_failed_draft_cleanup_is_reported_not_hidden(cx: &mut TestAppContext) {
 }
 
 /// A workbench with recovery on `store`, `workspace` open.
-fn recovering(
-    cx: &mut gpui::VisualTestContext,
+fn recovering<'a>(
+    cx: &'a mut gpui::TestAppContext,
     store: &RecoveryStore,
     workspace: &std::path::Path,
-) -> gpui::Entity<WorkbenchView> {
-    let (view, _) = cx.add_window_view(WorkbenchView::new);
+) -> (gpui::Entity<WorkbenchView>, &'a mut gpui::VisualTestContext) {
+    cx.update(pica_ui::components::init);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<WorkbenchView>>>> =
+        std::rc::Rc::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
     let (store, root) = (store.clone(), workspace.to_path_buf());
-    view.update_in(cx, |view, window, cx| {
+    view.update_in(visual, |view, window, cx| {
         view.enable_recovery(store, cx);
         view.open_folder(&root, window, cx).expect("folder");
     });
-    cx.run_until_parked();
-    view
+    visual.run_until_parked();
+    (view, visual)
 }
 
 /// Opens `name`, appends `text` and waits for its crash draft.
@@ -361,9 +370,7 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
     let original = b"\xef\xbb\xbf# \xe6\x97\xa7\r\n".to_vec();
     std::fs::write(workspace.join("旧🙂.md"), &original).expect("document");
     let store = RecoveryStore::new(directory.path().join("recovery"));
-    cx.update(pica_ui::components::init);
-    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-    let view = recovering(cx, &store, &workspace);
+    let (view, cx) = recovering(cx, &store, &workspace);
     edit_and_draft(&view, cx, "旧🙂.md", "未保存🚀\r\n");
     assert_eq!(stored_paths(&store), ["旧🙂.md"]);
 
@@ -378,13 +385,15 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
         .expect("model")
         .expect("path");
     files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
-    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    let field = files.read_with(cx, |files, _| {
+        files.name_field().expect("rename dialog").clone()
+    });
     cx.update(|window, cx| {
         field.update(cx, |field, cx| {
             field.set_text("新🚀.md".to_owned(), window, cx)
         });
     });
-    files.update_in(cx, |files, window, cx| files.confirm_rename(window, cx));
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     // No debounce: a crash right now must already find the draft under the
     // new name and nothing under the old one.
@@ -392,7 +401,7 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
         .expect("flush migration");
     assert_eq!(stored_paths(&store), ["新🚀.md"]);
 
-    let next = recovering(cx, &store, &workspace);
+    let (next, cx) = recovering(cx, &store, &workspace);
     assert_eq!(
         next.read_with(cx, |view, _| view.recovery_drafts().len()),
         1
@@ -418,7 +427,7 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
     // A later file with the old name and the old bytes is not offered the
     // edits that moved away with the rename.
     std::fs::write(workspace.join("旧🙂.md"), &original).expect("recreate");
-    let third = recovering(cx, &store, &workspace);
+    let (third, cx) = recovering(cx, &store, &workspace);
     assert!(
         third
             .read_with(cx, |view, _| view.recovery_drafts().to_vec())
@@ -436,14 +445,13 @@ fn save_as_removes_the_drafts_of_both_the_source_and_the_target(cx: &mut TestApp
     std::fs::write(workspace.join("a.md"), same).expect("a");
     std::fs::write(workspace.join("目标.md"), same).expect("target");
     let store = RecoveryStore::new(directory.path().join("recovery"));
-    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
 
     // An earlier process crashed with edits to the target.
-    let earlier = recovering(cx, &store, &workspace);
+    let (earlier, cx) = recovering(cx, &store, &workspace);
     edit_and_draft(&earlier, cx, "目标.md", "旧编辑\r\n");
     assert_eq!(stored_paths(&store), ["目标.md"]);
 
-    let view = recovering(cx, &store, &workspace);
+    let (view, cx) = recovering(cx, &store, &workspace);
     assert_eq!(
         view.read_with(cx, |view, _| view.recovery_drafts().len()),
         1
