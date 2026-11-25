@@ -72,6 +72,11 @@ pub struct ShellTheme {
     pub ui_font_size_small: f32,
     /// Font size of dialog and section titles.
     pub ui_font_size_title: f32,
+    /// Font size of chrome text that sets none, such as the settings form's
+    /// labels and hints. The workbench root pins it so that inherited text
+    /// never follows the component layer's `rem`; 16 is the size that text
+    /// had when it inherited GPUI's default `rem`.
+    pub ui_font_size_inherited: f32,
     /// Padding inside panels and bars.
     pub panel_padding: f32,
     /// Height of a text field.
@@ -140,6 +145,7 @@ impl ShellTheme {
             ui_font_size: 13.0,
             ui_font_size_small: 12.0,
             ui_font_size_title: 15.0,
+            ui_font_size_inherited: 16.0,
             panel_padding: 8.0,
             field_height: 28.0,
             dot_size: 7.0,

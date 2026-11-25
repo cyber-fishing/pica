@@ -5,7 +5,12 @@
     reason = "integration test crates do not inherit the lib test allowances"
 )]
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::component::Theme as ComponentTheme;
+use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
 use pica_ui::keymap::{OpenSettings, ToggleTheme};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
@@ -262,4 +267,44 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
         SettingsStore::load(&path).settings().clone().theme,
         ThemeSetting::Light
     );
+}
+
+/// The component layer's window root rescales `rem` every frame to size its
+/// own controls. Workbench text that sets no size, such as the settings form
+/// labels, must keep its size anyway (regression: it shrank by 7% when the
+/// workbench moved under that root).
+#[gpui::test]
+fn settings_text_keeps_its_size_when_the_component_rem_changes(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let store = SettingsStore::load(directory.path().join("settings.toml"));
+    cx.update(|cx| {
+        pica_ui::keymap::install(cx);
+        SettingsManager::install(store, cx);
+        pica_ui::components::init(cx);
+    });
+    let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
+    let out = Rc::clone(&slot);
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    cx.simulate_resize(size(px(900.0), px(650.0)));
+    let view = slot.borrow_mut().take().expect("the workbench was built");
+    open(&view, cx);
+
+    let measure = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.render_frame(cx));
+        let rem = cx.update(|window, _| window.rem_size());
+        let label = cx
+            .debug_bounds("settings-label-Body font size")
+            .expect("the label is drawn");
+        (rem, label.size.height)
+    };
+    let (rem, height) = measure(cx);
+    assert!(height > px(0.0));
+    cx.update(|_, cx| ComponentTheme::global_mut(cx).font_size = rem * 2.0);
+    let (scaled_rem, scaled_height) = measure(cx);
+    assert_eq!(scaled_rem, rem * 2.0, "the component root rescaled rem");
+    assert_eq!(scaled_height, height, "the label kept its size");
 }
