@@ -278,17 +278,7 @@ fn field_row(
                 .w(px(210.0))
                 .child(label.to_owned()),
         )
-        .child(
-            div()
-                .w(px(110.0))
-                .h(px(shell.field_height))
-                .px(px(shell.gap))
-                .rounded(px(theme.corner_radius))
-                .border_1()
-                .border_color(shell.border)
-                .bg(theme.editor_background)
-                .child(field.clone()),
-        )
+        .child(div().w(px(110.0)).child(field.clone()))
         .child(div().text_color(theme.text_muted).child(range.to_owned()))
 }
 
