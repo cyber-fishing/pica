@@ -435,3 +435,51 @@ fn table_row_operations_commit_once_and_undo_exactly(cx: &mut TestAppContext) {
     });
     assert_eq!(undone, DOC);
 }
+
+/// Clicking in front of a visible pipe of a cell and pressing Delete (or
+/// Backspace behind it) removes the escaped pipe whole: the hidden
+/// backslash never goes alone, so the header row stays a table and a body
+/// row gains no column (#55).
+#[gpui::test]
+fn deleting_a_visible_escaped_pipe_keeps_the_table(cx: &mut TestAppContext) {
+    let original = "| 甲\\|🙂 | c |\r\n|------|---|\r\n| 乙\\|😀 | d |\r\n";
+    let text = |fx: &Fixture, cx: &mut VisualTestContext| {
+        fx.model.read_with(cx, |model, _| {
+            model
+                .document(fx.doc)
+                .map(|document| document.text().to_string())
+                .expect("document")
+        })
+    };
+    for (cjk, key) in [("甲", "delete"), ("乙", "delete"), ("甲", "backspace")] {
+        let (fx, cx) = fixture(cx, original);
+        cx.run_until_parked();
+        let slash = original.find(cjk).expect("cell") + cjk.len();
+        caret_at(&fx, cx, 0);
+        // Before the pipe for Delete, after it for Backspace.
+        let target = if key == "delete" { slash } else { slash + 2 };
+        let position = spot(&fx, cx, target);
+        click(cx, position);
+        assert_eq!(
+            head(&fx, cx),
+            target,
+            "{cjk} {key}: the click lands outside the escape"
+        );
+        cx.simulate_keystrokes(key);
+        let mut expected = original.to_owned();
+        expected.replace_range(slash..slash + 2, "");
+        assert_eq!(
+            text(&fx, cx),
+            expected,
+            "{cjk} {key}: the escaped pipe went whole"
+        );
+        assert!(
+            (block_height(&fx, cx, 0) - grid_height(2)).abs() < 1.0,
+            "{cjk} {key}: still a two-row grid"
+        );
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text(&fx, cx), original, "{cjk} {key}: one undo");
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}

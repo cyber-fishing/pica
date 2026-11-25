@@ -81,10 +81,15 @@ pub(crate) fn replace_each(
 /// Deletes every non-empty selection, and the neighbouring grapheme cluster
 /// of every caret in direction `step`. The result keeps one caret per
 /// selection. `None` when nothing would change.
+///
+/// `unit` names a byte range that must go as a whole: when the neighbouring
+/// cluster of a caret is part of `unit(boundary)` (the boundary inside it),
+/// the whole range is deleted.
 pub(crate) fn delete_each(
     text: &Rope,
     selections: &SelectionSet,
     step: Step,
+    unit: impl Fn(BufferOffset) -> Option<std::ops::Range<BufferOffset>>,
 ) -> Option<(Vec<TextEdit>, SelectionSet, bool)> {
     let mut edits = Vec::new();
     let mut carets = Vec::with_capacity(selections.selections().len());
@@ -94,8 +99,14 @@ pub(crate) fn delete_each(
         let range = if selection.is_empty() {
             let at = selection.head;
             match step {
-                Step::Back => text.prev_grapheme_boundary(at)..at,
-                Step::Forward => at..text.next_grapheme_boundary(at),
+                Step::Back => {
+                    let start = text.prev_grapheme_boundary(at);
+                    unit(start).map_or(start, |whole| whole.start)..at
+                }
+                Step::Forward => {
+                    let end = text.next_grapheme_boundary(at);
+                    at..unit(end).map_or(end, |whole| whole.end)
+                }
             }
         } else {
             only_carets = false;
