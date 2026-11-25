@@ -104,11 +104,23 @@ impl ConfirmDialog {
     }
 }
 
-type SubmitHandler = Rc<dyn Fn(&str, &mut Window, &mut App) -> Result<(), SharedString>>;
+type SubmitHandler =
+    Rc<dyn Fn(&str, &mut Window, &mut App) -> Result<PromptDecision, SharedString>>;
 /// Validates the field's text as it changes; `Err` is shown under the field.
 type ValidateHandler = Rc<dyn Fn(&str, &mut App) -> Result<(), SharedString>>;
+/// A non-blocking explanation of the current value, such as an extension warning.
+type WarningHandler = Rc<dyn Fn(&str, &mut App) -> Option<SharedString>>;
 /// Runs when Escape, Cancel or the backdrop dismisses a prompt.
 type CancelHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a controlled prompt does after a successful submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptDecision {
+    /// Dismiss the prompt and restore the opener's focus.
+    Close,
+    /// Keep it open, without turning the current value into an error.
+    KeepOpen,
+}
 
 /// Asks the user for one line of text, such as a file name.
 #[derive(Clone)]
@@ -121,6 +133,7 @@ pub struct PromptDialog {
     placeholder: Option<SharedString>,
     confirm_label: Option<SharedString>,
     validate: Option<ValidateHandler>,
+    warning: Option<WarningHandler>,
     on_cancel: Option<CancelHandler>,
 }
 
@@ -146,6 +159,7 @@ impl PromptDialog {
             placeholder: None,
             confirm_label: None,
             validate: None,
+            warning: None,
             on_cancel: None,
         }
     }
@@ -205,6 +219,17 @@ impl PromptDialog {
         self
     }
 
+    /// Shows non-blocking warning text for the current value. Unlike
+    /// [`PromptDialog::validate`], this never disables the confirm button.
+    #[must_use]
+    pub fn warning(
+        mut self,
+        warning: impl Fn(&str, &mut App) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.warning = Some(Rc::new(warning));
+        self
+    }
+
     /// Runs when Escape, Cancel or the backdrop closes the prompt.
     #[must_use]
     pub fn on_cancel(mut self, on_cancel: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -220,6 +245,20 @@ impl PromptDialog {
         window: &mut Window,
         cx: &mut App,
         on_submit: impl Fn(&str, &mut Window, &mut App) -> Result<(), SharedString> + 'static,
+    ) -> Entity<TextInput> {
+        self.open_controlled(window, cx, move |text, window, cx| {
+            on_submit(text, window, cx).map(|()| PromptDecision::Close)
+        })
+    }
+
+    /// Opens a prompt whose submit handler can request a non-error second
+    /// confirmation by returning [`PromptDecision::KeepOpen`].
+    pub(crate) fn open_controlled(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_submit: impl Fn(&str, &mut Window, &mut App) -> Result<PromptDecision, SharedString>
+        + 'static,
     ) -> Entity<TextInput> {
         let strings = UiStrings::current(cx);
         let confirm = self.confirm_label.unwrap_or(strings.ok);
@@ -284,6 +323,7 @@ impl PromptDialog {
         .detach();
         let on_submit: SubmitHandler = Rc::new(on_submit);
         let validate = self.validate.clone();
+        let warning = self.warning.clone();
         let on_cancel = self.on_cancel.clone();
         let first_render = Rc::new(Cell::new(true));
         let field = input.clone();
@@ -299,6 +339,9 @@ impl PromptDialog {
             let on_cancel = on_cancel.clone();
             let confirm_disabled =
                 field.read(cx).error().is_some() || field.read(cx).value(cx).trim().is_empty();
+            let warning = warning
+                .as_ref()
+                .and_then(|warning| warning(field.read(cx).value(cx).as_ref(), cx));
             dialog
                 .title(title.clone())
                 .w(px(shell.dialog_width))
@@ -310,6 +353,12 @@ impl PromptDialog {
                         .child(description)
                 }))
                 .child(field.clone())
+                .children(warning.map(|warning| {
+                    div()
+                        .text_size(px(shell.ui_font_size_small))
+                        .text_color(shell.warning)
+                        .child(warning)
+                }))
                 .on_ok(move |_, window, cx| {
                     let text = field_for_ok.read(cx).value(cx);
                     let outcome = if text.trim().is_empty() {
@@ -323,7 +372,8 @@ impl PromptDialog {
                         on_submit(&text, window, cx)
                     };
                     match outcome {
-                        Ok(()) => true,
+                        Ok(PromptDecision::Close) => true,
+                        Ok(PromptDecision::KeepOpen) => false,
                         Err(message) => {
                             field_for_ok.update(cx, |field, cx| field.set_error(Some(message), cx));
                             false

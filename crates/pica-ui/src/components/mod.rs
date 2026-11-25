@@ -41,6 +41,7 @@ pub fn set_locale(locale: &str) {
     gpui_kit::component::set_locale(locale);
 }
 pub use button::{Button, ButtonKind, ControlSize, icon_button};
+pub(crate) use dialog::PromptDecision;
 pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog};
 pub use icon::{Icon, IconElement};
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};

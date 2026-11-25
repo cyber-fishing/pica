@@ -11,6 +11,7 @@ use pica_workspace::DocumentId;
 
 use super::position::{LineColumn, line_column};
 use super::widgets::{dirty_dot, toggle};
+use crate::components::test_target;
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
@@ -158,7 +159,9 @@ impl Render for StatusBar {
             .border_color(shell.border)
             .text_size(px(shell.ui_font_size))
             .text_color(theme.text_muted)
-            .child(div().child(path))
+            .child(test_target(
+                div().id("status-path").aria_label(path.clone()).child(path),
+            ))
             .children(dirty.then(|| dirty_dot(&theme)));
         bar = match &self.notice {
             Some(notice) => bar.child(

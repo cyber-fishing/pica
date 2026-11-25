@@ -3,16 +3,16 @@
 use std::collections::HashSet;
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px, uniform_list,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px, uniform_list,
 };
 use pica_workspace::{
     DocumentId, EntryKind, TreeEntry, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
 use crate::components::{
-    ContextMenuExt as _, Menu, PromptDialog, TextInput, TextInputEvent, test_target,
+    ConfirmDialog, ContextMenuExt as _, Menu, PromptDecision, PromptDialog, TextInput, test_target,
 };
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
@@ -160,6 +160,8 @@ struct CreateState {
 #[derive(Clone, Debug)]
 struct RenameState {
     from: WorkspacePath,
+    /// The exact changed-extension name approved by the first confirmation.
+    extension_approved: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,10 +176,9 @@ pub struct FilesPanel {
     tree: FileTree,
     active: Option<DocumentId>,
     focus_handle: FocusHandle,
-    /// The inline rename field. Create dialogs own a separate field so their
-    /// subscriptions never replace the rename field's (#33).
-    name_field: Entity<TextInput>,
-    create_field: Option<Entity<TextInput>>,
+    /// The single field owned by whichever modal name dialog is active. Each
+    /// prompt owns its own event subscription (#33/#34).
+    dialog_field: Option<Entity<TextInput>>,
     create: Option<CreateState>,
     rename: Option<RenameState>,
     selected: Option<WorkspacePath>,
@@ -189,7 +190,6 @@ pub struct FilesPanel {
     /// Scrolls the tree to a newly created entry (#33).
     scroll_handle: gpui::UniformListScrollHandle,
     _model_changed: Subscription,
-    _field_events: Subscription,
     _locale: Subscription,
 }
 
@@ -207,31 +207,10 @@ impl FilesPanel {
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
         let mut tree = FileTree::new();
         tree.refresh(model.read(cx).session());
-        let name_field = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .placeholder(i18n::tr("files.name_placeholder"), window, cx)
-                .aria_label(i18n::tr("files.name_label"))
-        });
-        let field_events = cx.subscribe_in(
-            &name_field,
-            window,
-            |this, _, event: &TextInputEvent, window, cx| match event {
-                TextInputEvent::Changed => {
-                    this.error = None;
-                    cx.notify();
-                }
-                TextInputEvent::Submitted { .. } => this.confirm_rename(window, cx),
-                TextInputEvent::Cancelled => this.cancel_name_edit(window, cx),
-            },
-        );
         let locale = cx.observe_global_in::<Locale>(window, |this, window, cx| {
             let placeholder = i18n::tr("files.name_placeholder");
             let label = i18n::tr("files.name_label");
-            this.name_field.update(cx, |field, cx| {
-                field.set_placeholder(placeholder.clone(), window, cx);
-                field.set_aria_label(label.clone(), cx);
-            });
-            if let Some(field) = this.create_field.clone() {
+            if let Some(field) = this.dialog_field.clone() {
                 field.update(cx, |field, cx| {
                     field.set_placeholder(placeholder, window, cx);
                     field.set_aria_label(label, cx);
@@ -243,8 +222,7 @@ impl FilesPanel {
             tree,
             active: None,
             focus_handle: cx.focus_handle(),
-            name_field,
-            create_field: None,
+            dialog_field: None,
             create: None,
             rename: None,
             selected: None,
@@ -253,7 +231,6 @@ impl FilesPanel {
             error: None,
             scroll_handle: gpui::UniformListScrollHandle::new(),
             _model_changed: model_changed,
-            _field_events: field_events,
             _locale: locale,
         }
     }
@@ -311,15 +288,10 @@ impl FilesPanel {
         }
     }
 
-    /// The input used by the active create dialog or inline rename form.
+    /// The input used by the active create or rename dialog.
     #[must_use]
-    pub fn name_field(&self) -> &Entity<TextInput> {
-        if self.create.is_some() {
-            if let Some(field) = &self.create_field {
-                return field;
-            }
-        }
-        &self.name_field
+    pub fn name_field(&self) -> Option<&Entity<TextInput>> {
+        self.dialog_field.as_ref()
     }
 
     /// The selected entry, used to choose the toolbar's create directory.
@@ -344,10 +316,18 @@ impl FilesPanel {
             .map(|menu| menu.directory.as_ref())
     }
 
-    /// The path being renamed, if the rename form is open.
+    /// The path being renamed, if the rename dialog is open.
     #[must_use]
     pub fn renaming(&self) -> Option<&WorkspacePath> {
         self.rename.as_ref().map(|rename| &rename.from)
+    }
+
+    /// The non-blocking extension warning for the current rename value.
+    #[must_use]
+    pub fn rename_warning(&self, cx: &App) -> Option<SharedString> {
+        let rename = self.rename.as_ref()?;
+        let field = self.dialog_field.as_ref()?;
+        markdown_extension_warning(&rename.from, field.read(cx).value(cx).as_ref())
     }
 
     /// A validation or workspace error from the active name form.
@@ -438,7 +418,8 @@ impl FilesPanel {
         }
     }
 
-    /// Opens a focused rename form with the original name selected.
+    /// Opens a window-level rename dialog with the original path, live
+    /// workspace validation and a Markdown-stem selection (#34).
     pub fn start_rename(
         &mut self,
         from: WorkspacePath,
@@ -453,16 +434,44 @@ impl FilesPanel {
             .find(|row| row.entry.path == from)
             .map(|row| row.entry.kind);
         self.selected = Some(from.clone());
-        self.rename = Some(RenameState { from });
+        self.rename = Some(RenameState {
+            from: from.clone(),
+            extension_approved: None,
+        });
         self.create = None;
-        self.create_field = None;
+        self.dialog_field = None;
         self.context_menu = None;
         self.error = None;
-        self.name_field.update(cx, |field, cx| {
-            field.set_text(original, window, cx);
-            field.select_all(cx);
-            field.focus(window, cx);
+
+        let name = from.file_name().to_owned();
+        let title = i18n::text(
+            "files.rename_named",
+            &[("name".to_owned(), name)],
+            &format!("Rename {}", from.file_name()),
+        );
+        let files = cx.entity();
+        let cancel_files = files.clone();
+        let model = self.model.clone();
+        let check_from = from.clone();
+        let warning_from = from.clone();
+        let prompt = PromptDialog::new(title)
+            .description(from.to_string())
+            .label(i18n::tr("files.name_label"))
+            .placeholder(i18n::tr("files.name_placeholder"))
+            .confirm_label(i18n::tr("files.confirm"))
+            .value(original)
+            .select(rename_selection(&from))
+            .validate(move |name, cx| validate_rename_name(&model, &check_from, name, cx))
+            .warning(move |name, _| markdown_extension_warning(&warning_from, name))
+            .on_cancel(move |_, cx| {
+                cancel_files.update(cx, |this, cx| this.cancel_rename(cx));
+            });
+        // Do not focus the panel here: F2 also works while Files is hidden.
+        // The dialog restores the editor or other previous focus on close.
+        let field = prompt.open_controlled(window, cx, move |name, window, cx| {
+            files.update(cx, |this, cx| this.rename_named(name, window, cx))
         });
+        self.dialog_field = Some(field);
         cx.notify();
     }
 
@@ -523,7 +532,7 @@ impl FilesPanel {
         let field = prompt.open(window, cx, move |name, window, cx| {
             files.update(cx, |this, cx| this.create_named(kind, name, window, cx))
         });
-        self.create_field = Some(field);
+        self.dialog_field = Some(field);
         cx.notify();
     }
 
@@ -567,7 +576,7 @@ impl FilesPanel {
             CreateKind::MarkdownFile => EntryKind::Markdown,
         });
         self.create = None;
-        self.create_field = None;
+        self.dialog_field = None;
         self.context_menu = None;
         self.error = None;
         self.reveal(&path, cx);
@@ -597,39 +606,49 @@ impl FilesPanel {
     /// the file tree after this callback (#33).
     fn cancel_create(&mut self, cx: &mut Context<Self>) {
         self.create = None;
-        self.create_field = None;
+        self.dialog_field = None;
         self.context_menu = None;
         self.error = None;
         cx.notify();
     }
 
-    /// Closes the inline rename form without touching the file system.
-    pub fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename.take().is_some() {
-            self.error = None;
-            window.focus(&self.focus_handle, cx);
-            cx.notify();
-        }
+    /// Clears a dismissed rename dialog without touching the file system.
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.rename = None;
+        self.dialog_field = None;
+        self.context_menu = None;
+        self.error = None;
+        cx.notify();
     }
 
     /// Validates and performs the active rename through `WorkspaceSession`.
-    pub fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// An unchanged name closes immediately; a changed Markdown extension
+    /// keeps the dialog open for one explicit second confirmation (#34).
+    fn rename_named(
+        &mut self,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PromptDecision, SharedString> {
         let Some(rename) = self.rename.clone() else {
-            return;
+            return Ok(PromptDecision::Close);
         };
-        let text = self.name_field.read(cx).value(cx);
-        let name = match validated_entry_name(&text) {
-            Ok(name) => name.to_owned(),
-            Err(error) => {
-                self.error = Some(i18n::tr(error));
-                cx.notify();
-                return;
+        if text == rename.from.file_name() {
+            self.cancel_rename(cx);
+            return Ok(PromptDecision::Close);
+        }
+        let name = validated_entry_name(text).map_err(i18n::tr)?.to_owned();
+        if markdown_extension_warning(&rename.from, &name).is_some()
+            && rename.extension_approved.as_deref() != Some(name.as_str())
+        {
+            if let Some(rename) = &mut self.rename {
+                rename.extension_approved = Some(name);
             }
-        };
-        let relative = rename.from.parent().map_or_else(
-            || name.clone(),
-            |parent| format!("{}/{name}", parent.as_str()),
-        );
+            cx.notify();
+            return Ok(PromptDecision::KeepOpen);
+        }
+
+        let relative = join_name(rename.from.parent().as_ref(), &name);
         let result = self.model.update(cx, |model, cx| {
             let (to, changed) = {
                 let session = model.session_mut();
@@ -643,21 +662,7 @@ impl FilesPanel {
             cx.notify();
             Ok::<_, WorkspaceError>(to)
         });
-        let to = match result {
-            Ok(to) => to,
-            Err(error) => {
-                self.error = Some(i18n::text(
-                    "files.rename_failed",
-                    &[
-                        ("path".to_owned(), rename.from.to_string()),
-                        ("error".to_owned(), error.to_string()),
-                    ],
-                    &format!("Cannot rename {}: {error}", rename.from),
-                ));
-                cx.notify();
-                return;
-            }
-        };
+        let to = result.map_err(|error| rename_error(&rename.from, &error))?;
 
         self.tree
             .path_renamed(&rename.from, &to, self.model.read(cx).session());
@@ -666,13 +671,104 @@ impl FilesPanel {
             .take()
             .map(|path| path.rebase(&rename.from, &to).unwrap_or(path));
         self.rename = None;
+        self.dialog_field = None;
         self.context_menu = None;
         self.error = None;
         cx.emit(FilesEvent::Renamed {
             from: rename.from.clone(),
             to,
         });
+        cx.notify();
+        Ok(PromptDecision::Close)
+    }
+
+    /// Asks before moving an entry to the system trash. No document is closed
+    /// implicitly: the workspace refuses the operation if any open document is
+    /// in the target's scope (#34).
+    pub fn start_delete(
+        &mut self,
+        path: WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.error = None;
+        let files = cx.entity();
+        let title = i18n::text(
+            "files.delete_named",
+            &[("name".to_owned(), path.file_name().to_owned())],
+            &format!("Move {} to Trash?", path.file_name()),
+        );
+        let message = i18n::text(
+            "files.delete_confirm",
+            &[("path".to_owned(), path.to_string())],
+            &format!(
+                "Move {path} to the system trash? Open documents inside it must be closed first."
+            ),
+        );
         window.focus(&self.focus_handle, cx);
+        ConfirmDialog::new(title, message)
+            .confirm_label(i18n::tr("files.delete"))
+            .danger()
+            .open(window, cx, move |_, cx| {
+                files.update(cx, |this, cx| this.delete_named(&path, cx));
+            });
+        cx.notify();
+    }
+
+    /// Performs a confirmed deletion, preserving the entry and showing a
+    /// readable error if the sandbox, open-document guard or trash rejects it.
+    fn delete_named(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
+        let result = self
+            .model
+            .update(cx, |model, _| model.session_mut().delete(path));
+        match result {
+            Ok(()) => {
+                if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.rebase(path, path).is_some())
+                {
+                    self.selected = None;
+                    self.selected_kind = None;
+                }
+                self.tree.refresh(self.model.read(cx).session());
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(i18n::text(
+                    "files.delete_failed",
+                    &[
+                        ("path".to_owned(), path.to_string()),
+                        ("error".to_owned(), error.to_string()),
+                    ],
+                    &format!("Cannot delete {path}: {error}"),
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reveals an entry (or its containing folder on Linux) in the platform
+    /// file manager, after a fresh sandbox check.
+    pub fn show_in_file_manager(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
+        let result = self
+            .model
+            .read(cx)
+            .session()
+            .sandboxed_real_path(path)
+            .map_err(|error| error.to_string())
+            .and_then(|real| reveal_in_file_manager(&real).map_err(|error| error.to_string()));
+        self.error = result.err().map(|error| {
+            i18n::text(
+                "files.reveal_failed",
+                &[
+                    ("path".to_owned(), path.to_string()),
+                    ("error".to_owned(), error.to_string()),
+                ],
+                &format!("Cannot show {path} in the file manager: {error}"),
+            )
+        });
         cx.notify();
     }
 }
@@ -694,6 +790,107 @@ fn validate_create_name(
         .resolve(&relative)
         .and_then(|path| session.session().check_create(&path))
         .map_err(|error| create_error(kind, &error))
+}
+
+/// Validates a rename without touching the workspace. The exact original name
+/// is a valid no-op; every other value goes through `check_rename` (#34).
+fn validate_rename_name(
+    model: &Entity<WorkspaceModel>,
+    from: &WorkspacePath,
+    name: &str,
+    cx: &App,
+) -> Result<(), SharedString> {
+    if name == from.file_name() {
+        return Ok(());
+    }
+    let name = validated_entry_name(name).map_err(i18n::tr)?;
+    let relative = join_name(from.parent().as_ref(), name);
+    let session = model.read(cx);
+    session
+        .session()
+        .resolve(&relative)
+        .and_then(|path| session.session().check_rename(from, &path))
+        .map_err(|error| rename_error(from, &error))
+}
+
+/// The byte range selected when a rename dialog opens: only the stem for
+/// Markdown, the whole name for directories and other files.
+fn rename_selection(from: &WorkspacePath) -> std::ops::Range<usize> {
+    let name = from.file_name();
+    let end = if from.is_markdown() {
+        name.rsplit_once('.')
+            .map_or(name.len(), |(stem, _)| stem.len())
+    } else {
+        name.len()
+    };
+    0..end
+}
+
+/// Warns when a Markdown extension is changed or removed. ASCII-case-only
+/// extension changes are harmless and do not trigger a second confirmation.
+fn markdown_extension_warning(from: &WorkspacePath, new_name: &str) -> Option<SharedString> {
+    if !from.is_markdown() {
+        return None;
+    }
+    fn extension(name: &str) -> Option<&str> {
+        name.rsplit_once('.')
+            .and_then(|(stem, extension)| (!stem.is_empty()).then_some(extension))
+    }
+    let before = extension(from.file_name());
+    let after = extension(new_name.trim());
+    let changed = match (before, after) {
+        (Some(before), Some(after)) => !before.eq_ignore_ascii_case(after),
+        (Some(_), None) => true,
+        _ => false,
+    };
+    changed.then(|| i18n::tr("files.rename_extension_warning"))
+}
+
+fn rename_error(from: &WorkspacePath, error: &WorkspaceError) -> SharedString {
+    i18n::text(
+        "files.rename_failed",
+        &[
+            ("path".to_owned(), from.to_string()),
+            ("error".to_owned(), error.to_string()),
+        ],
+        &format!("Cannot rename {from}: {error}"),
+    )
+}
+
+/// Reveals the sandboxed real path without invoking a shell.
+#[cfg(target_os = "macos")]
+fn reveal_in_file_manager(real: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(real)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Reveals the sandboxed real path without invoking a shell.
+#[cfg(target_os = "windows")]
+fn reveal_in_file_manager(real: &std::path::Path) -> std::io::Result<()> {
+    let mut select = std::ffi::OsString::from("/select,");
+    select.push(real);
+    std::process::Command::new("explorer")
+        .arg(select)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Linux and other Unix desktops open the selected directory itself, or the
+/// containing directory of a file. `spawn` never waits on the file manager.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn reveal_in_file_manager(real: &std::path::Path) -> std::io::Result<()> {
+    let target = if real.is_dir() {
+        real
+    } else {
+        real.parent().unwrap_or(real)
+    };
+    std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map(|_| ())
 }
 
 /// `name` inside `directory`, or at the root when it is `None`.
@@ -786,43 +983,6 @@ impl Render for FilesPanel {
                     }),
                 ),
             ));
-        let name_form = self.rename.clone().map(|rename| {
-            let name = rename.from.file_name().to_owned();
-            let title = i18n::text(
-                "files.rename_named",
-                &[("name".to_owned(), name.clone())],
-                &format!("Rename {name}"),
-            );
-            div()
-                .flex_none()
-                .p(px(shell.panel_padding))
-                .flex()
-                .flex_col()
-                .gap(px(shell.gap))
-                .border_b_1()
-                .border_color(shell.border)
-                .child(div().truncate().text_color(theme.text_muted).child(title))
-                .child(self.name_field.clone())
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap(px(shell.gap))
-                        .child(
-                            toggle("cancel-create", i18n::tr("files.cancel"), false, &theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cancel_name_edit(window, cx)
-                                })),
-                        )
-                        .child(
-                            toggle("confirm-create", i18n::tr("files.confirm"), true, &theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_rename(window, cx)
-                                })),
-                        ),
-                )
-        });
         div()
             .key_context("PicaFiles")
             .track_focus(&self.focus_handle)
@@ -830,7 +990,6 @@ impl Render for FilesPanel {
             .flex()
             .flex_col()
             .child(toolbar)
-            .children(name_form)
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
@@ -936,8 +1095,8 @@ fn file_row(
         })
 }
 
-/// The floating menu of a row or of blank space: new file, new folder in the
-/// target directory, and Rename when a row is the target (#33).
+/// The floating menu of a row or of blank space: creation in the target
+/// directory, then entry operations captured for the exact row (#33/#34).
 fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut App) -> Menu {
     // Capture the target in the actions, then clear the panel's transient
     // state immediately. Escape/outside dismissal therefore cannot leave a
@@ -954,11 +1113,31 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
         });
     }
     if let Some(entry) = target.and_then(|target| target.entry) {
-        let files = files.clone();
+        let rename_files = files.clone();
+        let rename_entry = entry.clone();
+        let reveal_files = files.clone();
+        let reveal_entry = entry.clone();
+        let delete_files = files.clone();
+        let delete_entry = entry.clone();
+        let copy_path = entry.to_string();
         menu = menu
             .separator()
             .item(i18n::tr("files.rename"), move |window, cx| {
-                files.update(cx, |this, cx| this.start_rename(entry.clone(), window, cx));
+                rename_files.update(cx, |this, cx| {
+                    this.start_rename(rename_entry.clone(), window, cx)
+                });
+            })
+            .item(i18n::tr("files.copy_relative_path"), move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+            })
+            .item(i18n::tr("files.show_in_file_manager"), move |_, cx| {
+                reveal_files.update(cx, |this, cx| this.show_in_file_manager(&reveal_entry, cx));
+            })
+            .separator()
+            .item(i18n::tr("files.move_to_trash"), move |window, cx| {
+                delete_files.update(cx, |this, cx| {
+                    this.start_delete(delete_entry.clone(), window, cx)
+                });
             });
     }
     menu

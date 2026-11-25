@@ -1,4 +1,4 @@
-//! `create_file`, `create_dir` and `rename`.
+//! `create_file`, `create_dir`, `rename` and trash-based `delete`.
 
 // Tests assert with unwrap and expect on purpose; a failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -49,6 +49,109 @@ fn create_dir_creates_and_reports_existing() {
         ws.create_dir(&dir),
         Err(WorkspaceError::AlreadyExists { .. })
     ));
+}
+
+#[test]
+fn delete_refuses_open_files_and_directories_even_when_clean() {
+    let (_dir, mut ws) = workspace();
+    write(
+        ws.root(),
+        "dir/中文 🙂.md",
+        "# 未保存内容可以安全留在这里\r\n",
+    );
+    write(ws.root(), "other.md", "other");
+    let open = ws.open_document(&path(&ws, "dir/中文 🙂.md")).unwrap();
+    for target in ["dir/中文 🙂.md", "dir"] {
+        let target = path(&ws, target);
+        assert!(matches!(
+            ws.check_delete(&target),
+            Err(WorkspaceError::DocumentOpen { .. })
+        ));
+        assert!(matches!(
+            ws.delete(&target),
+            Err(WorkspaceError::DocumentOpen { .. })
+        ));
+    }
+    assert!(ws.root().join("dir/中文 🙂.md").is_file());
+    assert!(ws.document(open).is_some());
+
+    let other = path(&ws, "other.md");
+    ws.check_delete(&other).unwrap();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn delete_uses_an_isolated_system_trash_and_never_falls_back_to_unlink() {
+    let (_dir, mut ws) = workspace();
+    let data_home = tempfile::tempdir().unwrap();
+    write(ws.root(), "目录/删除 🙂.md", "# 中文\r\n");
+    write(ws.root(), "keep.md", "keep");
+
+    temp_env::with_var("XDG_DATA_HOME", Some(data_home.path()), || {
+        ws.delete(&path(&ws, "目录")).unwrap();
+    });
+    assert!(!ws.root().join("目录").exists());
+    assert_eq!(
+        fs::read_to_string(data_home.path().join("Trash/files/目录/删除 🙂.md")).unwrap(),
+        "# 中文\r\n"
+    );
+    assert!(data_home.path().join("Trash/info/目录.trashinfo").is_file());
+
+    std::os::unix::fs::symlink("keep.md", ws.root().join("链接.md")).unwrap();
+    temp_env::with_var("XDG_DATA_HOME", Some(data_home.path()), || {
+        ws.delete(&path(&ws, "链接.md")).unwrap();
+    });
+    assert!(
+        fs::symlink_metadata(data_home.path().join("Trash/files/链接.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(ws.root().join("keep.md")).unwrap(),
+        "keep",
+        "trashing a link must not trash its target"
+    );
+
+    // An invalid data home makes the platform trash fail. The source must
+    // remain intact rather than being permanently removed as a fallback.
+    let blocked = tempfile::NamedTempFile::new().unwrap();
+    temp_env::with_var("XDG_DATA_HOME", Some(blocked.path()), || {
+        assert!(matches!(
+            ws.delete(&path(&ws, "keep.md")),
+            Err(WorkspaceError::Trash { .. })
+        ));
+    });
+    assert_eq!(
+        fs::read_to_string(ws.root().join("keep.md")).unwrap(),
+        "keep"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_rechecks_a_stale_sandbox_path_before_calling_the_trash() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "inside/note.md", "do not delete");
+    let target = path(&ws, "inside/note.md");
+    let moved = ws
+        .root()
+        .parent()
+        .unwrap()
+        .join(format!("pica-delete-outside-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&moved);
+    fs::rename(ws.root().join("inside"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, ws.root().join("inside")).unwrap();
+
+    assert!(matches!(
+        ws.delete(&target),
+        Err(WorkspaceError::OutsideWorkspace { .. })
+    ));
+    assert_eq!(
+        fs::read_to_string(moved.join("note.md")).unwrap(),
+        "do not delete"
+    );
+    fs::remove_dir_all(moved).unwrap();
 }
 
 #[test]

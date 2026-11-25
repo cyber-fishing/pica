@@ -159,7 +159,9 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
             WorkspaceError::Edit { .. } => ErrorCode::InvalidEdit,
             WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
-            WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
+            WorkspaceError::Decode { .. }
+            | WorkspaceError::Io { .. }
+            | WorkspaceError::Trash { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
             WorkspaceError::Search(_) | WorkspaceError::InvalidLintConfig { .. } => {
                 ErrorCode::InvalidArgument
