@@ -1,6 +1,6 @@
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use pica_settings::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
@@ -250,7 +250,12 @@ fn field_row(
         .flex_row()
         .items_center()
         .gap(px(shell.gap))
-        .child(div().w(px(210.0)).child(label.to_owned()))
+        .child(
+            div()
+                .debug_selector(|| format!("settings-label-{label}"))
+                .w(px(210.0))
+                .child(label.to_owned()),
+        )
         .child(
             div()
                 .w(px(110.0))

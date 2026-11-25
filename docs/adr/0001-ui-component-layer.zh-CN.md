@@ -44,9 +44,9 @@
 Palette（亮/暗原色） → Theme（编辑器 + 外围） → ShellTheme（外围 token） → 组件库主题
 ```
 
-- `ShellTheme` 新增外围设计 token：间距 `space_xs..space_xl`、UI 字号（正文/小/标题）、圆角 `radius_sm/md/lg`、阴影与 `elevation()`、焦点环、`danger/warning/success/info` 语义色、`on_accent`、对话框宽度；`Theme` 新增独立的 `ui_font`，等宽字体按平台回退（macOS Menlo、Windows Consolas、其他 DejaVu Sans Mono）。
+- `ShellTheme` 新增外围设计 token：间距 `space_xs..space_xl`、UI 字号（正文/小/标题/继承）、圆角 `radius_sm/md/lg`、阴影与 `elevation()`、焦点环、`danger/warning/success/info` 语义色、`on_accent`、对话框宽度；`Theme` 新增独立的 `ui_font`，等宽字体按平台回退（macOS Menlo、Windows Consolas、其他 DejaVu Sans Mono）。
 - `Theme::install` 调用 `components::sync_theme`，把 token 写成组件库的主题文件（JSON `ThemeConfig`）并 `apply_config`。方向严格单向：组件不回写颜色，Pica 代码不读取组件库主题。
-- 组件库控件文字是其基准字号的 0.875 倍（`text_sm`），基准设为 `ui_font_size / 0.875`，使控件文字正好落在外围 UI 字号上。组件库的 `Root` 每帧把 `rem_size` 设为该基准；Pica 自身外围与 `EditorCanvasElement` 全部使用显式像素，不受影响。
+- 组件库控件文字是其基准字号的 0.875 倍（`text_sm`），基准设为 `ui_font_size / 0.875`，使控件文字正好落在外围 UI 字号上。组件库的 `Root` 每帧把 `rem_size` 设为该基准（约 14.86px，GPUI 默认为 16px）。`EditorCanvasElement` 与设了字号的外围文字使用显式像素，不受影响；未设字号的外围文字（如设置页的标签与单位提示）继承 `WorkbenchView` 根节点固定的 `ShellTheme::ui_font_size_inherited`（16px，即迁移前在 GPUI 默认 rem 下的字号），不随 rem 变化，`tests/settings.rs` 有回归测试。Pica 外围代码不得使用依赖 rem 的长度（`rems(..)`、`text_sm()`、`p_2()` 等）。例外：未保存提示仍用 `window.prompt`，Linux 上 GPUI 的回退提示框按 rem 排版，会随之缩小约 7%，后续换成 `ConfirmDialog` 即可消除。
 
 ### 2.4 文案
 
