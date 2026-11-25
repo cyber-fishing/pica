@@ -226,10 +226,22 @@ impl TableView {
         self.range.clone()
     }
 
-    /// The number of rendered columns: the widest row, so malformed/ragged
-    /// tables never visually truncate cells that are still present in the CST.
+    /// The number of columns the table has: the header's cell count (GFM
+    /// §4.10). This is the contract every [`crate::TableOp`] works against, so
+    /// a column added or addressed here always exists in the header and the
+    /// delimiter row.
     #[must_use]
     pub fn column_count(&self) -> usize {
+        self.rows.first().map_or(0, |row| row.cells.len())
+    }
+
+    /// The number of columns to show and navigate: the widest row. A ragged
+    /// body row can hold more cells than the header; a renderer following the
+    /// spec drops them, but the editor keeps them reachable instead of hiding
+    /// text that is still in the CST. Never smaller than [`Self::column_count`],
+    /// and never used to address a [`crate::TableOp`].
+    #[must_use]
+    pub fn display_column_count(&self) -> usize {
         self.rows
             .iter()
             .map(|row| row.cells.len())

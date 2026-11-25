@@ -65,7 +65,7 @@ mod tests {
         let view = TableView::at(&tree, table.content_range.start).expect("table view");
         (0..=view.body_row_count())
             .map(|row| {
-                (0..view.column_count())
+                (0..view.display_column_count())
                     .map(|column| {
                         let Some(range) = view.cell_range(row, column) else {
                             return String::new();

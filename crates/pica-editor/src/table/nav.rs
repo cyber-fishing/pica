@@ -36,7 +36,7 @@ impl TableNavPolicy {
         let table = TableView::at(syntax, offset)?;
         let (row, column) = table.cell_at(offset)?;
         let rows = table.body_row_count() + 1;
-        let columns = table.column_count();
+        let columns = table.display_column_count();
         let destination = match navigation {
             TableNavigation::Next if row + 1 == rows && column + 1 == columns => {
                 return Some(table.range().end);
@@ -61,7 +61,7 @@ impl TableNavPolicy {
 
 /// A missing cell in a ragged row still has a stable insertion position.
 fn navigation_offset(table: &TableView, row: usize, column: usize) -> Option<BufferOffset> {
-    if column >= table.column_count() {
+    if column >= table.display_column_count() {
         return None;
     }
     if let Some(range) = table.cell_range(row, column) {
@@ -94,6 +94,26 @@ mod tests {
         )
         .unwrap()
         .get()
+    }
+
+    #[test]
+    fn tab_reaches_the_extra_cells_of_a_long_row_and_wraps_after_them() {
+        // Header and delimiter have two columns; the body row has three.
+        let source = "| 甲 | b |\n|---|---|\n| 🙂 | d | 乙 |\nafter";
+        assert_eq!(
+            target(source, "d |", TableNavigation::Next),
+            source.find('乙').unwrap(),
+            "the third cell is part of the row"
+        );
+        assert_eq!(
+            target(source, "乙", TableNavigation::Next),
+            source.find("after").unwrap(),
+            "past the widest cell Tab leaves the table"
+        );
+        assert_eq!(
+            target(source, "乙", TableNavigation::Previous),
+            source.find('d').unwrap()
+        );
     }
 
     #[test]

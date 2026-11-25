@@ -90,7 +90,7 @@ pub(super) fn layout_grid(
     deps: &mut Vec<MathDep>,
 ) -> Option<Grid> {
     let theme = cx.theme;
-    let columns = input.view.column_count();
+    let columns = input.view.display_column_count();
     if columns == 0 {
         return None;
     }
