@@ -25,6 +25,7 @@ mod doc_outline;
 mod doc_read;
 mod doc_rename;
 mod doc_update_frontmatter;
+mod editor;
 mod workspace_list;
 mod workspace_search;
 
@@ -46,6 +47,10 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) proposals: &'a mut ProposalStore,
     /// The most text one call may carry.
     pub(crate) max_payload_bytes: usize,
+    /// Live-only active pane snapshot, absent in Headless mode.
+    pub(crate) editor_context: &'a Option<Value>,
+    /// A UI navigation effect for the desktop to execute after the call.
+    pub(crate) pending_reveal: &'a mut Option<crate::live::RevealRequest>,
 }
 
 /// One MCP tool.
@@ -58,6 +63,10 @@ pub(crate) trait Tool {
     fn input_schema(&self) -> Value;
     /// Whether the tool reads or writes.
     fn kind(&self) -> ToolKind;
+    /// Whether only a desktop host may advertise and execute this tool.
+    fn live_only(&self) -> bool {
+        false
+    }
     /// Runs the tool. `args` is the raw `arguments` object.
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError>;
 }
@@ -82,6 +91,8 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_apply_quickfix::DocApplyQuickfix),
         Box::new(doc_apply_lint_fixes::DocApplyLintFixes),
         Box::new(doc_edit_table::DocEditTable),
+        Box::new(editor::EditorGetContext),
+        Box::new(editor::EditorReveal),
     ]
 }
 
@@ -97,18 +108,36 @@ pub(crate) fn run(
     if tool.kind() == ToolKind::Write && ctx.mode == WriteMode::ReadOnly {
         return Err(policy::write_forbidden().into());
     }
-    let payload = text_bytes(&args);
-    if payload > ctx.max_payload_bytes {
+    validate_payload(&args, ctx.max_payload_bytes)?;
+    tool.call(ctx, args)
+}
+
+/// Validates the common payload bound before a read job leaves the foreground.
+pub(crate) fn validate_payload(args: &Value, max_payload_bytes: usize) -> Result<(), ToolError> {
+    let payload = text_bytes(args);
+    if payload > max_payload_bytes {
         return Err(ToolFailure::new(
             ErrorCode::InvalidArgument,
-            format!(
-                "the text arguments total {payload} bytes; the limit is {}",
-                ctx.max_payload_bytes
-            ),
+            format!("the text arguments total {payload} bytes; the limit is {max_payload_bytes}"),
         )
         .into());
     }
-    tool.call(ctx, args)
+    Ok(())
+}
+
+/// Parses the search arguments without touching the disk.
+pub(crate) fn prepare_workspace_search(
+    args: Value,
+) -> Result<pica_workspace::SearchQuery, ToolError> {
+    workspace_search::WorkspaceSearch::query(args)
+}
+
+/// Executes a prepared search on its captured immutable workspace.
+pub(crate) fn run_workspace_search(
+    snapshot: &pica_workspace::WorkspaceSnapshot,
+    query: &pica_workspace::SearchQuery,
+) -> Result<Value, ToolError> {
+    workspace_search::WorkspaceSearch::execute(snapshot, query)
 }
 
 /// The total size of all strings in `value`: content, replacements, cell
@@ -198,6 +227,8 @@ mod tests {
             "doc_apply_lint_fixes" => json!({ "path": "a.md", "expected_revision": 0 }),
             "doc_edit_table" => json!({ "path": "a.md", "expected_revision": 0,
                 "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
+            "editor_get_context" => json!({}),
+            "editor_reveal" => json!({"path": "a.md"}),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),
         }
     }
@@ -241,6 +272,8 @@ mod tests {
             client: "test",
             proposals: &mut parts.proposals,
             max_payload_bytes: 1 << 20,
+            editor_context: &None,
+            pending_reveal: &mut None,
         };
         run(tool, &mut ctx, valid_args(tool.name()))
     }

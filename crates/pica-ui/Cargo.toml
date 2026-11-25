@@ -23,7 +23,9 @@ gpui.workspace = true
 futures.workspace = true
 pica-buffer.workspace = true
 pica-editor.workspace = true
+pica-ipc.workspace = true
 pica-markdown.workspace = true
+pica-mcp.workspace = true
 pica-workspace.workspace = true
 pica-settings.workspace = true
 ratex-layout.workspace = true
@@ -32,6 +34,7 @@ ratex-svg.workspace = true
 ratex-types.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 resvg.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true
 tree-sitter-highlight = { workspace = true, optional = true }

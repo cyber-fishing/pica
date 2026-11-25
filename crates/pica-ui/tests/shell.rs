@@ -648,6 +648,89 @@ fn an_older_background_search_cannot_replace_the_latest_query(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn dirty_disk_conflicts_require_a_decision_for_each_external_version(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    let original_len = text(&fx, cx, doc).len();
+    insert(&fx, cx, doc, original_len, "未保存🙂\n");
+    let file = fx.dir.path().join("a.md");
+    std::fs::write(&file, "external one\r\n中文🙂\r\n").expect("first external write");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.refresh_from_disk(window, cx);
+    });
+    assert!(fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+    assert!(text(&fx, cx, doc).contains("未保存🙂"));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("external file"),
+        "external one\r\n中文🙂\r\n"
+    );
+
+    fx.view.update(cx, |view, cx| view.keep_editing(doc, cx));
+    assert!(!fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+    fx.view.update_in(cx, |view, window, cx| {
+        view.refresh_from_disk(window, cx);
+    });
+    assert!(!fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+    assert!(dirty(&fx, cx, doc));
+
+    std::fs::write(&file, "external two is longer\r\n第二版🚀\r\n").expect("second external write");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.refresh_from_disk(window, cx);
+    });
+    assert!(fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+    let fresh = fx
+        .view
+        .update_in(cx, |view, window, cx| {
+            view.load_disk_version(doc, window, cx)
+        })
+        .expect("load external version");
+    assert_ne!(fresh, doc);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(fresh)
+    );
+    assert!(!dirty(&fx, cx, fresh));
+    assert_eq!(
+        text(&fx, cx, fresh),
+        "external two is longer\r\n第二版🚀\r\n"
+    );
+    assert!(!fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+}
+
+#[gpui::test]
+fn workbench_save_as_keeps_the_original_and_the_document_identity(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, doc, 0, "草稿🙂\n\n");
+    let destination = fx.dir.path().join("copy/另存🚀.md");
+    fx.view
+        .update(cx, |view, cx| view.save_as_path(doc, &destination, cx))
+        .expect("Save As");
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("a.md")).expect("original"),
+        ALPHA
+    );
+    assert_eq!(
+        std::fs::read_to_string(&destination).expect("destination"),
+        format!("草稿🙂\n\n{ALPHA}")
+    );
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    assert!(!dirty(&fx, cx, doc));
+    assert_eq!(
+        model(&fx, cx).read_with(cx, |model, _| {
+            model
+                .session()
+                .document_path(doc)
+                .map(|path| path.as_str().to_owned())
+        }),
+        Some("copy/另存🚀.md".to_owned())
+    );
+}
+
+#[gpui::test]
 fn a_background_search_rechecks_edited_open_document_revisions(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     click_file(&fx, cx, "notes");

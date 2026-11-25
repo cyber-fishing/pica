@@ -151,6 +151,12 @@ pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Op
             }
         }
     }
+    if selections
+        .iter()
+        .all(|selection| super::typing::cell_containing(session, selection).is_some())
+    {
+        return super::typing::insert_text(session, pane, clipboard);
+    }
     let primary = selections.primary();
     let eol = Context::new(session, primary.start()).eol();
     let text = normalize_line_endings(clipboard, eol);

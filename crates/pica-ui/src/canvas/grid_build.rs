@@ -45,10 +45,10 @@ struct Prepared {
     natural: f32,
 }
 
-/// How a table leaf is presented in Live mode: the grid when no selection end
-/// is inside the table, and what that decision depended on (also when the
-/// source is shown, so the layout is replaced once the selection leaves).
-/// Any other leaf, and Source mode, has neither.
+/// How a table leaf is presented in Live mode. An active selection stays in the
+/// grid for cell editing; `TableDep` still tracks that transient focus so the
+/// active cell can reveal its short inline delimiters without replacing the
+/// whole table by a source block.
 pub(super) fn layout_table(
     cx: &BuildContext<'_>,
     text: &Rope,
@@ -72,9 +72,6 @@ pub(super) fn layout_table(
         range: BlockOffset::relative(origin, range.start)..BlockOffset::relative(origin, range.end),
         revealed,
     };
-    if revealed {
-        return (None, Some(dep));
-    }
     let input = GridInput {
         text,
         origin,

@@ -1,5 +1,6 @@
 //! The MCP server: lifecycle, routing and the human-in-the-loop API.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
 use pica_workspace::WorkspaceSession;
@@ -9,7 +10,10 @@ use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
 use crate::policy;
-use crate::proposal::{PendingAgentProposal, ProposalId, ProposalOutcome, ProposalStore};
+use crate::preview::ProposalPreview;
+use crate::proposal::{
+    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
+};
 use crate::protocol::{
     self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, PARSE_ERROR, RpcError, SERVER_ERROR,
 };
@@ -79,6 +83,10 @@ pub struct McpServer {
     pub(crate) config: ServerConfig,
     pub(crate) initialized: bool,
     pub(crate) client: String,
+    live_clients: HashMap<u64, (bool, String)>,
+    pub(crate) live: bool,
+    pub(crate) editor_context: Option<Value>,
+    pub(crate) pending_reveal: Option<crate::live::RevealRequest>,
     pub(crate) proposals: ProposalStore,
     pub(crate) ledger: RevisionLedger,
     pub(crate) cache: DocumentCache,
@@ -95,6 +103,10 @@ impl McpServer {
             config,
             initialized: false,
             client: "unknown".to_owned(),
+            live_clients: HashMap::new(),
+            live: false,
+            editor_context: None,
+            pending_reveal: None,
             proposals: ProposalStore::new(config.max_pending_proposals),
             ledger: RevisionLedger::default(),
             cache: DocumentCache::default(),
@@ -136,6 +148,75 @@ impl McpServer {
                 Some(response)
             }
         }
+    }
+
+    /// Handles one message for an independent Live-Attached client. Lifecycle
+    /// and client identity are scoped to the socket session while the workspace,
+    /// revision ledger and proposal store remain shared with every other pane
+    /// and client. `session` must be stable until [`Self::end_live_session`].
+    pub fn handle_live_message(&mut self, session: u64, line: &str) -> Option<String> {
+        self.with_live_client(session, |server| server.handle_message(line))
+    }
+
+    /// Handles a Live message, returning an immutable background job for the
+    /// disk-scanning workspace search. Every write and every other method keeps
+    /// the existing synchronous shared-session path.
+    pub fn handle_live_message_deferred(
+        &mut self,
+        session: u64,
+        line: &str,
+    ) -> crate::live::LiveMessage {
+        self.with_live_client(session, |server| {
+            let incoming = protocol::parse(line);
+            match incoming {
+                Incoming::Request { id, method, params }
+                    if method == "tools/call"
+                        && params
+                            .as_ref()
+                            .and_then(|params| params.get("name"))
+                            .and_then(serde_json::Value::as_str)
+                            == Some("workspace_search") =>
+                {
+                    server.prepare_live_search(id, params)
+                }
+                Incoming::Notification | Incoming::Ignored => {
+                    crate::live::LiveMessage::Response(None)
+                }
+                Incoming::Invalid { id, error } => {
+                    crate::live::LiveMessage::Response(Some(protocol::failure(id.as_ref(), &error)))
+                }
+                Incoming::Request { id, method, params } => {
+                    let response = match server.dispatch(&method, params) {
+                        Ok(result) => protocol::success(&id, result),
+                        Err(error) => protocol::failure(Some(&id), &error),
+                    };
+                    server.tidy();
+                    crate::live::LiveMessage::Response(Some(response))
+                }
+            }
+        })
+    }
+
+    fn with_live_client<R>(&mut self, session: u64, run: impl FnOnce(&mut Self) -> R) -> R {
+        let (initialized, client) = self
+            .live_clients
+            .get(&session)
+            .cloned()
+            .unwrap_or_else(|| (false, "unknown".to_owned()));
+        let headless_initialized = std::mem::replace(&mut self.initialized, initialized);
+        let headless_client = std::mem::replace(&mut self.client, client);
+        let response = run(self);
+        self.live_clients
+            .insert(session, (self.initialized, self.client.clone()));
+        self.initialized = headless_initialized;
+        self.client = headless_client;
+        response
+    }
+
+    /// Drops only the lifecycle state of a disconnected Live client. Pending
+    /// proposals deliberately remain available for human review.
+    pub fn end_live_session(&mut self, session: u64) {
+        self.live_clients.remove(&session);
     }
 
     /// Reads newline-delimited messages until EOF, writing one response line
@@ -186,6 +267,26 @@ impl McpServer {
     /// exposes them.
     pub fn proposals(&self) -> impl Iterator<Item = &PendingAgentProposal> + '_ {
         self.proposals.iter()
+    }
+
+    /// Bounded previews for the local review surface. Edit previews clone only
+    /// the cheap CoW `Rope` handle and never modify or save the real document.
+    pub fn review_previews(&mut self) -> Vec<ProposalPreview> {
+        let pending: Vec<_> = self.proposals.iter().cloned().collect();
+        pending
+            .iter()
+            .map(|proposal| {
+                if let ProposalAction::Edits { path, .. } = &proposal.action
+                    && let Some(id) = self.workspace.find_open(path)
+                    && let Some(document) = self.workspace.document(id)
+                {
+                    let token = self.ledger.token(id, document.revision());
+                    let text = document.text().clone();
+                    return ProposalPreview::build(proposal, Some((&text, token)));
+                }
+                ProposalPreview::build(proposal, None)
+            })
+            .collect()
     }
 
     /// Applies a pending proposal exactly as `auto_apply` would. A failure

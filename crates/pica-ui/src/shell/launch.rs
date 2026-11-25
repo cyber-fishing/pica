@@ -5,8 +5,13 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, AppContext, Application, Bounds, Global, WindowBounds, WindowOptions, px, size};
-use pica_settings::SettingsStore;
+use gpui::{
+    App, AppContext, Application, Bounds, Global, WindowBounds, WindowHandle, WindowOptions, px,
+    size,
+};
+use pica_ipc::{Endpoint, IpcClient, SingleInstance};
+use pica_settings::{SettingsStore, user_data_dir};
+use pica_workspace::RecoveryStore;
 
 use super::{ShellError, WorkbenchView};
 use crate::keymap;
@@ -140,6 +145,23 @@ pub fn resolve_target(arg: Option<&Path>) -> Result<Option<LaunchTarget>, ShellE
 /// opening; the window then still shows the empty state.
 pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError> {
     let target = resolve_target(arg)?;
+    #[cfg(unix)]
+    let instance = {
+        let endpoint = Endpoint::user()?;
+        match SingleInstance::acquire(endpoint.clone())? {
+            Some(instance) => Some(instance),
+            None => {
+                if let Some(path) = arg {
+                    IpcClient::open(path.to_path_buf(), &endpoint)?;
+                } else {
+                    IpcClient::activate(&endpoint)?;
+                }
+                return Ok(());
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let instance: Option<SingleInstance> = None;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
     Application::new().run(move |cx: &mut App| {
@@ -160,7 +182,11 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| WorkbenchView::new(window, cx));
+            let view = cx.new(|cx| {
+                let mut view = WorkbenchView::new(window, cx);
+                view.enable_recovery(RecoveryStore::new(user_data_dir().join("recovery")), cx);
+                view
+            });
             if let Some(target) = &target {
                 let result = view.update(cx, |view, cx| {
                     view.open_folder(&target.root, window, cx)?;
@@ -176,9 +202,22 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             }
             view
         });
-        if let Err(error) = opened {
-            eprintln!("cannot open a window: {error}");
-            cx.quit();
+        match opened {
+            Ok(window) => {
+                watch_files(window.clone(), cx);
+                #[cfg(unix)]
+                if let Some(instance) = instance {
+                    serve_ipc(instance, window, cx);
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = (instance, &window);
+                }
+            }
+            Err(error) => {
+                eprintln!("cannot open a window: {error}");
+                cx.quit();
+            }
         }
         cx.activate(true);
     });
@@ -186,6 +225,175 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+fn watch_files(window: WindowHandle<WorkbenchView>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let alive = window
+                .update(cx, |view, window, cx| {
+                    if window.is_window_active() {
+                        view.refresh_from_disk(window, cx);
+                    }
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Serves secondary-launch and Live MCP connections until `window` closes.
+/// Socket waits run on the background executor; document work runs in the
+/// window's foreground context.
+#[cfg(unix)]
+pub fn serve_ipc(instance: SingleInstance, window: WindowHandle<WorkbenchView>, cx: &mut App) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use gpui::AsyncApp;
+    use pica_ipc::{ClientKind, Request, Response};
+    use pica_mcp::LiveMessage;
+
+    fn failure(code: &str, error: impl std::fmt::Display) -> Response {
+        Response::Error {
+            code: code.to_owned(),
+            message: error.to_string(),
+        }
+    }
+
+    async fn dispatch(
+        window: &WindowHandle<WorkbenchView>,
+        kind: ClientKind,
+        workspace: Option<PathBuf>,
+        session: u64,
+        request: Request,
+        cx: &mut AsyncApp,
+    ) -> Option<Response> {
+        let response = match request {
+            Request::Activate if kind == ClientKind::Desktop => window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok()
+                .map(|()| Response::Opened)?,
+            Request::Open { path } if kind == ClientKind::Desktop => window
+                .update(cx, |view, window, cx| view.open_ipc_path(&path, window, cx))
+                .ok()?
+                .map_or_else(|error| failure("open_failed", error), |()| Response::Opened),
+            Request::Mcp { message } if kind == ClientKind::Mcp => {
+                let result = window.update(cx, |view, window, cx| {
+                    let Some(open) = view.open.as_ref() else {
+                        return Err(failure("live_mcp_failed", ShellError::NoWorkspace));
+                    };
+                    let root = open.model.read(cx).session().root();
+                    if workspace.as_deref() != Some(root) {
+                        return Err(Response::Error {
+                            code: "workspace_mismatch".to_owned(),
+                            message: "the Live MCP workspace is not the desktop workspace"
+                                .to_owned(),
+                        });
+                    }
+                    view.defer_live_ipc(session, &message, window, cx)
+                        .map_err(|error| failure("live_mcp_failed", error))
+                });
+                match result.ok()? {
+                    Err(response) => response,
+                    Ok(LiveMessage::Response(message)) => Response::Mcp { message },
+                    Ok(LiveMessage::Search(search)) => {
+                        let message = cx
+                            .background_executor()
+                            .spawn(async move { search.run() })
+                            .await;
+                        Response::Mcp {
+                            message: Some(message),
+                        }
+                    }
+                }
+            }
+            Request::Activate | Request::Open { .. } | Request::Mcp { .. } => Response::Error {
+                code: "wrong_client_kind".to_owned(),
+                message: "the request does not match the handshaken client role".to_owned(),
+            },
+        };
+        Some(response)
+    }
+
+    let next_session = Arc::new(AtomicU64::new(1));
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+            if window.update(cx, |_, _, _| ()).is_err() {
+                break;
+            }
+            let pending = match instance.try_accept_pending() {
+                Ok(Some(pending)) => pending,
+                Ok(None) => continue,
+                Err(_) => continue,
+            };
+            let window = window.clone();
+            let session = next_session.fetch_add(1, Ordering::Relaxed);
+            cx.spawn(async move |cx| {
+                use futures::StreamExt;
+
+                type PendingResponse = std::sync::mpsc::SyncSender<Option<pica_ipc::Response>>;
+                let (requests, mut incoming) = futures::channel::mpsc::unbounded::<(
+                    ClientKind,
+                    Option<PathBuf>,
+                    Request,
+                    PendingResponse,
+                )>();
+                std::thread::spawn(move || {
+                    let Ok(mut connection) = pending.handshake() else {
+                        return;
+                    };
+                    let kind = connection.kind();
+                    let workspace = connection.workspace().map(Path::to_path_buf);
+                    loop {
+                        let request = match connection.receive() {
+                            Ok(Some(request)) => request,
+                            Ok(None) | Err(_) => break,
+                        };
+                        let (respond, response) = std::sync::mpsc::sync_channel(1);
+                        if requests
+                            .unbounded_send((kind, workspace.clone(), request, respond))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        // Only this dedicated socket thread waits. GPUI's
+                        // foreground and background executors stay available
+                        // for other clients and for asynchronous render work.
+                        let Ok(Some(response)) = response.recv() else {
+                            break;
+                        };
+                        if connection.respond(&response).is_err() {
+                            break;
+                        }
+                    }
+                });
+                while let Some((kind, workspace, request, respond)) = incoming.next().await {
+                    let response =
+                        dispatch(&window, kind, workspace.clone(), session, request, cx).await;
+                    let stop = response.is_none();
+                    let _ = respond.send(response);
+                    if stop {
+                        break;
+                    }
+                }
+                window
+                    .update(cx, |view, _, cx| view.end_live_ipc(session, cx))
+                    .ok();
+            })
+            .detach();
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

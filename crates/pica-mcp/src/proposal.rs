@@ -12,6 +12,12 @@ use crate::revision::RevisionToken;
 pub struct ProposalId(u64);
 
 impl ProposalId {
+    /// Wraps a raw identifier used by the local review host.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
     /// The raw id, as sent to the agent in `proposal_id`.
     #[must_use]
     pub const fn get(self) -> u64 {

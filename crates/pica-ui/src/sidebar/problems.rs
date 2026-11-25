@@ -166,7 +166,10 @@ impl ProblemsPanel {
     /// Creates an empty panel; the workbench points it at the active document.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let (ModelEvent::DocumentChanged(id) | ModelEvent::DiagnosticsChanged(id)) = event;
+            let (ModelEvent::DocumentChanged(id) | ModelEvent::DiagnosticsChanged(id)) = event
+            else {
+                return;
+            };
             if this.doc == Some(*id) {
                 this.recompute(cx);
             }

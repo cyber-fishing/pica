@@ -433,6 +433,9 @@ pub struct BlockLayoutKey {
     - 文档有未保存修改（`dirty`）：弹出非阻塞冲突条（“加载磁盘版本 / 保留当前编辑 / 另存为”），绝不静默覆盖用户或磁盘内容。
 - **本地崩溃恢复（Crash Recovery）**：
   - 有未保存修改时，按防抖周期将增量/草稿状态异步写入本地应用数据目录；正常保存或主动放弃关闭后清理草稿；异常退出重启时提供一键恢复。
+  - 当前实现使用版本化、有大小上限的原子草稿，单独保留 BOM 与精确 `Rope` 正文；启动时只列出当前 canonical workspace 的草稿。恢复只生成一次 dirty、可 Undo 的内存事务，不自动保存或删除原文档；磁盘基址变化或目标已有 dirty 编辑时拒绝恢复。草稿由一个有界单写者线程按序写入，并按文档 generation 丢弃过期任务；保存后的清理携带预先捕获的 `(workspace, WorkspacePath)`，即使旧 `DocumentId` 已关闭也能完成。
+- **另存为与显式放弃**：Save As 先原子写入沙箱内的新目标，再把同一 `DocumentSession`（相同 `DocumentId`、窗格、选区和 Undo 历史）重定向过去，绝不删除或改写原文件；“加载磁盘版本”只在用户显式选择后丢弃 dirty 内存，返回干净的新 `DocumentId`。
+- **当前监听后端**：M5 桌面端对活跃窗口中的已打开文档执行 1 秒周期对账，窗口重新激活时也会立即对账；这不是 OS-native 通知后端，非活跃窗口不会持续轮询。同一磁盘版本只需确认一次“保留当前编辑”，再次外部写入会重新产生未确认冲突。
 
 ### 11.2 全格式统一 Pandoc 导出管线
 
@@ -485,6 +488,7 @@ pica/
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
+│   ├── pica-ipc                # 有界版本化帧、本机单用户 Single-Instance 传输与次实例打开请求（无 GPUI）
 │   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI
 │   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
@@ -494,7 +498,9 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖 `gpui`**；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-cli` **严禁依赖 `gpui`**；
+- Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
+- 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
 - 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、默认值、显式范围校验和逐版本迁移，原子写入平台用户配置目录；损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一设置实体，保存成功后应用主题/排版并广播明确事件、刷新所有窗口；设置草稿的修改、取消和恢复默认不得绕过该校验与持久化流程。
 

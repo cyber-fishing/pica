@@ -1,10 +1,20 @@
 //! Keeping open documents honest about the files behind them: saving, and
 //! noticing changes made outside the application.
 
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
 use gpui::{Context, Window};
 use pica_workspace::{DiskState, DocumentId, WorkspaceError};
 
-use super::WorkbenchView;
+use super::{ShellError, WorkbenchView};
+
+#[derive(Clone, Debug)]
+pub(crate) struct DiskConflict {
+    pub(crate) name: String,
+    key: Option<(u64, u128)>,
+    pub(crate) acknowledged: bool,
+}
 
 /// The notice shown when a document could not be saved.
 fn save_notice(error: &WorkspaceError) -> String {
@@ -44,10 +54,22 @@ impl WorkbenchView {
         for doc in open.documents() {
             let name = self.file_name(doc, cx);
             let notice = match self.reconcile(doc, window, cx) {
-                Reconciled::Unchanged => continue,
-                Reconciled::Reloaded => format!("{name} reloaded from disk."),
-                Reconciled::Conflict => conflict_notice(&name),
+                Reconciled::Unchanged => {
+                    self.disk_conflicts.remove(&doc);
+                    continue;
+                }
+                Reconciled::Reloaded => {
+                    self.disk_conflicts.remove(&doc);
+                    format!("{name} reloaded from disk.")
+                }
+                Reconciled::Conflict => {
+                    if !self.mark_conflict(doc, &name, cx) {
+                        continue;
+                    }
+                    conflict_notice(&name)
+                }
                 Reconciled::Failed(error) => {
+                    self.disk_conflicts.remove(&doc);
                     format!("{name}: cannot compare with the disk: {error}")
                 }
             };
@@ -65,6 +87,46 @@ impl WorkbenchView {
             .and_then(|open| open.model.read(cx).session().document_path(doc))
             .map(|path| path.file_name().to_owned())
             .unwrap_or_default()
+    }
+
+    fn mark_conflict(&mut self, doc: DocumentId, name: &str, cx: &mut Context<Self>) -> bool {
+        let key = self
+            .open
+            .as_ref()
+            .and_then(|open| open.model.read(cx).session().document_path(doc))
+            .and_then(|path| {
+                self.open
+                    .as_ref()
+                    .and_then(|open| open.model.read(cx).session().sandboxed_real_path(path).ok())
+            })
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|metadata| {
+                (
+                    metadata.len(),
+                    metadata
+                        .modified()
+                        .ok()
+                        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |duration| duration.as_nanos()),
+                )
+            });
+        if self
+            .disk_conflicts
+            .get(&doc)
+            .is_some_and(|old| old.key == key)
+        {
+            return false;
+        }
+        self.disk_conflicts.insert(
+            doc,
+            DiskConflict {
+                name: name.to_owned(),
+                key,
+                acknowledged: false,
+            },
+        );
+        cx.notify();
+        true
     }
 
     /// Passes one document through `reconcile_with_disk`.
@@ -161,6 +223,7 @@ impl WorkbenchView {
                 return true;
             }
             Reconciled::Conflict => {
+                self.mark_conflict(doc, &name, cx);
                 self.report(conflict_notice(&name), cx);
                 return false;
             }
@@ -169,6 +232,18 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return false;
         };
+        let status = open.status.clone();
+        let identity = open
+            .model
+            .read(cx)
+            .session()
+            .document_path(doc)
+            .map(|path| {
+                (
+                    open.model.read(cx).session().root().to_path_buf(),
+                    path.clone(),
+                )
+            });
         let result = open.model.update(cx, |model, cx| {
             let result = model.session_mut().save_document(doc);
             cx.notify();
@@ -176,7 +251,11 @@ impl WorkbenchView {
         });
         match result {
             Ok(()) => {
-                open.status.update(cx, |status, cx| status.clear_notice(cx));
+                self.disk_conflicts.remove(&doc);
+                if let Some((root, path)) = identity {
+                    self.clear_recovery_path(doc, root, path, cx);
+                }
+                status.update(cx, |status, cx| status.clear_notice(cx));
                 true
             }
             Err(error) => {
@@ -184,6 +263,150 @@ impl WorkbenchView {
                 false
             }
         }
+    }
+
+    /// Keeps the current buffer and acknowledges this exact disk version. A
+    /// later external write creates a fresh, unacknowledged conflict.
+    pub fn keep_editing(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
+        if let Some(conflict) = self.disk_conflicts.get_mut(&doc) {
+            conflict.acknowledged = true;
+            cx.notify();
+        }
+    }
+
+    /// Loads the disk bytes after explicit user confirmation, replacing the
+    /// dirty editor with a fresh clean session. The old draft is then abandoned.
+    ///
+    /// # Errors
+    ///
+    /// Returns read/decode failures; the old editor is reattached on failure.
+    pub fn load_disk_version(
+        &mut self,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<DocumentId, ShellError> {
+        let Some(open) = &self.open else {
+            return Err(ShellError::NoWorkspace);
+        };
+        let model = open.model.clone();
+        let was_dirty = model
+            .read(cx)
+            .document(doc)
+            .is_some_and(|doc| doc.is_dirty());
+        let identity = model
+            .read(cx)
+            .session()
+            .document_path(doc)
+            .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
+        let focused = self.drop_editor(doc, window, cx);
+        let result = model.update(cx, |model, _| {
+            model.session_mut().reload_document_from_disk(doc)
+        });
+        match result {
+            Ok(new) => {
+                self.swap_document(doc, new, focused, window, cx);
+                self.disk_conflicts.remove(&doc);
+                if was_dirty && let Some((root, path)) = identity {
+                    self.clear_recovery_path(doc, root, path, cx);
+                }
+                self.report(
+                    "Loaded the disk version; the previous unsaved edits were discarded.",
+                    cx,
+                );
+                Ok(new)
+            }
+            Err(error) => {
+                self.swap_document(doc, doc, focused, window, cx);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Opens the native Save As dialog for one document.
+    pub fn save_as(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((root, name)) = self.open.as_ref().and_then(|open| {
+            let model = open.model.read(cx);
+            let path = model.session().document_path(doc)?;
+            Some((
+                model.session().root().to_path_buf(),
+                path.file_name().to_owned(),
+            ))
+        }) else {
+            return;
+        };
+        let picked = cx.prompt_for_new_path(&root, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = picked.await else {
+                return;
+            };
+            this.update_in(cx, |this, _, cx| {
+                if let Err(error) = this.save_as_path(doc, &path, cx) {
+                    this.report(format!("Not saved: {error}. Your edits are kept."), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves to an explicit sandboxed destination. This synchronous helper is
+    /// also used by dialog tests; the original file is never removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns path, destination-conflict and atomic-write failures.
+    pub fn save_as_path(
+        &mut self,
+        doc: DocumentId,
+        destination: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let Some(open) = &self.open else {
+            return Err(ShellError::NoWorkspace);
+        };
+        let model = open.model.clone();
+        let files = open.files.clone();
+        let (root, old_path) = {
+            let model = model.read(cx);
+            let session = model.session();
+            (
+                session.root().to_path_buf(),
+                session
+                    .document_path(doc)
+                    .cloned()
+                    .ok_or(WorkspaceError::UnknownDocument(doc))?,
+            )
+        };
+        let raw = destination.to_str().ok_or_else(|| ShellError::Path {
+            path: destination.to_path_buf(),
+            reason: "the destination is not valid UTF-8".to_owned(),
+        })?;
+        let target = model.read(cx).session().resolve(raw)?;
+        model.update(cx, |model, cx| {
+            let result = model.session_mut().save_document_as(doc, &target);
+            cx.notify();
+            result
+        })?;
+        self.disk_conflicts.remove(&doc);
+        self.clear_recovery_path(doc, root, old_path, cx);
+        files.update(cx, |files, cx| files.refresh(cx));
+        self.report(format!("Saved as {target}."), cx);
+        Ok(())
+    }
+
+    /// The current non-blocking conflict count, including acknowledged ones.
+    #[must_use]
+    pub fn disk_conflict_count(&self) -> usize {
+        self.disk_conflicts.len()
+    }
+
+    /// Whether this document's current disk conflict still needs a decision.
+    #[must_use]
+    pub fn has_disk_conflict(&self, doc: DocumentId) -> bool {
+        self.disk_conflicts
+            .get(&doc)
+            .is_some_and(|conflict| !conflict.acknowledged)
     }
 
     /// Saves the active document.

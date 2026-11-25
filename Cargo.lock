@@ -4200,6 +4200,7 @@ dependencies = [
  "pica-buffer",
  "pica-editor",
  "pica-export",
+ "pica-ipc",
  "pica-markdown",
  "pica-mcp",
  "pica-workspace",
@@ -4247,6 +4248,17 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 0.8.23",
  "yaml-rust2",
+]
+
+[[package]]
+name = "pica-ipc"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4298,7 +4310,9 @@ dependencies = [
  "image",
  "pica-buffer",
  "pica-editor",
+ "pica-ipc",
  "pica-markdown",
+ "pica-mcp",
  "pica-settings",
  "pica-workspace",
  "ratex-layout",
@@ -4306,6 +4320,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "resvg",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tree-sitter-highlight",
@@ -4327,6 +4342,7 @@ dependencies = [
  "pica-editor",
  "pica-markdown",
  "ratex-parser",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

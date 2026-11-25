@@ -154,10 +154,10 @@ mod tests {
     }
 
     #[test]
-    fn short_rows_have_empty_cells_and_long_rows_are_cut() {
+    fn short_rows_have_empty_cells_and_long_rows_are_not_cut() {
         let rows = cells("| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 |\n");
-        assert_eq!(rows[1], ["1", "", ""]);
-        assert_eq!(rows[2], ["1", "2", "3"]);
+        assert_eq!(rows[1], ["1", "", "", ""]);
+        assert_eq!(rows[2], ["1", "2", "3", "4"]);
     }
 
     #[test]

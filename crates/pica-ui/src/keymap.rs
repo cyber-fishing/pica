@@ -13,6 +13,8 @@ actions!(
         OpenSettings,
         /// Saves the active document (cmd-s).
         Save,
+        /// Saves the active document to another workspace path (cmd-shift-s).
+        SaveAs,
         /// Closes the active tab (cmd-w).
         CloseTab,
         /// Opens the active document in a second horizontal pane (cmd-\\).
@@ -50,6 +52,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-shift-w", ClosePane, None),
@@ -99,6 +102,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
+                MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Rename File or Folder…", RenameEntry),
                 MenuItem::action("Close Tab", CloseTab),
             ],

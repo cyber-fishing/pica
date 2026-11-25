@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
+use crate::recovery::RecoveryBase;
 use crate::registry::{DocumentId, FileId, OpenDocument, file_id};
 use crate::sandbox;
 use crate::session::{WorkspaceSession, shown};
@@ -20,6 +21,7 @@ pub(crate) struct Fingerprint {
     len: u64,
     modified: Option<SystemTime>,
     hash: u64,
+    recovery_checksum: u64,
 }
 
 impl Fingerprint {
@@ -27,10 +29,24 @@ impl Fingerprint {
     pub(crate) fn of(bytes: &[u8], metadata: Option<&Metadata>) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
+        let recovery = RecoveryBase::of(bytes, metadata);
         Self {
             len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             modified: metadata.and_then(|metadata| metadata.modified().ok()),
             hash: hasher.finish(),
+            recovery_checksum: recovery.checksum,
+        }
+    }
+
+    /// A serializable recovery fingerprint of this last-saved disk state.
+    pub(crate) fn recovery_base(self) -> RecoveryBase {
+        RecoveryBase {
+            len: self.len,
+            checksum: self.recovery_checksum,
+            modified_ms: self
+                .modified
+                .and_then(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .and_then(|duration| u64::try_from(duration.as_millis()).ok()),
         }
     }
 
@@ -176,6 +192,106 @@ impl WorkspaceSession {
             open.session.mark_saved();
         }
         Ok(())
+    }
+
+    /// Writes the current buffer to another sandboxed Markdown path without
+    /// overwriting the original file. The same `DocumentId`, panes and undo
+    /// history are retargeted only after the atomic write succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns path/listing errors, [`WorkspaceError::AlreadyExists`] when the
+    /// destination belongs to another open document, or an atomic-write error.
+    pub fn save_document_as(
+        &mut self,
+        id: DocumentId,
+        path: &crate::WorkspacePath,
+    ) -> Result<(), WorkspaceError> {
+        if !path.is_markdown() || !self.is_listed(path)? {
+            return Err(WorkspaceError::InvalidPath {
+                path: shown(path),
+                reason: "Save As requires a listed Markdown file inside the workspace",
+            });
+        }
+        let candidate = self.checked_real(path)?;
+        let parent = candidate.parent().ok_or(WorkspaceError::InvalidPath {
+            path: shown(path),
+            reason: "path has no parent directory",
+        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        let target = sandbox::save_target(&self.root, &candidate)?;
+        let old_canonical = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?
+            .canonical
+            .clone();
+        if target == old_canonical {
+            return self.save_document(id);
+        }
+        let metadata = std::fs::metadata(&target).ok();
+        let identity = metadata.as_ref().and_then(file_id);
+        if self
+            .registry
+            .lookup(&target, identity)
+            .is_some_and(|other| other != id)
+        {
+            return Err(WorkspaceError::AlreadyExists { path: shown(path) });
+        }
+        let bytes = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?
+            .session
+            .to_bytes();
+        write_atomic(&target, &bytes)?;
+        let metadata = std::fs::metadata(&target).ok();
+        let identity = metadata.as_ref().and_then(file_id);
+        let fingerprint = Fingerprint::of(&bytes, metadata.as_ref());
+        if self
+            .registry
+            .retarget(id, path.clone(), target, identity, fingerprint)
+        {
+            Ok(())
+        } else {
+            Err(WorkspaceError::UnknownDocument(id))
+        }
+    }
+
+    /// Explicitly loads the current disk bytes after the user chooses to discard
+    /// a dirty in-memory version. This never writes and returns a fresh id.
+    ///
+    /// # Errors
+    ///
+    /// Returns missing-file, decode, sandbox and I/O failures. The existing
+    /// session remains untouched on failure.
+    pub fn reload_document_from_disk(
+        &mut self,
+        id: DocumentId,
+    ) -> Result<DocumentId, WorkspaceError> {
+        let open = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        let (path, canonical) = (open.path.clone(), open.canonical.clone());
+        let (bytes, metadata) = read_with_metadata(&canonical)
+            .map_err(|error| WorkspaceError::from_io(shown(&path), error))?;
+        let session = pica_editor::DocumentSession::from_bytes(&bytes, self.config().dialect)
+            .map_err(|source| WorkspaceError::Decode {
+                path: shown(&path),
+                source,
+            })?;
+        let identity = file_id(&metadata);
+        let fingerprint = Fingerprint::of(&bytes, Some(&metadata));
+        self.registry.remove(id);
+        Ok(self.registry.insert(OpenDocument {
+            path,
+            canonical,
+            file_id: identity,
+            session,
+            fingerprint,
+        }))
     }
 
     /// Compares the file of document `id` with its fingerprint.

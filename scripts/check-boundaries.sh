@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-core_crates=(pica-buffer pica-markdown pica-editor pica-workspace pica-export pica-mcp pica-cli)
+core_crates=(pica-buffer pica-markdown pica-editor pica-workspace pica-export pica-mcp pica-ipc pica-settings pica-cli)
 status=0
 for crate in "${core_crates[@]}"; do
   if [[ ! -d "crates/${crate}" ]]; then

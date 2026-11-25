@@ -11,8 +11,10 @@ mod clock;
 mod convert;
 mod error;
 mod gate;
+mod live;
 mod methods;
 mod policy;
+mod preview;
 mod proposal;
 mod protocol;
 mod resources;
@@ -24,6 +26,8 @@ mod tools;
 mod views;
 
 pub use error::{ErrorCode, McpError, ToolFailure};
+pub use live::{LiveMessage, LiveSearch, RevealRequest};
+pub use preview::{PreviewHunk, PreviewStatus, ProposalPreview};
 pub use proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, RenameUpdateOutcome,
 };

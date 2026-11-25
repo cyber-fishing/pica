@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::error::ErrorCode;
 use crate::gate::DocGate;
-use crate::protocol::{INVALID_PARAMS, INVALID_REQUEST, RpcError, SERVER_ERROR};
+use crate::protocol::{INVALID_PARAMS, INVALID_REQUEST, RequestId, RpcError, SERVER_ERROR};
 use crate::resources::{ResourceContext, ResourceError};
 use crate::server::{McpServer, parse_params};
 use crate::tools::{self, ToolContext};
@@ -67,9 +67,45 @@ impl McpServer {
         let tools: Vec<Value> = self
             .tools
             .iter()
+            .filter(|tool| self.live || !tool.live_only())
             .map(|tool| tools::describe(&**tool))
             .collect();
         json!({ "tools": tools })
+    }
+
+    pub(crate) fn prepare_live_search(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        if !self.initialized {
+            return crate::live::LiveMessage::Response(Some(crate::protocol::failure(
+                Some(&id),
+                &RpcError::new(SERVER_ERROR, "server not initialized"),
+            )));
+        }
+        let params: CallParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return crate::live::LiveMessage::Response(Some(crate::protocol::failure(
+                    Some(&id),
+                    &error,
+                )));
+            }
+        };
+        let arguments = params.arguments.unwrap_or_else(|| json!({}));
+        let prepared = tools::validate_payload(&arguments, self.config.max_payload_bytes)
+            .and_then(|()| tools::prepare_workspace_search(arguments));
+        match prepared {
+            Ok(query) => crate::live::LiveMessage::Search(crate::live::LiveSearch::new(
+                id,
+                self.workspace.snapshot(),
+                query,
+            )),
+            Err(error) => {
+                crate::live::LiveMessage::Response(Some(crate::live::complete_tool(id, Err(error))))
+            }
+        }
     }
 
     pub(crate) fn tools_call(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
@@ -77,7 +113,7 @@ impl McpServer {
         let tool = self
             .tools
             .iter()
-            .find(|tool| tool.name() == params.name)
+            .find(|tool| tool.name() == params.name && (self.live || !tool.live_only()))
             .ok_or_else(|| {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
@@ -91,6 +127,8 @@ impl McpServer {
             client: &self.client,
             proposals: &mut self.proposals,
             max_payload_bytes: self.config.max_payload_bytes,
+            editor_context: &self.editor_context,
+            pending_reveal: &mut self.pending_reveal,
         };
         let arguments = params.arguments.unwrap_or_else(|| json!({}));
         tools::call_result(tools::run(&**tool, &mut context, arguments)).map_err(|message| {
@@ -102,7 +140,7 @@ impl McpServer {
         let resources: Vec<Value> = self
             .resources
             .iter()
-            .filter(|resource| !resource.is_template())
+            .filter(|resource| !resource.is_template() && (self.live || !resource.live_only()))
             .map(|resource| resource.descriptor())
             .collect();
         json!({ "resources": resources })
@@ -112,7 +150,7 @@ impl McpServer {
         let templates: Vec<Value> = self
             .resources
             .iter()
-            .filter(|resource| resource.is_template())
+            .filter(|resource| resource.is_template() && (self.live || !resource.live_only()))
             .map(|resource| resource.descriptor())
             .collect();
         json!({ "resourceTemplates": templates })
@@ -125,7 +163,9 @@ impl McpServer {
         let resource = self
             .resources
             .iter()
-            .find(|resource| resource.matches(&self.workspace, &uri))
+            .find(|resource| {
+                (self.live || !resource.live_only()) && resource.matches(&self.workspace, &uri)
+            })
             .ok_or_else(not_found)?;
         let mut context = ResourceContext {
             gate: DocGate {
@@ -134,6 +174,7 @@ impl McpServer {
                 cache: &mut self.cache,
             },
             mode: self.config.mode,
+            editor_context: &self.editor_context,
         };
         match resource.read(&mut context, &uri) {
             Ok(text) => Ok(json!({
