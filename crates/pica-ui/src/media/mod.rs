@@ -12,6 +12,10 @@ use std::path::Path;
 
 use pica_buffer::BufferOffset;
 
+/// The file read a background load performs; re-exported so tests can hand a
+/// real outcome to the completion seam.
+#[doc(hidden)]
+pub use store::load as load_for_test;
 pub use store::{MediaError, MediaImage, MediaKey, MediaStore};
 
 pub(crate) use source::present;

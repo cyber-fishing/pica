@@ -201,7 +201,8 @@ fn finished_entries(entries: &HashMap<MediaKey, Entry>) -> usize {
 /// and allocation limits. The canonical check happens immediately before the
 /// open; as with the workspace's other file operations, an fd-relative
 /// `O_NOFOLLOW` walk is still needed to close a symlink-swap race completely.
-pub(crate) fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
+#[doc(hidden)]
+pub fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
     let real =
         std::fs::canonicalize(&key.path).map_err(|error| MediaError::Io(error.to_string()))?;
     if !real.starts_with(&key.root) {

@@ -18,6 +18,9 @@ impl EditorView {
     /// Starts every scope request on the background executor. Layout only
     /// queues requests; neither prepaint nor paint parses code.
     pub(crate) fn spawn_highlighting(&mut self, cx: &mut Context<Self>) {
+        if self.hold_highlight_for_test {
+            return;
+        }
         for request in self.highlighting.take_requests() {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -31,6 +34,25 @@ impl EditorView {
         }
     }
 
+    /// Test seam: the scope requests layout queued, then not started.
+    #[cfg(all(test, feature = "syntax-highlighting"))]
+    #[must_use]
+    pub(crate) fn take_pending_highlight_for_test(&self) -> Vec<HighlightRequest> {
+        self.highlighting.take_requests()
+    }
+
+    /// Test seam: delivers a scope outcome exactly as the background task
+    /// does, so a test controls when it completes.
+    #[cfg(all(test, feature = "syntax-highlighting"))]
+    pub(crate) fn complete_highlight_for_test(
+        &mut self,
+        request: HighlightRequest,
+        outcome: ScopeResult,
+        cx: &mut Context<Self>,
+    ) {
+        self.highlight_ready(request, outcome, cx);
+    }
+
     fn highlight_ready(
         &mut self,
         request: HighlightRequest,
@@ -40,8 +62,7 @@ impl EditorView {
         if !self.highlighting.complete(&request, outcome) {
             return;
         }
-        self.cache
-            .evict_where(|layout| layout.waits_on_highlight(&request.key));
+        self.evict_waiting(|layout| layout.waits_on_highlight(&request.key));
         self.invalidate(DirtyFlags::LAYOUT, cx);
     }
 }
@@ -79,6 +100,96 @@ async fn render_with_deadline_using(
                 Err(super::HighlightError::TimedOut)
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "syntax-highlighting"))]
+mod projection_tests {
+    //! A scope result that completes while Live is shown must not leave the
+    //! Raw Source layout waiting for it in the inactive cache (#56).
+    #![allow(clippy::expect_used, reason = "test failures should be loud")]
+
+    use gpui::{
+        AppContext as _, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext,
+        Window, px, size,
+    };
+    use pica_editor::ProjectionPolicy;
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+
+    use super::*;
+    use crate::editor::EditorView;
+    use crate::model::WorkspaceModel;
+    use crate::theme::Theme;
+
+    struct Root(Entity<EditorView>);
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            gpui::div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn scopes_finishing_in_the_other_projection_drop_the_pending_layout(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("doc.md"), "```rust\nfn main() {}\n```\n").expect("doc");
+        let mut session =
+            WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = session.resolve("doc.md").expect("resolve");
+        let doc = session.open_document(&path).expect("open");
+        cx.update(|cx| Theme::light().install(cx));
+        let model = cx.new(|_| WorkspaceModel::new(session));
+        let mut opened = None;
+        let (_, visual) = cx.add_window_view(|window, cx| {
+            let view = EditorView::open(&model, doc, window, cx).expect("view");
+            view.update(cx, |view, _| view.hold_async_for_test(true));
+            view.update(cx, |view, cx| {
+                view.set_projection(ProjectionPolicy::RawSource, cx)
+            });
+            opened = Some(view.clone());
+            Root(view)
+        });
+        let view = opened.expect("view");
+        visual.simulate_resize(size(px(800.0), px(600.0)));
+        visual.run_until_parked();
+        let requests = view.read_with(visual, |view, _| view.take_pending_highlight_for_test());
+        assert_eq!(requests.len(), 1, "one scope request was queued");
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (1, 0),
+            "the Raw Source layout is waiting for scopes"
+        );
+
+        view.update(visual, |view, cx| {
+            view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (0, 1),
+            "the pending Raw Source layout is in the inactive cache"
+        );
+
+        let request = requests.into_iter().next().expect("request");
+        let outcome = render_request(&request);
+        view.update(visual, |view, cx| {
+            view.complete_highlight_for_test(request, outcome, cx);
+        });
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (0, 0),
+            "the finished scopes dropped the inactive pending layout"
+        );
+
+        view.update(visual, |view, cx| {
+            view.set_projection(ProjectionPolicy::RawSource, cx)
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (0, 0),
+            "the restored Raw Source layout uses the finished scopes"
+        );
     }
 }
 
