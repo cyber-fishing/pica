@@ -1,65 +1,102 @@
-# Pica
+<div align="center">
+  <img src="docs/assets/pica.svg" alt="Pica 图标" width="120" height="120">
 
-Pica 是一个使用 Rust 与 GPUI 构建的原生轻量 Markdown 笔记工作台，不依赖 Electron、Tauri 或 WebView 作为编辑核心，并原生内置 MCP Server 以支持外部 AI Agent 精准读写与协同。
+  # Pica
 
-Pica 采用 **Buffer-First + 增量无损 Green/Red CST + 统一投影管线（`DisplayMap`）+ 单一虚拟化直绘 GPUI 视图 + 内置 MCP Server** 架构。
+  **写 Markdown，也给 AI Agent 一个可靠的编辑接口。**
 
-## 技术设计文档
+  Rust · GPUI · 本地文件 · 内置 MCP Server
+</div>
 
-- [技术设计索引](docs/README.md)：核心架构图、架构铁律与阅读顺序。
-- [原生 Markdown 编辑器目标架构](docs/architecture.zh-CN.md)：`DocumentSession` / `PaneState` 与多窗格同步、`Rope` / `Transaction` / CoW Undo、`DisplayMap` 投影、WYSIWYG/IME/剪贴板/链接安全、`EditorCanvasElement` 直绘与 `DirtyFlags`/`ScrollAnchor`、分层诊断与 QuickFix、查找大纲、原子保存与统一 Pandoc 导出及可观测性。
-- [Markdown 统一增量语法前端技术设计](docs/markdown-frontend.zh-CN.md)：Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内 CST、Heading Slug、Frontmatter、`ReferenceIndex`、诊断引擎与增量同构 Fuzz 验收标准。
-- [工作区与内置 MCP Server（AI-Native）技术设计](docs/mcp-server.zh-CN.md)：文件夹工作区、侧边栏文件树、全局跨文件搜索、双链索引、`DocumentRegistry`，以及内置 `pica-mcp` Server 的 Live-Attached/Headless 双模式、CST 级工具、乐观锁与审阅流。
-- [协作与开发指南](CONTRIBUTING.md)：分支规范、Workspace 边界约束、验收矩阵与 PR 要求。
-- [托管资源与优雅降级设计提案](docs/managed-assets.zh-CN.md)（**Proposed / 待验证**）：Pica 托管 `AssetStore`、`pica://asset`、可选 HTTPS 图床、Git/协作分工及 Pandoc 导出降级；不代表相关格式或 API 已冻结。
+Pica 是一个原生、轻量的 Markdown 笔记工作台。编辑核心不使用 Electron、Tauri 或 WebView；你的笔记始终是工作区里的普通文本文件，可以直接用 Git 管理，也能被其他工具读取。
 
-## 目标 Workspace 结构
+无论输入来自你还是 AI Agent，Pica 都让编辑、预览、诊断、搜索和导出共享同一份文档与同一条语法管线。
 
-```text
-pica/
-├── docs/                  # 唯一架构蓝图
-├── crates/
-│   ├── pica-buffer        # Rope (SumTree: UTF-8/UTF-16/Line/Anchor), BufferMetadata, Transaction, CoW Undo
-│   ├── pica-markdown      # Span Lexer, 增量 Green/Red CST, Heading Slug, Diagnostics & QuickFix
-│   ├── pica-editor        # DocumentSession, PaneState, 多窗格同步, Commands, DisplayMap, HeightSumTree, FindState
-│   ├── pica-workspace     # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
-│   ├── pica-export        # CST → Pandoc JSON AST → pandoc 全格式统一导出
-│   ├── pica-mcp           # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义读写工具, 权限审阅)
-│   ├── pica-ui            # 薄 GPUI 宿主: EditorView, EditorCanvasElement 直绘, 工作区侧边栏, Islands, Theme/i18n, 外围组件门面
-│   └── pica-cli           # CLI 入口: `pica mcp` / 无头校验 / 导出 / 搜索
-└── apps/
-    └── pica-desktop       # 桌面应用入口: Single-Instance IPC 宿主, 文件监听与平台集成
-```
+## 为长期写作而设计
 
-## 当前状态（V0 初版）
+- **原生编辑体验**：Rust + GPUI 直绘画布，支持 Live / 源码模式、多标签页、分屏、IME、CJK 与 Grapheme 边界。
+- **忠实于 Markdown**：统一增量 Green/Red CST 支持 CommonMark、GFM、Frontmatter 与 Pica 扩展，保留原始文本、空白和换行。
+- **不只是正文**：表格、Callout、LaTeX 公式、Mermaid、代码高亮、本地图片、查找替换、诊断与 QuickFix 都进入同一条渲染管线。
+- **工作区就在文件夹里**：文件树、跨文件搜索、大纲与链接索引围绕普通 `.md` 文件工作，不需要导入私有数据库。
+- **设置随你调整**：浅色、深色或跟随系统，正文排版即时预览；界面支持 English 和简体中文。
+- **为意外留好后路**：原子保存、外部修改冲突提示与本地崩溃恢复，避免一次异常毁掉未保存的工作。
 
-全部九个 crate 已有可运行的初版，`./scripts/check.sh` 是合并门禁（fmt、clippy `-D warnings`、全部测试、GPUI 与 Markdown 解析器依赖边界）。
+## AI 可以读，也必须按规则写
 
-已可用：
+Pica 内置 MCP Server，可独立以 Headless 模式运行，也可 Live-Attached 到正在运行的桌面工作台。Agent 能读取大纲、章节、诊断和表格，并通过结构化工具提出或提交编辑。
 
-- **语法前端**：CommonMark 0.31.2 规范用例 652/652，GFM / Pica 扩展 / Frontmatter，增量解析与全量解析同构（属性测试），诊断与 QuickFix，默认安全的 HTML 渲染与净化器。
-- **编辑内核**：`Rope`、事务与撤销、多窗格同步、`DisplayMap` 折叠、结构化编辑命令（先重解析验证再提交）、表格改写、查找替换。
-- **工作区**：路径沙箱、`.gitignore` 文件树、跨文件搜索、原子保存、磁盘改动核对。
-- **MCP Server（Headless）**：`pica mcp --workspace <目录> [--mode read-only|review-required|auto-apply]`，文档读写、大纲、按节编辑、诊断与 QuickFix、表格编辑；所有写操作要求 `expected_revision`。
-- **导出**：`pica export <文件> --to <格式>`，CST → Pandoc JSON AST → pandoc（html / docx / epub / odt / rtf / latex / typst / plain / markdown；pdf 需本机有排版引擎）。
-- **桌面应用**：直绘编辑画布（Live / 源码两种模式）、键盘与输入法、文件树 / 大纲 / 搜索侧栏、标签页、查找栏、状态栏、原生公式渲染（块级与行内）、表格网格渲染（光标移入时切回源码编辑）、工作区内独立本地图片预览（PNG / JPEG / GIF / WebP）。
-
-尚未实现（见下方里程碑 M5 及各设计文档）：Live-Attached MCP 与审阅界面、单元格内直接编辑的 2D 表格、Mermaid、行内与远程图片预览、托管资源、代码高亮、双链 / Frontmatter 索引、崩溃恢复、i18n、Windows / Linux 验证、安装包签名与公证。
-
-## 构建与运行
+写操作不是无约束地覆盖文件：工作区路径沙箱限制访问范围，`expected_revision` 防止基于旧内容误写，`read_only`、`review_required` 和 `auto_apply` 则让自动化程度保持可控。
 
 ```bash
-./scripts/check.sh                       # 全量门禁
-cargo run -p pica-desktop -- <文件夹或 .md 文件>
-cargo run -p pica-cli -- --help
-cargo run -p pica-ui --example components  # 外围组件陈列（亮/暗主题）
-./scripts/package-macos.sh               # 生成 dist/Pica-<版本>-<架构>.dmg（ad-hoc 签名，未公证）
+# 连接当前桌面实例；未运行桌面时独立打开工作区
+cargo run -p pica-cli -- mcp --workspace /path/to/notes
+
+# 只读访问，或要求所有 Headless 写入先经过审阅
+cargo run -p pica-cli -- mcp --workspace /path/to/notes --mode read-only
+cargo run -p pica-cli -- mcp --workspace /path/to/notes --headless --mode review-required
 ```
 
-## 里程碑计划
+## 快速开始
 
-1. **M1**：`pica-buffer` + `pica-markdown`（CommonMark 652/652 + GFM/Pica/Frontmatter + Heading Slug + 增量同构 Fuzz）。
-2. **M2**：`pica-editor` + `pica-workspace` 无头内核（`DocumentSession`/`PaneState`、多窗格同步、`DisplayMap`、`HeightSumTree`、`ScrollAnchor`、`FindState`、文件夹工作区、全局搜索、双链索引、合成压测）。
-3. **M3**：`pica-export` + `pica-mcp`（CST → Pandoc JSON AST 全格式导出；标准 MCP Resources/Tools 与 Headless 模式验收）。
-4. **M4**：`pica-ui` 直绘 GPUI 工作台（`EditorCanvasElement`、`DirtyFlags`、超长行防护、0ms 模式切换与分屏、侧边栏文件树/搜索/大纲、IME、诊断三态）。
-5. **M5**：Single-Instance IPC + Live-Attached MCP 与 Agent Diff 审阅流、2D 表格 / 异步公式 / Mermaid / 安全图片 Islands、双格式剪贴板与 `AssetStore`、原子保存/外部监听/崩溃恢复、双层主题、i18n 与打包。
+需要 Rust 1.85 或更新版本。仓库中的 `rust-toolchain.toml` 会固定开发工具链。
+
+```bash
+git clone https://github.com/shihuaidexianyu/pica.git
+cd pica
+
+# 打开一个笔记文件夹，或某个 Markdown 文件所在的工作区
+cargo run -p pica-desktop -- /path/to/notes
+```
+
+### 命令行工具
+
+```bash
+# 检查整个工作区
+cargo run -p pica-cli -- check --workspace /path/to/notes
+
+# 搜索纯文本或正则表达式
+cargo run -p pica-cli -- search "待办" --workspace /path/to/notes
+cargo run -p pica-cli -- search "^# " --workspace /path/to/notes --regex
+
+# 导出；除 JSON AST 外需要安装 Pandoc
+cargo run -p pica-cli -- export note.md --to html --output note.html
+cargo run -p pica-cli -- export note.md --to docx --output note.docx
+```
+
+HTML、DOCX、EPUB、ODT、RTF、LaTeX、Typst、PPTX、Plain、Markdown 与 PDF 均由同一份 CST 转换为 Pandoc JSON AST 后导出。PDF 还需要本机安装受支持的排版引擎。
+
+## 一份文档，一条数据流
+
+```text
+                   ┌─ GPUI EditorView：编辑与实时预览
+Rope ─ Transaction ├─ pica-markdown CST：诊断、QuickFix 与结构命令
+                   ├─ Workspace：搜索、大纲与链接索引
+                   ├─ Export：Pandoc JSON AST → 多种格式
+                   └─ MCP：Agent 上下文与受控编辑
+```
+
+不可变 Copy-on-Write `Rope` 是唯一的文本真相，`pica-markdown` 是唯一的 Markdown 语法前端。核心逻辑保持无 GPUI 依赖，可独立进行单元测试、属性测试和无头调用。
+
+## 项目状态
+
+Pica 仍处于早期开发阶段，接口、配置格式和交互可能继续调整。目前提供 macOS 打包脚本；安装包签名、公证和自动更新尚未完成。远程图片默认加载与磁盘缓存仍在设计中，本地图片预览已经可用。
+
+## 文档与贡献
+
+- [技术设计索引](docs/README.md)：系统图、架构约束与文档阅读顺序。
+- [编辑器架构](docs/architecture.zh-CN.md)：Buffer、CST、DisplayMap、直绘画布与持久化。
+- [Markdown 前端](docs/markdown-frontend.zh-CN.md)：无损增量语法树与诊断规范。
+- [工作区与 MCP Server](docs/mcp-server.zh-CN.md)：资源共享、Agent 工具与安全边界。
+- [协作与开发指南](CONTRIBUTING.md)：模块边界、测试要求与提交流程。
+
+提交代码前运行完整门禁：
+
+```bash
+./scripts/check.sh
+```
+
+也可以启动外围组件陈列，检查浅色与深色主题：
+
+```bash
+cargo run -p pica-ui --example components
+```
