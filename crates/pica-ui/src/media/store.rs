@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use gpui::RenderImage;
 use image::{Frame, ImageFormat, ImageReader, Limits, Rgba};
@@ -44,6 +45,52 @@ impl MediaKey {
             root: root.to_path_buf(),
             path,
         }
+    }
+}
+
+/// What identifies the bytes behind a path: length, modification time and,
+/// where the platform provides them, the device and inode. Cheap to read with
+/// one `stat` and enough to notice a create, replace or delete; a rewrite
+/// that keeps the length and the mtime is the documented freshness limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fingerprint {
+    /// File length in bytes.
+    pub len: u64,
+    /// Modification time as nanoseconds since the Unix epoch (`0` when the
+    /// platform has no mtime).
+    pub modified: u128,
+    /// Device and inode on Unix, `(0, 0)` elsewhere.
+    pub identity: (u64, u64),
+}
+
+impl Fingerprint {
+    /// The fingerprint of the file at `path`; `None` when it cannot be read
+    /// (missing, unreadable, not a regular file).
+    #[must_use]
+    pub fn of(path: &Path) -> Option<Self> {
+        Self::of_metadata(&std::fs::symlink_metadata(path).ok()?)
+    }
+
+    fn of_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        if !metadata.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = (0, 0);
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |duration| duration.as_nanos()),
+            identity,
+        })
     }
 }
 
@@ -85,6 +132,9 @@ pub enum MediaError {
 
 struct Entry {
     slot: Slot<Arc<MediaImage>>,
+    /// The file version `slot` was produced from; `None` when the load has
+    /// not finished yet. A lookup whose stat disagrees reloads (#57).
+    fingerprint: Option<Option<Fingerprint>>,
     used: u64,
 }
 
@@ -112,19 +162,35 @@ impl MediaStore {
         Self::default()
     }
 
-    /// Looks up `key`, queueing exactly one background load for an unknown key.
+    /// Looks up `key`, queueing exactly one background load for an unknown or
+    /// outdated key. Freshness is one `stat` of the path (metadata only: no
+    /// open, no read, no decode) compared with the version the cached result
+    /// came from, so a created, replaced or deleted file is loaded again
+    /// instead of serving the old pixels or a permanent failure (#57).
     pub(crate) fn lookup(&self, key: &MediaKey) -> Slot<Arc<MediaImage>> {
         self.clock.set(self.clock.get() + 1);
         let used = self.clock.get();
         let mut entries = self.entries.borrow_mut();
         if let Some(entry) = entries.get_mut(key) {
             entry.used = used;
-            return entry.slot.clone();
+            let fresh = entry
+                .fingerprint
+                .is_some_and(|version| version == Fingerprint::of(&key.path));
+            if fresh {
+                return entry.slot.clone();
+            }
+            if entry.slot == Slot::Pending {
+                // A load of this path is already running: its completion
+                // reports the version it read, so a later change is caught
+                // by the next lookup rather than by a second flight.
+                return Slot::Pending;
+            }
         }
         entries.insert(
             key.clone(),
             Entry {
                 slot: Slot::Pending,
+                fingerprint: None,
                 used,
             },
         );
@@ -141,8 +207,13 @@ impl MediaStore {
     /// Stores a completed load and evicts least-recently-used finished entries
     /// until both the decoded-byte and entry-count budgets hold. Pending
     /// images are never evicted.
+    ///
+    /// The version the result belongs to is read with one `stat` now: an
+    /// outcome for a file that has since changed is stored under that older
+    /// version, so the next lookup reloads instead of keeping it (#57).
     pub(crate) fn complete(&self, key: MediaKey, outcome: Result<MediaImage, MediaError>) {
         self.clock.set(self.clock.get() + 1);
+        let fingerprint = Fingerprint::of(&key.path);
         let slot = match outcome {
             Ok(image) => Slot::Ready(Arc::new(image)),
             Err(error) => Slot::Failed(Arc::from(error.to_string())),
@@ -151,6 +222,7 @@ impl MediaStore {
             key,
             Entry {
                 slot,
+                fingerprint: Some(fingerprint),
                 used: self.clock.get(),
             },
         );
@@ -337,6 +409,113 @@ mod tests {
             entries.get(&pending).map(|e| &e.slot),
             Some(Slot::Pending)
         ));
+    }
+
+    /// A fixture with a real workspace root (canonicalised, as the shell
+    /// passes it) and a CJK/emoji image path.
+    struct Case {
+        _dir: tempfile::TempDir,
+        store: MediaStore,
+        key: MediaKey,
+    }
+
+    fn case() -> Case {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let path = root.join("图片 🙂.png");
+        Case {
+            _dir: dir,
+            store: MediaStore::new(),
+            key: MediaKey::new(&root, path),
+        }
+    }
+
+    fn load_now(case: &Case) {
+        case.store.take_requests();
+        let outcome = load(&case.key);
+        case.store.complete(case.key.clone(), outcome);
+    }
+
+    fn ready(case: &Case) -> (f32, f32) {
+        match case.store.lookup(&case.key) {
+            Slot::Ready(image) => (image.width, image.height),
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_image_loads_once_it_is_created() {
+        let case = case();
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        load_now(&case);
+        assert!(matches!(case.store.lookup(&case.key), Slot::Failed(_)));
+        // The failed result is served while the file is still missing.
+        assert!(matches!(case.store.lookup(&case.key), Slot::Failed(_)));
+
+        std::fs::write(&case.key.path, png(4, 6)).expect("create");
+        assert!(
+            matches!(case.store.lookup(&case.key), Slot::Pending),
+            "the created file is loaded again"
+        );
+        load_now(&case);
+        assert_eq!(ready(&case), (4.0, 6.0));
+    }
+
+    #[test]
+    fn replacing_an_image_reloads_its_pixels_and_size() {
+        let case = case();
+        std::fs::write(&case.key.path, png(40, 20)).expect("image");
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        load_now(&case);
+        assert_eq!(ready(&case), (40.0, 20.0));
+
+        std::fs::write(&case.key.path, png(40, 120)).expect("replace");
+        assert!(
+            matches!(case.store.lookup(&case.key), Slot::Pending),
+            "the replacement is loaded again"
+        );
+        load_now(&case);
+        assert_eq!(ready(&case), (40.0, 120.0));
+    }
+
+    #[test]
+    fn deleting_an_image_turns_a_ready_result_into_a_failure() {
+        let case = case();
+        std::fs::write(&case.key.path, png(2, 2)).expect("image");
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        load_now(&case);
+        assert_eq!(ready(&case), (2.0, 2.0));
+
+        std::fs::remove_file(&case.key.path).expect("delete");
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        load_now(&case);
+        assert!(matches!(case.store.lookup(&case.key), Slot::Failed(_)));
+    }
+
+    /// An old flight finishing after the file changed stores its outcome
+    /// under the version it actually read, so the next lookup reloads.
+    #[test]
+    fn a_late_result_does_not_win_over_a_newer_file() {
+        let case = case();
+        std::fs::write(&case.key.path, png(8, 8)).expect("image");
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        // The file changes while the first load is in flight.
+        std::fs::write(&case.key.path, png(16, 32)).expect("replace");
+        load_now(&case);
+        // `load` read the 16x32 file, so the entry is fresh for it.
+        assert_eq!(ready(&case), (16.0, 32.0));
+    }
+
+    #[test]
+    fn an_unchanged_file_is_not_reloaded() {
+        let case = case();
+        std::fs::write(&case.key.path, png(3, 3)).expect("image");
+        assert!(matches!(case.store.lookup(&case.key), Slot::Pending));
+        load_now(&case);
+        for _ in 0..3 {
+            assert_eq!(ready(&case), (3.0, 3.0));
+        }
+        assert!(case.store.take_requests().is_empty());
     }
 
     #[test]
