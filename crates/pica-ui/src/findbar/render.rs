@@ -1,8 +1,8 @@
 //! Painting of the find bar.
 
 use gpui::{
-    Context, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
-    px,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use super::{FindBar, FindBarEvent};
@@ -51,7 +51,12 @@ impl Render for FindBar {
                     .flex_row()
                     .items_center()
                     .gap(px(shell.gap))
-                    .child(div().flex_1().child(self.query.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "find-query".into())
+                            .child(self.query.clone()),
+                    )
                     .child(div().text_color(theme.text_muted).child(status))
                     .child(
                         toggle("find-prev", "↑", false, &theme)
@@ -93,7 +98,12 @@ impl Render for FindBar {
                     .flex_row()
                     .items_center()
                     .gap(px(shell.gap))
-                    .child(div().flex_1().child(self.replacement.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .debug_selector(|| "find-replacement".into())
+                            .child(self.replacement.clone()),
+                    )
                     .child(
                         toggle("find-replace", i18n::tr("find.replace"), false, &theme)
                             .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
