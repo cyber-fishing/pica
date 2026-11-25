@@ -27,6 +27,7 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     std::fs::write(dir.path().join("long.md"), long_note()).expect("long");
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);

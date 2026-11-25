@@ -4,19 +4,20 @@ use std::collections::HashSet;
 
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px, uniform_list,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    uniform_list,
 };
 use pica_workspace::{
     DocumentId, EntryKind, TreeEntry, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
 use crate::components::{
-    ConfirmDialog, ContextMenuExt as _, Menu, PromptDecision, PromptDialog, TextInput, test_target,
+    ConfirmDialog, ContextMenuExt as _, Icon, ListRow, Menu, PromptDecision, PromptDialog,
+    TextInput, icon_button, test_target,
 };
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
-use crate::shell::widgets::{dirty_dot, list_row, toggle};
+use crate::shell::widgets::dirty_dot;
 use crate::theme::Theme;
 
 /// One visible row of the tree.
@@ -62,6 +63,13 @@ impl FileTree {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.clone());
         }
+        self.refresh(session);
+    }
+
+    /// Collapses every directory and rebuilds the visible root rows. Hidden
+    /// descendants do not retain expansion state for a later reveal.
+    pub fn collapse_all(&mut self, session: &WorkspaceSession) {
+        self.expanded.clear();
         self.refresh(session);
     }
 
@@ -260,6 +268,12 @@ impl FilesPanel {
             self.active = doc;
             cx.notify();
         }
+    }
+
+    /// Collapses every directory in the tree.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.tree.collapse_all(self.model.read(cx).session());
+        cx.notify();
     }
 
     /// Re-reads the directories from disk.
@@ -963,26 +977,37 @@ impl Render for FilesPanel {
             .gap(px(shell.gap))
             .border_b_1()
             .border_color(shell.border)
-            .child(test_target(
-                toggle(
+            .child(
+                icon_button(
                     "new-markdown-file",
+                    Icon::FilePlus,
                     i18n::tr("files.new_file"),
-                    false,
-                    &theme,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     let directory = this.selected_directory();
                     this.start_create(CreateKind::MarkdownFile, directory, window, cx);
                 })),
-            ))
-            .child(test_target(
-                toggle("new-folder", i18n::tr("files.new_folder"), false, &theme).on_click(
+            )
+            .child(
+                icon_button("new-folder", Icon::FolderPlus, i18n::tr("files.new_folder")).on_click(
                     cx.listener(|this, _, window, cx| {
                         let directory = this.selected_directory();
                         this.start_create(CreateKind::Directory, directory, window, cx);
                     }),
                 ),
-            ));
+            )
+            .child(
+                icon_button(
+                    "files-collapse-all",
+                    Icon::ListCollapse,
+                    i18n::tr("files.collapse_all"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+            )
+            .child(
+                icon_button("files-refresh", Icon::Refresh, i18n::tr("files.refresh"))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            );
         div()
             .key_context("PicaFiles")
             .track_focus(&self.focus_handle)
@@ -1063,36 +1088,52 @@ fn file_row(
     is_active: bool,
     theme: Theme,
 ) -> impl IntoElement {
-    let glyph = match (row.entry.kind, row.expanded) {
-        (EntryKind::Directory, true) => "\u{25be}",
-        (EntryKind::Directory, false) => "\u{25b8}",
-        _ => " ",
+    let directory = row.entry.kind == EntryKind::Directory;
+    let disclosure = directory.then(|| {
+        let icon = if row.expanded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        icon.element()
+            .size(theme.shell.icon_size)
+            .color(theme.text_muted)
+    });
+    let leading = div()
+        .flex_none()
+        .w(px(theme.shell.icon_size))
+        .children(disclosure);
+    let icon = match (row.entry.kind, row.expanded) {
+        (EntryKind::Directory, true) => Icon::FolderOpen,
+        (EntryKind::Directory, false) => Icon::Folder,
+        (EntryKind::Markdown, _) => Icon::FileText,
+        (EntryKind::Pdf | EntryKind::Other, _) => Icon::File,
     };
     let muted = row.entry.kind == EntryKind::Other;
-    div()
-        .child(test_target(
-            list_row(("file-row", index), &theme, is_active)
-                .pl(px(
-                    theme.shell.panel_padding + row.depth as f32 * theme.shell.indent_step
-                ))
-                .text_color(if muted { theme.text_muted } else { theme.text })
-                .child(glyph)
-                .child(div().flex_1().truncate().child(row.entry.name.clone()))
-                .children(dirty.then(|| dirty_dot(&theme)))
-                .on_click({
-                    let files = files.clone();
-                    move |_, _, cx| {
-                        files.update(cx, |this, cx| this.click_row(index, cx));
-                    }
-                }),
-        ))
-        .with_context_menu({
+    let mut item = ListRow::new(("file-row", index), row.entry.name.clone())
+        .leading(leading)
+        .icon(icon)
+        .depth(row.depth)
+        .indent_guides(true)
+        .active(is_active)
+        .muted(muted)
+        .tooltip(row.entry.path.to_string())
+        .on_click({
             let files = files.clone();
-            move |window, cx| {
-                files.update(cx, |this, cx| this.open_context_menu(index, cx));
-                context_menu_for(&files, window, cx)
+            move |_, _, cx| {
+                files.update(cx, |this, cx| this.click_row(index, cx));
             }
-        })
+        });
+    if dirty {
+        item = item.detail(dirty_dot(&theme));
+    }
+    div().child(item).with_context_menu({
+        let files = files.clone();
+        move |window, cx| {
+            files.update(cx, |this, cx| this.open_context_menu(index, cx));
+            context_menu_for(&files, window, cx)
+        }
+    })
 }
 
 /// The floating menu of a row or of blank space: creation in the target
@@ -1193,6 +1234,36 @@ mod tests {
         assert!(tree.rows()[0].expanded);
         tree.toggle(&notes, &session);
         assert_eq!(tree.rows().len(), 2);
+    }
+
+    #[test]
+    fn collapse_all_hides_descendants_and_clears_nested_expansion() {
+        let (_dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let notes = tree.rows()[0].entry.path.clone();
+        tree.toggle(&notes, &session);
+        let deep = tree.rows()[1].entry.path.clone();
+        tree.toggle(&deep, &session);
+        assert!(tree.is_expanded(&notes));
+        assert!(tree.is_expanded(&deep));
+
+        tree.collapse_all(&session);
+        assert_eq!(names(&tree), [("notes".into(), 0), ("a.md".into(), 0)]);
+        assert!(!tree.is_expanded(&notes));
+        assert!(!tree.is_expanded(&deep));
+
+        tree.toggle(&notes, &session);
+        assert_eq!(
+            names(&tree),
+            [
+                ("notes".into(), 0),
+                ("deep".into(), 1),
+                ("b.md".into(), 1),
+                ("a.md".into(), 0)
+            ]
+        );
+        assert!(!tree.is_expanded(&deep));
     }
 
     #[test]

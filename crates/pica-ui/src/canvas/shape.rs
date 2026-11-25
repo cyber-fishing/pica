@@ -212,12 +212,13 @@ fn shape_row(
 
 /// The font a resolved style is shaped with.
 fn font_of(theme: &Theme, style: &ResolvedStyle) -> Font {
-    let family = if style.mono {
-        &theme.mono_font
+    let (family, fallbacks) = if style.mono {
+        (&theme.mono_font, &theme.mono_font_fallbacks)
     } else {
-        &theme.body_font
+        (&theme.body_font, &theme.body_font_fallbacks)
     };
     let mut face = font(family.clone());
+    face.fallbacks = Some(fallbacks.clone());
     if style.bold {
         face = face.bold();
     } else if style.semibold {

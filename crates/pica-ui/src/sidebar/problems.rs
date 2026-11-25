@@ -16,8 +16,10 @@ use pica_markdown::{
 };
 use pica_workspace::DocumentId;
 
+use crate::components::{
+    BadgeTone, Button, CountBadge, EmptyState, Icon, ListRow, SectionHeader, icon_button,
+};
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::shell::widgets::toggle;
 use crate::theme::Theme;
 
 /// One diagnostic and the revision from which it was computed.
@@ -408,21 +410,31 @@ impl Render for ProblemsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
-        let summary = match (&self.doc, self.rows.len()) {
-            (None, _) => crate::i18n::tr("problems.no_document"),
-            (Some(_), 0) => crate::i18n::tr("problems.none"),
-            (Some(_), count) => crate::i18n::text(
-                if count == 1 {
-                    "problems.count_one"
-                } else {
-                    "problems.count_many"
-                },
-                &[("count".to_owned(), count.to_string())],
-                &format!(
-                    "{count} {}",
-                    if count == 1 { "problem" } else { "problems" }
-                ),
+        let tone = if self
+            .rows
+            .iter()
+            .any(|row| row.diagnostic.severity == DiagnosticSeverity::Error)
+        {
+            BadgeTone::Danger
+        } else if self
+            .rows
+            .iter()
+            .any(|row| row.diagnostic.severity == DiagnosticSeverity::Warning)
+        {
+            BadgeTone::Warning
+        } else {
+            BadgeTone::Neutral
+        };
+        let empty = match (&self.doc, self.rows.is_empty()) {
+            (None, true) => Some(
+                EmptyState::new(Icon::FileText, crate::i18n::tr("problems.no_document"))
+                    .description(crate::i18n::tr("problems.no_document_description")),
             ),
+            (Some(_), true) => Some(
+                EmptyState::new(Icon::Success, crate::i18n::tr("problems.none"))
+                    .description(crate::i18n::tr("problems.none_description")),
+            ),
+            _ => None,
         };
         let has_lint_fixes = self
             .rows
@@ -436,54 +448,50 @@ impl Render for ProblemsPanel {
                 DiagnosticSeverity::Warning => theme.callout_warning,
                 DiagnosticSeverity::Info => theme.link,
             };
-            let mut item =
-                div()
-                    .flex()
-                    .flex_col()
-                    .border_b_1()
-                    .border_color(shell.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .min_h(px(shell.row_height))
-                            .px(px(shell.panel_padding))
-                            .gap(px(shell.gap))
-                            .child(
-                                div()
-                                    .id(("problem-expand", index))
-                                    .cursor(gpui::CursorStyle::PointingHand)
-                                    .child(if expanded { "▾" } else { "▸" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_row(index, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id(("problem-jump", index))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor(gpui::CursorStyle::PointingHand)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.click_row(index, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap(px(shell.gap))
-                                            .child(
-                                                div()
-                                                    .text_color(severity_color)
-                                                    .child(diagnostic.code.as_str()),
-                                            )
-                                            .child(div().flex_1().truncate().child(
-                                                crate::i18n::diagnostic_message(diagnostic),
-                                            )),
-                                    ),
-                            ),
-                    );
+            let severity_icon = match diagnostic.severity {
+                DiagnosticSeverity::Error => Icon::Error,
+                DiagnosticSeverity::Warning => Icon::Warning,
+                DiagnosticSeverity::Info => Icon::Info,
+            };
+            let jump = ListRow::new(
+                ("problem-jump", index),
+                crate::i18n::diagnostic_message(diagnostic),
+            )
+            .icon(severity_icon)
+            .icon_color(severity_color)
+            .detail(diagnostic.code.as_str())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.click_row(index, cx);
+            }));
+            let disclosure = icon_button(
+                ("problem-expand", index),
+                if expanded {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                if expanded {
+                    crate::i18n::tr("problems.collapse_details")
+                } else {
+                    crate::i18n::tr("problems.expand_details")
+                },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_row(index, cx);
+            }));
+            let mut item = div()
+                .flex()
+                .flex_col()
+                .border_b_1()
+                .border_color(shell.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(disclosure)
+                        .child(div().flex_1().min_w_0().child(jump)),
+                );
             if expanded {
                 let args = diagnostic
                     .args
@@ -521,45 +529,39 @@ impl Render for ProblemsPanel {
                         .children(diagnostic.fixes.iter().enumerate().map(
                             |(action_index, action)| {
                                 let id = gpui::ElementId::from(("quickfix", index));
-                                toggle(
-                                    (id, action_index.to_string()),
-                                    crate::i18n::fix_title(diagnostic, action),
-                                    action.is_preferred,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                Button::new((id, action_index.to_string()))
+                                    .label(crate::i18n::fix_title(diagnostic, action))
+                                    .ghost()
+                                    .small()
+                                    .selected(action.is_preferred)
+                                    .toggled(action.is_preferred)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.apply_quickfix(index, action_index, cx);
-                                    },
-                                ))
+                                    }))
                             },
                         )),
                 );
             }
             item
         });
+        let mut header = SectionHeader::new(crate::i18n::tr("panels.problems"))
+            .count(CountBadge::new(self.rows.len()).tone(tone));
+        if has_lint_fixes {
+            header = header.action(
+                Button::new("fix-all-lints")
+                    .label(crate::i18n::tr("problems.fix_all_lints"))
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.apply_lint_fixes(cx);
+                    })),
+            );
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .p(px(shell.panel_padding))
-                    .text_color(theme.text_muted)
-                    .child(summary)
-                    .children(has_lint_fixes.then(|| {
-                        toggle(
-                            "fix-all-lints",
-                            crate::i18n::tr("problems.fix_all_lints"),
-                            false,
-                            &theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = this.apply_lint_fixes(cx);
-                        }))
-                    })),
-            )
+            .child(header)
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
@@ -574,6 +576,7 @@ impl Render for ProblemsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .children(empty)
                     .children(rows),
             )
     }

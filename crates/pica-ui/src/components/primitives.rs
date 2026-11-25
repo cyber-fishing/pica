@@ -118,8 +118,11 @@ pub struct ListRow {
     label: SharedString,
     icon: Option<Icon>,
     icon_color: Option<gpui::Hsla>,
+    leading: Option<AnyElement>,
+    content: Option<AnyElement>,
     detail: Option<AnyElement>,
     depth: usize,
+    indent_guides: bool,
     active: bool,
     muted: bool,
     tooltip: Option<SharedString>,
@@ -135,8 +138,11 @@ impl ListRow {
             label: label.into(),
             icon: None,
             icon_color: None,
+            leading: None,
+            content: None,
             detail: None,
             depth: 0,
+            indent_guides: false,
             active: false,
             muted: false,
             tooltip: None,
@@ -151,10 +157,25 @@ impl ListRow {
         self
     }
 
+    /// Sets an element before the leading icon, such as a tree disclosure.
+    #[must_use]
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
     /// Draws the leading icon in `color` instead.
     #[must_use]
     pub fn icon_color(mut self, color: gpui::Hsla) -> Self {
         self.icon_color = Some(color);
+        self
+    }
+
+    /// Replaces the plain label with rich inline content. The original label
+    /// remains the row's accessible name.
+    #[must_use]
+    pub fn rich_content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
         self
     }
 
@@ -169,6 +190,13 @@ impl ListRow {
     #[must_use]
     pub fn depth(mut self, depth: usize) -> Self {
         self.depth = depth;
+        self
+    }
+
+    /// Draws vertical guides for every ancestor of a tree row.
+    #[must_use]
+    pub fn indent_guides(mut self, indent_guides: bool) -> Self {
+        self.indent_guides = indent_guides;
         self
     }
 
@@ -218,6 +246,35 @@ impl RenderOnce for ListRow {
         } else {
             shell.text
         };
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "tree depths are small; guide offsets only need pixel precision"
+        )]
+        let guides: Vec<AnyElement> = if self.indent_guides {
+            (0..self.depth)
+                .map(|level| {
+                    let x = shell.panel_padding
+                        + shell.indent_step * level as f32
+                        + shell.icon_size / 2.0;
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(0.0))
+                        .bottom(px(0.0))
+                        .w(px(1.0))
+                        .bg(shell.border)
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let content = self.content.unwrap_or_else(|| {
+            div()
+                .truncate()
+                .child(self.label.clone())
+                .into_any_element()
+        });
         let mut row = ListItem::new(self.id)
             .selected(self.active)
             .accessibility_label(self.label.clone())
@@ -228,6 +285,7 @@ impl RenderOnce for ListRow {
             .rounded(px(shell.radius_sm))
             .text_size(px(shell.ui_font_size))
             .text_color(label_color)
+            .children(guides)
             .child(
                 div()
                     .flex()
@@ -235,6 +293,7 @@ impl RenderOnce for ListRow {
                     .items_center()
                     .gap(px(shell.gap))
                     .min_w_0()
+                    .when_some(self.leading, |this, leading| this.child(leading))
                     .when_some(self.icon, |this, icon| {
                         this.child(
                             icon.element()
@@ -242,7 +301,7 @@ impl RenderOnce for ListRow {
                                 .color(self.icon_color.unwrap_or(shell.text_muted)),
                         )
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(self.label))
+                    .child(div().flex_1().min_w_0().child(content))
                     .when_some(self.detail, |this, detail| {
                         this.child(div().flex_none().child(detail))
                     }),
@@ -494,31 +553,21 @@ impl RenderOnce for ActivityBar {
         let button = |index: usize, item: ActivityItem| {
             let active = self.active == Some(index);
             let handler = self.on_select.clone();
+            let control = super::icon_button(Self::item_id(index), item.icon, item.label)
+                .selected(active)
+                .toggled(active);
+            let control = if let Some(handler) = handler {
+                control.on_click(move |_, window, cx| handler(index, window, cx))
+            } else {
+                control
+            };
             div()
-                .id(Self::item_id(index))
                 .relative()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(shell.activity_bar_width - shell.space_sm))
-                .rounded(px(shell.radius_md))
-                .cursor_pointer()
-                .aria_label(item.label.clone())
-                .aria_selected(active)
-                .tooltip(tooltip(item.label))
-                .map(|this| {
-                    if active {
-                        this.bg(shell.row_hover)
-                    } else {
-                        this.hover(|style| style.bg(shell.row_hover))
-                    }
-                })
-                .child(
-                    item.icon
-                        .element()
-                        .size(shell.activity_icon_size)
-                        .color(if active { shell.text } else { shell.text_muted }),
-                )
+                .child(control)
                 .when(active, |this| {
                     this.child(
                         div()
@@ -534,11 +583,6 @@ impl RenderOnce for ActivityBar {
                 .when_some(item.badge, |this, badge| {
                     this.child(div().absolute().top(px(1.0)).right(px(1.0)).child(badge))
                 })
-                .when_some(handler, |this, handler| {
-                    this.on_click(move |_, window, cx| handler(index, window, cx))
-                })
-                // Registers the item for UI queries in tests; a no-op otherwise.
-                .test_support()
         };
         let mut top = Vec::with_capacity(self.items.len());
         for (index, item) in self.items.into_iter().enumerate() {

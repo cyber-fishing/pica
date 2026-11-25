@@ -75,6 +75,17 @@ impl Render for Host {
                         },
                     )),
             )
+            .child({
+                let log = Rc::clone(&log);
+                ListRow::new(("row", 2_usize), "Formatted heading")
+                    .rich_content(
+                        div()
+                            .flex()
+                            .child("Formatted ")
+                            .child(div().italic().child("heading")),
+                    )
+                    .on_click(move |_, _, _| log.borrow_mut().rows.push(2))
+            })
             .child(
                 div().flex_1().child(
                     EmptyState::new(Icon::Inbox, "Nothing to review")
@@ -123,12 +134,17 @@ fn the_activity_bar_reports_top_and_footer_items(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn list_rows_report_clicks_and_are_named_by_their_label(cx: &mut TestAppContext) {
+fn list_rows_including_rich_content_report_clicks_and_keep_accessible_names(
+    cx: &mut TestAppContext,
+) {
     let (log, cx) = host(cx);
     let row = cx.update(|window, _| window.find_by_label("周记 🙂.md").bounds().center());
     cx.simulate_click(row, gpui::Modifiers::default());
     frame(cx);
     cx.update(|window, cx| window.click(("row", 1_usize), cx));
     frame(cx);
-    assert_eq!(log.borrow().rows, [0, 1]);
+    let rich = cx.update(|window, _| window.find_by_label("Formatted heading").bounds().center());
+    cx.simulate_click(rich, gpui::Modifiers::default());
+    frame(cx);
+    assert_eq!(log.borrow().rows, [0, 1, 2]);
 }

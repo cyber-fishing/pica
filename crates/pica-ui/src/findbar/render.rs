@@ -1,13 +1,12 @@
 //! Painting of the find bar.
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 use super::{FindBar, FindBarEvent};
+use crate::components::{Icon, icon_button};
 use crate::i18n;
-use crate::shell::widgets::toggle;
 use crate::theme::Theme;
 
 impl Render for FindBar {
@@ -59,36 +58,39 @@ impl Render for FindBar {
                     )
                     .child(div().text_color(theme.text_muted).child(status))
                     .child(
-                        toggle("find-prev", "↑", false, &theme)
+                        icon_button("find-prev", Icon::ArrowUp, i18n::tr("find.previous"))
                             .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
                     )
                     .child(
-                        toggle("find-next", "↓", false, &theme)
+                        icon_button("find-next", Icon::ArrowDown, i18n::tr("find.next"))
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
                     .child(
-                        toggle("find-regex", ".*", options.regex, &theme).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        icon_button("find-regex", Icon::Regex, i18n::tr("find.regex"))
+                            .selected(options.regex)
+                            .toggled(options.regex)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.flip(|o| o.regex = !o.regex, cx);
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        toggle("find-case", "Aa", options.case_sensitive, &theme).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        icon_button("find-case", Icon::CaseSensitive, i18n::tr("find.case"))
+                            .selected(options.case_sensitive)
+                            .toggled(options.case_sensitive)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.flip(|o| o.case_sensitive = !o.case_sensitive, cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        toggle("find-word", "ab", options.whole_word, &theme).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        icon_button("find-word", Icon::WholeWord, i18n::tr("find.whole_word"))
+                            .selected(options.whole_word)
+                            .toggled(options.whole_word)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.flip(|o| o.whole_word = !o.whole_word, cx);
-                            }),
-                        ),
+                            })),
                     )
                     .child(
-                        toggle("find-close", "×", false, &theme)
+                        icon_button("find-close", Icon::Close, i18n::tr("find.close"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(FindBarEvent::Close))),
                     ),
             )
@@ -105,15 +107,18 @@ impl Render for FindBar {
                             .child(self.replacement.clone()),
                     )
                     .child(
-                        toggle("find-replace", i18n::tr("find.replace"), false, &theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                        icon_button(
+                            "find-replace",
+                            Icon::Replace,
+                            i18n::tr("find.replace_tooltip"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                     )
                     .child(
-                        toggle(
+                        icon_button(
                             "find-replace-all",
-                            i18n::tr("find.replace_all"),
-                            false,
-                            &theme,
+                            Icon::ReplaceAll,
+                            i18n::tr("find.replace_all_tooltip"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
                     ),

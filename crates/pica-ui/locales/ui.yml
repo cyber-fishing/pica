@@ -46,6 +46,9 @@ menu:
   toggle_theme:
     en: "Toggle Light / Dark Theme"
     zh-CN: "切换浅色 / 深色主题"
+  toggle_sidebar:
+    en: "Toggle Sidebar"
+    zh-CN: "切换侧栏"
   toggle_projection:
     en: "Toggle Live / Source"
     zh-CN: "切换实时 / 源码"
@@ -82,13 +85,36 @@ panels:
     en: "Problems"
     zh-CN: "问题"
 
+activity:
+  files:
+    en: "Files"
+    zh-CN: "文件"
+  outline:
+    en: "Outline"
+    zh-CN: "大纲"
+  search:
+    en: "Search (Cmd+Shift+F)"
+    zh-CN: "搜索 (Cmd+Shift+F)"
+  agent:
+    en: "Agent Review"
+    zh-CN: "Agent 审阅"
+  problems:
+    en: "Problems"
+    zh-CN: "问题"
+
 files:
   new_file:
-    en: "+ File"
-    zh-CN: "+ 文件"
+    en: "New File"
+    zh-CN: "新建文件"
   new_folder:
-    en: "+ Folder"
-    zh-CN: "+ 文件夹"
+    en: "New Folder"
+    zh-CN: "新建文件夹"
+  collapse_all:
+    en: "Collapse All"
+    zh-CN: "全部折叠"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
   markdown_file:
     en: "Markdown file"
     zh-CN: "Markdown 文件"
@@ -187,6 +213,33 @@ search:
   summary:
     en: "%{hits}%{more} results in %{files} files"
     zh-CN: "在 %{files} 个文件中有 %{hits}%{more} 个结果"
+  results:
+    en: "Results"
+    zh-CN: "结果"
+  regex:
+    en: "Use Regular Expression"
+    zh-CN: "使用正则表达式"
+  case:
+    en: "Match Case"
+    zh-CN: "区分大小写"
+  whole_word:
+    en: "Match Whole Word"
+    zh-CN: "全字匹配"
+  empty_title:
+    en: "Search your workspace"
+    zh-CN: "搜索工作区"
+  empty_description:
+    en: "Enter a query to find matches across files."
+    zh-CN: "输入查询内容以在文件中查找匹配项。"
+  no_results:
+    en: "No matching results"
+    zh-CN: "没有匹配结果"
+  no_results_description:
+    en: "Try a different query or matching option."
+    zh-CN: "请尝试其他查询内容或匹配选项。"
+  failed:
+    en: "Search failed"
+    zh-CN: "搜索失败"
 
 find:
   placeholder_find:
@@ -207,14 +260,50 @@ find:
   replace:
     en: "Replace"
     zh-CN: "替换"
+  replace_tooltip:
+    en: "Replace (Enter)"
+    zh-CN: "替换 (Enter)"
   replace_all:
     en: "All"
     zh-CN: "全部"
+  replace_all_tooltip:
+    en: "Replace All"
+    zh-CN: "全部替换"
+  previous:
+    en: "Previous Match (Shift+Enter)"
+    zh-CN: "上一个匹配 (Shift+Enter)"
+  next:
+    en: "Next Match (Enter)"
+    zh-CN: "下一个匹配 (Enter)"
+  regex:
+    en: "Use Regular Expression"
+    zh-CN: "使用正则表达式"
+  case:
+    en: "Match Case"
+    zh-CN: "区分大小写"
+  whole_word:
+    en: "Match Whole Word"
+    zh-CN: "全字匹配"
+  close:
+    en: "Close Find Bar (Escape)"
+    zh-CN: "关闭查找栏 (Escape)"
 
 outline:
   untitled:
     en: "(untitled)"
     zh-CN: "（无标题）"
+  no_document:
+    en: "No document open"
+    zh-CN: "没有打开的文档"
+  no_document_description:
+    en: "Open a Markdown document to see its outline."
+    zh-CN: "打开 Markdown 文档以查看其大纲。"
+  empty:
+    en: "No headings"
+    zh-CN: "没有标题"
+  empty_description:
+    en: "Add a Markdown heading to build the outline."
+    zh-CN: "添加 Markdown 标题以生成大纲。"
 
 problems:
   severity_error:
@@ -229,9 +318,21 @@ problems:
   no_document:
     en: "No focused document"
     zh-CN: "没有获得焦点的文档"
+  no_document_description:
+    en: "Open a Markdown document to see its diagnostics."
+    zh-CN: "打开 Markdown 文档以查看其诊断。"
   none:
     en: "No problems"
     zh-CN: "没有问题"
+  none_description:
+    en: "The active document has no diagnostics."
+    zh-CN: "当前文档没有诊断。"
+  expand_details:
+    en: "Expand Problem Details"
+    zh-CN: "展开问题详情"
+  collapse_details:
+    en: "Collapse Problem Details"
+    zh-CN: "折叠问题详情"
   count_one:
     en: "%{count} problem"
     zh-CN: "%{count} 个问题"
@@ -287,6 +388,15 @@ status:
   source:
     en: "Source"
     zh-CN: "源码"
+  toggle_sidebar:
+    en: "Toggle Sidebar (Cmd+Shift+B)"
+    zh-CN: "切换侧栏 (Cmd+Shift+B)"
+  projection_live:
+    en: "Live Preview — Switch to Source (Cmd+/)"
+    zh-CN: "实时预览 — 切换到源码 (Cmd+/)"
+  projection_source:
+    en: "Source — Switch to Live Preview (Cmd+/)"
+    zh-CN: "源码 — 切换到实时预览 (Cmd+/)"
 
 pdf:
   loading:
@@ -335,6 +445,30 @@ shell:
   split:
     en: "Split"
     zh-CN: "分屏"
+  split_tooltip:
+    en: "Split Editor Right (Cmd+\\)"
+    zh-CN: "向右分屏 (Cmd+\\)"
+  close_pane:
+    en: "Close Editor Pane (Cmd+Shift+W)"
+    zh-CN: "关闭编辑器窗格 (Cmd+Shift+W)"
+  close_tab:
+    en: "Close Tab (Cmd+W)"
+    zh-CN: "关闭标签页 (Cmd+W)"
+  tab_overflow:
+    en: "Open Tabs"
+    zh-CN: "打开的标签页"
+  collapse_sidebar:
+    en: "Collapse Sidebar (Cmd+Shift+B)"
+    zh-CN: "折叠侧栏 (Cmd+Shift+B)"
+  expand_sidebar:
+    en: "Expand Sidebar (Cmd+Shift+B)"
+    zh-CN: "展开侧栏 (Cmd+Shift+B)"
+  settings_tooltip:
+    en: "Settings (Cmd+,)"
+    zh-CN: "设置 (Cmd+,)"
+  layout_save_failed:
+    en: "Cannot save layout: %{error}"
+    zh-CN: "无法保存布局：%{error}"
   keep_editing:
     en: "Keep Editing"
     zh-CN: "继续编辑"

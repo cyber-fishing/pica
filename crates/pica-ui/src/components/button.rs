@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use gpui::{App, ClickEvent, ElementId, IntoElement, RenderOnce, SharedString, Window};
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
-use super::Icon;
+use super::{Icon, Menu};
 
 /// What a button does, which decides how loudly it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub enum ControlSize {
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type MenuHandler = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
 /// A push button. Give it a label, an icon, or both; an icon-only button
 /// needs a [`Button::tooltip`], which also serves as its accessible name.
@@ -45,8 +47,11 @@ pub struct Button {
     size: ControlSize,
     disabled: bool,
     selected: bool,
+    toggled: Option<bool>,
     tooltip: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     on_click: Option<ClickHandler>,
+    menu: Option<MenuHandler>,
 }
 
 impl Button {
@@ -61,8 +66,11 @@ impl Button {
             size: ControlSize::default(),
             disabled: false,
             selected: false,
+            toggled: None,
             tooltip: None,
+            accessibility_label: None,
             on_click: None,
+            menu: None,
         }
     }
 
@@ -132,11 +140,38 @@ impl Button {
         self
     }
 
+    /// Exposes the pressed state of a toggle to assistive technology. Use
+    /// [`Button::selected`] as well to paint the same state.
+    #[must_use]
+    pub fn toggled(mut self, toggled: bool) -> Self {
+        self.toggled = Some(toggled);
+        self
+    }
+
     /// Shows `text` on hover; for an icon-only button it is also the name
     /// assistive technology reads.
     #[must_use]
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the accessible name when a visible count or short label is
+    /// not enough to describe the action.
+    #[must_use]
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    /// Opens a menu built from Pica's facade entries. The builder runs each
+    /// time the menu opens, so labels and enabled state stay current.
+    #[must_use]
+    pub fn dropdown_menu(
+        mut self,
+        build: impl Fn(&mut Window, &mut App) -> Menu + 'static,
+    ) -> Self {
+        self.menu = Some(Rc::new(build));
         self
     }
 
@@ -156,6 +191,9 @@ impl RenderOnce for Button {
         let mut button = ComponentButton::new(self.id)
             .disabled(self.disabled)
             .selected(self.selected);
+        if let Some(toggled) = self.toggled {
+            button = button.toggled(toggled);
+        }
         button = match self.kind {
             ButtonKind::Secondary => button,
             ButtonKind::Primary => button.primary(),
@@ -170,8 +208,12 @@ impl RenderOnce for Button {
         }
         if let Some(label) = self.label {
             button = button.label(label);
-        } else if let Some(tooltip) = &self.tooltip {
+        }
+        if let Some(tooltip) = &self.tooltip {
             button = button.accessibility_label(tooltip.clone());
+        }
+        if let Some(label) = self.accessibility_label {
+            button = button.accessibility_label(label);
         }
         if let Some(tooltip) = self.tooltip {
             button = button.tooltip(tooltip);
@@ -179,7 +221,34 @@ impl RenderOnce for Button {
         if let Some(handler) = self.on_click {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));
         }
-        button
+        if let Some(build) = self.menu {
+            button
+                .dropdown_menu(move |mut popup, window, cx| {
+                    for entry in build(window, cx).entries {
+                        popup = match entry {
+                            super::menu::Entry::Separator => popup.separator(),
+                            super::menu::Entry::Item {
+                                label,
+                                icon,
+                                disabled,
+                                handler,
+                            } => {
+                                let mut item = PopupMenuItem::new(label)
+                                    .disabled(disabled)
+                                    .on_click(move |_, window, cx| handler(window, cx));
+                                if let Some(icon) = icon {
+                                    item = item.icon(icon.component());
+                                }
+                                popup.item(item)
+                            }
+                        };
+                    }
+                    popup
+                })
+                .into_any_element()
+        } else {
+            button.into_any_element()
+        }
     }
 }
 

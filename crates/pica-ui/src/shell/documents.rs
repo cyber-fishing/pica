@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{Context, PathPromptOptions, PromptLevel, Window};
+use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Window};
 use pica_buffer::{BufferOffset, Selection, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
 
@@ -406,7 +406,7 @@ impl WorkbenchView {
                 None => Ok(()),
             },
         };
-        if let Err(error) = result {
+        if let Err(error) = &result {
             if let Some(open) = self.open.as_mut() {
                 open.panes.remove(pane);
                 open.active_pane = pane.saturating_sub(1);
@@ -419,6 +419,10 @@ impl WorkbenchView {
                 ),
                 cx,
             );
+        } else if let Some(open) = self.open.as_mut() {
+            // New topology starts from equal shares, without replacing either
+            // retained editor/PDF entity.
+            open.pane_resize = cx.new(|_| crate::components::ResizableState::default());
         }
     }
 
@@ -511,6 +515,9 @@ impl WorkbenchView {
 
     /// Shows a sidebar panel; the Search panel also takes keyboard focus.
     pub fn show_panel(&mut self, panel: SidebarPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.sidebar_collapsed {
+            self.set_sidebar_collapsed(false, window, cx);
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -799,6 +806,9 @@ impl WorkbenchView {
         }
         for (doc, root, path) in discarded {
             self.clear_recovery_path(doc, root, path, cx);
+        }
+        if let Some(open) = self.open.as_mut() {
+            open.pane_resize = cx.new(|_| crate::components::ResizableState::default());
         }
         self.retarget(window, cx);
     }

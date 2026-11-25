@@ -39,6 +39,7 @@ fn fixture<'a>(
     std::fs::write(dir.path().join("100k.md"), source).expect("source");
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);

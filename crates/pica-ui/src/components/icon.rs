@@ -28,8 +28,20 @@ pub enum Icon {
     Copy,
     /// A magnifier: search.
     Search,
+    /// `.*`: regular-expression matching.
+    Regex,
+    /// Upper- and lowercase letters: case-sensitive matching.
+    CaseSensitive,
+    /// A word bounded by lines: whole-word matching.
+    WholeWord,
     /// Search and replace.
     Replace,
+    /// Search and replace every match.
+    ReplaceAll,
+    /// An upward arrow: previous.
+    ArrowUp,
+    /// A downward arrow: next.
+    ArrowDown,
     /// A gear: settings.
     Settings,
     /// A cross: close or dismiss.
@@ -80,6 +92,8 @@ pub enum Icon {
     PanelLeftClose,
     /// A left panel with an arrow pointing out: expand the sidebar.
     PanelLeftOpen,
+    /// A list folding into its parent: collapse all tree rows.
+    ListCollapse,
 }
 
 impl Icon {
@@ -95,7 +109,13 @@ impl Icon {
         Self::Trash,
         Self::Copy,
         Self::Search,
+        Self::Regex,
+        Self::CaseSensitive,
+        Self::WholeWord,
         Self::Replace,
+        Self::ReplaceAll,
+        Self::ArrowUp,
+        Self::ArrowDown,
         Self::Settings,
         Self::Close,
         Self::Plus,
@@ -121,6 +141,7 @@ impl Icon {
         Self::Columns,
         Self::PanelLeftClose,
         Self::PanelLeftOpen,
+        Self::ListCollapse,
     ];
 
     pub(super) fn name(self) -> IconName {
@@ -135,7 +156,13 @@ impl Icon {
             Self::Trash => IconName::Trash,
             Self::Copy => IconName::Copy,
             Self::Search => IconName::Search,
+            Self::Regex => IconName::Regex,
+            Self::CaseSensitive => IconName::CaseSensitive,
+            Self::WholeWord => IconName::WholeWord,
             Self::Replace => IconName::Replace,
+            Self::ReplaceAll => IconName::ReplaceAll,
+            Self::ArrowUp => IconName::ArrowUp,
+            Self::ArrowDown => IconName::ArrowDown,
             Self::Settings => IconName::Settings,
             Self::Close => IconName::Close,
             Self::Plus => IconName::Plus,
@@ -161,6 +188,7 @@ impl Icon {
             Self::Columns => IconName::Columns2,
             Self::PanelLeftClose => IconName::PanelLeftClose,
             Self::PanelLeftOpen => IconName::PanelLeftOpen,
+            Self::ListCollapse => IconName::ListCollapse,
         }
     }
 

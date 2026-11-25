@@ -328,7 +328,7 @@ pub struct BlockLayoutKey {
 - **主题严格拆分为两层**：
   - **`ColorPalette`**：纯颜色与边框色调；切换暗/亮色主题且字号不变时仅递增 `theme_color_rev`（触发 `THEME_COLOR`，不动 `HeightSumTree`）；
   - **`TypographyMetrics`**：字体栈（西文正文 + CJK + 复杂脚本 + Emoji + 等宽代码回退链）、字号、行高、段距、块内 leaf 间距、字距与栏宽约束；变更时递增 `theme_metric_rev`（触发 `THEME_METRIC`），清空旧布局并按各窗格自己的 `ScrollAnchor` 重估高度，不合并或重置窗格选区。
-- **字距进入统一 shaping 结果**：设置中的正文字号（10–32 logical px）、行高倍率（1.2–2.2）、段距与块内 leaf 间距（0–32 logical px）、字距（0–4 logical px）经版本化设置校验并持久化。GPUI 0.2 没有直接的字距参数时，必须在字体回退、复杂脚本 shaping 与 Emoji 处理之后，按 UAX #29 grapheme 边界调整公开 glyph advance，并由调整后的同一 `WrappedLine` 重算软折行；绘制、选区、caret、IME 与 hit-test 全部消费这一份布局，禁止插入伪造空格或只偏移绘制。行内/块级公式的缓存键包含最终字号，排版变更后异步重渲染并走既有 `ScrollAnchor` 补偿；表格、Source 与图片布局复用相同排版 token 和高度管线。
+- **字距进入统一 shaping 结果**：设置中的正文字号（10–32 logical px）、行高倍率（1.2–2.2）、段距与块内 leaf 间距（0–32 logical px）、字距（0–4 logical px）经版本化设置校验并持久化。GPUI 0.2 没有直接的字距参数时，必须在字体回退、复杂脚本 shaping 与 Emoji 处理之后，按 UAX #29 grapheme 边界调整公开 glyph advance，并由调整后的同一 `WrappedLine` 重算软折行；绘制、选区、caret、IME 与 hit-test 全部消费这一份布局，禁止插入伪造空格或只偏移绘制。行内公式在共享原子占位盒内额外预留 `math_inline_padding_x` 的两侧水平间距，公式图片保持原尺寸与 baseline 并居中；块级与行内公式的缓存键包含最终字号，排版变更后异步重渲染并走既有 `ScrollAnchor` 补偿；表格、Source 与图片布局复用相同排版 token 和高度管线。
 - **多显示器 DPI 迁移**：窗口跨 Retina / 普通屏拖动导致 `scale_factor` 变化时，自动命中不同 `scale_factor_bits` 键，确保字形栅格与 SVG 清晰度即时刷新。
 - **2D 表格局部重排**：每个 `Table` 块的 `BlockLayout` 缓存列宽分配与各单元格 `WrappedLine`；编辑单个单元格仅重算该单元格及其所在行最大行高，无需整表重排。
 
@@ -504,7 +504,7 @@ pica/
 - Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
 - 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、原子写入平台用户配置目录；`[general]`、`[appearance]`、`[typography]`、`[editor]`、`[files]`、`[agent]`、`[mcp]` 各有独立结构体、默认值和校验，缺失表取默认值，迁移只改写目标分区（v4 将旧根级 `theme` 移入 `[appearance]`）。损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一已提交设置实体，各窗口设置面板的分区读写同一份草稿；即时预览先整体校验再应用运行期主题/排版并刷新所有窗口，但不写文件，取消时重新应用已提交值。只有 `SettingsManager::save` 能整体校验、原子持久化并广播保存事件；保存失败不得替换已提交值，单项/全部恢复默认也不得绕过该流程。设置面板停靠在主区域而不替换编辑器；排版样例使用临时工作区中的真实 `EditorView`，与打开文档共用 CST、`DisplayMap` 和 Canvas 管线。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、原子写入平台用户配置目录；`[general]`、`[appearance]`、`[typography]`、`[layout]`、`[editor]`、`[files]`、`[agent]`、`[mcp]` 各有独立结构体、默认值和校验，缺失表取默认值，迁移只改写目标分区（v4 将旧根级 `theme` 移入 `[appearance]`，v5 增加全局侧栏宽度与折叠状态）。损坏或未来版本配置只回退并报告，加载过程不得改写原文件。布局保存只更新 `[layout]`，不得重安装主题、失效正文缓存或覆盖设置页的其他未保存草稿；编辑器分屏比例只属于当前 `Open` 会话，新增或关闭窗格后重新平分。`pica-ui` 持有同一已提交设置实体，各窗口设置面板的分区读写同一份草稿；即时预览先整体校验再应用运行期主题/排版并刷新所有窗口，但不写文件，取消时重新应用已提交值。只有 `SettingsManager::save` 或专用的单项分区保存方法能整体校验、原子持久化并广播保存事件；保存失败不得替换已提交值，单项/全部恢复默认也不得绕过该流程。设置面板停靠在主区域而不替换编辑器；排版样例使用临时工作区中的真实 `EditorView`，与打开文档共用 CST、`DisplayMap` 和 Canvas 管线。
 
 ---
 

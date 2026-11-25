@@ -601,6 +601,37 @@ fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn workspace_search_option_icons_expose_names_and_toggle_state(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Search, window, cx)
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.run_until_parked();
+    let search = fx
+        .view
+        .read_with(cx, |view, _| view.search().cloned())
+        .expect("search");
+    for (id, label) in [
+        ("search-regex", "Use Regular Expression"),
+        ("search-case", "Match Case"),
+        ("search-word", "Match Whole Word"),
+    ] {
+        let actual = cx.update(|window, _| window.find(id).label().map(str::to_owned));
+        assert_eq!(actual.as_deref(), Some(label), "{id}");
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    let options = search.read_with(cx, |search, _| search.options());
+    assert!(options.regex && options.case_sensitive && options.whole_word);
+
+    cx.update(|window, cx| window.click("search-regex", cx));
+    cx.run_until_parked();
+    assert!(!search.read_with(cx, |search, _| search.options().regex));
+}
+
+#[gpui::test]
 fn an_invalid_regex_is_reported_not_run(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     fx.view.update_in(cx, |v, window, cx| {

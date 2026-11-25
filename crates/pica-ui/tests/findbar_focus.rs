@@ -153,6 +153,57 @@ fn clicking_the_replace_field_types_into_it_not_the_document(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn find_icon_buttons_keep_field_focus_and_drive_every_action(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let (doc, bar) = open_with_find(&fx, cx);
+    let query = bar.read_with(cx, |bar, _| bar.query_field().clone());
+    let replacement = bar.read_with(cx, |bar, _| bar.replacement_field().clone());
+    for (id, label) in [
+        ("find-prev", "Previous Match (Shift+Enter)"),
+        ("find-next", "Next Match (Enter)"),
+        ("find-regex", "Use Regular Expression"),
+        ("find-case", "Match Case"),
+        ("find-word", "Match Whole Word"),
+        ("find-close", "Close Find Bar (Escape)"),
+        ("find-replace", "Replace (Enter)"),
+        ("find-replace-all", "Replace All"),
+    ] {
+        let actual = cx.update(|window, _| window.find(id).label().map(str::to_owned));
+        assert_eq!(actual.as_deref(), Some(label), "{id}");
+    }
+
+    cx.update(|window, cx| query.update(cx, |field, cx| field.set_text("foo", window, cx)));
+    cx.update(|window, cx| replacement.update(cx, |field, cx| field.set_text("quux", window, cx)));
+    cx.run_until_parked();
+    for id in ["find-regex", "find-case", "find-word"] {
+        cx.update(|window, cx| window.click(id, cx));
+        frame(cx);
+        assert!(focused(cx, &query), "{id} must not take field focus");
+    }
+    let options = bar.read_with(cx, |bar, _| bar.options());
+    assert!(options.regex && options.case_sensitive && options.whole_word);
+
+    cx.update(|window, cx| window.click("find-next", cx));
+    frame(cx);
+    assert_eq!(bar.read_with(cx, |bar, cx| bar.counts(cx)).1, Some(2));
+    cx.update(|window, cx| window.click("find-prev", cx));
+    frame(cx);
+    assert_eq!(bar.read_with(cx, |bar, cx| bar.counts(cx)).1, Some(1));
+
+    cx.update(|window, cx| window.click("find-replace", cx));
+    frame(cx);
+    cx.update(|window, cx| window.click("find-replace-all", cx));
+    frame(cx);
+    let text = document_text(&fx, cx, doc);
+    assert!(!text.contains("foo"), "{text}");
+    assert_eq!(text.matches("quux").count(), 2, "{text}");
+
+    cx.update(|window, cx| window.click("find-close", cx));
+    frame(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.find_visible()));
+}
+
+#[gpui::test]
 fn clicking_the_editor_below_the_find_bar_still_focuses_it(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let (_, bar) = open_with_find(&fx, cx);

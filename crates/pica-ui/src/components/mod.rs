@@ -25,6 +25,7 @@ mod icon;
 mod input;
 mod menu;
 mod primitives;
+mod resizable;
 mod select;
 mod slider;
 mod strings;
@@ -49,6 +50,9 @@ pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
 pub(crate) use primitives::test_target;
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
+pub use resizable::{
+    ResizableGroup, ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
+};
 pub use select::{Select, SelectEvent};
 pub use slider::{Slider, SliderEvent};
 pub use strings::UiStrings;

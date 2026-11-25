@@ -2,20 +2,43 @@
 //! Live/Source toggle and the notice area.
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use pica_buffer::Revision;
 use pica_editor::ProjectionPolicy;
+use pica_markdown::DiagnosticSeverity;
 use pica_workspace::DocumentId;
 
 use super::position::{LineColumn, line_column};
-use super::widgets::{dirty_dot, toggle};
-use crate::components::test_target;
+use super::widgets::dirty_dot;
+use crate::components::{Button, Icon, icon_button, test_target, tooltip};
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::PdfView;
 use crate::theme::Theme;
+
+/// A command sent from the status bar to the workbench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusBarEvent {
+    /// Shows the Problems sidebar panel.
+    ShowProblems,
+    /// Collapses or expands the sidebar content.
+    ToggleSidebar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DiagnosticCounts {
+    errors: usize,
+    warnings: usize,
+    infos: usize,
+}
+
+impl DiagnosticCounts {
+    const fn total(self) -> usize {
+        self.errors + self.warnings + self.infos
+    }
+}
 
 /// The status bar view; it follows one editor at a time.
 pub struct StatusBar {
@@ -23,10 +46,12 @@ pub struct StatusBar {
     target: Option<Entity<EditorView>>,
     pdf_target: Option<Entity<PdfView>>,
     notice: Option<SharedString>,
-    diagnostics: Option<(DocumentId, Revision, usize)>,
+    diagnostics: Option<(DocumentId, Revision, DiagnosticCounts)>,
     _model_changed: Subscription,
     _model_events: Subscription,
 }
+
+impl EventEmitter<StatusBarEvent> for StatusBar {}
 
 impl StatusBar {
     /// Creates a status bar with no target.
@@ -64,6 +89,7 @@ impl StatusBar {
     ) {
         self.target = editor;
         self.pdf_target = pdf;
+        self.diagnostics = None;
         cx.notify();
     }
 
@@ -103,18 +129,33 @@ impl StatusBar {
     /// The number of diagnostics of the followed document, recomputed only
     /// when its revision changed.
     pub fn diagnostic_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        Some(self.diagnostic_counts(cx)?.total())
+    }
+
+    fn diagnostic_counts(&mut self, cx: &mut Context<Self>) -> Option<DiagnosticCounts> {
         let doc = self.target.as_ref()?.read(cx).document_id();
         let revision = self.model.read(cx).document(doc)?.revision();
-        if let Some((id, seen, count)) = self.diagnostics {
-            if id == doc && seen == revision {
-                return Some(count);
-            }
+        if let Some((id, seen, counts)) = self.diagnostics
+            && id == doc
+            && seen == revision
+        {
+            return Some(counts);
         }
-        let count = self.model.update(cx, |model, cx| {
-            model.diagnostics(doc, cx).map(|set| set.len())
+        let counts = self.model.update(cx, |model, cx| {
+            model.diagnostics(doc, cx).map(|set| {
+                let mut counts = DiagnosticCounts::default();
+                for diagnostic in &set {
+                    match diagnostic.severity {
+                        DiagnosticSeverity::Error => counts.errors += 1,
+                        DiagnosticSeverity::Warning => counts.warnings += 1,
+                        DiagnosticSeverity::Info => counts.infos += 1,
+                    }
+                }
+                counts
+            })
         })?;
-        self.diagnostics = Some((doc, revision, count));
-        Some(count)
+        self.diagnostics = Some((doc, revision, counts));
+        Some(counts)
     }
 
     /// Switches the followed editor between Live and Source.
@@ -137,9 +178,9 @@ impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
-        let diagnostics = self.diagnostic_count(cx);
+        let diagnostics = self.diagnostic_counts(cx);
         let position = self.position(cx);
-        let (path, dirty, source, page) =
+        let (path, name, dirty, source, page) =
             if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
                 let path = model
@@ -147,41 +188,60 @@ impl Render for StatusBar {
                     .document_path(editor.document_id())
                     .map(|path| path.as_str().to_owned())
                     .unwrap_or_default();
+                let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_owned();
                 let dirty = model
                     .document(editor.document_id())
                     .is_some_and(|document| document.is_dirty());
                 (
                     path,
+                    name,
                     dirty,
                     editor.projection(cx) == ProjectionPolicy::RawSource,
                     None,
                 )
             } else if let Some(pdf) = self.pdf_target.as_ref().map(|pdf| pdf.read(cx)) {
+                let path = pdf.path();
                 (
-                    pdf.path().as_str().to_owned(),
+                    path.as_str().to_owned(),
+                    path.file_name().to_owned(),
                     false,
                     false,
                     pdf.current_page().zip(pdf.page_count()),
                 )
             } else {
-                (String::new(), false, false, None)
+                (String::new(), String::new(), false, false, None)
             };
         let has_target = self.target.is_some();
         let mut bar = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(shell.gap * 2.0))
+            .gap(px(shell.gap))
             .h(px(shell.status_height))
-            .px(px(shell.panel_padding))
+            .px(px(shell.space_xs))
             .flex_none()
             .bg(shell.chrome_background)
             .border_t_1()
             .border_color(shell.border)
             .text_size(px(shell.ui_font_size))
             .text_color(theme.text_muted)
+            .child(
+                icon_button(
+                    "status-sidebar",
+                    Icon::Sidebar,
+                    crate::i18n::tr("status.toggle_sidebar"),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ToggleSidebar))),
+            )
             .child(test_target(
-                div().id("status-path").aria_label(path.clone()).child(path),
+                div()
+                    .id("status-path")
+                    .min_w_0()
+                    .max_w(px(240.0))
+                    .truncate()
+                    .aria_label(path.clone())
+                    .tooltip(tooltip(path.clone()))
+                    .child(name),
             ))
             .children(dirty.then(|| dirty_dot(&theme)));
         bar = match &self.notice {
@@ -189,6 +249,7 @@ impl Render for StatusBar {
                 div()
                     .id("notice")
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .px(px(shell.gap))
                     .rounded(px(theme.corner_radius))
@@ -197,8 +258,44 @@ impl Render for StatusBar {
                     .child(notice.clone())
                     .on_click(cx.listener(|this, _, _, cx| this.clear_notice(cx))),
             ),
-            None => bar.child(div().flex_1()),
+            None => bar.child(div().flex_1().min_w_0()),
         };
+        if let Some(counts) = diagnostics {
+            let problem_label = |count: usize| {
+                crate::i18n::text(
+                    if count == 1 {
+                        "status.problems_one"
+                    } else {
+                        "status.problems_many"
+                    },
+                    &[("count".to_owned(), count.to_string())],
+                    &format!("{count} problems"),
+                )
+            };
+            let errors = problem_label(counts.errors);
+            let warnings = problem_label(counts.warnings);
+            bar = bar
+                .child(
+                    Button::new("status-errors")
+                        .icon(Icon::Error)
+                        .label(counts.errors.to_string())
+                        .ghost()
+                        .small()
+                        .tooltip(errors.clone())
+                        .accessibility_label(errors)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
+                )
+                .child(
+                    Button::new("status-warnings")
+                        .icon(Icon::Warning)
+                        .label(counts.warnings.to_string())
+                        .ghost()
+                        .small()
+                        .tooltip(warnings.clone())
+                        .accessibility_label(warnings)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
+                );
+        }
         if let Some(position) = position {
             bar = bar.child(crate::i18n::text(
                 "status.position",
@@ -219,32 +316,19 @@ impl Render for StatusBar {
                 &format!("Page {page} / {count}"),
             ));
         }
-        if let Some(count) = diagnostics {
-            bar = bar.child(crate::i18n::text(
-                if count == 1 {
-                    "status.problems_one"
-                } else {
-                    "status.problems_many"
-                },
-                &[("count".to_owned(), count.to_string())],
-                &format!(
-                    "{count} {}",
-                    if count == 1 { "problem" } else { "problems" }
-                ),
-            ));
-        }
         if has_target {
             bar = bar.child(
-                toggle(
+                icon_button(
                     "projection",
+                    Icon::FileText,
                     if source {
-                        crate::i18n::tr("status.source")
+                        crate::i18n::tr("status.projection_source")
                     } else {
-                        crate::i18n::tr("status.live")
+                        crate::i18n::tr("status.projection_live")
                     },
-                    source,
-                    &theme,
                 )
+                .selected(source)
+                .toggled(source)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_projection(cx))),
             );
         }

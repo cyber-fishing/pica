@@ -10,17 +10,18 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, uniform_list,
+    AnyElement, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    Styled, Subscription, Task, Window, div, px, uniform_list,
 };
 use pica_buffer::BufferOffset;
 use pica_editor::FindOptions;
 use pica_workspace::{SearchQuery, SearchResults, WorkspacePath};
 
-use crate::components::{TextInput, TextInputEvent};
+use crate::components::{
+    CountBadge, EmptyState, Icon, ListRow, SectionHeader, TextInput, TextInputEvent, icon_button,
+};
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
-use crate::shell::widgets::{list_row, toggle};
 use crate::theme::Theme;
 
 /// Quiet time after the last keystroke before the search runs.
@@ -338,6 +339,74 @@ impl Render for SearchPanel {
         let shell = theme.shell;
         let options = self.options;
         let count = self.rows.len();
+        let status = matches!(&self.summary, Summary::Results { .. }).then(|| {
+            div()
+                .text_color(theme.text_muted)
+                .child(self.summary.message())
+        });
+        let result_count = match &self.summary {
+            Summary::Results { hits, .. } => *hits,
+            _ => 0,
+        };
+        let header = (count > 0).then(|| {
+            SectionHeader::new(i18n::tr("search.results")).count(CountBadge::new(result_count))
+        });
+        let empty = match &self.summary {
+            Summary::Idle => Some(
+                EmptyState::new(Icon::Search, i18n::tr("search.empty_title"))
+                    .description(i18n::tr("search.empty_description")),
+            ),
+            Summary::Searching => Some(EmptyState::new(Icon::Search, i18n::tr("search.searching"))),
+            Summary::Error(error) => Some(
+                EmptyState::new(Icon::Warning, i18n::tr("search.failed"))
+                    .description(error.clone()),
+            ),
+            Summary::Results { hits: 0, .. } => Some(
+                EmptyState::new(Icon::Search, i18n::tr("search.no_results"))
+                    .description(i18n::tr("search.no_results_description")),
+            ),
+            Summary::Results { .. } => None,
+        };
+        let content: AnyElement = if count == 0 {
+            div().flex_1().min_h_0().children(empty).into_any_element()
+        } else {
+            uniform_list(
+                "search-results",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let rows: Vec<_> = range
+                        .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
+                        .map(|(index, row)| {
+                            let base = match row {
+                                SearchRow::File { path, count } => {
+                                    ListRow::new(("search-row", index), path.as_str().to_owned())
+                                        .icon(Icon::FileText)
+                                        .detail(CountBadge::new(*count))
+                                        .tooltip(path.as_str().to_owned())
+                                }
+                                SearchRow::Hit {
+                                    path,
+                                    line,
+                                    preview,
+                                    ..
+                                } => ListRow::new(("search-row", index), preview.trim().to_owned())
+                                    .depth(1)
+                                    .detail(line.to_string())
+                                    .tooltip(format!("{}:{line}", path.as_str())),
+                            };
+                            base.on_click(cx.listener(move |this, _, _, cx| {
+                                this.click_row(index, cx);
+                            }))
+                        })
+                        .collect();
+                    rows
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -355,84 +424,48 @@ impl Render for SearchPanel {
                             .flex_row()
                             .gap(px(shell.gap))
                             .child(
-                                toggle("search-regex", ".*", options.regex, &theme).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.flip(|o| o.regex = !o.regex, cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                toggle("search-case", "Aa", options.case_sensitive, &theme)
+                                icon_button("search-regex", Icon::Regex, i18n::tr("search.regex"))
+                                    .selected(options.regex)
+                                    .toggled(options.regex)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.flip(|o| o.case_sensitive = !o.case_sensitive, cx);
+                                        this.flip(|o| o.regex = !o.regex, cx);
                                     })),
                             )
                             .child(
-                                toggle("search-word", "ab", options.whole_word, &theme).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                icon_button(
+                                    "search-case",
+                                    Icon::CaseSensitive,
+                                    i18n::tr("search.case"),
+                                )
+                                .selected(options.case_sensitive)
+                                .toggled(options.case_sensitive)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.flip(|o| o.case_sensitive = !o.case_sensitive, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button(
+                                    "search-word",
+                                    Icon::WholeWord,
+                                    i18n::tr("search.whole_word"),
+                                )
+                                .selected(options.whole_word)
+                                .toggled(options.whole_word)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.flip(|o| o.whole_word = !o.whole_word, cx);
-                                    }),
-                                ),
+                                    },
+                                )),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(shell.ui_font_size))
-                            .text_color(theme.text_muted)
-                            .child(self.summary.message()),
-                    ),
+                    .text_size(px(shell.ui_font_size))
+                    .text_color(theme.text_muted)
+                    .children(status),
             )
-            .child(
-                div().flex_1().min_h_0().child(
-                    uniform_list(
-                        "search-results",
-                        count,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            let theme = Theme::current(cx);
-                            let rows: Vec<_> = range
-                                .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
-                                .map(|(index, row)| {
-                                    let base = list_row(("search-row", index), &theme, false);
-                                    let base = match row {
-                                        SearchRow::File { path, count } => base
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .child(path.as_str().to_owned()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_color(theme.text_muted)
-                                                    .child(count.to_string()),
-                                            ),
-                                        SearchRow::Hit { line, preview, .. } => base
-                                            .pl(px(
-                                                theme.shell.panel_padding + theme.shell.indent_step
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_color(theme.text_muted)
-                                                    .child(line.to_string()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .child(preview.trim().to_owned()),
-                                            ),
-                                    };
-                                    base.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.click_row(index, cx);
-                                    }))
-                                })
-                                .collect();
-                            rows
-                        }),
-                    )
-                    .size_full(),
-                ),
-            )
+            .children(header)
+            .child(content)
     }
 }
 

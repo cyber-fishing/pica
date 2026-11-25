@@ -5,18 +5,18 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, img, px, uniform_list,
+    Styled, Subscription, Window, div, img, px, uniform_list,
 };
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_editor::{DisplayMap, ProjectionPolicy, Run, RunStyle, present_block};
 use pica_markdown::{SyntaxKind, SyntaxTree};
 use pica_workspace::DocumentId;
 
+use crate::components::{CountBadge, EmptyState, Icon, ListRow, SectionHeader};
 use crate::math::render::MathError;
 use crate::math::source::inline_formulas;
 use crate::math::{MathImage, MathKey, MathStore, Slot, render_key};
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::shell::widgets::list_row;
 use crate::theme::Theme;
 
 /// One semantic piece of a heading. Text and math source are derived view
@@ -270,7 +270,10 @@ fn text_part(text: &str, style: RunStyle, failed: bool, last: bool, theme: &Them
         element = element.italic();
     }
     if style.intersects(RunStyle::CODE | RunStyle::MATH) {
-        element = element.font_family(theme.mono_font.clone());
+        element = element.font(gpui::Font {
+            fallbacks: Some(theme.mono_font_fallbacks.clone()),
+            ..gpui::font(theme.mono_font.clone())
+        });
     }
     if style.intersects(RunStyle::LINK | RunStyle::IMAGE | RunStyle::FOOTNOTE_REF) {
         element = element.text_color(theme.link);
@@ -344,7 +347,20 @@ fn render_title(row: &OutlineRow, theme: &Theme, math: &MathStore, scale: f32) -
 impl Render for OutlinePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
-        div().size_full().child(
+        let empty = match (&self.doc, count) {
+            (None, _) => Some(
+                EmptyState::new(Icon::Outline, crate::i18n::tr("outline.no_document"))
+                    .description(crate::i18n::tr("outline.no_document_description")),
+            ),
+            (Some(_), 0) => Some(
+                EmptyState::new(Icon::Outline, crate::i18n::tr("outline.empty"))
+                    .description(crate::i18n::tr("outline.empty_description")),
+            ),
+            _ => None,
+        };
+        let content: AnyElement = if count == 0 {
+            div().flex_1().min_h_0().children(empty).into_any_element()
+        } else {
             uniform_list(
                 "outline",
                 count,
@@ -354,13 +370,16 @@ impl Render for OutlinePanel {
                     let rows: Vec<_> = range
                         .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
                         .map(|(index, row)| {
-                            let depth = f32::from(row.level.saturating_sub(1));
+                            let depth = usize::from(row.level.saturating_sub(1));
                             let title = render_title(row, &theme, &this.math, scale);
-                            list_row(("outline-row", index), &theme, false)
-                                .pl(px(
-                                    theme.shell.panel_padding + depth * theme.shell.indent_step
-                                ))
-                                .child(title)
+                            let accessible = if row.title.is_empty() {
+                                crate::i18n::tr("outline.untitled").to_string()
+                            } else {
+                                row.title.clone()
+                            };
+                            ListRow::new(("outline-row", index), accessible)
+                                .depth(depth)
+                                .rich_content(title)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.click_row(index, cx);
                                 }))
@@ -370,8 +389,19 @@ impl Render for OutlinePanel {
                     rows
                 }),
             )
-            .size_full(),
-        )
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                SectionHeader::new(crate::i18n::tr("panels.outline")).count(CountBadge::new(count)),
+            )
+            .child(content)
     }
 }
 

@@ -18,16 +18,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use pica_settings::LayoutSettings;
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
     WorkspacePath, WorkspaceSession,
 };
 
+use crate::components::ResizableState;
 use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::PdfView;
-use crate::settings::{SettingsManager, SettingsPanel, SettingsPanelEvent};
+use crate::settings::{SettingsEvent, SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
     FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewPanel,
     SearchEvent, SearchPanel, SidebarPanel,
@@ -39,7 +41,7 @@ pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_tar
 pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use position::{LineColumn, line_column};
 pub use quit::install_quit;
-pub use status::StatusBar;
+pub use status::{StatusBar, StatusBarEvent};
 pub use tabs::TabStrip;
 
 /// Why the workbench could not do what was asked.
@@ -164,6 +166,8 @@ pub(crate) struct Open {
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
     pub(crate) status: Entity<StatusBar>,
+    /// Session-only editor split proportions; recreated after topology changes.
+    pub(crate) pane_resize: Entity<ResizableState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -230,6 +234,9 @@ pub struct WorkbenchView {
     pub(crate) settings_manager: Entity<SettingsManager>,
     pub(crate) settings: Entity<SettingsPanel>,
     pub(crate) settings_open: bool,
+    /// Global persisted sidebar layout, independent of editor split ratios.
+    pub(crate) layout: LayoutSettings,
+    pub(crate) sidebar_resize: Entity<ResizableState>,
     /// Why the last attempt to open a folder failed, for the empty state.
     pub(crate) error: Option<SharedString>,
     /// Set once the user agreed to lose unsaved work, so closing goes through.
@@ -242,6 +249,7 @@ pub struct WorkbenchView {
     _activation: Subscription,
     _appearance: Subscription,
     _settings_events: Subscription,
+    _layout_events: Subscription,
     _focus_lost: Subscription,
 }
 
@@ -281,6 +289,17 @@ impl WorkbenchView {
             window,
             |this, _, _: &SettingsPanelEvent, window, cx| this.close_settings(window, cx),
         );
+        let layout = settings_manager.read(cx).settings().layout;
+        let sidebar_resize = cx.new(|_| ResizableState::default());
+        let layout_events = cx.subscribe_in(
+            &settings_manager,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| {
+                if let SettingsEvent::LayoutChanged(change) = event {
+                    this.apply_layout(change.current.layout, window, cx);
+                }
+            },
+        );
         // Focus left on an element that is no longer drawn (a sidebar panel
         // switched away, a field closed) would send keys and actions past
         // this view, to the window root.
@@ -293,6 +312,8 @@ impl WorkbenchView {
             settings_manager,
             settings,
             settings_open: false,
+            layout,
+            sidebar_resize,
             error: load_notice,
             closing: false,
             recovery: None,
@@ -303,6 +324,7 @@ impl WorkbenchView {
             _activation: activation,
             _appearance: appearance,
             _settings_events: settings_events,
+            _layout_events: layout_events,
             _focus_lost: focus_lost,
         }
     }
@@ -386,6 +408,16 @@ impl WorkbenchView {
                 cx.subscribe_in(&find, window, |this, _, _: &FindBarEvent, window, cx| {
                     this.hide_find(window, cx);
                 }),
+                cx.subscribe_in(
+                    &status,
+                    window,
+                    |this, _, event: &StatusBarEvent, window, cx| match event {
+                        StatusBarEvent::ShowProblems => {
+                            this.show_panel(SidebarPanel::Problems, window, cx)
+                        }
+                        StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
+                    },
+                ),
             ];
         self.open = Some(Open {
             model,
@@ -402,6 +434,7 @@ impl WorkbenchView {
             find,
             find_visible: false,
             status,
+            pane_resize: cx.new(|_| ResizableState::default()),
             _subscriptions: subscriptions,
         });
         self.error = None;
@@ -429,6 +462,116 @@ impl WorkbenchView {
             manager.cancel_preview(cx);
         });
         self.focus_editor_or_self(window, cx);
+        cx.notify();
+    }
+
+    /// Applies a layout saved in this or another window without touching theme
+    /// state or any editor entity.
+    fn apply_layout(
+        &mut self,
+        layout: LayoutSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.layout;
+        self.layout = layout;
+        if previous.sidebar_width != layout.sidebar_width {
+            if layout.sidebar_collapsed {
+                // A hidden library panel deliberately ignores resize calls.
+                // Recreate only its lightweight measurement state so the next
+                // expansion uses the externally saved width.
+                self.sidebar_resize = cx.new(|_| ResizableState::default());
+            } else {
+                self.sidebar_resize.update(cx, |state, cx| {
+                    state.resize_panel(0, gpui::px(layout.sidebar_width), window, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn persist_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = self.layout;
+        let result = self
+            .settings_manager
+            .update(cx, |manager, cx| manager.save_layout(layout, cx));
+        if let Err(error) = result {
+            self.report(
+                crate::i18n::text(
+                    "shell.layout_save_failed",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Cannot save layout: {error}"),
+                ),
+                cx,
+            );
+        }
+    }
+
+    /// Collapses or expands the sidebar content while retaining the activity
+    /// bar and the last nonzero width.
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_sidebar_collapsed(!self.layout.sidebar_collapsed, window, cx);
+    }
+
+    pub(crate) fn set_sidebar_collapsed(
+        &mut self,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.sidebar_collapsed == collapsed {
+            return;
+        }
+        self.layout.sidebar_collapsed = collapsed;
+        self.persist_layout(cx);
+        if collapsed {
+            self.focus_editor_or_self(window, cx);
+        } else if let Some(open) = &self.open
+            && open.panel == SidebarPanel::Search
+        {
+            let search = open.search.clone();
+            search.update(cx, |search, cx| search.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn sidebar_resize_finished(
+        &mut self,
+        state: &Entity<ResizableState>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(width) = state.read(cx).sizes().first().copied() else {
+            return;
+        };
+        let width = f32::from(width);
+        if (pica_settings::SIDEBAR_WIDTH_MIN..=pica_settings::SIDEBAR_WIDTH_MAX).contains(&width)
+            && width != self.layout.sidebar_width
+        {
+            self.layout.sidebar_width = width;
+            self.persist_layout(cx);
+        }
+    }
+
+    pub(crate) fn reset_sidebar_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.sidebar_width = pica_settings::SIDEBAR_WIDTH_DEFAULT;
+        self.sidebar_resize.update(cx, |state, cx| {
+            state.resize_panel(
+                0,
+                gpui::px(pica_settings::SIDEBAR_WIDTH_DEFAULT),
+                window,
+                cx,
+            );
+        });
+        self.persist_layout(cx);
+    }
+
+    pub(crate) fn reset_pane_sizes(&mut self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            open.pane_resize.update(cx, |state, cx| {
+                state.clear();
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -466,6 +609,37 @@ impl WorkbenchView {
     #[must_use]
     pub fn settings_manager(&self) -> &Entity<SettingsManager> {
         &self.settings_manager
+    }
+
+    /// The persisted sidebar layout used by this window.
+    #[must_use]
+    pub fn layout(&self) -> LayoutSettings {
+        self.layout
+    }
+
+    /// The measured width of the sidebar content, or zero while collapsed.
+    #[must_use]
+    pub fn sidebar_panel_width(&self, cx: &App) -> f32 {
+        self.sidebar_resize
+            .read(cx)
+            .sizes()
+            .first()
+            .copied()
+            .map_or(0.0, f32::from)
+    }
+
+    /// Measured editor pane widths. These proportions are session-only.
+    #[must_use]
+    pub fn editor_pane_sizes(&self, cx: &App) -> Vec<f32> {
+        self.open.as_ref().map_or_else(Vec::new, |open| {
+            open.pane_resize
+                .read(cx)
+                .sizes()
+                .iter()
+                .copied()
+                .map(f32::from)
+                .collect()
+        })
     }
 
     /// Whether the settings page is visible.

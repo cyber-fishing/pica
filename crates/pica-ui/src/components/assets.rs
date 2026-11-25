@@ -8,7 +8,19 @@ use gpui::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        FilePlus, FolderPlus, Pencil, Trash, ListTree, Files, Bot, TextSearch, Columns2
+        FilePlus,
+        FolderPlus,
+        Pencil,
+        Trash,
+        ListTree,
+        Files,
+        Bot,
+        TextSearch,
+        Columns2,
+        Regex,
+        WholeWord,
+        ReplaceAll,
+        ListCollapse
     ]
 );
 

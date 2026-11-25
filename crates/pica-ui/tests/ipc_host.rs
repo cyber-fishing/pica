@@ -56,7 +56,10 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
         .expect("acquire")
         .expect("primary");
 
-    cx.update(|cx| Theme::light().install(cx));
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+    });
     let (window, cx) = cx.add_window_view(WorkbenchView::new);
     window.update_in(cx, |view, window, cx| {
         view.open_folder(&workspace, window, cx).expect("folder");

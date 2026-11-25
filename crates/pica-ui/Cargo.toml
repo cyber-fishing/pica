@@ -56,3 +56,8 @@ temp-env.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "rendering"
+path = "tests/rendering.rs"
+harness = false

@@ -54,6 +54,12 @@ impl SettingsChange {
     pub fn typography_changed(&self) -> bool {
         self.previous.typography != self.current.typography
     }
+
+    /// Whether global workbench layout preferences changed.
+    #[must_use]
+    pub fn layout_changed(&self) -> bool {
+        self.previous.layout != self.current.layout
+    }
 }
 
 /// The loaded settings and their optional durable file. No background watcher

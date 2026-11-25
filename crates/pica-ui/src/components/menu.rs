@@ -9,7 +9,7 @@ use super::Icon;
 
 type ItemHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-enum Entry {
+pub(crate) enum Entry {
     Item {
         label: SharedString,
         icon: Option<Icon>,
@@ -22,7 +22,7 @@ enum Entry {
 /// The entries of a context menu, built fresh each time it opens.
 #[derive(Default)]
 pub struct Menu {
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 impl Menu {

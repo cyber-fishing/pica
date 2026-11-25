@@ -270,6 +270,7 @@ fn active_context_and_reveal_use_the_real_workbench_pane(cx: &mut TestAppContext
         "# Other\n\n## Target 标题\nbody\n",
     )
     .expect("second");
+    cx.update(pica_ui::components::init);
     let (view, cx) = cx.add_window_view(WorkbenchView::new);
     view.update_in(cx, |view, window, cx| {
         view.open_folder(dir.path(), window, cx).expect("folder");

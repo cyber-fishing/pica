@@ -8,7 +8,9 @@ mod view;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Global, SharedString, WindowAppearance,
 };
-use pica_settings::{Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting};
+use pica_settings::{
+    LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
+};
 
 pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
 
@@ -19,6 +21,8 @@ use crate::shell::ThemeChoice;
 pub enum SettingsEvent {
     /// The new value has been persisted and applied globally.
     Changed(SettingsChange),
+    /// Only global layout changed; typography, theme and other drafts stay as-is.
+    LayoutChanged(SettingsChange),
     /// A validated draft is applied in memory but has not been persisted.
     Previewed(Settings),
     /// A draft was discarded and the committed value is visible again.
@@ -152,6 +156,37 @@ impl SettingsManager {
                     }
                     apply_theme(&change.current, cx);
                     cx.emit(SettingsEvent::Changed(change.clone()));
+                    cx.refresh_windows();
+                }
+                Ok(change)
+            }
+            Err(error) => {
+                self.last_error = Some(error.to_string().into());
+                cx.notify();
+                Err(error)
+            }
+        }
+    }
+
+    /// Atomically persists only global layout preferences. Unlike [`Self::save`]
+    /// this neither applies a theme nor commits/cancels a typography preview, so
+    /// ending a drag cannot invalidate editor layout caches or overwrite an open
+    /// settings draft.
+    pub fn save_layout(
+        &mut self,
+        layout: LayoutSettings,
+        cx: &mut Context<Self>,
+    ) -> Result<SettingsChange, SettingsError> {
+        let mut next = self.store.settings().clone();
+        next.layout = layout;
+        match self.store.save(next) {
+            Ok(change) => {
+                self.last_error = None;
+                if let Some(preview) = &mut self.preview {
+                    preview.layout = layout;
+                }
+                if change.layout_changed() {
+                    cx.emit(SettingsEvent::LayoutChanged(change.clone()));
                     cx.refresh_windows();
                 }
                 Ok(change)

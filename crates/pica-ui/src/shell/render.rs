@@ -2,16 +2,19 @@
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
+    Pixels, Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::widgets::{dirty_dot, toggle};
+use super::widgets::dirty_dot;
 use super::{Open, WorkbenchView};
-use crate::components::{Icon, test_target};
+use crate::components::{
+    ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, Menu, h_resizable, icon_button,
+    resizable_panel, test_target,
+};
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
     PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection,
-    ToggleTheme,
+    ToggleSidebar, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -75,6 +78,9 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
                 this.toggle_projection(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.previous_tab(window, cx);
             }))
@@ -85,7 +91,10 @@ impl Render for WorkbenchView {
             .flex_col()
             .bg(theme.editor_background)
             .text_color(theme.text)
-            .font_family(theme.ui_font.clone())
+            .font(gpui::Font {
+                fallbacks: Some(theme.ui_font_fallbacks.clone()),
+                ..gpui::font(theme.ui_font.clone())
+            })
             // Pinned, not inherited from `rem`: the component layer's root
             // rescales `rem` to size its own controls.
             .text_size(px(theme.shell.ui_font_size_inherited))
@@ -158,51 +167,70 @@ impl WorkbenchView {
 
     fn empty_state(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let shell = theme.shell;
-        div()
+        let state = EmptyState::new(Icon::FolderOpen, crate::i18n::tr("window.title"))
+            .description(crate::i18n::tr("files.open_folder"))
+            .action(
+                Button::new("open-folder")
+                    .label(crate::i18n::tr("files.open_folder_action"))
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
+            );
+        let mut page = div()
             .size_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(shell.gap * 2.0))
-            .child(
-                div()
-                    .text_size(px(shell.ui_font_size_title))
-                    .child(crate::i18n::tr("window.title")),
-            )
-            .child(
-                div()
-                    .text_color(theme.text_muted)
-                    .text_size(px(shell.ui_font_size))
-                    .child(crate::i18n::tr("files.open_folder")),
-            )
-            .child(
-                div()
-                    .id("open-folder")
-                    .px(px(shell.panel_padding * 2.0))
-                    .h(px(shell.field_height))
-                    .flex()
-                    .items_center()
-                    .rounded(px(theme.corner_radius))
-                    .cursor(CursorStyle::PointingHand)
-                    .bg(shell.row_active)
-                    .hover(|style| style.bg(shell.row_hover))
-                    .text_size(px(shell.ui_font_size))
-                    .child(crate::i18n::tr("files.open_folder_action"))
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
-            )
-            .children(self.error.clone().map(|error| {
+            .gap(px(shell.space_md))
+            .child(state);
+        if let Some(error) = &self.error {
+            page = page.child(
                 div()
                     .px(px(shell.panel_padding))
+                    .py(px(shell.space_xs))
                     .rounded(px(theme.corner_radius))
                     .bg(shell.notice_background)
                     .text_size(px(shell.ui_font_size))
-                    .child(error)
-            }))
-            .into_any_element()
+                    .child(error.clone()),
+            );
+        }
+        page.into_any_element()
     }
 
     fn workspace_view(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let sidebar_resized = this.clone();
+        let sidebar_reset = this.clone();
+        let layout = h_resizable("workspace-resizable")
+            .with_state(&self.sidebar_resize)
+            .child(
+                resizable_panel()
+                    .size(px(self.layout.sidebar_width))
+                    .size_range(
+                        px(pica_settings::SIDEBAR_WIDTH_MIN)..px(pica_settings::SIDEBAR_WIDTH_MAX),
+                    )
+                    .fixed()
+                    .flex_none()
+                    .visible(!self.layout.sidebar_collapsed)
+                    .child(self.sidebar(open, theme, cx)),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(240.0)..Pixels::MAX)
+                    .child(self.main_column(open, theme, cx)),
+            )
+            .on_resize(move |state, _, cx| {
+                let _ = sidebar_resized.update(cx, |this, cx| {
+                    this.sidebar_resize_finished(state, cx);
+                });
+            })
+            .on_double_click(move |panel, window, cx| {
+                if panel == 0 {
+                    let _ = sidebar_reset.update(cx, |this, cx| {
+                        this.reset_sidebar_width(window, cx);
+                    });
+                }
+            });
         div()
             .size_full()
             .flex()
@@ -215,11 +243,66 @@ impl WorkbenchView {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .child(self.sidebar(open, theme, cx))
-                    .child(self.main_column(open, theme, cx)),
+                    .child(self.activity_bar(open, cx))
+                    .child(div().flex_1().min_w_0().h_full().child(layout)),
             )
             .child(open.status.clone())
             .into_any_element()
+    }
+
+    fn activity_bar(&self, open: &Open, cx: &mut Context<Self>) -> ActivityBar {
+        let active = SidebarPanel::ALL
+            .iter()
+            .position(|panel| *panel == open.panel)
+            .filter(|_| !self.layout.sidebar_collapsed);
+        let review_count = open.model.read(cx).server().proposals().count();
+        let problem_count = open.problems.read(cx).rows().len();
+        let owner = cx.weak_entity();
+        let mut bar = ActivityBar::new("activity-bar").active(active);
+        for panel in SidebarPanel::ALL {
+            let icon = match panel {
+                SidebarPanel::Files => Icon::Files,
+                SidebarPanel::Outline => Icon::Outline,
+                SidebarPanel::Search => Icon::Search,
+                SidebarPanel::Review => Icon::Bot,
+                SidebarPanel::Problems => Icon::Error,
+            };
+            let label = activity_label(panel);
+            bar = match panel {
+                SidebarPanel::Review => bar.item_with_badge(
+                    icon,
+                    label,
+                    CountBadge::new(review_count).tone(BadgeTone::Accent),
+                ),
+                SidebarPanel::Problems => {
+                    bar.item_with_badge(icon, label, CountBadge::new(problem_count))
+                }
+                _ => bar.item(icon, label),
+            };
+        }
+        let toggle_label = if self.layout.sidebar_collapsed {
+            crate::i18n::tr("shell.expand_sidebar")
+        } else {
+            crate::i18n::tr("shell.collapse_sidebar")
+        };
+        bar.footer_item(Icon::Sidebar, toggle_label)
+            .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
+            .on_select(move |index, window, cx| {
+                let _ = owner.update(cx, |this, cx| match index {
+                    0..=4 => {
+                        let panel = SidebarPanel::ALL[index];
+                        let current = this.open.as_ref().is_some_and(|open| open.panel == panel);
+                        if current && !this.layout.sidebar_collapsed {
+                            this.set_sidebar_collapsed(true, window, cx);
+                        } else {
+                            this.show_panel(panel, window, cx);
+                        }
+                    }
+                    5 => this.toggle_sidebar(window, cx),
+                    6 => this.open_settings(window, cx),
+                    _ => {}
+                });
+            })
     }
 
     fn conflict_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -377,33 +460,8 @@ impl WorkbenchView {
         )
     }
 
-    fn sidebar(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar(&self, open: &Open, theme: &Theme, _cx: &mut Context<Self>) -> AnyElement {
         let shell = theme.shell;
-        let switcher = SidebarPanel::ALL.into_iter().fold(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_none()
-                .h(px(shell.tab_height))
-                .px(px(shell.panel_padding))
-                .gap(px(shell.gap))
-                .border_b_1()
-                .border_color(shell.border),
-            |bar, panel| {
-                bar.child(
-                    toggle(
-                        ("panel", panel as usize),
-                        panel.label(),
-                        open.panel == panel,
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_panel(panel, window, cx);
-                    })),
-                )
-            },
-        );
         let panel = match open.panel {
             SidebarPanel::Files => open.files.clone().into_any_element(),
             SidebarPanel::Outline => open.outline.clone().into_any_element(),
@@ -412,40 +470,52 @@ impl WorkbenchView {
             SidebarPanel::Problems => open.problems.clone().into_any_element(),
         };
         div()
-            .w(px(shell.sidebar_width))
-            .flex_none()
+            .w_full()
             .h_full()
+            .debug_selector(|| "workspace-sidebar".into())
             .flex()
             .flex_col()
             .bg(shell.sidebar_background)
             .border_r_1()
             .border_color(shell.border)
             .text_size(px(shell.ui_font_size))
-            .child(switcher)
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
     }
 
     fn main_column(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_row()
-            .children((0..open.panes.len()).map(|pane| self.pane_view(open, pane, theme, cx)))
-            .when(self.settings_open, |main| {
-                main.child(
-                    div()
-                        .w(px(theme.shell.sidebar_width * 2.0))
-                        .max_w(relative(0.65))
-                        .flex_none()
-                        .h_full()
-                        .border_l_1()
-                        .border_color(theme.shell.border)
-                        .child(self.settings.clone()),
-                )
-            })
+        let pane_reset = cx.weak_entity();
+        let editor_group = h_resizable("editor-panes")
+            .with_state(&open.pane_resize)
+            .children((0..open.panes.len()).map(|pane| {
+                resizable_panel()
+                    .size_range(px(240.0)..Pixels::MAX)
+                    .child(self.pane_view(open, pane, theme, cx))
+            }))
+            .on_double_click(move |_, _, cx| {
+                let _ = pane_reset.update(cx, |this, cx| this.reset_pane_sizes(cx));
+            });
+        h_resizable("editor-and-settings")
+            .child(
+                resizable_panel()
+                    .size_range(px(240.0)..Pixels::MAX)
+                    .child(editor_group),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(theme.shell.sidebar_width * 2.0))
+                    .size_range(px(240.0)..Pixels::MAX)
+                    .fixed()
+                    .flex_none()
+                    .visible(self.settings_open)
+                    .child(
+                        div()
+                            .size_full()
+                            .border_l_1()
+                            .border_color(theme.shell.border)
+                            .child(self.settings.clone()),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -460,12 +530,11 @@ impl WorkbenchView {
         let model = open.model.read(cx);
         let pane = &open.panes[pane_index];
         let active = pane.all_tabs.active();
-        let tabs = pane
+        let tab_entries: Vec<(super::PaneTab, String, bool)> = pane
             .all_tabs
             .tabs()
             .iter()
-            .enumerate()
-            .map(|(index, &tab)| {
+            .map(|&tab| {
                 let (name, dirty) = match tab {
                     super::PaneTab::Document(doc) => (
                         model
@@ -483,14 +552,74 @@ impl WorkbenchView {
                         false,
                     ),
                 };
+                (tab, name, dirty)
+            })
+            .collect();
+        let tabs = tab_entries
+            .iter()
+            .enumerate()
+            .map(|(index, &(tab, ref name, dirty))| {
+                let group = gpui::SharedString::from(format!("tab-hover-{pane_index}-{index}"));
+                let close_group = group.clone();
+                let dot_group = group.clone();
+                let close = test_target(
+                    div()
+                        .id((
+                            gpui::ElementId::from(("tab-close", pane_index)),
+                            index.to_string(),
+                        ))
+                        .group(group)
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(shell.row_height - shell.gap))
+                        .rounded(px(theme.corner_radius))
+                        .cursor(CursorStyle::PointingHand)
+                        .aria_label(crate::i18n::tr("shell.close_tab"))
+                        .hover(|style| style.bg(shell.row_hover))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(dirty, |this| this.invisible())
+                                .group_hover(close_group, |this| this.visible())
+                                .child(Icon::Close.element().size(shell.icon_size - 2.0)),
+                        )
+                        .when(dirty, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .group_hover(dot_group, |this| this.invisible())
+                                    .child(dirty_dot(theme)),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| match tab {
+                            super::PaneTab::Document(doc) => {
+                                this.close_tab_in_pane(pane_index, doc, window, cx);
+                            }
+                            super::PaneTab::Pdf(id) => {
+                                this.close_pdf_in_pane(pane_index, id, window, cx);
+                            }
+                        })),
+                );
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
                     .items_center()
                     .flex_none()
+                    .max_w(px(220.0))
                     .h_full()
-                    .px(px(shell.panel_padding))
-                    .gap(px(shell.gap))
+                    .pl(px(shell.panel_padding))
+                    .pr(px(shell.space_xs))
+                    .gap(px(shell.space_xs))
                     .border_r_1()
                     .border_color(shell.border)
                     .text_size(px(shell.ui_font_size))
@@ -509,6 +638,7 @@ impl WorkbenchView {
                             .flex_row()
                             .items_center()
                             .gap(px(shell.gap))
+                            .min_w_0()
                             .id((
                                 gpui::ElementId::from(("tab", pane_index)),
                                 index.to_string(),
@@ -519,7 +649,7 @@ impl WorkbenchView {
                                 matches!(tab, super::PaneTab::Pdf(_))
                                     .then(|| Icon::File.element().size(shell.ui_font_size)),
                             )
-                            .child(name)
+                            .child(div().min_w_0().truncate().child(name.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| match tab {
                                 super::PaneTab::Document(doc) => {
                                     this.activate_in_pane(pane_index, doc, window, cx);
@@ -534,61 +664,80 @@ impl WorkbenchView {
                                 }
                             })),
                     ))
-                    .child(
-                        div()
-                            .id((
-                                gpui::ElementId::from(("tab-close", pane_index)),
-                                index.to_string(),
-                            ))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(shell.row_height - shell.gap))
-                            .rounded(px(theme.corner_radius))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(shell.row_hover))
-                            .child(if dirty {
-                                dirty_dot(theme).into_any_element()
-                            } else {
-                                div().child("×").into_any_element()
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| match tab {
-                                super::PaneTab::Document(doc) => {
-                                    this.close_tab_in_pane(pane_index, doc, window, cx);
-                                }
-                                super::PaneTab::Pdf(id) => {
-                                    this.close_pdf_in_pane(pane_index, id, window, cx);
-                                }
-                            })),
-                    )
+                    .child(close)
+                    .when(active == Some(tab), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .right(px(0.0))
+                                .bottom(px(0.0))
+                                .h(px(2.0))
+                                .bg(shell.accent),
+                        )
+                    })
             });
+        let overflow_entries: Vec<(super::PaneTab, String)> = tab_entries
+            .iter()
+            .map(|(tab, name, _)| (*tab, name.clone()))
+            .collect();
+        let overflow_owner = cx.weak_entity();
+        let overflow = icon_button(
+            ("tab-overflow", pane_index),
+            Icon::Ellipsis,
+            crate::i18n::tr("shell.tab_overflow"),
+        )
+        .dropdown_menu(move |_, _cx| {
+            let mut menu = Menu::new();
+            for (tab, name) in &overflow_entries {
+                let owner = overflow_owner.clone();
+                let tab = *tab;
+                let icon = match tab {
+                    super::PaneTab::Document(_) => Icon::FileText,
+                    super::PaneTab::Pdf(_) => Icon::File,
+                };
+                menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
+                    let _ = owner.update(cx, |this, cx| match tab {
+                        super::PaneTab::Document(doc) => {
+                            this.activate_in_pane(pane_index, doc, window, cx);
+                        }
+                        super::PaneTab::Pdf(id) => {
+                            let path = this.open.as_ref().and_then(|open| open.pdf_path(id, cx));
+                            if let Some(path) = path {
+                                let _ = this.open_pdf_in_pane(pane_index, &path, None, window, cx);
+                            }
+                        }
+                    });
+                });
+            }
+            menu
+        });
         let mut controls = div()
             .flex()
             .flex_row()
             .items_center()
             .flex_none()
             .h_full()
-            .px(px(shell.gap))
+            .px(px(shell.space_xs))
+            .child(overflow)
             .child(
-                div()
-                    .id(("split", pane_index))
-                    .cursor(CursorStyle::PointingHand)
-                    .text_color(theme.text_muted)
-                    .text_size(px(shell.ui_font_size))
-                    .child(crate::i18n::tr("shell.split"))
-                    .on_click(cx.listener(|this, _, window, cx| this.split_right(window, cx))),
+                icon_button(
+                    ("split", pane_index),
+                    Icon::Columns,
+                    crate::i18n::tr("shell.split_tooltip"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.split_right(window, cx))),
             );
         if open.panes.len() > 1 {
             controls = controls.child(
-                div()
-                    .id(("pane-close", pane_index))
-                    .ml(px(shell.gap))
-                    .cursor(CursorStyle::PointingHand)
-                    .text_color(theme.text_muted)
-                    .child("×")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.close_pane(pane_index, window, cx);
-                    })),
+                icon_button(
+                    ("pane-close", pane_index),
+                    Icon::Close,
+                    crate::i18n::tr("shell.close_pane"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_pane(pane_index, window, cx);
+                })),
             );
         }
         let tab_strip = div()
@@ -651,6 +800,16 @@ impl WorkbenchView {
             )
             .into_any_element()
     }
+}
+
+fn activity_label(panel: SidebarPanel) -> gpui::SharedString {
+    crate::i18n::tr(match panel {
+        SidebarPanel::Files => "activity.files",
+        SidebarPanel::Outline => "activity.outline",
+        SidebarPanel::Search => "activity.search",
+        SidebarPanel::Review => "activity.agent",
+        SidebarPanel::Problems => "activity.problems",
+    })
 }
 
 fn empty_pane(theme: &Theme) -> AnyElement {

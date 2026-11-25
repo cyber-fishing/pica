@@ -37,6 +37,8 @@ actions!(
         ToggleTheme,
         /// Switches the active editor between Live and Source (cmd-/).
         ToggleProjection,
+        /// Collapses or expands the sidebar (cmd-shift-b).
+        ToggleSidebar,
         /// Activates the previous tab (cmd-shift-[).
         PreviousTab,
         /// Activates the next tab (cmd-shift-]).
@@ -64,6 +66,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-f", SearchInWorkspace, None),
         KeyBinding::new("cmd-alt-l", InsertPdfPageLink, None),
         KeyBinding::new("cmd-/", ToggleProjection, None),
+        KeyBinding::new("cmd-shift-b", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-q", Quit, None),
@@ -110,6 +113,7 @@ pub fn menus() -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
+                MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
                 MenuItem::separator(),
                 MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
                 MenuItem::separator(),

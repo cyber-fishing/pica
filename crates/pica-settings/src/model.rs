@@ -3,7 +3,13 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 4;
+pub const SETTINGS_VERSION: u32 = 5;
+/// Minimum persisted sidebar width in logical pixels.
+pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
+/// Maximum persisted sidebar width in logical pixels.
+pub const SIDEBAR_WIDTH_MAX: f32 = 600.0;
+/// Default sidebar width in logical pixels.
+pub const SIDEBAR_WIDTH_DEFAULT: f32 = 260.0;
 /// Minimum body text size in logical pixels.
 pub const FONT_SIZE_MIN: f32 = 10.0;
 /// Maximum body text size in logical pixels.
@@ -42,6 +48,8 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     /// Text layout settings shared by all editor panes.
     pub typography: TypographySettings,
+    /// Global workbench layout preferences.
+    pub layout: LayoutSettings,
     /// Editor behaviour. Empty until a behaviour is exposed by the UI.
     pub editor: EditorSettings,
     /// File handling behaviour.
@@ -59,6 +67,7 @@ impl Default for Settings {
             general: GeneralSettings::default(),
             appearance: AppearanceSettings::default(),
             typography: TypographySettings::default(),
+            layout: LayoutSettings::default(),
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
             agent: AgentSettings::default(),
@@ -76,6 +85,7 @@ impl Settings {
         self.general.validate()?;
         self.appearance.validate()?;
         self.typography.validate()?;
+        self.layout.validate()?;
         self.editor.validate()?;
         self.files.validate()?;
         self.agent.validate()?;
@@ -169,6 +179,44 @@ pub struct AppearanceSettings {
 
 impl SettingsSectionModel for AppearanceSettings {
     const KEY: &'static str = "appearance";
+}
+
+/// Global workbench layout preferences. Editor split ratios are deliberately
+/// excluded: they belong to one workspace session and reset when its topology
+/// changes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutSettings {
+    /// Width of the expanded sidebar in logical pixels (180–600).
+    pub sidebar_width: f32,
+    /// Whether the sidebar content is collapsed. The activity bar stays visible.
+    pub sidebar_collapsed: bool,
+}
+
+impl Default for LayoutSettings {
+    fn default() -> Self {
+        Self {
+            sidebar_width: SIDEBAR_WIDTH_DEFAULT,
+            sidebar_collapsed: false,
+        }
+    }
+}
+
+impl SettingsSectionModel for LayoutSettings {
+    const KEY: &'static str = "layout";
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        let width = self.sidebar_width;
+        if !width.is_finite() || !(SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&width) {
+            return Err(SettingsError::OutOfRange {
+                field: "layout.sidebar_width",
+                value: width,
+                min: SIDEBAR_WIDTH_MIN,
+                max: SIDEBAR_WIDTH_MAX,
+            });
+        }
+        Ok(())
+    }
 }
 
 macro_rules! empty_section {
@@ -374,6 +422,7 @@ mod tests {
                 .expect("missing sections default independently");
         assert_eq!(decoded.general, GeneralSettings::default());
         assert_eq!(decoded.appearance, AppearanceSettings::default());
+        assert_eq!(decoded.layout, LayoutSettings::default());
         assert_eq!(decoded.agent, AgentSettings::default());
         assert_eq!(decoded.mcp, McpSettings::default());
         assert_eq!(decoded.typography.font_size, 18.0);
@@ -383,6 +432,7 @@ mod tests {
             "general",
             "appearance",
             "typography",
+            "layout",
             "editor",
             "files",
             "agent",
@@ -427,6 +477,40 @@ mod tests {
                 matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn layout_defaults_migrate_and_custom_values_round_trip() {
+        let migrated = Settings::from_toml("version = 4\n[typography]\nfont_size = 18.0\n")
+            .expect("v4 remains readable");
+        assert_eq!(migrated.version, SETTINGS_VERSION);
+        assert_eq!(migrated.layout, LayoutSettings::default());
+
+        let mut settings = Settings::default();
+        settings.layout.sidebar_width = 384.0;
+        settings.layout.sidebar_collapsed = true;
+        let encoded = settings.to_toml().expect("serialize");
+        assert!(encoded.contains("[layout]"), "{encoded}");
+        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
+    }
+
+    #[test]
+    fn layout_rejects_unknown_fields_and_invalid_widths() {
+        assert!(matches!(
+            Settings::from_toml("version = 5\n[layout]\nunknown = true\n"),
+            Err(SettingsError::Corrupt(_))
+        ));
+        for width in [f32::NAN, 179.0, 601.0] {
+            let mut settings = Settings::default();
+            settings.layout.sidebar_width = width;
+            assert!(matches!(
+                settings.validate(),
+                Err(SettingsError::OutOfRange {
+                    field: "layout.sidebar_width",
+                    ..
+                })
+            ));
         }
     }
 

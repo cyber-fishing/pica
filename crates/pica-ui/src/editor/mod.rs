@@ -322,6 +322,16 @@ impl EditorView {
         self.scrollbar_drag.is_some()
     }
 
+    /// The scroll anchor shared by every view of this document pane.
+    #[must_use]
+    pub fn scroll_anchor(&self, cx: &App) -> pica_editor::ScrollAnchor {
+        self.model
+            .read(cx)
+            .document(self.doc)
+            .and_then(|document| document.pane(self.pane))
+            .map_or_else(pica_editor::ScrollAnchor::top, |pane| pane.scroll_anchor())
+    }
+
     /// The projection the view is drawn in.
     #[must_use]
     pub fn projection(&self, cx: &App) -> ProjectionPolicy {

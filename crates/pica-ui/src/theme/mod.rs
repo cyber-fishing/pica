@@ -11,7 +11,7 @@ mod shell;
 mod syntax;
 
 use crate::highlight::CodeScope;
-use gpui::{App, FontWeight, Global, Hsla, SharedString};
+use gpui::{App, FontFallbacks, FontWeight, Global, Hsla, SharedString};
 use pica_editor::TokenClass;
 
 pub use palette::Palette;
@@ -19,18 +19,62 @@ pub use palette::Palette;
 /// GPUI's name for the platform's interface font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
-/// The monospace family each platform ships. A family that is not installed
-/// falls back through the text system rather than failing to shape.
+/// Explicit Latin, CJK and emoji fallbacks for native interface fonts.
+#[cfg(target_os = "macos")]
+const UI_FONT_FALLBACKS: &[&str] = &[
+    "Helvetica Neue",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Apple Color Emoji",
+];
+/// Explicit Latin, CJK and emoji fallbacks for native interface fonts.
+#[cfg(target_os = "windows")]
+const UI_FONT_FALLBACKS: &[&str] = &[
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Segoe UI Emoji",
+];
+/// Explicit Latin, CJK and emoji fallbacks for native interface fonts.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const UI_FONT_FALLBACKS: &[&str] = &[
+    "Noto Sans",
+    "DejaVu Sans",
+    "Noto Sans CJK SC",
+    "Noto Color Emoji",
+];
+
+/// The monospace family each platform ships.
 #[cfg(target_os = "macos")]
 pub const DEFAULT_MONO_FONT: &str = "Menlo";
-/// The monospace family each platform ships. A family that is not installed
-/// falls back through the text system rather than failing to shape.
+/// The monospace family each platform ships.
 #[cfg(target_os = "windows")]
 pub const DEFAULT_MONO_FONT: &str = "Consolas";
-/// The monospace family each platform ships. A family that is not installed
-/// falls back through the text system rather than failing to shape.
+/// The monospace family each platform ships.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const DEFAULT_MONO_FONT: &str = "DejaVu Sans Mono";
+
+#[cfg(target_os = "macos")]
+const MONO_FONT_FALLBACKS: &[&str] = &["SF Mono", "Monaco", "PingFang SC", "Apple Color Emoji"];
+#[cfg(target_os = "windows")]
+const MONO_FONT_FALLBACKS: &[&str] = &[
+    "Cascadia Mono",
+    "Courier New",
+    "Microsoft YaHei UI",
+    "Segoe UI Emoji",
+];
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const MONO_FONT_FALLBACKS: &[&str] = &[
+    "Noto Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono CJK SC",
+    "Noto Color Emoji",
+];
+
+fn fallback_chain(families: &[&str]) -> FontFallbacks {
+    FontFallbacks::from_fonts(families.iter().map(|family| (*family).to_owned()).collect())
+}
+
 pub use shell::ShellTheme;
 pub use syntax::SyntaxTheme;
 
@@ -77,10 +121,16 @@ pub struct Theme {
     pub heading_scale: [f32; 6],
     /// The body font family.
     pub body_font: SharedString,
+    /// Explicit CJK, complex-script and emoji fallbacks for body text.
+    pub body_font_fallbacks: FontFallbacks,
     /// The font family of chrome: sidebar, tabs, dialogs, menus.
     pub ui_font: SharedString,
+    /// Explicit CJK, complex-script and emoji fallbacks for chrome text.
+    pub ui_font_fallbacks: FontFallbacks,
     /// The monospace font family, with a per-platform default.
     pub mono_font: SharedString,
+    /// Explicit monospace, CJK and emoji fallbacks for code and Markdown syntax.
+    pub mono_font_fallbacks: FontFallbacks,
     /// The base font size.
     pub base_font_size: f32,
     /// Line height as a multiple of the font size.
@@ -162,8 +212,11 @@ impl Theme {
             callout_danger: palette.red,
             heading_scale: [2.0, 1.6, 1.35, 1.2, 1.1, 1.0],
             body_font: SharedString::from(SYSTEM_UI_FONT),
+            body_font_fallbacks: fallback_chain(UI_FONT_FALLBACKS),
             ui_font: SharedString::from(SYSTEM_UI_FONT),
+            ui_font_fallbacks: fallback_chain(UI_FONT_FALLBACKS),
             mono_font: SharedString::from(DEFAULT_MONO_FONT),
+            mono_font_fallbacks: fallback_chain(MONO_FONT_FALLBACKS),
             base_font_size: 16.0,
             line_height_ratio: 1.6,
             letter_spacing: 0.0,
@@ -311,6 +364,24 @@ mod tests {
         assert_eq!(theme.heading_size(1), theme.base_font_size * 2.0);
         assert_eq!(theme.heading_size(0), theme.heading_size(1));
         assert_eq!(theme.heading_size(9), theme.heading_size(6));
+    }
+
+    #[test]
+    fn font_stacks_include_explicit_cjk_and_emoji_fallbacks() {
+        let theme = Theme::light();
+        for chain in [
+            &theme.body_font_fallbacks,
+            &theme.ui_font_fallbacks,
+            &theme.mono_font_fallbacks,
+        ] {
+            let families = chain.fallback_list();
+            assert!(families.len() >= 4);
+            assert!(families.iter().any(|family| {
+                family.contains("CJK") || family.contains("YaHei") || family.contains("PingFang")
+            }));
+            assert!(families.iter().any(|family| family.contains("Emoji")));
+        }
+        assert_eq!(theme.body_font_fallbacks, theme.ui_font_fallbacks);
     }
 
     #[test]

@@ -292,6 +292,12 @@ impl SettingsPanel {
                     this.load(change.current.clone(), window, cx);
                     this.status = Some(i18n::tr("settings.saved"));
                 }
+                super::SettingsEvent::LayoutChanged(change) => {
+                    // A drag in another part of the window must not discard
+                    // unrelated edits in this draft.
+                    this.draft.layout = change.current.layout;
+                    cx.notify();
+                }
                 super::SettingsEvent::Previewed(_) | super::SettingsEvent::PreviewCancelled(_) => {
                     cx.notify()
                 }

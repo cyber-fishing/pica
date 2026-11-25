@@ -23,6 +23,7 @@ fn crash_draft_restores_dirty_text_and_is_cleared_only_after_save(cx: &mut TestA
     std::fs::write(&file, &original).expect("document");
     let store = RecoveryStore::new(directory.path().join("recovery"));
 
+    cx.update(pica_ui::components::init);
     let (first, cx) = cx.add_window_view(WorkbenchView::new);
     first.update_in(cx, |view, window, cx| {
         view.enable_recovery(store.clone(), cx);

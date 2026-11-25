@@ -254,14 +254,20 @@ impl Render for ReviewPanel {
                                 .when(!hunk.before.is_empty(), |row| {
                                     row.child(
                                         div()
-                                            .font_family(theme.mono_font.clone())
+                                            .font(gpui::Font {
+                                                fallbacks: Some(theme.mono_font_fallbacks.clone()),
+                                                ..gpui::font(theme.mono_font.clone())
+                                            })
                                             .text_color(theme.callout_danger)
                                             .child(format!("− {}", hunk.before)),
                                     )
                                 })
                                 .child(
                                     div()
-                                        .font_family(theme.mono_font.clone())
+                                        .font(gpui::Font {
+                                            fallbacks: Some(theme.mono_font_fallbacks.clone()),
+                                            ..gpui::font(theme.mono_font.clone())
+                                        })
                                         .text_color(theme.callout_tip)
                                         .child(format!("+ {}", hunk.after)),
                                 )
