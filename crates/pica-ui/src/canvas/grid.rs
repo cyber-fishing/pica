@@ -20,6 +20,9 @@ pub struct GridCell {
     /// The shaped cell text, positioned in block coordinates. Its `range` is
     /// the cell's content range (empty for an empty or missing cell).
     pub text: LeafLayout,
+    /// The row is too short to hold this cell: it has no source position
+    /// of its own and must be added before the caret can go in.
+    pub missing: bool,
 }
 
 /// What a table's layout assumed about the selection: when the table is
@@ -109,11 +112,17 @@ impl Grid {
     /// the position in that cell's text nearest to it.
     #[must_use]
     pub fn offset_at(&self, x: f32, y: f32) -> BlockOffset {
+        self.cell_at(x, y)
+            .map_or(BlockOffset::ZERO, |cell| cell.text.offset_at(x, y))
+    }
+
+    /// The cell under the block-local point `(x, y)`; a point outside the
+    /// grid picks the nearest cell.
+    #[must_use]
+    pub fn cell_at(&self, x: f32, y: f32) -> Option<&GridCell> {
         let column = band(&self.column_edges, x);
         let row = band(&self.row_edges, y);
-        self.cells
-            .get(row * self.columns + column)
-            .map_or(BlockOffset::ZERO, |cell| cell.text.offset_at(x, y))
+        self.cells.get(row * self.columns + column)
     }
 }
 
@@ -194,6 +203,7 @@ mod tests {
                     newline_width: 6.0,
                     at_document_end: true,
                 },
+                missing: false,
             })
             .collect();
         Grid {

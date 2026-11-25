@@ -50,6 +50,13 @@ impl EditorView {
             );
             return;
         }
+        if event.click_count <= 1
+            && !event.modifiers.shift
+            && self.enter_missing_cell(event.position, cx)
+        {
+            self.drag_anchor = None;
+            return;
+        }
         let Some(offset) = self.offset_at_point(event.position, cx) else {
             return;
         };
@@ -73,6 +80,29 @@ impl EditorView {
         self.drag_position = event.position;
         self.select(selection, cx);
         self.start_autoscroll(window, cx);
+    }
+
+    /// A click on a cell missing from a short table row adds the empty
+    /// cells up to it (one undo step) and puts the caret in it, instead of
+    /// at the end of the last real cell (#54).
+    fn enter_missing_cell(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((table, row, column)) = self.missing_cell_at(position) else {
+            return false;
+        };
+        let target = self.model.read(cx).document(self.doc).and_then(|document| {
+            pica_editor::TableNavPolicy::enter_cell(
+                document.text(),
+                document.syntax(),
+                table,
+                row,
+                column,
+            )
+        });
+        target.is_some_and(|target| self.take_table_move(target, cx))
     }
 
     /// Starts scrollbar navigation before text hit-testing. A track click

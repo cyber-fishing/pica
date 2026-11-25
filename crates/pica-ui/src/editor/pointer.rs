@@ -32,6 +32,24 @@ impl EditorView {
         Some((block, x, y - block.top))
     }
 
+    /// The missing cell of a short table row under `position`, as the
+    /// table's offset and the cell's `(row, column)`.
+    pub(crate) fn missing_cell_at(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(BufferOffset, usize, usize)> {
+        let (block, x, y) = self.block_at(position)?;
+        let leaf = block.layout.leaf_at_y(y)?;
+        let cell = leaf.grid.as_ref()?.cell_at(x, y)?;
+        cell.missing.then(|| {
+            (
+                cell.text.range.start.absolute(block.origin),
+                cell.row,
+                cell.column,
+            )
+        })
+    }
+
     /// Looks for a checkbox or link at `position`.
     pub(crate) fn inline_hit(&self, position: Point<Pixels>, cx: &App) -> InlineHit {
         let mut hit = InlineHit::default();
