@@ -45,6 +45,7 @@ fn fixture_with_lint_config<'a>(
     }
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);
@@ -546,7 +547,7 @@ fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
         v.show_panel(SidebarPanel::Search, window, cx)
     });
     let field = search.read_with(cx, |s, _| s.field().clone());
-    field.update(cx, |f, cx| f.set_text("搜索词", cx));
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_text("搜索词".to_owned(), window, cx)));
     // Nothing runs before the debounce has elapsed.
     cx.run_until_parked();
     assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
@@ -609,9 +610,8 @@ fn an_invalid_regex_is_reported_not_run(cx: &mut TestAppContext) {
             cx,
         );
     });
-    search.update(cx, |s, cx| {
-        s.field().update(cx, |f, cx| f.set_text("(", cx));
-    });
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_text("(", window, cx)));
     search.update(cx, |s, cx| s.run(cx));
     cx.run_until_parked();
     assert!(search.read_with(cx, |s, _| s.rows().is_empty()));
@@ -629,15 +629,13 @@ fn an_older_background_search_cannot_replace_the_latest_query(cx: &mut TestAppCo
         .view
         .read_with(cx, |v, _| v.search().cloned())
         .expect("search");
-    search.update(cx, |s, cx| {
-        s.field().update(cx, |f, cx| f.set_text("不存在", cx));
-    });
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_text("不存在", window, cx)));
     search.update(cx, |s, cx| s.run(cx));
     // Queue the newer search before the test executor runs either background
     // job. Completion order must not decide which result is shown.
-    search.update(cx, |s, cx| {
-        s.field().update(cx, |f, cx| f.set_text("搜索词", cx));
-    });
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_text("搜索词", window, cx)));
     search.update(cx, |s, cx| s.run(cx));
     cx.run_until_parked();
     assert_eq!(search.read_with(cx, |s, _| s.rows().len()), 3);
@@ -742,9 +740,8 @@ fn a_background_search_rechecks_edited_open_document_revisions(cx: &mut TestAppC
         .view
         .read_with(cx, |v, _| v.search().cloned())
         .expect("search");
-    search.update(cx, |s, cx| {
-        s.field().update(cx, |f, cx| f.set_text("搜索词", cx));
-    });
+    let field = search.read_with(cx, |s, _| s.field().clone());
+    cx.update(|window, cx| field.update(cx, |f, cx| f.set_text("搜索词", window, cx)));
     search.update(cx, |s, cx| s.run(cx));
     // The captured background result is now stale before it can publish.
     insert(&fx, cx, document, 0, "🙂 ");
@@ -790,7 +787,7 @@ fn find_next_and_previous_move_the_selection(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let (_, bar) = find_setup(&fx, cx);
     let query = bar.read_with(cx, |b, _| b.query_field().clone());
-    query.update(cx, |f, cx| f.set_text("foo", cx));
+    cx.update(|window, cx| query.update(cx, |f, cx| f.set_text("foo".to_owned(), window, cx)));
     cx.run_until_parked();
     assert_eq!(selection_of(&fx, cx), 0..3);
     assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)), (3, Some(1)));
@@ -813,8 +810,10 @@ fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppCont
     let (doc, bar) = find_setup(&fx, cx);
     let query = bar.read_with(cx, |b, _| b.query_field().clone());
     let replacement = bar.read_with(cx, |b, _| b.replacement_field().clone());
-    query.update(cx, |f, cx| f.set_text("foo", cx));
-    replacement.update(cx, |f, cx| f.set_text("quux", cx));
+    cx.update(|window, cx| query.update(cx, |f, cx| f.set_text("foo".to_owned(), window, cx)));
+    cx.update(|window, cx| {
+        replacement.update(cx, |f, cx| f.set_text("quux".to_owned(), window, cx))
+    });
     cx.run_until_parked();
 
     bar.update(cx, |b, cx| b.replace(cx));
@@ -1080,7 +1079,10 @@ fn the_status_bar_shows_caret_position_diagnostics_and_toggles_the_projection(
 
 #[gpui::test]
 fn the_workbench_starts_empty_and_refuses_files_without_a_folder(cx: &mut TestAppContext) {
-    cx.update(|cx| Theme::light().install(cx));
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+    });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);
     assert!(view.read_with(visual, |v, _| v.model().is_none()));
     let result = view.update_in(visual, |v, window, cx| {
@@ -1103,7 +1105,10 @@ fn the_search_field_takes_typed_and_composed_text(cx: &mut TestAppContext) {
     let field = search.read_with(cx, |s, _| s.field().clone());
     cx.simulate_input("搜索");
     cx.simulate_input("词");
-    assert_eq!(field.read_with(cx, |f, _| f.text().to_owned()), "搜索词");
+    assert_eq!(
+        field.read_with(cx, |f, cx| f.value(cx).to_string()),
+        "搜索词"
+    );
     cx.executor().advance_clock(DEBOUNCE);
     cx.run_until_parked();
     assert_eq!(search.read_with(cx, |s, _| s.rows().len()), 3);
@@ -1117,7 +1122,9 @@ fn files_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::File
 
 fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext, name: &str) {
     let field = files.read_with(cx, |files, _| files.name_field().clone());
-    field.update(cx, |field, cx| field.set_text(name, cx));
+    cx.update(|window, cx| {
+        field.update(cx, |field, cx| field.set_text(name.to_owned(), window, cx))
+    });
 }
 
 #[gpui::test]
@@ -1258,7 +1265,7 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     assert!(files.read_with(cx, |files, _| files.error().is_some()));
     assert_eq!(
         files.read_with(cx, |files, cx| {
-            files.name_field().read(cx).text().to_owned()
+            files.name_field().read(cx).value(cx).to_string()
         }),
         "blocked"
     );
@@ -1283,7 +1290,7 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
     );
     let field = files.read_with(cx, |files, _| files.name_field().clone());
     assert_eq!(
-        field.read_with(cx, |field, _| field.text().to_owned()),
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
         "a.md"
     );
     set_entry_name(&files, cx, "新 name.markdown");
@@ -1332,8 +1339,8 @@ fn renaming_a_directory_preserves_open_documents_and_expansion(cx: &mut TestAppC
         files.read_with(cx, |files, cx| files
             .name_field()
             .read(cx)
-            .text()
-            .to_owned()),
+            .value(cx)
+            .to_string()),
         "notes"
     );
     set_entry_name(&files, cx, "文件 夹");

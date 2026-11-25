@@ -17,8 +17,8 @@ use pica_buffer::BufferOffset;
 use pica_editor::FindOptions;
 use pica_workspace::{SearchQuery, SearchResults, WorkspacePath};
 
+use crate::components::{TextInput, TextInputEvent};
 use crate::model::WorkspaceModel;
-use crate::shell::text_field::{TextField, TextFieldEvent};
 use crate::shell::widgets::{list_row, toggle};
 use crate::theme::Theme;
 
@@ -96,7 +96,7 @@ pub enum SearchEvent {
 /// The Search panel view.
 pub struct SearchPanel {
     model: Entity<WorkspaceModel>,
-    field: Entity<TextField>,
+    field: Entity<TextInput>,
     options: FindOptions,
     rows: Vec<SearchRow>,
     summary: SharedString,
@@ -109,12 +109,16 @@ impl EventEmitter<SearchEvent> for SearchPanel {}
 
 impl SearchPanel {
     /// Creates the panel with an empty query.
-    pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| TextField::new("Search in workspace", cx));
-        let events = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed => this.schedule(cx),
-            TextFieldEvent::Submit { .. } => this.run(cx),
-            TextFieldEvent::Cancel => {}
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Search in workspace", window, cx)
+                .aria_label("Search in workspace")
+        });
+        let events = cx.subscribe(&field, |this, _, event: &TextInputEvent, cx| match event {
+            TextInputEvent::Changed => this.schedule(cx),
+            TextInputEvent::Submitted { .. } => this.run(cx),
+            TextInputEvent::Cancelled => {}
         });
         Self {
             model,
@@ -130,7 +134,7 @@ impl SearchPanel {
 
     /// The query field.
     #[must_use]
-    pub fn field(&self) -> &Entity<TextField> {
+    pub fn field(&self) -> &Entity<TextInput> {
         &self.field
     }
 
@@ -162,7 +166,7 @@ impl SearchPanel {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| {
             field.focus(window, cx);
-            field.select_all_text(cx);
+            field.select_all(cx);
         });
     }
 
@@ -179,7 +183,7 @@ impl SearchPanel {
         self.debounce = None;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        let pattern = self.field.read(cx).text().to_owned();
+        let pattern = self.field.read(cx).value(cx).to_string();
         if pattern.is_empty() {
             self.rows.clear();
             self.summary = SharedString::default();

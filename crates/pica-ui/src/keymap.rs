@@ -2,8 +2,6 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::shell::text_field;
-
 actions!(
     pica,
     [
@@ -42,10 +40,7 @@ actions!(
     ]
 );
 
-/// The key context of text fields; their bindings apply only inside one.
-const FIELD: Option<&str> = Some("PicaTextField");
-
-/// Every key binding of the workbench and its text fields.
+/// Every key binding of the workbench.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
@@ -64,23 +59,6 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("backspace", text_field::Backspace, FIELD),
-        KeyBinding::new("delete", text_field::Delete, FIELD),
-        KeyBinding::new("left", text_field::Left, FIELD),
-        KeyBinding::new("right", text_field::Right, FIELD),
-        KeyBinding::new("shift-left", text_field::SelectLeft, FIELD),
-        KeyBinding::new("shift-right", text_field::SelectRight, FIELD),
-        KeyBinding::new("cmd-a", text_field::SelectAll, FIELD),
-        KeyBinding::new("home", text_field::Home, FIELD),
-        KeyBinding::new("end", text_field::End, FIELD),
-        KeyBinding::new("cmd-left", text_field::Home, FIELD),
-        KeyBinding::new("cmd-right", text_field::End, FIELD),
-        KeyBinding::new("cmd-v", text_field::Paste, FIELD),
-        KeyBinding::new("cmd-x", text_field::Cut, FIELD),
-        KeyBinding::new("cmd-c", text_field::Copy, FIELD),
-        KeyBinding::new("enter", text_field::Submit, FIELD),
-        KeyBinding::new("shift-enter", text_field::SubmitReverse, FIELD),
-        KeyBinding::new("escape", text_field::Cancel, FIELD),
     ]
 }
 

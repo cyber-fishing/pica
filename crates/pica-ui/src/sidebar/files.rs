@@ -11,8 +11,8 @@ use pica_workspace::{
     DocumentId, EntryKind, TreeEntry, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
+use crate::components::{TextInput, TextInputEvent};
 use crate::model::WorkspaceModel;
-use crate::shell::text_field::{TextField, TextFieldEvent};
 use crate::shell::widgets::{dirty_dot, list_row, toggle};
 use crate::theme::Theme;
 
@@ -162,7 +162,7 @@ pub struct FilesPanel {
     tree: FileTree,
     active: Option<DocumentId>,
     focus_handle: FocusHandle,
-    name_field: Entity<TextField>,
+    name_field: Entity<TextInput>,
     create: Option<CreateState>,
     rename: Option<RenameState>,
     selected: Option<WorkspacePath>,
@@ -180,23 +180,27 @@ impl FilesPanel {
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
         let mut tree = FileTree::new();
         tree.refresh(model.read(cx).session());
-        let name_field = cx.new(|cx| TextField::new("name.md", cx));
+        let name_field = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("name.md", window, cx)
+                .aria_label("Name")
+        });
         let field_events = cx.subscribe_in(
             &name_field,
             window,
-            |this, _, event: &TextFieldEvent, window, cx| match event {
-                TextFieldEvent::Changed => {
+            |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Changed => {
                     this.error = None;
                     cx.notify();
                 }
-                TextFieldEvent::Submit { .. } => {
+                TextInputEvent::Submitted { .. } => {
                     if this.create.is_some() {
                         this.confirm_create(window, cx);
                     } else {
                         this.confirm_rename(window, cx);
                     }
                 }
-                TextFieldEvent::Cancel => this.cancel_name_edit(window, cx),
+                TextInputEvent::Cancelled => this.cancel_name_edit(window, cx),
             },
         );
         Self {
@@ -268,7 +272,7 @@ impl FilesPanel {
 
     /// The input used by the active create form.
     #[must_use]
-    pub fn name_field(&self) -> &Entity<TextField> {
+    pub fn name_field(&self) -> &Entity<TextInput> {
         &self.name_field
     }
 
@@ -366,8 +370,8 @@ impl FilesPanel {
         self.context_menu = None;
         self.error = None;
         self.name_field.update(cx, |field, cx| {
-            field.set_text(&original, cx);
-            field.select_all_text(cx);
+            field.set_text(original, window, cx);
+            field.select_all(cx);
             field.focus(window, cx);
         });
         cx.notify();
@@ -386,7 +390,7 @@ impl FilesPanel {
         self.context_menu = None;
         self.error = None;
         self.name_field.update(cx, |field, cx| {
-            field.set_text("", cx);
+            field.set_text("", window, cx);
             field.focus(window, cx);
         });
         cx.notify();
@@ -408,8 +412,8 @@ impl FilesPanel {
         let Some(create) = self.create.clone() else {
             return;
         };
-        let name = self.name_field.read(cx).text();
-        let name = match validated_name(name, create.kind) {
+        let text = self.name_field.read(cx).value(cx);
+        let name = match validated_name(&text, create.kind) {
             Ok(name) => name,
             Err(error) => {
                 self.error = Some(error.into());
@@ -461,7 +465,8 @@ impl FilesPanel {
         let Some(rename) = self.rename.clone() else {
             return;
         };
-        let name = match validated_entry_name(self.name_field.read(cx).text()) {
+        let text = self.name_field.read(cx).value(cx);
+        let name = match validated_entry_name(&text) {
             Ok(name) => name.to_owned(),
             Err(error) => {
                 self.error = Some(error.into());

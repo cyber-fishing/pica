@@ -9,7 +9,7 @@ use pica_settings::{
 };
 
 use super::SettingsManager;
-use crate::shell::text_field::{TextField, TextFieldEvent};
+use crate::components::{TextInput, TextInputEvent};
 use crate::shell::widgets::toggle;
 use crate::theme::Theme;
 
@@ -25,11 +25,11 @@ pub enum SettingsPanelEvent {
 pub struct SettingsPanel {
     manager: Entity<SettingsManager>,
     theme: ThemeSetting,
-    font_size: Entity<TextField>,
-    line_height: Entity<TextField>,
-    paragraph_spacing: Entity<TextField>,
-    leaf_spacing: Entity<TextField>,
-    letter_spacing: Entity<TextField>,
+    font_size: Entity<TextInput>,
+    line_height: Entity<TextInput>,
+    paragraph_spacing: Entity<TextInput>,
+    leaf_spacing: Entity<TextInput>,
+    letter_spacing: Entity<TextInput>,
     error: Option<SharedString>,
     status: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -44,16 +44,19 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let font_size = cx.new(|cx| TextField::new("16", cx));
-        let line_height = cx.new(|cx| TextField::new("1.6", cx));
-        let paragraph_spacing = cx.new(|cx| TextField::new("6", cx));
-        let leaf_spacing = cx.new(|cx| TextField::new("3", cx));
-        let letter_spacing = cx.new(|cx| TextField::new("0", cx));
-        let mut subscriptions = vec![cx.subscribe(&manager, |this, _, event, cx| {
-            let super::SettingsEvent::Changed(change) = event;
-            this.load(change.current.clone(), cx);
-            this.status = Some("Saved".into());
-        })];
+        let font_size = number_field("16", "Body font size", window, cx);
+        let line_height = number_field("1.6", "Line height", window, cx);
+        let paragraph_spacing = number_field("6", "Paragraph spacing", window, cx);
+        let leaf_spacing = number_field("3", "Leaf spacing", window, cx);
+        let letter_spacing = number_field("0", "Letter spacing", window, cx);
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&manager, window, |this, _, event, window, cx| {
+                    let super::SettingsEvent::Changed(change) = event;
+                    this.load(change.current.clone(), window, cx);
+                    this.status = Some("Saved".into());
+                }),
+            ];
         for field in [
             &font_size,
             &line_height,
@@ -64,12 +67,12 @@ impl SettingsPanel {
             subscriptions.push(cx.subscribe_in(
                 field,
                 window,
-                |this, _, event: &TextFieldEvent, _, cx| match event {
-                    TextFieldEvent::Changed => {}
-                    TextFieldEvent::Submit { .. } => {
+                |this, _, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Changed => {}
+                    TextInputEvent::Submitted { .. } => {
                         this.save(cx);
                     }
-                    TextFieldEvent::Cancel => this.cancel(cx),
+                    TextInputEvent::Cancelled => this.cancel(window, cx),
                 },
             ));
         }
@@ -85,7 +88,7 @@ impl SettingsPanel {
             status: None,
             _subscriptions: subscriptions,
         };
-        panel.reload(cx);
+        panel.reload(window, cx);
         panel
     }
 
@@ -103,31 +106,31 @@ impl SettingsPanel {
 
     /// The body-size input.
     #[must_use]
-    pub fn font_size(&self) -> &Entity<TextField> {
+    pub fn font_size(&self) -> &Entity<TextInput> {
         &self.font_size
     }
 
     /// The line-height input.
     #[must_use]
-    pub fn line_height(&self) -> &Entity<TextField> {
+    pub fn line_height(&self) -> &Entity<TextInput> {
         &self.line_height
     }
 
     /// The paragraph-spacing input.
     #[must_use]
-    pub fn paragraph_spacing(&self) -> &Entity<TextField> {
+    pub fn paragraph_spacing(&self) -> &Entity<TextInput> {
         &self.paragraph_spacing
     }
 
     /// The spacing input for leaves inside one block.
     #[must_use]
-    pub fn leaf_spacing(&self) -> &Entity<TextField> {
+    pub fn leaf_spacing(&self) -> &Entity<TextInput> {
         &self.leaf_spacing
     }
 
     /// The per-grapheme tracking input.
     #[must_use]
-    pub fn letter_spacing(&self) -> &Entity<TextField> {
+    pub fn letter_spacing(&self) -> &Entity<TextInput> {
         &self.letter_spacing
     }
 
@@ -151,20 +154,20 @@ impl SettingsPanel {
     }
 
     /// Resets every draft field to the committed value.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.manager.read(cx).settings().clone();
-        self.load(settings, cx);
+        self.load(settings, window, cx);
     }
 
     /// Cancels the draft, restores its committed values and closes the page.
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.reload(cx);
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload(window, cx);
         cx.emit(SettingsPanelEvent::Close);
     }
 
     /// Loads defaults into the draft. Nothing is applied until Save.
-    pub fn restore_defaults(&mut self, cx: &mut Context<Self>) {
-        self.load(Settings::default(), cx);
+    pub fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(Settings::default(), window, cx);
         self.status = None;
         cx.notify();
     }
@@ -192,8 +195,8 @@ impl SettingsPanel {
     }
 
     fn candidate(&self, cx: &App) -> Result<Settings, String> {
-        fn number(field: &Entity<TextField>, name: &str, cx: &App) -> Result<f32, String> {
-            let text = field.read(cx).text();
+        fn number(field: &Entity<TextInput>, name: &str, cx: &App) -> Result<f32, String> {
+            let text = field.read(cx).value(cx);
             text.trim()
                 .parse::<f32>()
                 .map_err(|_| format!("{name} must be a number, got {text:?}"))
@@ -215,22 +218,26 @@ impl SettingsPanel {
         false
     }
 
-    fn load(&mut self, settings: Settings, cx: &mut Context<Self>) {
+    fn load(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         self.theme = settings.theme;
         self.font_size.update(cx, |field, cx| {
-            field.set_text(&settings.typography.font_size.to_string(), cx)
+            field.set_text(settings.typography.font_size.to_string(), window, cx)
         });
         self.line_height.update(cx, |field, cx| {
-            field.set_text(&settings.typography.line_height.to_string(), cx)
+            field.set_text(settings.typography.line_height.to_string(), window, cx)
         });
         self.paragraph_spacing.update(cx, |field, cx| {
-            field.set_text(&settings.typography.paragraph_spacing.to_string(), cx)
+            field.set_text(
+                settings.typography.paragraph_spacing.to_string(),
+                window,
+                cx,
+            )
         });
         self.leaf_spacing.update(cx, |field, cx| {
-            field.set_text(&settings.typography.leaf_spacing.to_string(), cx)
+            field.set_text(settings.typography.leaf_spacing.to_string(), window, cx)
         });
         self.letter_spacing.update(cx, |field, cx| {
-            field.set_text(&settings.typography.letter_spacing.to_string(), cx)
+            field.set_text(settings.typography.letter_spacing.to_string(), window, cx)
         });
         self.error = None;
         self.status = None;
@@ -238,10 +245,25 @@ impl SettingsPanel {
     }
 }
 
+/// A settings value field. The text is kept as typed and checked on save, so
+/// an out-of-range or malformed value is reported rather than corrected.
+fn number_field(
+    placeholder: &'static str,
+    name: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TextInput> {
+    cx.new(|cx| {
+        TextInput::new(window, cx)
+            .placeholder(placeholder, window, cx)
+            .aria_label(name)
+    })
+}
+
 fn field_row(
     label: &str,
     range: &str,
-    field: &Entity<TextField>,
+    field: &Entity<TextInput>,
     theme: &Theme,
 ) -> impl IntoElement {
     let shell = theme.shell;
@@ -389,14 +411,13 @@ impl Render for SettingsPanel {
                             .gap(px(shell.gap))
                             .child(
                                 toggle("settings-defaults", "Restore defaults", false, &theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.restore_defaults(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.restore_defaults(window, cx);
                                     })),
                             )
-                            .child(
-                                toggle("settings-cancel", "Cancel", false, &theme)
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            )
+                            .child(toggle("settings-cancel", "Cancel", false, &theme).on_click(
+                                cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                            ))
                             .child(toggle("settings-save", "Save", true, &theme).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.save(cx);
