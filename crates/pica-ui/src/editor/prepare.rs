@@ -24,6 +24,19 @@ use crate::math::MathContext;
 use crate::media::MediaContext;
 use crate::theme::Theme;
 
+/// The ranges whose Markdown syntax must stay visible: every selection and
+/// the whole IME composition. The composition's selected subrange is often
+/// only its caret, so the marked range is added on its own — otherwise the
+/// delimiters the composition touches fold while it is typed (#58).
+fn reveal_ranges(pane: &pica_editor::PaneState) -> Vec<Range<BufferOffset>> {
+    let mut reveal: Vec<Range<BufferOffset>> =
+        pane.selections().iter().map(|s| s.range()).collect();
+    if let Some(marked) = pane.marked_range() {
+        reveal.push(marked);
+    }
+    reveal
+}
+
 /// How many times a reveal re-resolves the frame while it homes in.
 const REVEAL_PASSES: usize = 3;
 /// How many times a frame re-resolves after measured heights moved blocks.
@@ -238,7 +251,7 @@ impl EditorView {
         let map = self.map.as_ref()?;
         let reveal: Vec<Range<BufferOffset>> = document
             .pane(self.pane)
-            .map(|pane| pane.selections().iter().map(|s| s.range()).collect())
+            .map(reveal_ranges)
             .unwrap_or_default();
         let scale = window.scale_factor();
         let source = LayoutSource {
@@ -334,7 +347,8 @@ impl EditorView {
     }
 
     /// Rebuilds the display map from the document, the projection and the
-    /// selections (the reveal set), reusing unchanged blocks of the old map.
+    /// reveal set (the selections plus the IME marked range), reusing
+    /// unchanged blocks of the old map.
     fn rebuild_map(&mut self, cx: &mut Context<Self>) {
         let Some(document) = self.model.read(cx).document(self.doc) else {
             return;
@@ -344,8 +358,7 @@ impl EditorView {
         };
         let policy = pane.projection();
         let revision = document.revision();
-        let reveal: Vec<Range<BufferOffset>> =
-            pane.selections().iter().map(|s| s.range()).collect();
+        let reveal: Vec<Range<BufferOffset>> = reveal_ranges(pane);
         if self.map.as_ref().is_some_and(|map| {
             map.policy() == policy
                 && self.map_revision == Some(revision)
@@ -479,8 +492,7 @@ impl EditorView {
         let anchor = pane.scroll_anchor();
         let clamped = clamp_anchor(pane.heights(), anchor, metrics.viewport);
         let frame = compute(pane.heights(), clamped, metrics.viewport);
-        let reveal: Vec<Range<BufferOffset>> =
-            pane.selections().iter().map(|s| s.range()).collect();
+        let reveal: Vec<Range<BufferOffset>> = reveal_ranges(pane);
         let scale = window.scale_factor();
         let source = LayoutSource {
             build: BuildContext {
