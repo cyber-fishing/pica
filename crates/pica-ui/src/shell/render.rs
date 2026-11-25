@@ -553,15 +553,29 @@ impl WorkbenchView {
             } else {
                 shell.border
             })
-            .on_mouse_down(
+            // A press on the tab strip or the editor makes this the active
+            // pane. The find bar is left out: its fields and buttons keep the
+            // focus a press gives them, rather than handing it to the editor.
+            .child(tab_strip.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.focus_pane(pane_index, window, cx)),
-            )
-            .child(tab_strip)
+            ))
             .children(
                 (open.find_visible && open.active_pane == pane_index).then(|| open.find.clone()),
             )
-            .child(div().flex_1().min_h_0().child(editor))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .debug_selector(move || format!("pane-editor-{pane_index}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.focus_pane(pane_index, window, cx);
+                        }),
+                    )
+                    .child(editor),
+            )
             .into_any_element()
     }
 }
