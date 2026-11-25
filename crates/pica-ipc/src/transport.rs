@@ -13,6 +13,13 @@ pub const MAX_HANDSHAKE_BYTES: usize = 4 << 10;
 /// Largest request or response frame (32 MiB), matching the MCP line limit.
 pub const MAX_MESSAGE_BYTES: usize = 32 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the handshake and on every frame once its first byte arrived.
+/// Unit tests shorten it so stalled-frame tests stay fast.
+const FRAME_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    IO_TIMEOUT
+};
 /// MCP operations such as Pandoc export can legitimately outlast the handshake
 /// timeout. CLI clients opt into this bound only after the handshake completes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
@@ -279,8 +286,8 @@ pub struct IpcConnection;
 #[cfg(unix)]
 impl IpcConnection {
     fn accept(mut stream: std::os::unix::net::UnixStream) -> Result<Self, IpcError> {
-        stream.set_read_timeout(Some(IO_TIMEOUT))?;
-        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
+        stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
         let handshake = read_json::<Handshake>(&mut stream, MAX_HANDSHAKE_BYTES)?
             .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
         if handshake.version != PROTOCOL_VERSION {
@@ -326,11 +333,31 @@ impl IpcConnection {
 
     /// Receives one request, or `None` after clean EOF.
     ///
+    /// Waiting for the next request has no time limit: a client such as an
+    /// MCP agent may stay idle between requests for as long as it likes.
+    /// Once the first byte of a frame arrived, the rest of the frame must
+    /// follow within the frame timeout, so a stalled client cannot pin the
+    /// connection mid-frame.
+    ///
     /// # Errors
     ///
-    /// Returns timeout, framing, and protocol failures.
+    /// Returns timeout (a frame that stopped half-way), framing, and protocol
+    /// failures.
     pub fn receive(&mut self) -> Result<Option<Request>, IpcError> {
-        read_json(&mut self.stream, MAX_MESSAGE_BYTES)
+        self.stream.set_read_timeout(None)?;
+        let mut first = [0_u8; 1];
+        let count = loop {
+            match self.stream.read(&mut first) {
+                Ok(count) => break count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        };
+        if count == 0 {
+            return Ok(None);
+        }
+        self.stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
+        read_json(&mut first.as_slice().chain(&self.stream), MAX_MESSAGE_BYTES)
     }
 
     /// Sends one response.
@@ -379,8 +406,8 @@ impl IpcClient {
         workspace: Option<PathBuf>,
     ) -> Result<Self, IpcError> {
         let mut stream = std::os::unix::net::UnixStream::connect(endpoint.socket_path())?;
-        stream.set_read_timeout(Some(IO_TIMEOUT))?;
-        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
+        stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
         let mut handshake = Handshake::new(kind);
         handshake.workspace = workspace;
         write_json(&mut stream, &handshake, MAX_HANDSHAKE_BYTES)?;
@@ -653,6 +680,125 @@ mod tests {
                 .expect("MCP")
                 .is_some_and(|message| message.contains("result"))
         );
+    }
+
+    #[allow(clippy::expect_used, reason = "a test helper; a failure is the point")]
+    fn accepted(primary: &SingleInstance) -> IpcConnection {
+        loop {
+            if let Some(connection) = primary.try_accept().expect("accept") {
+                return connection;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// An MCP agent thinks between tool calls; the connection must survive
+    /// idle periods far longer than the frame timeout (#49).
+    #[test]
+    fn an_idle_connection_stays_open_between_requests() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        let workspace = dir.path().canonicalize().expect("canonical");
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            move || {
+                let mut client = IpcClient::connect_workspace(&endpoint, workspace)?;
+                client.use_long_request_timeout()?;
+                let first = client.request(&Request::Mcp {
+                    message: "initialize 初始化🙂".to_owned(),
+                })?;
+                std::thread::sleep(FRAME_TIMEOUT * 5);
+                let second = client.request(&Request::Mcp {
+                    message: "ping".to_owned(),
+                })?;
+                Ok::<_, IpcError>((first, second))
+            }
+        });
+        let mut connection = accepted(&primary);
+        // The host loop of the desktop: any error ends the connection.
+        let mut served = Vec::new();
+        while let Ok(Some(Request::Mcp { message })) = connection.receive() {
+            served.push(message.clone());
+            connection
+                .respond(&Response::Mcp {
+                    message: Some(message),
+                })
+                .expect("response");
+        }
+        let (first, second) = worker
+            .join()
+            .expect("client")
+            .expect("both requests answered");
+        assert_eq!(served, ["initialize 初始化🙂", "ping"]);
+        assert_eq!(
+            first,
+            Response::Mcp {
+                message: Some("initialize 初始化🙂".to_owned())
+            }
+        );
+        assert_eq!(
+            second,
+            Response::Mcp {
+                message: Some("ping".to_owned())
+            }
+        );
+    }
+
+    /// A frame that stops half-way still times out, and is an error rather
+    /// than a clean end of the connection.
+    #[test]
+    fn a_stalled_frame_times_out_as_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        let (stalled, release) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            move || {
+                let client = IpcClient::connect(&endpoint, ClientKind::Mcp).expect("connect");
+                let mut stream = &client.stream;
+                stream.write_all(&[0, 0]).expect("half a length prefix");
+                let _ = release.recv();
+            }
+        });
+        let mut connection = accepted(&primary);
+        let started = std::time::Instant::now();
+        let result = connection.receive();
+        assert!(
+            matches!(&result, Err(IpcError::Io(error)) if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < FRAME_TIMEOUT * 10);
+        drop(stalled);
+        worker.join().expect("client");
+    }
+
+    #[test]
+    fn a_client_that_hangs_up_while_idle_is_a_clean_end() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            move || {
+                let client = IpcClient::connect(&endpoint, ClientKind::Mcp).expect("connect");
+                std::thread::sleep(FRAME_TIMEOUT * 2);
+                drop(client);
+            }
+        });
+        let mut connection = accepted(&primary);
+        assert!(matches!(connection.receive(), Ok(None)));
+        worker.join().expect("client");
     }
 
     #[test]
