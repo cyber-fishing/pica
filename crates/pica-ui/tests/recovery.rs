@@ -287,3 +287,215 @@ fn a_failed_draft_cleanup_is_reported_not_hidden(cx: &mut TestAppContext) {
     }
     assert!(result.is_err(), "the failed cleanup is reported");
 }
+
+/// A workbench with recovery on `store`, `workspace` open.
+fn recovering(
+    cx: &mut gpui::VisualTestContext,
+    store: &RecoveryStore,
+    workspace: &std::path::Path,
+) -> gpui::Entity<WorkbenchView> {
+    let (view, _) = cx.add_window_view(WorkbenchView::new);
+    let (store, root) = (store.clone(), workspace.to_path_buf());
+    view.update_in(cx, |view, window, cx| {
+        view.enable_recovery(store, cx);
+        view.open_folder(&root, window, cx).expect("folder");
+    });
+    cx.run_until_parked();
+    view
+}
+
+/// Opens `name`, appends `text` and waits for its crash draft.
+fn edit_and_draft(
+    view: &gpui::Entity<WorkbenchView>,
+    cx: &mut gpui::VisualTestContext,
+    name: &str,
+    text: &str,
+) -> pica_workspace::DocumentId {
+    view.update_in(cx, |view, window, cx| {
+        view.open_file_named(name, window, cx).expect("document");
+    });
+    let model = view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    let document = view
+        .read_with(cx, |view, _| view.active_document())
+        .expect("active");
+    model.update(cx, |model, cx| {
+        model
+            .update_document(document, cx, |document| {
+                let end = document.text().end();
+                document.commit(
+                    None,
+                    &Transaction::new(vec![TextEdit::insert(end, text)]),
+                    None,
+                    Timestamp::from_millis(1),
+                )
+            })
+            .expect("document")
+            .expect("commit");
+    });
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush draft");
+    document
+}
+
+fn stored_paths(store: &RecoveryStore) -> Vec<String> {
+    let mut paths: Vec<String> = store
+        .scan()
+        .expect("scan")
+        .drafts
+        .iter()
+        .map(|draft| draft.path.to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[gpui::test]
+fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let original = b"\xef\xbb\xbf# \xe6\x97\xa7\r\n".to_vec();
+    std::fs::write(workspace.join("旧🙂.md"), &original).expect("document");
+    let store = RecoveryStore::new(directory.path().join("recovery"));
+    cx.update(pica_ui::components::init);
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let view = recovering(cx, &store, &workspace);
+    edit_and_draft(&view, cx, "旧🙂.md", "未保存🚀\r\n");
+    assert_eq!(stored_paths(&store), ["旧🙂.md"]);
+
+    let files = view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files");
+    let from = view
+        .read_with(cx, |view, cx| {
+            view.model()
+                .map(|m| m.read(cx).session().resolve("旧🙂.md"))
+        })
+        .expect("model")
+        .expect("path");
+    files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
+    let field = files.read_with(cx, |files, _| files.name_field().clone());
+    cx.update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.set_text("新🚀.md".to_owned(), window, cx)
+        });
+    });
+    files.update_in(cx, |files, window, cx| files.confirm_rename(window, cx));
+    cx.run_until_parked();
+    // No debounce: a crash right now must already find the draft under the
+    // new name and nothing under the old one.
+    view.read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush migration");
+    assert_eq!(stored_paths(&store), ["新🚀.md"]);
+
+    let next = recovering(cx, &store, &workspace);
+    assert_eq!(
+        next.read_with(cx, |view, _| view.recovery_drafts().len()),
+        1
+    );
+    let restored = next
+        .update_in(cx, |view, window, cx| view.restore_recovery(0, window, cx))
+        .expect("restore");
+    let model = next
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    model.read_with(cx, |model, _| {
+        let document = model.document(restored).expect("restored");
+        assert!(document.metadata().has_bom);
+        assert!(
+            document
+                .text()
+                .slice(BufferOffset::ZERO..document.text().end())
+                .into_owned()
+                .ends_with("未保存🚀\r\n")
+        );
+    });
+
+    // A later file with the old name and the old bytes is not offered the
+    // edits that moved away with the rename.
+    std::fs::write(workspace.join("旧🙂.md"), &original).expect("recreate");
+    let third = recovering(cx, &store, &workspace);
+    assert!(
+        third
+            .read_with(cx, |view, _| view.recovery_drafts().to_vec())
+            .iter()
+            .all(|draft| draft.path.as_str() != "旧🙂.md")
+    );
+}
+
+#[gpui::test]
+fn save_as_removes_the_drafts_of_both_the_source_and_the_target(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let same = "# 同一 🙂\r\n";
+    std::fs::write(workspace.join("a.md"), same).expect("a");
+    std::fs::write(workspace.join("目标.md"), same).expect("target");
+    let store = RecoveryStore::new(directory.path().join("recovery"));
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+
+    // An earlier process crashed with edits to the target.
+    let earlier = recovering(cx, &store, &workspace);
+    edit_and_draft(&earlier, cx, "目标.md", "旧编辑\r\n");
+    assert_eq!(stored_paths(&store), ["目标.md"]);
+
+    let view = recovering(cx, &store, &workspace);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.recovery_drafts().len()),
+        1
+    );
+    let doc = edit_and_draft(&view, cx, "a.md", "新编辑🚀\r\n");
+    assert_eq!(stored_paths(&store), ["a.md", "目标.md"]);
+
+    let destination = view
+        .read_with(cx, |view, cx| {
+            view.model()
+                .map(|m| m.read(cx).session().root().join("目标.md"))
+        })
+        .expect("model");
+    view.update(cx, |view, cx| view.save_as_path(doc, &destination, cx))
+        .expect("Save As");
+    view.read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush cleanup");
+    assert!(
+        stored_paths(&store).is_empty(),
+        "{:?}",
+        stored_paths(&store)
+    );
+    assert!(view.read_with(cx, |view, _| view.recovery_drafts().is_empty()));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("a.md")).expect("a"),
+        same
+    );
+    assert_eq!(
+        std::fs::read_to_string(&destination).expect("target"),
+        format!("{same}新编辑🚀\r\n")
+    );
+
+    // Edits after the Save As draft the new path only.
+    let model = view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    model.update(cx, |model, cx| {
+        model
+            .update_document(doc, cx, |document| {
+                document.commit(
+                    None,
+                    &Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "再")]),
+                    None,
+                    Timestamp::from_millis(2),
+                )
+            })
+            .expect("document")
+            .expect("commit");
+    });
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush");
+    assert_eq!(stored_paths(&store), ["目标.md"]);
+}

@@ -250,52 +250,55 @@ impl WorkbenchView {
         let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
-        let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
-                ModelEvent::DocumentChanged(id) => this.schedule_recovery(*id, cx),
-                ModelEvent::ReviewChanged => {
-                    if let Some(open) = &mut this.open
-                        && open.model.read(cx).server().proposals().next().is_some()
-                    {
-                        open.panel = SidebarPanel::Review;
-                        cx.notify();
+        let subscriptions =
+            vec![
+                cx.observe(&model, |_, _, cx| cx.notify()),
+                cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
+                    ModelEvent::DocumentChanged(id) => this.schedule_recovery(*id, cx),
+                    ModelEvent::ReviewChanged => {
+                        if let Some(open) = &mut this.open
+                            && open.model.read(cx).server().proposals().next().is_some()
+                        {
+                            open.panel = SidebarPanel::Review;
+                            cx.notify();
+                        }
                     }
-                }
-                ModelEvent::DiagnosticsChanged(_) => {}
-            }),
-            cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
-                let FilesEvent::OpenFile(path) = event;
-                this.open_or_report(path, None, window, cx);
-            }),
-            cx.subscribe_in(
-                &outline,
-                window,
-                |this, _, event: &OutlineEvent, window, cx| {
-                    let OutlineEvent::Jump(offset) = event;
-                    this.select_in_active(*offset..*offset, window, cx);
-                },
-            ),
-            cx.subscribe_in(
-                &problems,
-                window,
-                |this, _, event: &ProblemsEvent, window, cx| {
-                    let ProblemsEvent::Reveal(range) = event;
-                    this.select_in_active(range.clone(), window, cx);
-                },
-            ),
-            cx.subscribe_in(
-                &search,
-                window,
-                |this, _, event: &SearchEvent, window, cx| {
-                    let SearchEvent::Open { path, range } = event;
-                    this.open_or_report(path, range.clone(), window, cx);
-                },
-            ),
-            cx.subscribe_in(&find, window, |this, _, _: &FindBarEvent, window, cx| {
-                this.hide_find(window, cx);
-            }),
-        ];
+                    ModelEvent::DiagnosticsChanged(_) => {}
+                }),
+                cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
+                    match event {
+                        FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
+                        FilesEvent::Renamed { from, to } => this.migrate_recovery(from, to, cx),
+                    }
+                }),
+                cx.subscribe_in(
+                    &outline,
+                    window,
+                    |this, _, event: &OutlineEvent, window, cx| {
+                        let OutlineEvent::Jump(offset) = event;
+                        this.select_in_active(*offset..*offset, window, cx);
+                    },
+                ),
+                cx.subscribe_in(
+                    &problems,
+                    window,
+                    |this, _, event: &ProblemsEvent, window, cx| {
+                        let ProblemsEvent::Reveal(range) = event;
+                        this.select_in_active(range.clone(), window, cx);
+                    },
+                ),
+                cx.subscribe_in(
+                    &search,
+                    window,
+                    |this, _, event: &SearchEvent, window, cx| {
+                        let SearchEvent::Open { path, range } = event;
+                        this.open_or_report(path, range.clone(), window, cx);
+                    },
+                ),
+                cx.subscribe_in(&find, window, |this, _, _: &FindBarEvent, window, cx| {
+                    this.hide_find(window, cx);
+                }),
+            ];
         self.open = Some(Open {
             model,
             panes: vec![EditorPane::new()],

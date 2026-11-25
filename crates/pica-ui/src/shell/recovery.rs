@@ -27,7 +27,11 @@ impl RecoveryState {
 
 struct Write {
     store: RecoveryStore,
-    state: Arc<RecoveryState>,
+    /// The document's generation counter and the generation this write was
+    /// scheduled at: a newer generation means a newer write for the same path
+    /// follows, so this one is skipped. `None` for the removal of a path the
+    /// document no longer has, which no later write replaces.
+    state: Option<Arc<RecoveryState>>,
     generation: u64,
     root: std::path::PathBuf,
     path: pica_workspace::WorkspacePath,
@@ -116,7 +120,11 @@ impl Drop for RecoveryWriter {
 }
 
 fn write_snapshot(write: Write) -> Result<(), RecoveryError> {
-    if write.state.latest.load(Ordering::Relaxed) != write.generation {
+    if write
+        .state
+        .as_ref()
+        .is_some_and(|state| state.latest.load(Ordering::Relaxed) != write.generation)
+    {
         return Ok(());
     }
     match write.draft.as_ref() {
@@ -270,7 +278,7 @@ impl WorkbenchView {
         };
         let write = Write {
             store,
-            state,
+            state: Some(state),
             generation,
             root,
             path,
@@ -304,6 +312,83 @@ impl WorkbenchView {
         };
         let state = self.recovery_state(document);
         let generation = state.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.queue_removal(store, Some(state), generation, root, path, cx);
+    }
+
+    /// Removes the draft stored under `(root, path)`, a path no open document
+    /// goes by any more (the old path of a rename or Save As, or a Save As
+    /// target whose draft belonged to the file it replaced). Later edits of
+    /// the document cannot cancel it, and offered drafts for that identity
+    /// are withdrawn.
+    pub(crate) fn clear_recovery_identity(
+        &mut self,
+        root: std::path::PathBuf,
+        path: pica_workspace::WorkspacePath,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.recovery.clone() else {
+            return;
+        };
+        self.recovery_drafts
+            .retain(|draft| draft.workspace != root || draft.path != path);
+        self.queue_removal(store, None, 0, root, path, cx);
+    }
+
+    /// Writes the draft of `document` under its current path now, without
+    /// waiting for the debounce, superseding any write still scheduled.
+    fn persist_recovery_now(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+        if self.recovery.is_none() {
+            return;
+        }
+        let state = self.recovery_state(document);
+        let generation = state.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.persist_recovery(document, state, generation, cx);
+    }
+
+    /// Moves the crash-draft identity of every open document under `to`
+    /// after `from` was renamed to `to`. A document this process keeps drafts
+    /// for gets its draft under the new path first and the old one removed
+    /// after, in queue order, so a crash in between leaves a draft that
+    /// still restores.
+    pub(crate) fn migrate_recovery(
+        &mut self,
+        from: &pica_workspace::WorkspacePath,
+        to: &pica_workspace::WorkspacePath,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recovery.is_none() {
+            return;
+        }
+        let Some(model) = self.model().cloned() else {
+            return;
+        };
+        let (root, moved): (std::path::PathBuf, Vec<_>) = {
+            let session = model.read(cx).session();
+            let moved = session
+                .open_documents()
+                .filter(|(document, _)| self.recovery_states.contains_key(document))
+                .filter_map(|(document, path)| {
+                    let old = path.rebase(to, from)?;
+                    (old != *path).then_some((document, old))
+                })
+                .collect();
+            (session.root().to_path_buf(), moved)
+        };
+        for (document, old) in moved {
+            self.persist_recovery_now(document, cx);
+            self.clear_recovery_identity(root.clone(), old, cx);
+        }
+    }
+
+    fn queue_removal(
+        &mut self,
+        store: RecoveryStore,
+        state: Option<Arc<RecoveryState>>,
+        generation: u64,
+        root: std::path::PathBuf,
+        path: pica_workspace::WorkspacePath,
+        cx: &mut Context<Self>,
+    ) {
         let write = Write {
             store,
             state,
@@ -488,7 +573,7 @@ mod tests {
         state.latest.store(2, Ordering::Relaxed);
         write_snapshot(Write {
             store: store.clone(),
-            state: Arc::clone(&state),
+            state: Some(Arc::clone(&state)),
             generation: 1,
             root: session.root().to_path_buf(),
             path: path.clone(),
@@ -498,7 +583,7 @@ mod tests {
         assert!(store.scan().expect("empty").drafts.is_empty());
         write_snapshot(Write {
             store: store.clone(),
-            state: Arc::clone(&state),
+            state: Some(Arc::clone(&state)),
             generation: 2,
             root: session.root().to_path_buf(),
             path: path.clone(),
@@ -513,7 +598,7 @@ mod tests {
         state.latest.store(3, Ordering::Relaxed);
         write_snapshot(Write {
             store: store.clone(),
-            state,
+            state: Some(Arc::clone(&state)),
             generation: 3,
             root: session.root().to_path_buf(),
             path,
@@ -521,5 +606,46 @@ mod tests {
         })
         .expect("cleanup after close");
         assert!(store.scan().expect("cleaned").drafts.is_empty());
+    }
+
+    /// Removing a path the document left (rename, Save As) is not a write
+    /// for its current path, so newer edits of the document cannot cancel it.
+    #[test]
+    fn removing_a_left_path_ignores_newer_generations() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let root = directory.path().join("workspace");
+        std::fs::create_dir(&root).expect("workspace");
+        std::fs::write(root.join("旧🙂.md"), "base\r\n").expect("document");
+        let mut session = WorkspaceSession::open(&root, WorkspaceConfig::default()).expect("open");
+        let path = session.resolve("旧🙂.md").expect("resolve");
+        let document = session.open_document(&path).expect("open document");
+        session
+            .document_mut(document)
+            .expect("document")
+            .commit(
+                None,
+                &Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "改")]),
+                None,
+                Timestamp::from_millis(1),
+            )
+            .expect("edit");
+        let store = RecoveryStore::new(directory.path().join("recovery"));
+        let draft = RecoveryDraft::capture(&session, document, 1)
+            .expect("capture")
+            .expect("dirty");
+        store.save(&draft).expect("save draft");
+
+        let state = Arc::new(RecoveryState::new());
+        state.latest.store(9, Ordering::Relaxed);
+        write_snapshot(Write {
+            store: store.clone(),
+            state: None,
+            generation: 0,
+            root: session.root().to_path_buf(),
+            path,
+            draft: None,
+        })
+        .expect("removal");
+        assert!(store.scan().expect("scan").drafts.is_empty());
     }
 }
