@@ -1,7 +1,7 @@
 //! Current-user local transport and single-instance ownership.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -121,8 +121,8 @@ impl Endpoint {
 pub struct SingleInstance {
     endpoint: Endpoint,
     listener: std::os::unix::net::UnixListener,
+    /// Holds the exclusive `flock` that makes this process the primary.
     lock: File,
-    pid: u32,
 }
 
 /// Unsupported platforms cannot acquire a primary instance.
@@ -132,52 +132,57 @@ pub struct SingleInstance;
 #[cfg(unix)]
 impl SingleInstance {
     /// Acquires the primary role, or returns `Ok(None)` if a live process owns
-    /// it. A dead owner's lock and stale socket are reclaimed. The lock is
-    /// acquired before a socket is ever removed, so a live endpoint is not
-    /// deleted merely because a connection raced its startup.
+    /// it.
+    ///
+    /// Ownership is an exclusive `flock` on the lock file, held until this
+    /// value is dropped. The kernel releases it when the owner exits however
+    /// it exits, so a dead owner's lock needs no reclaiming and two starters
+    /// cannot both win: whoever does not get the lock gets `Ok(None)`. After
+    /// locking, the path must still name the locked file (a closing owner
+    /// unlinks it), otherwise the attempt starts over. Only the owner removes
+    /// a stale socket, so a live endpoint is never deleted by a starter.
     ///
     /// # Errors
     ///
     /// Returns directory-permission, lock, or socket failures.
     pub fn acquire(endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
         prepare_directory(&endpoint.directory)?;
-        for _ in 0..3 {
-            match OpenOptions::new()
+        for _ in 0..16 {
+            let mut lock = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .create_new(true)
-                .open(endpoint.lock_path())
-            {
-                Ok(mut lock) => {
-                    use std::os::unix::fs::PermissionsExt;
-                    lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                    let pid = std::process::id();
-                    write!(lock, "{pid}")?;
-                    lock.sync_all()?;
-                    let socket = endpoint.socket_path();
-                    remove_stale_socket(&socket)?;
-                    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
-                    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-                    listener.set_nonblocking(true)?;
-                    return Ok(Some(Self {
-                        endpoint,
-                        listener,
-                        lock,
-                        pid,
-                    }));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if owner_is_alive(&endpoint.lock_path())? {
-                        return Ok(None);
-                    }
-                    match std::fs::remove_file(endpoint.lock_path()) {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                Err(error) => return Err(error.into()),
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(endpoint.lock_path())?;
+            match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
+                Err(error) => return Err(std::io::Error::from(error).into()),
             }
+            if !names_file(&endpoint.lock_path(), &lock)? {
+                // The previous owner unlinked this file while closing; the
+                // lock must be taken on the file the path names now.
+                continue;
+            }
+            lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            // The pid is informational only; the lock decides ownership.
+            let pid = std::process::id();
+            lock.set_len(0)?;
+            write!(lock, "{pid}")?;
+            lock.sync_all()?;
+            let socket = endpoint.socket_path();
+            remove_stale_socket(&socket)?;
+            let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            return Ok(Some(Self {
+                endpoint,
+                listener,
+                lock,
+            }));
         }
         Err(IpcError::Protocol(
             "single-instance lock kept changing while it was acquired".to_owned(),
@@ -229,15 +234,12 @@ impl SingleInstance {
 #[cfg(unix)]
 impl Drop for SingleInstance {
     fn drop(&mut self) {
-        let mut owned = [0_u8; 32];
-        let is_mine = (&self.lock).seek(SeekFrom::Start(0)).is_ok()
-            && (&self.lock).read(&mut owned).is_ok_and(|count| {
-                std::str::from_utf8(&owned[..count])
-                    .ok()
-                    .and_then(|value| value.parse::<u32>().ok())
-                    == Some(self.pid)
-            });
-        if is_mine {
+        // While the lock is held no successor can have bound the socket, so
+        // the endpoint is still this instance's own; unless someone removed
+        // the lock file from under it, in which case the paths may belong to
+        // a successor and are left alone. The lock file is unlinked before
+        // the lock is released, and a waiting starter re-checks the path.
+        if names_file(&self.endpoint.lock_path(), &self.lock).unwrap_or(false) {
             let _ = remove_stale_socket(&self.endpoint.socket_path());
             let _ = std::fs::remove_file(self.endpoint.lock_path());
         }
@@ -526,39 +528,17 @@ fn prepare_directory(path: &Path) -> Result<(), IpcError> {
     Ok(())
 }
 
+/// Whether `path` currently names the very file `file` has open.
 #[cfg(unix)]
-fn owner_is_alive(path: &Path) -> Result<bool, IpcError> {
-    let mut bytes = Vec::new();
-    let count = File::open(path)?.take(32).read_to_end(&mut bytes)?;
-    if count == 32 {
-        return Err(IpcError::Protocol("invalid instance lock".to_owned()));
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        // A process can die between create and writing its pid. Treat a fresh,
-        // incomplete lock as starting; an old one is safe to reclaim.
-        return Ok(invalid_lock_is_fresh(path));
-    };
-    let Some(pid) = text
-        .parse::<i32>()
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    else {
-        return Ok(invalid_lock_is_fresh(path));
-    };
-    match rustix::process::test_kill_process(pid) {
-        Ok(()) | Err(rustix::io::Errno::PERM) => Ok(true),
-        Err(rustix::io::Errno::SRCH) => Ok(false),
-        Err(error) => Err(std::io::Error::from(error).into()),
-    }
-}
+fn names_file(path: &Path, file: &File) -> Result<bool, IpcError> {
+    use std::os::unix::fs::MetadataExt;
 
-#[cfg(unix)]
-fn invalid_lock_is_fresh(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age < IO_TIMEOUT)
+    let open = file.metadata()?;
+    match std::fs::symlink_metadata(path) {
+        Ok(named) => Ok(named.dev() == open.dev() && named.ino() == open.ino()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(unix)]
@@ -644,6 +624,94 @@ mod tests {
         std::fs::write(endpoint.socket_path(), "not a socket").expect("regular file");
         assert!(SingleInstance::acquire(endpoint.clone()).is_err());
         assert!(endpoint.socket_path().exists());
+    }
+
+    /// Concurrent starters over a dead owner's leftover lock: exactly one
+    /// becomes primary and every other one is told so, never an error (#48).
+    #[test]
+    fn concurrent_starters_over_a_stale_lock_elect_exactly_one_primary() {
+        for _ in 0..200 {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let endpoint = Endpoint::new(dir.path().join("ipc"));
+            prepare_directory(endpoint.directory()).expect("directory");
+            std::fs::write(endpoint.lock_path(), "99999999").expect("stale lock");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let starters: Vec<_> = (0..4)
+                .map(|_| {
+                    let (endpoint, start) = (endpoint.clone(), std::sync::Arc::clone(&start));
+                    std::thread::spawn(move || {
+                        start.wait();
+                        SingleInstance::acquire(endpoint)
+                    })
+                })
+                .collect();
+            let results: Vec<_> = starters
+                .into_iter()
+                .map(|starter| starter.join().expect("starter"))
+                .collect();
+            let primaries = results
+                .iter()
+                .filter(|result| matches!(result, Ok(Some(_))))
+                .count();
+            let secondaries = results
+                .iter()
+                .filter(|result| matches!(result, Ok(None)))
+                .count();
+            assert_eq!((primaries, secondaries), (1, 3));
+        }
+    }
+
+    /// A starter that opened the lock file just before the owner closed must
+    /// not keep a lock on the unlinked file: it retries on the path's file.
+    #[test]
+    fn a_closing_owner_hands_over_to_the_next_starter() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let first = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        // Opened before the owner unlinks the file, like a racing starter.
+        let early = File::open(endpoint.lock_path()).expect("early open");
+        drop(first);
+        assert!(!endpoint.lock_path().exists());
+        rustix::fs::flock(&early, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .expect("the old file is free");
+        let second = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("the path's file is free too");
+        assert!(endpoint.socket_path().exists());
+        assert!(
+            SingleInstance::acquire(endpoint.clone())
+                .expect("third")
+                .is_none()
+        );
+        drop(early);
+        drop(second);
+    }
+
+    /// An instance whose lock file was replaced under it leaves the paths of
+    /// the instance that now owns them alone when it is dropped.
+    #[test]
+    fn dropping_an_ousted_instance_keeps_the_successors_endpoint() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let ousted = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        std::fs::remove_file(endpoint.lock_path()).expect("lock removed by someone");
+        std::fs::remove_file(endpoint.socket_path()).expect("socket removed by someone");
+        let successor = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("successor");
+        drop(ousted);
+        assert!(endpoint.lock_path().exists(), "the successor's lock stays");
+        assert!(
+            endpoint.socket_path().exists(),
+            "the successor's socket stays"
+        );
+        drop(successor);
+        assert!(!endpoint.lock_path().exists());
+        assert!(!endpoint.socket_path().exists());
     }
 
     #[test]
