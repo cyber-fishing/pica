@@ -1,0 +1,628 @@
+_version: 2
+
+menu:
+  app:
+    en: "Pica"
+    zh-CN: "Pica"
+  settings:
+    en: "Settings…"
+    zh-CN: "设置…"
+  quit:
+    en: "Quit Pica"
+    zh-CN: "退出 Pica"
+  file:
+    en: "File"
+    zh-CN: "文件"
+  edit:
+    en: "Edit"
+    zh-CN: "编辑"
+  view:
+    en: "View"
+    zh-CN: "视图"
+  open_folder:
+    en: "Open Folder…"
+    zh-CN: "打开文件夹…"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  save_as:
+    en: "Save As…"
+    zh-CN: "另存为…"
+  rename_entry:
+    en: "Rename File or Folder…"
+    zh-CN: "重命名文件或文件夹…"
+  close_tab:
+    en: "Close Tab"
+    zh-CN: "关闭标签页"
+  find:
+    en: "Find…"
+    zh-CN: "查找…"
+  search_workspace:
+    en: "Search in Workspace…"
+    zh-CN: "在工作区中搜索…"
+  toggle_theme:
+    en: "Toggle Light / Dark Theme"
+    zh-CN: "切换浅色 / 深色主题"
+  toggle_projection:
+    en: "Toggle Live / Source"
+    zh-CN: "切换实时 / 源码"
+  split_right:
+    en: "Split Editor Right"
+    zh-CN: "向右分屏"
+  close_pane:
+    en: "Close Editor Pane"
+    zh-CN: "关闭编辑器窗格"
+  focus_next_pane:
+    en: "Focus Next Pane"
+    zh-CN: "聚焦下一个窗格"
+  previous_tab:
+    en: "Previous Tab"
+    zh-CN: "上一个标签页"
+  next_tab:
+    en: "Next Tab"
+    zh-CN: "下一个标签页"
+
+panels:
+  files:
+    en: "Files"
+    zh-CN: "文件"
+  outline:
+    en: "Outline"
+    zh-CN: "大纲"
+  search:
+    en: "Search"
+    zh-CN: "搜索"
+  agent:
+    en: "Agent"
+    zh-CN: "Agent"
+  problems:
+    en: "Problems"
+    zh-CN: "问题"
+
+files:
+  new_file:
+    en: "+ File"
+    zh-CN: "+ 文件"
+  new_folder:
+    en: "+ Folder"
+    zh-CN: "+ 文件夹"
+  markdown_file:
+    en: "Markdown file"
+    zh-CN: "Markdown 文件"
+  folder:
+    en: "Folder"
+    zh-CN: "文件夹"
+  rename:
+    en: "Rename (F2)"
+    zh-CN: "重命名 (F2)"
+  workspace_root:
+    en: "workspace root"
+    zh-CN: "工作区根目录"
+  new_in:
+    en: "New in %{target}"
+    zh-CN: "在 %{target} 中新建"
+  new_named:
+    en: "New %{kind} in %{target}"
+    zh-CN: "在 %{target} 中新建%{kind}"
+  rename_named:
+    en: "Rename %{name}"
+    zh-CN: "重命名 %{name}"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  confirm:
+    en: "Confirm"
+    zh-CN: "确认"
+  name_placeholder:
+    en: "name.md"
+    zh-CN: "name.md"
+  name_label:
+    en: "Name"
+    zh-CN: "名称"
+  empty_name:
+    en: "Enter a non-empty name."
+    zh-CN: "请输入非空名称。"
+  invalid_name:
+    en: "Names must not be '.' or '..', or contain path separators/control characters."
+    zh-CN: "名称不能是 '.' 或 '..'，也不能包含路径分隔符或控制字符。"
+  missing_stem:
+    en: "Add a file name before the Markdown extension."
+    zh-CN: "请在 Markdown 扩展名前填写文件名。"
+  create_failed:
+    en: "Cannot create %{kind}: %{error}"
+    zh-CN: "无法创建%{kind}：%{error}"
+  rename_failed:
+    en: "Cannot rename %{path}: %{error}"
+    zh-CN: "无法重命名 %{path}：%{error}"
+  open_file:
+    en: "Open a Markdown file from the sidebar."
+    zh-CN: "从侧栏打开一个 Markdown 文件。"
+  open_folder:
+    en: "Open a folder of Markdown notes to start."
+    zh-CN: "打开一个 Markdown 笔记文件夹以开始使用。"
+  open_folder_action:
+    en: "Open Folder…"
+    zh-CN: "打开文件夹…"
+
+search:
+  in_workspace:
+    en: "Search in workspace"
+    zh-CN: "在工作区中搜索"
+  searching:
+    en: "Searching…"
+    zh-CN: "搜索中…"
+  summary:
+    en: "%{hits}%{more} results in %{files} files"
+    zh-CN: "在 %{files} 个文件中有 %{hits}%{more} 个结果"
+
+find:
+  placeholder_find:
+    en: "Find"
+    zh-CN: "查找"
+  placeholder_replace:
+    en: "Replace"
+    zh-CN: "替换"
+  no_results:
+    en: "No results"
+    zh-CN: "无结果"
+  of_total:
+    en: "%{active} of %{total}"
+    zh-CN: "第 %{active} 个，共 %{total} 个"
+  found:
+    en: "%{total} found"
+    zh-CN: "找到 %{total} 个"
+  replace:
+    en: "Replace"
+    zh-CN: "替换"
+  replace_all:
+    en: "All"
+    zh-CN: "全部"
+
+outline:
+  untitled:
+    en: "(untitled)"
+    zh-CN: "（无标题）"
+
+problems:
+  severity_error:
+    en: "Error"
+    zh-CN: "错误"
+  severity_warning:
+    en: "Warning"
+    zh-CN: "警告"
+  severity_info:
+    en: "Info"
+    zh-CN: "提示"
+  no_document:
+    en: "No focused document"
+    zh-CN: "没有获得焦点的文档"
+  none:
+    en: "No problems"
+    zh-CN: "没有问题"
+  count_one:
+    en: "%{count} problem"
+    zh-CN: "%{count} 个问题"
+  count_many:
+    en: "%{count} problems"
+    zh-CN: "%{count} 个问题"
+  rule:
+    en: "Rule: %{code} · %{severity} · bytes %{start}..%{end}"
+    zh-CN: "规则：%{code} · %{severity} · 字节 %{start}..%{end}"
+  fix_all_lints:
+    en: "Fix all lint problems"
+    zh-CN: "修复所有 lint 问题"
+
+review:
+  ready:
+    en: "ready for review"
+    zh-CN: "可以审阅"
+  stale:
+    en: "stale · recreate this change"
+    zh-CN: "已过期 · 请重新创建此更改"
+  file_operation:
+    en: "file operation · rechecked on accept"
+    zh-CN: "文件操作 · 接受时会重新检查"
+  accept:
+    en: "Accept"
+    zh-CN: "接受"
+  reject:
+    en: "Reject"
+    zh-CN: "拒绝"
+  title:
+    en: "Agent review · %{count} pending"
+    zh-CN: "Agent 审阅 · %{count} 个待处理"
+  empty:
+    en: "No Agent changes are waiting for review."
+    zh-CN: "没有等待审阅的 Agent 更改。"
+  at_byte:
+    en: "%{kind} @ byte %{offset}"
+    zh-CN: "%{kind} @ 字节 %{offset}"
+
+status:
+  position:
+    en: "Ln %{line}, Col %{column}"
+    zh-CN: "第 %{line} 行，第 %{column} 列"
+  problems_one:
+    en: "%{count} problem"
+    zh-CN: "%{count} 个问题"
+  problems_many:
+    en: "%{count} problems"
+    zh-CN: "%{count} 个问题"
+  live:
+    en: "Live"
+    zh-CN: "实时"
+  source:
+    en: "Source"
+    zh-CN: "源码"
+
+window:
+  title:
+    en: "Pica"
+    zh-CN: "Pica"
+  title_file:
+    en: "%{dirty}%{name} — %{folder} — Pica"
+    zh-CN: "%{dirty}%{name} — %{folder} — Pica"
+  title_folder:
+    en: "%{folder} — Pica"
+    zh-CN: "%{folder} — Pica"
+  dirty_marker:
+    en: "• "
+    zh-CN: "• "
+
+shell:
+  disk_conflict:
+    en: "%{name} changed on disk. Your unsaved edits were kept."
+    zh-CN: "%{name} 在磁盘上已被修改。你未保存的编辑已保留。"
+  load_disk:
+    en: "Load Disk"
+    zh-CN: "加载磁盘版本"
+  load_disk_failed:
+    en: "Cannot load the disk version: %{error}"
+    zh-CN: "无法加载磁盘版本：%{error}"
+  split:
+    en: "Split"
+    zh-CN: "分屏"
+  keep_editing:
+    en: "Keep Editing"
+    zh-CN: "继续编辑"
+  save_as:
+    en: "Save As…"
+    zh-CN: "另存为…"
+  recovery_notice:
+    en: "Unsaved work from a previous session is available. Restoring never overwrites the file until you save."
+    zh-CN: "有上次会话未保存的工作可以恢复。在保存之前，恢复不会覆盖文件。"
+  restore:
+    en: "Restore"
+    zh-CN: "恢复"
+  discard:
+    en: "Discard"
+    zh-CN: "放弃"
+  open_folder_title:
+    en: "Open Folder"
+    zh-CN: "打开文件夹"
+
+documents:
+  cannot_open:
+    en: "Cannot open %{path}: %{error}"
+    zh-CN: "无法打开 %{path}：%{error}"
+  cannot_split:
+    en: "Cannot split the editor: %{error}"
+    zh-CN: "无法分屏：%{error}"
+  cannot_open_folder:
+    en: "Cannot open the folder: %{error}"
+    zh-CN: "无法打开文件夹：%{error}"
+  save_changes:
+    en: "Save changes to %{name}?"
+    zh-CN: "要保存对 %{name} 的更改吗？"
+  save_changes_detail:
+    en: "Your changes will be lost if you do not save them."
+    zh-CN: "如果不保存，你的更改将会丢失。"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  dont_save:
+    en: "Don't Save"
+    zh-CN: "不保存"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  unsaved:
+    en: "You have unsaved changes"
+    zh-CN: "你有未保存的更改"
+  save_all:
+    en: "Save All"
+    zh-CN: "全部保存"
+  discard:
+    en: "Discard"
+    zh-CN: "放弃"
+
+disk:
+  not_saved_untouched:
+    en: "Not saved: %{error}. The file on disk was left untouched and your edits are kept."
+    zh-CN: "未保存：%{error}。磁盘上的文件未被改动，你的编辑已保留。"
+  not_saved:
+    en: "Not saved: %{error}. Your edits are kept."
+    zh-CN: "未保存：%{error}。你的编辑已保留。"
+  reloaded:
+    en: "%{name} reloaded from disk."
+    zh-CN: "%{name} 已从磁盘重新加载。"
+  cannot_compare:
+    en: "%{name}: cannot compare with the disk: %{error}"
+    zh-CN: "%{name}：无法与磁盘比较：%{error}"
+  loaded_disk:
+    en: "Loaded the disk version; the previous unsaved edits were discarded."
+    zh-CN: "已加载磁盘版本；之前未保存的编辑已丢弃。"
+  saved_as:
+    en: "Saved as %{target}."
+    zh-CN: "已另存为 %{target}。"
+
+recovery:
+  disabled:
+    en: "Crash recovery is disabled: %{error}"
+    zh-CN: "崩溃恢复已停用：%{error}"
+  failed:
+    en: "Crash recovery: %{error}"
+    zh-CN: "崩溃恢复：%{error}"
+  draft_not_updated:
+    en: "Crash draft not updated: %{error}"
+    zh-CN: "崩溃草稿未更新：%{error}"
+  draft_not_queued:
+    en: "Crash draft not queued: %{error}"
+    zh-CN: "崩溃草稿未入队：%{error}"
+  cleanup_not_queued:
+    en: "Crash draft cleanup was not queued: %{error}"
+    zh-CN: "崩溃草稿清理未入队：%{error}"
+  cannot_scan:
+    en: "Cannot scan crash drafts: %{error}"
+    zh-CN: "无法扫描崩溃草稿：%{error}"
+  cannot_restore:
+    en: "Cannot restore draft: %{error}"
+    zh-CN: "无法恢复草稿：%{error}"
+  cannot_discard:
+    en: "Cannot discard draft: %{error}"
+    zh-CN: "无法放弃草稿：%{error}"
+
+links:
+  no_heading:
+    en: "No heading #%{fragment} in this document."
+    zh-CN: "本文档中没有标题 #%{fragment}。"
+  not_opened:
+    en: "Link not opened: %{destination} (%{reason})"
+    zh-CN: "链接未打开：%{destination}（%{reason}）"
+  reason_empty:
+    en: "the link is empty"
+    zh-CN: "链接为空"
+  reason_control:
+    en: "it contains control characters"
+    zh-CN: "包含控制字符"
+  reason_kind:
+    en: "this kind of link is not allowed"
+    zh-CN: "不允许这种链接"
+  reason_network:
+    en: "network paths are not allowed"
+    zh-CN: "不允许网络路径"
+  reason_fragment_utf8:
+    en: "the fragment is not valid UTF-8"
+    zh-CN: "片段不是有效的 UTF-8"
+  reason_query:
+    en: "query strings are not supported"
+    zh-CN: "不支持查询字符串"
+  reason_path_utf8:
+    en: "the path is not valid UTF-8"
+    zh-CN: "路径不是有效的 UTF-8"
+  reason_outside:
+    en: "it points outside the workspace"
+    zh-CN: "指向工作区之外"
+  reason_markdown_only:
+    en: "only Markdown files can be opened"
+    zh-CN: "只能打开 Markdown 文件"
+  reason_hidden:
+    en: "the file is hidden or ignored by the workspace"
+    zh-CN: "文件被隐藏或被工作区忽略"
+  reason_missing:
+    en: "no such file"
+    zh-CN: "文件不存在"
+
+settings:
+  title:
+    en: "Settings"
+    zh-CN: "设置"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  theme:
+    en: "Theme"
+    zh-CN: "主题"
+  light:
+    en: "Light"
+    zh-CN: "浅色"
+  dark:
+    en: "Dark"
+    zh-CN: "深色"
+  language:
+    en: "Language"
+    zh-CN: "语言"
+  language_system:
+    en: "Follow system"
+    zh-CN: "跟随系统"
+  language_english:
+    en: "English"
+    zh-CN: "English"
+  language_chinese:
+    en: "简体中文"
+    zh-CN: "简体中文"
+  body_font_size:
+    en: "Body font size"
+    zh-CN: "正文字号"
+  line_height:
+    en: "Line height"
+    zh-CN: "行高"
+  paragraph_spacing:
+    en: "Paragraph spacing"
+    zh-CN: "段落间距"
+  leaf_spacing:
+    en: "Leaf spacing"
+    zh-CN: "行内间距"
+  letter_spacing:
+    en: "Letter spacing"
+    zh-CN: "字间距"
+  range_px:
+    en: "px, %{min}–%{max}"
+    zh-CN: "像素，%{min}–%{max}"
+  range_multiplier:
+    en: "multiplier, %{min}–%{max}"
+    zh-CN: "倍数，%{min}–%{max}"
+  restore_defaults:
+    en: "Restore defaults"
+    zh-CN: "恢复默认"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  saved:
+    en: "Saved"
+    zh-CN: "已保存"
+  must_be_number:
+    en: "%{name} must be a number, got %{text}"
+    zh-CN: "%{name} 必须是数字，当前为 %{text}"
+
+components:
+  ok:
+    en: "OK"
+    zh-CN: "确定"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  delete:
+    en: "Delete"
+    zh-CN: "删除"
+  rename:
+    en: "Rename"
+    zh-CN: "重命名"
+  create:
+    en: "Create"
+    zh-CN: "创建"
+  select_placeholder:
+    en: "Choose…"
+    zh-CN: "请选择…"
+  required:
+    en: "This field is required."
+    zh-CN: "此字段为必填项。"
+  number_range:
+    en: "Enter a number from %{min} to %{max}."
+    zh-CN: "请输入 %{min} 到 %{max} 之间的数字。"
+
+diagnostics:
+  VMD001:
+    en: "Fenced code block is not closed"
+    zh-CN: "代码围栏未闭合"
+  VMD002:
+    en: "Math block is not closed"
+    zh-CN: "数学公式块未闭合"
+  VMD003:
+    en: "Unmatched inline-code delimiter `%{delimiter}`"
+    zh-CN: "不匹配的行内代码分隔符 `%{delimiter}`"
+  VMD004:
+    en: "Unmatched inline-math delimiter `%{delimiter}`"
+    zh-CN: "不匹配的行内公式分隔符 `%{delimiter}`"
+  VMD005:
+    en: "Frontmatter is not closed"
+    zh-CN: "Frontmatter 未闭合"
+  VMD101:
+    en: "No link definition for `%{label}`"
+    zh-CN: "链接 `%{label}` 没有对应的定义"
+  VMD102:
+    undefined:
+      en: "Footnote `%{id}` is not defined"
+      zh-CN: "脚注 `%{id}` 未定义"
+    unused:
+      en: "Footnote `%{id}` is never referenced"
+      zh-CN: "脚注 `%{id}` 从未被引用"
+  VMD103:
+    link:
+      en: "Duplicate link definition `%{label}`"
+      zh-CN: "重复的链接定义 `%{label}`"
+    footnote:
+      en: "Duplicate footnote definition `%{label}`"
+      zh-CN: "重复的脚注定义 `%{label}`"
+  VMD104:
+    en: "Table row has %{found} cells but the header has %{expected}"
+    zh-CN: "表格行有 %{found} 个单元格，表头有 %{expected} 个"
+  VMD201:
+    en: "Invalid LaTeX: %{error}"
+    zh-CN: "LaTeX 无效：%{error}"
+  VMD202:
+    en: "Invalid Mermaid: %{error}"
+    zh-CN: "Mermaid 无效：%{error}"
+  VMD203:
+    missing:
+      en: "Local target does not exist: %{target}"
+      zh-CN: "本地目标不存在：%{target}"
+    outside:
+      en: "Local target is outside the workspace"
+      zh-CN: "本地目标在工作区之外"
+    percent_encoding:
+      en: "Local target has invalid percent-encoding: %{target}"
+      zh-CN: "本地目标的百分号编码无效：%{target}"
+    uninspectable:
+      en: "Local target cannot be inspected: %{target}"
+      zh-CN: "无法检查本地目标：%{target}"
+    unresolvable:
+      en: "Local target is outside the workspace or unresolvable: %{target}"
+      zh-CN: "本地目标在工作区之外或无法解析：%{target}"
+  VMD204:
+    forbidden_tag:
+      en: "HTML `%{name}` is not allowed"
+      zh-CN: "不允许使用 HTML `%{name}`"
+    event_handler_attribute:
+      en: "Event handler attribute `%{name}` is not allowed"
+      zh-CN: "不允许使用事件处理属性 `%{name}`"
+    forbidden_attribute:
+      en: "Attribute `%{name}` is not allowed"
+      zh-CN: "不允许使用属性 `%{name}`"
+    unsafe_url:
+      en: "Unsafe URL in attribute `%{name}`"
+      zh-CN: "属性 `%{name}` 中的 URL 不安全"
+    unsafe_style:
+      en: "Unsafe inline style"
+      zh-CN: "不安全的行内样式"
+  VML001:
+    en: "Trailing whitespace is not a hard line break"
+    zh-CN: "行尾空白不是硬换行"
+  VML002:
+    en: "List marker %{found} differs from %{expected}"
+    zh-CN: "列表标记 %{found} 与 %{expected} 不一致"
+  VML003:
+    en: "%{actual} consecutive blank lines exceed the limit of %{maximum}"
+    zh-CN: "连续 %{actual} 个空行超过了 %{maximum} 的上限"
+
+fixes:
+  close_fence_at_break:
+    en: "Close the fence before the first blank line"
+    zh-CN: "在第一个空行前闭合围栏"
+  close_fence_at_end:
+    en: "Close the fence at the end of the block"
+    zh-CN: "在块末尾闭合围栏"
+  disable_opening_fence:
+    en: "Remove or escape the opening fence"
+    zh-CN: "删除或转义开头的围栏"
+  pad_table_row:
+    en: "Add the missing cells"
+    zh-CN: "补齐缺少的单元格"
+  remove_trailing_whitespace:
+    en: "Remove trailing whitespace"
+    zh-CN: "删除行尾空白"
+  normalize_list_marker:
+    en: "Use %{expected} for this list"
+    zh-CN: "此列表改用 %{expected}"
+  collapse_blank_lines:
+    en: "Keep at most %{maximum} consecutive blank lines"
+    zh-CN: "最多保留 %{maximum} 个连续空行"
+  escape_inline_delimiter:
+    en: "Escape the unmatched inline delimiter"
+    zh-CN: "转义不匹配的行内分隔符"

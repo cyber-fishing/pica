@@ -41,7 +41,7 @@ impl UiStrings {
             create: "Create".into(),
             select_placeholder: "Choose…".into(),
             required: "This field is required.".into(),
-            number_range: "Enter a number from {min} to {max}.".into(),
+            number_range: "Enter a number from %{min} to %{max}.".into(),
         }
     }
 
@@ -53,7 +53,28 @@ impl UiStrings {
     /// Installs the English table unless a table is already installed.
     pub(super) fn install_default(cx: &mut App) {
         if !cx.has_global::<Self>() {
-            Self::english().install(cx);
+            Self::localized().install(cx);
+        }
+    }
+
+    /// Replaces the installed table with the one for the current language.
+    pub(crate) fn refresh(cx: &mut App) {
+        Self::localized().install(cx);
+    }
+
+    /// The table for the current interface language.
+    #[must_use]
+    pub fn localized() -> Self {
+        Self {
+            ok: crate::i18n::tr("components.ok"),
+            cancel: crate::i18n::tr("components.cancel"),
+            close: crate::i18n::tr("components.close"),
+            delete: crate::i18n::tr("components.delete"),
+            rename: crate::i18n::tr("components.rename"),
+            create: crate::i18n::tr("components.create"),
+            select_placeholder: crate::i18n::tr("components.select_placeholder"),
+            required: crate::i18n::tr("components.required"),
+            number_range: crate::i18n::tr("components.number_range"),
         }
     }
 

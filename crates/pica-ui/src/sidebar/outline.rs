@@ -19,9 +19,6 @@ use crate::model::{ModelEvent, WorkspaceModel};
 use crate::shell::widgets::list_row;
 use crate::theme::Theme;
 
-/// Shown for a heading without text.
-const UNTITLED: &str = "(untitled)";
-
 /// One semantic piece of a heading. Text and math source are derived view
 /// data; the document's Rope remains the only editable text truth.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,16 +88,11 @@ pub fn outline_rows(text: &Rope, syntax: &SyntaxTree) -> Vec<OutlineRow> {
             })
             .unwrap_or_default();
         let empty = item.title.trim().is_empty();
-        let title = if empty {
-            UNTITLED.to_owned()
-        } else {
-            item.title.clone()
-        };
+        let title = item.title.clone();
+        // An empty heading keeps no parts; the view draws the placeholder so
+        // it follows the interface language.
         let parts = if empty {
-            vec![OutlinePart::Text {
-                text: UNTITLED.to_owned(),
-                style: RunStyle::empty(),
-            }]
+            Vec::new()
         } else {
             inline_parts(text, &runs)
         };
@@ -315,6 +307,15 @@ fn formula_part(
 }
 
 fn render_title(row: &OutlineRow, theme: &Theme, math: &MathStore, scale: f32) -> AnyElement {
+    if row.parts.is_empty() {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(theme.text_muted)
+            .child(crate::i18n::tr("outline.untitled"))
+            .into_any_element();
+    }
     let last = row.parts.len().saturating_sub(1);
     let parts = row
         .parts
@@ -392,14 +393,11 @@ mod tests {
             .iter()
             .map(|row| (row.level, row.title.as_str(), row.target.get()))
             .collect();
-        assert_eq!(
-            summary,
-            [(1, "One", 2), (2, "二级 😀", 16), (3, UNTITLED, 32)]
+        assert_eq!(summary, [(1, "One", 2), (2, "二级 😀", 16), (3, "", 32)]);
+        assert!(
+            rows[2].parts.is_empty(),
+            "an empty heading has no parts; the placeholder is drawn by the view"
         );
-        assert!(rows[2].parts.iter().any(|part| matches!(
-            part,
-            OutlinePart::Text { text, .. } if text == UNTITLED
-        )));
     }
 
     #[test]

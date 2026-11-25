@@ -18,12 +18,18 @@ pub(crate) struct DiskConflict {
 
 /// The notice shown when a document could not be saved.
 fn save_notice(error: &WorkspaceError) -> String {
-    match error {
-        WorkspaceError::DiskChanged { .. } => format!(
-            "Not saved: {error}. The file on disk was left untouched and your edits are kept."
-        ),
-        _ => format!("Not saved: {error}. Your edits are kept."),
-    }
+    let detail = error.to_string();
+    let key = if matches!(error, WorkspaceError::DiskChanged { .. }) {
+        "disk.not_saved_untouched"
+    } else {
+        "disk.not_saved"
+    };
+    crate::i18n::text(
+        key,
+        &[("error".to_owned(), detail.clone())],
+        &format!("Not saved: {detail}. Your edits are kept."),
+    )
+    .to_string()
 }
 
 /// What comparing one open document with its file found.
@@ -60,7 +66,12 @@ impl WorkbenchView {
                 }
                 Reconciled::Reloaded => {
                     self.disk_conflicts.remove(&doc);
-                    format!("{name} reloaded from disk.")
+                    crate::i18n::text(
+                        "disk.reloaded",
+                        &[("name".to_owned(), name.clone())],
+                        &format!("{name} reloaded from disk."),
+                    )
+                    .to_string()
                 }
                 Reconciled::Conflict => {
                     if !self.mark_conflict(doc, &name, cx) {
@@ -70,7 +81,15 @@ impl WorkbenchView {
                 }
                 Reconciled::Failed(error) => {
                     self.disk_conflicts.remove(&doc);
-                    format!("{name}: cannot compare with the disk: {error}")
+                    crate::i18n::text(
+                        "disk.cannot_compare",
+                        &[
+                            ("name".to_owned(), name.clone()),
+                            ("error".to_owned(), error.to_string()),
+                        ],
+                        &format!("{name}: cannot compare with the disk: {error}"),
+                    )
+                    .to_string()
                 }
             };
             notices.push(notice);
@@ -310,10 +329,7 @@ impl WorkbenchView {
                 if was_dirty && let Some((root, path)) = identity {
                     self.clear_recovery_path(doc, root, path, cx);
                 }
-                self.report(
-                    "Loaded the disk version; the previous unsaved edits were discarded.",
-                    cx,
-                );
+                self.report(crate::i18n::tr("disk.loaded_disk"), cx);
                 Ok(new)
             }
             Err(error) => {
@@ -342,7 +358,14 @@ impl WorkbenchView {
             };
             this.update_in(cx, |this, _, cx| {
                 if let Err(error) = this.save_as_path(doc, &path, cx) {
-                    this.report(format!("Not saved: {error}. Your edits are kept."), cx);
+                    this.report(
+                        crate::i18n::text(
+                            "disk.not_saved",
+                            &[("error".to_owned(), error.to_string())],
+                            &format!("Not saved: {error}. Your edits are kept."),
+                        ),
+                        cx,
+                    );
                 }
             })
             .ok();
@@ -391,7 +414,14 @@ impl WorkbenchView {
         self.disk_conflicts.remove(&doc);
         self.clear_recovery_path(doc, root, old_path, cx);
         files.update(cx, |files, cx| files.refresh(cx));
-        self.report(format!("Saved as {target}."), cx);
+        self.report(
+            crate::i18n::text(
+                "disk.saved_as",
+                &[("target".to_owned(), target.to_string())],
+                &format!("Saved as {target}."),
+            ),
+            cx,
+        );
         Ok(())
     }
 

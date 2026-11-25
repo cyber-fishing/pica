@@ -36,7 +36,17 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = self.open_file(path, selection, window, cx) {
-            self.report(format!("Cannot open {path}: {error}"), cx);
+            self.report(
+                crate::i18n::text(
+                    "documents.cannot_open",
+                    &[
+                        ("path".to_owned(), path.to_string()),
+                        ("error".to_owned(), error.to_string()),
+                    ],
+                    &format!("Cannot open {path}: {error}"),
+                ),
+                cx,
+            );
         }
     }
 
@@ -297,7 +307,14 @@ impl WorkbenchView {
                 open.panes.remove(pane);
                 open.active_pane = pane.saturating_sub(1);
             }
-            self.report(format!("Cannot split the editor: {error}"), cx);
+            self.report(
+                crate::i18n::text(
+                    "documents.cannot_split",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Cannot split the editor: {error}"),
+                ),
+                cx,
+            );
             return;
         }
         self.activate_in_pane(pane, doc, window, cx);
@@ -494,11 +511,20 @@ impl WorkbenchView {
             self.close_tab_now(doc, window, cx);
             return;
         };
+        let title = crate::i18n::text(
+            "documents.save_changes",
+            &[("name".to_owned(), name.clone())],
+            &format!("Save changes to {name}?"),
+        );
+        let detail = crate::i18n::tr("documents.save_changes_detail");
+        let save = crate::i18n::tr("documents.save").to_string();
+        let dont_save = crate::i18n::tr("documents.dont_save").to_string();
+        let cancel = crate::i18n::tr("documents.cancel").to_string();
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Save changes to {name}?"),
-            Some("Your changes will be lost if you do not save them."),
-            &["Save", "Don't Save", "Cancel"],
+            &title,
+            Some(&detail),
+            &[save.as_str(), dont_save.as_str(), cancel.as_str()],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -570,11 +596,15 @@ impl WorkbenchView {
             .collect::<Vec<_>>()
             .join(", ");
         let documents: Vec<DocumentId> = dirty.into_iter().map(|(doc, _)| doc).collect();
+        let title = crate::i18n::tr("documents.unsaved");
+        let save_all = crate::i18n::tr("documents.save_all").to_string();
+        let discard = crate::i18n::tr("documents.discard").to_string();
+        let cancel = crate::i18n::tr("documents.cancel").to_string();
         let answer = window.prompt(
             PromptLevel::Warning,
-            "You have unsaved changes",
+            &title,
             Some(&names),
-            &["Save All", "Discard", "Cancel"],
+            &[save_all.as_str(), discard.as_str(), cancel.as_str()],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -713,11 +743,15 @@ impl WorkbenchView {
             return;
         }
         let names: Vec<String> = dirty.into_iter().map(|(_, name)| name).collect();
+        let title = crate::i18n::tr("documents.unsaved");
+        let save_all = crate::i18n::tr("documents.save_all").to_string();
+        let discard = crate::i18n::tr("documents.discard").to_string();
+        let cancel = crate::i18n::tr("documents.cancel").to_string();
         let answer = window.prompt(
             PromptLevel::Warning,
-            "You have unsaved changes",
+            &title,
             Some(&names.join(", ")),
-            &["Save All", "Discard", "Cancel"],
+            &[save_all.as_str(), discard.as_str(), cancel.as_str()],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -764,7 +798,7 @@ impl WorkbenchView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open Folder".into()),
+            prompt: Some(crate::i18n::tr("shell.open_folder_title")),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -779,7 +813,14 @@ impl WorkbenchView {
                     cx,
                     Box::new(move |this, window, cx| {
                         if let Err(error) = this.open_folder(&root, window, cx) {
-                            this.report(format!("Cannot open the folder: {error}"), cx);
+                            this.report(
+                                crate::i18n::text(
+                                    "documents.cannot_open_folder",
+                                    &[("error".to_owned(), error.to_string())],
+                                    &format!("Cannot open the folder: {error}"),
+                                ),
+                                cx,
+                            );
                         }
                     }),
                 );

@@ -335,6 +335,7 @@ fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Optio
         Err(TargetPathError::InvalidEncoding) => {
             return Some(resource_diagnostic(
                 target,
+                "percent_encoding",
                 format!(
                     "Local target has invalid percent-encoding: {}",
                     target.destination
@@ -344,6 +345,7 @@ fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Optio
         Err(TargetPathError::OutsideWorkspace) => {
             return Some(resource_diagnostic(
                 target,
+                "outside",
                 "Local target is outside the workspace",
             ));
         }
@@ -354,16 +356,19 @@ fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Optio
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Some(resource_diagnostic(
                     target,
+                    "missing",
                     format!("Local target does not exist: {}", target.destination),
                 ))
             }
             Err(error) => Some(resource_diagnostic(
                 target,
+                "uninspectable",
                 format!("Local target cannot be inspected: {error}"),
             )),
         },
         Err(_) => Some(resource_diagnostic(
             target,
+            "unresolvable",
             format!(
                 "Local target is outside the workspace or unresolvable: {}",
                 target.destination
@@ -391,12 +396,19 @@ fn percent_decode(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn resource_diagnostic(target: &Target, message: impl Into<String>) -> Diagnostic {
+fn resource_diagnostic(
+    target: &Target,
+    issue: &'static str,
+    message: impl Into<String>,
+) -> Diagnostic {
     Diagnostic::new(
         DiagnosticCode::Vmd203,
         target.span.clone(),
         target.owning.clone(),
-        vec![("target".to_owned(), target.destination.clone())],
+        vec![
+            ("target".to_owned(), target.destination.clone()),
+            ("issue".to_owned(), issue.to_owned()),
+        ],
         message,
     )
 }

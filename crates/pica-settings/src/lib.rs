@@ -7,9 +7,10 @@ mod model;
 mod store;
 
 pub use model::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
-    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, PARAGRAPH_SPACING_MAX,
-    PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, Settings, ThemeSetting, TypographySettings,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
+    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
+    PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, Settings, ThemeSetting,
+    TypographySettings,
 };
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,

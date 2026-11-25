@@ -396,11 +396,11 @@ impl ProblemsPanel {
     }
 }
 
-fn severity_label(severity: DiagnosticSeverity) -> &'static str {
+fn severity_label(severity: DiagnosticSeverity) -> gpui::SharedString {
     match severity {
-        DiagnosticSeverity::Error => "Error",
-        DiagnosticSeverity::Warning => "Warning",
-        DiagnosticSeverity::Info => "Info",
+        DiagnosticSeverity::Error => crate::i18n::tr("problems.severity_error"),
+        DiagnosticSeverity::Warning => crate::i18n::tr("problems.severity_warning"),
+        DiagnosticSeverity::Info => crate::i18n::tr("problems.severity_info"),
     }
 }
 
@@ -409,11 +409,19 @@ impl Render for ProblemsPanel {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let summary = match (&self.doc, self.rows.len()) {
-            (None, _) => "No focused document".to_owned(),
-            (Some(_), 0) => "No problems".to_owned(),
-            (Some(_), count) => format!(
-                "{count} {}",
-                if count == 1 { "problem" } else { "problems" }
+            (None, _) => crate::i18n::tr("problems.no_document"),
+            (Some(_), 0) => crate::i18n::tr("problems.none"),
+            (Some(_), count) => crate::i18n::text(
+                if count == 1 {
+                    "problems.count_one"
+                } else {
+                    "problems.count_many"
+                },
+                &[("count".to_owned(), count.to_string())],
+                &format!(
+                    "{count} {}",
+                    if count == 1 { "problem" } else { "problems" }
+                ),
             ),
         };
         let has_lint_fixes = self
@@ -428,56 +436,54 @@ impl Render for ProblemsPanel {
                 DiagnosticSeverity::Warning => theme.callout_warning,
                 DiagnosticSeverity::Info => theme.link,
             };
-            let mut item = div()
-                .flex()
-                .flex_col()
-                .border_b_1()
-                .border_color(shell.border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .min_h(px(shell.row_height))
-                        .px(px(shell.panel_padding))
-                        .gap(px(shell.gap))
-                        .child(
-                            div()
-                                .id(("problem-expand", index))
-                                .cursor(gpui::CursorStyle::PointingHand)
-                                .child(if expanded { "▾" } else { "▸" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_row(index, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(("problem-jump", index))
-                                .flex_1()
-                                .min_w_0()
-                                .cursor(gpui::CursorStyle::PointingHand)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.click_row(index, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap(px(shell.gap))
-                                        .child(
-                                            div()
-                                                .text_color(severity_color)
-                                                .child(diagnostic.code.as_str()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .truncate()
-                                                .child(diagnostic.fallback_message.clone()),
-                                        ),
-                                ),
-                        ),
-                );
+            let mut item =
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_b_1()
+                    .border_color(shell.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .min_h(px(shell.row_height))
+                            .px(px(shell.panel_padding))
+                            .gap(px(shell.gap))
+                            .child(
+                                div()
+                                    .id(("problem-expand", index))
+                                    .cursor(gpui::CursorStyle::PointingHand)
+                                    .child(if expanded { "▾" } else { "▸" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_row(index, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("problem-jump", index))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor(gpui::CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.click_row(index, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(shell.gap))
+                                            .child(
+                                                div()
+                                                    .text_color(severity_color)
+                                                    .child(diagnostic.code.as_str()),
+                                            )
+                                            .child(div().flex_1().truncate().child(
+                                                crate::i18n::diagnostic_message(diagnostic),
+                                            )),
+                                    ),
+                            ),
+                    );
             if expanded {
                 let args = diagnostic
                     .args
@@ -491,13 +497,25 @@ impl Render for ProblemsPanel {
                         .flex_col()
                         .gap(px(shell.gap))
                         .text_color(theme.text_muted)
-                        .child(diagnostic.fallback_message.clone())
-                        .child(format!(
-                            "Rule: {} · {} · bytes {}..{}",
-                            diagnostic.code.as_str(),
-                            severity_label(diagnostic.severity),
-                            diagnostic.span.start.get(),
-                            diagnostic.span.end.get()
+                        .child(crate::i18n::diagnostic_message(diagnostic))
+                        .child(crate::i18n::text(
+                            "problems.rule",
+                            &[
+                                ("code".to_owned(), diagnostic.code.as_str().to_owned()),
+                                (
+                                    "severity".to_owned(),
+                                    severity_label(diagnostic.severity).to_string(),
+                                ),
+                                ("start".to_owned(), diagnostic.span.start.get().to_string()),
+                                ("end".to_owned(), diagnostic.span.end.get().to_string()),
+                            ],
+                            &format!(
+                                "Rule: {} · {} · bytes {}..{}",
+                                diagnostic.code.as_str(),
+                                severity_label(diagnostic.severity),
+                                diagnostic.span.start.get(),
+                                diagnostic.span.end.get()
+                            ),
                         ))
                         .children(args)
                         .children(diagnostic.fixes.iter().enumerate().map(
@@ -505,7 +523,7 @@ impl Render for ProblemsPanel {
                                 let id = gpui::ElementId::from(("quickfix", index));
                                 toggle(
                                     (id, action_index.to_string()),
-                                    action.fallback_title.clone(),
+                                    crate::i18n::fix_title(diagnostic, action),
                                     action.is_preferred,
                                     &theme,
                                 )
@@ -531,11 +549,15 @@ impl Render for ProblemsPanel {
                     .text_color(theme.text_muted)
                     .child(summary)
                     .children(has_lint_fixes.then(|| {
-                        toggle("fix-all-lints", "Fix all lint problems", false, &theme).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let _ = this.apply_lint_fixes(cx);
-                            }),
+                        toggle(
+                            "fix-all-lints",
+                            crate::i18n::tr("problems.fix_all_lints"),
+                            false,
+                            &theme,
                         )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.apply_lint_fixes(cx);
+                        }))
                     })),
             )
             .children(self.error.clone().map(|error| {

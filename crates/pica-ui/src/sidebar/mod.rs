@@ -1,5 +1,7 @@
 //! The sidebar panels: Files, Outline, Search and Problems.
 
+use gpui::SharedString;
+
 pub mod files;
 pub mod outline;
 pub mod problems;
@@ -38,15 +40,16 @@ impl SidebarPanel {
         Self::Problems,
     ];
 
-    /// The switcher label.
+    /// The switcher label in the current interface language.
     #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Files => "Files",
-            Self::Outline => "Outline",
-            Self::Search => "Search",
-            Self::Review => "Agent",
-            Self::Problems => "Problems",
-        }
+    pub fn label(self) -> SharedString {
+        let key = match self {
+            Self::Files => "panels.files",
+            Self::Outline => "panels.outline",
+            Self::Search => "panels.search",
+            Self::Review => "panels.agent",
+            Self::Problems => "panels.problems",
+        };
+        crate::i18n::tr(key)
     }
 }

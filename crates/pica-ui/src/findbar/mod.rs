@@ -12,6 +12,7 @@ use pica_workspace::DocumentId;
 
 use crate::components::{TextInput, TextInputEvent};
 use crate::editor::EditorView;
+use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 
 /// What the find bar announces.
@@ -45,13 +46,13 @@ impl FindBar {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Find", window, cx)
-                .aria_label("Find")
+                .placeholder(i18n::tr("find.placeholder_find"), window, cx)
+                .aria_label(i18n::tr("find.placeholder_find"))
         });
         let replacement = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Replace", window, cx)
-                .aria_label("Replace")
+                .placeholder(i18n::tr("find.placeholder_replace"), window, cx)
+                .aria_label(i18n::tr("find.placeholder_replace"))
         });
         let on_query = cx.subscribe(&query, |this, _, event: &TextInputEvent, cx| match event {
             TextInputEvent::Changed => this.search(true, cx),
@@ -68,6 +69,9 @@ impl FindBar {
                     TextInputEvent::Changed => {}
                 },
             );
+        let on_locale = cx.observe_global_in::<Locale>(window, |this, window, cx| {
+            this.refresh_translations(window, cx);
+        });
         Self {
             model,
             target: None,
@@ -75,8 +79,23 @@ impl FindBar {
             replacement,
             options: FindOptions::default(),
             error: None,
-            _subscriptions: vec![on_query, on_replace],
+            _subscriptions: vec![on_query, on_replace, on_locale],
         }
+    }
+
+    /// Re-resolves the placeholders after a language change; the fields keep
+    /// their text and caret.
+    fn refresh_translations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = i18n::tr("find.placeholder_find");
+        self.query.update(cx, |field, cx| {
+            field.set_placeholder(query.clone(), window, cx);
+            field.set_aria_label(query, cx);
+        });
+        let replace = i18n::tr("find.placeholder_replace");
+        self.replacement.update(cx, |field, cx| {
+            field.set_placeholder(replace.clone(), window, cx);
+            field.set_aria_label(replace, cx);
+        });
     }
 
     /// The query field.

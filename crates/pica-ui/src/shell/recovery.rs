@@ -147,7 +147,14 @@ impl WorkbenchView {
                 self.recovery_writer = Some(writer);
                 self.recovery = Some(store);
             }
-            Err(error) => self.report(format!("Crash recovery is disabled: {error}"), cx),
+            Err(error) => self.report(
+                crate::i18n::text(
+                    "recovery.disabled",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Crash recovery is disabled: {error}"),
+                ),
+                cx,
+            ),
         }
     }
 
@@ -180,7 +187,14 @@ impl WorkbenchView {
             .as_ref()
             .map_or_else(Vec::new, |writer| writer.take_errors());
         for error in errors {
-            self.report(format!("Crash recovery: {error}"), cx);
+            self.report(
+                crate::i18n::text(
+                    "recovery.failed",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Crash recovery: {error}"),
+                ),
+                cx,
+            );
         }
     }
     /// Valid recovery drafts offered for the current workspace, oldest first.
@@ -243,7 +257,14 @@ impl WorkbenchView {
             Ok(Some(value)) => value,
             Ok(None) => return,
             Err(error) => {
-                self.report(format!("Crash draft not updated: {error}"), cx);
+                self.report(
+                    crate::i18n::text(
+                        "recovery.draft_not_updated",
+                        &[("error".to_owned(), error.to_string())],
+                        &format!("Crash draft not updated: {error}"),
+                    ),
+                    cx,
+                );
                 return;
             }
         };
@@ -258,7 +279,14 @@ impl WorkbenchView {
         if let Some(writer) = &self.recovery_writer
             && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
-            self.report(format!("Crash draft not queued: {error}"), cx);
+            self.report(
+                crate::i18n::text(
+                    "recovery.draft_not_queued",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Crash draft not queued: {error}"),
+                ),
+                cx,
+            );
         }
     }
 
@@ -287,7 +315,14 @@ impl WorkbenchView {
         if let Some(writer) = &self.recovery_writer
             && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
-            self.report(format!("Crash draft cleanup was not queued: {error}"), cx);
+            self.report(
+                crate::i18n::text(
+                    "recovery.cleanup_not_queued",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Crash draft cleanup was not queued: {error}"),
+                ),
+                cx,
+            );
         }
     }
 
@@ -331,7 +366,14 @@ impl WorkbenchView {
                         }
                         cx.notify();
                     }
-                    Err(error) => this.report(format!("Cannot scan crash drafts: {error}"), cx),
+                    Err(error) => this.report(
+                        crate::i18n::text(
+                            "recovery.cannot_scan",
+                            &[("error".to_owned(), error.to_string())],
+                            &format!("Cannot scan crash drafts: {error}"),
+                        ),
+                        cx,
+                    ),
                 }
             })
             .ok();
