@@ -9,7 +9,7 @@ use std::fs;
 
 use common::{path, workspace, write};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
-use pica_workspace::{DocumentId, WorkspaceSession};
+use pica_workspace::{DocumentId, WorkspaceError, WorkspaceSession};
 
 const ORIGINAL: &[u8] = b"\xEF\xBB\xBF# \xE6\xA0\x87\xE9\xA2\x98 \xF0\x9F\x99\x82\r\nline two \xE6\xAE\xB5\xE8\x90\xBD\r\nthird \xF0\x9F\x8E\x89\r\n";
 
@@ -182,4 +182,136 @@ fn explicit_disk_reload_discards_dirty_memory_without_writing() {
         external.as_bytes()
     );
     assert_ne!(edited, fs::read(ws.root().join("x.md")).unwrap());
+}
+
+/// Opens `x.md` (CRLF, CJK, emoji), leaves an unsaved edit and returns the
+/// edited text.
+#[cfg(unix)]
+fn open_dirty(ws: &mut WorkspaceSession, name: &str) -> (DocumentId, String) {
+    write(ws.root(), name, ORIGINAL);
+    let id = ws.open_document(&path(ws, name)).unwrap();
+    edit_line_two(ws, id);
+    (id, ws.document(id).unwrap().text().to_string())
+}
+
+/// A refused Load Disk left the document, its unsaved text and the registry
+/// exactly as they were.
+#[cfg(unix)]
+fn assert_untouched(ws: &WorkspaceSession, id: DocumentId, edited: &str) {
+    let document = ws.document(id).expect("the original session is still open");
+    assert!(document.is_dirty());
+    assert_eq!(document.text().to_string(), edited);
+    let open: Vec<DocumentId> = ws.open_documents().map(|(open, _)| open).collect();
+    assert_eq!(open, [id], "no document was inserted or removed");
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_reload_refuses_a_file_replaced_by_a_link_leaving_the_workspace() {
+    let (_dir, mut ws) = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.md"), "TOP SECRET 机密🙂\r\n").unwrap();
+    let (id, edited) = open_dirty(&mut ws, "x.md");
+    fs::remove_file(ws.root().join("x.md")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.md"), ws.root().join("x.md")).unwrap();
+
+    assert!(matches!(
+        ws.reload_document_from_disk(id),
+        Err(WorkspaceError::OutsideWorkspace { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+    assert!(matches!(
+        ws.reconcile_with_disk(id),
+        Err(WorkspaceError::OutsideWorkspace { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_reload_refuses_a_directory_replaced_by_a_link_leaving_the_workspace() {
+    let (_dir, mut ws) = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("x.md"), "TOP SECRET 机密🙂\n").unwrap();
+    let (id, edited) = open_dirty(&mut ws, "sub/x.md");
+    fs::remove_dir_all(ws.root().join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), ws.root().join("sub")).unwrap();
+
+    assert!(matches!(
+        ws.reload_document_from_disk(id),
+        Err(WorkspaceError::OutsideWorkspace { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_reload_refuses_a_file_replaced_by_a_directory() {
+    let (_dir, mut ws) = workspace();
+    let (id, edited) = open_dirty(&mut ws, "x.md");
+    fs::remove_file(ws.root().join("x.md")).unwrap();
+    fs::create_dir(ws.root().join("x.md")).unwrap();
+
+    assert!(matches!(
+        ws.reload_document_from_disk(id),
+        Err(WorkspaceError::NotAFile { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+    assert!(matches!(
+        ws.reconcile_with_disk(id),
+        Err(WorkspaceError::NotAFile { .. })
+    ));
+    assert!(matches!(
+        ws.save_document(id),
+        Err(WorkspaceError::NotAFile { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+    assert!(ws.root().join("x.md").is_dir(), "nothing was written");
+}
+
+/// A socket cannot even be opened for reading, so `NotAFile` (rather than an
+/// I/O error) shows the entry is refused before it is opened, the check that
+/// also keeps a FIFO from blocking the read.
+#[cfg(unix)]
+#[test]
+fn disk_reload_refuses_a_file_replaced_by_a_special_file() {
+    let (_dir, mut ws) = workspace();
+    let (id, edited) = open_dirty(&mut ws, "x.md");
+    fs::remove_file(ws.root().join("x.md")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(ws.root().join("x.md")).unwrap();
+
+    assert!(matches!(
+        ws.reload_document_from_disk(id),
+        Err(WorkspaceError::NotAFile { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+    assert!(matches!(
+        ws.reconcile_with_disk(id),
+        Err(WorkspaceError::NotAFile { .. })
+    ));
+    assert_untouched(&ws, id, &edited);
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_reload_follows_a_link_that_stays_inside_the_workspace() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "real/x.md", ORIGINAL);
+    std::os::unix::fs::symlink(ws.root().join("real/x.md"), ws.root().join("link.md")).unwrap();
+    let id = ws.open_document(&path(&ws, "link.md")).unwrap();
+    edit_line_two(&mut ws, id);
+    let external = "外部\r\n🙂 emoji\r\n";
+    write(ws.root(), "real/x.md", external);
+
+    let fresh = ws.reload_document_from_disk(id).unwrap();
+    assert!(ws.document(id).is_none());
+    assert_eq!(ws.document(fresh).unwrap().text().to_string(), external);
+    assert!(!ws.document(fresh).unwrap().is_dirty());
+    assert_eq!(ws.document_path(fresh).unwrap().as_str(), "link.md");
+    assert!(
+        fs::symlink_metadata(ws.root().join("link.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }

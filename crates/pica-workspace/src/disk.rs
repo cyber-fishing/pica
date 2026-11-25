@@ -64,12 +64,31 @@ impl Fingerprint {
     }
 }
 
-/// Reads `path` and the metadata of the very file that was read.
-pub(crate) fn read_with_metadata(path: &Path) -> std::io::Result<(Vec<u8>, Metadata)> {
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
+/// Reads the regular file at `path` and returns the metadata of the very file
+/// that was read. `shown` is only used in error values.
+///
+/// Anything but a regular file (a directory, FIFO, socket or device) is
+/// refused as [`WorkspaceError::NotAFile`]: once before opening, so a FIFO
+/// swapped in cannot block the read, and again on the opened handle, in case
+/// the entry was swapped in between.
+pub(crate) fn read_regular(
+    path: &Path,
+    shown: &Path,
+) -> Result<(Vec<u8>, Metadata), WorkspaceError> {
+    let io = |error: std::io::Error| WorkspaceError::from_io(shown, error);
+    let not_a_file = || WorkspaceError::NotAFile {
+        path: shown.to_path_buf(),
+    };
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_a_file());
+    }
+    let mut file = File::open(path).map_err(io)?;
+    let metadata = file.metadata().map_err(io)?;
+    if !metadata.is_file() {
+        return Err(not_a_file());
+    }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes).map_err(io)?;
     Ok((bytes, metadata))
 }
 
@@ -113,8 +132,9 @@ impl WorkspaceSession {
     ///
     /// Returns [`WorkspaceError::UnknownDocument`], [`WorkspaceError::NotFound`]
     /// (the file is gone), [`WorkspaceError::OutsideWorkspace`],
-    /// [`WorkspaceError::Decode`] (the new content is not UTF-8) or
-    /// [`WorkspaceError::Io`].
+    /// [`WorkspaceError::NotAFile`] (the file was replaced by a directory or
+    /// a special file), [`WorkspaceError::Decode`] (the new content is not
+    /// UTF-8) or [`WorkspaceError::Io`].
     pub fn reconcile_with_disk(&mut self, id: DocumentId) -> Result<DiskState, WorkspaceError> {
         let Probe::Changed {
             bytes,
@@ -161,7 +181,8 @@ impl WorkspaceSession {
     /// [`WorkspaceError::DiskChanged`] (the file differs from the fingerprint
     /// or is gone), [`WorkspaceError::OutsideWorkspace`] (the file or its
     /// directory was replaced by a link leaving the workspace),
-    /// [`WorkspaceError::ReadOnly`] or [`WorkspaceError::Io`].
+    /// [`WorkspaceError::NotAFile`] (the file was replaced by a directory or a
+    /// special file), [`WorkspaceError::ReadOnly`] or [`WorkspaceError::Io`].
     pub fn save_document(&mut self, id: DocumentId) -> Result<(), WorkspaceError> {
         match self.probe(id) {
             Ok(Probe::Same) => {}
@@ -262,10 +283,17 @@ impl WorkspaceSession {
     /// Explicitly loads the current disk bytes after the user chooses to discard
     /// a dirty in-memory version. This never writes and returns a fresh id.
     ///
+    /// The file is re-validated first, like a save or a reconcile: its live
+    /// location must still be inside the workspace and a regular file.
+    ///
     /// # Errors
     ///
-    /// Returns missing-file, decode, sandbox and I/O failures. The existing
-    /// session remains untouched on failure.
+    /// Returns [`WorkspaceError::UnknownDocument`], [`WorkspaceError::NotFound`]
+    /// (the file is gone), [`WorkspaceError::OutsideWorkspace`] (the file or
+    /// its directory was replaced by a link leaving the workspace),
+    /// [`WorkspaceError::NotAFile`] (the file was replaced by a directory or a
+    /// special file), [`WorkspaceError::Decode`] or [`WorkspaceError::Io`].
+    /// The existing session remains untouched on failure.
     pub fn reload_document_from_disk(
         &mut self,
         id: DocumentId,
@@ -275,8 +303,8 @@ impl WorkspaceSession {
             .get(id)
             .ok_or(WorkspaceError::UnknownDocument(id))?;
         let (path, canonical) = (open.path.clone(), open.canonical.clone());
-        let (bytes, metadata) = read_with_metadata(&canonical)
-            .map_err(|error| WorkspaceError::from_io(shown(&path), error))?;
+        let target = sandbox::save_target(&self.root, &canonical)?;
+        let (bytes, metadata) = read_regular(&target, &shown(&path))?;
         let session = pica_editor::DocumentSession::from_bytes(&bytes, self.config().dialect)
             .map_err(|source| WorkspaceError::Decode {
                 path: shown(&path),
@@ -301,12 +329,12 @@ impl WorkspaceSession {
             .get(id)
             .ok_or(WorkspaceError::UnknownDocument(id))?;
         let target = sandbox::save_target(&self.root, &open.canonical)?;
-        let io = |error| WorkspaceError::from_io(shown(&open.path), error);
-        let metadata = std::fs::metadata(&target).map_err(io)?;
-        if open.fingerprint.matches_stat(&metadata) {
+        let metadata = std::fs::metadata(&target)
+            .map_err(|error| WorkspaceError::from_io(shown(&open.path), error))?;
+        if metadata.is_file() && open.fingerprint.matches_stat(&metadata) {
             return Ok(Probe::Same);
         }
-        let (bytes, metadata) = read_with_metadata(&target).map_err(io)?;
+        let (bytes, metadata) = read_regular(&target, &shown(&open.path))?;
         let fingerprint = Fingerprint::of(&bytes, Some(&metadata));
         if open.fingerprint.same_content(&fingerprint) {
             if let Some(open) = self.registry.get_mut(id) {
