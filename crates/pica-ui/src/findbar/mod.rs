@@ -10,9 +10,9 @@ use pica_buffer::{Revision, Rope, Selection, SelectionSet, Timestamp, Transactio
 use pica_editor::{FindOptions, FindState, PaneId};
 use pica_workspace::DocumentId;
 
+use crate::components::{TextInput, TextInputEvent};
 use crate::editor::EditorView;
 use crate::model::WorkspaceModel;
-use crate::shell::text_field::{TextField, TextFieldEvent};
 
 /// What the find bar announces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +31,8 @@ struct Target {
 pub struct FindBar {
     model: Entity<WorkspaceModel>,
     target: Option<Target>,
-    query: Entity<TextField>,
-    replacement: Entity<TextField>,
+    query: Entity<TextInput>,
+    replacement: Entity<TextInput>,
     options: FindOptions,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -42,22 +42,30 @@ impl EventEmitter<FindBarEvent> for FindBar {}
 
 impl FindBar {
     /// Creates a bar with an empty query and no target.
-    pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextField::new("Find", cx));
-        let replacement = cx.new(|cx| TextField::new("Replace", cx));
-        let on_query = cx.subscribe(&query, |this, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed => this.search(true, cx),
-            TextFieldEvent::Submit { reverse: false } => this.next(cx),
-            TextFieldEvent::Submit { reverse: true } => this.previous(cx),
-            TextFieldEvent::Cancel => cx.emit(FindBarEvent::Close),
+    pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Find", window, cx)
+                .aria_label("Find")
+        });
+        let replacement = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Replace", window, cx)
+                .aria_label("Replace")
+        });
+        let on_query = cx.subscribe(&query, |this, _, event: &TextInputEvent, cx| match event {
+            TextInputEvent::Changed => this.search(true, cx),
+            TextInputEvent::Submitted { reverse: false } => this.next(cx),
+            TextInputEvent::Submitted { reverse: true } => this.previous(cx),
+            TextInputEvent::Cancelled => cx.emit(FindBarEvent::Close),
         });
         let on_replace =
             cx.subscribe(
                 &replacement,
-                |this, _, event: &TextFieldEvent, cx| match event {
-                    TextFieldEvent::Submit { .. } => this.replace(cx),
-                    TextFieldEvent::Cancel => cx.emit(FindBarEvent::Close),
-                    TextFieldEvent::Changed => {}
+                |this, _, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Submitted { .. } => this.replace(cx),
+                    TextInputEvent::Cancelled => cx.emit(FindBarEvent::Close),
+                    TextInputEvent::Changed => {}
                 },
             );
         Self {
@@ -73,13 +81,13 @@ impl FindBar {
 
     /// The query field.
     #[must_use]
-    pub fn query_field(&self) -> &Entity<TextField> {
+    pub fn query_field(&self) -> &Entity<TextInput> {
         &self.query
     }
 
     /// The replacement field.
     #[must_use]
-    pub fn replacement_field(&self) -> &Entity<TextField> {
+    pub fn replacement_field(&self) -> &Entity<TextInput> {
         &self.replacement
     }
 
@@ -107,7 +115,7 @@ impl FindBar {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |field, cx| {
             field.focus(window, cx);
-            field.select_all_text(cx);
+            field.select_all(cx);
         });
     }
 
@@ -148,7 +156,7 @@ impl FindBar {
     /// Recomputes the matches for the current query; when `select`, the first
     /// match at or after the caret becomes the selection.
     fn search(&mut self, select: bool, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).text().to_owned();
+        let query = self.query.read(cx).value(cx).to_string();
         let options = self.options;
         let outcome = self.with_find(cx, |find, text, revision| {
             let result = find.set_query(&query, options);
@@ -236,7 +244,7 @@ impl FindBar {
     /// Replaces the active match (selecting the first one if none is active
     /// yet), then moves on to the next.
     pub fn replace(&mut self, cx: &mut Context<Self>) {
-        let replacement = self.replacement.read(cx).text().to_owned();
+        let replacement = self.replacement.read(cx).value(cx).to_string();
         if self.counts(cx).1.is_none() {
             self.select(false, cx);
             return;
@@ -252,7 +260,7 @@ impl FindBar {
 
     /// Replaces every match in one undo step.
     pub fn replace_all(&mut self, cx: &mut Context<Self>) {
-        let replacement = self.replacement.read(cx).text().to_owned();
+        let replacement = self.replacement.read(cx).value(cx).to_string();
         let transaction = self
             .with_find(cx, |find, text, _| find.replace_all(text, &replacement))
             .flatten();

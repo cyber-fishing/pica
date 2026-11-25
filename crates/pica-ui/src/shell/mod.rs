@@ -11,7 +11,6 @@ mod recovery;
 mod render;
 mod status;
 mod tabs;
-pub mod text_field;
 pub(crate) mod widgets;
 
 use std::collections::HashMap;
@@ -237,8 +236,8 @@ impl WorkbenchView {
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
         let review = cx.new(|cx| ReviewPanel::new(model.clone(), cx));
-        let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
-        let find = cx.new(|cx| FindBar::new(model.clone(), cx));
+        let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
+        let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -312,7 +311,8 @@ impl WorkbenchView {
     /// Opens this window's settings draft and focuses its first field.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = true;
-        self.settings.update(cx, |settings, cx| settings.reload(cx));
+        self.settings
+            .update(cx, |settings, cx| settings.reload(window, cx));
         self.settings
             .update(cx, |settings, cx| settings.focus(window, cx));
         cx.notify();

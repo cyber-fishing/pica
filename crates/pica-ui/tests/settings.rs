@@ -20,6 +20,7 @@ fn app(
     store: SettingsStore,
 ) -> (Entity<WorkbenchView>, &mut VisualTestContext) {
     cx.update(|cx| {
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         SettingsManager::install(store, cx);
     });
@@ -40,26 +41,29 @@ fn open(
 fn field(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::shell::text_field::TextField>,
-) -> Entity<pica_ui::shell::text_field::TextField> {
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
+) -> Entity<pica_ui::components::TextInput> {
     panel.read_with(cx, |panel, _| select(panel))
 }
 
 fn set_field(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::shell::text_field::TextField>,
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
     value: &str,
 ) {
-    field(panel, cx, select).update(cx, |field, cx| field.set_text(value, cx));
+    let field = field(panel, cx, select);
+    cx.update(|window, cx| {
+        field.update(cx, |field, cx| field.set_text(value.to_owned(), window, cx))
+    });
 }
 
 fn field_text(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::shell::text_field::TextField>,
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
 ) -> String {
-    field(panel, cx, select).read_with(cx, |field, _| field.text().to_owned())
+    field(panel, cx, select).read_with(cx, |field, cx| field.value(cx).to_string())
 }
 
 #[gpui::test]
@@ -107,7 +111,7 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
 
     panel.update(cx, |panel, cx| panel.set_theme(ThemeSetting::Light, cx));
     set_field(&panel, cx, |p| p.font_size().clone(), "22");
-    panel.update(cx, |panel, cx| panel.cancel(cx));
+    panel.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
     assert!(!view.read_with(cx, |view, _| view.settings_open()));
     assert_eq!(
         manager.read_with(cx, |m, _| m.settings().clone()),
@@ -120,7 +124,7 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
     assert_eq!(field_text(&panel, cx, |p| p.font_size().clone()), "20");
 
     open(&view, cx);
-    panel.update(cx, |panel, cx| panel.restore_defaults(cx));
+    panel.update_in(cx, |panel, window, cx| panel.restore_defaults(window, cx));
     assert_eq!(
         panel.read_with(cx, |p, _| p.draft_theme()),
         ThemeSetting::Light
@@ -130,7 +134,7 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
         manager.read_with(cx, |m, _| m.settings().clone()),
         committed.clone()
     );
-    panel.update(cx, |panel, cx| panel.cancel(cx));
+    panel.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
     assert_eq!(
         SettingsStore::load(&path).settings().clone(),
         committed.clone()
@@ -207,6 +211,7 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("settings.toml");
     cx.update(|cx| {
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         SettingsManager::install(SettingsStore::load(&path), cx);
     });

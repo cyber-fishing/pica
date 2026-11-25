@@ -46,6 +46,7 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     std::fs::write(dir.path().join("secret.txt"), "no").expect("txt");
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);
@@ -215,7 +216,11 @@ fn a_search_hit_is_scrolled_into_view(cx: &mut TestAppContext) {
         .read_with(cx, |view, _| view.search().cloned())
         .expect("search");
     let field = search.read_with(cx, |search, _| search.field().clone());
-    field.update(cx, |field, cx| field.set_text("needle", cx));
+    cx.update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.set_text("needle".to_owned(), window, cx)
+        })
+    });
     cx.executor().advance_clock(DEBOUNCE);
     cx.run_until_parked();
     search.update(cx, |search, cx| search.click_row(1, cx));
@@ -244,7 +249,11 @@ fn find_next_and_replace_scroll_to_the_match(cx: &mut TestAppContext) {
     let (query, replacement) = find.read_with(cx, |find, _| {
         (find.query_field().clone(), find.replacement_field().clone())
     });
-    query.update(cx, |field, cx| field.set_text("needle", cx));
+    cx.update(|window, cx| {
+        query.update(cx, |field, cx| {
+            field.set_text("needle".to_owned(), window, cx)
+        })
+    });
     cx.run_until_parked();
     assert!(caret_on_screen(&fx, cx));
     // Back to the top, then `next` brings the match into view again.
@@ -258,7 +267,9 @@ fn find_next_and_replace_scroll_to_the_match(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(caret_on_screen(&fx, cx));
     // Replace moves on to the next match; with one match it stays visible.
-    replacement.update(cx, |field, cx| field.set_text("pin", cx));
+    cx.update(|window, cx| {
+        replacement.update(cx, |field, cx| field.set_text("pin".to_owned(), window, cx))
+    });
     find.update(cx, |find, cx| find.replace(cx));
     cx.run_until_parked();
     assert!(text_of_active(&fx, cx).contains("pin in a"));
@@ -408,4 +419,33 @@ fn no_chord_is_claimed_twice(cx: &mut TestAppContext) {
         clashes.is_empty(),
         "workbench chords also bound elsewhere: {clashes:?}"
     );
+}
+
+#[gpui::test]
+fn the_find_bar_answers_typed_keys_through_the_library_input(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let mut note = String::from("# 搜索\n\n");
+    for _ in 0..3 {
+        note.push_str("周记 🙂 line\n\n");
+    }
+    std::fs::write(fx.dir.path().join("find.md"), note).expect("note");
+    open(&fx, cx, "find.md");
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |view, _| view.find_visible()));
+    let find = fx
+        .view
+        .read_with(cx, |view, _| view.find_bar().cloned())
+        .expect("find bar");
+    // Typed into the focused field: each match of `周记 🙂` is found.
+    cx.simulate_input("周记 🙂");
+    cx.run_until_parked();
+    assert_eq!(find.read_with(cx, |find, cx| find.counts(cx)), (3, Some(1)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(find.read_with(cx, |find, cx| find.counts(cx)), (3, Some(2)));
+    cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(find.read_with(cx, |find, cx| find.counts(cx)), (3, Some(3)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!fx.view.read_with(cx, |view, _| view.find_visible()));
 }
