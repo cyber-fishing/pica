@@ -25,6 +25,12 @@ use crate::theme::Theme;
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+/// Registers a feature-owned `div` for UI queries in tests; a no-op otherwise.
+/// Keeping this here preserves the component dependency boundary.
+pub(crate) fn test_target(element: gpui::Stateful<gpui::Div>) -> impl IntoElement {
+    element.test_support()
+}
+
 /// The tone of a [`CountBadge`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeTone {
