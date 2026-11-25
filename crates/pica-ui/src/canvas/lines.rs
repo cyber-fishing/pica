@@ -11,7 +11,8 @@ pub const MAX_SHAPED_LINE: usize = 4096;
 
 /// Splits `text` at `\n` (the newline itself is in no line) and chunks lines
 /// longer than `max` bytes, preferring a break after whitespace in the second
-/// half of a chunk and never splitting a grapheme cluster.
+/// half of a chunk and never splitting a grapheme cluster. A cluster longer
+/// than `max` is a chunk of its own rather than a split cluster.
 #[must_use]
 pub fn split_lines(text: &str, max: usize) -> Vec<Range<ShapedIndex>> {
     let max = max.max(4);
@@ -32,23 +33,41 @@ pub fn split_lines(text: &str, max: usize) -> Vec<Range<ShapedIndex>> {
 }
 
 /// The length of the first chunk of `rest`, which is longer than `max`.
+///
+/// Every cut is an extended grapheme cluster boundary (UAX #29). Whitespace
+/// in the second half of the window is preferred, but only where a cluster
+/// ends there — a space may be followed by a combining mark that belongs to
+/// the same cluster. A single cluster longer than `max` becomes a chunk of
+/// its own: exceeding the byte budget is safe, splitting the cluster is not.
 fn chunk_end(rest: &str, max: usize) -> usize {
+    // The first cluster may extend past the window, or be the whole `rest`.
+    let first = rest.graphemes(true).next().map_or(1, str::len);
+    if first >= max {
+        // A cluster longer than the budget is a chunk of its own.
+        return first;
+    }
     let mut cut = max.min(rest.len());
     while !rest.is_char_boundary(cut) {
         cut -= 1;
     }
     let window = rest.get(..cut).unwrap_or_default();
-    if let Some((at, space)) = window.char_indices().rfind(|(_, c)| c.is_whitespace())
-        && at + space.len_utf8() > cut / 2
-    {
-        return at + space.len_utf8();
+    let mut preferred = None;
+    let mut fallback = first;
+    for (at, _) in window.grapheme_indices(true) {
+        if at == 0 {
+            continue;
+        }
+        fallback = at;
+        if at > cut / 2
+            && rest
+                .get(..at)
+                .and_then(|before| before.graphemes(true).next_back())
+                .is_some_and(|previous| previous.chars().last().is_some_and(char::is_whitespace))
+        {
+            preferred = Some(at);
+        }
     }
-    // The last cluster of the window may continue past it; start the next
-    // chunk with it.
-    match window.grapheme_indices(true).next_back() {
-        Some((at, _)) if at > 0 => at,
-        _ => cut.max(1),
-    }
+    preferred.unwrap_or(fallback)
 }
 
 #[cfg(test)]
@@ -107,6 +126,104 @@ mod tests {
                 );
             }
             assert_eq!(covered, text.len());
+        }
+    }
+
+    /// Every cut is a UAX #29 boundary and the chunks join back to `text`.
+    fn assert_chunked(text: &str, max: usize) {
+        let rope = pica_buffer::Rope::from(text);
+        let lines = split_lines(text, max);
+        assert!(lines.len() > 1, "the line is long enough to chunk");
+        let mut covered = 0;
+        for line in &lines {
+            assert_eq!(line.start.get(), covered, "chunks are contiguous");
+            covered = line.end.get();
+            for at in [line.start.get(), line.end.get()] {
+                let boundary = pica_buffer::BufferOffset::new(at);
+                assert!(
+                    at == 0 || at == text.len() || rope.is_grapheme_boundary(boundary),
+                    "cut at {at} splits a cluster (max {max})"
+                );
+            }
+        }
+        assert_eq!(covered, text.len(), "nothing is lost");
+        let joined: String = lines
+            .iter()
+            .map(|line| &text[line.start.get()..line.end.get()])
+            .collect();
+        assert_eq!(joined, text);
+    }
+
+    /// Whitespace followed by a combining mark is one cluster: the fast
+    /// path must not cut between the space and the mark (#60).
+    #[test]
+    fn whitespace_followed_by_a_combining_mark_is_not_split() {
+        let text = format!("{} \u{0301}{}", "a".repeat(50), "b".repeat(80));
+        assert_chunked(&text, 64);
+        // Several positions of the space-plus-mark pair around the window.
+        for before in [30, 48, 62, 63, 64, 65, 70] {
+            let text = format!("{} \u{0301}{}", "a".repeat(before), "b".repeat(90));
+            assert_chunked(&text, 64);
+        }
+    }
+
+    /// A cluster longer than the whole window is a chunk of its own (#60).
+    #[test]
+    fn an_overlong_cluster_is_not_split_to_fit_the_budget() {
+        let text = format!("e{}{}", "\u{0301}".repeat(3000), "tail");
+        let lines = split_lines(&text, MAX_SHAPED_LINE);
+        assert_eq!(lines[0].end.get() - lines[0].start.get(), 1 + 3000 * 2);
+        assert_chunked(&text, MAX_SHAPED_LINE);
+        assert_chunked(&text, 64);
+    }
+
+    #[test]
+    fn mixed_crlf_cjk_emoji_and_combining_marks_chunk_safely() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let text = format!(
+            "{} \u{0301}{}\r\n{}{}\r\n",
+            "你".repeat(40),
+            "好".repeat(60),
+            family.repeat(20),
+            "e\u{0301}".repeat(80),
+        );
+        let rope = pica_buffer::Rope::from(text.as_str());
+        for max in [32, 64, 4096] {
+            let lines = split_lines(&text, max);
+            assert!(lines.len() > 1);
+            for line in &lines {
+                for at in [line.start.get(), line.end.get()] {
+                    let boundary = pica_buffer::BufferOffset::new(at);
+                    // A `\r` left at a line's end is stripped by the shaper
+                    // input, not by a chunk boundary; what must never split
+                    // is a cluster the chunks divide.
+                    if text[..at].ends_with('\r') {
+                        continue;
+                    }
+                    assert!(
+                        at == 0 || at == text.len() || rope.is_grapheme_boundary(boundary),
+                        "cut at {at} splits a cluster (max {max})"
+                    );
+                }
+                // The text a chunk covers is contiguous source.
+                let _ = &text[line.start.get()..line.end.get()];
+            }
+            // Each source line is reassembled by its own chunks.
+            let mut rebuilt = String::new();
+            let mut last_end = 0;
+            for line in &lines {
+                assert!(line.start.get() >= last_end, "chunks are ordered");
+                let gap = &text[last_end..line.start.get()];
+                assert!(
+                    gap.chars().all(|c| c == '\n' || c == '\r'),
+                    "only line endings sit between chunks: {gap:?}"
+                );
+                rebuilt.push_str(gap);
+                rebuilt.push_str(&text[line.start.get()..line.end.get()]);
+                last_end = line.end.get();
+            }
+            rebuilt.push_str(&text[last_end..]);
+            assert_eq!(rebuilt, text, "the document is preserved (max {max})");
         }
     }
 
