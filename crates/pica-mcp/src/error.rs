@@ -4,7 +4,7 @@
 use std::fmt;
 
 use pica_buffer::{EditError, TransactionError};
-use pica_editor::{SessionError, TableError};
+use pica_editor::{FrontmatterError, SessionError, TableError};
 use pica_workspace::WorkspaceError;
 use serde_json::{Map, Value, json};
 
@@ -46,6 +46,8 @@ pub enum ErrorCode {
     TableNotFound,
     /// A table operation addresses a row or column that cannot take it.
     InvalidTableOp,
+    /// The export pipeline could not prepare resources or run Pandoc.
+    ExportFailed,
     /// Reading or writing the file system failed.
     IoError,
     /// An internal invariant was violated.
@@ -73,6 +75,7 @@ impl ErrorCode {
             Self::QuickfixNotFound => "QUICKFIX_NOT_FOUND",
             Self::TableNotFound => "TABLE_NOT_FOUND",
             Self::InvalidTableOp => "INVALID_TABLE_OP",
+            Self::ExportFailed => "EXPORT_FAILED",
             Self::IoError => "IO_ERROR",
             Self::Internal => "INTERNAL_ERROR",
         }
@@ -138,6 +141,12 @@ impl ToolFailure {
 
 impl From<WorkspaceError> for ToolFailure {
     fn from(error: WorkspaceError) -> Self {
+        if let WorkspaceError::RevisionConflict { .. } = error {
+            return Self::new(
+                ErrorCode::RevisionConflict,
+                "a document changed after the reference plan was captured; re-read and retry",
+            );
+        }
         let code = match &error {
             WorkspaceError::OutsideWorkspace { .. } => ErrorCode::OutsideWorkspace,
             WorkspaceError::InvalidPath { .. } | WorkspaceError::NotAFile { .. } => {
@@ -147,6 +156,8 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
             WorkspaceError::DocumentOpen { .. } => ErrorCode::DocumentOpen,
             WorkspaceError::DiskChanged { .. } => ErrorCode::DiskConflict,
+            WorkspaceError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
+            WorkspaceError::Edit { .. } => ErrorCode::InvalidEdit,
             WorkspaceError::ReadOnly { .. } => ErrorCode::ReadOnlyFile,
             WorkspaceError::Decode { .. } | WorkspaceError::Io { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
@@ -155,6 +166,24 @@ impl From<WorkspaceError> for ToolFailure {
             }
         };
         Self::new(code, error.to_string())
+    }
+}
+
+impl From<FrontmatterError> for ToolFailure {
+    fn from(error: FrontmatterError) -> Self {
+        let code = match error {
+            FrontmatterError::InvalidExisting => ErrorCode::InvalidEdit,
+            FrontmatterError::InvalidPatch(_)
+            | FrontmatterError::Toml(_)
+            | FrontmatterError::Yaml(_) => ErrorCode::InvalidArgument,
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl From<pica_export::ExportError> for ToolFailure {
+    fn from(error: pica_export::ExportError) -> Self {
+        Self::new(ErrorCode::ExportFailed, error.to_string())
     }
 }
 

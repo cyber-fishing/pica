@@ -17,8 +17,9 @@ use gpui::{
     MouseButton, Pixels, Point, Render, Subscription, Task, Window, div, point, prelude::*, px,
     size,
 };
-use pica_buffer::{BufferOffset, SelectionSet};
+use pica_buffer::{BufferOffset, Revision, SelectionSet};
 use pica_editor::{DisplayMap, PaneId, ProjectionPolicy};
+use pica_markdown::DiagnosticSet;
 use pica_workspace::DocumentId;
 
 pub use actions::*;
@@ -41,6 +42,9 @@ pub enum EditorError {
     /// The document is not open in the workspace.
     #[error("document {0:?} is not open")]
     UnknownDocument(DocumentId),
+    /// The source pane is not attached to the document.
+    #[error("pane {0:?} is not attached to the document")]
+    UnknownPane(PaneId),
 }
 
 /// What an [`EditorView`] announces to the workbench.
@@ -68,6 +72,14 @@ pub(crate) struct LayoutSignature {
     pub policy: ProjectionPolicy,
 }
 
+/// A restorable projection and the exact inputs it was built from.
+#[derive(Clone)]
+pub(crate) struct DisplayMapSnapshot {
+    map: DisplayMap,
+    revision: Revision,
+    reveal: Vec<std::ops::Range<BufferOffset>>,
+}
+
 /// The pointer's offset inside a dragged scrollbar thumb.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScrollbarDrag {
@@ -87,10 +99,15 @@ pub struct EditorView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) dirty: DirtyFlags,
     pub(crate) map: Option<DisplayMap>,
+    map_revision: Option<Revision>,
+    map_reveal: Vec<std::ops::Range<BufferOffset>>,
+    inactive_map: Option<DisplayMapSnapshot>,
+    inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     pub(crate) math: MathStore,
     pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
+    pub(crate) diagnostics: DiagnosticSet,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
     pub(crate) width_epoch: u64,
@@ -122,16 +139,50 @@ impl EditorView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Entity<Self>, EditorError> {
+        Self::open_inner(model, doc, None, window, cx)
+    }
+
+    /// Opens a second view cloned from `source`: projection, selection, scroll
+    /// and persistent heights start equal, then each pane changes independently.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditorError::UnknownDocument`] or [`EditorError::UnknownPane`].
+    pub fn open_split(
+        model: &Entity<WorkspaceModel>,
+        doc: DocumentId,
+        source: PaneId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, EditorError> {
+        Self::open_inner(model, doc, Some(source), window, cx)
+    }
+
+    fn open_inner(
+        model: &Entity<WorkspaceModel>,
+        doc: DocumentId,
+        source: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, EditorError> {
         let theme = Theme::current(cx);
         let estimator = estimator_of(&theme);
-        let pane = model
+        let attached = model
             .update(cx, |model, _| {
                 model.configure_document(doc, |document| {
                     document.set_height_estimator(estimator);
-                    document.attach_pane()
+                    match source {
+                        Some(source) => document.attach_pane_from(source),
+                        None => Some(document.attach_pane()),
+                    }
                 })
             })
             .ok_or(EditorError::UnknownDocument(doc))?;
+        let pane = match (attached, source) {
+            (Some(pane), _) => pane,
+            (None, Some(source)) => return Err(EditorError::UnknownPane(source)),
+            (None, None) => return Err(EditorError::UnknownDocument(doc)),
+        };
         let model = model.clone();
         Ok(cx.new(|cx| Self::new(model, doc, pane, window, cx)))
     }
@@ -143,11 +194,14 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let ModelEvent::DocumentChanged(id) = event;
-            if *id == this.doc {
-                this.invalidate(DirtyFlags::LAYOUT, cx);
+        let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
+            ModelEvent::DocumentChanged(id) if *id == this.doc => {
+                this.invalidate(DirtyFlags::LAYOUT | DirtyFlags::DIAGNOSTICS, cx);
             }
+            ModelEvent::DiagnosticsChanged(id) if *id == this.doc => {
+                this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
+            }
+            ModelEvent::DocumentChanged(_) | ModelEvent::DiagnosticsChanged(_) => {}
         });
         let released = model.clone();
         cx.on_release(move |_, cx| {
@@ -178,10 +232,15 @@ impl EditorView {
             focus_handle: cx.focus_handle(),
             dirty: DirtyFlags::all(),
             map: None,
+            map_revision: None,
+            map_reveal: Vec::new(),
+            inactive_map: None,
+            inactive_cache: None,
             cache: BlockLayoutCache::new(),
             math: MathStore::new(),
             highlighting: HighlightStore::new(),
             media: MediaStore::new(),
+            diagnostics: DiagnosticSet::default(),
             prepared: None,
             signature: None,
             width_epoch: 0,
@@ -285,6 +344,29 @@ impl EditorView {
                 || SelectionSet::caret(BufferOffset::ZERO),
                 |pane| pane.selections().clone(),
             )
+    }
+
+    /// An immutable map a newly cloned pane can share. Any pending
+    /// document/selection invalidation makes the view-specific map ineligible.
+    pub(crate) fn display_map_for_new_pane(&self) -> Option<DisplayMapSnapshot> {
+        if self.dirty.needs_display_map() {
+            return None;
+        }
+        Some(DisplayMapSnapshot {
+            map: self.map.clone()?,
+            revision: self.map_revision?,
+            reveal: self.map_reveal.clone(),
+        })
+    }
+
+    /// Adopts the identical document/projection/selection map without changing
+    /// this pane's independent layout, scroll or future invalidation state.
+    pub(crate) fn adopt_display_map(&mut self, snapshot: DisplayMapSnapshot) {
+        self.map_revision = Some(snapshot.revision);
+        self.map_reveal = snapshot.reveal;
+        self.map = Some(snapshot.map);
+        self.dirty
+            .remove(DirtyFlags::SELECTION | DirtyFlags::LAYOUT | DirtyFlags::THEME);
     }
 
     /// Replaces the selections; they must be valid for the document text.

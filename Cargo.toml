@@ -28,6 +28,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-kit = { version = "=0.11.0" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
+criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
 futures = "0.3"
 ignore = "0.4"
@@ -56,6 +57,7 @@ ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-types = "0.1.16"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 image = { version = "0.25", default-features = false }
 resvg = { version = "0.45", default-features = false }
 

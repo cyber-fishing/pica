@@ -17,6 +17,14 @@ pub enum ExportError {
     /// PDF output was requested without a PDF engine.
     #[error("no PDF engine selected or available")]
     NoPdfEngine,
+    /// A Mermaid block could not be parsed, laid out or rasterized.
+    #[error("Mermaid diagram {index} could not be rendered: {message}")]
+    Mermaid {
+        /// Zero-based index among Mermaid blocks in CST order.
+        index: usize,
+        /// The renderer's structured diagnostic.
+        message: String,
+    },
     /// Pandoc did not finish within the time limit and was killed.
     #[error("pandoc timed out")]
     Timeout,

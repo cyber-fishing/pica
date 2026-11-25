@@ -11,7 +11,7 @@ use gpui::{
     ScrollDelta, ScrollEvent, Styled, TestAppContext, TouchPhase, VisualTestContext, Window, point,
     px, size,
 };
-use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
+use pica_buffer::{BufferOffset, SelectionSet, TextEdit, Timestamp, Transaction};
 use pica_editor::{ProjectionPolicy, ScrollAnchor};
 use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
@@ -172,6 +172,102 @@ fn switching_the_projection_lays_blocks_out_again(cx: &mut TestAppContext) {
     assert!(stats.layouts as usize >= stats.visible_blocks, "{stats:?}");
     let policy = fx.view.read_with(cx, |view, cx| view.projection(cx));
     assert_eq!(policy, ProjectionPolicy::RawSource);
+}
+
+#[gpui::test]
+fn an_unchanged_projection_round_trip_reuses_the_visible_layouts(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, &sample(200));
+    let before = fx.model.read_with(cx, |model, _| {
+        model.document(fx.doc).expect("document").revision()
+    });
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    assert_eq!(
+        stats.layouts, 0,
+        "Live layouts were not retained: {stats:?}"
+    );
+    assert!(stats.cache_hits >= stats.visible_blocks as u64, "{stats:?}");
+    let after = fx.model.read_with(cx, |model, _| {
+        model.document(fx.doc).expect("document").revision()
+    });
+    assert_eq!(after, before, "switching projections changed the document");
+}
+
+#[gpui::test]
+fn a_cached_projection_never_restores_stale_edits_or_reveal_ranges(cx: &mut TestAppContext) {
+    let source = sample(1);
+    let (fx, cx) = fixture(cx, &source);
+    let bold = source.find("**bold**").expect("bold sample");
+    let target = BufferOffset::new(bold + 3);
+    let caret_x = |view: &Entity<EditorView>, cx: &mut VisualTestContext, offset| {
+        f32::from(view.read_with(cx, |view, _| {
+            view.caret_bounds(offset).expect("visible caret").origin.x
+        }))
+    };
+    let live_before = caret_x(&fx.view, cx, target);
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    let raw_before = caret_x(&fx.view, cx, target);
+    let hidden_marker_width = raw_before - live_before;
+    assert!(hidden_marker_width > 0.0, "Live did not fold the markers");
+
+    // Keep the caret at zero so only the revision distinguishes the cached
+    // Live map. The inserted emoji moves every later fold by four bytes.
+    let insertion = source.find("First paragraph").expect("paragraph");
+    fx.model.update(cx, |model, cx| {
+        model.update_document(fx.doc, cx, |document| {
+            document.commit(
+                None,
+                &Transaction::new(vec![TextEdit::replace(
+                    BufferOffset::new(insertion)..BufferOffset::new(insertion),
+                    "🙂",
+                )]),
+                None,
+                Timestamp::from_millis(1),
+            )
+        });
+    });
+    cx.run_until_parked();
+    let shifted = BufferOffset::new(target.get() + "🙂".len());
+    let raw_after = caret_x(&fx.view, cx, shifted);
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    let live_after = caret_x(&fx.view, cx, shifted);
+    assert!(
+        ((raw_after - live_after) - hidden_marker_width).abs() < 0.01,
+        "stale folds survived an edit: raw={raw_after}, live={live_after}, marker={hidden_marker_width}"
+    );
+
+    // The revision now matches the cached Live map, but its old reveal range
+    // does not. A caret inside the opening delimiter must make it visible.
+    let revealed = BufferOffset::new(bold + "🙂".len() + 1);
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx);
+        view.set_selections(SelectionSet::caret(revealed), cx);
+    });
+    cx.run_until_parked();
+    let raw_revealed = caret_x(&fx.view, cx, revealed);
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    let live_revealed = caret_x(&fx.view, cx, revealed);
+    assert!(
+        (raw_revealed - live_revealed).abs() < 0.01,
+        "the restored map ignored the current reveal range: raw={raw_revealed}, live={live_revealed}"
+    );
 }
 
 #[gpui::test]

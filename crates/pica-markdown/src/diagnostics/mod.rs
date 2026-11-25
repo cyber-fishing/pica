@@ -8,6 +8,7 @@
 //! Every code has its own analyser working on one block or one document
 //! fact list, so a per-block cache can be added without touching them.
 
+mod cache;
 mod config;
 mod duplicates;
 mod facts;
@@ -26,6 +27,8 @@ use serde::Serialize;
 
 use crate::tree::SyntaxTree;
 
+pub(crate) use cache::DiagnosticCache;
+pub use cache::DiagnosticCacheStats;
 pub use config::{
     LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintLevel, LintOptions, LintRules,
     MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES,
@@ -41,6 +44,12 @@ pub enum DiagnosticCode {
     /// An unclosed math block.
     #[serde(rename = "VMD002")]
     Vmd002,
+    /// A suspicious unmatched inline-code delimiter.
+    #[serde(rename = "VMD003")]
+    Vmd003,
+    /// A suspicious unmatched inline-math delimiter.
+    #[serde(rename = "VMD004")]
+    Vmd004,
     /// An unclosed frontmatter block.
     #[serde(rename = "VMD005")]
     Vmd005,
@@ -56,6 +65,15 @@ pub enum DiagnosticCode {
     /// A table row whose cell count differs from the header's.
     #[serde(rename = "VMD104")]
     Vmd104,
+    /// Invalid LaTeX in an inline or block math body.
+    #[serde(rename = "VMD201")]
+    Vmd201,
+    /// Invalid Mermaid source in a fenced code block.
+    #[serde(rename = "VMD202")]
+    Vmd202,
+    /// A local relative link or image target that does not exist.
+    #[serde(rename = "VMD203")]
+    Vmd203,
     /// Raw HTML that the safety policy does not allow.
     #[serde(rename = "VMD204")]
     Vmd204,
@@ -77,11 +95,16 @@ impl DiagnosticCode {
         match self {
             Self::Vmd001 => "VMD001",
             Self::Vmd002 => "VMD002",
+            Self::Vmd003 => "VMD003",
+            Self::Vmd004 => "VMD004",
             Self::Vmd005 => "VMD005",
             Self::Vmd101 => "VMD101",
             Self::Vmd102 => "VMD102",
             Self::Vmd103 => "VMD103",
             Self::Vmd104 => "VMD104",
+            Self::Vmd201 => "VMD201",
+            Self::Vmd202 => "VMD202",
+            Self::Vmd203 => "VMD203",
             Self::Vmd204 => "VMD204",
             Self::Vml001 => "VML001",
             Self::Vml002 => "VML002",
@@ -129,6 +152,8 @@ pub enum CodeActionKind {
     NormalizeListMarker,
     /// Delete whole blank lines beyond the configured maximum.
     CollapseBlankLines,
+    /// Escape one unmatched inline-code or inline-math delimiter.
+    EscapeInlineDelimiter,
 }
 
 impl CodeActionKind {
@@ -143,6 +168,7 @@ impl CodeActionKind {
             Self::RemoveTrailingWhitespace => "remove_trailing_whitespace",
             Self::NormalizeListMarker => "normalize_list_marker",
             Self::CollapseBlankLines => "collapse_blank_lines",
+            Self::EscapeInlineDelimiter => "escape_inline_delimiter",
         }
     }
 }
@@ -182,7 +208,11 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     /// A diagnostic without fixes; the severity follows from the code.
-    fn new(
+    ///
+    /// Host adapters use this for embedded-language and resource diagnostics;
+    /// `span` and `owning_block` must come from the same CST/source snapshot.
+    #[must_use]
+    pub fn new(
         code: DiagnosticCode,
         span: Range<BufferOffset>,
         owning_block: Range<BufferOffset>,
@@ -190,9 +220,11 @@ impl Diagnostic {
         fallback_message: impl Into<String>,
     ) -> Self {
         let severity = match code {
-            DiagnosticCode::Vmd001 | DiagnosticCode::Vmd002 | DiagnosticCode::Vmd005 => {
-                DiagnosticSeverity::Error
-            }
+            DiagnosticCode::Vmd001
+            | DiagnosticCode::Vmd002
+            | DiagnosticCode::Vmd005
+            | DiagnosticCode::Vmd201
+            | DiagnosticCode::Vmd202 => DiagnosticSeverity::Error,
             _ => DiagnosticSeverity::Warning,
         };
         Self {
@@ -262,16 +294,35 @@ impl<'a> IntoIterator for &'a DiagnosticSet {
     }
 }
 
+impl FromIterator<Diagnostic> for DiagnosticSet {
+    fn from_iter<T: IntoIterator<Item = Diagnostic>>(iter: T) -> Self {
+        let mut items: Vec<_> = iter.into_iter().collect();
+        items.sort_by(|a, b| {
+            (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
+        });
+        Self { items }
+    }
+}
+
 /// Computes the diagnostics of the document `tree` was parsed from.
 ///
 /// `source` must be that exact text. The result depends on nothing else, so
 /// an incrementally reparsed tree gives the same set as a fresh parse.
 #[must_use]
 pub fn diagnostics(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
+    structural_diagnostics(tree, source)
+}
+
+fn structural_diagnostics(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
+    if let Some(items) = tree.diagnostic_cache().document(tree.green()) {
+        return DiagnosticSet { items };
+    }
     let mut items = walk::analyse_document(tree, source);
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
     });
+    tree.diagnostic_cache()
+        .insert_document(tree.green(), items.clone());
     DiagnosticSet { items }
 }
 
@@ -284,7 +335,7 @@ pub fn diagnostics_with_lints(
     source: &(impl TextSource + ?Sized),
     config: &LintConfig,
 ) -> DiagnosticSet {
-    let mut items = walk::analyse_document(tree, source);
+    let mut items = structural_diagnostics(tree, source).items;
     items.extend(lint::analyse(tree, source, config));
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))

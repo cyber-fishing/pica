@@ -6,20 +6,29 @@
 
 mod atomic;
 mod disk;
+mod embedded;
 mod error;
 mod files;
+mod index;
 mod path;
 mod registry;
+mod rename;
+mod resources;
 mod sandbox;
 mod search;
 mod session;
+mod snapshot;
 mod tree;
 mod visibility;
 
 pub use disk::DiskState;
 pub use error::WorkspaceError;
+pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use path::WorkspacePath;
+pub use rename::{ReferenceUpdate, RenameReferences};
+pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use search::{SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig, WorkspaceSession,
 };
+pub use snapshot::WorkspaceSnapshot;

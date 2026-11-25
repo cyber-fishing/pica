@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::node::{self, Align};
 use super::text::words;
-use super::{Converter, MAX_DEPTH, RawHtmlPolicy, meta};
+use super::{Converter, MAX_DEPTH, MermaidPolicy, RawHtmlPolicy, meta};
 
 impl<S: TextSource + ?Sized> Converter<'_, S> {
     /// Converts the blocks inside `parent`. `tight` is `true` for the
@@ -95,7 +95,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         node::header(level, node::attr(&id, &[], &[]), inlines)
     }
 
-    fn fenced_code(&self, block: &RedNode) -> Value {
+    fn fenced_code(&mut self, block: &RedNode) -> Value {
         let info = child_of_kind(block, SyntaxKind::InfoString)
             .map(|info| unescape(text_without_prefixes(self.source, &info).trim()))
             .unwrap_or_default();
@@ -106,6 +106,22 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             vec![language]
         };
         let body = code_block_text(self.source, block);
+        if language.eq_ignore_ascii_case("mermaid") && self.mermaid != MermaidPolicy::Code {
+            let index = self.mermaid_index;
+            self.mermaid_index += 1;
+            let extension = if self.mermaid == MermaidPolicy::Svg {
+                "svg"
+            } else {
+                "png"
+            };
+            let target = format!(".pica-generated/mermaid-{index}.{extension}");
+            return node::para(vec![node::image(
+                node::attr("", &["mermaid"], &[]),
+                vec![node::str_("Mermaid diagram")],
+                &target,
+                "",
+            )]);
+        }
         node::code_block(node::attr("", &classes, &[]), strip_final_newline(&body))
     }
 

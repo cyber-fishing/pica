@@ -1,0 +1,166 @@
+//! Exact reference edits for file and directory renames.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+
+use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
+use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession};
+
+fn workspace(root: &Path) -> WorkspaceSession {
+    WorkspaceSession::open(root, WorkspaceConfig::default()).unwrap()
+}
+
+fn resolve(workspace: &WorkspaceSession, path: &str) -> WorkspacePath {
+    workspace.resolve(path).unwrap()
+}
+
+#[test]
+fn file_rename_updates_only_destinations_and_preserves_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("docs")).unwrap();
+    std::fs::create_dir_all(root.path().join("other")).unwrap();
+    std::fs::write(
+        root.path().join("docs/old name.md"),
+        "[self](old%20name.md)\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("docs/source.md"),
+        "\u{feff}before\r\n\r\n[x](<old%20name.md#部分>) [entity](old%20name.md&#35;frag?x=1) \"not-a-title\"\r\n`[code](old%20name.md)`\r\n\r\n[r]: old%20name.md \"old name.md title\"\r\n".as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("other/source.md"),
+        "prefix [up](../docs/old%20name.md?mode=1#x) suffix\n",
+    )
+    .unwrap();
+
+    let mut workspace = workspace(root.path());
+    let target = resolve(&workspace, "docs/old name.md");
+    let target_id = workspace.open_document(&target).unwrap();
+    let other = resolve(&workspace, "other/source.md");
+    let other_id = workspace.open_document(&other).unwrap();
+    let old_revision = workspace.document(other_id).unwrap().revision();
+    let to = resolve(&workspace, "docs/新 名🙂.md");
+    let plan = workspace.plan_rename_references(&target, &to).unwrap();
+    assert_eq!(plan.updates().len(), 3, "{:?}", plan.updates());
+    assert_eq!(plan.updates()[0].edits.len(), 1);
+
+    let mut changed = workspace.apply_rename_references(plan).unwrap();
+    changed.sort();
+    assert_eq!(changed.len(), 2);
+    assert!(changed.contains(&other_id));
+    assert!(changed.contains(&target_id));
+    assert_eq!(
+        workspace.document_path(target_id).unwrap().as_str(),
+        "docs/新 名🙂.md"
+    );
+    assert_eq!(
+        workspace.document(target_id).unwrap().text().to_string(),
+        "[self](新%20名🙂.md)\r\n"
+    );
+    assert_eq!(
+        workspace.document(other_id).unwrap().text().to_string(),
+        "prefix [up](../docs/新%20名🙂.md?mode=1#x) suffix\n"
+    );
+    assert!(workspace.document(other_id).unwrap().revision() != old_revision);
+    assert!(workspace.document(other_id).unwrap().is_dirty());
+
+    assert_eq!(
+        std::fs::read(root.path().join("docs/source.md")).unwrap(),
+        "\u{feff}before\r\n\r\n[x](<新%20名🙂.md#部分>) [entity](新%20名🙂.md&#35;frag?x=1) \"not-a-title\"\r\n`[code](old%20name.md)`\r\n\r\n[r]: 新%20名🙂.md \"old name.md title\"\r\n".as_bytes()
+    );
+}
+
+#[test]
+fn stale_open_revision_refuses_the_whole_rename_before_writes() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("old.md"), "old\n").unwrap();
+    std::fs::write(root.path().join("source.md"), "[old](old.md)\n").unwrap();
+    std::fs::write(root.path().join("disk.md"), "[old](old.md)\n").unwrap();
+    let mut workspace = workspace(root.path());
+    let from = resolve(&workspace, "old.md");
+    let to = resolve(&workspace, "new.md");
+    let source = resolve(&workspace, "source.md");
+    let id = workspace.open_document(&source).unwrap();
+    let plan = workspace.plan_rename_references(&from, &to).unwrap();
+    let revision = workspace.document(id).unwrap().revision();
+    workspace
+        .document_mut(id)
+        .unwrap()
+        .commit(
+            None,
+            &Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "edit ")]),
+            Some(revision),
+            Timestamp::default(),
+        )
+        .unwrap();
+    let error = workspace.apply_rename_references(plan).unwrap_err();
+    assert!(matches!(error, WorkspaceError::RevisionConflict { .. }));
+    assert!(root.path().join("old.md").exists());
+    assert!(!root.path().join("new.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("disk.md")).unwrap(),
+        "[old](old.md)\n"
+    );
+}
+
+#[test]
+fn directory_rename_rebases_sources_targets_and_component_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("notes/sub")).unwrap();
+    std::fs::create_dir_all(root.path().join("notes-other")).unwrap();
+    std::fs::write(root.path().join("outside.md"), "outside\n").unwrap();
+    std::fs::write(root.path().join("notes/target.md"), "target\n").unwrap();
+    std::fs::write(
+        root.path().join("notes/sub/source.md"),
+        "[target](../target.md)\n[out](../../outside.md)\n[root](../..)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("notes-other/untouched.md"),
+        "[t](../notes/target.md)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("index.md"),
+        "[in](notes/target.md)\n[boundary](notes-other/untouched.md)\n",
+    )
+    .unwrap();
+
+    let mut workspace = workspace(root.path());
+    let from = resolve(&workspace, "notes");
+    let to = resolve(&workspace, "archive/deep");
+    workspace.rename_with_references(&from, &to).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("archive/deep/sub/source.md")).unwrap(),
+        "[target](../target.md)\n[out](../../../outside.md)\n[root](../../..)\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("index.md")).unwrap(),
+        "[in](archive/deep/target.md)\n[boundary](notes-other/untouched.md)\n"
+    );
+    // This is a real incoming link even though its containing directory shares
+    // only a string prefix with the old path.
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("notes-other/untouched.md")).unwrap(),
+        "[t](../archive/deep/target.md)\n"
+    );
+}
+
+#[test]
+fn disk_change_after_planning_is_refused_before_rename() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("old.md"), "old\n").unwrap();
+    std::fs::write(root.path().join("source.md"), "[old](old.md)\n").unwrap();
+    let mut workspace = workspace(root.path());
+    let from = resolve(&workspace, "old.md");
+    let to = resolve(&workspace, "new.md");
+    let plan = workspace.plan_rename_references(&from, &to).unwrap();
+    std::fs::write(root.path().join("source.md"), "external\n").unwrap();
+    let error = workspace.apply_rename_references(plan).unwrap_err();
+    assert!(matches!(error, WorkspaceError::DiskChanged { .. }));
+    assert!(root.path().join("old.md").exists());
+    assert!(!root.path().join("new.md").exists());
+}

@@ -61,6 +61,9 @@ pub struct OutlineRow {
 #[must_use]
 pub fn outline_rows(text: &Rope, syntax: &SyntaxTree) -> Vec<OutlineRow> {
     let items = pica_markdown::outline(syntax, text);
+    if items.is_empty() {
+        return Vec::new();
+    }
     let map = DisplayMap::build(text, syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
     let mut rows = Vec::with_capacity(items.len());
     let mut item_index = 0;
@@ -181,7 +184,9 @@ impl OutlinePanel {
     /// Creates an empty panel; call [`OutlinePanel::set_document`].
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
-            let ModelEvent::DocumentChanged(id) = event;
+            let ModelEvent::DocumentChanged(id) = event else {
+                return;
+            };
             if this.doc == Some(*id) {
                 this.recompute(cx);
             }
@@ -209,6 +214,9 @@ impl OutlinePanel {
 
     /// Shows the outline of `doc` (or nothing).
     pub fn set_document(&mut self, doc: Option<DocumentId>, cx: &mut Context<Self>) {
+        if self.doc == doc {
+            return;
+        }
         self.doc = doc;
         self.recompute(cx);
     }

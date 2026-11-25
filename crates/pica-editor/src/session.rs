@@ -160,6 +160,17 @@ impl DocumentSession {
         id
     }
 
+    /// Attaches a new pane cloned from `source`. The persistent height tree and
+    /// selection/projection/scroll values are shared or copied lazily; after
+    /// insertion the two pane states evolve independently.
+    pub fn attach_pane_from(&mut self, source: PaneId) -> Option<PaneId> {
+        let state = self.panes.get(&source)?.clone();
+        let id = PaneId::new(self.next_pane);
+        self.next_pane += 1;
+        self.panes.insert(id, state);
+        Some(id)
+    }
+
     /// Detaches a pane and returns its state.
     pub fn detach_pane(&mut self, pane: PaneId) -> Option<PaneState> {
         self.panes.remove(&pane)
@@ -190,6 +201,9 @@ impl DocumentSession {
     /// Replaces the estimator and re-estimates every pane's entries that are
     /// not [`HeightState::Measured`].
     pub fn set_height_estimator(&mut self, estimator: HeightEstimator) {
+        if self.estimator == estimator {
+            return;
+        }
         self.estimator = estimator;
         let fresh = self.estimate(0..self.syntax.top_level_count());
         for pane in self.panes.values_mut() {

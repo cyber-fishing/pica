@@ -12,7 +12,7 @@ use pica_workspace::DocumentId;
 use super::position::{LineColumn, line_column};
 use super::widgets::{dirty_dot, toggle};
 use crate::editor::EditorView;
-use crate::model::WorkspaceModel;
+use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
 
 /// The status bar view; it follows one editor at a time.
@@ -22,18 +22,26 @@ pub struct StatusBar {
     notice: Option<SharedString>,
     diagnostics: Option<(DocumentId, Revision, usize)>,
     _model_changed: Subscription,
+    _model_events: Subscription,
 }
 
 impl StatusBar {
     /// Creates a status bar with no target.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
+        let model_events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
+            if matches!(event, ModelEvent::DiagnosticsChanged(_)) {
+                this.diagnostics = None;
+            }
+            cx.notify();
+        });
         Self {
             model,
             target: None,
             notice: None,
             diagnostics: None,
             _model_changed: model_changed,
+            _model_events: model_events,
         }
     }
 
@@ -80,17 +88,17 @@ impl StatusBar {
 
     /// The number of diagnostics of the followed document, recomputed only
     /// when its revision changed.
-    pub fn diagnostic_count(&mut self, cx: &gpui::App) -> Option<usize> {
+    pub fn diagnostic_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
         let doc = self.target.as_ref()?.read(cx).document_id();
-        let model = self.model.read(cx);
-        let document = model.document(doc)?;
-        let revision = document.revision();
+        let revision = self.model.read(cx).document(doc)?.revision();
         if let Some((id, seen, count)) = self.diagnostics {
             if id == doc && seen == revision {
                 return Some(count);
             }
         }
-        let count = model.session().diagnostics(document).len();
+        let count = self.model.update(cx, |model, cx| {
+            model.diagnostics(doc, cx).map(|set| set.len())
+        })?;
         self.diagnostics = Some((doc, revision, count));
         Some(count)
     }

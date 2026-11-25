@@ -29,12 +29,13 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
 - **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；
 - **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
-- **全局跨文件搜索（`Cmd+Shift+F`）**：后台多线程流式扫描（普通文本 / 大小写 / 整词 / 正则 / Frontmatter 条件），返回精确 `(path, BufferOffset, line, preview)`；已打开文档优先检索内存 `Rope`，未打开文档流式检索磁盘；
-- **知识库轻量索引（`WorkspaceIndex`）**：后台通过 `pica-markdown` 增量块解析维护工作区元数据（无需打开每个文件的 UI）：
-  - 全库大纲（所有文档的 Heading 与 Slug）；
-  - 全库 Frontmatter 元数据（`title`、`tags`、`aliases` 及自定义键值）；
-  - 跨文件相对链接与反向链接图（Backlinks）及断链检测；
-  - 重命名/移动 `.md` 文件时支持基于 CST 精确批量更新引用该文件的相对路径。
+- **全局跨文件搜索（`Cmd+Shift+F`）**：`WorkspaceSession::snapshot()` 只克隆 root/config 和打开文档的不可变 `Rope` / `SyntaxTree` / revision；`WorkspaceSnapshot` 在后台逐文件扫描（普通文本 / 大小写 / 整词 / 正则），返回精确 `(path, BufferOffset, line, preview)`。已打开文档优先使用内存，未打开文档在后台读取磁盘；同一 canonical path / inode 只扫描一次。UI 以单调 generation 丢弃旧 query 的完成结果，并在打开文档 revision 变化后自动重跑，避免发布旧 `BufferOffset`；
+- **知识库轻量索引（`WorkspaceIndex`）**：由同一后台快照逐文件构建，打开文档复用增量 CST，未打开文档通过 `pica-markdown` 全量解析，不打开 UI 文档：
+  - 全库大纲直接复用 `pica_markdown::outline` 的 Heading / Slug / buffer ranges；
+  - 闭合 YAML/TOML Frontmatter 解析为 JSON 元数据，保留 `title`、`tags`、`aliases` 及自定义键值；未闭合或非法 frontmatter 不进入元数据索引，语法诊断仍由统一 CST 诊断负责；
+  - 行内链接/图片和 link reference definition 共用同一 CST `Destination` walker；比较百分号解码并词法规范化后的 `WorkspacePath`，提供出链、Backlinks 与断链状态，外部 URI、纯锚点和空目标不进入跨文件图；
+  - 重命名/移动 `.md` 文件或目录时，流式 `RenameReferences` 计划只改写引用该路径的 CST `Destination` 内部区间，保留标题、query/fragment 和其余正文；目录移动同时按源文档的新位置重新计算相对路径；
+  - 引用计划在写入前固定打开文档 revision 与未打开文档原始字节。应用时再次检查 rename 前置条件、revision 和磁盘内容；打开文档经 `Transaction` 提交，未打开文档按原 BOM/换行原子写入。多文件写入不是一个跨文件事务：运行期 I/O 失败会明确报错，调用方不得把已返回的错误理解为全部回滚。MCP `doc_rename(update_links=true)` 把同一完整计划保存在 `ProposalAction::Rename` 中，审阅方可看到全部受影响路径和精确 edits；接受时经文档闸门重新对账，并将内部 revision 冲突翻译为服务器不透明 token，绝不把会话内部计数泄露给客户端。
 
 ---
 
@@ -72,7 +73,8 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `pica://editor/active` | 当前活跃文件路径、`revision`、光标/选区 `BufferOffset`、选中文本、所属章节 Slug | 仅 Live-Attached 模式有活跃窗格态 |
 | `pica://doc/{rel_path}` | 文档完整 Markdown 源码 | 优先返回内存实时 `Rope`；仅限文件树列出的 Markdown 文件（见 §5.2「文档闸门」） |
 | `pica://doc/{rel_path}/outline` | 标题层级树（`level`、`title`、`slug`、`buffer_range`、`line_range`） | 零拷贝大纲视图 |
-| `pica://doc/{rel_path}/ast` | Frontmatter、表格、引用定义与诊断摘要 JSON | 直接由 `pica-markdown` CST 生成 |
+| `pica://doc/{rel_path}/frontmatter` | 闭合 YAML/TOML Frontmatter 的 JSON 对象 | 与 `doc_frontmatter` 共用 CST 定位与解析；缺失或非法时为 `null` |
+| `pica://doc/{rel_path}/ast` | 完整 Pandoc JSON AST、当前 `revision` 与路径 | 直接由 `pica-markdown` CST 生成，使用安全默认资源与 HTML 策略 |
 | `pica://doc/{rel_path}/backlinks` | 指向本文档与本文档指出的跨文件链接列表 | 来自 `WorkspaceIndex` |
 
 ---
@@ -87,8 +89,9 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_read` | `path`, `section_slug?` 或 `line_range?` | 支持按 **Heading Slug 章节** 或行范围局部读取，附带当前 `revision`，大幅节省上下文 |
 | `doc_outline` | `path` | 返回结构化大纲与每个章节精确范围 |
 | `doc_frontmatter` | `path` | 返回解析后的 YAML/TOML Frontmatter 结构化对象 |
+| `doc_ast` | `path` | 返回同一 CST 的完整 Pandoc JSON AST（含 `pandoc-api-version`）及不透明 `revision` |
 | `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
-| `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204` 结构诊断与 `VML001–VML003` 风格 lint，以及每条诊断对应的 `CodeAction` ID |
+| `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204`、子语言/沙箱资源检查与 `VML001–VML003` 风格 lint，以及实际存在的 `CodeAction`；CLI/MCP 在同一不可变 revision 快照上同步检查，未提供修复的子语言/资源诊断不得伪造 action |
 | `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
 | `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
 
@@ -115,8 +118,8 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 | `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列、单项 lint 修复） |
 | `doc_apply_lint_fixes` | `path`, `expected_revision` | 显式将当前全部兼容 lint 首选修复合并为一次原子事务；继续走审阅/自动应用策略，不触及其他文件或保存时自动修复 |
 | `doc_create` | `path`, `content`, `overwrite=false`, `expected_revision?` | 新建 Markdown 文档并原子落盘（只创建新文件）。目标已存在时必须 `overwrite=true` 且携带 `expected_revision`（缺失为 `INVALID_ARGUMENT`），此时按 `doc_apply_edits` 同一路径整文替换（同一闸门、同为一次可撤回事务，对已打开文档同样适用）；目标不存在时 `overwrite` 无意义 |
-| `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并可选基于 `WorkspaceIndex` 批量原子更新引用链接 |
-| `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|...)`, `output_path` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件 |
+| `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并默认更新全部入链及移动文档的出链；完整引用计划进入同一审阅提案，接受前逐文件重新对账。每篇打开文档是一次可撤销事务，但跨文件写入不承诺整体回滚 |
+| `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|odt\|rtf\|latex\|typst\|pptx\|plain\|markdown)`, `output_path`, `standalone?`, `theme(light\|dark)?` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件；优先读取当前内存 `Rope`。输出必须位于工作区沙箱内，且不得覆盖工作区 Markdown 源文件。HTML 默认注入所选主题的本地 CSS；编译/容器格式的 Mermaid 在临时目录预渲染为 SVG 或高 DPI PNG，并随任务结束清理，LaTeX/Typst/Plain/Markdown 源码产物则保留 Mermaid 代码与原始安全相对图片路径，不留下失效临时链接。MCP 固定使用 `ImagePolicy::LocalOnly`，不接收开启远程图片的参数，HTTP(S)、绝对路径与逃逸路径图片在进入 Pandoc AST 前降级为 alt 文本。 |
 
 ---
 

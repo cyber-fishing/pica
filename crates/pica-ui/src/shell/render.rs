@@ -1,15 +1,15 @@
 //! Painting of the workbench and the wiring of its actions.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::widgets::{dirty_dot, toggle};
 use super::{Open, WorkbenchView};
 use crate::keymap::{
-    CloseTab, Find, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit, RenameEntry, Save,
-    SearchInWorkspace, ToggleProjection, ToggleTheme,
+    ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
+    RenameEntry, Save, SearchInWorkspace, SplitRight, ToggleProjection, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -39,6 +39,15 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split_right(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+                this.close_active_pane(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                this.focus_next_pane(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
                 if let Some(files) = this.open.as_ref().map(|open| open.files.clone()) {
@@ -83,7 +92,7 @@ impl WorkbenchView {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match open.tabs.active() {
+        match open.active_document() {
             Some(doc) => {
                 let name = model
                     .session()
@@ -206,10 +215,28 @@ impl WorkbenchView {
     }
 
     fn main_column(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_row()
+            .children((0..open.panes.len()).map(|pane| self.pane_view(open, pane, theme, cx)))
+            .into_any_element()
+    }
+
+    fn pane_view(
+        &self,
+        open: &Open,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let shell = theme.shell;
         let model = open.model.read(cx);
-        let active = open.tabs.active();
-        let tabs = open.tabs.tabs().iter().enumerate().map(|(index, &doc)| {
+        let pane = &open.panes[pane_index];
+        let active = pane.tabs.active();
+        let tabs = pane.tabs.tabs().iter().enumerate().map(|(index, &doc)| {
             let name = model
                 .session()
                 .document_path(doc)
@@ -236,16 +263,22 @@ impl WorkbenchView {
                 })
                 .child(
                     div()
-                        .id(("tab", index))
+                        .id((
+                            gpui::ElementId::from(("tab", pane_index)),
+                            index.to_string(),
+                        ))
                         .cursor(CursorStyle::PointingHand)
                         .child(name)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.activate(doc, window, cx);
+                            this.activate_in_pane(pane_index, doc, window, cx);
                         })),
                 )
                 .child(
                     div()
-                        .id(("tab-close", index))
+                        .id((
+                            gpui::ElementId::from(("tab-close", pane_index)),
+                            index.to_string(),
+                        ))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -259,12 +292,41 @@ impl WorkbenchView {
                             div().child("×").into_any_element()
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_tab(doc, window, cx);
+                            this.close_tab_in_pane(pane_index, doc, window, cx);
                         })),
                 )
         });
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h_full()
+            .px(px(shell.gap))
+            .child(
+                div()
+                    .id(("split", pane_index))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text_muted)
+                    .text_size(px(shell.ui_font_size))
+                    .child("Split")
+                    .on_click(cx.listener(|this, _, window, cx| this.split_right(window, cx))),
+            );
+        if open.panes.len() > 1 {
+            controls = controls.child(
+                div()
+                    .id(("pane-close", pane_index))
+                    .ml(px(shell.gap))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text_muted)
+                    .child("×")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_pane(pane_index, window, cx);
+                    })),
+            );
+        }
         let tab_strip = div()
-            .id("tab-strip")
+            .id(("tab-strip", pane_index))
             .flex()
             .flex_row()
             .flex_none()
@@ -272,9 +334,10 @@ impl WorkbenchView {
             .bg(shell.chrome_background)
             .border_b_1()
             .border_color(shell.border)
-            .overflow_x_scroll()
-            .children(tabs);
-        let editor = match active.and_then(|doc| open.editors.get(&doc)) {
+            .children(tabs)
+            .child(div().flex_1().min_w_0().h_full())
+            .child(controls);
+        let editor = match active.and_then(|doc| pane.editors.get(&doc)) {
             Some(editor) => div().size_full().child(editor.clone()).into_any_element(),
             None => div()
                 .size_full()
@@ -292,8 +355,20 @@ impl WorkbenchView {
             .h_full()
             .flex()
             .flex_col()
+            .border_l_1()
+            .border_color(if open.active_pane == pane_index {
+                theme.text_muted
+            } else {
+                shell.border
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.focus_pane(pane_index, window, cx)),
+            )
             .child(tab_strip)
-            .children(open.find_visible.then(|| open.find.clone()))
+            .children(
+                (open.find_visible && open.active_pane == pane_index).then(|| open.find.clone()),
+            )
             .child(div().flex_1().min_h_0().child(editor))
             .into_any_element()
     }

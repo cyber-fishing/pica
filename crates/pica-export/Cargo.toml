@@ -8,18 +8,18 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+mermaid-rs-renderer.workspace = true
 pica-buffer.workspace = true
 pica-markdown.workspace = true
+resvg = { workspace = true, features = ["text", "system-fonts"] }
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 yaml-rust2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -93,6 +93,13 @@ fn describe_export(error: &ExportError) -> String {
             None => format!("pandoc was terminated by a signal: {}", head(stderr)),
         },
         ExportError::Io { context, source } => format!("{context}: {source}"),
+        ExportError::Mermaid { index, message } => {
+            format!(
+                "cannot render Mermaid diagram {}: {}",
+                index + 1,
+                head(message)
+            )
+        }
     }
 }
 

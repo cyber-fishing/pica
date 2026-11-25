@@ -1,4 +1,4 @@
-//! Owning the editors of the open tabs and reacting to what they announce.
+//! Owning the editors of the open panes and reacting to what they announce.
 
 use gpui::{Context, Entity, Window};
 use pica_workspace::DocumentId;
@@ -7,16 +7,56 @@ use super::{ShellError, WorkbenchView};
 use crate::editor::{EditorEvent, EditorView};
 
 impl WorkbenchView {
-    /// Opens an editor for `doc`, an open document without one, and listens
-    /// to it until [`WorkbenchView::drop_editor`].
+    /// Opens an editor for `doc` in the active pane and listens to it until
+    /// the editor is dropped. Each pane owns a distinct session `PaneId`.
     pub(super) fn attach_editor(
         &mut self,
         doc: DocumentId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
+        let pane = self
+            .open
+            .as_ref()
+            .ok_or(ShellError::NoWorkspace)?
+            .active_pane;
+        self.attach_editor_in(pane, doc, window, cx)
+    }
+
+    pub(super) fn attach_editor_in(
+        &mut self,
+        pane: usize,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
-        let editor = EditorView::open(&open.model, doc, window, cx)?;
+        if open
+            .panes
+            .get(pane)
+            .is_some_and(|pane| pane.editors.contains_key(&doc))
+        {
+            return Ok(());
+        }
+        let source = open
+            .panes
+            .iter()
+            .filter_map(|pane| pane.editors.get(&doc))
+            .next()
+            .cloned();
+        let shared_map = source
+            .as_ref()
+            .and_then(|editor| editor.read(cx).display_map_for_new_pane());
+        let editor = match source {
+            Some(source) => {
+                let pane = source.read(cx).pane_id();
+                EditorView::open_split(&open.model, doc, pane, window, cx)?
+            }
+            None => EditorView::open(&open.model, doc, window, cx)?,
+        };
+        if let Some(map) = shared_map {
+            editor.update(cx, |editor, _| editor.adopt_display_map(map));
+        }
         let subscription = cx.subscribe_in(
             &editor,
             window,
@@ -25,14 +65,15 @@ impl WorkbenchView {
             },
         );
         if let Some(open) = self.open.as_mut() {
-            open.editors.insert(doc, editor);
-            open.editor_events.insert(doc, subscription);
+            let pane = &mut open.panes[pane];
+            pane.editors.insert(doc, editor);
+            pane.editor_events.insert(doc, subscription);
         }
         Ok(())
     }
 
-    /// Forgets the editor of `doc` and releases its pane in the document.
-    /// Returns whether the editor had the keyboard focus.
+    /// Forgets every editor of `doc` and releases their panes in the shared
+    /// document. Returns whether any dropped editor had keyboard focus.
     pub(super) fn drop_editor(
         &mut self,
         doc: DocumentId,
@@ -42,15 +83,24 @@ impl WorkbenchView {
         let Some(open) = self.open.as_mut() else {
             return false;
         };
-        open.editor_events.remove(&doc);
-        let Some(editor) = open.editors.remove(&doc) else {
-            return false;
-        };
-        let view = editor.read(cx);
-        let (pane, focused) = (view.pane_id(), view.focus().is_focused(window));
-        open.model.update(cx, |model, _| {
-            model.configure_document(doc, |document| document.detach_pane(pane));
-        });
+        let model = open.model.clone();
+        let editors: Vec<_> = open
+            .panes
+            .iter_mut()
+            .filter_map(|pane| {
+                pane.editor_events.remove(&doc);
+                pane.editors.remove(&doc)
+            })
+            .collect();
+        let mut focused = false;
+        for editor in editors {
+            let view = editor.read(cx);
+            let pane = view.pane_id();
+            focused |= view.focus().is_focused(window);
+            model.update(cx, |model, _| {
+                model.configure_document(doc, |document| document.detach_pane(pane));
+            });
+        }
         focused
     }
 
@@ -73,8 +123,28 @@ impl WorkbenchView {
                 }
             }
             EditorEvent::LinkActivated { destination } => {
-                self.open_link(destination, window, cx);
+                if let Some(pane) = self.open.as_ref().and_then(|open| {
+                    open.panes
+                        .iter()
+                        .position(|pane| pane.editors.values().any(|candidate| candidate == editor))
+                }) {
+                    open_link_from_pane(self, pane, destination, window, cx);
+                }
             }
         }
     }
+}
+
+fn open_link_from_pane(
+    this: &mut WorkbenchView,
+    pane: usize,
+    destination: &str,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    if let Some(open) = this.open.as_mut() {
+        open.active_pane = pane;
+    }
+    this.retarget_panels(cx);
+    this.open_link(destination, window, cx);
 }

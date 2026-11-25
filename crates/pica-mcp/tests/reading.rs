@@ -242,7 +242,7 @@ fn resources_list_templates_and_read() {
         .find(|t| t["uriTemplate"] == "pica://doc/{path}")
         .unwrap();
     assert_eq!(template["mimeType"], "text/markdown");
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 5);
 
     let tree = f.rpc("resources/read", json!({ "uri": "pica://workspace/tree" }));
     let content = &tree["result"]["contents"][0];

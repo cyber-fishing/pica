@@ -116,6 +116,9 @@ impl WorkspaceSession {
     }
 
     /// Structural/semantic diagnostics and this workspace's configured lints.
+    /// Embedded-language parsing and file-system checks belong to
+    /// [`WorkspaceSession::analysis_snapshot`], so this pure function can run
+    /// on a UI foreground thread.
     #[must_use]
     pub fn diagnostics(&self, document: &DocumentSession) -> DiagnosticSet {
         diagnostics_with_lints(document.syntax(), document.text(), &self.lint)
@@ -142,6 +145,18 @@ impl WorkspaceSession {
     pub fn absolute(&self, path: &WorkspacePath) -> PathBuf {
         path.components()
             .fold(self.root.clone(), |absolute, part| absolute.join(part))
+    }
+
+    /// Re-validates `path` and returns its current sandboxed real filesystem
+    /// location. The target may not exist yet; its deepest existing ancestor is
+    /// checked. Callers must still handle ordinary filesystem races and I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::OutsideWorkspace`] when the real target leaves
+    /// the root, or the sandbox's path/I/O errors.
+    pub fn sandboxed_real_path(&self, path: &WorkspacePath) -> Result<PathBuf, WorkspaceError> {
+        self.checked_real(path)
     }
 
     /// Lists the immediate children of `dir` (`None` for the root): directories

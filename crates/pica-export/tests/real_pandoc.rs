@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use pica_export::{
-    AstOptions, ExportFormat, ExportRequest, PandocLocator, probe, run_export, to_pandoc,
+    AstOptions, ExportFormat, ExportRequest, ExportTheme, PandocLocator, prepare_export, probe,
+    run_export, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -30,6 +31,8 @@ fn markdown_to_html_through_real_pandoc() {
             output: &output,
             standalone: true,
             resource_paths: &[],
+            stylesheets: &[],
+            embed_resources: false,
             pdf_engine: None,
             metadata: &[],
             timeout: Duration::from_secs(60),
@@ -47,10 +50,13 @@ fn markdown_to_html_through_real_pandoc() {
     // Pandoc 3.14 writes inline math as MathML by default; older 3.x releases
     // wrap the TeX source in a `math inline` span.
     assert!(
-        html.contains("<math display=\"inline\"") || html.contains("class=\"math inline\""),
+        (html.contains("<math display=\"inline\"")
+            && html.contains("<msup>")
+            && html.contains("<mi>x</mi>")
+            && html.contains("<mn>2</mn>"))
+            || (html.contains("class=\"math inline\"") && html.contains("<em>x</em><sup>2</sup>")),
         "{html}"
     );
-    assert!(html.contains("x^2"), "{html}");
 }
 
 /// A 1x1 PNG.
@@ -78,6 +84,8 @@ fn docx_embeds_media(markdown: &str, dir: &std::path::Path) -> bool {
             output: &output,
             standalone: true,
             resource_paths: &[dir.to_path_buf()],
+            stylesheets: &[],
+            embed_resources: false,
             pdf_engine: None,
             metadata: &[],
             timeout: Duration::from_secs(60),
@@ -105,4 +113,174 @@ fn docx_embeds_an_allowed_relative_image_and_nothing_else() {
         secret.display()
     );
     assert!(!docx_embeds_media(&hostile, dir.path()));
+}
+
+#[test]
+#[ignore = "requires pandoc 3.x on PATH"]
+fn prepared_html_is_self_contained_sanitized_and_themed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("图 🙂.png"), PNG).unwrap();
+    let markdown = "<script>alert(1)</script>\n\n\
+                    <div onclick=\"evil()\">safe html</div>\n\n\
+                    ![local](%E5%9B%BE%20%F0%9F%99%82.png)\n\n\
+                    ![remote](http://127.0.0.1:9/private.png)\n\n\
+                    ```mermaid\ngraph TD; A-->B\n```\n";
+    let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
+    let prepared = prepare_export(
+        &tree,
+        markdown,
+        dir.path(),
+        ExportFormat::Html,
+        ExportTheme::Dark,
+    )
+    .unwrap();
+    let pandoc_path = PandocLocator::default().locate().unwrap();
+    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
+    let output = dir.path().join("out.html");
+    run_export(
+        &pandoc,
+        &ExportRequest {
+            document: prepared.document(),
+            format: ExportFormat::Html,
+            output: &output,
+            standalone: true,
+            resource_paths: prepared.resource_paths(),
+            stylesheets: prepared.stylesheets(),
+            embed_resources: true,
+            pdf_engine: None,
+            metadata: &[],
+            timeout: Duration::from_secs(60),
+            cancel: None,
+        },
+    )
+    .unwrap();
+    let html = std::fs::read_to_string(&output).unwrap();
+    assert!(html.contains("<div>safe html</div>"), "{html}");
+    assert!(
+        !html.contains("<script") && !html.contains("onclick"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("127.0.0.1") && html.contains("remote"),
+        "{html}"
+    );
+    assert!(html.contains("data:image/png;base64,"), "{html}");
+    assert!(html.contains("data:image/svg+xml"), "{html}");
+    assert!(html.contains("color-scheme:dark"), "{html}");
+    assert!(!html.contains(".pica-generated/"), "{html}");
+}
+
+#[test]
+#[ignore = "requires pandoc 3.x on PATH"]
+fn every_non_pdf_format_accepts_the_shared_ast() {
+    let markdown =
+        "# Export 中文 🙂\n\nSome *text* and $x^2$.\n\n```mermaid\ngraph TD; A-->B\n```\n";
+    let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
+    let pandoc_path = PandocLocator::default().locate().unwrap();
+    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for format in [
+        ExportFormat::Html,
+        ExportFormat::Docx,
+        ExportFormat::Epub,
+        ExportFormat::Odt,
+        ExportFormat::Rtf,
+        ExportFormat::Latex,
+        ExportFormat::Typst,
+        ExportFormat::Pptx,
+        ExportFormat::Plain,
+        ExportFormat::Markdown,
+    ] {
+        let prepared =
+            prepare_export(&tree, markdown, dir.path(), format, ExportTheme::Light).unwrap();
+        let output = dir
+            .path()
+            .join(format!("out.{}", format.default_extension()));
+        run_export(
+            &pandoc,
+            &ExportRequest {
+                document: prepared.document(),
+                format,
+                output: &output,
+                standalone: true,
+                resource_paths: prepared.resource_paths(),
+                stylesheets: prepared.stylesheets(),
+                embed_resources: format == ExportFormat::Html,
+                pdf_engine: None,
+                metadata: &[],
+                timeout: Duration::from_secs(60),
+                cancel: None,
+            },
+        )
+        .unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(!bytes.is_empty(), "{format:?}");
+        if matches!(
+            format,
+            ExportFormat::Latex
+                | ExportFormat::Typst
+                | ExportFormat::Plain
+                | ExportFormat::Markdown
+        ) {
+            let source = std::fs::read_to_string(&output).unwrap();
+            assert!(source.contains("graph TD;"), "{format:?}: {source}");
+            assert!(!source.contains(".pica-generated"), "{format:?}: {source}");
+        }
+        if matches!(
+            format,
+            ExportFormat::Docx | ExportFormat::Epub | ExportFormat::Odt | ExportFormat::Pptx
+        ) {
+            assert!(bytes.starts_with(b"PK"), "{format:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires pandoc 3.x and a PDF engine on PATH"]
+fn real_pdf_engine_accepts_ast_and_mermaid_png() {
+    let markdown = "# PDF export\n\n```mermaid\ngraph TD; A-->B\n```\n";
+    let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
+    let dir = tempfile::tempdir().unwrap();
+    let prepared = prepare_export(
+        &tree,
+        markdown,
+        dir.path(),
+        ExportFormat::Pdf,
+        ExportTheme::Light,
+    )
+    .unwrap();
+    let pandoc_path = PandocLocator::default().locate().unwrap();
+    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
+    let pdf_engine = std::env::var_os("PATH")
+        .and_then(|path| pica_export::PdfEngine::detect(&path))
+        .expect("a configured PDF engine is required for this acceptance test");
+    let output = dir.path().join("out.pdf");
+    run_export(
+        &pandoc,
+        &ExportRequest {
+            document: prepared.document(),
+            format: ExportFormat::Pdf,
+            output: &output,
+            standalone: true,
+            resource_paths: prepared.resource_paths(),
+            stylesheets: &[],
+            embed_resources: false,
+            pdf_engine: Some(pdf_engine),
+            metadata: &[],
+            timeout: Duration::from_secs(120),
+            cancel: None,
+        },
+    )
+    .unwrap();
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(
+        bytes.starts_with(b"%PDF-"),
+        "not a PDF: {} bytes",
+        bytes.len()
+    );
+    assert!(
+        bytes.len() > 1000,
+        "suspiciously small PDF: {} bytes",
+        bytes.len()
+    );
 }

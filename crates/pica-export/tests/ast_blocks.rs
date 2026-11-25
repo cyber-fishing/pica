@@ -5,10 +5,11 @@
 
 mod support;
 
-use pica_export::RawHtmlPolicy;
+use pica_export::{AstOptions, MermaidPolicy, RawHtmlPolicy};
 use serde_json::json;
 use support::{
-    attr0, blocks, code_block, convert, convert_with, para, plain, s, soft, sp, word_para,
+    attr0, blocks, code_block, convert, convert_options, convert_with, para, plain, s, soft, sp,
+    word_para,
 };
 
 #[test]
@@ -139,6 +140,31 @@ fn fenced_code_uses_first_info_word_as_class() {
         blocks("```mermaid\ngraph TD;\n```\n"),
         json!([code_block(&["mermaid"], "graph TD;")])
     );
+}
+
+#[test]
+fn mermaid_asset_projection_is_explicit_and_ordered() {
+    let source =
+        "```MERMAID\ngraph TD; A-->B\n```\n\n```mermaid\nsequenceDiagram\n A->>B: 你好 🙂\n```\n";
+    for (policy, extension) in [(MermaidPolicy::Svg, "svg"), (MermaidPolicy::Png, "png")] {
+        let doc = convert_options(
+            source,
+            AstOptions {
+                mermaid: policy,
+                ..AstOptions::default()
+            },
+        );
+        let text = doc.to_string();
+        assert!(!text.contains("CodeBlock"), "{text}");
+        assert!(
+            text.contains(&format!(".pica-generated/mermaid-0.{extension}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(".pica-generated/mermaid-1.{extension}")),
+            "{text}"
+        );
+    }
 }
 
 #[test]

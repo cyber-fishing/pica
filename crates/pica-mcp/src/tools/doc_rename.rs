@@ -15,6 +15,12 @@ pub(super) struct DocRename;
 struct Args {
     from_path: String,
     to_path: String,
+    #[serde(default = "default_update_links")]
+    update_links: bool,
+}
+
+const fn default_update_links() -> bool {
+    true
 }
 
 impl Tool for DocRename {
@@ -23,8 +29,9 @@ impl Tool for DocRename {
     }
 
     fn description(&self) -> &'static str {
-        "Rename or move a Markdown document. An open document follows the move and keeps \
-         its revision. Links to the document are not updated."
+        "Rename or move a Markdown document. By default, also plan exact CST destination updates \
+         for every incoming and moved-document outgoing link. The proposal includes every affected \
+         path and edit. Pass update_links=false to move only the directory entry."
     }
 
     fn input_schema(&self) -> Value {
@@ -32,6 +39,7 @@ impl Tool for DocRename {
             json!({
                 "from_path": { "type": "string" },
                 "to_path": { "type": "string" },
+                "update_links": { "type": "boolean", "default": true },
             }),
             &["from_path", "to_path"],
         )
@@ -48,8 +56,20 @@ impl Tool for DocRename {
             let to = gate.workspace.resolve(&args.to_path)?;
             gate.check_existing_source(&from)?;
             gate.check_new_target(&to)?;
-            gate.workspace.check_rename(&from, &to)?;
-            Ok(ProposalAction::Rename { from, to })
+            // Reconcile the source through the same gate even when no incoming
+            // link changes: an unresolved dirty/disk divergence must not move.
+            gate.open(from.as_str())?;
+            let references = if args.update_links {
+                Some(gate.workspace.plan_rename_references(&from, &to)?)
+            } else {
+                gate.workspace.check_rename(&from, &to)?;
+                None
+            };
+            Ok(ProposalAction::Rename {
+                from,
+                to,
+                references,
+            })
         })
     }
 }

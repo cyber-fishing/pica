@@ -66,7 +66,7 @@ fn is_contained_path(destination: &str) -> bool {
 
 /// Decodes `%XX` escapes; invalid ones stay as written and bytes that are not
 /// UTF-8 become U+FFFD.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;

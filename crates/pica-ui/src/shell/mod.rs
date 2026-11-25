@@ -56,12 +56,29 @@ pub enum ShellError {
     },
 }
 
-/// Everything that exists only while a folder is open.
-pub(crate) struct Open {
-    pub(crate) model: Entity<WorkspaceModel>,
+/// The tabs, editors and subscriptions owned by one horizontal editor pane.
+pub(crate) struct EditorPane {
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
+}
+
+impl EditorPane {
+    fn new() -> Self {
+        Self {
+            tabs: TabStrip::new(),
+            editors: HashMap::new(),
+            editor_events: HashMap::new(),
+        }
+    }
+}
+
+/// Everything that exists only while a folder is open.
+pub(crate) struct Open {
+    pub(crate) model: Entity<WorkspaceModel>,
+    /// At most two horizontal panes. A document may have one editor in each.
+    pub(crate) panes: Vec<EditorPane>,
+    pub(crate) active_pane: usize,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
@@ -71,6 +88,45 @@ pub(crate) struct Open {
     pub(crate) find_visible: bool,
     pub(crate) status: Entity<StatusBar>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Open {
+    pub(crate) fn active(&self) -> &EditorPane {
+        &self.panes[self.active_pane]
+    }
+
+    pub(crate) fn active_mut(&mut self) -> &mut EditorPane {
+        &mut self.panes[self.active_pane]
+    }
+
+    pub(crate) fn active_document(&self) -> Option<DocumentId> {
+        self.active().tabs.active()
+    }
+
+    pub(crate) fn active_editor(&self) -> Option<&Entity<EditorView>> {
+        self.active().editors.get(&self.active_document()?)
+    }
+
+    pub(crate) fn editor(&self, doc: DocumentId) -> Option<&Entity<EditorView>> {
+        self.active()
+            .editors
+            .get(&doc)
+            .or_else(|| self.panes.iter().find_map(|pane| pane.editors.get(&doc)))
+    }
+
+    pub(crate) fn contains_document(&self, doc: DocumentId) -> bool {
+        self.panes.iter().any(|pane| pane.tabs.contains(doc))
+    }
+
+    pub(crate) fn documents(&self) -> Vec<DocumentId> {
+        let mut documents = Vec::new();
+        for doc in self.panes.iter().flat_map(|pane| pane.tabs.tabs()) {
+            if !documents.contains(doc) {
+                documents.push(*doc);
+            }
+        }
+        documents
+    }
 }
 
 /// The window root.
@@ -196,9 +252,8 @@ impl WorkbenchView {
         ];
         self.open = Some(Open {
             model,
-            tabs: TabStrip::new(),
-            editors: HashMap::new(),
-            editor_events: HashMap::new(),
+            panes: vec![EditorPane::new()],
+            active_pane: 0,
             panel: SidebarPanel::Files,
             files,
             outline,
@@ -258,29 +313,54 @@ impl WorkbenchView {
         self.open.as_ref().map(|open| &open.model)
     }
 
-    /// The open tabs in display order.
+    /// The active pane's open tabs in display order.
     #[must_use]
     pub fn tabs(&self) -> &[DocumentId] {
-        self.open.as_ref().map_or(&[], |open| open.tabs.tabs())
+        self.open
+            .as_ref()
+            .map_or(&[], |open| open.active().tabs.tabs())
     }
 
-    /// The document of the active tab.
+    /// The document of the active pane's active tab.
     #[must_use]
     pub fn active_document(&self) -> Option<DocumentId> {
-        self.open.as_ref().and_then(|open| open.tabs.active())
+        self.open.as_ref().and_then(Open::active_document)
     }
 
     /// The editor of the active tab.
     #[must_use]
     pub fn active_editor(&self) -> Option<&Entity<EditorView>> {
-        let open = self.open.as_ref()?;
-        open.editors.get(&open.tabs.active()?)
+        self.open.as_ref()?.active_editor()
     }
 
-    /// The editor of an open tab.
+    /// An editor of an open document, preferring the active pane.
     #[must_use]
     pub fn editor(&self, doc: DocumentId) -> Option<&Entity<EditorView>> {
-        self.open.as_ref()?.editors.get(&doc)
+        self.open.as_ref()?.editor(doc)
+    }
+
+    /// How many horizontal editor panes are visible.
+    #[must_use]
+    pub fn pane_count(&self) -> usize {
+        self.open.as_ref().map_or(0, |open| open.panes.len())
+    }
+
+    /// The index of the pane targeted by workbench commands.
+    #[must_use]
+    pub fn active_pane_index(&self) -> Option<usize> {
+        self.open.as_ref().map(|open| open.active_pane)
+    }
+
+    /// The tabs of one pane.
+    #[must_use]
+    pub fn pane_tabs(&self, pane: usize) -> Option<&[DocumentId]> {
+        Some(self.open.as_ref()?.panes.get(pane)?.tabs.tabs())
+    }
+
+    /// The editor of `doc` in a specific pane.
+    #[must_use]
+    pub fn editor_in_pane(&self, pane: usize, doc: DocumentId) -> Option<&Entity<EditorView>> {
+        self.open.as_ref()?.panes.get(pane)?.editors.get(&doc)
     }
 
     /// The Files panel.

@@ -27,6 +27,12 @@ pub fn convert_with(markdown: &str, raw_html: RawHtmlPolicy) -> Value {
     .clone()
 }
 
+/// Converts Markdown with complete AST options.
+pub fn convert_options(markdown: &str, options: AstOptions) -> Value {
+    let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
+    to_pandoc(&tree, markdown, &options).as_value().clone()
+}
+
 /// The `blocks` array of a converted document.
 pub fn blocks(markdown: &str) -> Value {
     convert(markdown)["blocks"].clone()

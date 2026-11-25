@@ -109,7 +109,7 @@ fn check_file(
     let id = session.open_document(path)?;
     if let Some(document) = session.document(id) {
         let text = document.text();
-        let set = session.diagnostics(document);
+        let set = session.diagnostics_with_resources(id);
         for diagnostic in &set {
             let (line, column) = position(text, diagnostic.span.start);
             findings.push(Finding {

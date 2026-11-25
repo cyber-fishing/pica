@@ -5,9 +5,14 @@
 //! positions are computed on demand by the red tree.
 //! See `docs/markdown-frontend.zh-CN.md` §6.1.
 
-use std::sync::Arc;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::mem::size_of;
+use std::sync::{Arc, OnceLock};
 
 use bitflags::bitflags;
+use pica_buffer::Bias;
+use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
@@ -93,17 +98,109 @@ impl From<Arc<GreenNode>> for GreenChild {
     }
 }
 
+/// Summary used by the persistent top-level child sequence.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GreenChildSummary {
+    text_len: u32,
+    count: usize,
+    first_line_ending: Option<u32>,
+}
+
+impl Summary for GreenChildSummary {
+    fn add_summary(&mut self, other: &Self) {
+        let previous_len = self.text_len;
+        if self.first_line_ending.is_none() {
+            self.first_line_ending = other
+                .first_line_ending
+                .map(|offset| previous_len.saturating_add(offset));
+        }
+        self.text_len = self.text_len.saturating_add(other.text_len);
+        self.count = self.count.saturating_add(other.count);
+    }
+}
+
+impl Item for GreenChild {
+    type Summary = GreenChildSummary;
+
+    fn summary(&self) -> Self::Summary {
+        GreenChildSummary {
+            text_len: self.text_len(),
+            count: 1,
+            first_line_ending: match self {
+                GreenChild::Node(node) => node.first_line_ending(),
+                GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
+                GreenChild::Token(_) => None,
+            },
+        }
+    }
+}
+
+/// A child index in the persistent document sequence.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GreenChildIndex(pub usize);
+
+impl Dimension<GreenChildSummary> for GreenChildIndex {
+    fn accumulate(&mut self, summary: &GreenChildSummary) {
+        self.0 = self.0.saturating_add(summary.count);
+    }
+
+    fn from_summary(summary: &GreenChildSummary) -> Self {
+        Self(summary.count)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DocumentChildren {
+    tree: SumTree<GreenChild>,
+    flat: OnceLock<Arc<[GreenChild]>>,
+}
+
 /// An immutable interior node of the green tree.
 ///
 /// Equality is structural, so two trees built independently from the same
 /// text compare equal. That is the property the incremental-equivalence
 /// fuzzing relies on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct GreenNode {
     kind: SyntaxKind,
     text_len: u32,
     flags: NodeFlags,
     children: Arc<[GreenChild]>,
+    /// Only the root pays for persistent document storage.
+    document: Option<Arc<DocumentChildren>>,
+}
+
+impl fmt::Debug for GreenNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GreenNode")
+            .field("kind", &self.kind)
+            .field("text_len", &self.text_len)
+            .field("flags", &self.flags)
+            .field("children", &self.children())
+            .finish()
+    }
+}
+
+impl PartialEq for GreenNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.text_len == other.text_len
+            && self.flags == other.flags
+            && self.children() == other.children()
+    }
+}
+
+impl Eq for GreenNode {}
+
+impl Hash for GreenNode {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.text_len.hash(state);
+        self.flags.hash(state);
+        self.children().hash(state);
+    }
 }
 
 impl GreenNode {
@@ -120,7 +217,41 @@ impl GreenNode {
             text_len,
             flags,
             children: children.into(),
+            document: None,
         })
+    }
+
+    /// Builds a document over a persistent top-level child sequence.
+    pub(crate) fn new_document(children: SumTree<GreenChild>) -> Arc<Self> {
+        let text_len = children.summary().text_len;
+        Arc::new(Self {
+            kind: SyntaxKind::Document,
+            text_len,
+            flags: NodeFlags::empty(),
+            children: Arc::from([]),
+            document: Some(Arc::new(DocumentChildren {
+                tree: children,
+                flat: OnceLock::new(),
+            })),
+        })
+    }
+
+    /// Replaces a document's top-level children in O(log N + M).
+    pub(crate) fn splice_document(
+        document: &Arc<Self>,
+        range: std::ops::Range<usize>,
+        replacements: Vec<GreenChild>,
+    ) -> Arc<Self> {
+        let Some(document) = &document.document else {
+            return Self::new_document(replacements.into_iter().collect());
+        };
+        let mut tree = document.tree.clone();
+        tree.splice(
+            GreenChildIndex(range.start)..GreenChildIndex(range.end),
+            Bias::Right,
+            replacements,
+        );
+        Self::new_document(tree)
     }
 
     /// Returns the node kind.
@@ -141,10 +272,78 @@ impl GreenNode {
         self.flags
     }
 
+    /// Returns the relative byte offset of the first line-ending token.
+    pub(crate) fn first_line_ending(&self) -> Option<u32> {
+        if let Some(document) = &self.document {
+            return document.tree.summary().first_line_ending;
+        }
+        let mut base = 0_u32;
+        for child in self.children.iter() {
+            let first = match child {
+                GreenChild::Node(node) => node.first_line_ending(),
+                GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
+                GreenChild::Token(_) => None,
+            };
+            if let Some(offset) = first {
+                return Some(base.saturating_add(offset));
+            }
+            base = base.saturating_add(child.text_len());
+        }
+        None
+    }
+
+    /// Heap bytes retained by this green tree and its persistent root index.
+    pub(crate) fn retained_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        let at = std::ptr::from_ref(self) as usize;
+        if !seen.insert(at) {
+            return 0;
+        }
+        let mut bytes = 2 * size_of::<usize>() + size_of::<Self>();
+        if let Some(document) = &self.document {
+            bytes += 2 * size_of::<usize>() + size_of::<DocumentChildren>();
+            bytes += document.tree.retained_bytes();
+            if let Some(flat) = document.flat.get() {
+                bytes += (2 * size_of::<usize>()) + flat.len() * size_of::<GreenChild>();
+            }
+            for child in document.tree.iter() {
+                if let GreenChild::Node(node) = child {
+                    bytes += node.retained_bytes(seen);
+                }
+            }
+        } else {
+            bytes += (2 * size_of::<usize>()) + self.children.len() * size_of::<GreenChild>();
+            for child in self.children.iter() {
+                if let GreenChild::Node(node) = child {
+                    bytes += node.retained_bytes(seen);
+                }
+            }
+        }
+        bytes
+    }
+
     /// Returns the children in source order.
     #[must_use]
     pub fn children(&self) -> &[GreenChild] {
-        &self.children
+        if let Some(document) = &self.document {
+            return document
+                .flat
+                .get_or_init(|| document.tree.iter().cloned().collect::<Vec<_>>().into())
+                .as_ref();
+        }
+        self.children.as_ref()
+    }
+
+    /// Returns one child. Document children are looked up in the persistent
+    /// top-level tree without first flattening the whole document.
+    #[must_use]
+    pub fn child(&self, index: usize) -> Option<&GreenChild> {
+        if let Some(document) = &self.document {
+            let mut cursor = document.tree.cursor();
+            cursor.seek(&GreenChildIndex(index), Bias::Right);
+            cursor.item()
+        } else {
+            self.children.get(index)
+        }
     }
 }
 

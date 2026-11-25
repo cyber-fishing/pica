@@ -474,9 +474,15 @@ impl FilesPanel {
             |parent| format!("{}/{name}", parent.as_str()),
         );
         let result = self.model.update(cx, |model, cx| {
-            let session = model.session_mut();
-            let to = session.resolve(&relative)?;
-            session.rename(&rename.from, &to)?;
+            let (to, changed) = {
+                let session = model.session_mut();
+                let to = session.resolve(&relative)?;
+                let changed = session.rename_with_references(&rename.from, &to)?;
+                (to, changed)
+            };
+            for id in changed {
+                cx.emit(crate::model::ModelEvent::DocumentChanged(id));
+            }
             cx.notify();
             Ok::<_, WorkspaceError>(to)
         });

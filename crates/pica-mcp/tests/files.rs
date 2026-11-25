@@ -5,7 +5,7 @@
 mod common;
 
 use common::fixture;
-use pica_mcp::WriteMode;
+use pica_mcp::{ProposalAction, WriteMode};
 use serde_json::json;
 
 #[test]
@@ -185,4 +185,131 @@ fn doc_rename_failures() {
     );
     assert_eq!(f.read("a.md"), b"a");
     assert_eq!(f.read("b.md"), b"b");
+}
+
+#[test]
+fn doc_rename_updates_incoming_and_moved_document_outgoing_links_by_default() {
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[
+            ("notes/a.md", "[B](../dir/b.md)\n".as_bytes()),
+            ("dir/b.md", "[A](../notes/a.md?keep=%31#part)\n".as_bytes()),
+        ],
+    );
+    let reply = f.ok(
+        "doc_rename",
+        json!({ "from_path": "notes/a.md", "to_path": "new.md" }),
+    );
+    assert_eq!(reply["status"], "applied");
+    assert_eq!(f.read("new.md"), "[B](dir/b.md)\n".as_bytes());
+    assert_eq!(
+        f.read("dir/b.md"),
+        "[A](../new.md?keep=%31#part)\n".as_bytes()
+    );
+    let updates = reply["updated_documents"].as_array().unwrap();
+    assert_eq!(updates.len(), 2);
+    assert!(updates.iter().all(|update| update["saved"] == true));
+    let source = updates
+        .iter()
+        .find(|update| update["path"] == "new.md")
+        .unwrap();
+    assert!(source["revision"].as_u64().is_some());
+    let disk = updates
+        .iter()
+        .find(|update| update["path"] == "dir/b.md")
+        .unwrap();
+    assert!(disk["revision"].is_null());
+}
+
+#[test]
+fn doc_rename_can_explicitly_leave_links_untouched() {
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[("a.md", b"a"), ("b.md", b"[A](a.md)\n")],
+    );
+    let reply = f.ok(
+        "doc_rename",
+        json!({ "from_path": "a.md", "to_path": "new.md", "update_links": false }),
+    );
+    assert_eq!(reply.get("updated_documents"), None);
+    assert_eq!(f.read("b.md"), b"[A](a.md)\n");
+}
+
+#[test]
+fn review_rename_contains_all_edits_and_stale_open_references_conflict_safely() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("a.md", b"[B](b.md)\n"), ("b.md", b"# B\n")],
+    );
+    let reference_revision = f.revision("a.md");
+    let reply = f.ok(
+        "doc_rename",
+        json!({ "from_path": "b.md", "to_path": "dir/new.md" }),
+    );
+    assert_eq!(reply["status"], "pending_review");
+    let proposal = f.server.proposals().next().unwrap().clone();
+    let ProposalAction::Rename {
+        references: Some(plan),
+        ..
+    } = &proposal.action
+    else {
+        panic!("rename must carry its complete reference plan")
+    };
+    assert_eq!(plan.updates().len(), 1);
+    assert_eq!(plan.updates()[0].path.as_str(), "a.md");
+
+    // The user types in the referencing open document while review is pending.
+    let path = f.server.workspace().resolve("a.md").unwrap();
+    let id = f.server.workspace().find_open(&path).unwrap();
+    let transaction = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+        pica_buffer::BufferOffset::ZERO,
+        "user ",
+    )]);
+    f.server
+        .workspace_mut()
+        .document_mut(id)
+        .unwrap()
+        .commit(
+            None,
+            &transaction,
+            None,
+            pica_buffer::Timestamp::from_millis(1),
+        )
+        .unwrap();
+    let error = f.server.accept_proposal(proposal.id).unwrap_err();
+    let pica_mcp::McpError::Apply(failure) = error else {
+        panic!("expected an apply failure")
+    };
+    assert_eq!(failure.code, pica_mcp::ErrorCode::RevisionConflict);
+    assert!(failure.extra["current_revision"].as_u64().unwrap() > reference_revision);
+    assert!(!failure.message.contains("expected 0"));
+    assert!(!f.root.join("dir/new.md").exists());
+    assert!(f.root.join("b.md").exists());
+    assert_eq!(f.server.proposals().count(), 1);
+    assert_eq!(f.text("a.md"), "user [B](b.md)\n");
+}
+
+#[test]
+fn accepted_reference_updates_return_new_tokens_and_one_undo_step() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("a.md", b"[B](b.md)\n"), ("b.md", b"# B\n")],
+    );
+    let old = f.revision("a.md");
+    let reply = f.ok(
+        "doc_rename",
+        json!({ "from_path": "b.md", "to_path": "new.md" }),
+    );
+    assert_eq!(reply["status"], "pending_review");
+    let id = f.server.proposals().next().unwrap().id;
+    let outcome = f.server.accept_proposal(id).unwrap();
+    let pica_mcp::ProposalOutcome::Renamed { updates, .. } = outcome else {
+        panic!("expected rename outcome")
+    };
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].path.as_str(), "a.md");
+    assert!(updates[0].revision.unwrap().get() > old);
+    assert!(updates[0].save_error.is_none());
+    assert_eq!(f.read("a.md"), b"[B](new.md)\n");
+    assert_eq!(f.undo("a.md"), "[B](b.md)\n");
 }

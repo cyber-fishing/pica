@@ -62,7 +62,15 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    定义轻量笔记工作台（`pica-workspace`、`DocumentRegistry`、文件树、全局搜索、双链索引）与内置 `pica-mcp` Server（Live-Attached / Headless 双模式、Resources/Tools 契约、乐观锁、人机审阅流与安全沙箱）。
 4. [可共享配置的 Markdown linter](markdown-lint.zh-CN.md)
    定义 `.pica-lint.toml`、默认 lint 规则及误报边界、统一诊断结果和 revision 保护的单项/批量修复。
-5. [协作与开发指南](../CONTRIBUTING.md)
+5. [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)
+   记录三层诊断的宿主边界、revision 回写、诊断缓存、持久根 `SumTree`、固定基准与尚未达到的 CST 内存预算。
+6. [M2 工作区索引与高度缓存验收记录](m2-acceptance.zh-CN.md)
+   记录不可变工作区快照、全库 Outline/Frontmatter/Backlinks、CST 引用重命名、后台搜索过期保护、O(1) 宽度失效与固定合成基准。
+7. [M3 统一导出与 Headless MCP 验收记录](m3-acceptance.zh-CN.md)
+   记录共享 Frontmatter/AST/Backlinks 接口、完整重命名审阅计划、Mermaid/主题/本地图片资源策略，以及真实 Pandoc 全格式、PDF 和 MCP 导出验收。
+8. [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)
+   记录共享 session/独立 PaneState、投影缓存、诊断波浪线、可见块/可见行虚拟化、超长行防护和 100k 行实测；首屏 `<100 ms` 仍未达到。
+9. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）

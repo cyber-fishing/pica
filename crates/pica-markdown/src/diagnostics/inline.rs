@@ -10,10 +10,10 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, TextSource};
+use pica_buffer::{BufferOffset, TextEdit, TextSource};
 
 use super::facts::{Ctx, Facts, footnote_id, key_of, text_of};
-use super::{Diagnostic, DiagnosticCode, html};
+use super::{CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, html};
 use crate::red::{RedElement, RedNode};
 use crate::refs::normalize_label;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -42,6 +42,7 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
         }
         let elements: Vec<RedElement> = node.children().collect();
         scan_brackets(ctx, &elements, out);
+        scan_unmatched_delimiters(ctx, &elements, out);
         for element in elements {
             let RedElement::Node(child) = element else {
                 continue;
@@ -64,6 +65,64 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
                 _ => {}
             }
         }
+    }
+}
+
+/// Reports only unmatched runs which can actually open inline code/math.
+/// Runs inside matched code, math, links' destinations and raw HTML are nodes
+/// or tokens below nodes this walk deliberately does not enter. A `$` directly
+/// followed by a digit is treated as currency, matching the inline parser's
+/// closing-delimiter rule and keeping amounts such as `$100` literal.
+fn scan_unmatched_delimiters<S: TextSource + ?Sized>(
+    ctx: &Ctx<'_, S>,
+    elements: &[RedElement],
+    out: &mut Vec<Diagnostic>,
+) {
+    for element in elements {
+        let RedElement::Token(token) = element else {
+            continue;
+        };
+        let code = match token.kind() {
+            TokenKind::BacktickRun => DiagnosticCode::Vmd003,
+            TokenKind::DollarRun if ctx.tree.dialect().math => DiagnosticCode::Vmd004,
+            _ => continue,
+        };
+        let range = token.range();
+        let run_len = BufferOffset::range_len(&range);
+        if code == DiagnosticCode::Vmd004 && run_len > 2 {
+            continue;
+        }
+        let next = ctx.source.chunk_at(range.end).chars().next();
+        if next.is_none_or(char::is_whitespace)
+            || (code == DiagnosticCode::Vmd004 && next.is_some_and(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let delimiter = ctx.source.slice(range.clone()).into_owned();
+        let (noun, message) = match code {
+            DiagnosticCode::Vmd003 => (
+                "code",
+                format!("Unmatched inline-code delimiter `{delimiter}`"),
+            ),
+            _ => (
+                "math",
+                format!("Unmatched inline-math delimiter `{delimiter}`"),
+            ),
+        };
+        let mut diagnostic = Diagnostic::new(
+            code,
+            range.clone(),
+            ctx.owning.clone(),
+            vec![("delimiter".to_owned(), delimiter)],
+            message,
+        );
+        diagnostic.fixes.push(CodeAction {
+            kind: CodeActionKind::EscapeInlineDelimiter,
+            fallback_title: format!("Escape the unmatched inline-{noun} delimiter"),
+            is_preferred: true,
+            edits: vec![TextEdit::insert(range.start, "\\")],
+        });
+        out.push(diagnostic);
     }
 }
 

@@ -17,6 +17,11 @@ unicode-properties.workspace = true
 workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 html5ever.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "markdown"
+harness = false

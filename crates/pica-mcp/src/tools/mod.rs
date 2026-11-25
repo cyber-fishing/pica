@@ -13,13 +13,18 @@ use crate::server::WriteMode;
 mod doc_apply_edits;
 mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;
+mod doc_ast;
+mod doc_backlinks;
 mod doc_create;
 mod doc_diagnostics;
 mod doc_edit_section;
 mod doc_edit_table;
+mod doc_export;
+mod doc_frontmatter;
 mod doc_outline;
 mod doc_read;
 mod doc_rename;
+mod doc_update_frontmatter;
 mod workspace_list;
 mod workspace_search;
 
@@ -66,6 +71,11 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_apply_edits::DocApplyEdits),
         Box::new(doc_create::DocCreate),
         Box::new(doc_rename::DocRename),
+        Box::new(doc_ast::DocAst),
+        Box::new(doc_backlinks::DocBacklinks),
+        Box::new(doc_frontmatter::DocFrontmatter),
+        Box::new(doc_export::DocExport),
+        Box::new(doc_update_frontmatter::DocUpdateFrontmatter),
         Box::new(doc_outline::DocOutline),
         Box::new(doc_edit_section::DocEditSection),
         Box::new(doc_diagnostics::DocDiagnostics),
@@ -174,7 +184,12 @@ mod tests {
                 "edits": [{ "range": { "start": 0, "end": 1 }, "replacement": "X" }] }),
             "doc_create" => json!({ "path": "new.md", "content": "hi" }),
             "doc_rename" => json!({ "from_path": "a.md", "to_path": "b.md" }),
-            "doc_outline" | "doc_diagnostics" => json!({ "path": "a.md" }),
+            "doc_outline" | "doc_diagnostics" | "doc_ast" | "doc_backlinks" | "doc_frontmatter" => {
+                json!({ "path": "a.md" })
+            }
+            "doc_export" => json!({ "path": "a.md", "format": "html", "output_path": "a.html" }),
+            "doc_update_frontmatter" => json!({ "path": "a.md", "expected_revision": 0,
+                "patch": { "title": "Updated" } }),
             "doc_edit_section" => json!({ "path": "a.md", "expected_revision": 0,
                 "section_slug": "b", "mode": "append", "markdown": "more" }),
             "doc_apply_quickfix" => json!({ "path": "a.md", "expected_revision": 0,
@@ -245,7 +260,7 @@ mod tests {
                 tool.name()
             );
         }
-        assert!(writers >= 6, "the registry lost write tools");
+        assert!(writers >= 7, "the registry lost write tools");
         assert_eq!(parts.proposals.iter().count(), 0);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
@@ -263,7 +278,10 @@ mod tests {
             .unwrap();
         let revision = workspace.document(id).unwrap().revision();
         let mut readers = 0;
-        for tool in registry().iter().filter(|t| t.kind() == ToolKind::Read) {
+        for tool in registry()
+            .iter()
+            .filter(|tool| tool.kind() == ToolKind::Read && tool.name() != "doc_export")
+        {
             readers += 1;
             let outcome = call(
                 &**tool,
@@ -285,6 +303,6 @@ mod tests {
                 DOC
             );
         }
-        assert!(readers >= 5, "the registry lost read tools");
+        assert!(readers >= 8, "the registry lost read tools");
     }
 }
