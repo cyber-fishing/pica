@@ -98,6 +98,34 @@ fn bounds_x(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> Option<f
     })
 }
 
+/// The exact advance reserved by the shared placeholder path, including the
+/// token padding, its sub-placeholder rounding and grapheme letter spacing.
+fn expected_inline_gap(cx: &VisualTestContext, theme: &Theme, image_width: f32) -> f32 {
+    let system = cx.text_system();
+    let face = gpui::font(theme.body_font.clone());
+    let unit = system
+        .advance(system.resolve_font(&face), px(theme.base_font_size), '.')
+        .map_or(theme.base_font_size * 0.3, |advance| {
+            f32::from(advance.width)
+        });
+    let padded = image_width + 2.0 * theme.math_inline_padding_x;
+    let count = (padded / unit.max(0.5)).ceil().clamp(1.0, 512.0);
+    count * (unit + theme.letter_spacing)
+}
+
+fn inline_image(source: &str, theme: &Theme) -> pica_ui::math::render::RenderedMath {
+    render(
+        source,
+        &RenderOptions {
+            display: false,
+            font_size: theme.base_font_size,
+            color: [0, 0, 0, 255],
+            scale: 1.0,
+        },
+    )
+    .expect("render inline math")
+}
+
 const BLOCK: &str = "$$\n\\frac{a}{b}\n$$\n\nafter the formula\n\n";
 
 fn paragraphs(count: usize) -> String {
@@ -318,7 +346,7 @@ fn an_inline_formula_placeholder_never_wraps_internally(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn an_inline_formula_takes_its_images_width_and_the_caret_skips_it(cx: &mut TestAppContext) {
+fn an_inline_formula_reserves_image_padding_and_one_bounded_rounding(cx: &mut TestAppContext) {
     let text = "Euler $e^{i\\pi}$ end\n";
     let (fx, cx) = fixture(cx, text);
     let (start, end) = (6, 6 + "$e^{i\\pi}$".len());
@@ -338,11 +366,14 @@ fn an_inline_formula_takes_its_images_width_and_the_caret_skips_it(cx: &mut Test
     )
     .expect("render");
     let gap = to - from;
+    let expected = expected_inline_gap(cx, &theme, image.width);
     assert!(
-        gap >= image.width - 0.5 && gap < image.width + 12.0,
-        "{gap} reserved for an image {} wide",
-        image.width
+        (gap - expected).abs() < 0.01,
+        "{gap} reserved; expected exactly {expected} = {}px image + 2 * {}px padding + bounded rounding",
+        image.width,
+        theme.math_inline_padding_x
     );
+    assert!(gap >= image.width + 2.0 * theme.math_inline_padding_x);
 
     // Touching the formula shows its source: now the gap is its text.
     caret_at(&fx, cx, start + 2);
@@ -387,10 +418,10 @@ fn inline_math_works_in_callout_titles_and_bodies(cx: &mut TestAppContext) {
     };
     for start in [title, body] {
         let gap = gap_at(&fx, cx, start);
+        let expected = expected_inline_gap(cx, &theme, image.width);
         assert!(
-            gap >= image.width - 0.5 && gap < image.width + 12.0,
-            "typeset formula at {start}: {gap} vs {}",
-            image.width
+            (gap - expected).abs() < 0.01,
+            "typeset formula at {start}: {gap} vs exact placeholder advance {expected}"
         );
     }
 
@@ -401,7 +432,8 @@ fn inline_math_works_in_callout_titles_and_bodies(cx: &mut TestAppContext) {
     let title_source = gap_at(&fx, cx, title);
     assert!(title_source > image.width + 12.0, "{title_source}");
     let body_typeset = gap_at(&fx, cx, body);
-    assert!((body_typeset - image.width).abs() < 12.0);
+    let body_expected = expected_inline_gap(cx, &theme, image.width);
+    assert!((body_typeset - body_expected).abs() < 0.01);
 
     fx.view.update(cx, |view, cx| {
         view.set_projection(ProjectionPolicy::RawSource, cx);
@@ -410,6 +442,48 @@ fn inline_math_works_in_callout_titles_and_bodies(cx: &mut TestAppContext) {
     for start in [title, body] {
         let source = gap_at(&fx, cx, start);
         assert!((source - title_source).abs() < 0.01, "{source}");
+    }
+}
+
+#[gpui::test]
+fn inline_math_padding_covers_cjk_tables_runs_and_letter_spacing(cx: &mut TestAppContext) {
+    let text = concat!(
+        "满足$q'=(2\\times q+a)\\bmod 5$，停在状态$0$即接受。🙂\n\n",
+        "| 公式 | 连续 |\n",
+        "| --- | --- |\n",
+        "| 前$x$后 | $y$$z$！ |\n"
+    );
+    let (fx, cx) = fixture(cx, text);
+    let mut theme = Theme::light();
+    theme.base_font_size = 20.0;
+    theme.letter_spacing = 1.5;
+    theme.math_inline_padding_x = 4.0;
+    cx.update(|_, cx| theme.clone().install(cx));
+    fx.view
+        .update(cx, |view, cx| view.invalidate(DirtyFlags::THEME, cx));
+    cx.run_until_parked();
+
+    for (formula, source) in [
+        ("$q'=(2\\times q+a)\\bmod 5$", "q'=(2\\times q+a)\\bmod 5"),
+        ("$0$", "0"),
+        ("$x$", "x"),
+        ("$y$", "y"),
+        ("$z$", "z"),
+    ] {
+        let start = text.find(formula).expect("formula in fixture");
+        let end = start + formula.len();
+        let (Some(from), Some(to)) = (bounds_x_y(&fx, cx, start), bounds_x_y(&fx, cx, end)) else {
+            panic!("formula boundaries are laid out: {formula}")
+        };
+        assert_eq!(from.1, to.1, "atomic formula stays on one row: {formula}");
+        let image = inline_image(source, &theme);
+        let gap = to.0 - from.0;
+        let expected = expected_inline_gap(cx, &theme, image.width);
+        assert!(
+            (gap - expected).abs() < 0.01,
+            "{formula}: {gap} reserved, expected {expected}"
+        );
+        assert!(gap >= image.width + 2.0 * theme.math_inline_padding_x);
     }
 }
 

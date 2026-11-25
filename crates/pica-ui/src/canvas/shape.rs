@@ -73,7 +73,7 @@ pub(super) fn shape_text(
             inline::PLACEHOLDER,
         )
         .map_or(font_size * 0.3, |advance| f32::from(advance.width));
-    let source = inline::Substituted::new(text, formulas, unit);
+    let source = inline::Substituted::new(text, formulas, unit, cx.theme.math_inline_padding_x);
     let runs = visible(&inline::replace_runs(runs, formulas));
     LeafText::build_with_scopes(&source, origin, fallback, &runs, scopes, tail)
 }

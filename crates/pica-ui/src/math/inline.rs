@@ -135,14 +135,15 @@ pub struct Substituted<'a> {
 }
 
 impl<'a> Substituted<'a> {
-    /// Reserves room for each formula; `unit` is the advance of one
-    /// placeholder character in logical pixels.
+    /// Reserves room for each formula and its horizontal padding; `unit` is
+    /// the advance of one placeholder character in logical pixels.
     #[must_use]
-    pub fn new(inner: &'a Rope, formulas: &[Formula], unit: f32) -> Self {
+    pub fn new(inner: &'a Rope, formulas: &[Formula], unit: f32, padding_x: f32) -> Self {
         let pieces = formulas
             .iter()
             .map(|formula| {
-                let count = (formula.image.width / unit.max(0.5)).ceil();
+                let width = formula.image.width + 2.0 * padding_x.max(0.0);
+                let count = (width / unit.max(0.5)).ceil();
                 let count = (count as usize).clamp(1, MAX_PLACEHOLDER);
                 (
                     formula.buffer.clone(),
@@ -230,7 +231,7 @@ mod tests {
             .collect();
         assert_eq!(formulas.len(), 5);
         let runs = replace_runs(&leaf.runs, &formulas);
-        let source = Substituted::new(&text, &formulas, 5.0);
+        let source = Substituted::new(&text, &formulas, 5.0, 3.0);
         let shaped = LeafText::build(
             &source,
             BufferOffset::ZERO,
@@ -241,7 +242,7 @@ mod tests {
         let rooms = placeholders(&shaped, BufferOffset::ZERO, &formulas);
         for room in &rooms {
             let text = &shaped.text[room.range.start.get()..room.range.end.get()];
-            assert!(!text.is_empty());
+            assert_eq!(text.len(), 8, "30px image + 2 * 3px padding at 5px/unit");
             assert!(text.chars().all(|ch| ch == PLACEHOLDER), "{text:?}");
             assert!(
                 shaped.spans.iter().any(|span| span.range == room.range),

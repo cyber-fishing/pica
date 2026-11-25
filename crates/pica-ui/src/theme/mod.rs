@@ -119,6 +119,8 @@ pub struct Theme {
     pub math_block_scale: f32,
     /// Vertical padding above and below a typeset block formula.
     pub math_block_padding: f32,
+    /// Horizontal padding on each side of an inline formula, in logical pixels.
+    pub math_inline_padding_x: f32,
     /// The border and the row and column rules of a rendered table.
     pub table_rule: Hsla,
     /// Thickness of the table border and rules.
@@ -181,6 +183,7 @@ impl Theme {
             math_error: palette.red,
             math_block_scale: 1.25,
             math_block_padding: 8.0,
+            math_inline_padding_x: 3.0,
             table_rule: palette.ink_faint,
             table_rule_width: 1.0,
             table_header_background: palette.paper_sunken,
