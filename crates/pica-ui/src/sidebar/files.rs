@@ -120,6 +120,14 @@ impl FileTree {
 pub enum FilesEvent {
     /// The user clicked a Markdown file or created one.
     OpenFile(WorkspacePath),
+    /// A file or directory was renamed; open documents inside it now go by
+    /// paths under `to`.
+    Renamed {
+        /// The path before the rename.
+        from: WorkspacePath,
+        /// The path after the rename.
+        to: WorkspacePath,
+    },
 }
 
 /// The kind of entry a create form will make.
@@ -535,6 +543,10 @@ impl FilesPanel {
         self.rename = None;
         self.context_menu = None;
         self.error = None;
+        cx.emit(FilesEvent::Renamed {
+            from: rename.from.clone(),
+            to,
+        });
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }

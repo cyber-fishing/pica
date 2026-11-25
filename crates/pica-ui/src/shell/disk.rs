@@ -412,7 +412,11 @@ impl WorkbenchView {
             result
         })?;
         self.disk_conflicts.remove(&doc);
-        self.clear_recovery_path(doc, root, old_path, cx);
+        // Both identities are left behind: the original keeps its bytes (and
+        // so would accept a draft of the edits saved elsewhere), and a draft
+        // stored under the target belonged to the file just replaced.
+        self.clear_recovery_identity(root.clone(), old_path, cx);
+        self.clear_recovery_identity(root, target.clone(), cx);
         files.update(cx, |files, cx| files.refresh(cx));
         self.report(
             crate::i18n::text(
