@@ -50,7 +50,7 @@ Palette（亮/暗原色） → Theme（编辑器 + 外围） → ShellTheme（�
 
 ### 2.4 文案
 
-组件默认文案（确定、取消、删除、必填、数字范围等）集中在全局 `UiStrings`，由 `components::init` 安装英文默认值，后续 i18n 只需替换这一个全局。
+组件默认文案（确定、取消、删除、必填、数字范围等）集中在全局 `UiStrings`，由 `components::init` 安装当前界面语言的版本；译文来自语言包 `locales/ui.yml` 的 `components.*`，切换语言时由 `i18n::set_locale` 重新安装（见 ADR 0002）。
 
 ### 2.5 只做外围，不碰正文
 

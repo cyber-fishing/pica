@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::{FindBar, FindBarEvent};
+use crate::i18n;
 use crate::shell::widgets::toggle;
 use crate::theme::Theme;
 
@@ -17,9 +18,22 @@ impl Render for FindBar {
         let (total, active) = self.counts(cx);
         let status = match (&self.error, total, active) {
             (Some(error), _, _) => error.to_string(),
-            (None, 0, _) => "No results".to_owned(),
-            (None, total, Some(active)) => format!("{active} of {total}"),
-            (None, total, None) => format!("{total} found"),
+            (None, 0, _) => i18n::tr("find.no_results").to_string(),
+            (None, total, Some(active)) => i18n::text(
+                "find.of_total",
+                &[
+                    ("active".to_owned(), active.to_string()),
+                    ("total".to_owned(), total.to_string()),
+                ],
+                &format!("{active} of {total}"),
+            )
+            .to_string(),
+            (None, total, None) => i18n::text(
+                "find.found",
+                &[("total".to_owned(), total.to_string())],
+                &format!("{total} found"),
+            )
+            .to_string(),
         };
         div()
             .flex()
@@ -81,12 +95,17 @@ impl Render for FindBar {
                     .gap(px(shell.gap))
                     .child(div().flex_1().child(self.replacement.clone()))
                     .child(
-                        toggle("find-replace", "Replace", false, &theme)
+                        toggle("find-replace", i18n::tr("find.replace"), false, &theme)
                             .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                     )
                     .child(
-                        toggle("find-replace-all", "All", false, &theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                        toggle(
+                            "find-replace-all",
+                            i18n::tr("find.replace_all"),
+                            false,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
                     ),
             )
     }

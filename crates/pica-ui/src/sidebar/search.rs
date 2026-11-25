@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString,
+    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, uniform_list,
 };
 use pica_buffer::BufferOffset;
@@ -18,6 +18,7 @@ use pica_editor::FindOptions;
 use pica_workspace::{SearchQuery, SearchResults, WorkspacePath};
 
 use crate::components::{TextInput, TextInputEvent};
+use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 use crate::shell::widgets::{list_row, toggle};
 use crate::theme::Theme;
@@ -93,16 +94,66 @@ pub enum SearchEvent {
     },
 }
 
+/// What the summary line reports, kept as data so it is retranslated when the
+/// interface language changes instead of freezing the text of the last search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Summary {
+    /// No query yet.
+    #[default]
+    Idle,
+    /// A search is running.
+    Searching,
+    /// The search failed.
+    Error(String),
+    /// The counts of the last search.
+    Results {
+        /// Matches found.
+        hits: usize,
+        /// Files they are in.
+        files: usize,
+        /// Whether the hit limit cut the list short.
+        truncated: bool,
+    },
+}
+
+impl Summary {
+    fn message(&self) -> String {
+        match self {
+            Self::Idle => String::new(),
+            Self::Searching => i18n::tr("search.searching").to_string(),
+            Self::Error(error) => error.clone(),
+            Self::Results {
+                hits,
+                files,
+                truncated,
+            } => {
+                let more = if *truncated { "+" } else { "" };
+                i18n::text(
+                    "search.summary",
+                    &[
+                        ("hits".to_owned(), hits.to_string()),
+                        ("more".to_owned(), more.to_owned()),
+                        ("files".to_owned(), files.to_string()),
+                    ],
+                    &format!("{hits}{more} results in {files} files"),
+                )
+                .to_string()
+            }
+        }
+    }
+}
+
 /// The Search panel view.
 pub struct SearchPanel {
     model: Entity<WorkspaceModel>,
     field: Entity<TextInput>,
     options: FindOptions,
     rows: Vec<SearchRow>,
-    summary: SharedString,
+    summary: Summary,
     debounce: Option<Task<()>>,
     generation: u64,
     _field_events: Subscription,
+    _locale: Subscription,
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
@@ -112,8 +163,8 @@ impl SearchPanel {
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Search in workspace", window, cx)
-                .aria_label("Search in workspace")
+                .placeholder(i18n::tr("search.in_workspace"), window, cx)
+                .aria_label(i18n::tr("search.in_workspace"))
         });
         let events = cx.subscribe(&field, |this, _, event: &TextInputEvent, cx| match event {
             TextInputEvent::Changed => this.schedule(cx),
@@ -125,10 +176,18 @@ impl SearchPanel {
             field,
             options: FindOptions::default(),
             rows: Vec::new(),
-            summary: SharedString::default(),
+            summary: Summary::default(),
             debounce: None,
             generation: 0,
             _field_events: events,
+            _locale: cx.observe_global_in::<Locale>(window, |this, window, cx| {
+                let placeholder = i18n::tr("search.in_workspace");
+                this.field.update(cx, |field, cx| {
+                    field.set_placeholder(placeholder.clone(), window, cx);
+                    field.set_aria_label(placeholder, cx);
+                });
+                cx.notify();
+            }),
         }
     }
 
@@ -146,8 +205,8 @@ impl SearchPanel {
 
     /// The line under the field ("3 results in 2 files", an error, ...).
     #[must_use]
-    pub fn summary(&self) -> &str {
-        &self.summary
+    pub fn summary(&self) -> String {
+        self.summary.message()
     }
 
     /// The matching options.
@@ -186,7 +245,7 @@ impl SearchPanel {
         let pattern = self.field.read(cx).value(cx).to_string();
         if pattern.is_empty() {
             self.rows.clear();
-            self.summary = SharedString::default();
+            self.summary = Summary::Idle;
             cx.notify();
             return;
         }
@@ -197,7 +256,7 @@ impl SearchPanel {
         };
         let snapshot = self.model.read(cx).session().snapshot();
         self.rows.clear();
-        self.summary = "Searching…".into();
+        self.summary = Summary::Searching;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -223,11 +282,11 @@ impl SearchPanel {
                             return;
                         }
                         this.rows = group_hits(&results);
-                        this.summary = summarize(&results).into();
+                        this.summary = summarize(&results);
                     }
                     Err(error) => {
                         this.rows.clear();
-                        this.summary = error.to_string().into();
+                        this.summary = Summary::Error(error.to_string());
                     }
                 }
                 cx.notify();
@@ -259,15 +318,18 @@ impl SearchPanel {
     }
 }
 
-fn summarize(results: &SearchResults) -> String {
+fn summarize(results: &SearchResults) -> Summary {
     let files = results
         .hits
         .iter()
         .map(|hit| &hit.path)
         .collect::<std::collections::BTreeSet<_>>()
         .len();
-    let more = if results.truncated { "+" } else { "" };
-    format!("{}{more} results in {files} files", results.hits.len())
+    Summary::Results {
+        hits: results.hits.len(),
+        files,
+        truncated: results.truncated,
+    }
 }
 
 impl Render for SearchPanel {
@@ -317,7 +379,7 @@ impl Render for SearchPanel {
                         div()
                             .text_size(px(shell.ui_font_size))
                             .text_color(theme.text_muted)
-                            .child(self.summary.clone()),
+                            .child(self.summary.message()),
                     ),
             )
             .child(
@@ -411,7 +473,14 @@ mod tests {
         assert!(matches!(&rows[1], SearchRow::Hit { line: 1, .. }));
         assert!(matches!(&rows[2], SearchRow::Hit { line: 5, .. }));
         assert!(matches!(&rows[3], SearchRow::File { count: 1, .. }));
-        assert_eq!(summarize(&results), "3 results in 2 files");
+        assert_eq!(
+            summarize(&results),
+            Summary::Results {
+                hits: 3,
+                files: 2,
+                truncated: false
+            }
+        );
     }
 
     #[test]
@@ -427,6 +496,13 @@ mod tests {
             truncated: true,
             ..SearchResults::default()
         };
-        assert_eq!(summarize(&results), "1+ results in 1 files");
+        assert_eq!(
+            summarize(&results),
+            Summary::Results {
+                hits: 1,
+                files: 1,
+                truncated: true
+            }
+        );
     }
 }

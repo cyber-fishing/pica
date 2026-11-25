@@ -35,6 +35,7 @@ impl SettingsManager {
     /// Installs `store` as the application-wide source and applies its theme
     /// and typography before any workbench window is opened.
     pub fn install(store: SettingsStore, cx: &mut App) -> Entity<Self> {
+        crate::i18n::install(store.settings().general.language, cx);
         apply_theme(store.settings(), cx);
         let manager = cx.new(|_| Self {
             store,
@@ -90,6 +91,9 @@ impl SettingsManager {
             Ok(change) => {
                 self.last_error = None;
                 if change.previous != change.current {
+                    if change.language_changed() {
+                        crate::i18n::install(change.current.general.language, cx);
+                    }
                     apply_theme(&change.current, cx);
                     cx.emit(SettingsEvent::Changed(change.clone()));
                     cx.refresh_windows();

@@ -92,7 +92,7 @@ impl WorkbenchView {
     /// The window title: the active file, a dirty marker and the folder.
     fn title(&self, cx: &gpui::App) -> String {
         let Some(open) = &self.open else {
-            return "Pica".to_owned();
+            return crate::i18n::tr("window.title").to_string();
         };
         let model = open.model.read(cx);
         let folder = model
@@ -109,9 +109,30 @@ impl WorkbenchView {
                     .map(|path| path.file_name().to_owned())
                     .unwrap_or_default();
                 let dirty = model.document(doc).is_some_and(|d| d.is_dirty());
-                format!("{}{name} — {folder} — Pica", if dirty { "• " } else { "" })
+                crate::i18n::text(
+                    "window.title_file",
+                    &[
+                        (
+                            "dirty".to_owned(),
+                            if dirty {
+                                crate::i18n::tr("window.dirty_marker").to_string()
+                            } else {
+                                String::new()
+                            },
+                        ),
+                        ("name".to_owned(), name),
+                        ("folder".to_owned(), folder),
+                    ],
+                    "Pica",
+                )
+                .to_string()
             }
-            None => format!("{folder} — Pica"),
+            None => crate::i18n::text(
+                "window.title_folder",
+                &[("folder".to_owned(), folder)],
+                "Pica",
+            )
+            .to_string(),
         }
     }
 
@@ -124,12 +145,16 @@ impl WorkbenchView {
             .items_center()
             .justify_center()
             .gap(px(shell.gap * 2.0))
-            .child(div().text_size(px(theme.heading_size(2))).child("Pica"))
+            .child(
+                div()
+                    .text_size(px(theme.heading_size(2)))
+                    .child(crate::i18n::tr("window.title")),
+            )
             .child(
                 div()
                     .text_color(theme.text_muted)
                     .text_size(px(shell.ui_font_size))
-                    .child("Open a folder of Markdown notes to start."),
+                    .child(crate::i18n::tr("files.open_folder")),
             )
             .child(
                 div()
@@ -143,7 +168,7 @@ impl WorkbenchView {
                     .bg(shell.row_active)
                     .hover(|style| style.bg(shell.row_hover))
                     .text_size(px(shell.ui_font_size))
-                    .child("Open Folder…")
+                    .child(crate::i18n::tr("files.open_folder_action"))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))),
             )
             .children(self.error.clone().map(|error| {
@@ -204,8 +229,10 @@ impl WorkbenchView {
                         .flex()
                         .items_center()
                         .gap(px(shell.gap))
-                        .child(div().flex_1().child(format!(
-                            "{name} changed on disk. Your unsaved edits were kept."
+                        .child(div().flex_1().child(crate::i18n::text(
+                            "shell.disk_conflict",
+                            &[("name".to_owned(), name.clone())],
+                            &format!("{name} changed on disk. Your unsaved edits were kept."),
                         )))
                         .child(
                             div()
@@ -214,11 +241,15 @@ impl WorkbenchView {
                                 .rounded(px(theme.corner_radius))
                                 .cursor(CursorStyle::PointingHand)
                                 .bg(shell.row_active)
-                                .child("Load Disk")
+                                .child(crate::i18n::tr("shell.load_disk"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Err(error) = this.load_disk_version(doc, window, cx) {
                                         this.report(
-                                            format!("Cannot load disk version: {error}"),
+                                            crate::i18n::text(
+                                                "shell.load_disk_failed",
+                                                &[("error".to_owned(), error.to_string())],
+                                                &format!("Cannot load disk version: {error}"),
+                                            ),
                                             cx,
                                         );
                                     }
@@ -229,7 +260,7 @@ impl WorkbenchView {
                                 .id(gpui::SharedString::from(format!("keep-editing-{doc:?}")))
                                 .px(px(shell.panel_padding))
                                 .cursor(CursorStyle::PointingHand)
-                                .child("Keep Editing")
+                                .child(crate::i18n::tr("shell.keep_editing"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.keep_editing(doc, cx);
                                 })),
@@ -241,7 +272,7 @@ impl WorkbenchView {
                                 )))
                                 .px(px(shell.panel_padding))
                                 .cursor(CursorStyle::PointingHand)
-                                .child("Save As…")
+                                .child(crate::i18n::tr("shell.save_as"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.save_as(doc, window, cx);
                                 })),
@@ -266,42 +297,62 @@ impl WorkbenchView {
                 .border_color(shell.border)
                 .bg(shell.notice_background)
                 .text_size(px(shell.ui_font_size))
-                .child("Unsaved work from a previous session is available. Restoring never overwrites the file until you save.")
-                .children(self.recovery_drafts.iter().take(8).enumerate().map(
-                    |(index, draft)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(shell.gap))
-                            .child(div().flex_1().child(draft.path.to_string()))
-                            .child(
-                                div()
-                                    .id(("restore-recovery", index))
-                                    .px(px(shell.panel_padding))
-                                    .rounded(px(theme.corner_radius))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .bg(shell.row_active)
-                                    .child("Restore")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Err(error) = this.restore_recovery(index, window, cx) {
-                                            this.report(format!("Cannot restore draft: {error}"), cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id(("discard-recovery", index))
-                                    .px(px(shell.panel_padding))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .child("Discard")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Err(error) = this.discard_recovery(index, cx) {
-                                            this.report(format!("Cannot discard draft: {error}"), cx);
-                                        }
-                                    })),
-                            )
-                    },
-                ))
+                .child(crate::i18n::tr("shell.recovery_notice"))
+                .children(
+                    self.recovery_drafts
+                        .iter()
+                        .take(8)
+                        .enumerate()
+                        .map(|(index, draft)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(shell.gap))
+                                .child(div().flex_1().child(draft.path.to_string()))
+                                .child(
+                                    div()
+                                        .id(("restore-recovery", index))
+                                        .px(px(shell.panel_padding))
+                                        .rounded(px(theme.corner_radius))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .bg(shell.row_active)
+                                        .child(crate::i18n::tr("shell.restore"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Err(error) =
+                                                this.restore_recovery(index, window, cx)
+                                            {
+                                                this.report(
+                                                    crate::i18n::text(
+                                                        "recovery.cannot_restore",
+                                                        &[("error".to_owned(), error.to_string())],
+                                                        &format!("Cannot restore draft: {error}"),
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(("discard-recovery", index))
+                                        .px(px(shell.panel_padding))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .child(crate::i18n::tr("shell.discard"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Err(error) = this.discard_recovery(index, cx) {
+                                                this.report(
+                                                    crate::i18n::text(
+                                                        "recovery.cannot_discard",
+                                                        &[("error".to_owned(), error.to_string())],
+                                                        &format!("Cannot discard draft: {error}"),
+                                                    ),
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                        }),
+                )
                 .into_any_element(),
         )
     }
@@ -450,7 +501,7 @@ impl WorkbenchView {
                     .cursor(CursorStyle::PointingHand)
                     .text_color(theme.text_muted)
                     .text_size(px(shell.ui_font_size))
-                    .child("Split")
+                    .child(crate::i18n::tr("shell.split"))
                     .on_click(cx.listener(|this, _, window, cx| this.split_right(window, cx))),
             );
         if open.panes.len() > 1 {
@@ -487,7 +538,7 @@ impl WorkbenchView {
                 .justify_center()
                 .text_color(theme.text_muted)
                 .text_size(px(shell.ui_font_size))
-                .child("Open a Markdown file from the sidebar.")
+                .child(crate::i18n::tr("files.open_file"))
                 .into_any_element(),
         };
         div()

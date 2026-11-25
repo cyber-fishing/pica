@@ -44,6 +44,12 @@ toml = "0.8"
 unicode-properties = "0.1"
 unicode-segmentation = "1"
 
+# Interface translations. gpui-component already links rust-i18n 4.2, and its
+# locale is process-global, so one `set_locale` switches both its strings and
+# Pica's. sys-locale reads the operating system's preferred languages.
+rust-i18n = "4.2"
+sys-locale = "0.3"
+
 # Optional fenced-code highlighting in pica-ui. Grammars share the same
 # Tree-sitter ABI; no-default-features excludes the entire native backend.
 tree-sitter-highlight = "0.26"

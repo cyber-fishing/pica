@@ -35,6 +35,11 @@ mod tooltip;
 use gpui::{AnyWindowHandle, App, Entity, Render, Result, Window, WindowOptions};
 
 pub use assets::Assets;
+/// The locale the component library formats its own strings in. `pica_ui::i18n`
+/// sets it together with Pica's locale, which is the same process-global.
+pub fn set_locale(locale: &str) {
+    gpui_kit::component::set_locale(locale);
+}
 pub use button::{Button, ButtonKind, ControlSize, icon_button};
 pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog};
 pub use icon::{Icon, IconElement};

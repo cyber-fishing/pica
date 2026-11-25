@@ -2,6 +2,8 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
+use crate::i18n::tr;
+
 actions!(
     pica,
     [
@@ -67,48 +69,48 @@ pub fn bindings() -> Vec<KeyBinding> {
 pub fn menus() -> Vec<Menu> {
     vec![
         Menu {
-            name: "Pica".into(),
+            name: tr("menu.app"),
             disabled: false,
             items: vec![
-                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::action(tr("menu.settings"), OpenSettings),
                 MenuItem::separator(),
-                MenuItem::action("Quit Pica", Quit),
+                MenuItem::action(tr("menu.quit"), Quit),
             ],
         },
         Menu {
-            name: "File".into(),
+            name: tr("menu.file"),
             disabled: false,
             items: vec![
-                MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::action(tr("menu.open_folder"), OpenFolder),
                 MenuItem::separator(),
-                MenuItem::action("Save", Save),
-                MenuItem::action("Save As…", SaveAs),
-                MenuItem::action("Rename File or Folder…", RenameEntry),
-                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action(tr("menu.save"), Save),
+                MenuItem::action(tr("menu.save_as"), SaveAs),
+                MenuItem::action(tr("menu.rename_entry"), RenameEntry),
+                MenuItem::action(tr("menu.close_tab"), CloseTab),
             ],
         },
         Menu {
-            name: "Edit".into(),
+            name: tr("menu.edit"),
             disabled: false,
             items: vec![
-                MenuItem::action("Find…", Find),
-                MenuItem::action("Search in Workspace…", SearchInWorkspace),
+                MenuItem::action(tr("menu.find"), Find),
+                MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
             ],
         },
         Menu {
-            name: "View".into(),
+            name: tr("menu.view"),
             disabled: false,
             items: vec![
-                MenuItem::action("Toggle Light / Dark Theme", ToggleTheme),
+                MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
                 MenuItem::separator(),
-                MenuItem::action("Toggle Live / Source", ToggleProjection),
+                MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
                 MenuItem::separator(),
-                MenuItem::action("Split Editor Right", SplitRight),
-                MenuItem::action("Close Editor Pane", ClosePane),
-                MenuItem::action("Focus Next Pane", FocusNextPane),
+                MenuItem::action(tr("menu.split_right"), SplitRight),
+                MenuItem::action(tr("menu.close_pane"), ClosePane),
+                MenuItem::action(tr("menu.focus_next_pane"), FocusNextPane),
                 MenuItem::separator(),
-                MenuItem::action("Previous Tab", PreviousTab),
-                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action(tr("menu.previous_tab"), PreviousTab),
+                MenuItem::action(tr("menu.next_tab"), NextTab),
             ],
         },
     ]

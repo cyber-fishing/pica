@@ -165,10 +165,10 @@ impl Render for ReviewPanel {
                             .text_color(theme.text_muted)
                             .text_size(px(shell.ui_font_size - 1.0))
                             .child(match preview.status {
-                                PreviewStatus::Ready => "ready for review",
-                                PreviewStatus::Stale { .. } => "stale · recreate this change",
+                                PreviewStatus::Ready => crate::i18n::tr("review.ready"),
+                                PreviewStatus::Stale { .. } => crate::i18n::tr("review.stale"),
                                 PreviewStatus::FileOperation => {
-                                    "file operation · rechecked on accept"
+                                    crate::i18n::tr("review.file_operation")
                                 }
                             }),
                     )
@@ -210,7 +210,7 @@ impl Render for ReviewPanel {
                                 } else {
                                     theme.editor_background
                                 })
-                                .child("Accept")
+                                .child(crate::i18n::tr("review.accept"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !stale {
                                         let _ = this.accept(id, cx);
@@ -225,7 +225,7 @@ impl Render for ReviewPanel {
                                 .rounded(px(theme.corner_radius))
                                 .bg(shell.row_hover)
                                 .cursor(gpui::CursorStyle::PointingHand)
-                                .child("Reject")
+                                .child(crate::i18n::tr("review.reject"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.reject(id, cx);
                                 })),
@@ -243,10 +243,13 @@ impl Render for ReviewPanel {
                                 .py(px(shell.gap))
                                 .border_b_1()
                                 .border_color(shell.border)
-                                .child(div().text_color(theme.text_muted).child(format!(
-                                    "{} @ byte {}",
-                                    hunk.path,
-                                    hunk.start.get()
+                                .child(div().text_color(theme.text_muted).child(crate::i18n::text(
+                                    "review.at_byte",
+                                    &[
+                                        ("kind".to_owned(), hunk.path.to_string()),
+                                        ("offset".to_owned(), hunk.start.get().to_string()),
+                                    ],
+                                    &format!("{} @ byte {}", hunk.path, hunk.start.get()),
                                 )))
                                 .when(!hunk.before.is_empty(), |row| {
                                     row.child(
@@ -273,14 +276,18 @@ impl Render for ReviewPanel {
                 div()
                     .flex_none()
                     .p(px(shell.panel_padding))
-                    .child(format!("Agent review · {} pending", self.previews.len())),
+                    .child(crate::i18n::text(
+                        "review.title",
+                        &[("count".to_owned(), self.previews.len().to_string())],
+                        &format!("Agent review · {} pending", self.previews.len()),
+                    )),
             )
             .when(self.previews.is_empty(), |panel| {
                 panel.child(
                     div()
                         .p(px(shell.panel_padding))
                         .text_color(theme.text_muted)
-                        .child("No Agent changes are waiting for review."),
+                        .child(crate::i18n::tr("review.empty")),
                 )
             })
             .when(!self.previews.is_empty(), |panel| panel.child(list))

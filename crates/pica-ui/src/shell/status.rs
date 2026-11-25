@@ -176,19 +176,38 @@ impl Render for StatusBar {
             None => bar.child(div().flex_1()),
         };
         if let Some(position) = position {
-            bar = bar.child(format!("Ln {}, Col {}", position.line, position.column));
+            bar = bar.child(crate::i18n::text(
+                "status.position",
+                &[
+                    ("line".to_owned(), position.line.to_string()),
+                    ("column".to_owned(), position.column.to_string()),
+                ],
+                &format!("Ln {}, Col {}", position.line, position.column),
+            ));
         }
         if let Some(count) = diagnostics {
-            bar = bar.child(format!(
-                "{count} {}",
-                if count == 1 { "problem" } else { "problems" }
+            bar = bar.child(crate::i18n::text(
+                if count == 1 {
+                    "status.problems_one"
+                } else {
+                    "status.problems_many"
+                },
+                &[("count".to_owned(), count.to_string())],
+                &format!(
+                    "{count} {}",
+                    if count == 1 { "problem" } else { "problems" }
+                ),
             ));
         }
         if has_target {
             bar = bar.child(
                 toggle(
                     "projection",
-                    if source { "Source" } else { "Live" },
+                    if source {
+                        crate::i18n::tr("status.source")
+                    } else {
+                        crate::i18n::tr("status.live")
+                    },
                     source,
                     &theme,
                 )

@@ -76,7 +76,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 ## 架构决策记录（ADR）
 
 - [ADR 0001：外围 UI 组件层采用 gpui-component 0.11（经 gpui-kit）](adr/0001-ui-component-layer.zh-CN.md) — **已接受**：`pica_ui::components` 门面是唯一可使用组件库的位置；组件只用于窗口壳，正文仍由单一 `EditorView` 直绘、`pica-markdown` 唯一解析；`Palette → Theme → ShellTheme → 组件主题` 单向派生；`clippy.toml`、边界扫描测试与 `scripts/check-boundaries.sh` 机械护栏。
-
+- [ADR 0002：界面语言采用 rust-i18n 单一语言包](adr/0002-i18n.zh-CN.md) — **已接受**：语言包唯一存在于 `crates/pica-ui/locales/ui.yml`；`rust-i18n` 的进程级 locale 与组件库共享，一次 `set_locale` 同时切换两边并重建菜单；核心层只产出 `DiagnosticCode` + 结构化 `args` + 英文回退，译文在 `pica-ui` 组装；`tests/i18n_keys.rs` 机械校验“代码用到的键都存在”。
 ## 设计提案（未验收）
 
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。

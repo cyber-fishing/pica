@@ -128,16 +128,37 @@ impl TextInput {
     /// Sets the hint shown while the field is empty.
     #[must_use]
     pub fn placeholder(
-        self,
+        mut self,
         placeholder: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        self.set_placeholder(placeholder, window, cx);
+        self
+    }
+
+    /// Replaces the hint shown while the field is empty, leaving the text and
+    /// the caret alone. Views whose placeholders are translated call this when
+    /// the interface language changes.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let placeholder = placeholder.into();
         self.state.update(cx, |state, cx| {
             state.set_placeholder(placeholder, window, cx)
         });
-        self
+    }
+
+    /// Replaces the accessible name of a field drawn without a label.
+    pub fn set_aria_label(&mut self, name: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let name = name.into();
+        if self.name.as_ref() != Some(&name) {
+            self.name = Some(name);
+            cx.notify();
+        }
     }
 
     /// The current text.
@@ -456,11 +477,14 @@ fn format_number(value: f64) -> String {
 }
 
 fn out_of_range(strings: &UiStrings, range: &Range<f64>) -> SharedString {
-    strings
-        .number_range
-        .replace("{min}", &format_number(range.start))
-        .replace("{max}", &format_number(range.end))
-        .into()
+    crate::i18n::fill(
+        &strings.number_range,
+        &[
+            ("min".to_owned(), format_number(range.start)),
+            ("max".to_owned(), format_number(range.end)),
+        ],
+    )
+    .into()
 }
 
 #[cfg(test)]

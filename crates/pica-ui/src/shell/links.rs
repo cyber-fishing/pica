@@ -48,58 +48,58 @@ pub fn link_action(
     let destination = destination.trim();
     let refuse = |reason: &str| LinkAction::Refuse(reason.to_owned());
     if destination.is_empty() {
-        return refuse("the link is empty");
+        return refuse("links.reason_empty");
     }
     if destination.chars().any(char::is_control) {
-        return refuse("it contains control characters");
+        return refuse("links.reason_control");
     }
     if !pica_markdown::is_safe_url(destination, false) {
-        return refuse("this kind of link is not allowed");
+        return refuse("links.reason_kind");
     }
     if has_scheme(destination) {
         return LinkAction::OpenUrl(destination.to_owned());
     }
     if destination.starts_with("//") {
-        return refuse("network paths are not allowed");
+        return refuse("links.reason_network");
     }
     let (path_part, fragment) = match destination.split_once('#') {
         Some((path, fragment)) => (path, Some(fragment)),
         None => (destination, None),
     };
     let fragment = match fragment.map(percent_decode) {
-        Some(None) => return refuse("the fragment is not valid UTF-8"),
+        Some(None) => return refuse("links.reason_fragment_utf8"),
         Some(Some(fragment)) if !fragment.is_empty() => Some(fragment),
         _ => None,
     };
     if path_part.is_empty() {
         return match fragment {
             Some(fragment) => LinkAction::JumpToFragment(fragment),
-            None => refuse("the link is empty"),
+            None => refuse("links.reason_empty"),
         };
     }
     if path_part.contains('?') {
-        return refuse("query strings are not supported");
+        return refuse("links.reason_query");
     }
     let Some(decoded) = percent_decode(path_part) else {
-        return refuse("the path is not valid UTF-8");
+        return refuse("links.reason_path_utf8");
     };
     let Some(target) = target_path(&decoded, current) else {
-        return refuse("it points outside the workspace");
+        return refuse("links.reason_outside");
     };
     let path = match session.resolve(&target) {
         Ok(path) => path,
         Err(error) => return LinkAction::Refuse(error.to_string()),
     };
     if !path.is_markdown() {
-        return refuse("only Markdown files can be opened");
+        return refuse("links.reason_markdown_only");
     }
     match session.is_listed(&path) {
         Ok(true) => {}
-        Ok(false) => return refuse("the file is hidden or ignored by the workspace"),
+        Ok(false) => return refuse("links.reason_hidden"),
         Err(error) => return LinkAction::Refuse(error.to_string()),
     }
     if !session.absolute(&path).is_file() {
-        return refuse("no such file");
+        return refuse("links.reason_missing");
     }
     LinkAction::OpenDocument { path, fragment }
 }
@@ -230,15 +230,33 @@ impl WorkbenchView {
             });
         match target {
             Some(Some(offset)) => self.select_in_active(offset..offset, window, cx),
-            Some(None) => self.report(format!("No heading #{fragment} in this document."), cx),
+            Some(None) => self.report(
+                crate::i18n::text(
+                    "links.no_heading",
+                    &[("fragment".to_owned(), fragment.to_owned())],
+                    &format!("No heading #{fragment} in this document."),
+                )
+                .to_string(),
+                cx,
+            ),
             None => {}
         }
     }
 }
 
-/// The notice for a link that was not followed.
+/// The notice for a link that was not followed. A reason is either a key in
+/// the language pack or, for an operating-system error, the message itself.
 fn refusal(destination: &str, reason: &str) -> String {
-    format!("Link not opened: {destination} ({reason})")
+    let reason = crate::i18n::text(reason, &[], reason);
+    crate::i18n::text(
+        "links.not_opened",
+        &[
+            ("destination".to_owned(), destination.to_owned()),
+            ("reason".to_owned(), reason.to_string()),
+        ],
+        &format!("Link not opened: {destination} ({reason})"),
+    )
+    .to_string()
 }
 
 #[cfg(test)]

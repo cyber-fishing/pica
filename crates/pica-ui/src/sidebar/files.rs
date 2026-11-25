@@ -12,6 +12,7 @@ use pica_workspace::{
 };
 
 use crate::components::{TextInput, TextInputEvent};
+use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 use crate::shell::widgets::{dirty_dot, list_row, toggle};
 use crate::theme::Theme;
@@ -131,10 +132,11 @@ pub enum CreateKind {
 }
 
 impl CreateKind {
-    fn noun(self) -> &'static str {
+    /// The kind's name in the current interface language.
+    fn noun(self) -> SharedString {
         match self {
-            Self::MarkdownFile => "Markdown file",
-            Self::Directory => "folder",
+            Self::MarkdownFile => i18n::tr("files.markdown_file"),
+            Self::Directory => i18n::tr("files.folder"),
         }
     }
 }
@@ -170,6 +172,7 @@ pub struct FilesPanel {
     error: Option<SharedString>,
     _model_changed: Subscription,
     _field_events: Subscription,
+    _locale: Subscription,
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -182,8 +185,8 @@ impl FilesPanel {
         tree.refresh(model.read(cx).session());
         let name_field = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("name.md", window, cx)
-                .aria_label("Name")
+                .placeholder(i18n::tr("files.name_placeholder"), window, cx)
+                .aria_label(i18n::tr("files.name_label"))
         });
         let field_events = cx.subscribe_in(
             &name_field,
@@ -203,6 +206,14 @@ impl FilesPanel {
                 TextInputEvent::Cancelled => this.cancel_name_edit(window, cx),
             },
         );
+        let locale = cx.observe_global_in::<Locale>(window, |this, window, cx| {
+            let placeholder = i18n::tr("files.name_placeholder");
+            let label = i18n::tr("files.name_label");
+            this.name_field.update(cx, |field, cx| {
+                field.set_placeholder(placeholder, window, cx);
+                field.set_aria_label(label, cx);
+            });
+        });
         Self {
             model,
             tree,
@@ -216,6 +227,7 @@ impl FilesPanel {
             error: None,
             _model_changed: model_changed,
             _field_events: field_events,
+            _locale: locale,
         }
     }
 
@@ -416,7 +428,7 @@ impl FilesPanel {
         let name = match validated_name(&text, create.kind) {
             Ok(name) => name,
             Err(error) => {
-                self.error = Some(error.into());
+                self.error = Some(i18n::tr(error));
                 cx.notify();
                 return;
             }
@@ -437,7 +449,14 @@ impl FilesPanel {
         let path = match result {
             Ok(path) => path,
             Err(error) => {
-                self.error = Some(format!("Cannot create {}: {error}", create.kind.noun()).into());
+                self.error = Some(i18n::text(
+                    "files.create_failed",
+                    &[
+                        ("kind".to_owned(), create.kind.noun().to_string()),
+                        ("error".to_owned(), error.to_string()),
+                    ],
+                    &format!("Cannot create {}: {error}", create.kind.noun()),
+                ));
                 cx.notify();
                 return;
             }
@@ -469,7 +488,7 @@ impl FilesPanel {
         let name = match validated_entry_name(&text) {
             Ok(name) => name.to_owned(),
             Err(error) => {
-                self.error = Some(error.into());
+                self.error = Some(i18n::tr(error));
                 cx.notify();
                 return;
             }
@@ -494,7 +513,14 @@ impl FilesPanel {
         let to = match result {
             Ok(to) => to,
             Err(error) => {
-                self.error = Some(format!("Cannot rename {}: {error}", rename.from).into());
+                self.error = Some(i18n::text(
+                    "files.rename_failed",
+                    &[
+                        ("path".to_owned(), rename.from.to_string()),
+                        ("error".to_owned(), error.to_string()),
+                    ],
+                    &format!("Cannot rename {}: {error}", rename.from),
+                ));
                 cx.notify();
                 return;
             }
@@ -516,16 +542,14 @@ impl FilesPanel {
 
 fn validated_entry_name(name: &str) -> Result<&str, &'static str> {
     if name.trim().is_empty() {
-        return Err("Enter a non-empty name.");
+        return Err("files.empty_name");
     }
     if matches!(name, "." | "..")
         || name
             .chars()
             .any(|character| matches!(character, '/' | '\\') || character.is_control())
     {
-        return Err(
-            "Names must not be '.' or '..', or contain path separators/control characters.",
-        );
+        return Err("files.invalid_name");
     }
     Ok(name)
 }
@@ -539,7 +563,7 @@ fn validated_name(name: &str, kind: CreateKind) -> Result<String, &'static str> 
         !stem.is_empty() && matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
     });
     if name.eq_ignore_ascii_case(".md") || name.eq_ignore_ascii_case(".markdown") {
-        return Err("Add a file name before the Markdown extension.");
+        return Err("files.missing_stem");
     }
     Ok(if markdown {
         name.to_owned()
@@ -565,24 +589,28 @@ impl Render for FilesPanel {
             .border_b_1()
             .border_color(shell.border)
             .child(
-                toggle("new-markdown-file", "+ File", false, &theme).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.start_create(CreateKind::MarkdownFile, None, window, cx);
-                    },
-                )),
+                toggle(
+                    "new-markdown-file",
+                    i18n::tr("files.new_file"),
+                    false,
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.start_create(CreateKind::MarkdownFile, None, window, cx);
+                })),
             )
             .child(
-                toggle("new-folder", "+ Folder", false, &theme).on_click(cx.listener(
-                    |this, _, window, cx| {
+                toggle("new-folder", i18n::tr("files.new_folder"), false, &theme).on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.start_create(CreateKind::Directory, None, window, cx);
-                    },
-                )),
+                    }),
+                ),
             );
         let context_menu = self.context_menu.clone().map(|menu| {
-            let target = menu
-                .directory
-                .as_ref()
-                .map_or("workspace root", WorkspacePath::as_str);
+            let target = menu.directory.as_ref().map_or_else(
+                || i18n::tr("files.workspace_root"),
+                |path| path.as_str().into(),
+            );
             div()
                 .id("files-context-menu")
                 .flex_none()
@@ -597,7 +625,11 @@ impl Render for FilesPanel {
                     div()
                         .truncate()
                         .text_color(theme.text_muted)
-                        .child(format!("New in {target}")),
+                        .child(i18n::text(
+                            "files.new_in",
+                            &[("target".to_owned(), target.to_string())],
+                            &format!("New in {target}"),
+                        )),
                 )
                 .child(
                     div()
@@ -605,22 +637,34 @@ impl Render for FilesPanel {
                         .flex_row()
                         .gap(px(shell.gap))
                         .child(
-                            toggle("context-new-file", "Markdown file", false, &theme).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            toggle(
+                                "context-new-file",
+                                i18n::tr("files.markdown_file"),
+                                false,
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.create_from_context(CreateKind::MarkdownFile, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
-                            toggle("context-new-folder", "Folder", false, &theme).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            toggle(
+                                "context-new-folder",
+                                i18n::tr("files.folder"),
+                                false,
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.create_from_context(CreateKind::Directory, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
                 .child(
-                    toggle("context-rename", "Rename (F2)", false, &theme).on_click(
+                    toggle("context-rename", i18n::tr("files.rename"), false, &theme).on_click(
                         cx.listener(|this, _, window, cx| this.rename_from_context(window, cx)),
                     ),
                 )
@@ -629,16 +673,32 @@ impl Render for FilesPanel {
             .create
             .clone()
             .map(|create| {
-                let target = create
-                    .directory
-                    .as_ref()
-                    .map_or("workspace root", WorkspacePath::as_str);
-                (format!("New {} in {target}", create.kind.noun()), false)
+                let target = create.directory.as_ref().map_or_else(
+                    || i18n::tr("files.workspace_root"),
+                    |path| path.as_str().into(),
+                );
+                let title = i18n::text(
+                    "files.new_named",
+                    &[
+                        ("kind".to_owned(), create.kind.noun().to_string()),
+                        ("target".to_owned(), target.to_string()),
+                    ],
+                    &format!("New {} in {target}", create.kind.noun()),
+                );
+                (title, false)
             })
             .or_else(|| {
-                self.rename
-                    .clone()
-                    .map(|rename| (format!("Rename {}", rename.from.file_name()), true))
+                self.rename.clone().map(|rename| {
+                    let name = rename.from.file_name().to_owned();
+                    (
+                        i18n::text(
+                            "files.rename_named",
+                            &[("name".to_owned(), name.clone())],
+                            &format!("Rename {name}"),
+                        ),
+                        true,
+                    )
+                })
             });
         let name_form = name_edit.map(|(title, renaming)| {
             div()
@@ -657,18 +717,22 @@ impl Render for FilesPanel {
                         .flex_row()
                         .justify_end()
                         .gap(px(shell.gap))
-                        .child(toggle("cancel-create", "Cancel", false, &theme).on_click(
-                            cx.listener(|this, _, window, cx| this.cancel_name_edit(window, cx)),
-                        ))
-                        .child(toggle("confirm-create", "Confirm", true, &theme).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                if renaming {
-                                    this.confirm_rename(window, cx);
-                                } else {
-                                    this.confirm_create(window, cx);
-                                }
-                            }),
-                        )),
+                        .child(
+                            toggle("cancel-create", i18n::tr("files.cancel"), false, &theme)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_name_edit(window, cx)
+                                })),
+                        )
+                        .child(
+                            toggle("confirm-create", i18n::tr("files.confirm"), true, &theme)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if renaming {
+                                        this.confirm_rename(window, cx);
+                                    } else {
+                                        this.confirm_create(window, cx);
+                                    }
+                                })),
+                        ),
                 )
         });
         div()

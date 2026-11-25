@@ -8,11 +8,16 @@
 //! sidebar, tabs, find bar and status bar around it. Text and structure always come from
 //! `pica-editor` and `pica-markdown`; nothing here parses Markdown.
 
+// Load the locale files into this crate. `t!` resolves keys against
+// `crate::_rust_i18n_t`, so the invocation lives at the crate root.
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod canvas;
 pub mod components;
 pub mod editor;
 pub mod findbar;
 pub mod highlight;
+pub mod i18n;
 pub mod keymap;
 pub mod math;
 pub mod media;

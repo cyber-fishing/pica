@@ -43,6 +43,12 @@ impl SettingsChange {
         self.previous.theme != self.current.theme
     }
 
+    /// Whether the interface language setting changed.
+    #[must_use]
+    pub fn language_changed(&self) -> bool {
+        self.previous.general.language != self.current.general.language
+    }
+
     /// Whether text metrics changed and editor layouts must be invalidated.
     #[must_use]
     pub fn typography_changed(&self) -> bool {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 /// Minimum body text size in logical pixels.
 pub const FONT_SIZE_MIN: f32 = 10.0;
 /// Maximum body text size in logical pixels.
@@ -36,6 +36,8 @@ pub struct Settings {
     /// The schema version. Missing version zero is migrated to the current one.
     #[serde(default = "current_version")]
     pub version: u32,
+    /// Application-wide preferences such as the interface language.
+    pub general: GeneralSettings,
     /// The built-in colour theme.
     pub theme: ThemeSetting,
     /// Text layout settings shared by all editor panes.
@@ -46,6 +48,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            general: GeneralSettings::default(),
             theme: ThemeSetting::default(),
             typography: TypographySettings::default(),
         }
@@ -62,8 +65,10 @@ impl Settings {
     }
 
     /// Parses, migrates and validates a TOML document without writing anything.
-    /// Version zero is the unversioned first draft and is migrated by filling
-    /// newly introduced fields from defaults.
+    /// Every older version is migrated by filling the fields and sections it
+    /// did not have from their defaults: version zero (the unversioned first
+    /// draft), one (before leaf and letter spacing) and two (before the
+    /// `[general]` section).
     pub fn from_toml(input: &str) -> Result<Self, SettingsError> {
         let document: toml::Value = toml::from_str(input)?;
         let version = match document.get("version") {
@@ -94,6 +99,30 @@ impl Settings {
         self.validate()?;
         Ok(toml::to_string_pretty(self)?)
     }
+}
+
+/// Application-wide preferences that belong to no other section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GeneralSettings {
+    /// The interface language.
+    pub language: Language,
+}
+
+/// The interface language. The UI resolves [`Language::System`] against the
+/// operating system's preferred languages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    /// Follow the operating system, falling back to English.
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    /// English.
+    #[serde(rename = "en")]
+    English,
+    /// Simplified Chinese.
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
 }
 
 /// A built-in colour theme; the UI maps this to its semantic GPUI tokens.
@@ -216,12 +245,58 @@ mod tests {
             "version = 1\ntheme = 'dark'\n[typography]\nfont_size = 21.0\nline_height = 1.7\nparagraph_spacing = 9.0\n",
         )
         .expect("migrate v1");
-        assert_eq!(settings.version, 2);
+        assert_eq!(settings.version, SETTINGS_VERSION);
         assert_eq!(settings.typography.font_size, 21.0);
         assert_eq!(settings.typography.line_height, 1.7);
         assert_eq!(settings.typography.paragraph_spacing, 9.0);
         assert_eq!(settings.typography.leaf_spacing, 3.0);
         assert_eq!(settings.typography.letter_spacing, 0.0);
+    }
+
+    #[test]
+    fn version_two_migrates_to_the_system_language() {
+        let settings = Settings::from_toml(
+            "version = 2\ntheme = 'dark'\n[typography]\nfont_size = 18.0\nletter_spacing = 1.0\n",
+        )
+        .expect("migrate v2");
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        assert_eq!(settings.general.language, Language::System);
+        assert_eq!(settings.theme, ThemeSetting::Dark);
+        assert_eq!(settings.typography.font_size, 18.0);
+        assert_eq!(settings.typography.letter_spacing, 1.0);
+    }
+
+    #[test]
+    fn every_language_round_trips_by_its_written_name() {
+        for (language, written) in [
+            (Language::System, "system"),
+            (Language::English, "en"),
+            (Language::SimplifiedChinese, "zh-CN"),
+        ] {
+            let mut settings = Settings::default();
+            settings.general.language = language;
+            let encoded = settings.to_toml().expect("serialize");
+            assert!(
+                encoded.contains(&format!("language = \"{written}\"")),
+                "{encoded}"
+            );
+            assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
+        }
+    }
+
+    #[test]
+    fn unknown_languages_and_general_fields_are_rejected() {
+        for input in [
+            "version = 3\n[general]\nlanguage = 'fr'\n",
+            "version = 3\n[general]\nlanguage = 'zh-TW'\n",
+            "version = 3\n[general]\nlanguage = 3\n",
+            "version = 3\n[general]\nunknown = true\n",
+        ] {
+            assert!(
+                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
+                "{input}"
+            );
+        }
     }
 
     #[test]
