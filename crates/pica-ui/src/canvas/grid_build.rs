@@ -101,6 +101,7 @@ pub(super) fn layout_grid(
     // A missing cell of a short row sits where the cells before it ended.
     let mut anchor = input.view.range().start;
     let mut cells = Vec::with_capacity(row_count * columns);
+    let mut missing = Vec::new();
     for row in 0..row_count {
         for column in 0..columns {
             let range = match input.view.cell_range(row, column) {
@@ -108,7 +109,10 @@ pub(super) fn layout_grid(
                     anchor = anchor.max(range.end);
                     range
                 }
-                None => anchor..anchor,
+                None => {
+                    missing.push(row * columns + column);
+                    anchor..anchor
+                }
             };
             cells.push(prepare(cx, input, row == 0, range, deps));
         }
@@ -174,6 +178,7 @@ pub(super) fn layout_grid(
                     (left + pad_x + shift, top + pad_y),
                     (left, top, bottom - top),
                 ),
+                missing: missing.contains(&at),
             }
         })
         .collect();

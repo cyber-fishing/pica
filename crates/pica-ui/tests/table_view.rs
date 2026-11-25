@@ -483,3 +483,48 @@ fn deleting_a_visible_escaped_pipe_keeps_the_table(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+/// Each missing cell of a short row is its own click target: clicking it
+/// adds the cells up to it in one undo step and puts the caret in it, never
+/// at the end of the last real cell (#54).
+#[gpui::test]
+fn clicking_missing_cells_of_a_short_row_enters_each_of_them(cx: &mut TestAppContext) {
+    let original = "| 甲 | b | 🙂 |\r\n|---|---|---|\r\n| 1 |\r\n| x | y | z |\r\n";
+    let text = |fx: &Fixture, cx: &mut VisualTestContext| {
+        fx.model.read_with(cx, |model, _| {
+            model
+                .document(fx.doc)
+                .map(|document| document.text().to_string())
+                .expect("document")
+        })
+    };
+    for (column, header) in [(1, "b"), (2, "🙂")] {
+        let (fx, cx) = fixture(cx, original);
+        cx.run_until_parked();
+        caret_at(&fx, cx, 0);
+        let (x, _) = spot(&fx, cx, original.find(header).expect("header"));
+        let (_, y) = spot(&fx, cx, original.find('1').expect("short row"));
+        click(cx, (x + 4.0, y));
+        let edited = text(&fx, cx);
+        let caret = head(&fx, cx);
+        let cell = fx.model.read_with(cx, |model, _| {
+            let document = model.document(fx.doc).expect("document");
+            pica_editor::TableView::at(document.syntax(), BufferOffset::new(caret))
+                .and_then(|table| table.cell_at(BufferOffset::new(caret)))
+        });
+        assert_eq!(cell, Some((1, column)), "column {column}: {edited:?}");
+        assert!(edited.contains("| 1 |"), "`1` is untouched: {edited:?}");
+        assert_eq!(edited.matches("\r\n").count(), 4, "CRLF kept");
+        cx.simulate_input("中");
+        let typed = text(&fx, cx);
+        assert!(
+            typed.contains("| 1 |"),
+            "typing went into the new cell: {typed:?}"
+        );
+        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text(&fx, cx), original, "column {column}: undone");
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}

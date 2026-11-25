@@ -5,7 +5,9 @@
 use gpui::{ClipboardItem, Context};
 use pica_buffer::{Rope, TextSource, Timestamp, Transaction, UndoPolicy};
 use pica_editor::commands::{self, InlineFormat};
-use pica_editor::{DocumentSession, PaneState, TableNavPolicy, TableNavigation, TableOp};
+use pica_editor::{
+    DocumentSession, PaneState, TableMove, TableNavPolicy, TableNavigation, TableOp,
+};
 
 use super::{EditorEvent, EditorView};
 
@@ -72,20 +74,31 @@ impl EditorView {
             return false;
         }
         let target = self.model.read(cx).document(self.doc).and_then(|document| {
-            TableNavPolicy::target(
+            TableNavPolicy::resolve(
                 document.text(),
                 document.syntax(),
                 selections.primary().head,
                 navigation,
             )
         });
-        let Some(target) = target else {
-            return false;
-        };
-        self.set_selections(pica_buffer::SelectionSet::caret(target), cx);
-        self.goal_x = None;
-        self.reveal(target, cx);
-        true
+        match target {
+            Some(target) => self.take_table_move(target, cx),
+            None => false,
+        }
+    }
+
+    /// Puts the caret where a table move goes: at its offset, or into the
+    /// missing cell its transaction adds (committed as one undo step).
+    pub(crate) fn take_table_move(&mut self, target: TableMove, cx: &mut Context<Self>) -> bool {
+        match target {
+            TableMove::Caret(target) => {
+                self.set_selections(pica_buffer::SelectionSet::caret(target), cx);
+                self.goal_x = None;
+                self.reveal(target, cx);
+                true
+            }
+            TableMove::Fill(transaction) => self.commit(&transaction, cx),
+        }
     }
 
     /// Applies one CST-backed structural table operation at the primary caret.
