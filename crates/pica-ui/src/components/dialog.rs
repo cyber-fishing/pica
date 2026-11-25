@@ -11,11 +11,11 @@ use gpui::{
     App, AppContext as _, Entity, Focusable as _, ParentElement as _, SharedString, Styled as _,
     Window, div, px,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::{Disableable as _, WindowExt as _};
 
-use super::{TextInput, UiStrings};
+use super::{TextInput, TextInputEvent, UiStrings};
 use crate::theme::Theme;
 
 /// The element id of a dialog's confirm button.
@@ -99,22 +99,38 @@ impl ConfirmDialog {
                     on_confirm(window, cx);
                     true
                 })
-                .footer(footer(cancel.clone(), confirm.clone(), danger))
+                .footer(footer(cancel.clone(), confirm.clone(), danger, false))
         });
     }
 }
 
 type SubmitHandler = Rc<dyn Fn(&str, &mut Window, &mut App) -> Result<(), SharedString>>;
+/// Validates the field's text as it changes; `Err` is shown under the field.
+type ValidateHandler = Rc<dyn Fn(&str, &mut App) -> Result<(), SharedString>>;
+/// Runs when Escape, Cancel or the backdrop dismisses a prompt.
+type CancelHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Asks the user for one line of text, such as a file name.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PromptDialog {
     title: SharedString,
+    description: Option<SharedString>,
     label: Option<SharedString>,
     value: SharedString,
     selection: Option<Range<usize>>,
     placeholder: Option<SharedString>,
     confirm_label: Option<SharedString>,
+    validate: Option<ValidateHandler>,
+    on_cancel: Option<CancelHandler>,
+}
+
+impl std::fmt::Debug for PromptDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptDialog")
+            .field("title", &self.title)
+            .field("value", &self.value)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PromptDialog {
@@ -123,12 +139,22 @@ impl PromptDialog {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            description: None,
             label: None,
             value: SharedString::default(),
             selection: None,
             placeholder: None,
             confirm_label: None,
+            validate: None,
+            on_cancel: None,
         }
+    }
+
+    /// Sets muted explanatory text between the title and the field.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
     }
 
     /// Sets the label above the field.
@@ -167,6 +193,25 @@ impl PromptDialog {
         self
     }
 
+    /// Validates the text on every change, showing `Err` under the field and
+    /// rejecting Enter with it. Runs once for the initial text too, so a
+    /// prefilled name is checked before the first keystroke.
+    #[must_use]
+    pub fn validate(
+        mut self,
+        validate: impl Fn(&str, &mut App) -> Result<(), SharedString> + 'static,
+    ) -> Self {
+        self.validate = Some(Rc::new(validate));
+        self
+    }
+
+    /// Runs when Escape, Cancel or the backdrop closes the prompt.
+    #[must_use]
+    pub fn on_cancel(mut self, on_cancel: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(Rc::new(on_cancel));
+        self
+    }
+
     /// Opens the prompt. On confirm, `on_submit` receives the text; an
     /// `Err` keeps the dialog open and shows the message under the field.
     /// An empty text is rejected before `on_submit` runs.
@@ -182,6 +227,7 @@ impl PromptDialog {
         let required = strings.required;
         let Self {
             title,
+            description,
             label,
             value,
             selection,
@@ -200,7 +246,45 @@ impl PromptDialog {
             input.select(selection.unwrap_or(0..value.len()), cx);
             input
         });
+        if let Some(validate) = &self.validate {
+            let outcome = validate(value.as_ref(), cx);
+            input.update(cx, |input, cx| input.set_error(outcome.err(), cx));
+        }
+        let validator = self.validate.clone();
+        let on_cancel_for_escape = self.on_cancel.clone();
+        let window_handle = window.window_handle();
+        let field = input.downgrade();
+        cx.subscribe(&input, move |_, event: &TextInputEvent, cx| match event {
+            TextInputEvent::Changed => {
+                if let Some(validator) = &validator {
+                    let Some(field) = field.upgrade() else {
+                        return;
+                    };
+                    let text = field.read(cx).value(cx);
+                    let outcome = validator(text.as_ref(), cx);
+                    field.update(cx, |field, cx| field.set_error(outcome.err(), cx));
+                }
+            }
+            TextInputEvent::Cancelled => {
+                // The input's own Escape action does not bubble to the dialog's
+                // Cancel action. Close after the current window dispatch,
+                // including the owner's cleanup.
+                let on_cancel = on_cancel_for_escape.clone();
+                cx.defer(move |cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        if let Some(on_cancel) = &on_cancel {
+                            on_cancel(window, cx);
+                        }
+                        window.close_dialog(cx);
+                    });
+                });
+            }
+            TextInputEvent::Submitted { .. } => {}
+        })
+        .detach();
         let on_submit: SubmitHandler = Rc::new(on_submit);
+        let validate = self.validate.clone();
+        let on_cancel = self.on_cancel.clone();
         let first_render = Rc::new(Cell::new(true));
         let field = input.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -211,15 +295,30 @@ impl PromptDialog {
             let shell = Theme::current(cx).shell;
             let (field_for_ok, on_submit, required) =
                 (field.clone(), Rc::clone(&on_submit), required.clone());
+            let validate_for_ok = validate.clone();
+            let on_cancel = on_cancel.clone();
+            let confirm_disabled =
+                field.read(cx).error().is_some() || field.read(cx).value(cx).trim().is_empty();
             dialog
                 .title(title.clone())
                 .w(px(shell.dialog_width))
                 .close_button(false)
+                .children(description.clone().map(|description| {
+                    div()
+                        .text_size(px(shell.ui_font_size))
+                        .text_color(shell.text_muted)
+                        .child(description)
+                }))
                 .child(field.clone())
                 .on_ok(move |_, window, cx| {
                     let text = field_for_ok.read(cx).value(cx);
                     let outcome = if text.trim().is_empty() {
                         Err(required.clone())
+                    } else if let Some(validate) = &validate_for_ok {
+                        match validate(&text, cx) {
+                            Ok(()) => on_submit(&text, window, cx),
+                            Err(message) => Err(message),
+                        }
                     } else {
                         on_submit(&text, window, cx)
                     };
@@ -231,15 +330,33 @@ impl PromptDialog {
                         }
                     }
                 })
-                .footer(footer(cancel.clone(), confirm.clone(), false))
+                .on_cancel(move |_, window, cx| {
+                    if let Some(on_cancel) = &on_cancel {
+                        on_cancel(window, cx);
+                    }
+                    true
+                })
+                .footer(footer(
+                    cancel.clone(),
+                    confirm.clone(),
+                    false,
+                    confirm_disabled,
+                ))
         });
         input
     }
 }
 
 /// Cancel on the left, the confirming action on the right.
-fn footer(cancel: SharedString, confirm: SharedString, danger: bool) -> DialogFooter {
-    let confirm_button = ComponentButton::new(CONFIRM_BUTTON).label(confirm);
+fn footer(
+    cancel: SharedString,
+    confirm: SharedString,
+    danger: bool,
+    confirm_disabled: bool,
+) -> DialogFooter {
+    let confirm_button = ComponentButton::new(CONFIRM_BUTTON)
+        .label(confirm)
+        .disabled(confirm_disabled);
     let confirm_button = if danger {
         confirm_button.danger()
     } else {

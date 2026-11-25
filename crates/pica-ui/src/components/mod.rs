@@ -45,6 +45,7 @@ pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_
 pub use icon::{Icon, IconElement};
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
+pub(crate) use primitives::test_target;
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
 pub use select::{Select, SelectEvent};
 pub use strings::UiStrings;

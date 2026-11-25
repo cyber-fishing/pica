@@ -7,7 +7,8 @@
     reason = "clippy's allow-*-in-tests covers `#[cfg(test)]` modules, not integration test crates"
 )]
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_markdown::{CodeActionKind, DiagnosticCode, DiagnosticSeverity};
@@ -48,7 +49,15 @@ fn fixture_with_lint_config<'a>(
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
-    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
+        std::rc::Rc::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
     visual.simulate_resize(size(px(1000.0), px(700.0)));
     let root = dir.path().to_path_buf();
     view.update_in(visual, |view, window, cx| {
@@ -1083,7 +1092,15 @@ fn the_workbench_starts_empty_and_refuses_files_without_a_folder(cx: &mut TestAp
         Theme::light().install(cx);
         pica_ui::components::init(cx);
     });
-    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
+        std::rc::Rc::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
     assert!(view.read_with(visual, |v, _| v.model().is_none()));
     let result = view.update_in(visual, |v, window, cx| {
         v.open_file_named("a.md", window, cx)
@@ -1125,6 +1142,58 @@ fn set_entry_name(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContex
     cx.update(|window, cx| {
         field.update(cx, |field, cx| field.set_text(name.to_owned(), window, cx))
     });
+    cx.run_until_parked();
+}
+
+/// The inline error the create dialog shows under its field (#33).
+fn entry_error(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext) -> Option<String> {
+    files.read_with(cx, |files, cx| {
+        files.name_field().read(cx).error().map(ToString::to_string)
+    })
+}
+
+fn settle_ui(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+fn has_dialog(cx: &mut VisualTestContext) -> bool {
+    cx.update(pica_ui::components::has_dialog)
+}
+
+fn focus_files(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext) {
+    let focus = files.read_with(cx, |files, cx| files.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
+}
+
+fn files_focused(files: &Entity<pica_ui::FilesPanel>, cx: &mut VisualTestContext) -> bool {
+    let focus = files.read_with(cx, |files, cx| files.focus_handle(cx));
+    cx.update(|window, _| focus.is_focused(window))
+}
+
+fn confirm_disabled(cx: &mut VisualTestContext) -> Option<bool> {
+    cx.update(|window, _| window.find(pica_ui::components::CONFIRM_BUTTON).disabled())
+}
+
+fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui::Role::MenuItem)
+            .iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect()
+    })
+}
+
+fn creating(
+    files: &Entity<pica_ui::FilesPanel>,
+    cx: &mut VisualTestContext,
+) -> Option<(CreateKind, Option<String>)> {
+    files.read_with(cx, |files, _| {
+        files
+            .creating()
+            .map(|(kind, directory)| (kind, directory.map(ToString::to_string)))
+    })
 }
 
 #[gpui::test]
@@ -1134,7 +1203,7 @@ fn creating_a_root_markdown_file_opens_it_immediately(cx: &mut TestAppContext) {
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
-    set_entry_name(&files, cx, "中文 note 🙂");
+    set_entry_name(&files, cx, "  中文 note 🙂  ");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
@@ -1150,6 +1219,17 @@ fn creating_a_root_markdown_file_opens_it_immediately(cx: &mut TestAppContext) {
     });
     assert_eq!(path.as_deref(), Some("中文 note 🙂.md"));
     assert!(names(&fx, cx).contains(&"中文 note 🙂.md".to_owned()));
+    assert_eq!(
+        files.read_with(cx, |files, _| files
+            .selected_path()
+            .map(ToString::to_string)),
+        Some("中文 note 🙂.md".to_owned())
+    );
+    let editor_focus = fx.view.read_with(cx, |view, cx| {
+        view.active_editor()
+            .map(|editor| editor.read(cx).focus_handle(cx))
+    });
+    assert!(cx.update(|window, _| { editor_focus.is_some_and(|focus| focus.is_focused(window)) }));
 }
 
 #[gpui::test]
@@ -1215,19 +1295,26 @@ fn context_creation_supports_nested_folders_and_files(cx: &mut TestAppContext) {
 #[gpui::test]
 fn create_validation_and_cancel_leave_the_tree_untouched(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let before = names(&fx, cx);
     let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
     files.update_in(cx, |files, window, cx| {
         files.start_create(CreateKind::MarkdownFile, None, window, cx);
     });
-    for invalid in ["", "../escape", "a.md"] {
+    settle_ui(cx);
+    assert!(has_dialog(cx));
+    assert_eq!(confirm_disabled(cx), Some(true), "an empty name is invalid");
+
+    for invalid in ["", " ", "..", "../escape", "a.md"] {
         set_entry_name(&files, cx, invalid);
+        assert!(entry_error(&files, cx).is_some(), "{invalid:?}");
+        assert_eq!(confirm_disabled(cx), Some(true), "{invalid:?}");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(
-            files.read_with(cx, |files, _| files.error().is_some()),
-            "{invalid:?}"
-        );
+        settle_ui(cx);
+        assert!(entry_error(&files, cx).is_some(), "{invalid:?}");
+        assert!(has_dialog(cx), "{invalid:?}");
+        assert!(creating(&files, cx).is_some(), "{invalid:?}");
         assert_eq!(names(&fx, cx), before);
         assert!(fx.view.read_with(cx, |view, _| view.tabs().is_empty()));
     }
@@ -1239,14 +1326,23 @@ fn create_validation_and_cancel_leave_the_tree_untouched(cx: &mut TestAppContext
             .join("escape.md")
             .exists()
     );
-    cx.simulate_keystrokes("escape");
-    assert!(files.read_with(cx, |files, _| files.creating().is_none()));
+
+    set_entry_name(&files, cx, "available");
+    assert_eq!(entry_error(&files, cx), None);
+    assert_eq!(confirm_disabled(cx), None);
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(creating(&files, cx).is_none());
     assert!(files.read_with(cx, |files, _| files.error().is_none()));
+    assert!(files_focused(&files, cx));
+    assert!(!fx.dir.path().join("available.md").exists());
 }
 
 #[gpui::test]
 fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     click_file(&fx, cx, "notes");
     let before = names(&fx, cx);
     let files = files_panel(&fx, cx);
@@ -1262,15 +1358,225 @@ fn a_create_disk_error_preserves_input_rows_and_expansion(cx: &mut TestAppContex
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
-    assert!(files.read_with(cx, |files, _| files.error().is_some()));
+    let error = entry_error(&files, cx).expect("readable create error in the dialog");
+    assert!(error.contains("Cannot create"), "{error}");
+    assert!(has_dialog(cx));
+    assert!(files.read_with(cx, |files, _| files.error().is_none()));
     assert_eq!(
         files.read_with(cx, |files, cx| {
             files.name_field().read(cx).value(cx).to_string()
         }),
         "blocked"
     );
-    assert!(files.read_with(cx, |files, _| files.creating().is_some()));
+    assert!(creating(&files, cx).is_some());
     assert_eq!(names(&fx, cx), before);
+
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(creating(&files, cx).is_none());
+}
+
+#[gpui::test]
+fn rename_still_submits_after_a_create_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files_panel(&fx, cx);
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::Directory, None, window, cx);
+    });
+    set_entry_name(&files, cx, "before");
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(fx.dir.path().join("before").is_dir());
+
+    let from = model(&fx, cx).read_with(cx, |model, _| {
+        model
+            .session()
+            .resolve("before")
+            .expect("created directory")
+    });
+    files.update_in(cx, |files, window, cx| files.start_rename(from, window, cx));
+    set_entry_name(&files, cx, "after");
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+
+    assert!(!fx.dir.path().join("before").exists());
+    assert!(fx.dir.path().join("after").is_dir());
+    assert!(files.read_with(cx, |files, _| files.renaming().is_none()));
+}
+
+#[gpui::test]
+fn toolbar_creation_uses_the_selected_entry_or_the_root(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
+
+    // No selection: the toolbar targets the workspace root.
+    cx.update(|window, cx| window.click("new-folder", cx));
+    settle_ui(cx);
+    assert_eq!(creating(&files, cx), Some((CreateKind::Directory, None)));
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+    assert!(!has_dialog(cx), "the root dialog closed");
+    assert!(creating(&files, cx).is_none());
+
+    // A selected nested directory is itself the target.
+    std::fs::create_dir(fx.dir.path().join("notes/deep")).expect("nested directory");
+    files.update(cx, |files, cx| files.refresh(cx));
+    click_file(&fx, cx, "notes");
+    click_file(&fx, cx, "deep");
+    cx.update(|window, cx| window.click("new-folder", cx));
+    settle_ui(cx);
+    assert_eq!(
+        creating(&files, cx),
+        Some((CreateKind::Directory, Some("notes/deep".to_owned())))
+    );
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+
+    // A selected file targets its parent. Opening it focuses the editor, but
+    // cancelling the dialog still returns focus to the file tree.
+    click_file(&fx, cx, "b.md");
+    assert!(!files_focused(&files, cx));
+    cx.update(|window, cx| window.click("new-markdown-file", cx));
+    settle_ui(cx);
+    assert_eq!(
+        creating(&files, cx),
+        Some((CreateKind::MarkdownFile, Some("notes".to_owned())))
+    );
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+    assert!(!has_dialog(cx));
+    assert!(creating(&files, cx).is_none());
+    assert!(files_focused(&files, cx));
+}
+
+#[gpui::test]
+fn clicking_the_dialog_backdrop_discards_the_name_and_restores_focus(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let before = names(&fx, cx);
+    let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
+    cx.update(|window, cx| window.click("new-folder", cx));
+    settle_ui(cx);
+    set_entry_name(&files, cx, "discarded");
+
+    cx.simulate_click(
+        gpui::point(px(900.0), px(650.0)),
+        gpui::Modifiers::default(),
+    );
+    settle_ui(cx);
+
+    assert!(!has_dialog(cx));
+    assert!(creating(&files, cx).is_none());
+    assert_eq!(names(&fx, cx), before);
+    assert!(!fx.dir.path().join("discarded").exists());
+    assert!(files_focused(&files, cx));
+}
+
+#[gpui::test]
+fn right_clicking_blank_tree_space_creates_at_the_root(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
+    cx.update(|window, cx| window.right_click("files-tree", cx));
+    settle_ui(cx);
+    assert_eq!(menu_labels(cx), ["Markdown file", "Folder"]);
+
+    let create = cx.update(|window, _| window.find_by_label("Markdown file").bounds().center());
+    cx.simulate_click(create, gpui::Modifiers::default());
+    settle_ui(cx);
+    assert_eq!(creating(&files, cx), Some((CreateKind::MarkdownFile, None)));
+    set_entry_name(&files, cx, "根 🙂");
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    assert!(fx.dir.path().join("根 🙂.md").is_file());
+}
+
+#[gpui::test]
+fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let files = files_panel(&fx, cx);
+    focus_files(&files, cx);
+    let before = cx.update(|window, _| window.find(("file-row", 0usize)).bounds());
+
+    cx.update(|window, cx| window.right_click(("file-row", 0usize), cx));
+    settle_ui(cx);
+    assert_eq!(
+        cx.update(|window, _| window.find(("file-row", 0usize)).bounds()),
+        before
+    );
+    assert_eq!(menu_labels(cx), ["Markdown file", "Folder", "Rename (F2)"]);
+    assert!(
+        !files.read_with(cx, |files, _| files.context_directory().is_some()),
+        "the menu actions capture their target instead of retaining panel state"
+    );
+    cx.update(|window, cx| window.press("escape", cx));
+    settle_ui(cx);
+    assert!(menu_labels(cx).is_empty());
+    assert_eq!(
+        cx.update(|window, _| window.find(("file-row", 0usize)).bounds()),
+        before
+    );
+    assert!(files_focused(&files, cx));
+
+    cx.update(|window, cx| window.right_click(("file-row", 0usize), cx));
+    settle_ui(cx);
+    assert!(!menu_labels(cx).is_empty());
+    cx.simulate_click(
+        gpui::point(px(900.0), px(650.0)),
+        gpui::Modifiers::default(),
+    );
+    settle_ui(cx);
+    assert!(menu_labels(cx).is_empty());
+    assert_eq!(
+        cx.update(|window, _| window.find(("file-row", 0usize)).bounds()),
+        before
+    );
+}
+
+#[gpui::test]
+fn creating_reveals_a_previously_offscreen_entry(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    for index in 0..80 {
+        std::fs::write(
+            fx.dir.path().join(format!(" filler {index:02}.md")),
+            "filler",
+        )
+        .expect("filler");
+    }
+    let files = files_panel(&fx, cx);
+    files.update(cx, |files, cx| files.refresh(cx));
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::MarkdownFile, None, window, cx);
+    });
+    set_entry_name(&files, cx, "zz new");
+    cx.simulate_keystrokes("enter");
+    settle_ui(cx);
+    settle_ui(cx);
+
+    let index = files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.name == "zz new.md")
+            .expect("created row")
+    });
+    let (tree, row) = cx.update(|window, _| {
+        (
+            window.find("files-tree").bounds(),
+            window.find(("file-row", index)).bounds(),
+        )
+    });
+    assert!(row.origin.y >= tree.origin.y, "{row:?} is above {tree:?}");
+    assert!(
+        row.origin.y + row.size.height <= tree.origin.y + tree.size.height,
+        "{row:?} is below {tree:?}"
+    );
 }
 
 #[gpui::test]

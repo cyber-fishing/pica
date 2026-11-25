@@ -101,9 +101,9 @@ files:
   new_in:
     en: "New in %{target}"
     zh-CN: "在 %{target} 中新建"
-  new_named:
-    en: "New %{kind} in %{target}"
-    zh-CN: "在 %{target} 中新建%{kind}"
+  new_kind:
+    en: "New %{kind}"
+    zh-CN: "新建%{kind}"
   rename_named:
     en: "Rename %{name}"
     zh-CN: "重命名 %{name}"
@@ -113,6 +113,9 @@ files:
   confirm:
     en: "Confirm"
     zh-CN: "确认"
+  create:
+    en: "Create"
+    zh-CN: "创建"
   name_placeholder:
     en: "name.md"
     zh-CN: "name.md"
