@@ -7,6 +7,7 @@ mod events;
 mod launch;
 mod links;
 mod position;
+mod quit;
 mod recovery;
 mod render;
 mod status;
@@ -36,6 +37,7 @@ pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use position::{LineColumn, line_column};
+pub use quit::install_quit;
 pub use status::StatusBar;
 pub use tabs::TabStrip;
 
@@ -159,13 +161,16 @@ pub struct WorkbenchView {
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     _activation: Subscription,
     _settings_events: Subscription,
+    _focus_lost: Subscription,
 }
 
 impl WorkbenchView {
     /// Creates the workbench with no folder open, hooks the window's close
-    /// button so unsaved documents are asked about first, and checks open
-    /// documents against the disk whenever the window becomes active.
+    /// button so unsaved documents are asked about first, checks open
+    /// documents against the disk whenever the window becomes active, and
+    /// takes focus back whenever the focused element leaves the window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        quit::register(window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.confirm_window_close(window, cx))
@@ -189,6 +194,11 @@ impl WorkbenchView {
             window,
             |this, _, _: &SettingsPanelEvent, window, cx| this.close_settings(window, cx),
         );
+        // Focus left on an element that is no longer drawn (a sidebar panel
+        // switched away, a field closed) would send keys and actions past
+        // this view, to the window root.
+        let focus_lost =
+            cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx));
         window.focus(&focus_handle, cx);
         Self {
             focus_handle,
@@ -205,6 +215,7 @@ impl WorkbenchView {
             disk_conflicts: HashMap::new(),
             _activation: activation,
             _settings_events: settings_events,
+            _focus_lost: focus_lost,
         }
     }
 
@@ -321,12 +332,30 @@ impl WorkbenchView {
     /// Closes the settings page without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.focus_editor_or_self(window, cx);
+        cx.notify();
+    }
+
+    /// Focuses the active editor, or the workbench itself when none is open.
+    fn focus_editor_or_self(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor() {
             window.focus(&editor.read(cx).focus().clone(), cx);
         } else {
             window.focus(&self.focus_handle, cx);
         }
-        cx.notify();
+    }
+
+    /// Gives focus a home again after the focused element left the window:
+    /// the settings page while it is open, otherwise the active editor,
+    /// otherwise the workbench. Keys and workbench actions (the question
+    /// before quitting among them) then reach this view again.
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings
+                .update(cx, |settings, cx| settings.focus(window, cx));
+        } else {
+            self.focus_editor_or_self(window, cx);
+        }
     }
 
     /// This window's settings page.

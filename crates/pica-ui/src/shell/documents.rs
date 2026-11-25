@@ -789,7 +789,7 @@ impl WorkbenchView {
 
     /// Quits the application after asking about unsaved documents.
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.guard_dirty(window, cx, Box::new(|_, _, cx| cx.quit()));
+        self.guard_dirty(window, cx, Box::new(|_, _, cx| super::quit::exit(cx)));
     }
 
     /// Asks for a folder and opens it, after asking about unsaved documents.
