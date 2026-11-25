@@ -40,7 +40,7 @@ impl SettingsChange {
     /// Whether the built-in theme selection changed.
     #[must_use]
     pub fn theme_changed(&self) -> bool {
-        self.previous.theme != self.current.theme
+        self.previous.appearance != self.current.appearance
     }
 
     /// Whether the interface language setting changed.
@@ -279,10 +279,8 @@ mod tests {
         let mut store = SettingsStore::load(&path);
         assert_eq!(store.settings(), &Settings::default());
         assert!(store.notice().is_none());
-        let mut next = Settings {
-            theme: ThemeSetting::Dark,
-            ..Settings::default()
-        };
+        let mut next = Settings::default();
+        next.appearance.theme = ThemeSetting::Dark;
         next.typography.font_size = 20.0;
         let change = store.save(next.clone()).expect("save");
         assert!(change.theme_changed() && change.typography_changed());

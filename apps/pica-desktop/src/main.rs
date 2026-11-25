@@ -13,7 +13,7 @@ fn main() -> ExitCode {
     if std::env::var_os("PICA_THEME").is_some() {
         let theme = ThemeChoice::from_setting(std::env::var("PICA_THEME").ok().as_deref());
         let mut settings = store.settings().clone();
-        settings.theme = theme.into();
+        settings.appearance.theme = theme.into();
         if let Err(error) = store.set_runtime(settings) {
             eprintln!("pica-desktop: {error}");
             return ExitCode::FAILURE;

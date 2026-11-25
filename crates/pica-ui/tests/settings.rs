@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::component::Theme as ComponentTheme;
 use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
@@ -24,7 +24,14 @@ fn app(
         pica_ui::keymap::install(cx);
         SettingsManager::install(store, cx);
     });
-    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
+    let out = Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
     visual.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(650.0)));
     (view, visual)
 }
@@ -41,15 +48,15 @@ fn open(
 fn field(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
-) -> Entity<pica_ui::components::TextInput> {
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::NumberInput>,
+) -> Entity<pica_ui::components::NumberInput> {
     panel.read_with(cx, |panel, _| select(panel))
 }
 
 fn set_field(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::NumberInput>,
     value: &str,
 ) {
     let field = field(panel, cx, select);
@@ -61,9 +68,9 @@ fn set_field(
 fn field_text(
     panel: &Entity<pica_ui::SettingsPanel>,
     cx: &mut VisualTestContext,
-    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::TextInput>,
+    select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::NumberInput>,
 ) -> String {
-    field(panel, cx, select).read_with(cx, |field, cx| field.value(cx).to_string())
+    field(panel, cx, select).read_with(cx, |field, _| field.value().to_string())
 }
 
 #[gpui::test]
@@ -84,7 +91,7 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
     assert!(panel.update(cx, |panel, cx| panel.save(cx)));
     let manager = view.read_with(cx, |view, _| view.settings_manager().clone());
     let committed = manager.read_with(cx, |manager, _| manager.settings().clone());
-    assert_eq!(committed.theme, ThemeSetting::Dark);
+    assert_eq!(committed.appearance.theme, ThemeSetting::Dark);
     assert_eq!(committed.typography.font_size, 20.0);
     assert_eq!(committed.typography.line_height, 1.8);
     assert_eq!(committed.typography.paragraph_spacing, 12.0);
@@ -257,7 +264,7 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     cx.dispatch_action(ToggleTheme);
     cx.run_until_parked();
     assert_eq!(
-        first_manager.read_with(cx, |m, _| m.settings().theme),
+        first_manager.read_with(cx, |m, _| m.settings().appearance.theme),
         ThemeSetting::Light
     );
     assert_eq!(
@@ -269,9 +276,251 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
         ThemeSetting::Light
     );
     assert_eq!(
-        SettingsStore::load(&path).settings().clone().theme,
+        SettingsStore::load(&path)
+            .settings()
+            .clone()
+            .appearance
+            .theme,
         ThemeSetting::Light
     );
+}
+
+#[gpui::test]
+fn draft_previews_do_not_persist_and_cancel_restores_committed_metrics(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    let manager = view.read_with(cx, |view, _| view.settings_manager().clone());
+
+    panel.update(cx, |panel, cx| panel.set_theme(ThemeSetting::Dark, cx));
+    set_field(&panel, cx, |p| p.font_size().clone(), "22");
+    set_field(&panel, cx, |p| p.line_height().clone(), "1.9");
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Dark
+    );
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 22.0);
+    assert_eq!(
+        manager.read_with(cx, |m, _| m.settings().clone()),
+        Settings::default()
+    );
+    assert!(!path.exists(), "previews must not write settings");
+
+    let slider = panel.read_with(cx, |p, _| p.font_size_slider().clone());
+    slider.update_in(cx, |slider, window, cx| {
+        slider.set_value(1000.0, window, cx);
+    });
+    assert_eq!(slider.read_with(cx, |slider, cx| slider.value(cx)), 32.0);
+    slider.update_in(cx, |slider, window, cx| {
+        slider.set_value(-1000.0, window, cx);
+    });
+    assert_eq!(slider.read_with(cx, |slider, cx| slider.value(cx)), 10.0);
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.restore_field(0, window, cx);
+    });
+    assert_eq!(field_text(&panel, cx, |p| p.font_size().clone()), "16");
+    assert_eq!(field_text(&panel, cx, |p| p.line_height().clone()), "1.9");
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 16.0);
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).line_height_ratio, 1.9);
+    assert_eq!(
+        cx.update(|_, cx| Theme::current(cx)).shell.ui_font_size,
+        13.0
+    );
+
+    panel.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
+    assert!(!view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Light
+    );
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).line_height_ratio, 1.6);
+    assert_eq!(
+        manager.read_with(cx, |m, _| m.settings().clone()),
+        Settings::default()
+    );
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn a_real_slider_click_updates_the_input_draft_and_editor_preview(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Typography, cx);
+        panel.set_query("without changing window controls".to_owned(), cx);
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let midpoint = cx.update(|window, _| {
+        let track = window.find("slider-bar-container").bounds();
+        gpui::point(track.left() + track.size.width * 0.5, track.center().y)
+    });
+    cx.simulate_click(midpoint, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(field_text(&panel, cx, |p| p.font_size().clone()), "21");
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.draft().typography.font_size),
+        21.0
+    );
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 21.0);
+    let manager = view.read_with(cx, |view, _| view.settings_manager().clone());
+    assert_eq!(
+        manager.read_with(cx, |m, _| m.settings().typography.font_size),
+        16.0
+    );
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn settings_search_filters_names_and_descriptions(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.set_query("letter spacing".to_owned(), cx);
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.visible_sections()),
+        [pica_ui::settings::SettingsSection::Typography]
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.section()),
+        pica_ui::settings::SettingsSection::Typography
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.set_query("language used".to_owned(), cx);
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.visible_sections()),
+        [pica_ui::settings::SettingsSection::General]
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.section()),
+        pica_ui::settings::SettingsSection::General
+    );
+    panel.update(cx, |panel, cx| {
+        panel.set_query("no setting matches this".to_owned(), cx);
+    });
+    assert!(panel.read_with(cx, |panel, _| panel.visible_sections().is_empty()));
+}
+
+#[gpui::test]
+fn number_fields_save_with_enter_and_cancel_preview_with_escape(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    let search = panel.read_with(cx, |panel, _| panel.search().clone());
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(cx.update(|window, cx| search.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    assert!(!cx.update(|window, cx| search.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(cx.update(|window, cx| search.focus_handle(cx).is_focused(window)));
+
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Typography, cx);
+    });
+    let input = field(&panel, cx, |p| p.font_size().clone());
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.set_text("20".to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        SettingsStore::load(&path).settings().typography.font_size,
+        20.0
+    );
+
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.set_text("24".to_owned(), window, cx);
+            input.focus(window, cx);
+        });
+    });
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 24.0);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 20.0);
+    assert_eq!(
+        SettingsStore::load(&path).settings().typography.font_size,
+        20.0
+    );
+}
+
+#[gpui::test]
+fn escape_cancels_from_a_theme_segment_and_system_theme_is_available(cx: &mut TestAppContext) {
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Appearance, cx);
+        panel.set_theme(ThemeSetting::System, cx);
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.draft_theme()),
+        ThemeSetting::System
+    );
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Light,
+        "the test platform reports a light system appearance"
+    );
+
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, cx| window.click(pica_ui::components::SegmentedControl::option_id(1), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Dark
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Light
+    );
+}
+
+#[gpui::test]
+fn docked_settings_and_the_real_editor_preview_stay_visible_with_the_document(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        directory.path().join("note.md"),
+        "# Editor\n\n正文 🙂 $x^2$\n",
+    )
+    .expect("document");
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(directory.path(), window, cx)
+            .expect("folder");
+        view.open_file_named("note.md", window, cx)
+            .expect("document");
+        view.open_settings(window, cx);
+    });
+    let panel = view.read_with(cx, |view, _| view.settings().clone());
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Typography, cx);
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let editor = cx
+        .debug_bounds("pane-editor-0")
+        .expect("editor remains laid out");
+    assert!(editor.size.width > px(0.0));
+    assert!(cx.debug_bounds("settings-content").is_some());
+    assert!(cx.debug_bounds("settings-typography-preview").is_some());
+    assert!(panel.read_with(cx, |panel, _| panel.typography_preview().is_some()));
 }
 
 /// The component layer's window root rescales `rem` every frame to size its
@@ -296,7 +545,10 @@ fn settings_text_keeps_its_size_when_the_component_rem_changes(cx: &mut TestAppC
     });
     cx.simulate_resize(size(px(900.0), px(650.0)));
     let view = slot.borrow_mut().take().expect("the workbench was built");
-    open(&view, cx);
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Typography, cx);
+    });
 
     let measure = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| window.render_frame(cx));

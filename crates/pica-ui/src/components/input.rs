@@ -297,6 +297,7 @@ pub enum NumberInputEvent {
 pub struct NumberInput {
     state: Entity<InputState>,
     label: Option<SharedString>,
+    name: Option<SharedString>,
     error: Option<SharedString>,
     value: f64,
     range: Range<f64>,
@@ -333,25 +334,13 @@ impl NumberInput {
                 return;
             }
             let text = state.read(cx).value();
-            if text == this.reported {
-                return;
-            }
-            this.reported = text.clone();
-            match text.trim().parse::<f64>() {
-                Ok(number) if number >= this.range.start && number <= this.range.end => {
-                    this.error = None;
-                    this.value = number;
-                    cx.emit(NumberInputEvent::Changed(number));
-                }
-                _ => {
-                    this.error = Some(out_of_range(&UiStrings::current(cx), &this.range));
-                }
-            }
+            this.report_text(text, cx);
             cx.notify();
         });
         Self {
             state,
             label: None,
+            name: None,
             error: None,
             value,
             range: min..max,
@@ -365,6 +354,35 @@ impl NumberInput {
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// Sets the accessible name without drawing another label above the field.
+    #[must_use]
+    pub fn aria_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Replaces the visible text and validates it through the normal change
+    /// event. Malformed or out-of-range text remains visible with an error.
+    pub fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let text: SharedString = text.into();
+        self.state.update(cx, |state, cx| {
+            state.set_value(text.clone(), window, cx);
+        });
+        self.report_text(text, cx);
+        cx.notify();
+    }
+
+    /// Replaces the visible label and, when present, the accessible name.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let label = label.into();
+        if self.name.is_some() {
+            self.name = Some(label);
+        } else {
+            self.label = Some(label);
+        }
+        cx.notify();
     }
 
     /// The last number in range the field held.
@@ -381,6 +399,7 @@ impl NumberInput {
 
     /// Replaces the number without reporting it.
     pub fn set_value(&mut self, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let value = value.clamp(self.range.start, self.range.end);
         self.value = value;
         self.error = None;
         self.reported = format_number(value).into();
@@ -390,10 +409,44 @@ impl NumberInput {
         cx.notify();
     }
 
+    /// Replaces a validated value with an exact display representation without
+    /// reporting an edit. Used to keep f32-backed controls free of binary noise.
+    pub(crate) fn set_display_value(
+        &mut self,
+        value: f64,
+        display: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.value = value;
+        self.error = None;
+        self.reported = display.clone().into();
+        self.state
+            .update(cx, |state, cx| state.set_value(display, window, cx));
+        cx.notify();
+    }
+
     /// Moves keyboard focus into the field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let handle = self.state.focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    fn report_text(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        if text == self.reported {
+            return;
+        }
+        self.reported = text.clone();
+        match text.trim().parse::<f64>() {
+            Ok(number) if number >= self.range.start && number <= self.range.end => {
+                self.error = None;
+                self.value = number;
+                cx.emit(NumberInputEvent::Changed(number));
+            }
+            _ => {
+                self.error = Some(out_of_range(&UiStrings::current(cx), &self.range));
+            }
+        }
     }
 }
 
@@ -406,7 +459,7 @@ impl Focusable for NumberInput {
 impl Render for NumberInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input = ComponentNumber::new(&self.state);
-        let input = match &self.label {
+        let input = match self.name.as_ref().or(self.label.as_ref()) {
             Some(label) => input.accessibility_label(label.clone()),
             None => input,
         };
