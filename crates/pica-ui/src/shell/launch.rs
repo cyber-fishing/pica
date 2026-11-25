@@ -169,9 +169,9 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         components::init(cx);
         SettingsManager::install(store, cx);
         keymap::install(cx);
-        // The workbench handles `Quit` itself (it asks about unsaved work);
-        // this is the fallback when no workbench has focus.
-        cx.on_action(|_: &keymap::Quit, cx| cx.quit());
+        // A focused workbench handles `Quit` itself (it asks about unsaved
+        // work); every other `Quit` is routed to the workbench's question.
+        super::install_quit(cx, |cx| cx.quit());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
