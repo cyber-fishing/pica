@@ -15,14 +15,17 @@ use gpui::{
 };
 use pica_ui::Theme;
 use pica_ui::components::{
-    self, Button, ConfirmDialog, ContextMenuExt as _, Icon, Menu, NumberInput, PromptDialog,
-    SegmentedControl, Select, Switch, TextInput, ToastKind, icon_button, tooltip,
+    self, ActivityBar, BadgeTone, Button, ConfirmDialog, ContextMenuExt as _, CountBadge,
+    EmptyState, Icon, ListRow, Menu, NumberInput, PromptDialog, SectionHeader, SegmentedControl,
+    Select, Switch, TextInput, ToastKind, icon_button, tooltip,
 };
 
 struct Gallery {
     dark: bool,
     wrap: bool,
     density: usize,
+    panel: usize,
+    row: usize,
     name: Entity<TextInput>,
     size: Entity<NumberInput>,
     select: Entity<Select>,
@@ -54,6 +57,8 @@ impl Gallery {
             dark: false,
             wrap: true,
             density: 1,
+            panel: 0,
+            row: 1,
             name,
             size,
             select,
@@ -245,6 +250,106 @@ impl Render for Gallery {
                 ),
         );
 
+        let lists = {
+            let this = cx.entity().downgrade();
+            let select_panel = this.clone();
+            let rows = [
+                (Icon::FolderOpen, "notes", 0, None),
+                (Icon::FileText, "周记.md", 1, Some(CountBadge::new(3))),
+                (Icon::FileText, "读书笔记 📚.md", 1, None),
+                (
+                    Icon::FileText,
+                    "a very long file name that has to be truncated.md",
+                    1,
+                    Some(CountBadge::new(120).tone(BadgeTone::Danger)),
+                ),
+                (Icon::Folder, "assets", 0, None),
+            ];
+            section("Lists, badges and the activity bar", &theme).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .h(px(300.0))
+                    .border_1()
+                    .border_color(shell.border)
+                    .child(
+                        ActivityBar::new("activity")
+                            .item(Icon::Files, "Files")
+                            .item(Icon::Outline, "Outline")
+                            .item(Icon::Search, "Search")
+                            .item_with_badge(
+                                Icon::Bot,
+                                "Agent",
+                                CountBadge::new(2).tone(BadgeTone::Accent),
+                            )
+                            .item_with_badge(
+                                Icon::Warning,
+                                "Problems",
+                                CountBadge::new(5).tone(BadgeTone::Warning),
+                            )
+                            .footer_item(Icon::Settings, "Settings")
+                            .active(Some(self.panel))
+                            .on_select(move |index, _, cx| {
+                                select_panel
+                                    .update(cx, |gallery, cx| {
+                                        gallery.panel = index;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(shell.sidebar_width))
+                            .flex()
+                            .flex_col()
+                            .bg(shell.sidebar_background)
+                            .border_r_1()
+                            .border_color(shell.border)
+                            .child(
+                                SectionHeader::new("Files")
+                                    .count(CountBadge::new(rows.len()))
+                                    .action(icon_button("new-file", Icon::FilePlus, "New file"))
+                                    .action(icon_button(
+                                        "new-folder",
+                                        Icon::FolderPlus,
+                                        "New folder",
+                                    )),
+                            )
+                            .child(div().flex().flex_col().px(px(shell.space_xs)).children(
+                                rows.into_iter().enumerate().map(
+                                    |(index, (icon, label, depth, badge))| {
+                                        let this = this.clone();
+                                        let mut row = ListRow::new(("row", index), label)
+                                            .icon(icon)
+                                            .depth(depth)
+                                            .tooltip(label)
+                                            .active(self.row == index)
+                                            .on_click(move |_, _, cx| {
+                                                this.update(cx, |gallery, cx| {
+                                                    gallery.row = index;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            });
+                                        if let Some(badge) = badge {
+                                            row = row.detail(badge);
+                                        }
+                                        row
+                                    },
+                                ),
+                            )),
+                    )
+                    .child(
+                        div().flex_1().bg(shell.sidebar_background).child(
+                            EmptyState::new(Icon::TextSearch, "No results")
+                                .description("Nothing in this folder matches “周记 🙂”.")
+                                .action(Button::new("clear-search").label("Clear search").small()),
+                        ),
+                    ),
+            )
+        };
+
         let menu_target = cx.entity().downgrade();
         let status = div()
             .id("status")
@@ -290,6 +395,7 @@ impl Render for Gallery {
                     .child("Pica components"),
             )
             .child(status)
+            .child(lists)
             .child(buttons)
             .child(dialogs)
             .child(fields)
@@ -300,20 +406,25 @@ impl Render for Gallery {
 fn main() {
     components::application().run(|cx: &mut App| {
         components::init(cx);
-        Theme::light().install(cx);
+        // `PICA_THEME=dark` starts in the dark theme, for screenshots.
+        let dark = std::env::var("PICA_THEME").is_ok_and(|theme| theme == "dark");
+        if dark { Theme::dark() } else { Theme::light() }.install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(900.0), px(820.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1000.0), px(900.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..WindowOptions::default()
         };
-        if let Err(error) = components::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Gallery::new(window, cx))
+        if let Err(error) = components::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| Gallery {
+                dark,
+                ..Gallery::new(window, cx)
+            })
         }) {
             eprintln!("cannot open a window: {error}");
             cx.quit();
