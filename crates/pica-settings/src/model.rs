@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 3;
+pub const SETTINGS_VERSION: u32 = 4;
 /// Minimum body text size in logical pixels.
 pub const FONT_SIZE_MIN: f32 = 10.0;
 /// Maximum body text size in logical pixels.
@@ -38,10 +38,18 @@ pub struct Settings {
     pub version: u32,
     /// Application-wide preferences such as the interface language.
     pub general: GeneralSettings,
-    /// The built-in colour theme.
-    pub theme: ThemeSetting,
+    /// Appearance preferences, kept separate from document typography.
+    pub appearance: AppearanceSettings,
     /// Text layout settings shared by all editor panes.
     pub typography: TypographySettings,
+    /// Editor behaviour. Empty until a behaviour is exposed by the UI.
+    pub editor: EditorSettings,
+    /// File handling behaviour.
+    pub files: FilesSettings,
+    /// Agent collaboration behaviour.
+    pub agent: AgentSettings,
+    /// Built-in MCP server behaviour.
+    pub mcp: McpSettings,
 }
 
 impl Default for Settings {
@@ -49,8 +57,12 @@ impl Default for Settings {
         Self {
             version: SETTINGS_VERSION,
             general: GeneralSettings::default(),
-            theme: ThemeSetting::default(),
+            appearance: AppearanceSettings::default(),
             typography: TypographySettings::default(),
+            editor: EditorSettings::default(),
+            files: FilesSettings::default(),
+            agent: AgentSettings::default(),
+            mcp: McpSettings::default(),
         }
     }
 }
@@ -61,16 +73,21 @@ impl Settings {
         if self.version != SETTINGS_VERSION {
             return Err(SettingsError::UnsupportedVersion(self.version.to_string()));
         }
-        self.typography.validate()
+        self.general.validate()?;
+        self.appearance.validate()?;
+        self.typography.validate()?;
+        self.editor.validate()?;
+        self.files.validate()?;
+        self.agent.validate()?;
+        self.mcp.validate()
     }
 
     /// Parses, migrates and validates a TOML document without writing anything.
-    /// Every older version is migrated by filling the fields and sections it
-    /// did not have from their defaults: version zero (the unversioned first
-    /// draft), one (before leaf and letter spacing) and two (before the
-    /// `[general]` section).
+    /// Each table deserializes independently with its own defaults. Versions
+    /// zero through three stored `theme` at the root; only that section is
+    /// rewritten during the version-four migration.
     pub fn from_toml(input: &str) -> Result<Self, SettingsError> {
-        let document: toml::Value = toml::from_str(input)?;
+        let mut document: toml::Value = toml::from_str(input)?;
         let version = match document.get("version") {
             None => 0,
             Some(toml::Value::Integer(version)) => match u32::try_from(*version) {
@@ -86,7 +103,25 @@ impl Settings {
         if version > SETTINGS_VERSION {
             return Err(SettingsError::UnsupportedVersion(version.to_string()));
         }
-        let mut settings: Self = toml::from_str(input)?;
+        if version < 4
+            && let Some(root) = document.as_table_mut()
+        {
+            let old_theme = root.remove("theme");
+            if let Some(theme) = old_theme {
+                let appearance = root
+                    .entry("appearance")
+                    .or_insert_with(|| toml::Value::Table(toml::Table::default()));
+                let table =
+                    appearance
+                        .as_table_mut()
+                        .ok_or_else(|| SettingsError::SectionMigration {
+                            section: "appearance",
+                            reason: "expected a TOML table".to_owned(),
+                        })?;
+                table.insert("theme".to_owned(), theme);
+            }
+        }
+        let mut settings: Self = document.try_into()?;
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
         }
@@ -101,6 +136,17 @@ impl Settings {
     }
 }
 
+/// One independently deserialized, defaulted and validated TOML table.
+pub trait SettingsSectionModel {
+    /// The table's stable on-disk and error-path name.
+    const KEY: &'static str;
+
+    /// Rejects invalid values with paths rooted at [`Self::KEY`].
+    fn validate(&self) -> Result<(), SettingsError> {
+        Ok(())
+    }
+}
+
 /// Application-wide preferences that belong to no other section.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -108,6 +154,56 @@ pub struct GeneralSettings {
     /// The interface language.
     pub language: Language,
 }
+
+impl SettingsSectionModel for GeneralSettings {
+    const KEY: &'static str = "general";
+}
+
+/// Window and component appearance preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppearanceSettings {
+    /// The built-in colour theme, including the system-following choice.
+    pub theme: ThemeSetting,
+}
+
+impl SettingsSectionModel for AppearanceSettings {
+    const KEY: &'static str = "appearance";
+}
+
+macro_rules! empty_section {
+    ($name:ident, $key:literal, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {}
+
+        impl SettingsSectionModel for $name {
+            const KEY: &'static str = $key;
+        }
+    };
+}
+
+empty_section!(
+    EditorSettings,
+    "editor",
+    "Editor behaviour. New fields are validated by this section alone."
+);
+empty_section!(
+    FilesSettings,
+    "files",
+    "File handling behaviour. New fields are validated by this section alone."
+);
+empty_section!(
+    AgentSettings,
+    "agent",
+    "Agent collaboration behaviour, separate from transport configuration."
+);
+empty_section!(
+    McpSettings,
+    "mcp",
+    "Built-in MCP server behaviour, separate from agent review preferences."
+);
 
 /// The interface language. The UI resolves [`Language::System`] against the
 /// operating system's preferred languages.
@@ -134,6 +230,9 @@ pub enum ThemeSetting {
     Light,
     /// Dark colours.
     Dark,
+    /// Follow the operating system's current light or dark appearance.
+    #[serde(rename = "system")]
+    System,
 }
 
 /// Typography settings shared by every editor pane.
@@ -165,9 +264,11 @@ impl Default for TypographySettings {
     }
 }
 
-impl TypographySettings {
+impl SettingsSectionModel for TypographySettings {
+    const KEY: &'static str = "typography";
+
     /// Rejects non-finite and out-of-range values with their dotted field name.
-    pub fn validate(&self) -> Result<(), SettingsError> {
+    fn validate(&self) -> Result<(), SettingsError> {
         for (field, value, min, max) in [
             (
                 "typography.font_size",
@@ -231,7 +332,7 @@ mod tests {
         let settings = Settings::from_toml("theme = 'dark'\n[typography]\nfont_size = 18.0\n")
             .expect("migrate");
         assert_eq!(settings.version, SETTINGS_VERSION);
-        assert_eq!(settings.theme, ThemeSetting::Dark);
+        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
         assert_eq!(settings.typography.font_size, 18.0);
         assert_eq!(settings.typography.line_height, 1.6);
         assert_eq!(settings.typography.paragraph_spacing, 6.0);
@@ -261,9 +362,72 @@ mod tests {
         .expect("migrate v2");
         assert_eq!(settings.version, SETTINGS_VERSION);
         assert_eq!(settings.general.language, Language::System);
-        assert_eq!(settings.theme, ThemeSetting::Dark);
+        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
         assert_eq!(settings.typography.font_size, 18.0);
         assert_eq!(settings.typography.letter_spacing, 1.0);
+    }
+
+    #[test]
+    fn every_section_has_independent_defaults_and_its_own_toml_table() {
+        let decoded =
+            Settings::from_toml("version = 4\n[typography]\nfont_size = 18.0\n[editor]\n[files]\n")
+                .expect("missing sections default independently");
+        assert_eq!(decoded.general, GeneralSettings::default());
+        assert_eq!(decoded.appearance, AppearanceSettings::default());
+        assert_eq!(decoded.agent, AgentSettings::default());
+        assert_eq!(decoded.mcp, McpSettings::default());
+        assert_eq!(decoded.typography.font_size, 18.0);
+
+        let encoded = decoded.to_toml().expect("serialize");
+        for section in [
+            "general",
+            "appearance",
+            "typography",
+            "editor",
+            "files",
+            "agent",
+            "mcp",
+        ] {
+            assert!(encoded.contains(&format!("[{section}]")), "{encoded}");
+        }
+    }
+
+    #[test]
+    fn version_three_moves_only_theme_into_appearance() {
+        let settings = Settings::from_toml(
+            "version = 3\ntheme = 'dark'\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 19.0\n",
+        )
+        .expect("migrate v3");
+        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
+        assert_eq!(settings.general.language, Language::SimplifiedChinese);
+        assert_eq!(settings.typography.font_size, 19.0);
+        let encoded = settings.to_toml().expect("serialize");
+        let document: toml::Value = toml::from_str(&encoded).expect("encoded TOML");
+        assert!(document.get("theme").is_none());
+        assert_eq!(
+            document
+                .get("appearance")
+                .and_then(|section| section.get("theme"))
+                .and_then(toml::Value::as_str),
+            Some("dark")
+        );
+    }
+
+    #[test]
+    fn current_documents_reject_the_old_root_theme_and_unknown_section_fields() {
+        for input in [
+            "version = 4\ntheme = 'dark'\n",
+            "version = 4\n[appearance]\nunknown = true\n",
+            "version = 4\n[editor]\nunknown = true\n",
+            "version = 4\n[files]\nunknown = true\n",
+            "version = 4\n[agent]\nunknown = true\n",
+            "version = 4\n[mcp]\nunknown = true\n",
+        ] {
+            assert!(
+                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
+                "{input}"
+            );
+        }
     }
 
     #[test]
@@ -317,6 +481,15 @@ mod tests {
             Settings::from_toml("version = 1\nunknown = true\n"),
             Err(SettingsError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn system_theme_round_trips_inside_appearance() {
+        let mut settings = Settings::default();
+        settings.appearance.theme = ThemeSetting::System;
+        let encoded = settings.to_toml().expect("serialize");
+        assert!(encoded.contains("theme = \"system\""));
+        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
     }
 
     #[test]

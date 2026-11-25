@@ -7,9 +7,10 @@ mod model;
 mod store;
 
 pub use model::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
-    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
-    PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, Settings, ThemeSetting,
+    AgentSettings, AppearanceSettings, EditorSettings, FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings,
+    GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN,
+    LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, McpSettings, PARAGRAPH_SPACING_MAX,
+    PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, Settings, SettingsSectionModel, ThemeSetting,
     TypographySettings,
 };
 pub use store::{
@@ -40,6 +41,14 @@ pub enum SettingsError {
         /// Inclusive upper bound.
         max: f32,
     },
+    /// A per-section migration could not preserve its original value.
+    #[error("cannot migrate [{section}]: {reason}")]
+    SectionMigration {
+        /// The section being migrated.
+        section: &'static str,
+        /// Why its original representation was not usable.
+        reason: String,
+    },
     /// TOML serialization failed.
     #[error("cannot serialize settings: {0}")]
     Serialize(#[from] toml::ser::Error),
@@ -53,4 +62,15 @@ pub enum SettingsError {
         /// The operating-system error.
         source: std::io::Error,
     },
+}
+
+impl SettingsError {
+    /// The dotted section and field responsible for a validation failure.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::OutOfRange { field, .. } => Some(field),
+            _ => None,
+        }
+    }
 }

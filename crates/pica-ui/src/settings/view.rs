@@ -1,37 +1,255 @@
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
 use pica_settings::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
     LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, PARAGRAPH_SPACING_MAX,
-    PARAGRAPH_SPACING_MIN, Settings, ThemeSetting,
+    PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting, TypographySettings,
 };
 
 use super::SettingsManager;
-use crate::components::{TextInput, TextInputEvent};
+use super::preview::TypographyPreview;
+use crate::components::{
+    Button, ButtonKind, ListRow, NumberInput, NumberInputEvent, SegmentedControl, Slider,
+    SliderEvent, TextInput, TextInputEvent,
+};
 use crate::i18n;
-use crate::shell::widgets::toggle;
 use crate::theme::Theme;
 
 /// What the settings page asks its workbench to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPanelEvent {
-    /// Close the page after cancellation or the close button.
+    /// Close the page after cancellation.
     Close,
 }
 
+/// A navigation destination. Every settings destination except About maps
+/// directly to one independent `pica-settings` TOML table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsSection {
+    /// Language and future launch preferences (`[general]`).
+    #[default]
+    General,
+    /// Theme (`[appearance]`).
+    Appearance,
+    /// Document text layout (`[typography]`).
+    Typography,
+    /// Editor behaviour (`[editor]`).
+    Editor,
+    /// File behaviour (`[files]`).
+    Files,
+    /// Agent review behaviour (`[agent]`).
+    Agent,
+    /// MCP transport behaviour (`[mcp]`).
+    Mcp,
+    /// Product information, not a persisted settings table.
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 8] = [
+        Self::General,
+        Self::Appearance,
+        Self::Typography,
+        Self::Editor,
+        Self::Files,
+        Self::Agent,
+        Self::Mcp,
+        Self::About,
+    ];
+
+    fn title(self) -> SharedString {
+        i18n::tr(match self {
+            Self::General => "settings.section_general",
+            Self::Appearance => "settings.section_appearance",
+            Self::Typography => "settings.section_typography",
+            Self::Editor => "settings.section_editor",
+            Self::Files => "settings.section_files",
+            Self::Agent => "settings.section_agent",
+            Self::Mcp => "settings.section_mcp",
+            Self::About => "settings.section_about",
+        })
+    }
+
+    fn description(self) -> SharedString {
+        i18n::tr(match self {
+            Self::General => "settings.section_general_description",
+            Self::Appearance => "settings.section_appearance_description",
+            Self::Typography => "settings.section_typography_description",
+            Self::Editor => "settings.section_editor_description",
+            Self::Files => "settings.section_files_description",
+            Self::Agent => "settings.section_agent_description",
+            Self::Mcp => "settings.section_mcp_description",
+            Self::About => "settings.section_about_description",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumericField {
+    FontSize,
+    LineHeight,
+    ParagraphSpacing,
+    LeafSpacing,
+    LetterSpacing,
+}
+
+impl NumericField {
+    const ALL: [Self; 5] = [
+        Self::FontSize,
+        Self::LineHeight,
+        Self::ParagraphSpacing,
+        Self::LeafSpacing,
+        Self::LetterSpacing,
+    ];
+
+    fn label(self) -> SharedString {
+        i18n::tr(match self {
+            Self::FontSize => "settings.body_font_size",
+            Self::LineHeight => "settings.line_height",
+            Self::ParagraphSpacing => "settings.paragraph_spacing",
+            Self::LeafSpacing => "settings.leaf_spacing",
+            Self::LetterSpacing => "settings.letter_spacing",
+        })
+    }
+
+    fn description(self) -> SharedString {
+        i18n::tr(match self {
+            Self::FontSize => "settings.body_font_size_description",
+            Self::LineHeight => "settings.line_height_description",
+            Self::ParagraphSpacing => "settings.paragraph_spacing_description",
+            Self::LeafSpacing => "settings.leaf_spacing_description",
+            Self::LetterSpacing => "settings.letter_spacing_description",
+        })
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::FontSize => "typography.font_size",
+            Self::LineHeight => "typography.line_height",
+            Self::ParagraphSpacing => "typography.paragraph_spacing",
+            Self::LeafSpacing => "typography.leaf_spacing",
+            Self::LetterSpacing => "typography.letter_spacing",
+        }
+    }
+
+    fn range(self) -> (f32, f32, f32, &'static str, &'static str) {
+        match self {
+            Self::FontSize => (FONT_SIZE_MIN, FONT_SIZE_MAX, 1.0, "px", "settings.range_px"),
+            Self::LineHeight => (
+                LINE_HEIGHT_MIN,
+                LINE_HEIGHT_MAX,
+                0.1,
+                "×",
+                "settings.range_multiplier",
+            ),
+            Self::ParagraphSpacing => (
+                PARAGRAPH_SPACING_MIN,
+                PARAGRAPH_SPACING_MAX,
+                1.0,
+                "px",
+                "settings.range_px",
+            ),
+            Self::LeafSpacing => (
+                LEAF_SPACING_MIN,
+                LEAF_SPACING_MAX,
+                1.0,
+                "px",
+                "settings.range_px",
+            ),
+            Self::LetterSpacing => (
+                LETTER_SPACING_MIN,
+                LETTER_SPACING_MAX,
+                0.1,
+                "px",
+                "settings.range_px",
+            ),
+        }
+    }
+
+    fn get(self, settings: &TypographySettings) -> f32 {
+        match self {
+            Self::FontSize => settings.font_size,
+            Self::LineHeight => settings.line_height,
+            Self::ParagraphSpacing => settings.paragraph_spacing,
+            Self::LeafSpacing => settings.leaf_spacing,
+            Self::LetterSpacing => settings.letter_spacing,
+        }
+    }
+
+    fn set(self, settings: &mut TypographySettings, value: f32) {
+        match self {
+            Self::FontSize => settings.font_size = value,
+            Self::LineHeight => settings.line_height = value,
+            Self::ParagraphSpacing => settings.paragraph_spacing = value,
+            Self::LeafSpacing => settings.leaf_spacing = value,
+            Self::LetterSpacing => settings.letter_spacing = value,
+        }
+    }
+}
+
+struct NumberControl {
+    input: Entity<NumberInput>,
+    slider: Entity<Slider>,
+}
+
+impl NumberControl {
+    fn new(field: NumericField, window: &mut Window, cx: &mut Context<SettingsPanel>) -> Self {
+        let (min, max, step, _, _) = field.range();
+        let value = f64::from(field.get(&TypographySettings::default()));
+        let input = cx.new(|cx| {
+            NumberInput::new(
+                value,
+                f64::from(min),
+                f64::from(max),
+                f64::from(step),
+                window,
+                cx,
+            )
+            .aria_label(field.label())
+        });
+        let slider =
+            cx.new(|cx| Slider::new(value as f32, min, max, step, field.label(), window, cx));
+        Self { input, slider }
+    }
+
+    fn set_value(&self, value: f32, window: &mut Window, cx: &mut App) {
+        self.set_input(value, window, cx);
+        self.slider.update(cx, |slider, cx| {
+            slider.set_value(value, window, cx);
+        });
+    }
+
+    fn set_input(&self, value: f32, window: &mut Window, cx: &mut App) {
+        let display = value.to_string();
+        let precise = display.parse::<f64>().unwrap_or(f64::from(value));
+        self.input.update(cx, |input, cx| {
+            input.set_display_value(precise, display, window, cx);
+        });
+    }
+
+    fn refresh_label(&self, field: NumericField, cx: &mut App) {
+        self.input
+            .update(cx, |input, cx| input.set_label(field.label(), cx));
+        self.slider.update(cx, |slider, cx| {
+            slider.set_label(field.label(), cx);
+        });
+    }
+}
+
 /// One window's editable settings draft. The committed value is shared by the
-/// application-wide [`SettingsManager`].
+/// application-wide [`SettingsManager`]; previews never write the settings file.
 pub struct SettingsPanel {
     manager: Entity<SettingsManager>,
-    theme: ThemeSetting,
-    language: Language,
-    font_size: Entity<TextInput>,
-    line_height: Entity<TextInput>,
-    paragraph_spacing: Entity<TextInput>,
-    leaf_spacing: Entity<TextInput>,
-    letter_spacing: Entity<TextInput>,
+    draft: Settings,
+    section: SettingsSection,
+    search: Entity<TextInput>,
+    query: String,
+    numbers: [NumberControl; 5],
+    preview: Option<TypographyPreview>,
+    preview_error: Option<SharedString>,
     error: Option<SharedString>,
     status: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -40,108 +258,147 @@ pub struct SettingsPanel {
 impl EventEmitter<SettingsPanelEvent> for SettingsPanel {}
 
 impl SettingsPanel {
-    /// Creates a draft from the committed settings and follows other windows.
+    /// Creates a draft from the committed settings and follows saved changes
+    /// from other windows without overwriting another window's active draft.
     pub fn new(
         manager: Entity<SettingsManager>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let font_size = number_field("16", i18n::tr("settings.body_font_size"), window, cx);
-        let line_height = number_field("1.6", i18n::tr("settings.line_height"), window, cx);
-        let paragraph_spacing =
-            number_field("6", i18n::tr("settings.paragraph_spacing"), window, cx);
-        let leaf_spacing = number_field("3", i18n::tr("settings.leaf_spacing"), window, cx);
-        let letter_spacing = number_field("0", i18n::tr("settings.letter_spacing"), window, cx);
-        let mut subscriptions =
-            vec![
-                cx.subscribe_in(&manager, window, |this, _, event, window, cx| {
-                    let super::SettingsEvent::Changed(change) = event;
+        let search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(i18n::tr("settings.search_placeholder"), window, cx)
+                .aria_label(i18n::tr("settings.search"))
+        });
+        let numbers = NumericField::ALL.map(|field| NumberControl::new(field, window, cx));
+        let (preview, preview_error) = match TypographyPreview::new(window, cx) {
+            Ok(preview) => (Some(preview), None),
+            Err(error) => (
+                None,
+                Some(
+                    i18n::text(
+                        "settings.preview_unavailable",
+                        &[("error".to_owned(), error.clone())],
+                        &format!("Cannot create the live preview: {error}"),
+                    )
+                    .to_string()
+                    .into(),
+                ),
+            ),
+        };
+        let mut subscriptions = vec![
+            cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
+                super::SettingsEvent::Changed(change) => {
                     this.load(change.current.clone(), window, cx);
                     this.status = Some(i18n::tr("settings.saved"));
-                }),
-            ];
-        for field in [
-            &font_size,
-            &line_height,
-            &paragraph_spacing,
-            &leaf_spacing,
-            &letter_spacing,
-        ] {
-            subscriptions.push(cx.subscribe_in(
-                field,
+                }
+                super::SettingsEvent::Previewed(_) | super::SettingsEvent::PreviewCancelled(_) => {
+                    cx.notify()
+                }
+            }),
+            cx.subscribe_in(
+                &search,
                 window,
-                |this, _, event: &TextInputEvent, window, cx| match event {
-                    TextInputEvent::Changed => {}
-                    TextInputEvent::Submitted { .. } => {
+                |this, search, event, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        let query = search.read(cx).value(cx).to_string();
+                        this.set_query(query, cx);
+                    }
+                    TextInputEvent::Submitted { .. } => {}
+                    TextInputEvent::Cancelled => this.cancel(window, cx),
+                },
+            ),
+        ];
+        for (index, field) in NumericField::ALL.into_iter().enumerate() {
+            subscriptions.push(cx.subscribe_in(
+                &numbers[index].input,
+                window,
+                move |this, _, event, window, cx| match event {
+                    NumberInputEvent::Changed(value) => {
+                        this.change_number(field, *value as f32, false, window, cx);
+                    }
+                    NumberInputEvent::Submitted => {
                         this.save(cx);
                     }
-                    TextInputEvent::Cancelled => this.cancel(window, cx),
+                    NumberInputEvent::Cancelled => this.cancel(window, cx),
+                },
+            ));
+            subscriptions.push(cx.subscribe_in(
+                &numbers[index].slider,
+                window,
+                move |this, _, event, window, cx| match event {
+                    SliderEvent::Changed(value) => {
+                        this.change_number(field, *value, true, window, cx);
+                    }
                 },
             ));
         }
         let mut panel = Self {
+            draft: manager.read(cx).settings().clone(),
             manager,
-            theme: ThemeSetting::Light,
-            language: Language::System,
-            font_size,
-            line_height,
-            paragraph_spacing,
-            leaf_spacing,
-            letter_spacing,
+            section: SettingsSection::default(),
+            search,
+            query: String::new(),
+            numbers,
+            preview,
+            preview_error,
             error: None,
             status: None,
             _subscriptions: subscriptions,
         };
-        panel.reload(window, cx);
+        let settings = panel.manager.read(cx).settings().clone();
+        panel.load(settings, window, cx);
         panel
     }
 
-    /// Focuses the first setting field.
+    /// Focuses settings search, the first control in keyboard order.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.font_size
-            .update(cx, |field, cx| field.focus(window, cx));
+        self.search.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    /// The complete draft shared by every section component.
+    #[must_use]
+    pub fn draft(&self) -> &Settings {
+        &self.draft
     }
 
     /// The draft's selected theme.
     #[must_use]
     pub fn draft_theme(&self) -> ThemeSetting {
-        self.theme
+        self.draft.appearance.theme
     }
 
     /// The draft's selected interface language.
     #[must_use]
     pub fn draft_language(&self) -> Language {
-        self.language
+        self.draft.general.language
     }
 
-    /// The body-size input.
+    /// The selected navigation section.
     #[must_use]
-    pub fn font_size(&self) -> &Entity<TextInput> {
-        &self.font_size
+    pub fn section(&self) -> SettingsSection {
+        self.section
     }
 
-    /// The line-height input.
+    /// The current name/description filter.
     #[must_use]
-    pub fn line_height(&self) -> &Entity<TextInput> {
-        &self.line_height
+    pub fn query(&self) -> &str {
+        &self.query
     }
 
-    /// The paragraph-spacing input.
+    /// The search field, first in the panel's keyboard order.
     #[must_use]
-    pub fn paragraph_spacing(&self) -> &Entity<TextInput> {
-        &self.paragraph_spacing
+    pub fn search(&self) -> &Entity<TextInput> {
+        &self.search
     }
 
-    /// The spacing input for leaves inside one block.
+    /// Sections with at least one setting matching the current filter.
     #[must_use]
-    pub fn leaf_spacing(&self) -> &Entity<TextInput> {
-        &self.leaf_spacing
-    }
-
-    /// The per-grapheme tracking input.
-    #[must_use]
-    pub fn letter_spacing(&self) -> &Entity<TextInput> {
-        &self.letter_spacing
+    pub fn visible_sections(&self) -> Vec<SettingsSection> {
+        SettingsSection::ALL
+            .into_iter()
+            .filter(|section| self.section_matches(*section))
+            .collect()
     }
 
     /// A validation or persistence error; the committed value is unchanged.
@@ -156,51 +413,90 @@ impl SettingsPanel {
         self.status.as_ref().map(SharedString::as_ref)
     }
 
-    /// Selects the draft theme without applying it before Save.
+    /// Selects a category without changing the shared draft.
+    pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.section = section;
+        cx.notify();
+    }
+
+    /// Filters settings by their localized name or description.
+    pub fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.query = query;
+        let visible = self.visible_sections();
+        if !visible.contains(&self.section)
+            && let Some(first) = visible.first()
+        {
+            self.section = *first;
+        }
+        cx.notify();
+    }
+
+    /// Selects and previews the draft theme without persisting it.
     pub fn set_theme(&mut self, theme: ThemeSetting, cx: &mut Context<Self>) {
-        self.theme = theme;
-        self.status = None;
-        cx.notify();
+        self.draft.appearance.theme = theme;
+        self.preview_draft(cx);
     }
 
-    /// Selects the draft interface language without applying it before Save.
+    /// Selects the draft interface language. The locale itself changes on Save.
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
-        self.language = language;
+        self.draft.general.language = language;
         self.status = None;
+        self.error = None;
         cx.notify();
     }
 
-    /// Resets every draft field to the committed value.
+    /// Resets every draft field to the committed value and removes its preview.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.manager.read(cx).settings().clone();
         self.load(settings, window, cx);
+        self.manager.update(cx, |manager, cx| {
+            manager.cancel_preview(cx);
+        });
     }
 
-    /// Cancels the draft, restores its committed values and closes the page.
+    /// Cancels the draft, restores the committed preview and closes the page.
     pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload(window, cx);
         cx.emit(SettingsPanelEvent::Close);
     }
 
-    /// Loads defaults into the draft. Nothing is applied until Save.
+    /// Loads defaults into the draft and previews them without persisting.
     pub fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load(Settings::default(), window, cx);
-        self.status = None;
-        cx.notify();
+        self.preview_draft(cx);
     }
 
-    /// Validates, persists and applies the draft. Returns false and leaves the
-    /// committed value unchanged when parsing, ranges or atomic I/O fail.
+    /// Restores one typography field to its own default.
+    pub fn restore_field(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = NumericField::ALL.get(field).copied() {
+            self.change_number(
+                field,
+                field.get(&TypographySettings::default()),
+                true,
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Validates, persists and applies the draft. Invalid visible text blocks
+    /// Save rather than silently saving the last valid slider position.
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut next = match self.candidate(cx) {
-            Ok(settings) => settings,
-            Err(error) => return self.reject(error, cx),
-        };
-        next.theme = self.theme;
-        next.general.language = self.language;
+        for field in NumericField::ALL {
+            if let Some(error) = self
+                .control(field)
+                .input
+                .read(cx)
+                .error()
+                .map(ToString::to_string)
+            {
+                self.section = SettingsSection::Typography;
+                return self.reject(format!("{}: {error}", field.path()), cx);
+            }
+        }
         match self
             .manager
-            .update(cx, |manager, cx| manager.save(next, cx))
+            .update(cx, |manager, cx| manager.save(self.draft.clone(), cx))
         {
             Ok(_) => {
                 self.error = None;
@@ -208,44 +504,127 @@ impl SettingsPanel {
                 cx.notify();
                 true
             }
-            Err(error) => self.reject(error.to_string(), cx),
+            Err(error) => {
+                self.locate_error(&error);
+                self.reject(error.to_string(), cx)
+            }
         }
     }
 
-    /// The draft settings: the committed value with this page's fields applied.
-    fn candidate(&self, cx: &App) -> Result<Settings, String> {
-        fn number(field: &Entity<TextInput>, name: &SharedString, cx: &App) -> Result<f32, String> {
-            let text = field.read(cx).value(cx);
-            text.trim().parse::<f32>().map_err(|_| {
-                i18n::text(
-                    "settings.must_be_number",
-                    &[
-                        ("name".to_owned(), name.to_string()),
-                        ("text".to_owned(), format!("{text:?}")),
-                    ],
-                    &format!("{name} must be a number, got {text:?}"),
-                )
-                .to_string()
-            })
+    /// The body-size number input.
+    #[must_use]
+    pub fn font_size(&self) -> &Entity<NumberInput> {
+        &self.numbers[0].input
+    }
+
+    /// The line-height number input.
+    #[must_use]
+    pub fn line_height(&self) -> &Entity<NumberInput> {
+        &self.numbers[1].input
+    }
+
+    /// The paragraph-spacing number input.
+    #[must_use]
+    pub fn paragraph_spacing(&self) -> &Entity<NumberInput> {
+        &self.numbers[2].input
+    }
+
+    /// The intra-block spacing number input.
+    #[must_use]
+    pub fn leaf_spacing(&self) -> &Entity<NumberInput> {
+        &self.numbers[3].input
+    }
+
+    /// The per-grapheme tracking number input.
+    #[must_use]
+    pub fn letter_spacing(&self) -> &Entity<NumberInput> {
+        &self.numbers[4].input
+    }
+
+    /// The body-size slider.
+    #[must_use]
+    pub fn font_size_slider(&self) -> &Entity<Slider> {
+        &self.numbers[0].slider
+    }
+
+    /// The line-height slider.
+    #[must_use]
+    pub fn line_height_slider(&self) -> &Entity<Slider> {
+        &self.numbers[1].slider
+    }
+
+    /// The paragraph-spacing slider.
+    #[must_use]
+    pub fn paragraph_spacing_slider(&self) -> &Entity<Slider> {
+        &self.numbers[2].slider
+    }
+
+    /// The intra-block spacing slider.
+    #[must_use]
+    pub fn leaf_spacing_slider(&self) -> &Entity<Slider> {
+        &self.numbers[3].slider
+    }
+
+    /// The tracking slider.
+    #[must_use]
+    pub fn letter_spacing_slider(&self) -> &Entity<Slider> {
+        &self.numbers[4].slider
+    }
+
+    /// The real editor canvas used for the typography sample.
+    #[must_use]
+    pub fn typography_preview(&self) -> Option<&Entity<crate::EditorView>> {
+        self.preview.as_ref().map(|preview| &preview.editor)
+    }
+
+    fn control(&self, field: NumericField) -> &NumberControl {
+        &self.numbers[NumericField::ALL
+            .iter()
+            .position(|candidate| *candidate == field)
+            .unwrap_or(0)]
+    }
+
+    fn change_number(
+        &mut self,
+        field: NumericField,
+        value: f32,
+        update_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (min, max, _, _, _) = field.range();
+        let value = value.clamp(min, max);
+        field.set(&mut self.draft.typography, value);
+        let control = self.control(field);
+        if update_input {
+            control.set_input(value, window, cx);
         }
-        let mut settings = self.manager.read(cx).settings().clone();
-        settings.typography.font_size =
-            number(&self.font_size, &i18n::tr("settings.body_font_size"), cx)?;
-        settings.typography.line_height =
-            number(&self.line_height, &i18n::tr("settings.line_height"), cx)?;
-        settings.typography.paragraph_spacing = number(
-            &self.paragraph_spacing,
-            &i18n::tr("settings.paragraph_spacing"),
-            cx,
-        )?;
-        settings.typography.leaf_spacing =
-            number(&self.leaf_spacing, &i18n::tr("settings.leaf_spacing"), cx)?;
-        settings.typography.letter_spacing = number(
-            &self.letter_spacing,
-            &i18n::tr("settings.letter_spacing"),
-            cx,
-        )?;
-        Ok(settings)
+        control.slider.update(cx, |slider, cx| {
+            slider.set_value(value, window, cx);
+        });
+        self.preview_draft(cx);
+    }
+
+    fn preview_draft(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.status = None;
+        let result = self
+            .manager
+            .update(cx, |manager, cx| manager.preview(self.draft.clone(), cx));
+        if let Err(error) = result {
+            self.locate_error(&error);
+            self.error = Some(error.to_string().into());
+        }
+        cx.notify();
+    }
+
+    fn locate_error(&mut self, error: &SettingsError) {
+        if error
+            .field()
+            .is_some_and(|field| field.starts_with("typography."))
+        {
+            self.section = SettingsSection::Typography;
+        }
     }
 
     fn reject(&mut self, error: String, cx: &mut Context<Self>) -> bool {
@@ -256,86 +635,61 @@ impl SettingsPanel {
     }
 
     fn load(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = settings.theme;
-        self.language = settings.general.language;
-        self.font_size.update(cx, |field, cx| {
-            field.set_text(settings.typography.font_size.to_string(), window, cx)
+        self.draft = settings;
+        for field in NumericField::ALL {
+            self.control(field)
+                .set_value(field.get(&self.draft.typography), window, cx);
+            self.control(field).refresh_label(field, cx);
+        }
+        self.search.update(cx, |search, cx| {
+            search.set_aria_label(i18n::tr("settings.search"), cx);
         });
-        self.line_height.update(cx, |field, cx| {
-            field.set_text(settings.typography.line_height.to_string(), window, cx)
-        });
-        self.paragraph_spacing.update(cx, |field, cx| {
-            field.set_text(
-                settings.typography.paragraph_spacing.to_string(),
-                window,
-                cx,
-            )
-        });
-        self.leaf_spacing.update(cx, |field, cx| {
-            field.set_text(settings.typography.leaf_spacing.to_string(), window, cx)
-        });
-        self.letter_spacing.update(cx, |field, cx| {
-            field.set_text(settings.typography.letter_spacing.to_string(), window, cx)
-        });
-        self.refresh_labels(cx);
         self.error = None;
         self.status = None;
         cx.notify();
     }
 
-    /// Re-resolves the accessible names after a language change.
-    fn refresh_labels(&mut self, cx: &mut Context<Self>) {
-        for (field, key) in [
-            (&self.font_size, "settings.body_font_size"),
-            (&self.line_height, "settings.line_height"),
-            (&self.paragraph_spacing, "settings.paragraph_spacing"),
-            (&self.leaf_spacing, "settings.leaf_spacing"),
-            (&self.letter_spacing, "settings.letter_spacing"),
-        ] {
-            let label = i18n::tr(key);
-            field.update(cx, |field, cx| field.set_aria_label(label, cx));
+    fn section_matches(&self, section: SettingsSection) -> bool {
+        let query = self.query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
         }
+        let matches = |text: SharedString| text.to_lowercase().contains(&query);
+        if matches(section.title()) || matches(section.description()) {
+            return true;
+        }
+        match section {
+            SettingsSection::General => {
+                matches(i18n::tr("settings.language"))
+                    || matches(i18n::tr("settings.language_description"))
+            }
+            SettingsSection::Appearance => {
+                matches(i18n::tr("settings.theme"))
+                    || matches(i18n::tr("settings.theme_description"))
+            }
+            SettingsSection::Typography => NumericField::ALL
+                .into_iter()
+                .any(|field| matches(field.label()) || matches(field.description())),
+            _ => false,
+        }
+    }
+
+    fn number_matches(&self, field: NumericField) -> bool {
+        let query = self.query.trim().to_lowercase();
+        query.is_empty()
+            || SettingsSection::Typography
+                .title()
+                .to_lowercase()
+                .contains(&query)
+            || SettingsSection::Typography
+                .description()
+                .to_lowercase()
+                .contains(&query)
+            || field.label().to_lowercase().contains(&query)
+            || field.description().to_lowercase().contains(&query)
     }
 }
 
-/// A settings value field. The text is kept as typed and checked on save, so
-/// an out-of-range or malformed value is reported rather than corrected.
-fn number_field(
-    placeholder: &'static str,
-    name: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<TextInput> {
-    cx.new(|cx| {
-        TextInput::new(window, cx)
-            .placeholder(placeholder, window, cx)
-            .aria_label(name)
-    })
-}
-
-fn field_row(
-    label: SharedString,
-    range: SharedString,
-    field: &Entity<TextInput>,
-    theme: &Theme,
-) -> impl IntoElement {
-    let shell = theme.shell;
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(shell.gap))
-        .child(
-            div()
-                .debug_selector(|| format!("settings-label-{label}"))
-                .w(px(210.0))
-                .child(label),
-        )
-        .child(div().w(px(110.0)).child(field.clone()))
-        .child(div().text_color(theme.text_muted).child(range))
-}
-
-/// The range hint under a field, such as "px, 8–40".
 fn range_hint(key: &str, min: f32, max: f32, unit: &str) -> SharedString {
     i18n::text(
         key,
@@ -345,6 +699,256 @@ fn range_hint(key: &str, min: f32, max: f32, unit: &str) -> SharedString {
         ],
         &format!("{unit}, {min}–{max}"),
     )
+}
+
+impl SettingsPanel {
+    fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = Theme::current(cx).shell;
+        div()
+            .w(px(shell.sidebar_width / 2.0))
+            .flex_none()
+            .h_full()
+            .p(px(shell.gap))
+            .border_r_1()
+            .border_color(shell.border)
+            .flex()
+            .flex_col()
+            .gap(px(shell.space_xs / 2.0))
+            .children(self.visible_sections().into_iter().map(|section| {
+                ListRow::new(
+                    SharedString::from(format!("settings-section-{section:?}")),
+                    section.title(),
+                )
+                .active(self.section == section)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_section(section, cx);
+                }))
+            }))
+    }
+
+    fn general_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
+        let changed = cx.weak_entity();
+        choice_row(
+            "language",
+            i18n::tr("settings.language"),
+            i18n::tr("settings.language_description"),
+            SegmentedControl::new("settings-language")
+                .option(i18n::language_label(Language::System))
+                .option(i18n::language_label(Language::English))
+                .option(i18n::language_label(Language::SimplifiedChinese))
+                .selected(match self.draft.general.language {
+                    Language::System => 0,
+                    Language::English => 1,
+                    Language::SimplifiedChinese => 2,
+                })
+                .on_change(move |index, _, cx| {
+                    let language = match index {
+                        1 => Language::English,
+                        2 => Language::SimplifiedChinese,
+                        _ => Language::System,
+                    };
+                    let _ = changed.update(cx, |this, cx| this.set_language(language, cx));
+                })
+                .into_any_element(),
+            &theme,
+            cx.listener(|this, _, _, cx| {
+                this.set_language(Language::default(), cx);
+            }),
+        )
+    }
+
+    fn appearance_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
+        let changed = cx.weak_entity();
+        choice_row(
+            "theme",
+            i18n::tr("settings.theme"),
+            i18n::tr("settings.theme_description"),
+            SegmentedControl::new("settings-theme")
+                .option(i18n::tr("settings.light"))
+                .option(i18n::tr("settings.dark"))
+                .option(i18n::tr("settings.system"))
+                .selected(match self.draft.appearance.theme {
+                    ThemeSetting::Light => 0,
+                    ThemeSetting::Dark => 1,
+                    ThemeSetting::System => 2,
+                })
+                .on_change(move |index, _, cx| {
+                    let theme = match index {
+                        0 => ThemeSetting::Light,
+                        1 => ThemeSetting::Dark,
+                        _ => ThemeSetting::System,
+                    };
+                    let _ = changed.update(cx, |this, cx| this.set_theme(theme, cx));
+                })
+                .into_any_element(),
+            &theme,
+            cx.listener(|this, _, _, cx| {
+                this.set_theme(ThemeSetting::default(), cx);
+            }),
+        )
+    }
+
+    fn typography_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shell = Theme::current(cx).shell;
+        let mut content = div().flex().flex_col().gap(px(shell.space_md));
+        for field in NumericField::ALL {
+            if self.number_matches(field) {
+                content = content.child(self.number_row(field, cx));
+            }
+        }
+        if self.query.trim().is_empty()
+            && let Some(preview) = &self.preview
+        {
+            content = content.child(
+                div()
+                    .mt(px(shell.space_sm))
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.space_xs))
+                    .child(
+                        div()
+                            .text_size(px(shell.ui_font_size_small))
+                            .text_color(shell.text_muted)
+                            .child(i18n::tr("settings.preview")),
+                    )
+                    .child(
+                        div()
+                            .id("settings-typography-preview")
+                            .debug_selector(|| "settings-typography-preview".to_owned())
+                            .h(px(shell.sidebar_width))
+                            .flex_none()
+                            .border_1()
+                            .border_color(shell.border)
+                            .rounded(px(shell.radius_md))
+                            .overflow_hidden()
+                            .child(preview.editor.clone()),
+                    ),
+            );
+        }
+        if self.query.trim().is_empty() && self.preview.is_none() {
+            content = content.children(self.preview_error.clone().map(|error| {
+                div()
+                    .text_size(px(shell.ui_font_size_small))
+                    .text_color(shell.danger)
+                    .child(error)
+            }));
+        }
+        content.into_any_element()
+    }
+
+    fn number_row(&self, field: NumericField, cx: &mut Context<Self>) -> AnyElement {
+        let shell = Theme::current(cx).shell;
+        let (min, max, _, unit, range_key) = field.range();
+        let control = self.control(field);
+        let index = NumericField::ALL
+            .iter()
+            .position(|candidate| *candidate == field)
+            .unwrap_or(0);
+        div()
+            .pb(px(shell.space_md))
+            .border_b_1()
+            .border_color(shell.border)
+            .flex()
+            .flex_col()
+            .gap(px(shell.space_sm))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(shell.space_sm))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| format!("settings-label-{}", field.label()))
+                            .child(field.label()),
+                    )
+                    .child(reset_button(
+                        SharedString::from(format!("settings-reset-{field:?}")),
+                        cx.listener(move |this, _, window, cx| {
+                            this.restore_field(index, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(shell.ui_font_size_small))
+                    .text_color(shell.text_muted)
+                    .child(field.description()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(shell.space_sm))
+                    .child(
+                        div()
+                            .w(px(shell.field_height * 4.0))
+                            .flex_none()
+                            .child(control.input.clone()),
+                    )
+                    .child(div().flex_1().min_w_0().child(control.slider.clone()))
+                    .child(
+                        div()
+                            .w(px(shell.sidebar_width / 4.0))
+                            .flex_none()
+                            .pt(px(shell.gap))
+                            .text_size(px(shell.ui_font_size_small))
+                            .text_color(shell.text_muted)
+                            .child(range_hint(range_key, min, max, unit)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn choice_row(
+    name: &'static str,
+    label: SharedString,
+    description: SharedString,
+    control: AnyElement,
+    theme: &Theme,
+    reset: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    // The shell tokens are applied by the parent; the control facade owns all
+    // component-specific colours and keyboard behaviour.
+    div()
+        .id(SharedString::from(format!("settings-choice-{name}")))
+        .flex()
+        .flex_col()
+        .gap(px(theme.shell.space_sm))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(label)
+                .child(reset_button(
+                    SharedString::from(format!("settings-reset-{name}")),
+                    reset,
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(theme.shell.ui_font_size_small))
+                .text_color(theme.shell.text_muted)
+                .child(description),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+fn reset_button(
+    id: impl Into<gpui::ElementId>,
+    handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(i18n::tr("settings.reset"))
+        .kind(ButtonKind::Ghost)
+        .small()
+        .on_click(handler)
 }
 
 impl Render for SettingsPanel {
@@ -357,200 +961,131 @@ impl Render for SettingsPanel {
             .store()
             .notice()
             .map(|notice| notice.message.clone());
+        let section = self.section;
+        let content = match section {
+            SettingsSection::General => self.general_section(cx),
+            SettingsSection::Appearance => self.appearance_section(cx),
+            SettingsSection::Typography => self.typography_section(cx),
+            SettingsSection::About => div()
+                .text_color(shell.text_muted)
+                .child(i18n::tr("settings.about"))
+                .into_any_element(),
+            _ => div()
+                .text_color(shell.text_muted)
+                .text_size(px(shell.ui_font_size))
+                .child(i18n::tr("settings.no_settings"))
+                .into_any_element(),
+        };
         div()
+            .key_context("PicaSettings")
+            .on_action(
+                cx.listener(|this, _: &crate::keymap::CloseSettings, window, cx| {
+                    this.cancel(window, cx)
+                }),
+            )
             .size_full()
-            .bg(shell.sidebar_background)
+            .bg(shell.chrome_background)
+            .text_color(shell.text)
+            .text_size(px(shell.ui_font_size))
             .flex()
-            .justify_center()
+            .flex_col()
             .child(
                 div()
-                    .w(px(590.0))
-                    .max_w_full()
-                    .p(px(shell.panel_padding * 2.0))
+                    .flex_none()
+                    .p(px(shell.space_md))
+                    .border_b_1()
+                    .border_color(shell.border)
                     .flex()
                     .flex_col()
-                    .gap(px(shell.panel_padding))
+                    .gap(px(shell.space_sm))
                     .child(
                         div()
+                            .text_size(px(shell.ui_font_size_title))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(i18n::tr("settings.title")),
+                    )
+                    .child(self.search.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.navigation(cx))
+                    .child(
+                        div()
+                            .id("settings-content")
+                            .debug_selector(|| "settings-content".to_owned())
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .p(px(shell.space_lg))
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap(px(shell.space_md))
                             .child(
                                 div()
-                                    .text_size(px(theme.heading_size(2)))
-                                    .child(i18n::tr("settings.title")),
-                            )
-                            .child(
-                                toggle("settings-close", i18n::tr("settings.close"), false, &theme)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(SettingsPanelEvent::Close);
-                                    })),
-                            ),
-                    )
-                    .children(notice.map(|notice| div().text_color(theme.math_error).child(notice)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(shell.gap))
-                            .child(div().w(px(210.0)).child(i18n::tr("settings.theme")))
-                            .child(
-                                toggle(
-                                    "settings-theme-light",
-                                    i18n::tr("settings.light"),
-                                    self.theme == ThemeSetting::Light,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.set_theme(ThemeSetting::Light, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                toggle(
-                                    "settings-theme-dark",
-                                    i18n::tr("settings.dark"),
-                                    self.theme == ThemeSetting::Dark,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.set_theme(ThemeSetting::Dark, cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(shell.gap))
-                            .child(div().w(px(210.0)).child(i18n::tr("settings.language")))
-                            .children(
-                                [
-                                    Language::System,
-                                    Language::English,
-                                    Language::SimplifiedChinese,
-                                ]
-                                .into_iter()
-                                .map(|language| {
-                                    toggle(
-                                        SharedString::from(format!(
-                                            "settings-language-{}",
-                                            i18n::language_value(language)
-                                        )),
-                                        i18n::language_label(language),
-                                        self.language == language,
-                                        &theme,
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(shell.space_xs))
+                                    .child(
+                                        div()
+                                            .text_size(px(shell.ui_font_size_title))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(section.title()),
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.set_language(language, cx);
-                                        },
-                                    ))
-                                }),
-                            ),
-                    )
-                    .child(field_row(
-                        i18n::tr("settings.body_font_size"),
-                        range_hint("settings.range_px", FONT_SIZE_MIN, FONT_SIZE_MAX, "px"),
-                        &self.font_size,
-                        &theme,
-                    ))
-                    .child(field_row(
-                        i18n::tr("settings.line_height"),
-                        range_hint(
-                            "settings.range_multiplier",
-                            LINE_HEIGHT_MIN,
-                            LINE_HEIGHT_MAX,
-                            "multiplier",
-                        ),
-                        &self.line_height,
-                        &theme,
-                    ))
-                    .child(field_row(
-                        i18n::tr("settings.paragraph_spacing"),
-                        range_hint(
-                            "settings.range_px",
-                            PARAGRAPH_SPACING_MIN,
-                            PARAGRAPH_SPACING_MAX,
-                            "px",
-                        ),
-                        &self.paragraph_spacing,
-                        &theme,
-                    ))
-                    .child(field_row(
-                        i18n::tr("settings.leaf_spacing"),
-                        range_hint(
-                            "settings.range_px",
-                            LEAF_SPACING_MIN,
-                            LEAF_SPACING_MAX,
-                            "px",
-                        ),
-                        &self.leaf_spacing,
-                        &theme,
-                    ))
-                    .child(field_row(
-                        i18n::tr("settings.letter_spacing"),
-                        range_hint(
-                            "settings.range_px",
-                            LETTER_SPACING_MIN,
-                            LETTER_SPACING_MAX,
-                            "px",
-                        ),
-                        &self.letter_spacing,
-                        &theme,
-                    ))
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|error| div().text_color(theme.math_error).child(error)),
-                    )
-                    .children(
-                        self.status
-                            .clone()
-                            .map(|status| div().text_color(theme.callout_tip).child(status)),
+                                    .child(
+                                        div()
+                                            .text_size(px(shell.ui_font_size_small))
+                                            .text_color(shell.text_muted)
+                                            .child(section.description()),
+                                    ),
+                            )
+                            .children(notice.map(|notice| {
+                                div()
+                                    .text_size(px(shell.ui_font_size_small))
+                                    .text_color(shell.warning)
+                                    .child(notice)
+                            }))
+                            .child(content)
+                            .children(self.error.clone().map(|error| {
+                                div()
+                                    .id("settings-error")
+                                    .text_size(px(shell.ui_font_size_small))
+                                    .text_color(shell.danger)
+                                    .child(error)
+                            }))
+                            .children(self.status.clone().map(|status| {
+                                div()
+                                    .id("settings-status")
+                                    .text_size(px(shell.ui_font_size_small))
+                                    .text_color(shell.success)
+                                    .child(status)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .p(px(shell.space_md))
+                    .border_t_1()
+                    .border_color(shell.border)
+                    .flex()
+                    .justify_end()
+                    .gap(px(shell.space_sm))
+                    .child(
+                        Button::new("settings-cancel")
+                            .label(i18n::tr("settings.cancel"))
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .gap(px(shell.gap))
-                            .child(
-                                toggle(
-                                    "settings-defaults",
-                                    i18n::tr("settings.restore_defaults"),
-                                    false,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.restore_defaults(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                toggle(
-                                    "settings-cancel",
-                                    i18n::tr("settings.cancel"),
-                                    false,
-                                    &theme,
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                                ),
-                            )
-                            .child(
-                                toggle("settings-save", i18n::tr("settings.save"), true, &theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save(cx);
-                                    })),
-                            ),
+                        Button::new("settings-save")
+                            .label(i18n::tr("settings.save"))
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save(cx);
+                            })),
                     ),
             )
     }

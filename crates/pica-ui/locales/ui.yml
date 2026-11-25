@@ -469,6 +469,9 @@ settings:
   dark:
     en: "Dark"
     zh-CN: "深色"
+  system:
+    en: "Follow system"
+    zh-CN: "跟随系统"
   language:
     en: "Language"
     zh-CN: "语言"
@@ -500,8 +503,8 @@ settings:
     en: "px, %{min}–%{max}"
     zh-CN: "像素，%{min}–%{max}"
   range_multiplier:
-    en: "multiplier, %{min}–%{max}"
-    zh-CN: "倍数，%{min}–%{max}"
+    en: "×, %{min}–%{max}"
+    zh-CN: "倍，%{min}–%{max}"
   restore_defaults:
     en: "Restore defaults"
     zh-CN: "恢复默认"
@@ -517,6 +520,99 @@ settings:
   must_be_number:
     en: "%{name} must be a number, got %{text}"
     zh-CN: "%{name} 必须是数字，当前为 %{text}"
+  search:
+    en: "Search settings"
+    zh-CN: "搜索设置"
+  search_placeholder:
+    en: "Filter by name or description"
+    zh-CN: "按名称或说明筛选"
+  reset:
+    en: "Reset"
+    zh-CN: "恢复默认"
+  invalid_numbers:
+    en: "Correct the highlighted numeric values before saving."
+    zh-CN: "请先修正标出的数值，再保存。"
+  section_general:
+    en: "General"
+    zh-CN: "通用"
+  section_general_description:
+    en: "Language and application-wide preferences."
+    zh-CN: "语言和应用程序通用选项。"
+  section_appearance:
+    en: "Appearance"
+    zh-CN: "外观"
+  section_appearance_description:
+    en: "Colors for the editor and window controls."
+    zh-CN: "编辑器与窗口控件的颜色。"
+  section_typography:
+    en: "Typography"
+    zh-CN: "排版"
+  section_typography_description:
+    en: "Text size and spacing in Markdown documents."
+    zh-CN: "Markdown 文档的字号与间距。"
+  section_editor:
+    en: "Editor"
+    zh-CN: "编辑器"
+  section_editor_description:
+    en: "Editing behavior and projection preferences."
+    zh-CN: "编辑行为与投影显示选项。"
+  section_files:
+    en: "Files"
+    zh-CN: "文件"
+  section_files_description:
+    en: "Saving and workspace file handling."
+    zh-CN: "保存与工作区文件处理。"
+  section_agent:
+    en: "Agent"
+    zh-CN: "Agent"
+  section_agent_description:
+    en: "Review and collaboration preferences."
+    zh-CN: "审阅与协作选项。"
+  section_mcp:
+    en: "MCP"
+    zh-CN: "MCP"
+  section_mcp_description:
+    en: "Built-in MCP server behavior."
+    zh-CN: "内置 MCP 服务器行为。"
+  section_about:
+    en: "About"
+    zh-CN: "关于"
+  section_about_description:
+    en: "About this Markdown workbench."
+    zh-CN: "关于这个 Markdown 工作台。"
+  language_description:
+    en: "Choose the language used by window controls."
+    zh-CN: "选择窗口控件使用的语言。"
+  theme_description:
+    en: "Preview light or dark colors before saving."
+    zh-CN: "保存前预览浅色或深色配色。"
+  body_font_size_description:
+    en: "Set the body text size without changing window controls."
+    zh-CN: "调整正文字号，不改变窗口控件字号。"
+  line_height_description:
+    en: "Multiply the body font size to set each line's height."
+    zh-CN: "以正文字号的倍数设置每行高度。"
+  paragraph_spacing_description:
+    en: "Add vertical space between top-level paragraphs and blocks."
+    zh-CN: "调整顶层段落与块之间的垂直间距。"
+  leaf_spacing_description:
+    en: "Adjust spacing between wrapped lines inside one block."
+    zh-CN: "调整同一块内换行之间的间距。"
+  letter_spacing_description:
+    en: "Add space between graphemes, including CJK and emoji."
+    zh-CN: "调整字素之间的距离，包括中文和 emoji。"
+  preview:
+    en: "Live document preview"
+    zh-CN: "实时文档预览"
+  preview_unavailable:
+    en: "Cannot create the live preview: %{error}"
+    zh-CN: "无法创建实时预览：%{error}"
+  no_settings:
+    en: "No options in this section yet. Its independent settings table is ready for future preferences."
+    zh-CN: "此分类暂时没有选项，独立设置表已为后续选项预留。"
+  about:
+    en: "Pica is a lightweight, AI-native Markdown notes workbench."
+    zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
 
 components:
   ok:

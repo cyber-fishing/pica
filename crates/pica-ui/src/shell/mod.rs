@@ -160,6 +160,7 @@ pub struct WorkbenchView {
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     _activation: Subscription,
+    _appearance: Subscription,
     _settings_events: Subscription,
     _focus_lost: Subscription,
 }
@@ -183,6 +184,12 @@ impl WorkbenchView {
         });
         let focus_handle = cx.focus_handle();
         let settings_manager = SettingsManager::ensure(cx);
+        let appearance_manager = settings_manager.clone();
+        let appearance = window.observe_window_appearance(move |_, cx| {
+            appearance_manager.update(cx, |manager, cx| {
+                manager.system_appearance_changed(cx);
+            });
+        });
         let load_notice = settings_manager
             .read(cx)
             .store()
@@ -214,6 +221,7 @@ impl WorkbenchView {
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             _activation: activation,
+            _appearance: appearance,
             _settings_events: settings_events,
             _focus_lost: focus_lost,
         }
@@ -335,6 +343,9 @@ impl WorkbenchView {
     /// Closes the settings page without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.settings_manager.update(cx, |manager, cx| {
+            manager.cancel_preview(cx);
+        });
         self.focus_editor_or_self(window, cx);
         cx.notify();
     }

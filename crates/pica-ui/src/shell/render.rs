@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::widgets::{dirty_dot, toggle};
@@ -21,7 +21,7 @@ impl Render for WorkbenchView {
         self.poll_recovery_errors(cx);
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
-        let body = if self.settings_open {
+        let body = if self.settings_open && self.open.is_none() {
             self.settings.clone().into_any_element()
         } else {
             match &self.open {
@@ -148,7 +148,7 @@ impl WorkbenchView {
             .gap(px(shell.gap * 2.0))
             .child(
                 div()
-                    .text_size(px(theme.heading_size(2)))
+                    .text_size(px(shell.ui_font_size_title))
                     .child(crate::i18n::tr("window.title")),
             )
             .child(
@@ -415,6 +415,18 @@ impl WorkbenchView {
             .flex()
             .flex_row()
             .children((0..open.panes.len()).map(|pane| self.pane_view(open, pane, theme, cx)))
+            .when(self.settings_open, |main| {
+                main.child(
+                    div()
+                        .w(px(theme.shell.sidebar_width * 2.0))
+                        .max_w(relative(0.65))
+                        .flex_none()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(theme.shell.border)
+                        .child(self.settings.clone()),
+                )
+            })
             .into_any_element()
     }
 

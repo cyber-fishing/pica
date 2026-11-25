@@ -11,6 +11,8 @@ actions!(
         OpenFolder,
         /// Opens the settings page (cmd-,).
         OpenSettings,
+        /// Cancels the settings draft and closes its panel (Escape).
+        CloseSettings,
         /// Saves the active document (cmd-s).
         Save,
         /// Saves the active document to another workspace path (cmd-shift-s).
@@ -48,6 +50,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("escape", CloseSettings, Some("PicaSettings")),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         KeyBinding::new("cmd-w", CloseTab, None),

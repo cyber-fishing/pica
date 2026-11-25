@@ -1,26 +1,35 @@
 //! Shared settings state and the GPUI settings page. The durable model lives
-//! in `pica-settings`; this module only applies and announces successful saves.
+//! in `pica-settings`; this module applies validated previews and announces
+//! previews, cancellations and successful saves.
 
+mod preview;
 mod view;
 
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, Global, SharedString, WindowAppearance,
+};
 use pica_settings::{Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting};
 
-pub use view::{SettingsPanel, SettingsPanelEvent};
+pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
 
 use crate::shell::ThemeChoice;
 
-/// A successful settings replacement, visible to every subscribed window.
+/// A settings replacement or draft-preview transition visible to every window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
     /// The new value has been persisted and applied globally.
     Changed(SettingsChange),
+    /// A validated draft is applied in memory but has not been persisted.
+    Previewed(Settings),
+    /// A draft was discarded and the committed value is visible again.
+    PreviewCancelled(Settings),
 }
 
 /// The application-wide settings entity. Every window's panel clones this
-/// entity, while the theme globals are derived only from successful saves.
+/// entity; theme globals reflect either the committed value or a validated draft.
 pub struct SettingsManager {
     store: SettingsStore,
+    preview: Option<Settings>,
     last_error: Option<SharedString>,
 }
 
@@ -39,6 +48,7 @@ impl SettingsManager {
         apply_theme(store.settings(), cx);
         let manager = cx.new(|_| Self {
             store,
+            preview: None,
             last_error: None,
         });
         cx.set_global(SettingsGlobal(manager.clone()));
@@ -62,10 +72,18 @@ impl SettingsManager {
             .map(|global| global.0.clone())
     }
 
-    /// The validated settings currently applied.
+    /// The validated settings currently committed, excluding draft previews.
     #[must_use]
     pub fn settings(&self) -> &Settings {
         self.store.settings()
+    }
+
+    /// The validated settings currently applied, including a draft preview.
+    #[must_use]
+    pub fn applied(&self) -> &Settings {
+        self.preview
+            .as_ref()
+            .unwrap_or_else(|| self.store.settings())
     }
 
     /// The backing store, including its load notice and optional path.
@@ -80,6 +98,43 @@ impl SettingsManager {
         self.last_error.as_ref().map(SharedString::as_ref)
     }
 
+    /// Validates and applies a draft without writing it. Every editor observes
+    /// the new theme immediately; `save` remains the only persistence path.
+    pub fn preview(&mut self, next: Settings, cx: &mut Context<Self>) -> Result<(), SettingsError> {
+        next.validate()?;
+        if self.preview.as_ref() == Some(&next)
+            || (self.preview.is_none() && self.store.settings() == &next)
+        {
+            return Ok(());
+        }
+        apply_theme(&next, cx);
+        self.preview = Some(next.clone());
+        cx.emit(SettingsEvent::Previewed(next));
+        cx.refresh_windows();
+        Ok(())
+    }
+
+    /// Drops any draft preview and reapplies the committed settings without
+    /// touching the settings file.
+    pub fn cancel_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview.take().is_some() {
+            let committed = self.store.settings().clone();
+            apply_theme(&committed, cx);
+            cx.emit(SettingsEvent::PreviewCancelled(committed));
+            cx.refresh_windows();
+        }
+    }
+
+    /// Re-resolves a system-following committed or previewed theme after the
+    /// operating system changes appearance. Explicit themes do no work.
+    pub fn system_appearance_changed(&mut self, cx: &mut Context<Self>) {
+        if self.applied().appearance.theme == ThemeSetting::System {
+            let applied = self.applied().clone();
+            apply_theme(&applied, cx);
+            cx.refresh_windows();
+        }
+    }
+
     /// Atomically persists and then applies `next`. No event or theme change
     /// is published on validation or I/O failure.
     pub fn save(
@@ -90,7 +145,8 @@ impl SettingsManager {
         match self.store.save(next) {
             Ok(change) => {
                 self.last_error = None;
-                if change.previous != change.current {
+                let previewed = self.preview.take().is_some();
+                if change.previous != change.current || previewed {
                     if change.language_changed() {
                         crate::i18n::install(change.current.general.language, cx);
                     }
@@ -114,23 +170,14 @@ impl SettingsManager {
         if let Some(manager) = Self::global(cx) {
             manager.update(cx, |manager, cx| {
                 let mut next = manager.settings().clone();
-                next.theme = match next.theme {
-                    ThemeSetting::Light => ThemeSetting::Dark,
-                    ThemeSetting::Dark => ThemeSetting::Light,
+                next.appearance.theme = match ThemeChoice::current(cx) {
+                    ThemeChoice::Light => ThemeSetting::Dark,
+                    ThemeChoice::Dark => ThemeSetting::Light,
                 };
                 let _ = manager.save(next, cx);
             });
         } else {
             ThemeChoice::toggle(cx);
-        }
-    }
-}
-
-impl From<ThemeSetting> for ThemeChoice {
-    fn from(setting: ThemeSetting) -> Self {
-        match setting {
-            ThemeSetting::Light => Self::Light,
-            ThemeSetting::Dark => Self::Dark,
         }
     }
 }
@@ -145,7 +192,14 @@ impl From<ThemeChoice> for ThemeSetting {
 }
 
 fn apply_theme(settings: &Settings, cx: &mut App) {
-    let choice = ThemeChoice::from(settings.theme);
+    let choice = match settings.appearance.theme {
+        ThemeSetting::Light => ThemeChoice::Light,
+        ThemeSetting::Dark => ThemeChoice::Dark,
+        ThemeSetting::System => match cx.window_appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeChoice::Dark,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeChoice::Light,
+        },
+    };
     let mut theme = choice.theme();
     theme.base_font_size = settings.typography.font_size;
     theme.line_height_ratio = settings.typography.line_height;
