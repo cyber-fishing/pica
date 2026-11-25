@@ -7,10 +7,11 @@ use gpui::{
 
 use super::widgets::{dirty_dot, toggle};
 use super::{Open, WorkbenchView};
-use crate::components::test_target;
+use crate::components::{Icon, test_target};
 use crate::keymap::{
-    ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
-    RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection, ToggleTheme,
+    ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
+    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection,
+    ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -65,6 +66,9 @@ impl Render for WorkbenchView {
             .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
                 this.show_panel(SidebarPanel::Search, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &InsertPdfPageLink, _, cx| {
+                this.insert_pdf_page_link(cx);
+            }))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
                 SettingsManager::toggle_theme(cx);
             }))
@@ -102,6 +106,21 @@ impl WorkbenchView {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if open.active_document().is_none()
+            && let Some((_, pdf)) = open.active_pdf()
+        {
+            let name = pdf.read(cx).path().file_name().to_owned();
+            return crate::i18n::text(
+                "window.title_file",
+                &[
+                    ("dirty".to_owned(), String::new()),
+                    ("name".to_owned(), name),
+                    ("folder".to_owned(), folder),
+                ],
+                "Pica",
+            )
+            .to_string();
+        }
         match open.active_document() {
             Some(doc) => {
                 let name = model
@@ -440,68 +459,109 @@ impl WorkbenchView {
         let shell = theme.shell;
         let model = open.model.read(cx);
         let pane = &open.panes[pane_index];
-        let active = pane.tabs.active();
-        let tabs = pane.tabs.tabs().iter().enumerate().map(|(index, &doc)| {
-            let name = model
-                .session()
-                .document_path(doc)
-                .map(|path| path.file_name().to_owned())
-                .unwrap_or_default();
-            let dirty = model.document(doc).is_some_and(|d| d.is_dirty());
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .flex_none()
-                .h_full()
-                .px(px(shell.panel_padding))
-                .gap(px(shell.gap))
-                .border_r_1()
-                .border_color(shell.border)
-                .text_size(px(shell.ui_font_size))
-                .map(|tab| {
-                    if active == Some(doc) {
-                        tab.bg(theme.editor_background).text_color(theme.text)
-                    } else {
-                        tab.text_color(theme.text_muted)
-                    }
-                })
-                .child(test_target(
-                    div()
-                        .id((
-                            gpui::ElementId::from(("tab", pane_index)),
-                            index.to_string(),
-                        ))
-                        .cursor(CursorStyle::PointingHand)
-                        .aria_label(name.clone())
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.activate_in_pane(pane_index, doc, window, cx);
-                        })),
-                ))
-                .child(
-                    div()
-                        .id((
-                            gpui::ElementId::from(("tab-close", pane_index)),
-                            index.to_string(),
-                        ))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(shell.row_height - shell.gap))
-                        .rounded(px(theme.corner_radius))
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.bg(shell.row_hover))
-                        .child(if dirty {
-                            dirty_dot(theme).into_any_element()
+        let active = pane.all_tabs.active();
+        let tabs = pane
+            .all_tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(|(index, &tab)| {
+                let (name, dirty) = match tab {
+                    super::PaneTab::Document(doc) => (
+                        model
+                            .session()
+                            .document_path(doc)
+                            .map(|path| path.file_name().to_owned())
+                            .unwrap_or_default(),
+                        model.document(doc).is_some_and(|d| d.is_dirty()),
+                    ),
+                    super::PaneTab::Pdf(id) => (
+                        pane.pdfs
+                            .get(&id)
+                            .map(|pdf| pdf.read(cx).path().file_name().to_owned())
+                            .unwrap_or_default(),
+                        false,
+                    ),
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_none()
+                    .h_full()
+                    .px(px(shell.panel_padding))
+                    .gap(px(shell.gap))
+                    .border_r_1()
+                    .border_color(shell.border)
+                    .text_size(px(shell.ui_font_size))
+                    .map(|tab_element| {
+                        if active == Some(tab) {
+                            tab_element
+                                .bg(theme.editor_background)
+                                .text_color(theme.text)
                         } else {
-                            div().child("×").into_any_element()
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_tab_in_pane(pane_index, doc, window, cx);
-                        })),
-                )
-        });
+                            tab_element.text_color(theme.text_muted)
+                        }
+                    })
+                    .child(test_target(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(shell.gap))
+                            .id((
+                                gpui::ElementId::from(("tab", pane_index)),
+                                index.to_string(),
+                            ))
+                            .cursor(CursorStyle::PointingHand)
+                            .aria_label(name.clone())
+                            .children(
+                                matches!(tab, super::PaneTab::Pdf(_))
+                                    .then(|| Icon::File.element().size(shell.ui_font_size)),
+                            )
+                            .child(name)
+                            .on_click(cx.listener(move |this, _, window, cx| match tab {
+                                super::PaneTab::Document(doc) => {
+                                    this.activate_in_pane(pane_index, doc, window, cx);
+                                }
+                                super::PaneTab::Pdf(id) => {
+                                    let path =
+                                        this.open.as_ref().and_then(|open| open.pdf_path(id, cx));
+                                    if let Some(path) = path {
+                                        let _ = this
+                                            .open_pdf_in_pane(pane_index, &path, None, window, cx);
+                                    }
+                                }
+                            })),
+                    ))
+                    .child(
+                        div()
+                            .id((
+                                gpui::ElementId::from(("tab-close", pane_index)),
+                                index.to_string(),
+                            ))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(shell.row_height - shell.gap))
+                            .rounded(px(theme.corner_radius))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(shell.row_hover))
+                            .child(if dirty {
+                                dirty_dot(theme).into_any_element()
+                            } else {
+                                div().child("×").into_any_element()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| match tab {
+                                super::PaneTab::Document(doc) => {
+                                    this.close_tab_in_pane(pane_index, doc, window, cx);
+                                }
+                                super::PaneTab::Pdf(id) => {
+                                    this.close_pdf_in_pane(pane_index, id, window, cx);
+                                }
+                            })),
+                    )
+            });
         let mut controls = div()
             .flex()
             .flex_row()
@@ -543,17 +603,16 @@ impl WorkbenchView {
             .children(tabs)
             .child(div().flex_1().min_w_0().h_full())
             .child(controls);
-        let editor = match active.and_then(|doc| pane.editors.get(&doc)) {
-            Some(editor) => div().size_full().child(editor.clone()).into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme.text_muted)
-                .text_size(px(shell.ui_font_size))
-                .child(crate::i18n::tr("files.open_file"))
-                .into_any_element(),
+        let content = match active {
+            Some(super::PaneTab::Document(doc)) => match pane.editors.get(&doc) {
+                Some(editor) => div().size_full().child(editor.clone()).into_any_element(),
+                None => empty_pane(theme),
+            },
+            Some(super::PaneTab::Pdf(id)) => match pane.pdfs.get(&id) {
+                Some(pdf) => div().size_full().child(pdf.clone()).into_any_element(),
+                None => empty_pane(theme),
+            },
+            None => empty_pane(theme),
         };
         div()
             .flex_1()
@@ -588,8 +647,20 @@ impl WorkbenchView {
                             this.focus_pane(pane_index, window, cx);
                         }),
                     )
-                    .child(editor),
+                    .child(content),
             )
             .into_any_element()
     }
+}
+
+fn empty_pane(theme: &Theme) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.text_muted)
+        .text_size(px(theme.shell.ui_font_size))
+        .child(crate::i18n::tr("files.open_file"))
+        .into_any_element()
 }

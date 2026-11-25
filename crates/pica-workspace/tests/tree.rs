@@ -53,6 +53,28 @@ fn directories_first_then_files_sorted_case_insensitively() {
 }
 
 #[test]
+fn pdf_files_are_resources_separate_from_markdown_and_other_files() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "slides/课件 🙂.PDF", "not parsed by the tree");
+    write(ws.root(), "slides/note.md", "x");
+    write(ws.root(), "slides/data.txt", "x");
+    let entries = ws.list_dir(Some(&path(&ws, "slides"))).unwrap();
+    let kinds: Vec<(&str, EntryKind)> = entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("slides/data.txt", EntryKind::Other),
+            ("slides/note.md", EntryKind::Markdown),
+            ("slides/课件 🙂.PDF", EntryKind::Pdf),
+        ]
+    );
+    assert_eq!(ws.markdown_files().unwrap(), [path(&ws, "slides/note.md")]);
+}
+
+#[test]
 fn lists_one_directory_lazily_with_prefixed_paths() {
     let (_dir, ws) = workspace();
     write(ws.root(), "a/b/c.md", "x");

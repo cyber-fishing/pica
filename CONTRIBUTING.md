@@ -24,7 +24,7 @@
 
 代码落地进入 Cargo Workspace 后，必须严格遵守以下依赖规则：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **不得引入任何 GPUI 家族依赖**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base`）；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-pdf`、`pica-cli` **不得引入任何 GPUI 家族依赖**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base`）；
 - `pica-ui` 的外围控件只能经 `pica_ui::components` 门面使用组件库，且不得使用其富文本/Markdown 视图、语法高亮或多行/代码编辑输入（[ADR 0001](docs/adr/0001-ui-component-layer.zh-CN.md)）；
 - `pica-markdown` 不得执行文件 IO 或网络请求；
 - 不得引入第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理；
@@ -42,7 +42,8 @@
 | `pica-workspace`（工作区 / 文件树 / 全局搜索 / 双链） | `DocumentRegistry` 规范化路径去重、`.gitignore` 过滤、全局搜索内存优先、重命名更新相对链接 |
 | `pica-mcp`（内置 MCP Server） | Live-Attached 与 Headless 双模式、`expected_revision` 冲突拒绝、工作区路径沙箱（含防符号链接逃逸）、三级权限与审阅流 |
 | `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、PDF 引擎/版本探测、参数数组无 shell 插值 |
-| `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、Tree-sitter 超时熔断、安全图片管线、URI 白名单、双格式剪贴板、原子保存与外部变更冲突 |
+| `pica-pdf`（PDF 只读资源 / 页面几何 / 光栅化） | 多页与旋转页几何、损坏/加密输入、文件与像素上限、无 GPUI 依赖 |
+| `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、Tree-sitter 超时熔断、安全图片管线、PDF 连续滚动与页码链接、URI 白名单、双格式剪贴板、原子保存与外部变更冲突 |
 
 ## 5. 测试与质量要求
 

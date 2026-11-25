@@ -268,8 +268,8 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Handles a click on row `index`: directories toggle, Markdown files are
-    /// announced, other files do nothing.
+    /// Handles a click on row `index`: directories toggle, Markdown and PDF
+    /// files are announced, other files do nothing.
     pub fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.tree.rows().get(index) else {
             return;
@@ -283,7 +283,7 @@ impl FilesPanel {
                 self.tree.toggle(&path, self.model.read(cx).session());
                 cx.notify();
             }
-            EntryKind::Markdown => cx.emit(FilesEvent::OpenFile(path)),
+            EntryKind::Markdown | EntryKind::Pdf => cx.emit(FilesEvent::OpenFile(path)),
             EntryKind::Other => {}
         }
     }

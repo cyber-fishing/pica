@@ -17,15 +17,16 @@ pub(crate) mod widgets;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
-    WorkspaceSession,
+    WorkspacePath, WorkspaceSession,
 };
 
 use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::pdf::PdfView;
 use crate::settings::{SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
     FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewPanel,
@@ -69,19 +70,79 @@ pub enum ShellError {
     },
 }
 
+/// A stable identity for a read-only PDF resource in this workbench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PdfId(u64);
+
+/// A tab in display order. Only `Document` participates in document state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneTab {
+    Document(DocumentId),
+    Pdf(PdfId),
+}
+
 /// The tabs, editors and subscriptions owned by one horizontal editor pane.
 pub(crate) struct EditorPane {
+    /// Markdown-only projection retained for the existing public shell API.
     pub(crate) tabs: TabStrip<DocumentId>,
+    pub(crate) all_tabs: TabStrip<PaneTab>,
     pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
+    pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
+    pub(crate) pdf_events: HashMap<PdfId, Subscription>,
 }
 
 impl EditorPane {
     fn new() -> Self {
         Self {
             tabs: TabStrip::new(),
+            all_tabs: TabStrip::new(),
             editors: HashMap::new(),
             editor_events: HashMap::new(),
+            pdfs: HashMap::new(),
+            pdf_events: HashMap::new(),
+        }
+    }
+
+    fn open_document(&mut self, doc: DocumentId) {
+        self.tabs.open(doc);
+        self.all_tabs.open(PaneTab::Document(doc));
+    }
+
+    fn open_pdf(&mut self, pdf: PdfId) {
+        self.all_tabs.open(PaneTab::Pdf(pdf));
+    }
+
+    fn close_document(&mut self, doc: DocumentId) {
+        self.tabs.close(doc);
+        self.all_tabs.close(PaneTab::Document(doc));
+        self.sync_markdown_active();
+    }
+
+    fn close_pdf(&mut self, pdf: PdfId) {
+        self.all_tabs.close(PaneTab::Pdf(pdf));
+        self.sync_markdown_active();
+    }
+
+    fn replace_document(&mut self, old: DocumentId, new: DocumentId) {
+        self.tabs.replace(old, new);
+        self.all_tabs
+            .replace(PaneTab::Document(old), PaneTab::Document(new));
+    }
+
+    fn step_tab(&mut self, next: bool) -> Option<PaneTab> {
+        let active = if next {
+            self.all_tabs.activate_next()
+        } else {
+            self.all_tabs.activate_previous()
+        };
+        self.sync_markdown_active();
+        active
+    }
+
+    fn sync_markdown_active(&mut self) {
+        if let Some(PaneTab::Document(doc)) = self.all_tabs.active() {
+            self.tabs.activate(doc);
         }
     }
 }
@@ -92,6 +153,8 @@ pub(crate) struct Open {
     /// At most two horizontal panes. A document may have one editor in each.
     pub(crate) panes: Vec<EditorPane>,
     pub(crate) active_pane: usize,
+    pub(crate) pdf_paths: HashMap<WorkspacePath, PdfId>,
+    pub(crate) next_pdf_id: u64,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
@@ -114,7 +177,24 @@ impl Open {
     }
 
     pub(crate) fn active_document(&self) -> Option<DocumentId> {
-        self.active().tabs.active()
+        match self.active().all_tabs.active() {
+            Some(PaneTab::Document(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_pdf(&self) -> Option<(PdfId, &Entity<PdfView>)> {
+        let PaneTab::Pdf(id) = self.active().all_tabs.active()? else {
+            return None;
+        };
+        Some((id, self.active().pdfs.get(&id)?))
+    }
+
+    pub(crate) fn pdf_path(&self, id: PdfId, cx: &App) -> Option<WorkspacePath> {
+        self.panes
+            .iter()
+            .find_map(|pane| pane.pdfs.get(&id))
+            .map(|pdf| pdf.read(cx).path().clone())
     }
 
     pub(crate) fn active_editor(&self) -> Option<&Entity<EditorView>> {
@@ -311,6 +391,8 @@ impl WorkbenchView {
             model,
             panes: vec![EditorPane::new()],
             active_pane: 0,
+            pdf_paths: HashMap::new(),
+            next_pdf_id: 0,
             panel: SidebarPanel::Files,
             files,
             outline,
@@ -354,6 +436,8 @@ impl WorkbenchView {
     fn focus_editor_or_self(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_editor() {
             window.focus(&editor.read(cx).focus().clone(), cx);
+        } else if let Some(pdf) = self.active_pdf() {
+            window.focus(&pdf.read(cx).focus().clone(), cx);
         } else {
             window.focus(&self.focus_handle, cx);
         }
@@ -410,6 +494,12 @@ impl WorkbenchView {
         self.open.as_ref().and_then(Open::active_document)
     }
 
+    /// The read-only PDF view of the active tab.
+    #[must_use]
+    pub fn active_pdf(&self) -> Option<&Entity<PdfView>> {
+        self.open.as_ref()?.active_pdf().map(|(_, pdf)| pdf)
+    }
+
     /// The editor of the active tab.
     #[must_use]
     pub fn active_editor(&self) -> Option<&Entity<EditorView>> {
@@ -444,6 +534,14 @@ impl WorkbenchView {
     #[must_use]
     pub fn editor_in_pane(&self, pane: usize, doc: DocumentId) -> Option<&Entity<EditorView>> {
         self.open.as_ref()?.panes.get(pane)?.editors.get(&doc)
+    }
+
+    /// The PDF view of `path` in a specific pane.
+    #[must_use]
+    pub fn pdf_in_pane(&self, pane: usize, path: &WorkspacePath) -> Option<&Entity<PdfView>> {
+        let open = self.open.as_ref()?;
+        let id = open.pdf_paths.get(path)?;
+        open.panes.get(pane)?.pdfs.get(id)
     }
 
     /// The Files panel.

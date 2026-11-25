@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ignore::WalkBuilder;
 
 use crate::error::WorkspaceError;
-use crate::path::{WorkspacePath, is_markdown_name};
+use crate::path::{WorkspacePath, is_markdown_name, is_pdf_name};
 use crate::registry::file_id;
 use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, shown};
 use crate::visibility::Visibility;
@@ -50,6 +50,8 @@ fn classify(root: &Path, path: &Path, file_type: FileType, name: &str) -> Option
         Some(EntryKind::Directory)
     } else if is_file && is_markdown_name(name) {
         Some(EntryKind::Markdown)
+    } else if is_file && is_pdf_name(name) {
+        Some(EntryKind::Pdf)
     } else if is_file {
         Some(EntryKind::Other)
     } else {

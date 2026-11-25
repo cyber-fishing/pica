@@ -193,7 +193,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
                 let result = view.update(cx, |view, cx| {
                     view.open_folder(&target.root, window, cx)?;
                     match &target.file {
-                        Some(file) => view.open_file_named(file, window, cx).map(|_| ()),
+                        Some(file) => view.open_named(file, window, cx),
                         None => Ok(()),
                     }
                 });

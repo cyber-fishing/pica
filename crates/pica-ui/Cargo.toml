@@ -29,6 +29,7 @@ pica-markdown.workspace = true
 pica-mcp.workspace = true
 pica-workspace.workspace = true
 pica-settings.workspace = true
+pica-pdf.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true

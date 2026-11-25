@@ -22,6 +22,7 @@ pub mod keymap;
 pub mod math;
 pub mod media;
 pub mod model;
+pub mod pdf;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
@@ -32,6 +33,7 @@ pub use canvas::{EditorCanvasElement, Mode, ScrollbarGeometry};
 pub use editor::{DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, Motion, bind_keys};
 pub use findbar::{FindBar, FindBarEvent};
 pub use model::{ModelEvent, WorkspaceModel};
+pub use pdf::{PdfEvent, PdfView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{
     LaunchTarget, LineColumn, ShellError, StatusBar, TabStrip, ThemeChoice, WorkbenchView, launch,

@@ -40,6 +40,9 @@ menu:
   search_workspace:
     en: "Search in Workspace…"
     zh-CN: "在工作区中搜索…"
+  insert_pdf_page_link:
+    en: "Insert Link to Current PDF Page"
+    zh-CN: "插入当前 PDF 页链接"
   toggle_theme:
     en: "Toggle Light / Dark Theme"
     zh-CN: "切换浅色 / 深色主题"
@@ -165,8 +168,8 @@ files:
     en: "Cannot show %{path} in the file manager: %{error}"
     zh-CN: "无法在文件管理器中显示 %{path}：%{error}"
   open_file:
-    en: "Open a Markdown file from the sidebar."
-    zh-CN: "从侧栏打开一个 Markdown 文件。"
+    en: "Open a Markdown or PDF file from the sidebar."
+    zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"
   open_folder:
     en: "Open a folder of Markdown notes to start."
     zh-CN: "打开一个 Markdown 笔记文件夹以开始使用。"
@@ -284,6 +287,26 @@ status:
   source:
     en: "Source"
     zh-CN: "源码"
+
+pdf:
+  loading:
+    en: "Loading PDF…"
+    zh-CN: "正在加载 PDF…"
+  load_failed:
+    en: "Cannot display PDF: %{error}"
+    zh-CN: "无法显示 PDF：%{error}"
+  page_status:
+    en: "Page %{page} / %{count}"
+    zh-CN: "第 %{page} / %{count} 页"
+  page_link_label:
+    en: "%{name} · page %{page}"
+    zh-CN: "%{name} · 第 %{page} 页"
+  no_page_link_target:
+    en: "Open a loaded PDF in the other pane and keep a Markdown note active here."
+    zh-CN: "请在另一窗格打开已加载的 PDF，并在此窗格激活 Markdown 笔记。"
+  link_insert_failed:
+    en: "The PDF page link could not be inserted while text composition is active."
+    zh-CN: "文本输入组合期间无法插入 PDF 页链接。"
 
 window:
   title:
@@ -444,8 +467,11 @@ links:
     en: "it points outside the workspace"
     zh-CN: "指向工作区之外"
   reason_markdown_only:
-    en: "only Markdown files can be opened"
-    zh-CN: "只能打开 Markdown 文件"
+    en: "only Markdown and PDF files can be opened"
+    zh-CN: "只能打开 Markdown 或 PDF 文件"
+  reason_pdf_page:
+    en: "the PDF page must be one unique decimal page=N, starting at 1"
+    zh-CN: "PDF 页码必须是唯一的十进制 page=N，且从 1 开始"
   reason_hidden:
     en: "the file is hidden or ignored by the workspace"
     zh-CN: "文件被隐藏或被工作区忽略"

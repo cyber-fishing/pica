@@ -24,6 +24,14 @@ pub enum LinkAction {
         /// The decoded `#fragment`, if the link has one.
         fragment: Option<String>,
     },
+    /// Open a PDF beside the source note and optionally jump to a one-based
+    /// page from its PDF Open Parameters fragment.
+    OpenPdf {
+        /// The file, checked against the workspace sandbox and file tree.
+        path: WorkspacePath,
+        /// The requested one-based page, if the fragment contained `page=N`.
+        page: Option<usize>,
+    },
     /// Move to the heading with this (decoded) fragment in the current
     /// document.
     JumpToFragment(String),
@@ -90,9 +98,17 @@ pub fn link_action(
         Ok(path) => path,
         Err(error) => return LinkAction::Refuse(error.to_string()),
     };
-    if !path.is_markdown() {
+    if !path.is_markdown() && !path.is_pdf() {
         return refuse("links.reason_markdown_only");
     }
+    let page = if path.is_pdf() {
+        match pdf_page(fragment.as_deref()) {
+            Ok(page) => page,
+            Err(reason) => return refuse(reason),
+        }
+    } else {
+        None
+    };
     match session.is_listed(&path) {
         Ok(true) => {}
         Ok(false) => return refuse("links.reason_hidden"),
@@ -101,7 +117,32 @@ pub fn link_action(
     if !session.absolute(&path).is_file() {
         return refuse("links.reason_missing");
     }
-    LinkAction::OpenDocument { path, fragment }
+    if path.is_pdf() {
+        LinkAction::OpenPdf { path, page }
+    } else {
+        LinkAction::OpenDocument { path, fragment }
+    }
+}
+
+/// Parses the PDF Open Parameters fragment. Only one decimal, one-based
+/// `page=N` is meaningful; unrelated parameters such as `zoom` are ignored.
+fn pdf_page(fragment: Option<&str>) -> Result<Option<usize>, &'static str> {
+    let mut page = None;
+    for parameter in fragment.unwrap_or_default().split('&') {
+        let Some(value) = parameter.strip_prefix("page=") else {
+            continue;
+        };
+        if page.is_some() || value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("links.reason_pdf_page");
+        }
+        let parsed = value
+            .parse::<usize>()
+            .ok()
+            .filter(|page| *page > 0)
+            .ok_or("links.reason_pdf_page")?;
+        page = Some(parsed);
+    }
+    Ok(page)
 }
 
 /// Whether the destination starts with a URI scheme (`name:`).
@@ -177,6 +218,65 @@ pub fn heading_for_fragment<'a>(
     })
 }
 
+/// Builds the relative Markdown link inserted by the workbench. URL path bytes
+/// outside the unreserved set are escaped, including CJK, emoji, spaces, `#`,
+/// `%` and Markdown-significant parentheses.
+fn relative_pdf_link(
+    note: &WorkspacePath,
+    pdf: &WorkspacePath,
+    page: usize,
+    name: &str,
+) -> Option<String> {
+    if page == 0 {
+        return None;
+    }
+    let folder: Vec<&str> = note
+        .as_str()
+        .rsplit_once('/')
+        .map(|(folder, _)| folder.split('/').collect())
+        .unwrap_or_default();
+    let target: Vec<&str> = pdf.as_str().split('/').collect();
+    let common = folder
+        .iter()
+        .zip(&target)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut parts = vec![".."; folder.len() - common];
+    parts.extend_from_slice(&target[common..]);
+    if parts.is_empty() {
+        return None;
+    }
+    let path = percent_encode_path(&parts.join("/"));
+    let label = crate::i18n::text(
+        "pdf.page_link_label",
+        &[
+            ("name".to_owned(), name.to_owned()),
+            ("page".to_owned(), page.to_string()),
+        ],
+        &format!("{name} · page {page}"),
+    );
+    let label = label
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    Some(format!("[{label}]({path}#page={page})"))
+}
+
+fn percent_encode_path(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for &byte in path.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(char::from(byte));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
 impl WorkbenchView {
     /// Follows a link activated in the editor: see [`link_action`]. A refusal
     /// is shown as a notice naming the destination; nothing is opened.
@@ -205,9 +305,95 @@ impl WorkbenchView {
                     Err(error) => self.report(refusal(destination, &error.to_string()), cx),
                 }
             }
+            LinkAction::OpenPdf { path, page } => {
+                if let Err(error) = self.open_pdf_link(&path, page, window, cx) {
+                    self.report(refusal(destination, &error.to_string()), cx);
+                }
+            }
             LinkAction::JumpToFragment(fragment) => self.jump_to_fragment(&fragment, window, cx),
             LinkAction::Refuse(reason) => self.report(refusal(destination, &reason), cx),
         }
+    }
+
+    /// Opens a PDF in an existing other pane, or creates a pane to the left of
+    /// a single source note. The note stays active in its own pane even when
+    /// the same PDF already has a tab there.
+    fn open_pdf_link(
+        &mut self,
+        path: &WorkspacePath,
+        page: Option<usize>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), super::ShellError> {
+        let (source, existing, create) = {
+            let open = self.open.as_ref().ok_or(super::ShellError::NoWorkspace)?;
+            let source = open.active_pane;
+            let id = open.pdf_paths.get(path).copied();
+            let existing_other = id.and_then(|id| {
+                open.panes.iter().enumerate().find_map(|(index, pane)| {
+                    (index != source && pane.pdfs.contains_key(&id)).then_some(index)
+                })
+            });
+            let other = (source + 1) % open.panes.len();
+            let create = open.panes.len() == 1;
+            (
+                source,
+                existing_other.or((!create).then_some(other)),
+                create,
+            )
+        };
+        let target = existing.unwrap_or(source);
+        if create && let Some(open) = self.open.as_mut() {
+            open.panes.insert(target, super::EditorPane::new());
+        }
+        let result = self.open_pdf_in_pane(target, path, page, window, cx);
+        if result.is_err()
+            && create
+            && let Some(open) = self.open.as_mut()
+        {
+            open.panes.remove(target);
+            open.active_pane = source;
+            self.retarget_panels(cx);
+        }
+        result
+    }
+
+    /// Inserts a normal, undoable Markdown link to the current page of the PDF
+    /// visible in another pane. Returns `false` when there is no such target or
+    /// the editor cannot accept text (for example during IME composition).
+    pub fn insert_pdf_page_link(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((editor, link)) = self.open.as_ref().and_then(|open| {
+            let source = open.active_pane;
+            let document = open.active_document()?;
+            let note_path = open
+                .model
+                .read(cx)
+                .session()
+                .document_path(document)?
+                .clone();
+            let pdf = open.panes.iter().enumerate().find_map(|(index, pane)| {
+                if index == source {
+                    return None;
+                }
+                let super::PaneTab::Pdf(id) = pane.all_tabs.active()? else {
+                    return None;
+                };
+                pane.pdfs.get(&id)
+            })?;
+            let pdf = pdf.read(cx);
+            let page = pdf.current_page()?;
+            let name = pdf.path().file_name().to_owned();
+            let link = relative_pdf_link(&note_path, pdf.path(), page, &name)?;
+            Some((open.active_editor()?.clone(), link))
+        }) else {
+            self.report(crate::i18n::tr("pdf.no_page_link_target"), cx);
+            return false;
+        };
+        let inserted = editor.update(cx, |editor, cx| editor.insert_text(&link, cx));
+        if !inserted {
+            self.report(crate::i18n::tr("pdf.link_insert_failed"), cx);
+        }
+        inserted
     }
 
     /// Moves the caret of the active editor to the heading named by
@@ -268,8 +454,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         std::fs::create_dir_all(root.join("notes/deep")).expect("dirs");
+        std::fs::create_dir_all(root.join("slides")).expect("slides");
         std::fs::create_dir_all(root.join("ignored")).expect("dirs");
-        std::fs::write(root.join(".gitignore"), "ignored/\nsecret.md\n").expect("gitignore");
+        std::fs::write(root.join(".gitignore"), "ignored/\nsecret.md\nsecret.pdf\n")
+            .expect("gitignore");
         for file in [
             "a.md",
             "other.md",
@@ -284,6 +472,15 @@ mod tests {
             std::fs::write(root.join(file), "# x\n").expect("file");
         }
         std::fs::create_dir_all(root.join(".git")).expect("git dir");
+        for file in [
+            "slides/lec 3.pdf",
+            "slides/课件 🙂.pdf",
+            "ignored/x.pdf",
+            "secret.pdf",
+            ".hidden.pdf",
+        ] {
+            std::fs::write(root.join(file), b"%PDF-1.4\n").expect("pdf");
+        }
         let session = WorkspaceSession::open(root, WorkspaceConfig::default()).expect("workspace");
         (dir, session)
     }
@@ -298,6 +495,13 @@ mod tests {
         match act(destination, current) {
             LinkAction::OpenDocument { path, fragment } => (path.as_str().to_owned(), fragment),
             other => panic!("expected a document, got {other:?}"),
+        }
+    }
+
+    fn pdf_opens(destination: &str, current: &str) -> (String, Option<usize>) {
+        match act(destination, current) {
+            LinkAction::OpenPdf { path, page } => (path.as_str().to_owned(), page),
+            other => panic!("expected a PDF, got {other:?}"),
         }
     }
 
@@ -428,6 +632,90 @@ mod tests {
             matches!(action, LinkAction::OpenDocument { .. }),
             "{action:?}"
         );
+    }
+
+    #[test]
+    fn pdf_links_resolve_pages_and_unrelated_open_parameters() {
+        for (destination, current, path, page) in [
+            (
+                "slides/lec%203.pdf#page=3",
+                "a.md",
+                "slides/lec 3.pdf",
+                Some(3),
+            ),
+            (
+                "slides/lec 3.pdf#page=3&zoom=50",
+                "a.md",
+                "slides/lec 3.pdf",
+                Some(3),
+            ),
+            (
+                "lec 3.pdf#zoom=fit&page=2",
+                "slides/note.md",
+                "slides/lec 3.pdf",
+                Some(2),
+            ),
+            (
+                "../slides/lec 3.pdf#page=1",
+                "notes/b.md",
+                "slides/lec 3.pdf",
+                Some(1),
+            ),
+            (
+                "slides/lec 3.pdf#zoom=fit",
+                "a.md",
+                "slides/lec 3.pdf",
+                None,
+            ),
+            ("slides/lec 3.pdf", "a.md", "slides/lec 3.pdf", None),
+        ] {
+            assert_eq!(
+                pdf_opens(destination, current),
+                (path.to_owned(), page),
+                "{destination}"
+            );
+        }
+        let encoded = "slides/%E8%AF%BE%E4%BB%B6%20%F0%9F%99%82.pdf#page=9";
+        assert_eq!(
+            pdf_opens(encoded, "a.md"),
+            ("slides/课件 🙂.pdf".to_owned(), Some(9))
+        );
+    }
+
+    #[test]
+    fn malformed_pdf_pages_hidden_and_outside_files_are_refused() {
+        for destination in [
+            "slides/lec 3.pdf#page=0",
+            "slides/lec 3.pdf#page=",
+            "slides/lec 3.pdf#page=-1",
+            "slides/lec 3.pdf#page=+1",
+            "slides/lec 3.pdf#page=1.5",
+            "slides/lec 3.pdf#page=two",
+            "slides/lec 3.pdf#page=1&page=2",
+            "slides/lec 3.pdf#page=999999999999999999999999999999999999",
+            "ignored/x.pdf#page=1",
+            "secret.pdf#page=1",
+            ".hidden.pdf#page=1",
+            "../outside.pdf#page=1",
+            "%2E%2E/outside.pdf#page=1",
+            "slides/missing.pdf#page=1",
+        ] {
+            refused(destination, "a.md");
+        }
+    }
+
+    #[test]
+    fn inserted_pdf_links_are_relative_encoded_and_markdown_safe() {
+        let (_dir, session) = workspace();
+        let note = session.resolve("notes/deep/c.md").expect("note");
+        let pdf = session.resolve("slides/课件 🙂.pdf").expect("pdf");
+        let link = relative_pdf_link(&note, &pdf, 3, "课]件 🙂.pdf").expect("link");
+        assert!(link.starts_with("[课\\]件 🙂.pdf · "), "{link}");
+        assert!(
+            link.contains("../../slides/%E8%AF%BE%E4%BB%B6%20%F0%9F%99%82.pdf#page=3"),
+            "{link}"
+        );
+        assert!(relative_pdf_link(&note, &pdf, 0, "x").is_none());
     }
 
     #[test]
