@@ -9,6 +9,7 @@ mod motion;
 mod pointer;
 mod prepare;
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -201,7 +202,7 @@ impl EditorView {
             ModelEvent::DiagnosticsChanged(id) if *id == this.doc => {
                 this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
             }
-            ModelEvent::DocumentChanged(_) | ModelEvent::DiagnosticsChanged(_) => {}
+            _ => {}
         });
         let released = model.clone();
         cx.on_release(move |_, cx| {
@@ -344,6 +345,22 @@ impl EditorView {
                 || SelectionSet::caret(BufferOffset::ZERO),
                 |pane| pane.selections().clone(),
             )
+    }
+
+    /// The 1-based, half-open buffer line range covered by the last prepared
+    /// viewport. `None` means that no painted frame is available yet.
+    #[must_use]
+    pub fn visible_line_range(&self, cx: &App) -> Option<Range<u64>> {
+        let frame = self.prepared.as_ref()?;
+        let first = frame.blocks.first()?;
+        let last = frame.blocks.last()?;
+        let start = first.layout.range.start.absolute(first.origin);
+        let end = last.layout.range.end.absolute(last.origin);
+        let model = self.model.read(cx);
+        let text = model.document(self.doc)?.text();
+        let first_line = u64::from(text.offset_to_point(start).row).saturating_add(1);
+        let last_line = u64::from(text.offset_to_point(end).row).saturating_add(2);
+        Some(first_line..last_line)
     }
 
     /// An immutable map a newly cloned pane can share. Any pending

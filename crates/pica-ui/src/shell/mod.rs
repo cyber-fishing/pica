@@ -7,6 +7,7 @@ mod events;
 mod launch;
 mod links;
 mod position;
+mod recovery;
 mod render;
 mod status;
 mod tabs;
@@ -17,18 +18,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
-use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceError, WorkspaceSession};
+use pica_workspace::{
+    DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
+    WorkspaceSession,
+};
 
 use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
-use crate::model::WorkspaceModel;
+use crate::model::{ModelEvent, WorkspaceModel};
 use crate::settings::{SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
-    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, SearchEvent,
-    SearchPanel, SidebarPanel,
+    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewPanel,
+    SearchEvent, SearchPanel, SidebarPanel,
 };
 
-pub use launch::{LaunchTarget, ThemeChoice, launch, resolve_target};
+#[cfg(unix)]
+pub use launch::serve_ipc;
+pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use position::{LineColumn, line_column};
 pub use status::StatusBar;
@@ -46,6 +52,12 @@ pub enum ShellError {
     /// An editor could not be opened.
     #[error(transparent)]
     Editor(#[from] EditorError),
+    /// Local IPC could not be acquired or forwarded.
+    #[error(transparent)]
+    Ipc(#[from] pica_ipc::IpcError),
+    /// Crash recovery failed without changing the file on disk.
+    #[error(transparent)]
+    Recovery(#[from] RecoveryError),
     /// A path given on the command line cannot be used.
     #[error("cannot use {}: {reason}", path.display())]
     Path {
@@ -83,6 +95,7 @@ pub(crate) struct Open {
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
     pub(crate) problems: Entity<ProblemsPanel>,
+    pub(crate) review: Entity<ReviewPanel>,
     pub(crate) search: Entity<SearchPanel>,
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
@@ -140,6 +153,11 @@ pub struct WorkbenchView {
     pub(crate) error: Option<SharedString>,
     /// Set once the user agreed to lose unsaved work, so closing goes through.
     pub(crate) closing: bool,
+    pub(crate) recovery: Option<RecoveryStore>,
+    pub(crate) recovery_writer: Option<recovery::RecoveryWriter>,
+    pub(crate) recovery_drafts: Vec<RecoveryDraft>,
+    pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
+    pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     _activation: Subscription,
     _settings_events: Subscription,
 }
@@ -181,6 +199,11 @@ impl WorkbenchView {
             settings_open: false,
             error: load_notice,
             closing: false,
+            recovery: None,
+            recovery_writer: None,
+            recovery_drafts: Vec::new(),
+            recovery_states: HashMap::new(),
+            disk_conflicts: HashMap::new(),
             _activation: activation,
             _settings_events: settings_events,
         }
@@ -213,11 +236,24 @@ impl WorkbenchView {
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
+        let review = cx.new(|cx| ReviewPanel::new(model.clone(), cx));
         let search = cx.new(|cx| SearchPanel::new(model.clone(), cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
+                ModelEvent::DocumentChanged(id) => this.schedule_recovery(*id, cx),
+                ModelEvent::ReviewChanged => {
+                    if let Some(open) = &mut this.open
+                        && open.model.read(cx).server().proposals().next().is_some()
+                    {
+                        open.panel = SidebarPanel::Review;
+                        cx.notify();
+                    }
+                }
+                ModelEvent::DiagnosticsChanged(_) => {}
+            }),
             cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
                 let FilesEvent::OpenFile(path) = event;
                 this.open_or_report(path, None, window, cx);
@@ -258,6 +294,7 @@ impl WorkbenchView {
             files,
             outline,
             problems,
+            review,
             search,
             find,
             find_visible: false,
@@ -265,7 +302,10 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.recovery_drafts.clear();
+        self.recovery_states.clear();
         window.focus(&self.focus_handle, cx);
+        self.scan_recovery(cx);
         cx.notify();
     }
 

@@ -65,7 +65,7 @@ mod tests {
         let view = TableView::at(&tree, table.content_range.start).expect("table view");
         (0..=view.body_row_count())
             .map(|row| {
-                (0..view.column_count())
+                (0..view.display_column_count())
                     .map(|column| {
                         let Some(range) = view.cell_range(row, column) else {
                             return String::new();
@@ -154,10 +154,10 @@ mod tests {
     }
 
     #[test]
-    fn short_rows_have_empty_cells_and_long_rows_are_cut() {
+    fn short_rows_have_empty_cells_and_long_rows_are_not_cut() {
         let rows = cells("| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 |\n");
-        assert_eq!(rows[1], ["1", "", ""]);
-        assert_eq!(rows[2], ["1", "2", "3"]);
+        assert_eq!(rows[1], ["1", "", "", ""]);
+        assert_eq!(rows[2], ["1", "2", "3", "4"]);
     }
 
     #[test]

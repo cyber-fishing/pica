@@ -5,7 +5,7 @@
 use gpui::{ClipboardItem, Context};
 use pica_buffer::{Rope, TextSource, Timestamp, Transaction, UndoPolicy};
 use pica_editor::commands::{self, InlineFormat};
-use pica_editor::{DocumentSession, PaneState};
+use pica_editor::{DocumentSession, PaneState, TableNavPolicy, TableNavigation, TableOp};
 
 use super::{EditorEvent, EditorView};
 
@@ -62,6 +62,55 @@ impl EditorView {
         cx.emit(EditorEvent::SelectionChanged);
     }
 
+    pub(crate) fn navigate_table(
+        &mut self,
+        navigation: TableNavigation,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let selections = self.selections(cx);
+        if selections.selections().len() != 1 || !selections.primary().is_empty() {
+            return false;
+        }
+        let target = self.model.read(cx).document(self.doc).and_then(|document| {
+            TableNavPolicy::target(
+                document.text(),
+                document.syntax(),
+                selections.primary().head,
+                navigation,
+            )
+        });
+        let Some(target) = target else {
+            return false;
+        };
+        self.set_selections(pica_buffer::SelectionSet::caret(target), cx);
+        self.goal_x = None;
+        self.reveal(target, cx);
+        true
+    }
+
+    /// Applies one CST-backed structural table operation at the primary caret.
+    /// The transaction is committed once and remains one Undo step.
+    pub fn apply_table_op(
+        &mut self,
+        operation: TableOp,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, pica_editor::TableError> {
+        let transaction = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return Ok(false);
+            };
+            let Some(pane) = document.pane(self.pane) else {
+                return Ok(false);
+            };
+            let head = pane.selections().primary().head;
+            let Some(table) = pica_editor::TableView::at(document.syntax(), head) else {
+                return Ok(false);
+            };
+            pica_editor::table_rewrite(document.text(), document.syntax(), &table, &operation)?
+        };
+        Ok(self.commit(&transaction, cx))
+    }
+
     pub(crate) fn backspace(&mut self, cx: &mut Context<Self>) {
         self.run(&commands::backspace, cx);
     }
@@ -79,6 +128,9 @@ impl EditorView {
         if self.marked_range(cx).is_some() {
             return;
         }
+        if self.navigate_table(TableNavigation::Next, cx) {
+            return;
+        }
         if !self.run(&commands::indent, cx) {
             self.run(
                 &|session, pane| commands::insert_text(session, pane, "\t"),
@@ -88,6 +140,12 @@ impl EditorView {
     }
 
     pub(crate) fn outdent(&mut self, cx: &mut Context<Self>) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        if self.navigate_table(TableNavigation::Previous, cx) {
+            return;
+        }
         self.run(&commands::outdent, cx);
     }
 

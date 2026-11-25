@@ -32,5 +32,5 @@ pub use shell::{
     LaunchTarget, LineColumn, ShellError, StatusBar, TabStrip, ThemeChoice, WorkbenchView, launch,
     line_column, resolve_target,
 };
-pub use sidebar::{FilesPanel, OutlinePanel, SearchPanel, SidebarPanel};
+pub use sidebar::{FilesPanel, OutlinePanel, ReviewPanel, SearchPanel, SidebarPanel};
 pub use theme::{Palette, ShellTheme, Theme};

@@ -36,7 +36,7 @@
 | 开关 / 分段 / 选择 | `Switch`、`SegmentedControl`、`Select` |
 | Toast | `toast(window, cx, ToastKind, message)`；错误类 Toast 不自动消失 |
 
-第三方类型唯一的对外暴露是类型别名 `components::WindowRoot`（即 `gpui_kit::base::Root`）：组件库通过 `window.root::<Root>()` 找到对话框、菜单与 Toast 的绘制层，因此**每个窗口的根视图都必须是它**。应用和示例统一用 `components::open_window`，测试窗口用 `components::window_root` 包裹。
+第三方类型唯一的对外暴露是类型别名 `components::WindowRoot`（即 `gpui_kit::base::Root`）：组件库通过 `window.root::<Root>()` 找到对话框、菜单与 Toast 的绘制层，因此**每个窗口的根视图都必须是它**。应用和示例统一用 `components::open_window`，测试窗口用 `components::window_root` 包裹。`open_window` 返回 `(AnyWindowHandle, Entity<V>)` 而不是类型化的 `WindowHandle<V>`（窗口根是 `Root`），因此需要在窗口前台上下文里操作工作台的代码（文件对账、Single-Instance IPC）使用 `shell::WorkbenchWindow`（窗口句柄加 `Entity<WorkbenchView>`），不要对窗口根做 `downcast::<WorkbenchView>()`。
 
 ### 2.3 主题单向派生
 

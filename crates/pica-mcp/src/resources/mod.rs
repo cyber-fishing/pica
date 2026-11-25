@@ -11,6 +11,7 @@ use crate::server::WriteMode;
 mod doc;
 mod doc_metadata;
 mod doc_outline;
+mod editor;
 mod workspace_info;
 mod workspace_tree;
 
@@ -18,6 +19,8 @@ mod workspace_tree;
 pub(crate) struct ResourceContext<'a> {
     pub(crate) gate: DocGate<'a>,
     pub(crate) mode: WriteMode,
+    /// Live-only active pane snapshot.
+    pub(crate) editor_context: &'a Option<Value>,
 }
 
 /// Why a resource could not be read.
@@ -55,6 +58,10 @@ pub(crate) trait Resource {
     fn description(&self) -> &'static str;
     /// The MIME type of the contents.
     fn mime_type(&self) -> &'static str;
+    /// Whether only a Live desktop advertises and serves this resource.
+    fn live_only(&self) -> bool {
+        false
+    }
     /// Whether this resource serves `uri`. The workspace is readable because
     /// some URIs are ambiguous until it says what exists.
     fn matches(&self, workspace: &WorkspaceSession, uri: &str) -> bool;
@@ -82,6 +89,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Resource>> {
     vec![
         Box::new(workspace_info::WorkspaceInfo),
         Box::new(workspace_tree::WorkspaceTree),
+        Box::new(editor::EditorActive),
         Box::new(doc_outline::DocOutline),
         Box::new(doc_metadata::DocFrontmatterResource),
         Box::new(doc_metadata::DocAstResource),

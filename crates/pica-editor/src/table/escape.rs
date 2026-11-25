@@ -18,9 +18,9 @@ pub fn escape_cell_text(text: &str) -> String {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                push_break(&mut out);
+                push_break(&mut out, 0);
             }
-            '\n' => push_break(&mut out),
+            '\n' => push_break(&mut out, 0),
             '|' => {
                 if !out.ends_with('\\') {
                     out.push('\\');
@@ -33,9 +33,43 @@ pub fn escape_cell_text(text: &str) -> String {
     out
 }
 
+/// Escapes an insertion without trimming it. `previous` is the source character
+/// immediately before the insertion, so a pipe after `\\` stays already escaped
+/// and a line break cannot turn that backslash into an HTML escape.
+#[must_use]
+pub fn escape_cell_insert(text: &str, previous: Option<char>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let initial_backslashes = usize::from(previous == Some('\\'));
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                push_break(&mut out, initial_backslashes);
+            }
+            '\n' => push_break(&mut out, initial_backslashes),
+            '|' => {
+                if !out.ends_with('\\') && !(out.is_empty() && previous == Some('\\')) {
+                    out.push('\\');
+                }
+                out.push('|');
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Appends `<br>`, separated by a space from an unpaired backslash.
-fn push_break(out: &mut String) {
-    let backslashes = out.chars().rev().take_while(|&c| c == '\\').count();
+fn push_break(out: &mut String, initial_backslashes: usize) {
+    let own = out.chars().rev().take_while(|&c| c == '\\').count();
+    let backslashes = if own == 0 && out.is_empty() {
+        initial_backslashes
+    } else {
+        own
+    };
     if backslashes % 2 == 1 {
         out.push(' ');
     }

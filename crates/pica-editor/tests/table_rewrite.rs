@@ -241,6 +241,39 @@ fn view_handles_ragged_rows_header_only_and_blank_cells() {
     assert_eq!(view.cell_range(0, 1), Some(off(5)..off(6)));
 }
 
+/// The header defines the columns every `TableOp` may address (GFM §4.10), but
+/// the editor still shows and reaches the extra cells of a long body row.
+#[test]
+fn ragged_rows_are_displayed_in_full_while_ops_follow_the_header() {
+    let (rope, _, view) = setup(RAGGED);
+    assert_eq!(view.column_count(), 2, "the header's cells");
+    assert_eq!(view.display_column_count(), 3, "the widest row");
+    assert_eq!(view.alignments().len(), view.column_count());
+    assert!(
+        view.cell_range(2, 2).is_some(),
+        "the extra cell is reachable"
+    );
+
+    let (_, syntax, view) = setup(RAGGED);
+    let past_the_header = TableOp::SetCell {
+        row: 0,
+        column: 2,
+        text: "X|y".to_owned(),
+    };
+    assert_eq!(
+        table_rewrite(&rope, &syntax, &view, &past_the_header).unwrap_err(),
+        TableError::ColumnOutOfRange {
+            column: 2,
+            columns: 2
+        },
+        "no op may grow a header cell the delimiter row does not have"
+    );
+
+    // A header with no extra cells is unaffected: both counts agree.
+    let (_, _, plain) = setup(FULL);
+    assert_eq!(plain.column_count(), plain.display_column_count());
+}
+
 #[test]
 fn view_new_and_at_locate_tables() {
     let (_, syntax, view) = setup(INDENTED);

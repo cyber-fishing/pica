@@ -92,10 +92,16 @@ pub enum EngineArg {
 /// Arguments of `pica mcp`.
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// The workspace directory to serve.
-    #[arg(long, value_name = "DIR")]
+    /// The workspace directory to serve or attach to (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
     pub workspace: PathBuf,
-    /// The write policy for agent edits.
+    /// Force an independent disk-backed Headless server, even when a desktop runs.
+    #[arg(long, conflicts_with = "live")]
+    pub headless: bool,
+    /// Require Live-Attached mode; connection failure is an error, never a fallback.
+    #[arg(long)]
+    pub live: bool,
+    /// The write policy for Headless edits; a Live desktop remains authoritative.
     #[arg(long, value_enum, default_value = "read-only")]
     pub mode: ModeArg,
 }

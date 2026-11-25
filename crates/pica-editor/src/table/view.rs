@@ -226,10 +226,27 @@ impl TableView {
         self.range.clone()
     }
 
-    /// The number of columns: the header's cell count.
+    /// The number of columns the table has: the header's cell count (GFM
+    /// §4.10). This is the contract every [`crate::TableOp`] works against, so
+    /// a column added or addressed here always exists in the header and the
+    /// delimiter row.
     #[must_use]
     pub fn column_count(&self) -> usize {
         self.rows.first().map_or(0, |row| row.cells.len())
+    }
+
+    /// The number of columns to show and navigate: the widest row. A ragged
+    /// body row can hold more cells than the header; a renderer following the
+    /// spec drops them, but the editor keeps them reachable instead of hiding
+    /// text that is still in the CST. Never smaller than [`Self::column_count`],
+    /// and never used to address a [`crate::TableOp`].
+    #[must_use]
+    pub fn display_column_count(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|row| row.cells.len())
+            .max()
+            .unwrap_or(0)
     }
 
     /// The number of body rows (rows after the delimiter row).
@@ -242,6 +259,15 @@ impl TableView {
     #[must_use]
     pub fn alignments(&self) -> &[ColumnAlignment] {
         &self.alignments
+    }
+
+    /// The full source range of a cell, including its padding. Unlike
+    /// [`Self::cell_range`], this is suitable for deciding whether an insertion
+    /// point is inside a cell rather than on a row prefix or delimiter.
+    #[must_use]
+    pub fn cell_source_range(&self, row: usize, column: usize) -> Option<Range<BufferOffset>> {
+        let row = self.rows.get(internal_row(row)?)?;
+        row.cells.get(column).map(|cell| cell.range.clone())
     }
 
     /// The content range of a cell, without the padding spaces around it.

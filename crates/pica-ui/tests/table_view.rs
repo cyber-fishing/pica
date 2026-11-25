@@ -1,5 +1,4 @@
-//! Rendered tables in the editor window: a grid while the selection is
-//! elsewhere, the source while it is inside.
+//! Live tables stay as grids for direct cell editing; Raw Source remains text.
 
 #![allow(
     clippy::expect_used,
@@ -8,12 +7,12 @@
 )]
 
 use gpui::{
-    AppContext, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Render,
-    Styled, TestAppContext, VisualTestContext, Window, point, px, size,
+    AppContext, ClipboardItem, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement,
+    Render, Styled, TestAppContext, VisualContext, VisualTestContext, Window, point, px, size,
 };
 use pica_buffer::{BufferOffset, Selection, SelectionSet, TextEdit, Timestamp, Transaction};
-use pica_editor::ProjectionPolicy;
-use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel};
+use pica_editor::{ProjectionPolicy, TableOp};
+use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel, bind_keys};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 struct Root(Entity<EditorView>);
@@ -38,7 +37,10 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
         WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
     let path = session.resolve("doc.md").expect("resolve");
     let doc = session.open_document(&path).expect("open");
-    cx.update(|cx| Theme::light().install(cx));
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        bind_keys(cx);
+    });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
@@ -48,6 +50,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     });
     visual.simulate_resize(size(px(800.0), px(600.0)));
     let view = view.expect("view was created");
+    visual.focus(&view);
     (
         Fixture {
             _dir: dir,
@@ -139,15 +142,8 @@ fn grid_height(rows: usize) -> f32 {
         + theme.block_spacing
 }
 
-fn source_height(lines: usize) -> f32 {
-    let theme = Theme::light();
-    lines as f32 * theme.base_font_size * theme.line_height_ratio
-        + 2.0 * theme.surface_padding
-        + theme.block_spacing
-}
-
 #[gpui::test]
-fn a_table_is_a_grid_while_the_caret_is_elsewhere_and_source_inside(cx: &mut TestAppContext) {
+fn a_table_keeps_its_grid_when_the_caret_enters_and_leaves(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, DOC);
     cx.run_until_parked();
     caret_at(&fx, cx, 0);
@@ -155,7 +151,7 @@ fn a_table_is_a_grid_while_the_caret_is_elsewhere_and_source_inside(cx: &mut Tes
     assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
 
     caret_at(&fx, cx, at("fff") + 1);
-    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
 
     // Leaving the table shows the grid again.
     caret_at(&fx, cx, DOC.len());
@@ -169,7 +165,7 @@ fn the_start_of_the_next_line_does_not_reveal_the_table(cx: &mut TestAppContext)
     caret_at(&fx, cx, START + TABLE.len());
     assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
     caret_at(&fx, cx, START + TABLE.len() - 1);
-    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
 }
 
 #[gpui::test]
@@ -186,8 +182,8 @@ fn clicking_the_third_cell_of_the_second_row_puts_the_caret_in_it(cx: &mut TestA
         "{landed} not in {cell:?}"
     );
     assert!(
-        (block_height(&fx, cx, START) - source_height(4)).abs() < 1.0,
-        "the table now shows its source"
+        (block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0,
+        "the active table stays an editable grid"
     );
 }
 
@@ -227,7 +223,7 @@ fn a_selection_covering_the_table_keeps_the_grid(cx: &mut TestAppContext) {
         view.set_selections(SelectionSet::single(ending_inside), cx);
     });
     cx.run_until_parked();
-    assert!((block_height(&fx, cx, START) - source_height(4)).abs() < 1.0);
+    assert!((block_height(&fx, cx, START) - grid_height(3)).abs() < 1.0);
 }
 
 #[gpui::test]
@@ -352,4 +348,90 @@ fn a_wide_table_wraps_its_cells_inside_the_window(cx: &mut TestAppContext) {
     let end_of_long = text.find("| 2 |").expect("row") - 2;
     let (x, _) = spot(&fx, cx, end_of_long);
     assert!(x < 800.0, "inside the window: {x}");
+}
+
+#[gpui::test]
+fn table_keys_move_between_cells_without_changing_the_source(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("a |"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(head(&fx, cx), at("bb"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(head(&fx, cx), at("ccc"));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(head(&fx, cx), at("d |"));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(head(&fx, cx), at("ccc"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(head(&fx, cx), at("fff"));
+    cx.simulate_keystrokes("up");
+    assert_eq!(head(&fx, cx), at("ccc"));
+    let document = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert_eq!(document, DOC);
+}
+
+#[gpui::test]
+fn active_cells_escape_pipes_enter_and_pasted_newlines(cx: &mut TestAppContext) {
+    let original = "| 甲 | b |\r\n|---|---|\r\n| 🙂 | d |\r\n";
+    let (fx, cx) = fixture(cx, original);
+    caret_at(
+        &fx,
+        cx,
+        original.find('甲').expect("CJK cell") + '甲'.len_utf8(),
+    );
+    cx.simulate_input("|");
+    cx.simulate_keystrokes("enter");
+    cx.write_to_clipboard(ClipboardItem::new_string("中|文\r\n下一行🙂".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    let edited = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert_eq!(
+        edited,
+        "| 甲\\|<br>中\\|文<br>下一行🙂 | b |\r\n|---|---|\r\n| 🙂 | d |\r\n"
+    );
+    assert_eq!(edited.bytes().filter(|&byte| byte == b'\r').count(), 3);
+    assert!((block_height(&fx, cx, 0) - grid_height(2)).abs() < 1.0);
+    cx.simulate_keystrokes("cmd-z");
+    let undone = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert_eq!(undone, "| 甲\\|<br> | b |\r\n|---|---|\r\n| 🙂 | d |\r\n");
+}
+
+#[gpui::test]
+fn table_row_operations_commit_once_and_undo_exactly(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("e |"));
+    fx.view
+        .update(cx, |view, cx| {
+            view.apply_table_op(TableOp::InsertRow { at: 2 }, cx)
+        })
+        .expect("valid row operation");
+    let inserted = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert!(inserted.contains("| | | |\n"));
+    cx.simulate_keystrokes("cmd-z");
+    let undone = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert_eq!(undone, DOC);
 }

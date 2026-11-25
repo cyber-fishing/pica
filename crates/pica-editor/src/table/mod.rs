@@ -10,9 +10,11 @@
 
 mod cells;
 mod escape;
+mod nav;
 mod ops;
 mod view;
 
-pub use escape::escape_cell_text;
+pub use escape::{escape_cell_insert, escape_cell_text};
+pub use nav::{TableNavPolicy, TableNavigation};
 pub use ops::{TableError, TableOp, table_rewrite};
 pub use view::{ColumnAlignment, TableView};

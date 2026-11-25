@@ -116,6 +116,20 @@ impl EditorView {
         }
         self.sync_map(cx);
         let selections = self.selections(cx);
+        if !extend
+            && selections.selections().len() == 1
+            && selections.primary().is_empty()
+            && matches!(motion, Motion::Up | Motion::Down)
+        {
+            let navigation = if motion == Motion::Up {
+                pica_editor::TableNavigation::Above
+            } else {
+                pica_editor::TableNavigation::Below
+            };
+            if self.navigate_table(navigation, cx) {
+                return;
+            }
+        }
         let vertical = matches!(
             motion,
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown

@@ -13,6 +13,7 @@ pub use model::{
 };
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,
+    user_data_dir,
 };
 
 use std::path::PathBuf;

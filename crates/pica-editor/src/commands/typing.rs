@@ -1,10 +1,10 @@
 //! Plain text entry and deletion.
 
-use pica_buffer::{Transaction, UndoPolicy};
+use pica_buffer::{TextSource, Transaction, UndoPolicy};
 
 use super::context::snapped_selections;
 use super::edit::{Step, delete_each, finish, is_single_grapheme, replace_each};
-use crate::{DocumentSession, PaneState};
+use crate::{DocumentSession, PaneState, TableView, escape_cell_insert};
 
 /// Replaces every selection with `text` and puts a caret after each
 /// insertion.
@@ -26,8 +26,40 @@ pub fn insert_text(session: &DocumentSession, pane: &PaneState, text: &str) -> O
     } else {
         UndoPolicy::Boundary
     };
-    let (edits, after) = replace_each(&selections, |_| text.to_owned());
+    let table_cells = selections
+        .iter()
+        .all(|selection| cell_containing(session, selection).is_some());
+    let (edits, after) = replace_each(&selections, |selection| {
+        if table_cells {
+            let start = selection.range().start;
+            let previous = (start > pica_buffer::BufferOffset::ZERO)
+                .then(|| {
+                    session
+                        .text()
+                        .slice(session.text().prev_grapheme_boundary(start)..start)
+                        .chars()
+                        .last()
+                })
+                .flatten();
+            escape_cell_insert(text, previous)
+        } else {
+            text.to_owned()
+        }
+    });
     finish(edits, after, policy)
+}
+
+/// The source cell containing the whole selection, not a table prefix, pipe or
+/// delimiter row. Cross-cell selections deliberately stay ordinary linear edits.
+pub(crate) fn cell_containing(
+    session: &DocumentSession,
+    selection: &pica_buffer::Selection,
+) -> Option<std::ops::Range<pica_buffer::BufferOffset>> {
+    let range = selection.range();
+    let table = TableView::at(session.syntax(), range.start)?;
+    let (row, column) = table.cell_at(range.start)?;
+    let cell = table.cell_source_range(row, column)?;
+    (cell.start <= range.start && range.end <= cell.end).then_some(cell)
 }
 
 /// Deletes every selection, or the grapheme cluster after every caret (a

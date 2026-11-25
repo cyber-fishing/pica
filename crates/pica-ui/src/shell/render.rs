@@ -9,7 +9,7 @@ use super::widgets::{dirty_dot, toggle};
 use super::{Open, WorkbenchView};
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
-    RenameEntry, Save, SearchInWorkspace, SplitRight, ToggleProjection, ToggleTheme,
+    RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -17,6 +17,7 @@ use crate::theme::Theme;
 
 impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.poll_recovery_errors(cx);
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
         let body = if self.settings_open {
@@ -37,6 +38,11 @@ impl Render for WorkbenchView {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
+                if let Some(doc) = this.active_document() {
+                    this.save_as(doc, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.close_active_tab(window, cx);
             }))
@@ -156,6 +162,8 @@ impl WorkbenchView {
             .size_full()
             .flex()
             .flex_col()
+            .children(self.recovery_view(theme, cx))
+            .children(self.conflict_view(theme, cx))
             .child(
                 div()
                     .flex_1()
@@ -167,6 +175,135 @@ impl WorkbenchView {
             )
             .child(open.status.clone())
             .into_any_element()
+    }
+
+    fn conflict_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut conflicts: Vec<_> = self
+            .disk_conflicts
+            .iter()
+            .filter(|(_, conflict)| !conflict.acknowledged)
+            .map(|(doc, conflict)| (*doc, conflict.name.clone()))
+            .collect();
+        conflicts.sort_by(|left, right| left.1.cmp(&right.1));
+        if conflicts.is_empty() {
+            return None;
+        }
+        let shell = theme.shell;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(shell.gap))
+                .p(px(shell.panel_padding))
+                .border_b_1()
+                .border_color(shell.border)
+                .bg(shell.notice_background)
+                .text_size(px(shell.ui_font_size))
+                .children(conflicts.into_iter().map(|(doc, name)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(shell.gap))
+                        .child(div().flex_1().child(format!(
+                            "{name} changed on disk. Your unsaved edits were kept."
+                        )))
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("load-disk-{doc:?}")))
+                                .px(px(shell.panel_padding))
+                                .rounded(px(theme.corner_radius))
+                                .cursor(CursorStyle::PointingHand)
+                                .bg(shell.row_active)
+                                .child("Load Disk")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Err(error) = this.load_disk_version(doc, window, cx) {
+                                        this.report(
+                                            format!("Cannot load disk version: {error}"),
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("keep-editing-{doc:?}")))
+                                .px(px(shell.panel_padding))
+                                .cursor(CursorStyle::PointingHand)
+                                .child("Keep Editing")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.keep_editing(doc, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "save-conflict-as-{doc:?}"
+                                )))
+                                .px(px(shell.panel_padding))
+                                .cursor(CursorStyle::PointingHand)
+                                .child("Save As…")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.save_as(doc, window, cx);
+                                })),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn recovery_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.recovery_drafts.is_empty() {
+            return None;
+        }
+        let shell = theme.shell;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(shell.gap))
+                .p(px(shell.panel_padding))
+                .border_b_1()
+                .border_color(shell.border)
+                .bg(shell.notice_background)
+                .text_size(px(shell.ui_font_size))
+                .child("Unsaved work from a previous session is available. Restoring never overwrites the file until you save.")
+                .children(self.recovery_drafts.iter().take(8).enumerate().map(
+                    |(index, draft)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(shell.gap))
+                            .child(div().flex_1().child(draft.path.to_string()))
+                            .child(
+                                div()
+                                    .id(("restore-recovery", index))
+                                    .px(px(shell.panel_padding))
+                                    .rounded(px(theme.corner_radius))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .bg(shell.row_active)
+                                    .child("Restore")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Err(error) = this.restore_recovery(index, window, cx) {
+                                            this.report(format!("Cannot restore draft: {error}"), cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("discard-recovery", index))
+                                    .px(px(shell.panel_padding))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .child("Discard")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(error) = this.discard_recovery(index, cx) {
+                                            this.report(format!("Cannot discard draft: {error}"), cx);
+                                        }
+                                    })),
+                            )
+                    },
+                ))
+                .into_any_element(),
+        )
     }
 
     fn sidebar(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -200,6 +337,7 @@ impl WorkbenchView {
             SidebarPanel::Files => open.files.clone().into_any_element(),
             SidebarPanel::Outline => open.outline.clone().into_any_element(),
             SidebarPanel::Search => open.search.clone().into_any_element(),
+            SidebarPanel::Review => open.review.clone().into_any_element(),
             SidebarPanel::Problems => open.problems.clone().into_any_element(),
         };
         div()

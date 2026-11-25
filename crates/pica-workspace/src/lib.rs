@@ -11,6 +11,7 @@ mod error;
 mod files;
 mod index;
 mod path;
+mod recovery;
 mod registry;
 mod rename;
 mod resources;
@@ -25,6 +26,10 @@ pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use path::WorkspacePath;
+pub use recovery::{
+    RECOVERY_VERSION, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryReport, RecoveryStore,
+    RecoveryWarning,
+};
 pub use rename::{ReferenceUpdate, RenameReferences};
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use search::{SearchHit, SearchQuery, SearchResults};

@@ -1,0 +1,228 @@
+//! The real desktop socket host: roles, workspace pinning, persistent MCP and
+//! shutdown when the last workbench window is removed.
+
+#![cfg(unix)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "integration tests fail loudly on a timeout or an unexpected response"
+)]
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gpui::{TestAppContext, VisualTestContext};
+use pica_buffer::{TextEdit, Timestamp, Transaction};
+use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcError, Request, Response, SingleInstance};
+use pica_ui::{
+    Theme, WorkbenchView,
+    shell::{WorkbenchWindow, serve_ipc},
+};
+
+fn drive_until(cx: &mut VisualTestContext, mut done: impl FnMut() -> bool, description: &str) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        cx.executor().advance_clock(Duration::from_millis(25));
+        cx.run_until_parked();
+        std::thread::yield_now();
+    }
+    panic!("timed out waiting for {description}");
+}
+
+fn remote_code(error: IpcError) -> String {
+    match error {
+        IpcError::Remote { code, .. } => code,
+        other => panic!("expected a remote error, got {other}"),
+    }
+}
+
+#[gpui::test]
+fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    std::fs::write(workspace.join("笔记🙂.md"), "# Live 中文🙂\n").expect("note");
+    let workspace = workspace.canonicalize().expect("canonical workspace");
+    let other = directory.path().join("other");
+    std::fs::create_dir(&other).expect("other workspace");
+    let other = other.canonicalize().expect("canonical other");
+    let endpoint = Endpoint::new(directory.path().join("ipc"));
+    let instance = SingleInstance::acquire(endpoint.clone())
+        .expect("acquire")
+        .expect("primary");
+
+    cx.update(|cx| Theme::light().install(cx));
+    let (window, cx) = cx.add_window_view(WorkbenchView::new);
+    window.update_in(cx, |view, window, cx| {
+        view.open_folder(&workspace, window, cx).expect("folder");
+        let doc = view.open_file_named("笔记🙂.md", window, cx).expect("note");
+        let model = view.model().cloned().expect("model");
+        model.update(cx, |model, cx| {
+            model
+                .update_document(doc, cx, |document| {
+                    document.commit(
+                        None,
+                        &Transaction::new(vec![TextEdit::insert(
+                            document.text().end(),
+                            "未保存🙂\n",
+                        )]),
+                        None,
+                        Timestamp::from_millis(1),
+                    )
+                })
+                .expect("document")
+                .expect("unsaved edit");
+        });
+    });
+    // Connection threads are real OS threads: closing a socket drops a channel
+    // sender there and wakes a foreground task from outside the test thread.
+    // gpui's test scheduler rejects that unless the test declares that it mixes
+    // real I/O into a deterministic run, which this one does by design.
+    cx.executor().allow_parking();
+    let workbench = window.clone();
+    cx.update(|raw_window, cx| {
+        let handle = WorkbenchWindow::new(raw_window.window_handle(), workbench);
+        serve_ipc(instance, handle, cx);
+    });
+
+    let client_endpoint = endpoint.clone();
+    let client_workspace = workspace.clone();
+    let note = workspace.join("笔记🙂.md");
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let mut desktop = IpcClient::connect(&client_endpoint, ClientKind::Desktop)
+                .map_err(|error| error.to_string())?;
+            assert_eq!(
+                desktop.request(&Request::Activate).expect("activate"),
+                Response::Opened
+            );
+            assert_eq!(
+                desktop
+                    .request(&Request::Open { path: note })
+                    .expect("open"),
+                Response::Opened
+            );
+            assert_eq!(
+                remote_code(
+                    desktop
+                        .request(&Request::Mcp {
+                            message: "{}".to_owned(),
+                        })
+                        .expect_err("MCP request on a desktop connection")
+                ),
+                "wrong_client_kind"
+            );
+
+            let mut wrong_workspace =
+                IpcClient::connect_workspace(&client_endpoint, other).expect("other handshake");
+            assert_eq!(
+                remote_code(
+                    wrong_workspace
+                        .request(&Request::Mcp {
+                            message: "{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"ping\"}"
+                                .to_owned(),
+                        })
+                        .expect_err("workspace mismatch")
+                ),
+                "workspace_mismatch"
+            );
+
+            let mut mcp = IpcClient::connect_workspace(&client_endpoint, client_workspace)
+                .expect("Live handshake");
+            let Response::Mcp {
+                message: Some(initialized),
+            } = mcp
+                .request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"socket-test\",\"version\":\"1\"}}}".to_owned(),
+                })
+                .expect("initialize")
+            else {
+                panic!("initialize response");
+            };
+            let initialized: serde_json::Value =
+                serde_json::from_str(&initialized).expect("initialize JSON");
+            assert_eq!(initialized["id"], 1);
+            assert!(initialized["result"]["serverInfo"].is_object());
+
+            assert_eq!(
+                mcp.request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+                        .to_owned(),
+                })
+                .expect("notification"),
+                Response::Mcp { message: None }
+            );
+            let Response::Mcp {
+                message: Some(pong),
+            } = mcp
+                .request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}".to_owned(),
+                })
+                .expect("persistent ping")
+            else {
+                panic!("ping response");
+            };
+            let pong: serde_json::Value = serde_json::from_str(&pong).expect("ping JSON");
+            assert_eq!(pong["id"], 2);
+            assert!(pong.get("error").is_none());
+            let Response::Mcp {
+                message: Some(search),
+            } = mcp
+                .request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace_search\",\"arguments\":{\"query\":\"未保存🙂\"}}}".to_owned(),
+                })
+                .expect("deferred workspace search")
+            else {
+                panic!("search response");
+            };
+            let search: serde_json::Value = serde_json::from_str(&search).expect("search JSON");
+            assert_eq!(search["id"], 3);
+            assert_eq!(search["result"]["isError"], false);
+            assert_eq!(
+                search["result"]["structuredContent"]["hits"][0]["path"],
+                "笔记🙂.md"
+            );
+            assert_eq!(
+                std::fs::read_to_string(workspace.join("笔记🙂.md")).expect("disk note"),
+                "# Live 中文🙂\n"
+            );
+            Ok(())
+        })();
+        done_tx.send(()).expect("done signal");
+        result
+    });
+    drive_until(cx, || done_rx.try_recv().is_ok(), "socket client");
+    worker
+        .join()
+        .expect("client thread")
+        .expect("client checks");
+    assert_eq!(
+        window.read_with(cx, |view, cx| {
+            view.active_document().and_then(|doc| {
+                view.model().and_then(|model| {
+                    model
+                        .read(cx)
+                        .session()
+                        .document_path(doc)
+                        .map(|path| path.as_str().to_owned())
+                })
+            })
+        }),
+        Some("笔记🙂.md".to_owned())
+    );
+
+    cx.update(|window, _| window.remove_window());
+    drive_until(
+        cx,
+        || !endpoint.socket_path().exists(),
+        "IPC shutdown after window close",
+    );
+    assert!(cx.windows().is_empty());
+    assert!(IpcClient::connect(&endpoint, ClientKind::Desktop).is_err());
+}

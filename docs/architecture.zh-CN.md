@@ -208,7 +208,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
   - `DisplayMap` 将整张 `Table` CST 节点的 `Range<BufferOffset>` 投影为一个视口内挂载的 2D 表格视图；
   - 每个单元格直接绑定其 CST `TableCell` 的 `Range<BufferOffset>`，**不维护独立的 `TableData` 副本**；
   - 表格列切分严格遵循 GFM §4.10（块级按未转义 `|` 切分单元格，并将单元格内的 `\|`（含行内代码中）解转义为字面 `|` 后再做行内解析）；用户在 2D 表格视图中键入字面 `|` 时，由命令层自动在 `Rope` 中写入 `\|`，粘贴多行文本自动转为 `<br>`；
-  - 列数不齐的表格（伴随 `VMD104` 警告）按最大列数安全补齐视觉占位格，绝不崩溃或截断数据；
+  - 列数不齐的表格（伴随 `VMD104` 警告）按最大列数安全补齐视觉占位格，绝不崩溃或截断数据；显示与 `Tab` 导航使用 `TableView::display_column_count`（最宽一行），而 `TableOp` 只寻址 `TableView::column_count`（表头单元格数，GFM §4.10），因此任何编辑操作都不会在表头写出分隔行没有的列而破坏表格；
   - 当光标位于 `Table` CST 节点内时，`TableNavPolicy` 接管 `Tab`/`Shift+Tab`/`Up`/`Down` 按单元格与列对齐导航；跨表格内外的框选自动退化为线性 `BufferOffset` 范围高亮，复制与删除精确作用于 `Rope`；增删/对齐行列通过纯函数 `table_rewrite(&Rope, &RedCst, op) -> Transaction` 完成。
 - **块级公式（`$$...$$`）与 Mermaid**：未聚焦时渲染缓存的原生 SVG（`ratex-svg` / `mermaid-rs-renderer`）；聚焦时以“源码编辑区 + 实时预览”形态展开，直接编辑 `Rope` 中对应源码区间。
 - **内联原子盒（`$x^2$`、内联图片、脚注角标）**：向 GPUI `shape_text` 提供精确测量宽高的内联占位 run，在 `paint` 阶段按 `position_for_index` 精确定位绘制缓存 SVG/纹理/角标；跨原子盒框选与复制直接提取原始 `Rope` 文本（如 `$x^2$`）。长度不同的原子替换（包括公式占位串长于 `$...$` 源码）没有内部显示坐标，源码区间内部与终点必须映射到整个占位串的终点，禁止按源码字节数走进替换文本；图片最后覆盖透明、无墨迹且不可在内部折行的占位 run。
@@ -433,6 +433,9 @@ pub struct BlockLayoutKey {
     - 文档有未保存修改（`dirty`）：弹出非阻塞冲突条（“加载磁盘版本 / 保留当前编辑 / 另存为”），绝不静默覆盖用户或磁盘内容。
 - **本地崩溃恢复（Crash Recovery）**：
   - 有未保存修改时，按防抖周期将增量/草稿状态异步写入本地应用数据目录；正常保存或主动放弃关闭后清理草稿；异常退出重启时提供一键恢复。
+  - 当前实现使用版本化、有大小上限的原子草稿，单独保留 BOM 与精确 `Rope` 正文；启动时只列出当前 canonical workspace 的草稿。恢复只生成一次 dirty、可 Undo 的内存事务，不自动保存或删除原文档；磁盘基址变化或目标已有 dirty 编辑时拒绝恢复。草稿由一个有界单写者线程按序写入，并按文档 generation 丢弃过期任务；保存后的清理携带预先捕获的 `(workspace, WorkspacePath)`，即使旧 `DocumentId` 已关闭也能完成。
+- **另存为与显式放弃**：Save As 先原子写入沙箱内的新目标，再把同一 `DocumentSession`（相同 `DocumentId`、窗格、选区和 Undo 历史）重定向过去，绝不删除或改写原文件；“加载磁盘版本”只在用户显式选择后丢弃 dirty 内存，返回干净的新 `DocumentId`。
+- **当前监听后端**：M5 桌面端对活跃窗口中的已打开文档执行 1 秒周期对账，窗口重新激活时也会立即对账；这不是 OS-native 通知后端，非活跃窗口不会持续轮询。同一磁盘版本只需确认一次“保留当前编辑”，再次外部写入会重新产生未确认冲突。
 
 ### 11.2 全格式统一 Pandoc 导出管线
 
@@ -485,6 +488,7 @@ pica/
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
+│   ├── pica-ipc                # 有界版本化帧、本机单用户 Single-Instance 传输与次实例打开请求（无 GPUI）
 │   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI, 外围组件门面 components
 │   └── pica-cli                # CLI 入口: `pica mcp` / 无头校验 / 导出 / 工作区检索
@@ -494,8 +498,10 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-settings`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
 - `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
+- Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
+- 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
 - 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、默认值、显式范围校验和逐版本迁移，原子写入平台用户配置目录；损坏或未来版本配置只回退并报告，加载过程不得改写原文件。`pica-ui` 持有同一设置实体，保存成功后应用主题/排版并广播明确事件、刷新所有窗口；设置草稿的修改、取消和恢复默认不得绕过该校验与持久化流程。
 

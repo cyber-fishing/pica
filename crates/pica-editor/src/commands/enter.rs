@@ -47,6 +47,12 @@ pub fn enter(session: &DocumentSession, pane: &PaneState) -> Option<Transaction>
         return None;
     }
     let selections = snapped_selections(session, pane);
+    if selections
+        .iter()
+        .all(|selection| super::typing::cell_containing(session, selection).is_some())
+    {
+        return super::typing::insert_text(session, pane, "\n");
+    }
     if let Some(caret) = single_caret(&selections) {
         let ctx = Context::new(session, caret);
         if let Some(transaction) = bare_break(&ctx)

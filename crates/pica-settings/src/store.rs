@@ -198,6 +198,30 @@ pub fn user_config_path() -> PathBuf {
     base.unwrap_or_default().join("pica").join("settings.toml")
 }
 
+/// The platform user data directory for local crash drafts and caches.
+/// `PICA_DATA_DIR` is an explicit override for portable launches and tests.
+#[must_use]
+pub fn user_data_dir() -> PathBuf {
+    if let Some(directory) = std::env::var_os("PICA_DATA_DIR") {
+        return PathBuf::from(directory);
+    }
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("share"))
+        });
+    base.unwrap_or_default().join("pica")
+}
+
 fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsError {
     SettingsError::Io {
         action,

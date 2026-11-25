@@ -17,6 +17,9 @@ pub enum CliError {
     /// The export pipeline failed.
     #[error("{}", describe_export(.0))]
     Export(ExportError),
+    /// Live-Attached IPC failed; there is no implicit disk-session fallback.
+    #[error("Live MCP IPC: {0}")]
+    Ipc(#[from] pica_ipc::IpcError),
     /// A file or stream could not be read or written.
     #[error("{context}: {source}")]
     Io {

@@ -1,0 +1,716 @@
+//! Current-user local transport and single-instance ownership.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::protocol::{ClientKind, Handshake, PROTOCOL_VERSION, Request, Response};
+use crate::{read_json, write_json};
+
+/// Largest handshake frame (4 KiB).
+pub const MAX_HANDSHAKE_BYTES: usize = 4 << 10;
+/// Largest request or response frame (32 MiB), matching the MCP line limit.
+pub const MAX_MESSAGE_BYTES: usize = 32 << 20;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// MCP operations such as Pandoc export can legitimately outlast the handshake
+/// timeout. CLI clients opt into this bound only after the handshake completes.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Local IPC failures. No error includes document contents.
+#[derive(Debug, thiserror::Error)]
+pub enum IpcError {
+    /// An operating-system transport failure.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A malformed wire message.
+    #[error("invalid IPC protocol message: {0}")]
+    Protocol(String),
+    /// A peer announced a frame over the configured limit.
+    #[error("IPC frame exceeds the {limit}-byte limit")]
+    FrameTooLarge {
+        /// The rejected limit.
+        limit: usize,
+    },
+    /// The peer speaks an incompatible protocol.
+    #[error("IPC protocol version mismatch: local {local}, peer {peer}")]
+    VersionMismatch {
+        /// This process's version.
+        local: u32,
+        /// The peer's version.
+        peer: u32,
+    },
+    /// The host rejected a request.
+    #[error("IPC host error ({code}): {message}")]
+    Remote {
+        /// Stable category.
+        code: String,
+        /// Human-readable detail.
+        message: String,
+    },
+    /// This target has no safe current-user transport implementation yet.
+    #[error("local IPC is unsupported on this platform")]
+    Unsupported,
+}
+
+/// Files belonging to one current-user desktop endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    directory: PathBuf,
+}
+
+impl Endpoint {
+    /// Uses `directory`, creating and permission-checking it on acquisition.
+    #[must_use]
+    pub fn new(directory: PathBuf) -> Self {
+        Self { directory }
+    }
+
+    /// The per-user runtime endpoint. `PICA_IPC_DIR` is an explicit override,
+    /// primarily for isolated application instances and tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no usable runtime directory can be determined.
+    #[cfg(unix)]
+    pub fn user() -> Result<Self, IpcError> {
+        if let Some(directory) = std::env::var_os("PICA_IPC_DIR") {
+            return Ok(Self::new(PathBuf::from(directory)));
+        }
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            return Ok(Self::new(PathBuf::from(runtime).join("pica")));
+        }
+        let uid = rustix::process::getuid().as_raw();
+        Ok(Self::new(std::env::temp_dir().join(format!("pica-{uid}"))))
+    }
+
+    /// The per-user runtime endpoint on unsupported targets.
+    #[cfg(not(unix))]
+    pub fn user() -> Result<Self, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+
+    /// The private directory.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The Unix socket path.
+    #[must_use]
+    pub fn socket_path(&self) -> PathBuf {
+        self.directory.join("desktop.sock")
+    }
+
+    /// The primary-process ownership file.
+    #[must_use]
+    pub fn lock_path(&self) -> PathBuf {
+        self.directory.join("desktop.lock")
+    }
+}
+
+/// The acquired primary instance. Dropping it removes only its own endpoint.
+#[cfg(unix)]
+pub struct SingleInstance {
+    endpoint: Endpoint,
+    listener: std::os::unix::net::UnixListener,
+    lock: File,
+    pid: u32,
+}
+
+/// Unsupported platforms cannot acquire a primary instance.
+#[cfg(not(unix))]
+pub struct SingleInstance;
+
+#[cfg(unix)]
+impl SingleInstance {
+    /// Acquires the primary role, or returns `Ok(None)` if a live process owns
+    /// it. A dead owner's lock and stale socket are reclaimed. The lock is
+    /// acquired before a socket is ever removed, so a live endpoint is not
+    /// deleted merely because a connection raced its startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns directory-permission, lock, or socket failures.
+    pub fn acquire(endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
+        prepare_directory(&endpoint.directory)?;
+        for _ in 0..3 {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(endpoint.lock_path())
+            {
+                Ok(mut lock) => {
+                    use std::os::unix::fs::PermissionsExt;
+                    lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                    let pid = std::process::id();
+                    write!(lock, "{pid}")?;
+                    lock.sync_all()?;
+                    let socket = endpoint.socket_path();
+                    remove_stale_socket(&socket)?;
+                    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+                    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+                    listener.set_nonblocking(true)?;
+                    return Ok(Some(Self {
+                        endpoint,
+                        listener,
+                        lock,
+                        pid,
+                    }));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if owner_is_alive(&endpoint.lock_path())? {
+                        return Ok(None);
+                    }
+                    match std::fs::remove_file(endpoint.lock_path()) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(IpcError::Protocol(
+            "single-instance lock kept changing while it was acquired".to_owned(),
+        ))
+    }
+
+    /// Polls and performs the handshake synchronously. This convenience is for
+    /// blocking hosts and tests; a UI host should use [`Self::try_accept_pending`]
+    /// and run the handshake on a background executor.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket, timeout, framing, or handshake failures.
+    pub fn try_accept(&self) -> Result<Option<IpcConnection>, IpcError> {
+        self.try_accept_pending()?
+            .map(PendingConnection::handshake)
+            .transpose()
+    }
+
+    /// Polls one socket without reading from it. No peer-controlled wait occurs
+    /// on the caller's thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket accept failures.
+    pub fn try_accept_pending(&self) -> Result<Option<PendingConnection>, IpcError> {
+        match self.listener.accept() {
+            Ok((stream, _)) => Ok(Some(PendingConnection { stream })),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The endpoint owned by this primary instance.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+}
+
+#[cfg(not(unix))]
+impl SingleInstance {
+    /// Reports that no current-user transport is available on this target.
+    pub fn acquire(_endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        let mut owned = [0_u8; 32];
+        let is_mine = (&self.lock).seek(SeekFrom::Start(0)).is_ok()
+            && (&self.lock).read(&mut owned).is_ok_and(|count| {
+                std::str::from_utf8(&owned[..count])
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    == Some(self.pid)
+            });
+        if is_mine {
+            let _ = remove_stale_socket(&self.endpoint.socket_path());
+            let _ = std::fs::remove_file(self.endpoint.lock_path());
+        }
+    }
+}
+
+/// A socket accepted without reading peer-controlled bytes yet.
+#[cfg(unix)]
+pub struct PendingConnection {
+    stream: std::os::unix::net::UnixStream,
+}
+
+/// An unsupported pending connection.
+#[cfg(not(unix))]
+pub struct PendingConnection;
+
+#[cfg(unix)]
+impl PendingConnection {
+    /// Performs the bounded handshake and first-protocol setup. Call this on a
+    /// background thread, never inside GPUI paint or input handling.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, version, or protocol failures.
+    pub fn handshake(self) -> Result<IpcConnection, IpcError> {
+        // Accepted sockets may inherit the listener's nonblocking mode on some
+        // Unix targets. The bounded background handshake needs ordinary
+        // blocking reads with the explicit timeouts installed by `accept`.
+        self.stream.set_nonblocking(false)?;
+        IpcConnection::accept(self.stream)
+    }
+}
+
+/// An accepted, authenticated-by-filesystem-permissions local connection.
+#[cfg(unix)]
+pub struct IpcConnection {
+    stream: std::os::unix::net::UnixStream,
+    kind: ClientKind,
+    workspace: Option<PathBuf>,
+}
+
+/// An unsupported accepted connection.
+#[cfg(not(unix))]
+pub struct IpcConnection;
+
+#[cfg(unix)]
+impl IpcConnection {
+    fn accept(mut stream: std::os::unix::net::UnixStream) -> Result<Self, IpcError> {
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        let handshake = read_json::<Handshake>(&mut stream, MAX_HANDSHAKE_BYTES)?
+            .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
+        if handshake.version != PROTOCOL_VERSION {
+            let peer = handshake.version;
+            write_json(
+                &mut stream,
+                &Response::Error {
+                    code: "version_mismatch".to_owned(),
+                    message: format!("desktop requires IPC protocol {PROTOCOL_VERSION}"),
+                },
+                MAX_HANDSHAKE_BYTES,
+            )?;
+            return Err(IpcError::VersionMismatch {
+                local: PROTOCOL_VERSION,
+                peer,
+            });
+        }
+        write_json(
+            &mut stream,
+            &Response::Ready {
+                version: PROTOCOL_VERSION,
+            },
+            MAX_HANDSHAKE_BYTES,
+        )?;
+        Ok(Self {
+            stream,
+            kind: handshake.kind,
+            workspace: handshake.workspace,
+        })
+    }
+
+    /// The role negotiated during the handshake.
+    #[must_use]
+    pub const fn kind(&self) -> ClientKind {
+        self.kind
+    }
+
+    /// The canonical workspace requested by an MCP client.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&Path> {
+        self.workspace.as_deref()
+    }
+
+    /// Receives one request, or `None` after clean EOF.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, and protocol failures.
+    pub fn receive(&mut self) -> Result<Option<Request>, IpcError> {
+        read_json(&mut self.stream, MAX_MESSAGE_BYTES)
+    }
+
+    /// Sends one response.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, and protocol failures.
+    pub fn respond(&mut self, response: &Response) -> Result<(), IpcError> {
+        write_json(&mut self.stream, response, MAX_MESSAGE_BYTES)
+    }
+}
+
+/// A connected secondary desktop or MCP client.
+#[cfg(unix)]
+pub struct IpcClient {
+    stream: std::os::unix::net::UnixStream,
+}
+
+/// An unsupported client.
+#[cfg(not(unix))]
+pub struct IpcClient;
+
+#[cfg(unix)]
+impl IpcClient {
+    /// Connects and performs the version handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, permission, timeout, or version failures.
+    pub fn connect(endpoint: &Endpoint, kind: ClientKind) -> Result<Self, IpcError> {
+        Self::connect_inner(endpoint, kind, None)
+    }
+
+    /// Connects an MCP client pinned to `workspace`.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, permission, timeout, or version failures.
+    pub fn connect_workspace(endpoint: &Endpoint, workspace: PathBuf) -> Result<Self, IpcError> {
+        Self::connect_inner(endpoint, ClientKind::Mcp, Some(workspace))
+    }
+
+    fn connect_inner(
+        endpoint: &Endpoint,
+        kind: ClientKind,
+        workspace: Option<PathBuf>,
+    ) -> Result<Self, IpcError> {
+        let mut stream = std::os::unix::net::UnixStream::connect(endpoint.socket_path())?;
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        let mut handshake = Handshake::new(kind);
+        handshake.workspace = workspace;
+        write_json(&mut stream, &handshake, MAX_HANDSHAKE_BYTES)?;
+        match read_json::<Response>(&mut stream, MAX_HANDSHAKE_BYTES)? {
+            Some(Response::Ready { version }) if version == PROTOCOL_VERSION => Ok(Self { stream }),
+            Some(Response::Ready { version }) => Err(IpcError::VersionMismatch {
+                local: PROTOCOL_VERSION,
+                peer: version,
+            }),
+            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(_) => Err(IpcError::Protocol(
+                "expected a handshake response".to_owned(),
+            )),
+            None => Err(IpcError::Protocol(
+                "host closed during the handshake".to_owned(),
+            )),
+        }
+    }
+
+    /// Extends the per-request I/O bound for long-running MCP operations.
+    /// The handshake always retains its short timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an operating-system socket configuration failure.
+    pub fn use_long_request_timeout(&self) -> Result<(), IpcError> {
+        self.stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+        self.stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+        Ok(())
+    }
+
+    /// Sends one request and waits for its bounded response.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
+        write_json(&mut self.stream, request, MAX_MESSAGE_BYTES)?;
+        match read_json::<Response>(&mut self.stream, MAX_MESSAGE_BYTES)? {
+            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(response) => Ok(response),
+            None => Err(IpcError::Protocol(
+                "host closed before responding".to_owned(),
+            )),
+        }
+    }
+
+    /// Forwards one path to the primary desktop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error unless the primary explicitly accepted the path.
+    pub fn open(path: impl Into<PathBuf>, endpoint: &Endpoint) -> Result<(), IpcError> {
+        let mut client = Self::connect(endpoint, ClientKind::Desktop)?;
+        match client.request(&Request::Open { path: path.into() })? {
+            Response::Opened => Ok(()),
+            _ => Err(IpcError::Protocol("expected an open response".to_owned())),
+        }
+    }
+
+    /// Activates an existing primary without opening another workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn activate(endpoint: &Endpoint) -> Result<(), IpcError> {
+        let mut client = Self::connect(endpoint, ClientKind::Desktop)?;
+        match client.request(&Request::Activate)? {
+            Response::Opened => Ok(()),
+            _ => Err(IpcError::Protocol(
+                "expected an activation response".to_owned(),
+            )),
+        }
+    }
+
+    /// Attaches one MCP message to the primary desktop. No disk-only fallback
+    /// is performed when this fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn mcp(endpoint: &Endpoint, message: &str) -> Result<Option<String>, IpcError> {
+        let mut client = Self::connect(endpoint, ClientKind::Mcp)?;
+        match client.request(&Request::Mcp {
+            message: message.to_owned(),
+        })? {
+            Response::Mcp { message } => Ok(message),
+            _ => Err(IpcError::Protocol("expected an MCP response".to_owned())),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn prepare_directory(path: &Path) -> Result<(), IpcError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(IpcError::Protocol(format!(
+            "IPC directory must not be a symlink: {}",
+            path.display()
+        )));
+    }
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::getuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(IpcError::Protocol(format!(
+            "IPC directory is not private to the current user: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn owner_is_alive(path: &Path) -> Result<bool, IpcError> {
+    let mut bytes = Vec::new();
+    let count = File::open(path)?.take(32).read_to_end(&mut bytes)?;
+    if count == 32 {
+        return Err(IpcError::Protocol("invalid instance lock".to_owned()));
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        // A process can die between create and writing its pid. Treat a fresh,
+        // incomplete lock as starting; an old one is safe to reclaim.
+        return Ok(invalid_lock_is_fresh(path));
+    };
+    let Some(pid) = text
+        .parse::<i32>()
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(invalid_lock_is_fresh(path));
+    };
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) | Err(rustix::io::Errno::PERM) => Ok(true),
+        Err(rustix::io::Errno::SRCH) => Ok(false),
+        Err(error) => Err(std::io::Error::from(error).into()),
+    }
+}
+
+#[cfg(unix)]
+fn invalid_lock_is_fresh(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < IO_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn remove_stale_socket(path: &Path) -> Result<(), IpcError> {
+    use std::os::unix::fs::FileTypeExt;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => std::fs::remove_file(path)?,
+        Ok(_) => {
+            return Err(IpcError::Protocol(format!(
+                "refusing to replace a non-socket IPC path: {}",
+                path.display()
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_primary_owns_the_endpoint_and_secondary_open_is_forwarded() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        assert!(
+            SingleInstance::acquire(endpoint.clone())
+                .expect("second acquire")
+                .is_none()
+        );
+
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            move || IpcClient::open("笔记🙂.md", &endpoint)
+        });
+        let mut forwarded = None;
+        for _ in 0..100 {
+            if let Some(mut connection) = primary.try_accept().expect("accept") {
+                assert_eq!(connection.kind(), ClientKind::Desktop);
+                forwarded = connection.receive().expect("request");
+                connection.respond(&Response::Opened).expect("response");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().expect("client").expect("forwarded");
+        assert_eq!(
+            forwarded,
+            Some(Request::Open {
+                path: PathBuf::from("笔记🙂.md")
+            })
+        );
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(endpoint.socket_path())
+                .expect("socket metadata")
+                .permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+        drop(primary);
+        assert!(!endpoint.socket_path().exists());
+        assert!(!endpoint.lock_path().exists());
+    }
+
+    #[test]
+    fn a_dead_owner_and_stale_socket_are_reclaimed_without_removing_other_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        prepare_directory(endpoint.directory()).expect("directory");
+        std::fs::write(endpoint.lock_path(), "99999999").expect("stale lock");
+        let stale = std::os::unix::net::UnixListener::bind(endpoint.socket_path()).expect("socket");
+        drop(stale);
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("reclaim")
+            .expect("new primary");
+        drop(primary);
+
+        std::fs::write(endpoint.socket_path(), "not a socket").expect("regular file");
+        assert!(SingleInstance::acquire(endpoint.clone()).is_err());
+        assert!(endpoint.socket_path().exists());
+    }
+
+    #[test]
+    fn mcp_messages_round_trip_without_a_workspace_in_the_transport() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            move || IpcClient::mcp(&endpoint, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        });
+        let mut connection = loop {
+            if let Some(connection) = primary.try_accept().expect("accept") {
+                break connection;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(connection.kind(), ClientKind::Mcp);
+        let Some(Request::Mcp { message }) = connection.receive().expect("request") else {
+            panic!("wrong request");
+        };
+        assert!(message.contains("ping"));
+        connection
+            .respond(&Response::Mcp {
+                message: Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}".to_owned()),
+            })
+            .expect("response");
+        assert!(
+            worker
+                .join()
+                .expect("client")
+                .expect("MCP")
+                .is_some_and(|message| message.contains("result"))
+        );
+    }
+
+    #[test]
+    fn a_workspace_pinned_mcp_connection_handles_multiple_messages() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone())
+            .expect("acquire")
+            .expect("primary");
+        let workspace = dir.path().canonicalize().expect("canonical");
+        let worker = std::thread::spawn({
+            let endpoint = endpoint.clone();
+            let workspace = workspace.clone();
+            move || {
+                let mut client = IpcClient::connect_workspace(&endpoint, workspace)?;
+                client.use_long_request_timeout()?;
+                let first = client.request(&Request::Mcp {
+                    message: "first 中文🙂".to_owned(),
+                })?;
+                let second = client.request(&Request::Mcp {
+                    message: "second".to_owned(),
+                })?;
+                Ok::<_, IpcError>((first, second))
+            }
+        });
+        let mut connection = loop {
+            if let Some(connection) = primary.try_accept().expect("accept") {
+                break connection;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(connection.kind(), ClientKind::Mcp);
+        assert_eq!(connection.workspace(), Some(workspace.as_path()));
+        for expected in ["first 中文🙂", "second"] {
+            assert_eq!(
+                connection.receive().expect("request"),
+                Some(Request::Mcp {
+                    message: expected.to_owned()
+                })
+            );
+            connection
+                .respond(&Response::Mcp {
+                    message: Some(expected.to_owned()),
+                })
+                .expect("response");
+        }
+        let (first, second) = worker.join().expect("client").expect("requests");
+        assert_eq!(
+            first,
+            Response::Mcp {
+                message: Some("first 中文🙂".to_owned())
+            }
+        );
+        assert_eq!(
+            second,
+            Response::Mcp {
+                message: Some("second".to_owned())
+            }
+        );
+    }
+}

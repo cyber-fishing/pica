@@ -3,11 +3,13 @@
 pub mod files;
 pub mod outline;
 pub mod problems;
+pub mod review;
 pub mod search;
 
 pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
 pub use outline::{OutlineEvent, OutlinePanel, OutlinePart, OutlineRow, outline_rows};
 pub use problems::{ProblemRow, ProblemsEvent, ProblemsPanel, QuickFixError};
+pub use review::{ReviewEvent, ReviewPanel};
 pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
 
 /// Which panel the sidebar shows.
@@ -20,13 +22,21 @@ pub enum SidebarPanel {
     Outline,
     /// Cross-file search.
     Search,
+    /// Agent changes waiting for human review.
+    Review,
     /// Diagnostics and QuickFixes for the active document.
     Problems,
 }
 
 impl SidebarPanel {
     /// The panels in switcher order.
-    pub const ALL: [Self; 4] = [Self::Files, Self::Outline, Self::Search, Self::Problems];
+    pub const ALL: [Self; 5] = [
+        Self::Files,
+        Self::Outline,
+        Self::Search,
+        Self::Review,
+        Self::Problems,
+    ];
 
     /// The switcher label.
     #[must_use]
@@ -35,6 +45,7 @@ impl SidebarPanel {
             Self::Files => "Files",
             Self::Outline => "Outline",
             Self::Search => "Search",
+            Self::Review => "Agent",
             Self::Problems => "Problems",
         }
     }

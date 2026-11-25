@@ -84,6 +84,140 @@ impl WorkbenchView {
         self.open_file(&path, None, window, cx)
     }
 
+    /// Handles a path forwarded by a secondary process. A different workspace
+    /// is rejected rather than silently replacing one with unsaved documents.
+    ///
+    /// # Errors
+    ///
+    /// Returns path, workspace, or editor errors. The primary stays open.
+    pub fn open_ipc_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let target = super::resolve_target(Some(path))?.ok_or_else(|| ShellError::Path {
+            path: path.to_path_buf(),
+            reason: "no path was supplied".to_owned(),
+        })?;
+        if let Some(open) = &self.open
+            && open.model.read(cx).session().root() != target.root
+        {
+            return Err(ShellError::Path {
+                path: path.to_path_buf(),
+                reason: "the file belongs to another workspace; the running desktop does not replace an open workspace implicitly".to_owned(),
+            });
+        }
+        if self.open.is_none() {
+            self.open_folder(&target.root, window, cx)?;
+        }
+        if let Some(file) = target.file {
+            self.open_file_named(&file, window, cx)?;
+        }
+        window.activate_window();
+        Ok(())
+    }
+
+    /// Runs one Live-Attached MCP request against the open workbench model.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ShellError::NoWorkspace`] until a folder is open.
+    pub fn handle_live_ipc(
+        &mut self,
+        session: u64,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>, ShellError> {
+        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        let model = open.model.clone();
+        if let Some((document, editor)) = open
+            .active_document()
+            .and_then(|document| open.active_editor().map(|editor| (document, editor)))
+        {
+            let (selections, visible) = editor.read_with(cx, |editor, cx| {
+                (editor.selections(cx), editor.visible_line_range(cx))
+            });
+            model.update(cx, |model, _| {
+                model.set_live_editor(document, &selections, visible);
+            });
+        } else {
+            model.update(cx, |model, _| model.clear_live_editor());
+        }
+        let response = model.update(cx, |model, cx| {
+            model.handle_live_session(session, message, cx)
+        });
+        if let Some(reveal) = model.update(cx, |model, _| model.take_reveal()) {
+            self.open_file(&reveal.path, Some(reveal.offset..reveal.offset), window, cx)?;
+            window.activate_window();
+        }
+        Ok(response)
+    }
+
+    /// Defers the immutable workspace-search portion of a Live call. Socket
+    /// hosts await the returned job off the foreground thread.
+    pub fn defer_live_ipc(
+        &mut self,
+        session: u64,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<pica_mcp::LiveMessage, ShellError> {
+        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        let model = open.model.clone();
+        self.capture_live_editor(cx);
+        let response = model.update(cx, |model, cx| {
+            model.defer_live_session(session, message, cx)
+        });
+        self.execute_live_reveal(window, cx)?;
+        Ok(response)
+    }
+
+    fn capture_live_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let model = open.model.clone();
+        if let Some((document, editor)) = open
+            .active_document()
+            .and_then(|document| open.active_editor().map(|editor| (document, editor)))
+        {
+            let (selections, visible) = editor.read_with(cx, |editor, cx| {
+                (editor.selections(cx), editor.visible_line_range(cx))
+            });
+            model.update(cx, |model, _| {
+                model.set_live_editor(document, &selections, visible);
+            });
+        } else {
+            model.update(cx, |model, _| model.clear_live_editor());
+        }
+    }
+
+    fn execute_live_reveal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ShellError> {
+        let Some(open) = self.open.as_ref() else {
+            return Ok(());
+        };
+        let model = open.model.clone();
+        if let Some(reveal) = model.update(cx, |model, _| model.take_reveal()) {
+            self.open_file(&reveal.path, Some(reveal.offset..reveal.offset), window, cx)?;
+            window.activate_window();
+        }
+        Ok(())
+    }
+
+    /// Releases only the disconnected client's protocol lifecycle.
+    pub fn end_live_ipc(&mut self, session: u64, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            open.model
+                .update(cx, |model, _| model.end_live_session(session));
+        }
+    }
+
     /// Makes `doc` active, preferring its tab in the current pane.
     pub fn activate(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
@@ -477,13 +611,29 @@ impl WorkbenchView {
             open.active_pane.min(open.panes.len() - 1)
         };
         let model = open.model.clone();
+        let mut discarded = Vec::new();
         for doc in removed.tabs.tabs() {
             if !open.contains_document(*doc) {
+                let was_dirty = model
+                    .read(cx)
+                    .document(*doc)
+                    .is_some_and(|document| document.is_dirty());
+                let identity = model
+                    .read(cx)
+                    .session()
+                    .document_path(*doc)
+                    .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
                 model.update(cx, |model, cx| {
                     model.session_mut().close_document(*doc);
                     cx.notify();
                 });
+                if was_dirty && let Some((root, path)) = identity {
+                    discarded.push((*doc, root, path));
+                }
             }
+        }
+        for (doc, root, path) in discarded {
+            self.clear_recovery_path(doc, root, path, cx);
         }
         self.retarget(window, cx);
     }
@@ -518,10 +668,22 @@ impl WorkbenchView {
         let still_open = open.contains_document(doc);
         if !still_open {
             let model = open.model.clone();
+            let was_dirty = model
+                .read(cx)
+                .document(doc)
+                .is_some_and(|doc| doc.is_dirty());
+            let identity = model
+                .read(cx)
+                .session()
+                .document_path(doc)
+                .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
             model.update(cx, |model, cx| {
                 model.session_mut().close_document(doc);
                 cx.notify();
             });
+            if was_dirty && let Some((root, path)) = identity {
+                self.clear_recovery_path(doc, root, path, cx);
+            }
         }
         self.retarget(window, cx);
         cx.notify();

@@ -106,6 +106,46 @@ impl Registry {
         id
     }
 
+    /// Rebinds an existing session after a successful Save As, preserving its
+    /// `DocumentId`, panes, selections and undo history.
+    pub(crate) fn retarget(
+        &mut self,
+        id: DocumentId,
+        path: WorkspacePath,
+        canonical: PathBuf,
+        file_id: Option<FileId>,
+        fingerprint: Fingerprint,
+    ) -> bool {
+        let Some((old_canonical, old_file_id)) = self
+            .documents
+            .get(&id)
+            .map(|document| (document.canonical.clone(), document.file_id))
+        else {
+            return false;
+        };
+        if self.by_canonical.get(&old_canonical) == Some(&id) {
+            self.by_canonical.remove(&old_canonical);
+        }
+        if let Some(old) = old_file_id
+            && self.by_file_id.get(&old) == Some(&id)
+        {
+            self.by_file_id.remove(&old);
+        }
+        let Some(document) = self.documents.get_mut(&id) else {
+            return false;
+        };
+        document.path = path;
+        document.canonical = canonical.clone();
+        document.file_id = file_id;
+        document.fingerprint = fingerprint;
+        document.session.mark_saved();
+        self.by_canonical.insert(canonical, id);
+        if let Some(file_id) = file_id {
+            self.by_file_id.insert(file_id, id);
+        }
+        true
+    }
+
     /// Removes a document and its index entries.
     pub(crate) fn remove(&mut self, id: DocumentId) -> Option<OpenDocument> {
         let document = self.documents.remove(&id)?;
