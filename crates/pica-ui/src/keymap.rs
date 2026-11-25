@@ -87,6 +87,7 @@ pub fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Pica".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Settings…", OpenSettings),
                 MenuItem::separator(),
@@ -95,6 +96,7 @@ pub fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "File".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::separator(),
@@ -105,6 +107,7 @@ pub fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Edit".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Find…", Find),
                 MenuItem::action("Search in Workspace…", SearchInWorkspace),
@@ -112,6 +115,7 @@ pub fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "View".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Toggle Light / Dark Theme", ToggleTheme),
                 MenuItem::separator(),

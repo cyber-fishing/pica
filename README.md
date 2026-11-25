@@ -25,7 +25,7 @@ pica/
 │   ├── pica-workspace     # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export        # CST → Pandoc JSON AST → pandoc 全格式统一导出
 │   ├── pica-mcp           # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义读写工具, 权限审阅)
-│   ├── pica-ui            # 薄 GPUI 宿主: EditorView, EditorCanvasElement 直绘, 工作区侧边栏, Islands, Theme/i18n
+│   ├── pica-ui            # 薄 GPUI 宿主: EditorView, EditorCanvasElement 直绘, 工作区侧边栏, Islands, Theme/i18n, 外围组件门面
 │   └── pica-cli           # CLI 入口: `pica mcp` / 无头校验 / 导出 / 搜索
 └── apps/
     └── pica-desktop       # 桌面应用入口: Single-Instance IPC 宿主, 文件监听与平台集成
@@ -33,7 +33,7 @@ pica/
 
 ## 当前状态（V0 初版）
 
-全部九个 crate 已有可运行的初版，`./scripts/check.sh` 是合并门禁（fmt、clippy `-D warnings`、全部测试、`gpui` 依赖边界）。
+全部九个 crate 已有可运行的初版，`./scripts/check.sh` 是合并门禁（fmt、clippy `-D warnings`、全部测试、GPUI 与 Markdown 解析器依赖边界）。
 
 已可用：
 
@@ -52,6 +52,7 @@ pica/
 ./scripts/check.sh                       # 全量门禁
 cargo run -p pica-desktop -- <文件夹或 .md 文件>
 cargo run -p pica-cli -- --help
+cargo run -p pica-ui --example components  # 外围组件陈列（亮/暗主题）
 ./scripts/package-macos.sh               # 生成 dist/Pica-<版本>-<架构>.dmg（ad-hoc 签名，未公证）
 ```
 

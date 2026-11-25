@@ -1,0 +1,51 @@
+//! Transient notifications in the window corner.
+
+use gpui::{App, SharedString, Window};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+
+/// The tone of a toast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToastKind {
+    /// Neutral information.
+    #[default]
+    Info,
+    /// Something finished as asked.
+    Success,
+    /// Something needs attention but nothing was lost.
+    Warning,
+    /// Something failed.
+    Error,
+}
+
+impl ToastKind {
+    /// Whether the toast hides itself after a few seconds. An error stays
+    /// until the user dismisses it, so it cannot vanish unread.
+    #[must_use]
+    pub fn hides_itself(self) -> bool {
+        !matches!(self, Self::Error)
+    }
+}
+
+/// Shows `message` as a toast in the corner of `window`.
+pub fn toast(window: &mut Window, cx: &mut App, kind: ToastKind, message: impl Into<SharedString>) {
+    let message = message.into();
+    let note = match kind {
+        ToastKind::Info => Notification::info(message),
+        ToastKind::Success => Notification::success(message),
+        ToastKind::Warning => Notification::warning(message),
+        ToastKind::Error => Notification::error(message),
+    };
+    window.push_notification(note.autohide(kind.hides_itself()), cx);
+}
+
+/// How many toasts `window` currently shows.
+#[must_use]
+pub fn toast_count(window: &mut Window, cx: &mut App) -> usize {
+    window.notifications(cx).len()
+}
+
+/// Dismisses every toast in `window`.
+pub fn clear_toasts(window: &mut Window, cx: &mut App) {
+    window.clear_notifications(cx);
+}

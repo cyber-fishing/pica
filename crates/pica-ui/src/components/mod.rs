@@ -1,0 +1,88 @@
+//! Pica's chrome component layer: buttons, icons, dialogs, menus, tooltips,
+//! fields, toggles, selects and toasts.
+//!
+//! The controls are built on `gpui-component` (pulled in through `gpui-kit`,
+//! see `docs/adr/0001-ui-component-layer.zh-CN.md`), but this module is the
+//! only place in the crate that names it. Feature code (`shell`, `sidebar`,
+//! `settings`, `findbar`) builds chrome from the Pica types re-exported here,
+//! so the dependency can be upgraded or replaced behind one boundary, and the
+//! boundary is enforced by `tests/component_boundary.rs` and `clippy.toml`.
+//!
+//! The layer is chrome only. The document body is painted by the single
+//! [`EditorView`](crate::EditorView) and its `EditorCanvasElement`; nothing
+//! here renders, parses or highlights Markdown (invariants 3 and 6).
+//!
+//! Every control reads its colours, radii and type sizes from the installed
+//! [`Theme`](crate::Theme): [`sync_theme`] derives the component theme from it
+//! whenever a theme is installed. Every user-visible default string comes
+//! from [`UiStrings`].
+
+mod assets;
+mod button;
+mod dialog;
+mod icon;
+mod input;
+mod menu;
+mod select;
+mod strings;
+mod theme;
+mod toast;
+mod toggle;
+mod tooltip;
+
+use gpui::{AnyWindowHandle, App, Entity, Render, Result, Window, WindowOptions};
+
+pub use assets::Assets;
+pub use button::{Button, ButtonKind, ControlSize, icon_button};
+pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog};
+pub use icon::{Icon, IconElement};
+pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
+pub use menu::{ContextMenuExt, Menu};
+pub use select::{Select, SelectEvent};
+pub use strings::UiStrings;
+pub use theme::sync_theme;
+pub use toast::{ToastKind, clear_toasts, toast, toast_count};
+pub use toggle::{SegmentedControl, Switch};
+pub use tooltip::tooltip;
+
+/// The root view every Pica window must have so dialogs, menus, tooltips and
+/// toasts have a layer to draw in. Build it with [`window_root`].
+pub type WindowRoot = gpui_kit::base::Root;
+
+/// The platform application with Pica's assets registered.
+#[must_use]
+pub fn application() -> gpui::Application {
+    gpui_kit::application().with_assets(Assets)
+}
+
+/// Initialises the component layer and derives its theme from the installed
+/// Pica theme (or the light theme). Call once, before opening windows.
+pub fn init(cx: &mut App) {
+    gpui_kit::init(cx);
+    UiStrings::install_default(cx);
+    sync_theme(&crate::Theme::current(cx), cx);
+}
+
+/// Opens a window whose root is a [`WindowRoot`] around the view `build`
+/// returns, and gives back the view.
+///
+/// # Errors
+///
+/// Returns the platform's error when the window cannot be opened.
+pub fn open_window<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> Result<(AnyWindowHandle, Entity<V>)> {
+    gpui_kit::open_window(options, cx, build)
+}
+
+/// Wraps `view` in the [`WindowRoot`] a window needs; for windows opened by
+/// hand, such as test windows.
+pub fn window_root<V: Render>(
+    view: Entity<V>,
+    window: &mut Window,
+    cx: &mut gpui::Context<WindowRoot>,
+) -> WindowRoot {
+    WindowRoot::new(view, window, cx)
+}

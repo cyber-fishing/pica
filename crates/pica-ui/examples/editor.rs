@@ -9,11 +9,11 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Application, Bounds, Focusable, KeyBinding, WindowBounds, WindowOptions, px,
-    size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Focusable, KeyBinding, WindowBounds,
+    WindowOptions, px, size,
 };
 use pica_editor::ProjectionPolicy;
-use pica_ui::{EditorView, Theme, WorkspaceModel};
+use pica_ui::{EditorView, Theme, WorkspaceModel, components};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
 #[allow(
@@ -142,13 +142,13 @@ fn open_workspace(
 }
 
 /// Prints the view's frame counters twice a second when `PICA_TRACE` is set.
-fn trace_frames(window: gpui::WindowHandle<EditorView>, cx: &mut App) {
+fn trace_frames(window: AnyWindowHandle, view: Entity<EditorView>, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
                 .await;
-            let stats = window.update(cx, |view, window, _| (view.stats(), window.bounds()));
+            let stats = window.update(cx, |_, window, cx| (view.read(cx).stats(), window.bounds()));
             match stats {
                 Ok((stats, bounds)) => eprintln!("frame: {stats:?} window: {bounds:?}"),
                 Err(_) => break,
@@ -163,12 +163,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dark = std::env::var("PICA_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("dark"));
     let source = std::env::var("PICA_MODE").is_ok_and(|v| v.eq_ignore_ascii_case("source"));
 
-    Application::new().run(move |cx: &mut App| {
+    components::application().run(move |cx: &mut App| {
+        components::init(cx);
         if dark { Theme::dark() } else { Theme::light() }.install(cx);
         pica_ui::bind_keys(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -181,7 +182,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = components::open_window(options, cx, |window, cx| {
             let view = EditorView::open(&model, doc, window, cx).unwrap_or_else(|error| {
                 eprintln!("cannot open the document: {error}");
                 std::process::exit(1);
@@ -191,7 +192,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     view.set_projection(ProjectionPolicy::RawSource, cx)
                 });
             }
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             cx.subscribe(&view, |_, event: &pica_ui::EditorEvent, _| {
                 if let pica_ui::EditorEvent::LinkActivated { destination } = event {
                     eprintln!("link activated: {destination}");
@@ -201,9 +202,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             view
         });
         match opened {
-            Ok(window) => {
+            Ok((window, view)) => {
                 if std::env::var_os("PICA_TRACE").is_some() {
-                    trace_frames(window, cx);
+                    trace_frames(window, view, cx);
                 }
             }
             Err(error) => {

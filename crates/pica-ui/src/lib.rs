@@ -9,6 +9,7 @@
 //! `pica-editor` and `pica-markdown`; nothing here parses Markdown.
 
 pub mod canvas;
+pub mod components;
 pub mod editor;
 pub mod findbar;
 pub mod highlight;

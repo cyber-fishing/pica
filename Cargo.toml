@@ -21,7 +21,11 @@ pica-settings = { path = "crates/pica-settings" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# GPUI is the gpui-pre snapshot that GPUI Kit 0.11 pins exactly; gpui-kit brings
+# the matching platform backends, gpui-component and the Lucide icon assets. The
+# two pins move together (docs/adr/0001-ui-component-layer.zh-CN.md).
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui-kit = { version = "=0.11.0" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }

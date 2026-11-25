@@ -74,7 +74,7 @@ impl Render for WorkbenchView {
             .flex_col()
             .bg(theme.editor_background)
             .text_color(theme.text)
-            .font_family(theme.body_font.clone())
+            .font_family(theme.ui_font.clone())
             .child(body)
     }
 }

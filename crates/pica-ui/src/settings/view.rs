@@ -90,8 +90,9 @@ impl SettingsPanel {
     }
 
     /// Focuses the first setting field.
-    pub fn focus(&self, window: &mut Window, cx: &App) {
-        self.font_size.read(cx).focus(window);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.font_size
+            .update(cx, |field, cx| field.focus(window, cx));
     }
 
     /// The draft's selected theme.

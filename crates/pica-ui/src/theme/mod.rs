@@ -1,7 +1,10 @@
 //! The two-layer theme: a raw [`Palette`] and semantic [`Theme`] tokens.
 //!
 //! No colour or size literal exists outside this module; the canvas reads only
-//! tokens. All lengths are logical pixels.
+//! tokens. All lengths are logical pixels. The derivation runs one way:
+//! `Palette → Theme → ShellTheme`, and the component layer's theme is in turn
+//! derived from the installed [`Theme`] (see [`crate::components`]); nothing
+//! ever writes back.
 
 mod palette;
 mod shell;
@@ -12,6 +15,22 @@ use gpui::{App, FontWeight, Global, Hsla, SharedString};
 use pica_editor::TokenClass;
 
 pub use palette::Palette;
+
+/// GPUI's name for the platform's interface font.
+const SYSTEM_UI_FONT: &str = ".SystemUIFont";
+
+/// The monospace family each platform ships. A family that is not installed
+/// falls back through the text system rather than failing to shape.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_MONO_FONT: &str = "Menlo";
+/// The monospace family each platform ships. A family that is not installed
+/// falls back through the text system rather than failing to shape.
+#[cfg(target_os = "windows")]
+pub const DEFAULT_MONO_FONT: &str = "Consolas";
+/// The monospace family each platform ships. A family that is not installed
+/// falls back through the text system rather than failing to shape.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const DEFAULT_MONO_FONT: &str = "DejaVu Sans Mono";
 pub use shell::ShellTheme;
 pub use syntax::SyntaxTheme;
 
@@ -58,7 +77,9 @@ pub struct Theme {
     pub heading_scale: [f32; 6],
     /// The body font family.
     pub body_font: SharedString,
-    /// The monospace font family.
+    /// The font family of chrome: sidebar, tabs, dialogs, menus.
+    pub ui_font: SharedString,
+    /// The monospace font family, with a per-platform default.
     pub mono_font: SharedString,
     /// The base font size.
     pub base_font_size: f32,
@@ -138,8 +159,9 @@ impl Theme {
             callout_warning: palette.amber,
             callout_danger: palette.red,
             heading_scale: [2.0, 1.6, 1.35, 1.2, 1.1, 1.0],
-            body_font: SharedString::from(".SystemUIFont"),
-            mono_font: SharedString::from("Menlo"),
+            body_font: SharedString::from(SYSTEM_UI_FONT),
+            ui_font: SharedString::from(SYSTEM_UI_FONT),
+            mono_font: SharedString::from(DEFAULT_MONO_FONT),
             base_font_size: 16.0,
             line_height_ratio: 1.6,
             letter_spacing: 0.0,
@@ -182,10 +204,18 @@ impl Theme {
         Self::from_palette(&Palette::dark())
     }
 
+    /// Whether this theme is drawn for a dark appearance.
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        self.shell.dark
+    }
+
     /// Installs the theme as the global one and gives it a fresh epoch, so
-    /// every cached layout made under the previous theme is dropped.
+    /// every cached layout made under the previous theme is dropped. The
+    /// component layer, when initialised, is re-derived from it.
     pub fn install(mut self, cx: &mut App) {
         self.epoch = cx.try_global::<Self>().map_or(1, |old| old.epoch + 1);
+        crate::components::sync_theme(&self, cx);
         cx.set_global(self);
     }
 

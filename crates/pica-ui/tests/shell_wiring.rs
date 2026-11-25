@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, OperatingSystem, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, SelectionSet, TextSource};
 use pica_ui::sidebar::SidebarPanel;
 use pica_ui::sidebar::search::DEBOUNCE;
@@ -389,7 +389,7 @@ fn no_chord_is_claimed_twice(cx: &mut TestAppContext) {
                 let chord: Vec<String> = binding
                     .keystrokes()
                     .iter()
-                    .map(|keystroke| keystroke.inner().unparse())
+                    .map(|keystroke| keystroke.inner().unparse(OperatingSystem::Mac))
                     .collect();
                 (chord.join(" "), binding.predicate().is_none())
             })
