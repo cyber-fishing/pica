@@ -109,6 +109,14 @@ pub struct ShellTheme {
     pub focus_ring_width: f32,
     /// Width of a dialog.
     pub dialog_width: f32,
+    /// Width of the activity bar at the window's left edge.
+    pub activity_bar_width: f32,
+    /// Size of an activity bar icon.
+    pub activity_icon_size: f32,
+    /// Size of an icon in a list row or header.
+    pub icon_size: f32,
+    /// Height of a count badge.
+    pub badge_height: f32,
 }
 
 impl ShellTheme {
@@ -162,6 +170,10 @@ impl ShellTheme {
             shadow_offset_y: 8.0,
             focus_ring_width: 2.0,
             dialog_width: 420.0,
+            activity_bar_width: 44.0,
+            activity_icon_size: 18.0,
+            icon_size: 14.0,
+            badge_height: 16.0,
         }
     }
 

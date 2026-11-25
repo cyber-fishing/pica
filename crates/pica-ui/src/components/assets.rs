@@ -5,7 +5,12 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [FilePlus, FolderPlus, Pencil, Trash, ListTree]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        FilePlus, FolderPlus, Pencil, Trash, ListTree, Files, Bot, TextSearch, Columns2
+    ]
+);
 
 /// Serves every [`Icon`](super::Icon): the extra glyphs first, then the
 /// library's default set, which its own components also draw from.

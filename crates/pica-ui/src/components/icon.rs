@@ -66,6 +66,20 @@ pub enum Icon {
     ExternalLink,
     /// Circling arrows: refresh.
     Refresh,
+    /// Two stacked documents: a collection of files.
+    Files,
+    /// A robot head: an AI agent.
+    Bot,
+    /// A magnifier over lines of text: search in text.
+    TextSearch,
+    /// An inbox tray: nothing waiting.
+    Inbox,
+    /// A box split into two columns: split side by side.
+    Columns,
+    /// A left panel with an arrow pointing in: collapse the sidebar.
+    PanelLeftClose,
+    /// A left panel with an arrow pointing out: expand the sidebar.
+    PanelLeftOpen,
 }
 
 impl Icon {
@@ -100,6 +114,13 @@ impl Icon {
         Self::Sidebar,
         Self::ExternalLink,
         Self::Refresh,
+        Self::Files,
+        Self::Bot,
+        Self::TextSearch,
+        Self::Inbox,
+        Self::Columns,
+        Self::PanelLeftClose,
+        Self::PanelLeftOpen,
     ];
 
     pub(super) fn name(self) -> IconName {
@@ -133,6 +154,13 @@ impl Icon {
             Self::Sidebar => IconName::PanelLeft,
             Self::ExternalLink => IconName::ExternalLink,
             Self::Refresh => IconName::RefreshCw,
+            Self::Files => IconName::Files,
+            Self::Bot => IconName::Bot,
+            Self::TextSearch => IconName::TextSearch,
+            Self::Inbox => IconName::Inbox,
+            Self::Columns => IconName::Columns2,
+            Self::PanelLeftClose => IconName::PanelLeftClose,
+            Self::PanelLeftOpen => IconName::PanelLeftOpen,
         }
     }
 

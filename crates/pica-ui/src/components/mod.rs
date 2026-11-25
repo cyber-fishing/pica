@@ -1,5 +1,6 @@
 //! Pica's chrome component layer: buttons, icons, dialogs, menus, tooltips,
-//! fields, toggles, selects and toasts.
+//! fields, toggles, selects, toasts, and the shared list rows, badges,
+//! section headers, empty states and activity bar the panels are built from.
 //!
 //! The controls are built on `gpui-component` (pulled in through `gpui-kit`,
 //! see `docs/adr/0001-ui-component-layer.zh-CN.md`), but this module is the
@@ -23,6 +24,7 @@ mod dialog;
 mod icon;
 mod input;
 mod menu;
+mod primitives;
 mod select;
 mod strings;
 mod theme;
@@ -38,6 +40,7 @@ pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_
 pub use icon::{Icon, IconElement};
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
+pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
 pub use select::{Select, SelectEvent};
 pub use strings::UiStrings;
 pub use theme::sync_theme;
