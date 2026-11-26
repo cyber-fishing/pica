@@ -372,17 +372,6 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// The directory the toolbar creates in: the selected directory, the
-    /// selected file's parent, or the root when nothing is selected (#33).
-    #[must_use]
-    pub fn selected_directory(&self) -> Option<WorkspacePath> {
-        let selected = self.selected.as_ref()?;
-        match self.selected_kind {
-            Some(EntryKind::Directory) => Some(selected.clone()),
-            _ => selected.parent(),
-        }
-    }
-
     /// Opens the context menu on blank space: creation happens at the root
     /// and no row is selected (#33).
     pub fn open_root_context_menu(&mut self, cx: &mut Context<Self>) {
@@ -977,25 +966,6 @@ impl Render for FilesPanel {
             .gap(px(shell.gap))
             .border_b_1()
             .border_color(shell.border)
-            .child(
-                icon_button(
-                    "new-markdown-file",
-                    Icon::FilePlus,
-                    i18n::tr("files.new_file"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let directory = this.selected_directory();
-                    this.start_create(CreateKind::MarkdownFile, directory, window, cx);
-                })),
-            )
-            .child(
-                icon_button("new-folder", Icon::FolderPlus, i18n::tr("files.new_folder")).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        let directory = this.selected_directory();
-                        this.start_create(CreateKind::Directory, directory, window, cx);
-                    }),
-                ),
-            )
             .child(
                 icon_button(
                     "files-collapse-all",

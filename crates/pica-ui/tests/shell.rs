@@ -1446,60 +1446,15 @@ fn rename_still_submits_after_a_create_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn toolbar_creation_uses_the_selected_entry_or_the_root(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    let files = files_panel(&fx, cx);
-    focus_files(&files, cx);
-
-    // No selection: the toolbar targets the workspace root.
-    cx.update(|window, cx| window.click("new-folder", cx));
-    settle_ui(cx);
-    assert_eq!(creating(&files, cx), Some((CreateKind::Directory, None)));
-    cx.update(|window, cx| window.press("escape", cx));
-    settle_ui(cx);
-    assert!(!has_dialog(cx), "the root dialog closed");
-    assert!(creating(&files, cx).is_none());
-
-    // A selected nested directory is itself the target.
-    std::fs::create_dir(fx.dir.path().join("notes/deep")).expect("nested directory");
-    files.update(cx, |files, cx| files.refresh(cx));
-    click_file(&fx, cx, "notes");
-    click_file(&fx, cx, "deep");
-    cx.update(|window, cx| window.click("new-folder", cx));
-    settle_ui(cx);
-    assert_eq!(
-        creating(&files, cx),
-        Some((CreateKind::Directory, Some("notes/deep".to_owned())))
-    );
-    cx.update(|window, cx| window.press("escape", cx));
-    settle_ui(cx);
-
-    // A selected file targets its parent. Opening it focuses the editor, but
-    // cancelling the dialog still returns focus to the file tree.
-    click_file(&fx, cx, "b.md");
-    assert!(!files_focused(&files, cx));
-    cx.update(|window, cx| window.click("new-markdown-file", cx));
-    settle_ui(cx);
-    assert_eq!(
-        creating(&files, cx),
-        Some((CreateKind::MarkdownFile, Some("notes".to_owned())))
-    );
-    cx.update(|window, cx| window.press("escape", cx));
-    settle_ui(cx);
-    assert!(!has_dialog(cx));
-    assert!(creating(&files, cx).is_none());
-    assert!(files_focused(&files, cx));
-}
-
-#[gpui::test]
 fn clicking_the_dialog_backdrop_discards_the_name_and_restores_focus(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     let before = names(&fx, cx);
     let files = files_panel(&fx, cx);
     focus_files(&files, cx);
-    cx.update(|window, cx| window.click("new-folder", cx));
+    files.update_in(cx, |files, window, cx| {
+        files.start_create(CreateKind::Directory, None, window, cx);
+    });
     settle_ui(cx);
     set_entry_name(&files, cx, "discarded");
 
