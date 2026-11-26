@@ -24,8 +24,20 @@ fn edit_call(expected_revision: u64) -> String {
 }
 
 /// Runs the binary with `lines` on stdin; returns the exit code and stdout lines.
+/// The IPC endpoint is private to the call, so a desktop app running on the
+/// test machine never turns these headless tests into Live-Attached ones.
 fn session(args: &[&str], lines: &[String]) -> (Option<i32>, Vec<Value>, String) {
+    let ipc = tempfile::tempdir().unwrap();
+    session_with_ipc(ipc.path(), args, lines)
+}
+
+fn session_with_ipc(
+    ipc: &std::path::Path,
+    args: &[&str],
+    lines: &[String],
+) -> (Option<i32>, Vec<Value>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pica"))
+        .env("PICA_IPC_DIR", ipc)
         .arg("mcp")
         .args(args)
         .stdin(Stdio::piped())
@@ -130,4 +142,34 @@ fn a_missing_workspace_is_a_usage_error_with_clean_stdout() {
     assert_eq!(code, Some(2));
     assert!(replies.is_empty());
     assert_eq!(stderr.lines().count(), 1);
+}
+
+/// A socket file left by a desktop app that died without cleanup must not
+/// block auto-detected serving; an explicit `--live` still reports it.
+#[cfg(unix)]
+#[test]
+fn a_stale_desktop_socket_falls_back_to_headless_unless_live_is_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "# Hi\n").unwrap();
+    let ipc = tempfile::tempdir().unwrap();
+    // Bind and drop: the file stays, nobody listens.
+    drop(std::os::unix::net::UnixListener::bind(ipc.path().join("desktop.sock")).unwrap());
+    assert!(ipc.path().join("desktop.sock").exists());
+    let workspace = dir.path().to_str().unwrap();
+    let lines = [
+        INIT.to_owned(),
+        call(2, "doc_read", &json!({"path":"a.md"})),
+    ];
+
+    let (code, replies, stderr) = session_with_ipc(ipc.path(), &["--workspace", workspace], &lines);
+    assert_eq!(code, Some(0), "{stderr}");
+    let text: Value =
+        serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["text"], "# Hi\n");
+
+    let (code, replies, stderr) =
+        session_with_ipc(ipc.path(), &["--workspace", workspace, "--live"], &lines);
+    assert_ne!(code, Some(0));
+    assert!(replies.is_empty());
+    assert!(stderr.contains("Live MCP IPC"), "{stderr}");
 }

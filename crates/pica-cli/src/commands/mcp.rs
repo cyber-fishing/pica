@@ -36,9 +36,17 @@ pub fn run(
         if args.live || endpoint.socket_path().exists() {
             let workspace = std::fs::canonicalize(&args.workspace)
                 .map_err(|source| CliError::io("resolving the Live MCP workspace", source))?;
-            let client = pica_ipc::IpcClient::connect_workspace(&endpoint, workspace)?;
-            client.use_long_request_timeout()?;
-            return serve_live(client, input, output);
+            match pica_ipc::IpcClient::connect_workspace(&endpoint, workspace) {
+                Ok(client) => {
+                    client.use_long_request_timeout()?;
+                    return serve_live(client, input, output);
+                }
+                // Auto-detection only: a socket left behind by a desktop app
+                // that died without cleanup means no app is running, so serve
+                // headless. An explicit `--live` still reports the failure.
+                Err(error) if !args.live && is_stale_socket(&error) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     #[cfg(not(unix))]
@@ -99,6 +107,17 @@ fn serve_live(
             },
         }
     }
+}
+
+/// Whether connecting failed because nobody listens on the socket file.
+#[cfg(unix)]
+fn is_stale_socket(error: &pica_ipc::IpcError) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error,
+        pica_ipc::IpcError::Io(io)
+            if matches!(io.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound)
+    )
 }
 
 #[cfg(unix)]
