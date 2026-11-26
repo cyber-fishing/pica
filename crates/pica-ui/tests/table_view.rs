@@ -387,7 +387,7 @@ fn active_cells_escape_pipes_enter_and_pasted_newlines(cx: &mut TestAppContext) 
     cx.simulate_input("|");
     cx.simulate_keystrokes("enter");
     cx.write_to_clipboard(ClipboardItem::new_string("中|文\r\n下一行🙂".to_owned()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     let edited = fx.model.read_with(cx, |model, _| {
         model
             .document(fx.doc)
@@ -400,7 +400,7 @@ fn active_cells_escape_pipes_enter_and_pasted_newlines(cx: &mut TestAppContext) 
     );
     assert_eq!(edited.bytes().filter(|&byte| byte == b'\r').count(), 3);
     assert!((block_height(&fx, cx, 0) - grid_height(2)).abs() < 1.0);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     let undone = fx.model.read_with(cx, |model, _| {
         model
             .document(fx.doc)
@@ -426,7 +426,7 @@ fn table_row_operations_commit_once_and_undo_exactly(cx: &mut TestAppContext) {
             .expect("document")
     });
     assert!(inserted.contains("| | | |\n"));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     let undone = fx.model.read_with(cx, |model, _| {
         model
             .document(fx.doc)
@@ -477,7 +477,7 @@ fn deleting_a_visible_escaped_pipe_keeps_the_table(cx: &mut TestAppContext) {
             (block_height(&fx, cx, 0) - grid_height(2)).abs() < 1.0,
             "{cjk} {key}: still a two-row grid"
         );
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(text(&fx, cx), original, "{cjk} {key}: one undo");
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
@@ -521,8 +521,8 @@ fn clicking_missing_cells_of_a_short_row_enters_each_of_them(cx: &mut TestAppCon
             typed.contains("| 1 |"),
             "typing went into the new cell: {typed:?}"
         );
-        cx.simulate_keystrokes("cmd-z");
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes("secondary-z");
+        cx.simulate_keystrokes("secondary-z");
         assert_eq!(text(&fx, cx), original, "column {column}: undone");
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();

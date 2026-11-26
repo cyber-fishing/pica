@@ -28,15 +28,23 @@ const KEY_CONTEXT: &str = "PicaPdf";
 
 /// Binds keyboard scrolling only while a PDF has focus.
 pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings_for(crate::keymap::CURRENT_PLATFORM));
+}
+
+/// The PDF scrolling bindings for one platform (#37).
+#[must_use]
+pub fn bindings_for(platform: crate::keymap::ShortcutPlatform) -> Vec<KeyBinding> {
     let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
+    let mac = platform == crate::keymap::ShortcutPlatform::Mac;
+    let p = move |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
+    vec![
         KeyBinding::new("pageup", PageUp, context),
         KeyBinding::new("pagedown", PageDown, context),
         KeyBinding::new("home", MoveDocStart, context),
         KeyBinding::new("end", MoveDocEnd, context),
-        KeyBinding::new("cmd-up", MoveDocStart, context),
-        KeyBinding::new("cmd-down", MoveDocEnd, context),
-    ]);
+        KeyBinding::new(p("cmd-up", "ctrl-home"), MoveDocStart, context),
+        KeyBinding::new(p("cmd-down", "ctrl-end"), MoveDocEnd, context),
+    ]
 }
 
 /// Changes the surrounding workbench may need to reflect in its status bar.

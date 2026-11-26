@@ -93,8 +93,8 @@ activity:
     en: "Outline"
     zh-CN: "大纲"
   search:
-    en: "Search (Cmd+Shift+F)"
-    zh-CN: "搜索 (Cmd+Shift+F)"
+    en: "Search (%{mod}+Shift+F)"
+    zh-CN: "搜索 (%{mod}+Shift+F)"
   agent:
     en: "Agent Review"
     zh-CN: "Agent 审阅"
@@ -389,14 +389,14 @@ status:
     en: "Source"
     zh-CN: "源码"
   toggle_sidebar:
-    en: "Toggle Sidebar (Cmd+Shift+B)"
-    zh-CN: "切换侧栏 (Cmd+Shift+B)"
+    en: "Toggle Sidebar (%{mod}+Shift+B)"
+    zh-CN: "切换侧栏 (%{mod}+Shift+B)"
   projection_live:
-    en: "Live Preview — Switch to Source (Cmd+/)"
-    zh-CN: "实时预览 — 切换到源码 (Cmd+/)"
+    en: "Live Preview — Switch to Source (%{mod}+/)"
+    zh-CN: "实时预览 — 切换到源码 (%{mod}+/)"
   projection_source:
-    en: "Source — Switch to Live Preview (Cmd+/)"
-    zh-CN: "源码 — 切换到实时预览 (Cmd+/)"
+    en: "Source — Switch to Live Preview (%{mod}+/)"
+    zh-CN: "源码 — 切换到实时预览 (%{mod}+/)"
 
 pdf:
   loading:
@@ -446,20 +446,20 @@ shell:
     en: "Split"
     zh-CN: "分屏"
   split_tooltip:
-    en: "Split Editor Right (Cmd+\\)"
-    zh-CN: "向右分屏 (Cmd+\\)"
+    en: "Split Editor Right (%{mod}+\\)"
+    zh-CN: "向右分屏 (%{mod}+\\)"
   close_pane:
-    en: "Close Editor Pane (Cmd+Shift+W)"
-    zh-CN: "关闭编辑器窗格 (Cmd+Shift+W)"
+    en: "Close Editor Pane (%{mod}+Shift+W)"
+    zh-CN: "关闭编辑器窗格 (%{mod}+Shift+W)"
   close_tab:
-    en: "Close Tab (Cmd+W)"
-    zh-CN: "关闭标签页 (Cmd+W)"
+    en: "Close Tab (%{mod}+W)"
+    zh-CN: "关闭标签页 (%{mod}+W)"
   tab_overflow:
     en: "Open Tabs"
     zh-CN: "打开的标签页"
   settings_tooltip:
-    en: "Settings (Cmd+,)"
-    zh-CN: "设置 (Cmd+,)"
+    en: "Settings (%{mod}+,)"
+    zh-CN: "设置 (%{mod}+,)"
   layout_save_failed:
     en: "Cannot save layout: %{error}"
     zh-CN: "无法保存布局：%{error}"

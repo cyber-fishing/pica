@@ -20,6 +20,43 @@ use pica_buffer::{BufferOffset, Selection};
 use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel, bind_keys};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
+/// Navigation keystrokes differ between macOS and the other platforms (#37).
+const DOC_START: &str = if cfg!(target_os = "macos") {
+    "cmd-up"
+} else {
+    "ctrl-home"
+};
+const DOC_END: &str = if cfg!(target_os = "macos") {
+    "cmd-down"
+} else {
+    "ctrl-end"
+};
+const LINE_START: &str = if cfg!(target_os = "macos") {
+    "cmd-left"
+} else {
+    "home"
+};
+const LINE_END: &str = if cfg!(target_os = "macos") {
+    "cmd-right"
+} else {
+    "end"
+};
+const WORD_RIGHT: &str = if cfg!(target_os = "macos") {
+    "alt-right"
+} else {
+    "ctrl-right"
+};
+const WORD_LEFT: &str = if cfg!(target_os = "macos") {
+    "alt-left"
+} else {
+    "ctrl-left"
+};
+const SELECT_WORD_RIGHT: &str = if cfg!(target_os = "macos") {
+    "alt-shift-right"
+} else {
+    "ctrl-shift-right"
+};
+
 struct Root(Entity<EditorView>);
 
 impl Render for Root {
@@ -133,9 +170,9 @@ fn an_ime_session_is_one_undo_step_and_never_auto_pairs(cx: &mut TestAppContext)
         .view
         .update_in(cx, |view, window, cx| view.marked_text_range(window, cx));
     assert_eq!(marked, None);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&fx, cx), "x", "the whole composition was one step");
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(text(&fx, cx), "x你");
 }
 
@@ -179,29 +216,29 @@ fn horizontal_motion_and_selection_keys(cx: &mut TestAppContext) {
     assert_eq!(selection(&fx, cx).head, off(2));
     cx.simulate_keystrokes("left");
     assert_eq!(selection(&fx, cx).head, off(1));
-    cx.simulate_keystrokes("alt-right");
+    cx.simulate_keystrokes(WORD_RIGHT);
     assert_eq!(selection(&fx, cx).head, off(5));
-    cx.simulate_keystrokes("alt-right");
+    cx.simulate_keystrokes(WORD_RIGHT);
     assert_eq!(selection(&fx, cx).head, off(9));
-    cx.simulate_keystrokes("alt-left");
+    cx.simulate_keystrokes(WORD_LEFT);
     assert_eq!(selection(&fx, cx).head, off(6));
-    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_keystrokes(LINE_END);
     assert_eq!(selection(&fx, cx).head, off(15));
-    cx.simulate_keystrokes("cmd-left");
+    cx.simulate_keystrokes(LINE_START);
     assert_eq!(selection(&fx, cx).head, off(0));
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes(DOC_END);
     assert_eq!(
         selection(&fx, cx).head,
         off("hello big world\nsecond line\n".len())
     );
-    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_keystrokes(DOC_START);
     assert_eq!(selection(&fx, cx).head, off(0));
 
     cx.simulate_keystrokes("shift-right shift-right shift-right");
     assert_eq!(selection(&fx, cx), Selection::new(off(0), off(3)));
     cx.simulate_keystrokes("shift-left");
     assert_eq!(selection(&fx, cx), Selection::new(off(0), off(2)));
-    cx.simulate_keystrokes("alt-shift-right");
+    cx.simulate_keystrokes(SELECT_WORD_RIGHT);
     assert_eq!(selection(&fx, cx), Selection::new(off(0), off(5)));
     cx.simulate_keystrokes("right");
     assert_eq!(
@@ -209,7 +246,7 @@ fn horizontal_motion_and_selection_keys(cx: &mut TestAppContext) {
         Selection::caret(off(5)),
         "collapses to the end"
     );
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     let all = selection(&fx, cx);
     assert_eq!(
         (all.start(), all.end()),
@@ -276,10 +313,10 @@ fn page_keys_move_by_a_screen(cx: &mut TestAppContext) {
 #[gpui::test]
 fn backspace_removes_whole_clusters(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "a👨\u{200d}👩\u{200d}👧");
-    cx.simulate_keystrokes("cmd-down backspace");
+    cx.simulate_keystrokes(&format!("{DOC_END} backspace"));
     assert_eq!(text(&fx, cx), "a");
     let (fx, cx) = fixture(cx, "ae\u{301}");
-    cx.simulate_keystrokes("cmd-down backspace");
+    cx.simulate_keystrokes(&format!("{DOC_END} backspace"));
     assert_eq!(text(&fx, cx), "a");
     cx.simulate_keystrokes("home delete");
     assert_eq!(text(&fx, cx), "");
@@ -288,7 +325,7 @@ fn backspace_removes_whole_clusters(cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_and_tab_work_in_lists(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "- item");
-    cx.simulate_keystrokes("cmd-down enter");
+    cx.simulate_keystrokes(&format!("{DOC_END} enter"));
     assert_eq!(text(&fx, cx), "- item\n- ");
     cx.simulate_input("b");
     cx.simulate_keystrokes("tab");
@@ -308,13 +345,13 @@ fn tab_outside_a_list_types_a_tab(cx: &mut TestAppContext) {
 fn format_shortcuts_round_trip(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "a word b\n");
     set_selection(&fx, cx, 2, 6);
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     assert_eq!(text(&fx, cx), "a **word** b\n");
-    cx.simulate_keystrokes("cmd-b");
+    cx.simulate_keystrokes("secondary-b");
     assert_eq!(text(&fx, cx), "a word b\n");
-    cx.simulate_keystrokes("cmd-alt-2");
+    cx.simulate_keystrokes("secondary-alt-2");
     assert_eq!(text(&fx, cx), "## a word b\n");
-    cx.simulate_keystrokes("cmd-alt-0");
+    cx.simulate_keystrokes("secondary-alt-0");
     assert_eq!(text(&fx, cx), "a word b\n");
 }
 
@@ -323,29 +360,29 @@ fn undo_and_redo(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "");
     cx.simulate_input("abc");
     assert_eq!(text(&fx, cx), "abc");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&fx, cx), "");
     assert_eq!(selection(&fx, cx).head, off(0));
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(text(&fx, cx), "abc");
 }
 
 #[gpui::test]
 fn copy_cut_and_paste_round_trip_cjk(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "你好，世界 😀");
-    cx.simulate_keystrokes("cmd-a cmd-c");
+    cx.simulate_keystrokes("secondary-a secondary-c");
     assert_eq!(
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
         Some("你好，世界 😀")
     );
-    cx.simulate_keystrokes("cmd-x");
+    cx.simulate_keystrokes("secondary-x");
     assert_eq!(text(&fx, cx), "");
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     assert_eq!(text(&fx, cx), "你好，世界 😀");
     cx.write_to_clipboard(ClipboardItem::new_string("再见".to_owned()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     assert_eq!(text(&fx, cx), "你好，世界 😀再见");
 }
 
@@ -524,7 +561,7 @@ fn scrollbar_clicks_and_drags_navigate_without_changing_the_selection(cx: &mut T
 fn reveal_keeps_the_caret_in_view_after_typing_at_the_end(cx: &mut TestAppContext) {
     let source: String = (0..300).map(|i| format!("paragraph {i}\n\n")).collect();
     let (fx, cx) = fixture(cx, &source);
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes(DOC_END);
     cx.simulate_input("z");
     let stats = fx.view.read_with(cx, |view, _| view.stats());
     assert!(stats.scroll_top > 1000.0, "{stats:?}");
@@ -538,7 +575,7 @@ fn reveal_keeps_the_caret_in_view_after_typing_at_the_end(cx: &mut TestAppContex
         "{bounds:?}"
     );
     // Moving back to the top scrolls back.
-    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_keystrokes(DOC_START);
     let stats = fx.view.read_with(cx, |view, _| view.stats());
     assert_eq!(stats.scroll_top, 0.0, "{stats:?}");
 }
@@ -594,7 +631,7 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     let (a, mut cx_a) = open(cx);
     let (b, mut cx_b) = open(cx);
     cx_b.focus(&b);
-    cx_b.simulate_keystrokes("cmd-down");
+    cx_b.simulate_keystrokes(DOC_END);
     let tail = b.read_with(&cx_b, |view, cx| view.selections(cx).primary().head);
     assert_eq!(tail, off("one\n\ntwo\n".len()));
 

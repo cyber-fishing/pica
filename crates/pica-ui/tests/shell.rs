@@ -19,6 +19,13 @@ use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
 use pica_ui::{Theme, ThemeChoice, WorkbenchView};
 use pica_workspace::DocumentId;
 
+/// Navigation keystrokes differ between macOS and the other platforms (#37).
+const DOC_END: &str = if cfg!(target_os = "macos") {
+    "cmd-down"
+} else {
+    "ctrl-end"
+};
+
 struct Fixture {
     dir: tempfile::TempDir,
     view: Entity<WorkbenchView>,
@@ -383,7 +390,7 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
     );
     assert!(dirty(&fx, cx, doc));
 
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), source);
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
@@ -452,7 +459,7 @@ fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestA
         "an explicit fix does not save or rewrite other bytes"
     );
 
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), source);
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), count);
@@ -896,7 +903,7 @@ fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
         .read_with(cx, |v, _| v.problems().cloned())
         .expect("problems");
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes(DOC_END);
     cx.run_until_parked();
     let initial = fx.view.read_with(cx, |v, cx| {
         v.active_editor()
@@ -1812,7 +1819,7 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
         "tab and status path both expose the new name"
     );
 
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert!(!dirty(&fx, cx, doc));
     assert_eq!(

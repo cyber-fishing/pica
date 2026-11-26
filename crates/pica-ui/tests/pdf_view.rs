@@ -214,10 +214,10 @@ fn note_links_split_reuse_jump_and_insert_the_current_page(cx: &mut TestAppConte
 
     fx.view
         .update_in(cx, |view, window, cx| view.focus_pane(1, window, cx));
-    cx.simulate_keystrokes("cmd-alt-l");
+    cx.simulate_keystrokes("secondary-alt-l");
     cx.run_until_parked();
     assert!(text(&fx, cx, note).contains("../slides/%E8%AF%BE%E4%BB%B6%20%F0%9F%99%82.pdf#page=3"));
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(text(&fx, cx, note), "# 笔记\n\n");
 }

@@ -135,6 +135,7 @@ pub fn language_from_value(value: &str) -> Option<Language> {
 
 /// The localised text for `key`, with `args` substituted into `%{name}`
 /// placeholders. A key missing from the locale file falls back to `fallback`.
+/// `%{mod}` always expands to the platform's primary modifier label (#37).
 #[must_use]
 pub fn text(key: &str, args: &[(String, String)], fallback: &str) -> SharedString {
     let template = t!(key).to_string();
@@ -145,15 +146,20 @@ pub fn text(key: &str, args: &[(String, String)], fallback: &str) -> SharedStrin
 }
 
 /// The localised text for a fixed key, for call sites that have no arguments.
+/// `%{mod}` expands to the platform's primary modifier label (#37).
 #[must_use]
 pub fn tr(key: &str) -> SharedString {
-    t!(key).to_string().into()
+    t!(key)
+        .to_string()
+        .replace("%{mod}", crate::keymap::PRIMARY_MODIFIER_LABEL)
+        .into()
 }
 
 pub(crate) fn fill(template: &str, args: &[(String, String)]) -> String {
     let patterns: Vec<&str> = args.iter().map(|(name, _)| name.as_str()).collect();
     let values: Vec<String> = args.iter().map(|(_, value)| value.clone()).collect();
     rust_i18n::replace_patterns(template, &patterns, &values)
+        .replace("%{mod}", crate::keymap::PRIMARY_MODIFIER_LABEL)
 }
 
 fn arg<'a>(args: &'a [(String, String)], name: &str) -> Option<&'a str> {

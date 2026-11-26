@@ -16,6 +16,13 @@ use pica_ui::sidebar::search::DEBOUNCE;
 use pica_ui::{EditorEvent, EditorView, Theme, WorkbenchView, WorkspaceModel};
 use pica_workspace::DocumentId;
 
+/// Navigation keystrokes differ between macOS and the other platforms (#37).
+const DOC_END: &str = if cfg!(target_os = "macos") {
+    "cmd-down"
+} else {
+    "ctrl-end"
+};
+
 const WINDOW_HEIGHT: f32 = 700.0;
 
 struct Fixture {
@@ -137,7 +144,7 @@ fn emit_link(fx: &Fixture, cx: &mut VisualTestContext, destination: &str) {
 fn typing_in_the_editor_changes_the_document_and_the_status_bar(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let doc = open(&fx, cx, "a.md");
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes(DOC_END);
     cx.simulate_input("世x");
     assert!(text(&fx, cx, doc).ends_with(
         "## Beta
@@ -156,7 +163,7 @@ fn typing_in_the_editor_changes_the_document_and_the_status_bar(cx: &mut TestApp
         cx.window_title().as_deref(),
         Some("• a.md — ".to_owned() + &folder_name(&fx) + " — Pica").as_deref()
     );
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&fx, cx, doc), "# Alpha\n\nHello 世界\n\n## Beta\n");
 }
 
@@ -176,7 +183,7 @@ fn cmd_s_saves_what_was_typed(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let doc = open(&fx, cx, "a.md");
     cx.simulate_input("new ");
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert!(!model(&fx, cx).read_with(cx, |m, _| m.document(doc).is_some_and(|d| d.is_dirty())));
     let disk = std::fs::read_to_string(fx.dir.path().join("a.md")).expect("read");
@@ -365,7 +372,7 @@ fn an_external_edit_never_replaces_unsaved_work(cx: &mut TestAppContext) {
     assert_eq!(active(&fx, cx), a);
     assert!(text(&fx, cx, a).starts_with("mine # Alpha"));
     assert!(notice(&fx, cx).expect("notice").contains("changed on disk"));
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert_eq!(
         std::fs::read_to_string(fx.dir.path().join("a.md")).expect("read"),
@@ -389,36 +396,43 @@ fn the_files_panel_refreshes_when_the_window_is_activated(cx: &mut TestAppContex
     assert!(names.contains(&"fresh.md".to_owned()), "{names:?}");
 }
 
-#[gpui::test]
-fn no_chord_is_claimed_twice(cx: &mut TestAppContext) {
-    cx.update(pica_ui::keymap::install);
-    let claimed: Vec<(String, bool)> = cx.update(|cx| {
-        cx.key_bindings()
-            .borrow()
-            .bindings()
+#[test]
+fn no_chord_is_claimed_twice() {
+    for platform in [
+        pica_ui::keymap::ShortcutPlatform::Mac,
+        pica_ui::keymap::ShortcutPlatform::Other,
+    ] {
+        let os = match platform {
+            pica_ui::keymap::ShortcutPlatform::Mac => OperatingSystem::Mac,
+            pica_ui::keymap::ShortcutPlatform::Other => OperatingSystem::Linux,
+        };
+        let claimed: Vec<(String, bool)> = pica_ui::keymap::all_bindings_for(platform)
+            .iter()
             .map(|binding| {
                 let chord: Vec<String> = binding
                     .keystrokes()
                     .iter()
-                    .map(|keystroke| keystroke.inner().unparse(OperatingSystem::Mac))
+                    .map(|keystroke| keystroke.inner().unparse(os))
                     .collect();
                 (chord.join(" "), binding.predicate().is_none())
             })
-            .collect()
-    });
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for (chord, _) in &claimed {
-        *counts.entry(chord).or_default() += 1;
+            .collect();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for (chord, _) in &claimed {
+            *counts.entry(chord).or_default() += 1;
+        }
+        let clashes: Vec<&str> = claimed
+            .iter()
+            .filter(|(chord, global)| {
+                *global && counts.get(chord.as_str()).copied().unwrap_or(0) > 1
+            })
+            .map(|(chord, _)| chord.as_str())
+            .collect();
+        assert!(
+            clashes.is_empty(),
+            "workbench chords also bound elsewhere on {platform:?}: {clashes:?}"
+        );
     }
-    let clashes: Vec<&str> = claimed
-        .iter()
-        .filter(|(chord, global)| *global && counts.get(chord.as_str()).copied().unwrap_or(0) > 1)
-        .map(|(chord, _)| chord.as_str())
-        .collect();
-    assert!(
-        clashes.is_empty(),
-        "workbench chords also bound elsewhere: {clashes:?}"
-    );
 }
 
 #[gpui::test]
@@ -430,7 +444,7 @@ fn the_find_bar_answers_typed_keys_through_the_library_input(cx: &mut TestAppCon
     }
     std::fs::write(fx.dir.path().join("find.md"), note).expect("note");
     open(&fx, cx, "find.md");
-    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_keystrokes("secondary-f");
     cx.run_until_parked();
     assert!(fx.view.read_with(cx, |view, _| view.find_visible()));
     let find = fx

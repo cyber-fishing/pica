@@ -5,6 +5,7 @@ use pica_editor::commands::InlineFormat;
 
 use super::EditorView;
 use super::motion::Motion;
+use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
 
 /// The key context the bindings apply in; the view sets it on its root.
 pub const KEY_CONTEXT: &str = "PicaEditor";
@@ -69,61 +70,82 @@ mod defs {
 
 pub use defs::*;
 
-/// Binds the default macOS keys for the editor.
+/// Binds the platform's default keys for the editor.
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(bindings_for(CURRENT_PLATFORM));
+}
+
+/// The editor bindings for one platform (#37): the primary modifier is Cmd
+/// on macOS and Ctrl elsewhere; word motion uses Alt on macOS and Ctrl on
+/// the others, which use Home/End and Ctrl+Home/End instead of Cmd+arrows.
+#[must_use]
+pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let ctx = Some(KEY_CONTEXT);
-    cx.bind_keys([
+    let mac = platform == ShortcutPlatform::Mac;
+    let p = move |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
+    let mut bindings = vec![
         KeyBinding::new("left", MoveLeft, ctx),
         KeyBinding::new("right", MoveRight, ctx),
         KeyBinding::new("up", MoveUp, ctx),
         KeyBinding::new("down", MoveDown, ctx),
-        KeyBinding::new("alt-left", MoveWordLeft, ctx),
-        KeyBinding::new("alt-right", MoveWordRight, ctx),
-        KeyBinding::new("cmd-left", MoveLineStart, ctx),
-        KeyBinding::new("cmd-right", MoveLineEnd, ctx),
         KeyBinding::new("home", MoveLineStart, ctx),
         KeyBinding::new("end", MoveLineEnd, ctx),
-        KeyBinding::new("cmd-up", MoveDocStart, ctx),
-        KeyBinding::new("cmd-down", MoveDocEnd, ctx),
         KeyBinding::new("pageup", PageUp, ctx),
         KeyBinding::new("pagedown", PageDown, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, ctx),
-        KeyBinding::new("alt-shift-right", SelectWordRight, ctx),
-        KeyBinding::new("cmd-shift-left", SelectLineStart, ctx),
-        KeyBinding::new("cmd-shift-right", SelectLineEnd, ctx),
         KeyBinding::new("shift-home", SelectLineStart, ctx),
         KeyBinding::new("shift-end", SelectLineEnd, ctx),
-        KeyBinding::new("cmd-shift-up", SelectDocStart, ctx),
-        KeyBinding::new("cmd-shift-down", SelectDocEnd, ctx),
         KeyBinding::new("shift-pageup", SelectPageUp, ctx),
         KeyBinding::new("shift-pagedown", SelectPageDown, ctx),
-        KeyBinding::new("cmd-a", SelectAll, ctx),
+        KeyBinding::new(p("cmd-a", "ctrl-a"), SelectAll, ctx),
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", DeleteForward, ctx),
         KeyBinding::new("enter", Enter, ctx),
         KeyBinding::new("tab", Indent, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
-        KeyBinding::new("cmd-b", ToggleBold, ctx),
-        KeyBinding::new("cmd-i", ToggleItalic, ctx),
-        KeyBinding::new("cmd-e", ToggleCode, ctx),
-        KeyBinding::new("cmd-shift-x", ToggleStrikethrough, ctx),
-        KeyBinding::new("cmd-alt-0", Heading0, ctx),
-        KeyBinding::new("cmd-alt-1", Heading1, ctx),
-        KeyBinding::new("cmd-alt-2", Heading2, ctx),
-        KeyBinding::new("cmd-alt-3", Heading3, ctx),
-        KeyBinding::new("cmd-alt-4", Heading4, ctx),
-        KeyBinding::new("cmd-alt-5", Heading5, ctx),
-        KeyBinding::new("cmd-alt-6", Heading6, ctx),
-        KeyBinding::new("cmd-z", Undo, ctx),
-        KeyBinding::new("cmd-shift-z", Redo, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("cmd-x", Cut, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
-    ]);
+        KeyBinding::new(p("cmd-b", "ctrl-b"), ToggleBold, ctx),
+        KeyBinding::new(p("cmd-i", "ctrl-i"), ToggleItalic, ctx),
+        KeyBinding::new(p("cmd-e", "ctrl-e"), ToggleCode, ctx),
+        KeyBinding::new(p("cmd-shift-x", "ctrl-shift-x"), ToggleStrikethrough, ctx),
+        KeyBinding::new(p("cmd-alt-0", "ctrl-alt-0"), Heading0, ctx),
+        KeyBinding::new(p("cmd-alt-1", "ctrl-alt-1"), Heading1, ctx),
+        KeyBinding::new(p("cmd-alt-2", "ctrl-alt-2"), Heading2, ctx),
+        KeyBinding::new(p("cmd-alt-3", "ctrl-alt-3"), Heading3, ctx),
+        KeyBinding::new(p("cmd-alt-4", "ctrl-alt-4"), Heading4, ctx),
+        KeyBinding::new(p("cmd-alt-5", "ctrl-alt-5"), Heading5, ctx),
+        KeyBinding::new(p("cmd-alt-6", "ctrl-alt-6"), Heading6, ctx),
+        KeyBinding::new(p("cmd-z", "ctrl-z"), Undo, ctx),
+        KeyBinding::new(p("cmd-shift-z", "ctrl-shift-z"), Redo, ctx),
+        KeyBinding::new(p("cmd-c", "ctrl-c"), Copy, ctx),
+        KeyBinding::new(p("cmd-x", "ctrl-x"), Cut, ctx),
+        KeyBinding::new(p("cmd-v", "ctrl-v"), Paste, ctx),
+        KeyBinding::new(p("alt-left", "ctrl-left"), MoveWordLeft, ctx),
+        KeyBinding::new(p("alt-right", "ctrl-right"), MoveWordRight, ctx),
+        KeyBinding::new(p("alt-shift-left", "ctrl-shift-left"), SelectWordLeft, ctx),
+        KeyBinding::new(
+            p("alt-shift-right", "ctrl-shift-right"),
+            SelectWordRight,
+            ctx,
+        ),
+        KeyBinding::new(p("cmd-up", "ctrl-home"), MoveDocStart, ctx),
+        KeyBinding::new(p("cmd-down", "ctrl-end"), MoveDocEnd, ctx),
+        KeyBinding::new(p("cmd-shift-up", "ctrl-shift-home"), SelectDocStart, ctx),
+        KeyBinding::new(p("cmd-shift-down", "ctrl-shift-end"), SelectDocEnd, ctx),
+    ];
+    if mac {
+        bindings.extend([
+            KeyBinding::new("cmd-left", MoveLineStart, ctx),
+            KeyBinding::new("cmd-right", MoveLineEnd, ctx),
+            KeyBinding::new("cmd-shift-left", SelectLineStart, ctx),
+            KeyBinding::new("cmd-shift-right", SelectLineEnd, ctx),
+        ]);
+    } else {
+        bindings.extend([KeyBinding::new("ctrl-y", Redo, ctx)]);
+    }
+    bindings
 }
 
 type Handler = fn(&mut EditorView, &mut Window, &mut Context<EditorView>);
