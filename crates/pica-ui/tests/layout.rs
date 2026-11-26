@@ -38,6 +38,9 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
+        // Prompts are answered by their English labels: "follow the system"
+        // must not depend on this machine's language.
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(SettingsStore::load(&settings_path), cx);
     });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =

@@ -26,7 +26,6 @@ mod rendering {
     };
     use gpui_kit::test::TestWindowExt as _;
     use image::RgbaImage;
-    use pica_settings::SettingsStore;
     use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView, components};
 
     const LIGHT: &str = "workbench-light.png";
@@ -54,7 +53,7 @@ mod rendering {
         cx.update(|cx| {
             Theme::light().install(cx);
             components::init(cx);
-            SettingsManager::install(SettingsStore::in_memory(), cx);
+            SettingsManager::ensure(cx);
             pica_ui::keymap::install(cx);
         });
         let (window, _) = cx

@@ -22,6 +22,9 @@ fn app(
     cx.update(|cx| {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
+        // Labels below are English: "follow the system" (the default, and
+        // what Reset restores) must not depend on this machine's language.
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(store, cx);
     });
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
@@ -266,6 +269,7 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     cx.update(|cx| {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(SettingsStore::load(&path), cx);
     });
     let (first, cx) = cx.add_window_view(WorkbenchView::new);
@@ -579,6 +583,9 @@ fn settings_text_keeps_its_size_when_the_component_rem_changes(cx: &mut TestAppC
     let store = SettingsStore::load(directory.path().join("settings.toml"));
     cx.update(|cx| {
         pica_ui::keymap::install(cx);
+        // Labels below are English: "follow the system" (the default, and
+        // what Reset restores) must not depend on this machine's language.
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(store, cx);
         pica_ui::components::init(cx);
     });

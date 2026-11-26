@@ -9,7 +9,7 @@ use gpui::{
     App, AppContext, Context, Entity, EventEmitter, Global, SharedString, WindowAppearance,
 };
 use pica_settings::{
-    LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
+    Language, LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
 };
 
 pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
@@ -61,12 +61,22 @@ impl SettingsManager {
     }
 
     /// Returns the installed entity, or installs an isolated in-memory store.
-    /// The desktop launcher installs the real user store before this fallback.
+    /// The desktop launcher installs the real user store before this fallback,
+    /// so only tests and embedders reach it; it speaks English instead of
+    /// following the host's language, so nothing depends on the machine.
     pub fn ensure(cx: &mut App) -> Entity<Self> {
         if let Some(manager) = Self::global(cx) {
             return manager;
         }
-        Self::install(SettingsStore::in_memory(), cx)
+        let mut store = SettingsStore::in_memory();
+        let mut english = store.settings().clone();
+        english.general.language = Language::English;
+        let applied = store.set_runtime(english);
+        debug_assert!(
+            applied.is_ok(),
+            "the default settings in English must validate"
+        );
+        Self::install(store, cx)
     }
 
     /// The shared entity, if the application has installed one.
