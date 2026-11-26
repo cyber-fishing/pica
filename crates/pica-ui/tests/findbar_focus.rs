@@ -34,10 +34,6 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
-        // The labels below are English: install the settings first (their
-        // default language follows the system), then pin the locale.
-        pica_ui::settings::SettingsManager::ensure(cx);
-        pica_ui::i18n::set_locale(pica_ui::i18n::ENGLISH, cx);
     });
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
     let out = Rc::clone(&slot);

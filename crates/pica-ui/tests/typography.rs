@@ -11,7 +11,7 @@ use gpui::{
 };
 use pica_buffer::{BufferOffset, SelectionSet};
 use pica_editor::{ProjectionPolicy, ScrollAnchor};
-use pica_settings::{SettingsStore, TypographySettings};
+use pica_settings::TypographySettings;
 use pica_ui::math::render::{RenderOptions, render};
 use pica_ui::{DirtyFlags, EditorView, SettingsManager, Theme, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
@@ -46,7 +46,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, markdown: &str) -> (Fixture, &'a mut 
     let manager = cx.update(|cx| {
         pica_ui::keymap::install(cx);
         pica_ui::components::init(cx);
-        SettingsManager::install(SettingsStore::in_memory(), cx)
+        SettingsManager::ensure(cx)
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;

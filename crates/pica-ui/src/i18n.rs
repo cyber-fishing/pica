@@ -74,11 +74,28 @@ pub fn resolve(language: Language, preferred: &[String]) -> &'static str {
 }
 
 /// Applies the user's language choice, reading the system preferences when it
-/// is [`Language::System`]. Returns the locale tag that is now active.
+/// is [`Language::System`] (or the ones set by [`assume_system_languages`]).
+/// Returns the locale tag that is now active.
 pub fn install(language: Language, cx: &mut App) -> &'static str {
-    let preferred: Vec<String> = sys_locale::get_locales().collect();
+    let preferred: Vec<String> = match cx.try_global::<AssumedSystemLanguages>() {
+        Some(assumed) => assumed.0.clone(),
+        None => sys_locale::get_locales().collect(),
+    };
     install_with(language, &preferred, cx)
 }
+
+/// Makes [`Language::System`] resolve against `languages` instead of the
+/// operating system for the rest of this app's life, so tests and embedders
+/// behave the same on every machine whatever language its user prefers.
+pub fn assume_system_languages(languages: &[&str], cx: &mut App) {
+    let languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
+    cx.set_global(AssumedSystemLanguages(languages));
+}
+
+/// The system preferences fixed by [`assume_system_languages`].
+struct AssumedSystemLanguages(Vec<String>);
+
+impl Global for AssumedSystemLanguages {}
 
 /// [`install`] with the system preferences supplied, for tests and embedding.
 pub fn install_with(language: Language, preferred: &[String], cx: &mut App) -> &'static str {
