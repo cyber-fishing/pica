@@ -45,6 +45,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, markdown: &str) -> (Fixture, &'a mut 
     let doc = session.open_document(&path).expect("open");
     let manager = cx.update(|cx| {
         pica_ui::keymap::install(cx);
+        pica_ui::components::init(cx);
         SettingsManager::install(SettingsStore::in_memory(), cx)
     });
     let model = cx.new(|_| WorkspaceModel::new(session));

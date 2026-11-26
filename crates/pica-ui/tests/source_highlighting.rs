@@ -37,7 +37,10 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
         WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
     let path = session.resolve("doc.md").expect("resolve");
     let doc = session.open_document(&path).expect("open");
-    cx.update(|cx| Theme::light().install(cx));
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+    });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {

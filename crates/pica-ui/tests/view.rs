@@ -273,9 +273,10 @@ fn a_cached_projection_never_restores_stale_edits_or_reveal_ranges(cx: &mut Test
 #[gpui::test]
 fn a_new_theme_invalidates_every_layout(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, &sample(20));
-    cx.update(|_, cx| Theme::dark().install(cx));
-    fx.view
-        .update(cx, |view, cx| view.invalidate(DirtyFlags::THEME, cx));
+    fx.view.update(cx, |view, cx| {
+        Theme::dark().install(cx);
+        view.invalidate(DirtyFlags::THEME, cx);
+    });
     let stats = fx.view.read_with(cx, |view, _| view.stats());
     assert_eq!(stats.layouts as usize, stats.visible_blocks, "{stats:?}");
 }

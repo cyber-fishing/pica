@@ -906,3 +906,31 @@ fixes:
   escape_inline_delimiter:
     en: "Escape the unmatched inline delimiter"
     zh-CN: "转义不匹配的行内分隔符"
+table:
+  insert_row:
+    en: "Insert Row Below"
+    zh-CN: "在下方插入行"
+  delete_row:
+    en: "Delete Row"
+    zh-CN: "删除行"
+  insert_column:
+    en: "Insert Column Right"
+    zh-CN: "在右侧插入列"
+  delete_column:
+    en: "Delete Column"
+    zh-CN: "删除列"
+  alignment:
+    en: "Column Alignment"
+    zh-CN: "列对齐方式"
+  align_default:
+    en: "Default"
+    zh-CN: "默认对齐"
+  align_left:
+    en: "Left"
+    zh-CN: "左对齐"
+  align_center:
+    en: "Center"
+    zh-CN: "居中对齐"
+  align_right:
+    en: "Right"
+    zh-CN: "右对齐"

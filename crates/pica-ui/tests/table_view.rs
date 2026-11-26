@@ -10,6 +10,7 @@ use gpui::{
     AppContext, ClipboardItem, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement,
     Render, Styled, TestAppContext, VisualContext, VisualTestContext, Window, point, px, size,
 };
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, Selection, SelectionSet, TextEdit, Timestamp, Transaction};
 use pica_editor::{ProjectionPolicy, TableOp};
 use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel, bind_keys};
@@ -39,6 +40,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     let doc = session.open_document(&path).expect("open");
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         bind_keys(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
@@ -527,4 +529,118 @@ fn clicking_missing_cells_of_a_short_row_enters_each_of_them(cx: &mut TestAppCon
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+fn table_info(
+    fx: &Fixture,
+    cx: &mut VisualTestContext,
+) -> (usize, usize, Vec<pica_editor::ColumnAlignment>) {
+    fx.model.read_with(cx, |model, _| {
+        let document = model.document(fx.doc).expect("document");
+        let table =
+            pica_editor::TableView::at(document.syntax(), BufferOffset::new(START)).expect("table");
+        (
+            table.body_row_count(),
+            table.column_count(),
+            table.alignments().to_vec(),
+        )
+    })
+}
+
+fn island_present(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| !window.find_all("table-insert-row").is_empty())
+}
+
+#[gpui::test]
+fn the_island_commits_one_row_or_column_operation_per_click(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| d") + 3);
+    settle(cx);
+    assert!(island_present(cx), "caret in a cell mounts the island");
+    assert_eq!(table_info(&fx, cx).0, 2);
+
+    cx.update(|window, cx| window.click("table-insert-row", cx));
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 3, "insert row below");
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 2, "one undo removes the row");
+
+    cx.update(|window, cx| window.click("table-insert-column", cx));
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).1, 4, "insert column right");
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).1, 3);
+
+    caret_at(&fx, cx, at("| d") + 3);
+    settle(cx);
+    cx.update(|window, cx| window.click("table-delete-column", cx));
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).1, 2, "delete the caret's column");
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).1, 3);
+
+    cx.update(|window, cx| window.click("table-delete-row", cx));
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 1, "delete the caret's row");
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 2);
+}
+
+#[gpui::test]
+fn the_header_row_cannot_be_deleted_and_the_island_follows_the_caret(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| a") + 3);
+    settle(cx);
+    assert!(island_present(cx));
+    cx.update(|window, cx| window.click("table-delete-row", cx));
+    settle(cx);
+    assert_eq!(
+        table_info(&fx, cx).0,
+        2,
+        "the header delete button is disabled"
+    );
+
+    caret_at(&fx, cx, at("after"));
+    settle(cx);
+    assert!(!island_present(cx), "leaving the table unmounts the island");
+}
+
+#[gpui::test]
+fn the_alignment_menu_rewrites_the_delimiter_row(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| d") + 3);
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).2[0], pica_editor::ColumnAlignment::None);
+
+    cx.update(|window, cx| window.click("table-align", cx));
+    settle(cx);
+    let center = cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui::Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Center"))
+            .expect("Center menu item")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(center, Modifiers::default());
+    settle(cx);
+    assert_eq!(
+        table_info(&fx, cx).2[0],
+        pica_editor::ColumnAlignment::Center
+    );
+    // Only the first column changed; the operation is one undo step.
+    assert_eq!(table_info(&fx, cx).2[1], pica_editor::ColumnAlignment::None);
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).2[0], pica_editor::ColumnAlignment::None);
 }

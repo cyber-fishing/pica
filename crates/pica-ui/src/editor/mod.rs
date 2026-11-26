@@ -5,6 +5,7 @@ mod dirty;
 mod edit;
 mod ime;
 mod input;
+mod island;
 mod motion;
 mod pointer;
 mod prepare;
@@ -561,7 +562,8 @@ impl Render for EditorView {
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(EditorCanvasElement::new(cx.entity()));
+            .child(EditorCanvasElement::new(cx.entity()))
+            .children(self.table_toolbar(cx));
         actions::register(root, cx)
     }
 }

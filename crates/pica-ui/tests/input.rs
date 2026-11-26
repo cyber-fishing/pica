@@ -86,6 +86,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     let (dir, session, doc) = open_session(text);
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         bind_keys(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
@@ -614,6 +615,7 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     let (_dir, session, doc) = open_session("one\n\ntwo\n");
     cx.update(|cx| {
         Theme::light().install(cx);
+        pica_ui::components::init(cx);
         bind_keys(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
