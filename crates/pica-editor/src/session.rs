@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pica_buffer::{
-    BufferMetadata, BufferOffset, DecodeError, InputEdit, Revision, Rope, SelectionSet, Timestamp,
-    Transaction, TransactionError, TransactionOrigin, UndoHistory,
+    BufferMetadata, BufferOffset, DecodeError, InputEdit, Revision, Rope, SelectionSet, TextEdit,
+    Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -135,6 +135,37 @@ impl DocumentSession {
     /// Records that the current text was written to disk.
     pub fn mark_saved(&mut self) {
         self.history.mark_saved();
+    }
+
+    /// Replaces the whole buffer with bytes already decoded from disk while
+    /// preserving this session, its panes and its undo history. The replacement
+    /// is one ordinary transaction, so every pane maps its selections, marked
+    /// ranges, scroll anchors and heights through the same edit broadcast.
+    /// Afterwards the new revision is the saved revision; undoing the reload
+    /// therefore restores the old text as an unsaved edit.
+    ///
+    /// The caller remains responsible for checking dirty state and for deciding
+    /// whether replacing the buffer is authorized.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transaction error if the full-range replacement cannot be
+    /// applied. Text, metadata, history and panes are unchanged in that case.
+    pub fn replace_from_disk(
+        &mut self,
+        text: Rope,
+        metadata: BufferMetadata,
+    ) -> Result<DocumentChange, SessionError> {
+        let end = BufferOffset::new(self.text().len());
+        let transaction = Transaction::new(vec![TextEdit::replace(
+            BufferOffset::ZERO..end,
+            text.to_string(),
+        )])
+        .with_undo_policy(UndoPolicy::Boundary);
+        let change = self.commit(None, &transaction, None, Timestamp::from_millis(0))?;
+        self.metadata = metadata;
+        self.history.mark_saved();
+        Ok(change)
     }
 
     /// Returns `true` when there is something to undo.

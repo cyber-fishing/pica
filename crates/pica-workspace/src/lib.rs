@@ -22,6 +22,7 @@ mod session;
 mod snapshot;
 mod tree;
 mod visibility;
+mod watch;
 
 pub use asset::{AssetError, AssetStore, StoredAsset};
 pub use disk::DiskState;
@@ -39,3 +40,4 @@ pub use session::{
     DocumentId, EntryKind, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig, WorkspaceSession,
 };
 pub use snapshot::WorkspaceSnapshot;
+pub use watch::FileWatchUpdate;

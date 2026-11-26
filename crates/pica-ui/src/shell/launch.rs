@@ -268,13 +268,20 @@ impl WorkbenchWindow {
 
 fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
+        let mut ticks = 0_u8;
         loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_secs(1))
+                .timer(std::time::Duration::from_millis(100))
                 .await;
+            ticks += 1;
+            let fallback = ticks == 10;
+            if fallback {
+                ticks = 0;
+            }
             let alive = window
                 .update(cx, |view, window, cx| {
-                    if window.is_window_active() {
+                    let changed = view.poll_file_events(window, cx);
+                    if fallback && window.is_window_active() && !changed {
                         view.refresh_from_disk(window, cx);
                     }
                 })

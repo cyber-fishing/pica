@@ -6,6 +6,7 @@
 mod common;
 
 use common::{Fixture, fixture};
+use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_mcp::WriteMode;
 use serde_json::{Value, json};
 
@@ -238,6 +239,10 @@ fn create_and_rename_targets_must_be_listed_markdown() {
 fn an_external_change_reloads_a_clean_document_with_a_fresh_revision() {
     let mut f = fixture(WriteMode::AutoApply, FILES);
     let before = f.revision("a.md");
+    let workspace = f.server.workspace_mut();
+    let path = workspace.resolve("a.md").unwrap();
+    let id = workspace.find_open(&path).unwrap();
+    workspace.document_mut(id).unwrap().attach_pane();
     std::fs::write(f.root.join("a.md"), "# Changed outside\n\nby a person\n").unwrap();
     let doc = f.ok("doc_read", json!({ "path": "a.md" }));
     assert_eq!(doc["text"], "# Changed outside\n\nby a person\n");
@@ -261,6 +266,13 @@ fn an_external_change_under_unsaved_work_is_a_disk_conflict() {
     let path = workspace.resolve("a.md").unwrap();
     let id = workspace.find_open(&path).unwrap();
     workspace.document_mut(id).unwrap().attach_pane(); // the editor shows it
+    let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "未保存🙂\n")]);
+    workspace
+        .document_mut(id)
+        .unwrap()
+        .commit(None, &transaction, None, Timestamp::from_millis(1))
+        .unwrap();
+    assert!(workspace.document(id).unwrap().is_dirty());
     std::fs::write(f.root.join("a.md"), "outside, longer than before\n").unwrap();
 
     for (name, args) in doc_calls("a.md") {
@@ -275,4 +287,14 @@ fn an_external_change_under_unsaved_work_is_a_disk_conflict() {
         "{resource}"
     );
     assert_eq!(f.read("a.md"), b"outside, longer than before\n");
+    assert!(
+        f.server
+            .workspace()
+            .document(id)
+            .unwrap()
+            .text()
+            .to_string()
+            .starts_with("未保存🙂\n"),
+        "every rejected gate call leaves the unsaved buffer intact"
+    );
 }

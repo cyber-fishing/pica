@@ -76,6 +76,7 @@ ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-types = "0.1.16"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+notify = "8.2"
 image = { version = "0.25", default-features = false }
 resvg = { version = "0.45", default-features = false }
 

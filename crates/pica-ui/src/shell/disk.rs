@@ -8,6 +8,7 @@ use gpui::{Context, Window};
 use pica_workspace::{DiskState, DocumentId, WorkspaceError};
 
 use super::{ShellError, WorkbenchView};
+use crate::model::ModelEvent;
 
 #[derive(Clone, Debug)]
 pub(crate) struct DiskConflict {
@@ -37,7 +38,7 @@ fn save_notice(error: &WorkspaceError) -> String {
 enum Reconciled {
     /// Nothing to do: the file is as the document left it.
     Unchanged,
-    /// The file changed and the clean document was replaced by a fresh one.
+    /// The file changed and the clean document was reloaded in place.
     Reloaded,
     /// The file changed while the document has unsaved edits; the buffer was
     /// left alone.
@@ -47,11 +48,43 @@ enum Reconciled {
 }
 
 impl WorkbenchView {
+    /// Applies coalesced native events even while this window is inactive.
+    /// The watcher never edits documents directly: it only triggers the same
+    /// reconciliation used by activation, explicit reload and saving.
+    /// Returns whether an event batch caused a refresh.
+    pub fn poll_file_events(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.open.as_ref() else {
+            return false;
+        };
+        let update = open
+            .model
+            .update(cx, |model, _| model.session_mut().poll_file_events());
+        let changed = update.changed;
+        if let Some(reason) = update.degraded {
+            self.report(
+                crate::i18n::text(
+                    "disk.watch_degraded",
+                    &[("reason".to_owned(), reason.clone())],
+                    &format!(
+                        "Live file watching stopped: {reason}. Files will still be checked when \
+                         this window becomes active."
+                    ),
+                )
+                .to_string(),
+                cx,
+            );
+        }
+        if update.changed {
+            self.refresh_from_disk(window, cx);
+        }
+        changed
+    }
+
     /// Compares every open document with its file, and refreshes the Files
     /// panel. Clean documents whose file changed are reloaded; documents with
     /// unsaved edits are left alone and reported. The workbench calls this
     /// whenever its window becomes active.
-    pub fn refresh_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn refresh_from_disk(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
@@ -67,7 +100,7 @@ impl WorkbenchView {
         let mut notices = Vec::new();
         for doc in open.documents() {
             let name = self.file_name(doc, cx);
-            let notice = match self.reconcile(doc, window, cx) {
+            let notice = match self.reconcile(doc, cx) {
                 Reconciled::Unchanged => {
                     self.disk_conflicts.remove(&doc);
                     continue;
@@ -156,85 +189,26 @@ impl WorkbenchView {
         true
     }
 
-    /// Passes one document through `reconcile_with_disk`.
-    ///
-    /// The workspace only reloads a document that has no panes, and an editor
-    /// is a pane. So when the file changed under a clean document, the editor
-    /// is let go, the document reloaded under a new id, and a new editor
-    /// opened in the same tab.
-    fn reconcile(
-        &mut self,
-        doc: DocumentId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Reconciled {
+    /// Passes one document through `reconcile_with_disk`. A clean reload keeps
+    /// the editor and every other pane attached to the same session; the model
+    /// event makes them consume the transaction's updated text and anchors.
+    fn reconcile(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> Reconciled {
         let Some(open) = self.open.as_ref() else {
             return Reconciled::Unchanged;
         };
         let model = open.model.clone();
-        let check = |cx: &mut Context<Self>| {
-            model.update(cx, |model, _| model.session_mut().reconcile_with_disk(doc))
-        };
-        match check(cx) {
+        match model.update(cx, |model, cx| {
+            let result = model.session_mut().reconcile_with_disk(doc);
+            if matches!(result, Ok(DiskState::Reloaded(_))) {
+                cx.emit(ModelEvent::DocumentChanged(doc));
+                cx.notify();
+            }
+            result
+        }) {
             Ok(DiskState::Unchanged) => Reconciled::Unchanged,
-            Ok(DiskState::Reloaded(new)) => {
-                let focused = self.drop_editor(doc, window, cx);
-                self.swap_document(doc, new, focused, window, cx);
-                Reconciled::Reloaded
-            }
-            Ok(DiskState::Diverged) => {
-                if model.read(cx).document(doc).is_some_and(|d| d.is_dirty()) {
-                    return Reconciled::Conflict;
-                }
-                let focused = self.drop_editor(doc, window, cx);
-                match check(cx) {
-                    Ok(DiskState::Reloaded(new)) => {
-                        self.swap_document(doc, new, focused, window, cx);
-                        Reconciled::Reloaded
-                    }
-                    Ok(_) => {
-                        self.swap_document(doc, doc, focused, window, cx);
-                        Reconciled::Unchanged
-                    }
-                    Err(error) => {
-                        self.swap_document(doc, doc, focused, window, cx);
-                        Reconciled::Failed(error.to_string())
-                    }
-                }
-            }
+            Ok(DiskState::Reloaded(_)) => Reconciled::Reloaded,
+            Ok(DiskState::Diverged) => Reconciled::Conflict,
             Err(error) => Reconciled::Failed(error.to_string()),
-        }
-    }
-
-    /// Opens an editor for `new` in the tab of `old` (the same document when
-    /// the reload did not happen), after `old`'s editor was dropped, and gives
-    /// it the focus when the dropped one had it.
-    fn swap_document(
-        &mut self,
-        old: DocumentId,
-        new: DocumentId,
-        focused: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let targets: Vec<usize> = self.open.as_ref().map_or_else(Vec::new, |open| {
-            open.panes
-                .iter()
-                .enumerate()
-                .filter_map(|(index, pane)| pane.tabs.contains(old).then_some(index))
-                .collect()
-        });
-        for pane in targets {
-            if self.attach_editor_in(pane, new, window, cx).is_err() {
-                return;
-            }
-            if let Some(open) = self.open.as_mut() {
-                open.panes[pane].replace_document(old, new);
-            }
-        }
-        self.retarget_panels(cx);
-        if let (true, Some(editor)) = (focused, self.editor(new)) {
-            window.focus(&editor.read(cx).focus().clone(), cx);
         }
     }
 
@@ -242,9 +216,9 @@ impl WorkbenchView {
     /// reason goes to the notice area; the buffer and the file on disk are
     /// left as they were. A document that changed on disk is never
     /// overwritten.
-    pub fn save(&mut self, doc: DocumentId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn save(&mut self, doc: DocumentId, _window: &mut Window, cx: &mut Context<Self>) -> bool {
         let name = self.file_name(doc, cx);
-        match self.reconcile(doc, window, cx) {
+        match self.reconcile(doc, cx) {
             Reconciled::Reloaded => {
                 self.report(format!("{name} reloaded from disk."), cx);
                 return true;
@@ -302,15 +276,17 @@ impl WorkbenchView {
     }
 
     /// Loads the disk bytes after explicit user confirmation, replacing the
-    /// dirty editor with a fresh clean session. The old draft is then abandoned.
+    /// dirty buffer through the same session and one broadcast transaction.
+    /// The old recovery draft is then abandoned.
     ///
     /// # Errors
     ///
-    /// Returns read/decode failures; the old editor is reattached on failure.
+    /// Returns read/decode failures; the existing editor and its dirty buffer
+    /// remain untouched on failure.
     pub fn load_disk_version(
         &mut self,
         doc: DocumentId,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
         let Some(open) = &self.open else {
@@ -326,13 +302,16 @@ impl WorkbenchView {
             .session()
             .document_path(doc)
             .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
-        let focused = self.drop_editor(doc, window, cx);
-        let result = model.update(cx, |model, _| {
-            model.session_mut().reload_document_from_disk(doc)
+        let result = model.update(cx, |model, cx| {
+            let result = model.session_mut().reload_document_from_disk(doc);
+            if result.is_ok() {
+                cx.emit(ModelEvent::DocumentChanged(doc));
+                cx.notify();
+            }
+            result
         });
         match result {
             Ok(new) => {
-                self.swap_document(doc, new, focused, window, cx);
                 self.disk_conflicts.remove(&doc);
                 if was_dirty && let Some((root, path)) = identity {
                     self.clear_recovery_path(doc, root, path, cx);
@@ -340,10 +319,7 @@ impl WorkbenchView {
                 self.report(crate::i18n::tr("disk.loaded_disk"), cx);
                 Ok(new)
             }
-            Err(error) => {
-                self.swap_document(doc, doc, focused, window, cx);
-                Err(error.into())
-            }
+            Err(error) => Err(error.into()),
         }
     }
 

@@ -340,7 +340,7 @@ fn an_external_edit_reloads_a_clean_document_when_the_window_is_activated(cx: &m
     std::fs::write(fx.dir.path().join("a.md"), "# Changed outside\n").expect("external");
     activate_window(cx);
     let now = active(&fx, cx);
-    assert_ne!(now, a, "a reloaded document has a new id");
+    assert_eq!(now, a, "a transactional reload keeps the document id");
     assert_eq!(text(&fx, cx, now), "# Changed outside\n");
     let tabs = fx.view.read_with(cx, |view, _| view.tabs().to_vec());
     assert_eq!(tabs, [now, long], "the tab keeps its place");

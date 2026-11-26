@@ -8,10 +8,12 @@ use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
 
+use pica_buffer::BufferMetadata;
+
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
 use crate::recovery::RecoveryBase;
-use crate::registry::{DocumentId, FileId, OpenDocument, file_id};
+use crate::registry::{DocumentId, FileId, file_id};
 use crate::sandbox;
 use crate::session::{WorkspaceSession, shown};
 
@@ -98,12 +100,12 @@ pub enum DiskState {
     /// The file still holds the bytes the document was loaded from or last
     /// saved as.
     Unchanged,
-    /// The file changed and the document had no unsaved edits and no panes, so
-    /// it was replaced by a fresh session: the new document has a new id and
-    /// the old id is gone.
+    /// The file changed and the clean document was reloaded through one
+    /// transaction. The same document id, session, panes and undo history stay
+    /// attached; the returned id is the id that was passed in.
     Reloaded(DocumentId),
-    /// The file changed while the document has unsaved edits or attached
-    /// panes. Nothing was changed.
+    /// The file changed while the document has unsaved edits. Nothing was
+    /// changed, regardless of whether any panes are attached.
     Diverged,
 }
 
@@ -124,9 +126,9 @@ impl WorkspaceSession {
     /// The file is statted first; an identical length and modification time
     /// mean [`DiskState::Unchanged`] without reading. Otherwise the file is
     /// read and hashed: the same content only refreshes the fingerprint. A
-    /// changed file replaces a clean document without panes by a freshly
-    /// loaded session (new [`DocumentId`]); any other document is left alone
-    /// and reported as [`DiskState::Diverged`].
+    /// changed file reloads a clean document through one full-range
+    /// transaction, preserving its id, panes and undo history; a dirty
+    /// document is left alone and reported as [`DiskState::Diverged`].
     ///
     /// # Errors
     ///
@@ -148,23 +150,28 @@ impl WorkspaceSession {
             .registry
             .get(id)
             .ok_or(WorkspaceError::UnknownDocument(id))?;
-        if open.session.is_dirty() || open.session.pane_ids().next().is_some() {
+        if open.session.is_dirty() {
             return Ok(DiskState::Diverged);
         }
-        let session = pica_editor::DocumentSession::from_bytes(&bytes, self.config().dialect)
-            .map_err(|source| WorkspaceError::Decode {
-                path: shown(&open.path),
+        let path = shown(&open.path);
+        let (text, metadata) =
+            BufferMetadata::decode(&bytes).map_err(|source| WorkspaceError::Decode {
+                path: path.clone(),
                 source,
             })?;
-        let (path, canonical) = (open.path.clone(), open.canonical.clone());
-        self.registry.remove(id);
-        Ok(DiskState::Reloaded(self.registry.insert(OpenDocument {
-            path,
-            canonical,
-            file_id: identity,
-            session,
-            fingerprint,
-        })))
+        let open = self
+            .registry
+            .get_mut(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        open.session
+            .replace_from_disk(text, metadata)
+            .map_err(|error| WorkspaceError::Edit {
+                path,
+                reason: error.to_string(),
+            })?;
+        open.fingerprint = fingerprint;
+        self.registry.refresh_file_id(id, identity);
+        Ok(DiskState::Reloaded(id))
     }
 
     /// Atomically writes the document's exact bytes and marks it saved. On
@@ -281,7 +288,8 @@ impl WorkspaceSession {
     }
 
     /// Explicitly loads the current disk bytes after the user chooses to discard
-    /// a dirty in-memory version. This never writes and returns a fresh id.
+    /// a dirty in-memory version. This never writes and returns the same id.
+    /// All panes remain attached and receive the replacement transaction.
     ///
     /// The file is re-validated first, like a save or a reconcile: its live
     /// location must still be inside the workspace and a regular file.
@@ -305,21 +313,26 @@ impl WorkspaceSession {
         let (path, canonical) = (open.path.clone(), open.canonical.clone());
         let target = sandbox::save_target(&self.root, &canonical)?;
         let (bytes, metadata) = read_regular(&target, &shown(&path))?;
-        let session = pica_editor::DocumentSession::from_bytes(&bytes, self.config().dialect)
-            .map_err(|source| WorkspaceError::Decode {
+        let (text, buffer_metadata) =
+            BufferMetadata::decode(&bytes).map_err(|source| WorkspaceError::Decode {
                 path: shown(&path),
                 source,
             })?;
         let identity = file_id(&metadata);
         let fingerprint = Fingerprint::of(&bytes, Some(&metadata));
-        self.registry.remove(id);
-        Ok(self.registry.insert(OpenDocument {
-            path,
-            canonical,
-            file_id: identity,
-            session,
-            fingerprint,
-        }))
+        let open = self
+            .registry
+            .get_mut(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        open.session
+            .replace_from_disk(text, buffer_metadata)
+            .map_err(|error| WorkspaceError::Edit {
+                path: shown(&path),
+                reason: error.to_string(),
+            })?;
+        open.fingerprint = fingerprint;
+        self.registry.refresh_file_id(id, identity);
+        Ok(id)
     }
 
     /// Compares the file of document `id` with its fingerprint.

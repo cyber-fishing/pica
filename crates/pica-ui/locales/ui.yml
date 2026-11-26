@@ -544,6 +544,9 @@ disk:
   saved_as:
     en: "Saved as %{target}."
     zh-CN: "已另存为 %{target}。"
+  watch_degraded:
+    en: "Live file watching stopped: %{reason}. Files will still be checked when this window becomes active."
+    zh-CN: "实时文件监听已停止：%{reason}。窗口重新激活时仍会检查文件变化。"
 
 recovery:
   disabled:

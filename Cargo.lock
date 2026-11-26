@@ -5968,6 +5968,7 @@ dependencies = [
  "ignore",
  "image",
  "mermaid-rs-renderer",
+ "notify",
  "pica-buffer",
  "pica-editor",
  "pica-markdown",

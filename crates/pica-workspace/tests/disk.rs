@@ -10,7 +10,7 @@ use std::fs;
 use std::time::{Duration, SystemTime};
 
 use common::{path, workspace, write};
-use pica_buffer::{BufferOffset, LineEnding, TextEdit, Timestamp, Transaction};
+use pica_buffer::{BufferOffset, LineEnding, SelectionSet, TextEdit, Timestamp, Transaction};
 use pica_workspace::{DiskState, DocumentId, WorkspaceError, WorkspaceSession};
 
 fn type_at_start(ws: &mut WorkspaceSession, id: DocumentId, text: &str) {
@@ -30,30 +30,26 @@ fn set_modified(root: &std::path::Path, name: &str, at: SystemTime) {
 }
 
 #[test]
-fn an_external_edit_reloads_a_clean_document_under_a_new_id() {
+fn an_external_edit_reloads_a_clean_document_in_place() {
     let (_dir, mut ws) = workspace();
     write(ws.root(), "a.md", "old\n");
     let id = ws.open_document(&path(&ws, "a.md")).unwrap();
     assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Unchanged);
 
     write(ws.root(), "a.md", "新内容 🙂\n");
-    let DiskState::Reloaded(fresh) = ws.reconcile_with_disk(id).unwrap() else {
-        panic!("expected a reload")
-    };
-    assert_ne!(fresh, id, "a reloaded document gets a new id");
-    assert!(ws.document(id).is_none());
-    assert_eq!(
-        ws.document(fresh).unwrap().text().to_string(),
-        "新内容 🙂\n"
-    );
-    assert!(!ws.document(fresh).unwrap().is_dirty());
-    assert_eq!(ws.document_path(fresh).unwrap().as_str(), "a.md");
-    assert_eq!(ws.find_open(&path(&ws, "a.md")), Some(fresh));
-    assert_eq!(ws.reconcile_with_disk(fresh).unwrap(), DiskState::Unchanged);
-    assert!(matches!(
-        ws.reconcile_with_disk(id),
-        Err(WorkspaceError::UnknownDocument(_))
-    ));
+    assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Reloaded(id));
+    assert_eq!(ws.document(id).unwrap().text().to_string(), "新内容 🙂\n");
+    assert!(!ws.document(id).unwrap().is_dirty());
+    assert_eq!(ws.document_path(id).unwrap().as_str(), "a.md");
+    assert_eq!(ws.find_open(&path(&ws, "a.md")), Some(id));
+    assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Unchanged);
+
+    ws.document_mut(id).unwrap().undo(None).unwrap();
+    assert_eq!(ws.document(id).unwrap().text().to_string(), "old\n");
+    assert!(ws.document(id).unwrap().is_dirty());
+    ws.document_mut(id).unwrap().redo(None).unwrap();
+    assert_eq!(ws.document(id).unwrap().text().to_string(), "新内容 🙂\n");
+    assert!(!ws.document(id).unwrap().is_dirty());
 }
 
 #[test]
@@ -114,14 +110,31 @@ fn a_dirty_document_diverges_and_save_refuses_to_clobber() {
 }
 
 #[test]
-fn a_document_with_a_pane_diverges_even_when_clean() {
+fn a_clean_document_with_panes_reloads_and_maps_all_selections() {
     let (_dir, mut ws) = workspace();
     write(ws.root(), "a.md", "one\n");
     let id = ws.open_document(&path(&ws, "a.md")).unwrap();
-    ws.document_mut(id).unwrap().attach_pane();
+    let first = ws.document_mut(id).unwrap().attach_pane();
+    ws.document_mut(id)
+        .unwrap()
+        .pane_mut(first)
+        .unwrap()
+        .set_selections(SelectionSet::caret(BufferOffset::new(4)));
+    let second = ws
+        .document_mut(id)
+        .unwrap()
+        .attach_pane_from(first)
+        .unwrap();
     write(ws.root(), "a.md", "two two\n");
-    assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Diverged);
-    assert_eq!(ws.document(id).unwrap().text().to_string(), "one\n");
+
+    assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Reloaded(id));
+    let document = ws.document(id).unwrap();
+    assert_eq!(document.text().to_string(), "two two\n");
+    for pane in [first, second] {
+        let pane = document.pane(pane).expect("the pane stays attached");
+        assert_eq!(pane.selections().primary().head, BufferOffset::new(8));
+        pane.selections().check(document.text()).unwrap();
+    }
 }
 
 #[test]
@@ -183,10 +196,8 @@ fn a_reloaded_crlf_bom_file_keeps_its_metadata() {
     let id = ws.open_document(&path(&ws, "a.md")).unwrap();
     let outside = b"\xEF\xBB\xBF\xE4\xBD\xA0\r\n\xF0\x9F\x99\x82 d\r\n".as_slice();
     write(ws.root(), "a.md", outside);
-    let DiskState::Reloaded(fresh) = ws.reconcile_with_disk(id).unwrap() else {
-        panic!("expected a reload")
-    };
-    let document = ws.document(fresh).unwrap();
+    assert_eq!(ws.reconcile_with_disk(id).unwrap(), DiskState::Reloaded(id));
+    let document = ws.document(id).unwrap();
     assert_eq!(document.metadata().line_ending, LineEnding::Crlf);
     assert_eq!(document.to_bytes(), outside, "BOM and CRLF survive");
 }

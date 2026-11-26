@@ -334,10 +334,12 @@ fn closing_a_pane_guards_documents_not_open_elsewhere(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_clean_external_reload_replaces_both_views_of_the_document(cx: &mut TestAppContext) {
+fn a_clean_external_reload_updates_both_existing_views_of_the_document(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let old = open(&fx, cx, "a.md");
     split(&fx, cx);
+    let left = editor(&fx, cx, 0, old);
+    let right = editor(&fx, cx, 1, old);
     std::fs::write(fx.dir.path().join("a.md"), "# Changed 外部🙂\n").expect("external");
     cx.deactivate_window();
     cx.update(|window, _| window.activate_window());
@@ -347,7 +349,7 @@ fn a_clean_external_reload_replaces_both_views_of_the_document(cx: &mut TestAppC
         .view
         .read_with(cx, |view, _| view.active_document())
         .expect("reloaded document");
-    assert_ne!(new, old);
+    assert_eq!(new, old);
     assert_eq!(
         fx.view
             .read_with(cx, |view, _| view.pane_tabs(0).map(<[DocumentId]>::to_vec)),
@@ -358,8 +360,10 @@ fn a_clean_external_reload_replaces_both_views_of_the_document(cx: &mut TestAppC
             .read_with(cx, |view, _| view.pane_tabs(1).map(<[DocumentId]>::to_vec)),
         Some(vec![new])
     );
-    assert!(model(&fx, cx).read_with(cx, |model, _| model.document(old).is_none()));
+    assert!(model(&fx, cx).read_with(cx, |model, _| model.document(old).is_some()));
     assert_eq!(text(&fx, cx, new), "# Changed 外部🙂\n");
+    assert_eq!(editor(&fx, cx, 0, new), left);
+    assert_eq!(editor(&fx, cx, 1, new), right);
     assert_ne!(
         editor(&fx, cx, 0, new).read_with(cx, |editor, _| editor.pane_id()),
         editor(&fx, cx, 1, new).read_with(cx, |editor, _| editor.pane_id())

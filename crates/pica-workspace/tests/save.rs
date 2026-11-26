@@ -173,10 +173,9 @@ fn explicit_disk_reload_discards_dirty_memory_without_writing() {
     write(ws.root(), "x.md", external.as_bytes());
 
     let fresh = ws.reload_document_from_disk(id).unwrap();
-    assert_ne!(fresh, id);
-    assert!(ws.document(id).is_none());
-    assert!(!ws.document(fresh).unwrap().is_dirty());
-    assert_eq!(ws.document(fresh).unwrap().text().to_string(), external);
+    assert_eq!(fresh, id);
+    assert!(!ws.document(id).unwrap().is_dirty());
+    assert_eq!(ws.document(id).unwrap().text().to_string(), external);
     assert_eq!(
         fs::read(ws.root().join("x.md")).unwrap(),
         external.as_bytes()
@@ -304,10 +303,10 @@ fn disk_reload_follows_a_link_that_stays_inside_the_workspace() {
     write(ws.root(), "real/x.md", external);
 
     let fresh = ws.reload_document_from_disk(id).unwrap();
-    assert!(ws.document(id).is_none());
-    assert_eq!(ws.document(fresh).unwrap().text().to_string(), external);
-    assert!(!ws.document(fresh).unwrap().is_dirty());
-    assert_eq!(ws.document_path(fresh).unwrap().as_str(), "link.md");
+    assert_eq!(fresh, id);
+    assert_eq!(ws.document(id).unwrap().text().to_string(), external);
+    assert!(!ws.document(id).unwrap().is_dirty());
+    assert_eq!(ws.document_path(id).unwrap().as_str(), "link.md");
     assert!(
         fs::symlink_metadata(ws.root().join("link.md"))
             .unwrap()

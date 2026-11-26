@@ -128,12 +128,6 @@ impl EditorPane {
         self.sync_markdown_active();
     }
 
-    fn replace_document(&mut self, old: DocumentId, new: DocumentId) {
-        self.tabs.replace(old, new);
-        self.all_tabs
-            .replace(PaneTab::Document(old), PaneTab::Document(new));
-    }
-
     fn step_tab(&mut self, next: bool) -> Option<PaneTab> {
         let active = if next {
             self.all_tabs.activate_next()

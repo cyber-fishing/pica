@@ -40,9 +40,9 @@ impl DocGate<'_> {
     /// ([`ErrorCode::InvalidPath`] otherwise) that the file tree lists; a file
     /// the tree does not list (hidden, ignored) is [`ErrorCode::NotFound`], the
     /// same answer as for a missing file. The document is then opened and
-    /// reconciled with its file: a changed file reloads a clean document
-    /// (which gets a fresh revision token) and is an
-    /// [`ErrorCode::DiskConflict`] for one with unsaved edits or panes.
+    /// reconciled with its file: a changed file reloads a clean document in
+    /// place (which gets a fresh revision token) and is an
+    /// [`ErrorCode::DiskConflict`] for one with unsaved edits.
     ///
     /// # Errors
     ///
@@ -70,8 +70,8 @@ impl DocGate<'_> {
                 return Err(ToolFailure::new(
                     ErrorCode::DiskConflict,
                     format!(
-                        "{path} changed on disk while the editor holds unsaved changes or \
-                         panes for it; the user has to resolve this first"
+                        "{path} changed on disk while the editor holds unsaved changes; \
+                         the user has to resolve this first"
                     ),
                 ));
             }

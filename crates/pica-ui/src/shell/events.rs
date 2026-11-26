@@ -114,38 +114,6 @@ impl WorkbenchView {
         Ok(())
     }
 
-    /// Forgets every editor of `doc` and releases their panes in the shared
-    /// document. Returns whether any dropped editor had keyboard focus.
-    pub(super) fn drop_editor(
-        &mut self,
-        doc: DocumentId,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(open) = self.open.as_mut() else {
-            return false;
-        };
-        let model = open.model.clone();
-        let editors: Vec<_> = open
-            .panes
-            .iter_mut()
-            .filter_map(|pane| {
-                pane.editor_events.remove(&doc);
-                pane.editors.remove(&doc)
-            })
-            .collect();
-        let mut focused = false;
-        for editor in editors {
-            let view = editor.read(cx);
-            let pane = view.pane_id();
-            focused |= view.focus().is_focused(window);
-            model.update(cx, |model, _| {
-                model.configure_document(doc, |document| document.detach_pane(pane));
-            });
-        }
-        focused
-    }
-
     /// The reaction to one editor event. The tab's dirty dot, the window title
     /// and the outline follow the workspace model, which every text change
     /// goes through; what only the editor knows is its caret.

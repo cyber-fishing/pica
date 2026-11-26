@@ -11,6 +11,7 @@ use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 pub use crate::registry::DocumentId;
 use crate::registry::{FileId, OpenDocument, Registry, file_id};
+use crate::watch::FileWatcher;
 use crate::{sandbox, tree};
 
 /// How a workspace presents and parses its files.
@@ -67,6 +68,7 @@ pub struct WorkspaceSession {
     config: WorkspaceConfig,
     lint: LintConfig,
     pub(crate) registry: Registry,
+    pub(crate) watcher: FileWatcher,
 }
 
 /// A workspace path as a display path for error values.
@@ -91,11 +93,13 @@ impl WorkspaceSession {
             return Err(WorkspaceError::NotAFile { path: canonical });
         }
         let lint = load_lint_config(&canonical)?;
+        let watcher = FileWatcher::start(&canonical);
         Ok(Self {
             root: canonical,
             config,
             lint,
             registry: Registry::default(),
+            watcher,
         })
     }
 

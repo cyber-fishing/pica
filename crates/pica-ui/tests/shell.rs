@@ -693,6 +693,61 @@ fn an_older_background_search_cannot_replace_the_latest_query(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn native_events_reload_the_live_editor_and_tree_without_reactivation(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_doc(&fx, cx, "a.md");
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("editor");
+    editor.update(cx, |editor, cx| {
+        editor.set_selections(
+            pica_buffer::SelectionSet::caret(BufferOffset::new(ALPHA.len())),
+            cx,
+        );
+    });
+    let revision = model(&fx, cx).read_with(cx, |model, _| model.document(doc).unwrap().revision());
+    let external = "# 外部🙂\r\n\r\n新正文\r\n";
+    std::fs::write(fx.dir.path().join("a.md"), external).expect("external edit");
+    std::fs::write(fx.dir.path().join("外部.md"), "created\n").expect("external create");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        fx.view.update_in(cx, |view, window, cx| {
+            view.poll_file_events(window, cx);
+        });
+        if text(&fx, cx, doc) == external && names(&fx, cx).contains(&"外部.md".to_owned()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "native events did not refresh the editor and file tree"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.active_editor().cloned()),
+        Some(editor.clone()),
+        "the existing editor and pane were not replaced"
+    );
+    assert!(!dirty(&fx, cx, doc));
+    assert_ne!(
+        model(&fx, cx).read_with(cx, |model, _| model.document(doc).unwrap().revision()),
+        revision
+    );
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.selections(cx).primary().head),
+        BufferOffset::new(external.len())
+    );
+    assert!(!fx.view.read_with(cx, |view, _| view.has_disk_conflict(doc)));
+}
+
+#[gpui::test]
 fn dirty_disk_conflicts_require_a_decision_for_each_external_version(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let doc = open_doc(&fx, cx, "a.md");
@@ -729,7 +784,7 @@ fn dirty_disk_conflicts_require_a_decision_for_each_external_version(cx: &mut Te
             view.load_disk_version(doc, window, cx)
         })
         .expect("load external version");
-    assert_ne!(fresh, doc);
+    assert_eq!(fresh, doc);
     assert_eq!(
         fx.view.read_with(cx, |view, _| view.active_document()),
         Some(fresh)
