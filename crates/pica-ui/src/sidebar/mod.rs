@@ -8,6 +8,7 @@ pub mod problems;
 pub mod review;
 pub mod search;
 
+pub(crate) use files::DraggedEntry;
 pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
 pub use outline::{OutlineEvent, OutlinePanel, OutlinePart, OutlineRow, outline_rows};
 pub use problems::{ProblemRow, ProblemsEvent, ProblemsPanel, QuickFixError};

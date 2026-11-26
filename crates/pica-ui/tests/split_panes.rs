@@ -272,20 +272,14 @@ fn closing_one_shared_view_keeps_the_document_and_other_editor(cx: &mut TestAppC
     }));
 
     // The right tab closes without a prompt: the exact same dirty buffer is
-    // still visible on the left.
+    // still visible on the left. Its pane had no other tab, so it closes too.
     fx.view
         .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
     cx.run_until_parked();
-    assert!(fx.view.read_with(cx, |view, _| {
-        view.pane_tabs(1).is_some_and(<[DocumentId]>::is_empty)
-    }));
+    assert_eq!(fx.view.read_with(cx, |view, _| view.pane_count()), 1);
     assert!(model(&fx, cx).read_with(cx, |model, _| model.document(doc).is_some()));
     assert!(text(&fx, cx, doc).starts_with("未保存🙂 "));
 
-    fx.view
-        .update_in(cx, |view, window, cx| view.close_active_pane(window, cx));
-    cx.run_until_parked();
-    assert_eq!(fx.view.read_with(cx, |view, _| view.pane_count()), 1);
     assert!(editor(&fx, cx, 0, doc).read_with(cx, |editor, cx| {
         editor.projection(cx) == ProjectionPolicy::LiveWysiwyg
     }));

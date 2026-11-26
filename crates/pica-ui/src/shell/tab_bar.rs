@@ -6,18 +6,20 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
+use super::split::TabSlot;
 use super::tab_menu::tab_context_menu;
 use super::tabs::TabStrip;
 use super::widgets::dirty_dot;
 use super::{Open, PaneTab, WorkbenchView};
 use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
+use crate::sidebar::DraggedEntry;
 use crate::theme::Theme;
 
 /// What is being dragged when a tab is picked up.
 #[derive(Clone)]
 pub(super) struct DraggedTab {
-    pane: usize,
-    tab: PaneTab,
+    pub(super) pane: usize,
+    pub(super) tab: PaneTab,
     label: SharedString,
 }
 
@@ -78,6 +80,7 @@ impl WorkbenchView {
             .collect();
         div()
             .id(("tab-strip", pane_index))
+            .debug_selector(move || format!("tab-strip-{pane_index}"))
             .flex()
             .flex_row()
             .flex_none()
@@ -185,6 +188,17 @@ impl WorkbenchView {
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.move_tab(dragged.pane, dragged.tab, pane_index, Some(tab), window, cx);
             }))
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedEntry, window, cx| {
+                    this.open_dropped_file(
+                        &dragged.path,
+                        pane_index,
+                        TabSlot::Before(tab),
+                        window,
+                        cx,
+                    );
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| {
@@ -313,6 +327,7 @@ impl WorkbenchView {
         let group = SharedString::from(format!("tab-drop-end-{pane_index}"));
         div()
             .id(("tab-end", pane_index))
+            .debug_selector(move || format!("tab-end-{pane_index}"))
             .group(group.clone())
             .relative()
             .flex_1()
@@ -322,6 +337,11 @@ impl WorkbenchView {
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.move_tab(dragged.pane, dragged.tab, pane_index, None, window, cx);
             }))
+            .on_drop(
+                cx.listener(move |this, dragged: &DraggedEntry, window, cx| {
+                    this.open_dropped_file(&dragged.path, pane_index, TabSlot::End, window, cx);
+                }),
+            )
             .child(drop_marker(group, theme))
     }
 
@@ -436,18 +456,28 @@ fn drop_marker(group: SharedString, theme: &Theme) -> impl IntoElement + use<> {
         .w(px(2.0))
         .bg(theme.shell.accent)
         .invisible()
-        .group_drag_over::<DraggedTab>(group, |style| style.visible())
+        .can_drop(|value, _, _| {
+            value
+                .downcast_ref::<DraggedEntry>()
+                .is_none_or(DraggedEntry::opens_in_tab)
+        })
+        .group_drag_over::<DraggedTab>(group.clone(), |style| style.visible())
+        .group_drag_over::<DraggedEntry>(group, |style| style.visible())
 }
 
 /// A drop predicate that accepts a dragged tab only when dropping it before
 /// `before` (or last) in `pane_index` changes something: another pane always
-/// does, the same pane only when the order would change.
+/// does, the same pane only when the order would change. A tree row is
+/// accepted when it opens in a tab; folders and other files are not.
 fn drop_changes_strip(
     strip: TabStrip<PaneTab>,
     pane_index: usize,
     before: Option<PaneTab>,
 ) -> impl Fn(&dyn std::any::Any, &mut Window, &mut gpui::App) -> bool + 'static {
     move |value, _, _| {
+        if let Some(entry) = value.downcast_ref::<DraggedEntry>() {
+            return entry.opens_in_tab();
+        }
         value.downcast_ref::<DraggedTab>().is_some_and(|dragged| {
             dragged.pane != pane_index || strip.would_move(dragged.tab, before)
         })

@@ -4,11 +4,12 @@
 
 ## 1. 多 Pane 与共享文档
 
-工作台支持最多两个横向编辑 Pane。``cmd-\`` 从当前视图向右分屏，`cmd-alt-right` 切换焦点，`cmd-shift-w` 关闭当前 Pane；View 菜单提供同样命令。
+工作台支持最多四个横向编辑 Pane（`MAX_PANES`）。`cmd-\` 在当前 Pane 右侧新开一个 Pane 并打开当前视图，达到上限后改为切换到下一个 Pane；`cmd-alt-right` 循环切换焦点，`cmd-shift-w` 关闭当前 Pane；View 菜单提供同样命令。
 
 - 同一文件的多个 `EditorView` 共享唯一 `DocumentSession`、`Rope`、增量 CST、undo/saved revision。每次提交仍由 `DocumentSession` 广播 `TextEdit`，调整所有 Pane 的 selection/marked range/scroll anchor。
 - `open_split` 通过 `attach_pane_from` 克隆源 Pane 的 projection、selection、scroll anchor 和持久高度树，此后各 Pane 独立演化。每个视图仍有自己的 `PaneId`、`FocusHandle`、`EntityInputHandler` 和单一 `EditorCanvasElement`。
-- 两个 Pane 各有独立 tab strip 和活动文档。查找栏、状态栏、Problems、Outline 和链接打开跟随事件实际来源 Pane；相对链接不会误用另一 Pane 的当前文件。
+- 每个 Pane 各有独立 tab strip 和活动文档。查找栏、状态栏、Problems、Outline 和链接打开跟随事件实际来源 Pane；相对链接不会误用另一 Pane 的当前文件。PDF 链接“旁边打开”优先用已显示该 PDF 的 Pane，其次是来源右侧的 Pane，再其次左侧的 Pane；只有单 Pane 时才在左侧新建。
+- 拖放：侧栏文件树中的 Markdown/PDF 行可拖到任意 Pane 的 tab strip（落在某个 tab 前或末尾，已在该 Pane 打开则移动并激活）或 Pane 正文。正文分三个落点：左/右各约 25% 宽度为边缘区，在该侧新开 Pane；中间区在本 Pane 打开。高亮显示结果实际占据的区域（边缘为半个 Pane，中间为整个 Pane）；已达 Pane 上限时边缘区退化为本 Pane。文件夹和其他文件不可放置。tab 拖到 Pane 正文遵循同样规则（中间=移动到该 Pane，边缘=移入新 Pane）；移走最后一个 tab 会关闭空出的 Pane；Pane 的唯一 tab 拖向自身无效果。PDF tab 保留同一个 `PdfView`（页码与缩放）。Finder 的 `ExternalPaths` 仍由编辑器处理（插入链接/导入图片），不触发该覆盖层。
 - 关闭共享文档的一个 tab 不关闭仍被另一 Pane 使用的 session，也不重复提示同一个脏 Rope。关闭整个 Pane 时，只对不会在任何剩余 Pane 中继续打开的脏文档执行 Save All/Discard/Cancel 保护。
 - 干净外部重载替换该文档在所有 Pane 中的 `DocumentId` 和 `EditorView`；旧 session 移除，焦点视图仍可继续输入。跨 Pane 的 dirty 文档列表和磁盘刷新按文档去重。
 

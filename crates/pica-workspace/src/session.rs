@@ -71,6 +71,23 @@ pub struct WorkspaceSession {
     pub(crate) watcher: FileWatcher,
 }
 
+/// Lists a workspace's openable files without borrowing its session, so the
+/// walk can run on a background thread.
+#[derive(Clone, Debug)]
+pub struct FileLister {
+    root: PathBuf,
+    config: WorkspaceConfig,
+}
+
+impl FileLister {
+    /// Every Markdown and PDF file the file tree lists, sorted by path.
+    /// Unreadable entries are skipped.
+    #[must_use]
+    pub fn list(&self) -> Vec<WorkspacePath> {
+        tree::openable_files(&self.root, &self.config)
+    }
+}
+
 /// A workspace path as a display path for error values.
 pub(crate) fn shown(path: &WorkspacePath) -> PathBuf {
     PathBuf::from(path.as_str())
@@ -193,6 +210,16 @@ impl WorkspaceSession {
     /// Currently infallible: unreadable directories are skipped.
     pub fn markdown_files(&self) -> Result<Vec<WorkspacePath>, WorkspaceError> {
         Ok(tree::markdown_files(&self.root, &self.config))
+    }
+
+    /// A detached lister of the files a click in the tree opens (Markdown and
+    /// PDF), for walking a large workspace off the calling thread.
+    #[must_use]
+    pub fn file_lister(&self) -> FileLister {
+        FileLister {
+            root: self.root.clone(),
+            config: self.config,
+        }
     }
 
     /// Whether `path` would appear in the file tree under this workspace's

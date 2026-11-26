@@ -72,10 +72,27 @@ actions!(
         PreviousTab,
         /// Activates the next tab (cmd-shift-]).
         NextTab,
+        /// Opens the quick-open palette to find a file by name (cmd-p).
+        GoToFile,
+        /// Moves the quick-open selection down (ctrl-n, in the palette).
+        QuickOpenNext,
+        /// Moves the quick-open selection up (ctrl-p, in the palette).
+        QuickOpenPrevious,
+        /// Activates the last tab of the active pane (cmd-9).
+        ActivateLastTab,
         /// Quits Pica (cmd-q).
         Quit,
     ]
 );
+
+/// Activates the Nth tab of the active pane (cmd-1 to cmd-8); `index` counts
+/// from zero.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = pica, no_json)]
+pub struct ActivateTab {
+    /// The zero-based position of the tab.
+    pub index: usize,
+}
 
 /// Opens one recently used folder or file (File > Open Recent).
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -163,8 +180,25 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-shift-b", "ctrl-shift-b"), ToggleSidebar, None),
         KeyBinding::new(p("cmd-shift-[", "ctrl-shift-["), PreviousTab, None),
         KeyBinding::new(p("cmd-shift-]", "ctrl-shift-]"), NextTab, None),
+        KeyBinding::new(p("cmd-p", "ctrl-p"), GoToFile, None),
+        KeyBinding::new(p("cmd-9", "ctrl-9"), ActivateLastTab, None),
         KeyBinding::new(p("cmd-q", "ctrl-q"), Quit, None),
     ];
+    let tab_keys: [&'static str; 8] = if mac {
+        [
+            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8",
+        ]
+    } else {
+        [
+            "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
+        ]
+    };
+    bindings.extend(
+        tab_keys
+            .into_iter()
+            .enumerate()
+            .map(|(index, keys)| KeyBinding::new(keys, ActivateTab { index }, None)),
+    );
     if mac {
         // Window and application management belong to macOS; elsewhere the
         // window manager owns these chords.
@@ -231,6 +265,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
         items: vec![
             MenuItem::action(tr("menu.new_file"), NewFile),
             MenuItem::separator(),
+            MenuItem::action(tr("menu.go_to_file"), GoToFile),
             MenuItem::action(tr("menu.open_file"), OpenFile),
             MenuItem::action(tr("menu.open_folder"), OpenFolder),
             MenuItem::submenu(Menu {
@@ -317,6 +352,7 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     all.extend(crate::editor::bindings_for(platform));
     all.extend(crate::pdf::bindings_for(platform));
     all.extend(crate::sidebar::files::bindings_for(platform));
+    all.extend(crate::quick_open::bindings());
     all
 }
 
@@ -332,6 +368,7 @@ pub fn install(cx: &mut App) {
     crate::editor::bind_keys(cx);
     crate::pdf::bind_keys(cx);
     crate::sidebar::files::bind_keys(cx);
+    crate::quick_open::bind_keys(cx);
     refresh_menus(cx);
 }
 
