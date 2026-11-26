@@ -5,6 +5,7 @@ mod dirty;
 mod drop;
 mod edit;
 mod ime;
+mod import;
 mod input;
 mod island;
 mod motion;

@@ -25,6 +25,30 @@ const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum number of pixels in an imported image.
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
+/// The image formats an import accepts, each with the file extensions that
+/// name it; the first is the one stored files get.
+const IMPORTABLE_IMAGES: [(ImageFormat, &[&str]); 5] = [
+    (ImageFormat::Png, &["png"]),
+    (ImageFormat::Jpeg, &["jpg", "jpeg"]),
+    (ImageFormat::Gif, &["gif"]),
+    (ImageFormat::WebP, &["webp"]),
+    (ImageFormat::Bmp, &["bmp"]),
+];
+
+/// Whether `path` has an extension of an image format [`AssetStore`] imports
+/// (ASCII case-insensitive). The content is still validated on import.
+#[must_use]
+pub fn is_importable_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMPORTABLE_IMAGES
+                .iter()
+                .flat_map(|(_, extensions)| extensions.iter())
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
 /// A successfully imported image and the document-relative reference to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredAsset {
@@ -138,14 +162,10 @@ impl AssetStore {
         }
         let (format, width, height) = validate_image(bytes)?;
         let digest = format!("{:x}", Sha256::digest(bytes));
-        let extension = match format {
-            ImageFormat::Png => "png",
-            ImageFormat::Jpeg => "jpg",
-            ImageFormat::Gif => "gif",
-            ImageFormat::WebP => "webp",
-            ImageFormat::Bmp => "bmp",
-            _ => return Err(AssetError::UnsupportedFormat),
-        };
+        let extension = IMPORTABLE_IMAGES
+            .iter()
+            .find_map(|(known, extensions)| (*known == format).then(|| extensions[0]))
+            .ok_or(AssetError::UnsupportedFormat)?;
         let name = format!("pica-{}.{}", &digest[..32], extension);
         let path = self.directory.join(&name);
         if !tree::is_listed(&self.root, &self.config, &path)? {
@@ -269,16 +289,10 @@ fn validate_image(bytes: &[u8]) -> Result<(ImageFormat, u32, u32), AssetError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| AssetError::UnsupportedFormat)?;
-    let format = match reader.format() {
-        Some(
-            format @ (ImageFormat::Png
-            | ImageFormat::Jpeg
-            | ImageFormat::Gif
-            | ImageFormat::WebP
-            | ImageFormat::Bmp),
-        ) => format,
-        _ => return Err(AssetError::UnsupportedFormat),
-    };
+    let format = reader
+        .format()
+        .filter(|format| IMPORTABLE_IMAGES.iter().any(|(known, _)| known == format))
+        .ok_or(AssetError::UnsupportedFormat)?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_ASSET_DIMENSION);
     limits.max_image_height = Some(MAX_ASSET_DIMENSION);
@@ -320,6 +334,16 @@ mod tests {
             WorkspaceSession::open(root.path(), WorkspaceConfig::default()).expect("workspace");
         let document = session.resolve("notes/doc.md").expect("document");
         (root, session, document)
+    }
+
+    #[test]
+    fn importable_image_paths_follow_the_store_formats() {
+        for name in ["图 🙂.PNG", "a.jpg", "a.JPEG", "a.gif", "a.webp", "a.bmp"] {
+            assert!(is_importable_image_path(Path::new(name)), "{name}");
+        }
+        for name in ["logo.svg", "notes.pdf", "png", "a.png.txt"] {
+            assert!(!is_importable_image_path(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

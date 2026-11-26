@@ -2,26 +2,12 @@
 //! every other file inside the workspace becomes a Markdown link. Both kinds
 //! of one drop are inserted by a single transaction.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::Context;
 
 use super::{EditorEvent, EditorView};
 use crate::i18n;
-
-/// Extensions the asset store accepts, compared ASCII case-insensitively.
-const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-
-/// Whether `path` names an image the asset pipeline imports.
-pub(crate) fn is_image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-}
 
 impl EditorView {
     /// Inserts what was dropped at the caret: images are imported, other
@@ -31,8 +17,9 @@ impl EditorView {
         if self.marked_range(cx).is_some() {
             return;
         }
-        let (images, others): (Vec<_>, Vec<_>) =
-            paths.into_iter().partition(|path| is_image_path(path));
+        let (images, others): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|path| pica_workspace::is_importable_image_path(path));
         let mut links = Vec::new();
         let mut skipped = Vec::new();
         {
@@ -59,19 +46,5 @@ impl EditorView {
             });
         }
         self.import_files(images, links, cx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn image_paths_ignore_case_and_need_an_extension() {
-        assert!(is_image_path(Path::new("/x/截图 🙂.PNG")));
-        assert!(is_image_path(Path::new("a.jpeg")));
-        assert!(!is_image_path(Path::new("notes.pdf")));
-        assert!(!is_image_path(Path::new("png")));
-        assert!(!is_image_path(Path::new("logo.svg")));
     }
 }

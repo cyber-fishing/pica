@@ -19,13 +19,24 @@ impl WorkspaceSession {
         }
         let target = self.resolve(source.to_str()?).ok()?;
         let relative = relative_path(document.parent().as_ref(), Some(&target));
-        let label = target
-            .file_name()
-            .replace('\\', "\\\\")
-            .replace('[', "\\[")
-            .replace(']', "\\]");
+        let label = escape_label(target.file_name());
         Some(format!("[{label}]({})", encode_path(&relative)))
     }
+}
+
+/// Backslash-escapes every ASCII punctuation character that could start
+/// emphasis, code, HTML, math, an entity or another construct, so the text
+/// reads literally. `.`, `,` and `-` carry no meaning inside a link label and
+/// stay bare; so do parentheses, because `\(` would open Pica's inline math.
+fn escape_label(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for character in name.chars() {
+        if character.is_ascii_punctuation() && !matches!(character, '.' | ',' | '-' | '(' | ')') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -66,5 +77,48 @@ mod tests {
             session.file_link(&document, &outside.path().join("a.txt")),
             None
         );
+    }
+
+    fn html_escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    #[test]
+    fn labels_render_literally_through_the_markdown_parser() {
+        let names = [
+            "*草稿*.pdf",
+            "`x`.txt",
+            "<b>.md",
+            "_a_ **b** ~~c~~ 🙂.png",
+            "$x$ & &amp; [l](u) ![i](u).md",
+            "# h | pipe.md",
+            "www.example.com.pdf",
+            "a_b_c.md",
+            "==mark== ^sup^ :smile:.md",
+            "100% (final) [v2] {x} !.zip",
+            "\\back\\slash.md",
+        ];
+        let dir = tempfile::tempdir().expect("temp dir");
+        let session =
+            WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+        let document = session.resolve("a.md").expect("document");
+        for name in names {
+            let file = dir.path().join(name);
+            if std::fs::write(&file, b"x").is_err() {
+                continue;
+            }
+            let link = session.file_link(&document, &file).expect(name);
+            let tree = pica_markdown::SyntaxTree::parse(&link, pica_markdown::DialectFlags::pica());
+            let html =
+                pica_markdown::render_html(&tree, &link, pica_markdown::HtmlOptions::default());
+            let label = html
+                .split_once("\">")
+                .and_then(|(_, rest)| rest.strip_suffix("</a></p>\n"))
+                .unwrap_or_else(|| panic!("{name}: {html}"));
+            assert_eq!(label, html_escape(name), "{name}: {html}");
+        }
     }
 }

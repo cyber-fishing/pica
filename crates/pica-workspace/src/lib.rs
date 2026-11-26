@@ -26,7 +26,7 @@ mod tree;
 mod visibility;
 mod watch;
 
-pub use asset::{AssetError, AssetStore, StoredAsset};
+pub use asset::{AssetError, AssetStore, StoredAsset, is_importable_image_path};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use import::{MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
