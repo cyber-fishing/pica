@@ -3,13 +3,16 @@
 
 mod app_actions;
 mod app_state;
+mod closed_tabs;
 mod disk;
 mod documents;
 mod events;
 mod frame;
+mod history;
 mod launch;
 mod links;
 mod menu_commands;
+mod navigation;
 mod position;
 mod quick_open;
 mod quit;
@@ -320,6 +323,8 @@ pub struct WorkbenchView {
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
+    /// Back/forward places and the recently closed tabs.
+    nav: navigation::Navigation,
     _activation: Subscription,
     _appearance: Subscription,
     _settings_events: Subscription,
@@ -397,6 +402,7 @@ impl WorkbenchView {
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             quick_open: quick_open::QuickOpenHost::default(),
+            nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,
             _settings_events: settings_events,
@@ -456,7 +462,10 @@ impl WorkbenchView {
                 cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
                     match event {
                         FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
-                        FilesEvent::Renamed { from, to } => this.migrate_recovery(from, to, cx),
+                        FilesEvent::Renamed { from, to } => {
+                            this.nav.rebase(from, to);
+                            this.migrate_recovery(from, to, cx);
+                        }
                     }
                 }),
                 cx.subscribe_in(
@@ -517,6 +526,7 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_states.clear();
         window.focus(&self.focus_handle, cx);

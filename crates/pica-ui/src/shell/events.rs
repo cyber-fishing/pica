@@ -126,6 +126,9 @@ impl WorkbenchView {
     ) {
         match event {
             EditorEvent::Edited | EditorEvent::SelectionChanged => {
+                if matches!(event, EditorEvent::SelectionChanged) {
+                    self.note_caret_moved(editor, cx);
+                }
                 if self.active_editor() == Some(editor)
                     && let Some(open) = self.open.as_ref()
                 {

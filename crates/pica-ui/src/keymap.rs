@@ -72,6 +72,12 @@ actions!(
         PreviousTab,
         /// Activates the next tab (cmd-shift-]).
         NextTab,
+        /// Goes back to the previous place (cmd-[, alt-left elsewhere).
+        GoBack,
+        /// Goes forward to the next place (cmd-], alt-right elsewhere).
+        GoForward,
+        /// Reopens the most recently closed tab (cmd-shift-t).
+        ReopenClosedTab,
         /// Opens the quick-open palette to find a file by name (cmd-p).
         GoToFile,
         /// Moves the quick-open selection down (ctrl-n, in the palette).
@@ -181,6 +187,9 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-shift-[", "ctrl-shift-["), PreviousTab, None),
         KeyBinding::new(p("cmd-shift-]", "ctrl-shift-]"), NextTab, None),
         KeyBinding::new(p("cmd-p", "ctrl-p"), GoToFile, None),
+        KeyBinding::new(p("cmd-[", "alt-left"), GoBack, None),
+        KeyBinding::new(p("cmd-]", "alt-right"), GoForward, None),
+        KeyBinding::new(p("cmd-shift-t", "ctrl-shift-t"), ReopenClosedTab, None),
         KeyBinding::new(p("cmd-9", "ctrl-9"), ActivateLastTab, None),
         KeyBinding::new(p("cmd-q", "ctrl-q"), Quit, None),
     ];
@@ -219,6 +228,7 @@ pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
         file_menu(recents),
         edit_menu(),
         view_menu(),
+        go_menu(),
         window_menu(),
     ]
 }
@@ -279,6 +289,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
             MenuItem::action(tr("menu.rename_entry"), RenameEntry),
             MenuItem::separator(),
             MenuItem::action(tr("menu.close_tab"), CloseTab),
+            MenuItem::action(tr("menu.reopen_closed_tab"), ReopenClosedTab),
         ],
     }
 }
@@ -317,6 +328,17 @@ fn view_menu() -> Menu {
             MenuItem::action(tr("menu.zoom_in"), ZoomIn),
             MenuItem::action(tr("menu.zoom_out"), ZoomOut),
             MenuItem::action(tr("menu.actual_size"), ActualSize),
+        ],
+    }
+}
+
+fn go_menu() -> Menu {
+    Menu {
+        name: tr("menu.go"),
+        disabled: false,
+        items: vec![
+            MenuItem::action(tr("menu.go_back"), GoBack),
+            MenuItem::action(tr("menu.go_forward"), GoForward),
         ],
     }
 }
@@ -481,6 +503,22 @@ mod tests {
             assert_eq!(chord(platform, &NewFile), format!("{primary}-n"));
             assert_eq!(chord(platform, &OpenFile), format!("{primary}-shift-o"));
         }
+    }
+
+    #[test]
+    fn history_chords_avoid_the_editors_word_motion() {
+        assert_eq!(chord(ShortcutPlatform::Mac, &GoBack), "cmd-[");
+        assert_eq!(chord(ShortcutPlatform::Mac, &GoForward), "cmd-]");
+        assert_eq!(chord(ShortcutPlatform::Other, &GoBack), "alt-left");
+        assert_eq!(chord(ShortcutPlatform::Other, &GoForward), "alt-right");
+        assert_eq!(
+            chord(ShortcutPlatform::Mac, &ReopenClosedTab),
+            "cmd-shift-t"
+        );
+        assert_eq!(
+            chord(ShortcutPlatform::Other, &ReopenClosedTab),
+            "ctrl-shift-t"
+        );
     }
 
     #[test]

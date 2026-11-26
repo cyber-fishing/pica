@@ -63,6 +63,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
+        let arrived = self
+            .current_location(cx)
+            .is_none_or(|here| here.path != *path);
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         let model = open.model.clone();
         let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
@@ -72,7 +75,7 @@ impl WorkbenchView {
         }
         self.activate_in_pane(pane, doc, window, cx);
         if let Some(range) = selection {
-            self.select_in_active(range, window, cx);
+            self.select_opened(range, arrived, window, cx);
         }
         Ok(doc)
     }
@@ -439,12 +442,24 @@ impl WorkbenchView {
         open.status
             .update(cx, |status, cx| status.set_targets(editor, pdf, cx));
         self.schedule_session_save(cx);
+        self.on_active_tab_changed(cx);
         cx.notify();
     }
 
     /// Selects `range` in the active editor, scrolls it into view and focuses
     /// the editor.
     pub(crate) fn select_in_active(
+        &mut self,
+        range: Range<BufferOffset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_range(range, window, cx);
+        self.note_jump(cx);
+    }
+
+    /// [`WorkbenchView::select_in_active`] without recording a place.
+    pub(super) fn select_range(
         &mut self,
         range: Range<BufferOffset>,
         window: &mut Window,
@@ -615,6 +630,11 @@ impl WorkbenchView {
             return;
         }
         open.active_pane = pane;
+        self.remember_closed(pane, super::PaneTab::Pdf(id), cx);
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let target = &mut open.panes[pane];
         target.close_pdf(id);
         target.pdfs.remove(&id);
         target.pdf_events.remove(&id);
@@ -721,12 +741,17 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.panes.len() <= 1 || pane >= open.panes.len())
+        {
+            return;
+        }
+        self.remember_pane_closed(pane, cx);
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if open.panes.len() <= 1 || pane >= open.panes.len() {
-            return;
-        }
         let removed = open.panes.remove(pane);
         if removed.all_tabs.contains(super::PaneTab::Settings) {
             self.settings_manager.update(cx, |manager, cx| {
@@ -786,6 +811,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remember_closed(pane, super::PaneTab::Document(doc), cx);
         self.remove_tab_from_pane(pane, doc, window, cx);
         self.close_pane_if_empty(pane, window, cx);
     }

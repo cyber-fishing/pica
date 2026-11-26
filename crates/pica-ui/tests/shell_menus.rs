@@ -307,7 +307,7 @@ fn the_menu_bar_has_the_standard_top_level_menus() {
         .iter()
         .map(|menu| menu.name.to_string())
         .collect();
-    assert_eq!(names, ["Pica", "File", "Edit", "View", "Window"]);
+    assert_eq!(names, ["Pica", "File", "Edit", "View", "Go", "Window"]);
 }
 
 #[allow(
