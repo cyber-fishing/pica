@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gpui::{Context, SharedString, Window};
-use pica_workspace::{WorkspaceError, WorkspacePath};
+use pica_workspace::{ImportOutcome, WorkspaceError, WorkspacePath};
 
 use super::plan::plan_move;
 use super::{FilesEvent, FilesPanel};
@@ -79,8 +79,10 @@ impl FilesPanel {
     }
 
     /// Copies files and folders dragged in from outside the workspace into the
-    /// directory `target` (`None` is the workspace root), expands it and
-    /// selects the first imported entry. Failures show an error toast.
+    /// directory `target` (`None` is the workspace root). Validation and
+    /// measuring happen here; the copy runs on the background executor, and
+    /// when it ends the tree expands `target` and selects the first imported
+    /// entry. Failures and skipped entries (links, pipes, devices) show a toast.
     pub fn import_external(
         &mut self,
         sources: &[PathBuf],
@@ -89,24 +91,66 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         self.hover_expand = None;
-        let result = self.model.update(cx, |model, _| {
-            model.session_mut().import_external(sources, target)
-        });
+        let plan = self.model.read(cx).session().plan_import(sources, target);
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                toast(window, cx, ToastKind::Error, import_error(target, &error));
+                return;
+            }
+        };
+        let target = target.cloned();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { plan.run() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.finish_import(outcome, target.as_ref(), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_import(
+        &mut self,
+        outcome: Result<ImportOutcome, WorkspaceError>,
+        target: Option<&WorkspacePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(target) = target {
             self.tree.expand(target.clone());
         }
         self.tree.refresh(self.model.read(cx).session());
-        match result {
-            Ok(imported) => {
-                if let Some(first) = imported.first() {
+        match outcome {
+            Ok(outcome) => {
+                if let Some(first) = outcome.created.first() {
                     self.select_path(first);
                     self.reveal(first, cx);
+                }
+                if !outcome.skipped.is_empty() {
+                    toast(
+                        window,
+                        cx,
+                        ToastKind::Info,
+                        skipped_notice(outcome.skipped.len()),
+                    );
                 }
             }
             Err(error) => toast(window, cx, ToastKind::Error, import_error(target, &error)),
         }
         cx.notify();
     }
+}
+
+fn skipped_notice(count: usize) -> SharedString {
+    i18n::text(
+        "files.import_skipped",
+        &[("count".to_owned(), count.to_string())],
+        &format!("Skipped {count} items that are not regular files or folders."),
+    )
 }
 
 fn move_error(from: &WorkspacePath, error: &WorkspaceError) -> SharedString {

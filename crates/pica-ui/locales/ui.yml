@@ -272,6 +272,9 @@ files:
   import_failed:
     en: "Cannot copy into %{target}: %{error}"
     zh-CN: "无法复制到 %{target}：%{error}"
+  import_skipped:
+    en: "Skipped %{count} items that are not regular files or folders."
+    zh-CN: "已跳过 %{count} 个不是普通文件或文件夹的项目。"
   open_file:
     en: "Open a Markdown or PDF file from the sidebar."
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"

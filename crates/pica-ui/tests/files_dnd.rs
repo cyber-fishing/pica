@@ -7,7 +7,12 @@
     reason = "clippy's allow-*-in-tests covers `#[cfg(test)]` modules, not integration test crates"
 )]
 
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use gpui_kit::test::TestQueryExt as _;
+use pica_buffer::{BufferOffset, TextEdit, TextSource as _, Timestamp, Transaction};
 use pica_ui::components::{has_dialog, toast_count};
 use pica_ui::{FilesPanel, Theme, WorkbenchView};
 use pica_workspace::WorkspacePath;
@@ -210,8 +215,8 @@ fn finder_files_are_copied_into_a_folder_without_overwriting(cx: &mut TestAppCon
                 files.import_external(&sources, Some(&target), window, cx);
             });
         });
+        cx.run_until_parked();
     }
-    cx.run_until_parked();
 
     assert!(fx.dir.path().join("文档 目录/报告 🙂.md").is_file());
     assert!(fx.dir.path().join("文档 目录/报告 🙂 2.md").is_file());
@@ -239,6 +244,7 @@ fn an_import_failure_is_a_toast(cx: &mut TestAppContext) {
             files.import_external(&[missing], None, window, cx);
         });
     });
+    cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
 }
 
@@ -304,4 +310,137 @@ fn the_delete_chord_asks_before_deleting_the_selection(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(cx.update(has_dialog));
     assert!(fx.dir.path().join("a.md").is_file());
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn row_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<gpui::Pixels> {
+    let bounds = cx.update(|window, _| window.find_by_label(label).bounds());
+    bounds.center()
+}
+
+/// A real pointer drag from one tree row to another.
+fn drag_row(cx: &mut VisualTestContext, from: &str, to: &str) {
+    settle(cx);
+    let (start, end) = (row_center(cx, from), row_center(cx, to));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    for position in [point(start.x + px(12.0), start.y), end] {
+        cx.simulate_mouse_move(position, Some(MouseButton::Left), Modifiers::default());
+    }
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_real_pointer_drag_onto_a_folder_moves_the_file(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    drag_row(cx, "a.md", "文档 目录");
+    assert!(fx.dir.path().join("文档 目录/a.md").is_file());
+    assert!(!fx.dir.path().join("a.md").exists());
+}
+
+#[gpui::test]
+fn a_real_pointer_drag_onto_its_own_descendant_is_refused(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    expand(&files, cx, "notes");
+    expand(&files, cx, "notes/deep");
+    settle(cx);
+    drag_row(cx, "notes", "deep");
+    assert!(fx.dir.path().join("notes/deep/c.md").is_file());
+    assert!(!fx.dir.path().join("notes/deep/notes").exists());
+    assert_eq!(toasts(cx), 0);
+    drag_row(cx, "notes", "notes");
+    assert!(fx.dir.path().join("notes/b.md").is_file());
+}
+
+#[gpui::test]
+fn moving_an_open_document_keeps_unsaved_edits_and_never_reports_a_disk_change(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    let index = files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.name == "a.md")
+            .expect("row")
+    });
+    files.update(cx, |files, cx| files.click_row(index, cx));
+    cx.run_until_parked();
+    let doc = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .expect("open document");
+    let pane = fx
+        .view
+        .read_with(cx, |view, cx| {
+            view.editor(doc).map(|e| e.read(cx).pane_id())
+        })
+        .expect("editor");
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    model.update(cx, |model, cx| {
+        model.update_document(doc, cx, |document| {
+            let at = BufferOffset::new(0);
+            let edit = Transaction::new(vec![TextEdit::replace(at..at, "UNSAVED ")]);
+            document
+                .commit(Some(pane), &edit, None, Timestamp::from_millis(1))
+                .expect("commit");
+        });
+    });
+    cx.run_until_parked();
+
+    move_to(&files, cx, "a.md", Some("notes"));
+    fx.view.update_in(cx, |view, window, cx| {
+        view.refresh_from_disk(window, cx);
+    });
+    cx.run_until_parked();
+
+    let (dirty, text) = model.read_with(cx, |model, _| {
+        let document = model.document(doc).expect("document");
+        (
+            document.is_dirty(),
+            document
+                .text()
+                .slice(BufferOffset::ZERO..document.text().end())
+                .into_owned(),
+        )
+    });
+    assert!(dirty, "the buffer must stay dirty");
+    assert!(text.starts_with("UNSAVED # a"), "{text:?}");
+    let on_disk = std::fs::read_to_string(fx.dir.path().join("notes/a.md")).expect("moved");
+    assert!(
+        !on_disk.contains("UNSAVED"),
+        "disk is untouched until a save"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_drop_of_only_links_explains_that_nothing_was_copied(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    let outside = tempfile::tempdir().expect("outside");
+    let target = outside.path().join("real.md");
+    std::fs::write(&target, "x").expect("file");
+    let link = outside.path().join("link.md");
+    std::os::unix::fs::symlink(&target, &link).expect("link");
+    cx.update(|window, cx| {
+        files.update(cx, |files, cx| {
+            files.import_external(&[link], None, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+    assert!(!fx.dir.path().join("link.md").exists());
 }

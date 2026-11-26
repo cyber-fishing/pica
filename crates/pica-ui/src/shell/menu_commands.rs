@@ -10,16 +10,6 @@ use pica_workspace::WorkspaceError;
 use super::{LaunchTarget, ShellError, WorkbenchView, app_state, resolve_target};
 use crate::i18n;
 
-/// How many `Untitled N.md` names are tried before giving up.
-const UNTITLED_ATTEMPTS: usize = 1000;
-
-fn untitled_name(stem: &str, attempt: usize) -> String {
-    match attempt {
-        0 | 1 => format!("{stem}.md"),
-        n => format!("{stem} {n}.md"),
-    }
-}
-
 impl WorkbenchView {
     /// Creates an empty `Untitled.md` (or the first free `Untitled N.md`) in
     /// the workspace root and opens it. Without a workspace it asks for a
@@ -33,19 +23,10 @@ impl WorkbenchView {
         let stem = i18n::tr("shell.untitled_stem");
         let created = model.update(cx, |model, _| {
             let session = model.session_mut();
-            for attempt in 1..=UNTITLED_ATTEMPTS {
-                let path = session.resolve(&untitled_name(&stem, attempt))?;
-                match session.create_file(&path, "", false) {
-                    Ok(()) => return Ok(path),
-                    Err(
-                        WorkspaceError::AlreadyExists { .. } | WorkspaceError::DocumentOpen { .. },
-                    ) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(WorkspaceError::AlreadyExists {
-                path: untitled_name(&stem, UNTITLED_ATTEMPTS).into(),
-            })
+            let name = session.free_name(None, &format!("{stem}.md"), false)?;
+            let path = session.resolve(&name)?;
+            session.create_file(&path, "", false)?;
+            Ok::<_, WorkspaceError>(path)
         });
         match created {
             Ok(path) => {
@@ -140,17 +121,5 @@ impl WorkbenchView {
         self.open_named(file, window, cx)?;
         app_state::record_recent(&target.root.join(file), RecentKind::File, cx);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn untitled_names_count_up_from_the_plain_name() {
-        assert_eq!(untitled_name("Untitled", 1), "Untitled.md");
-        assert_eq!(untitled_name("Untitled", 2), "Untitled 2.md");
-        assert_eq!(untitled_name("未命名", 3), "未命名 3.md");
     }
 }
