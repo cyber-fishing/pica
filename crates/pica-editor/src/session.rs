@@ -263,10 +263,10 @@ impl DocumentSession {
         let selection = self.history.current().selection().clone();
         let committing = pane.map(|id| (id, selection));
         let Some(hull) = InputEdit::covering(&transaction.edits) else {
-            if let Some((id, selection)) = committing {
-                if let Some(state) = self.panes.get_mut(&id) {
-                    state.selections = selection;
-                }
+            if let Some((id, selection)) = committing
+                && let Some(state) = self.panes.get_mut(&id)
+            {
+                state.selections = selection;
             }
             return Ok(DocumentChange {
                 revision,

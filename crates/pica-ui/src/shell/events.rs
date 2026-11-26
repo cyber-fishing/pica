@@ -158,10 +158,10 @@ impl WorkbenchView {
     ) {
         match event {
             EditorEvent::Edited | EditorEvent::SelectionChanged => {
-                if self.active_editor() == Some(editor) {
-                    if let Some(open) = self.open.as_ref() {
-                        open.status.update(cx, |status, cx| status.refresh(cx));
-                    }
+                if self.active_editor() == Some(editor)
+                    && let Some(open) = self.open.as_ref()
+                {
+                    open.status.update(cx, |status, cx| status.refresh(cx));
                 }
             }
             EditorEvent::LinkActivated { destination } => {

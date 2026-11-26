@@ -174,13 +174,13 @@ impl ProposalOutcome {
             Self::Renamed { from, to, updates } => {
                 let mut value =
                     json!({ "status": "applied", "from": from.as_str(), "to": to.as_str() });
-                if !updates.is_empty() {
-                    if let Some(object) = value.as_object_mut() {
-                        object.insert(
-                            "updated_documents".to_owned(),
-                            updates.iter().map(RenameUpdateOutcome::to_value).collect(),
-                        );
-                    }
+                if !updates.is_empty()
+                    && let Some(object) = value.as_object_mut()
+                {
+                    object.insert(
+                        "updated_documents".to_owned(),
+                        updates.iter().map(RenameUpdateOutcome::to_value).collect(),
+                    );
                 }
                 value
             }

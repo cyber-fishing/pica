@@ -72,10 +72,8 @@ impl<'a> Lines<'a> {
             } else {
                 true
             };
-            if lead {
-                if let Some(para_line) = self.lines.get(line) {
-                    out.extend(para_line.lead.iter().cloned());
-                }
+            if lead && let Some(para_line) = self.lines.get(line) {
+                out.extend(para_line.lead.iter().cloned());
             }
             if end > start {
                 push_tokens(out, sub(self.text(line), start, end));

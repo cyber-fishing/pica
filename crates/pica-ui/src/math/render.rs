@@ -175,7 +175,12 @@ mod tests {
     }
 
     fn ink(math: &RenderedMath) -> usize {
-        math.pixels.chunks_exact(4).filter(|p| p[3] > 0).count()
+        math.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count()
     }
 
     #[test]
@@ -290,7 +295,9 @@ mod tests {
         .expect("red");
         let strong = math
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] == 255)
             .all(|p| p[0] > 200 && p[1] < 40 && p[2] < 40);
         assert!(strong, "opaque pixels are red");

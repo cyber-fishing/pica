@@ -389,14 +389,12 @@ impl EditorView {
                 && snapshot.revision == revision
                 && snapshot.reveal == reveal
         });
-        if can_restore {
-            if let Some(snapshot) = inactive.take() {
-                self.map = Some(snapshot.map);
-                self.map_revision = Some(snapshot.revision);
-                self.map_reveal = snapshot.reveal;
-                self.inactive_map = current;
-                return;
-            }
+        if can_restore && let Some(snapshot) = inactive.take() {
+            self.map = Some(snapshot.map);
+            self.map_revision = Some(snapshot.revision);
+            self.map_reveal = snapshot.reveal;
+            self.inactive_map = current;
+            return;
         }
         let previous = current
             .as_ref()

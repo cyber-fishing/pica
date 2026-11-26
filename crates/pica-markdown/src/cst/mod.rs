@@ -95,10 +95,11 @@ pub fn inline_pieces<'a>(
                     children.get(index + 1),
                     Some(RedElement::Node(next)) if next.kind() == SyntaxKind::SoftBreak
                 );
-                if before_soft_break && token.kind() == TokenKind::Whitespace {
-                    if let Some(trimmed) = text.strip_suffix(' ') {
-                        text.truncate(trimmed.len());
-                    }
+                if before_soft_break
+                    && token.kind() == TokenKind::Whitespace
+                    && let Some(trimmed) = text.strip_suffix(' ')
+                {
+                    text.truncate(trimmed.len());
                 }
                 InlinePiece::Text(text)
             }

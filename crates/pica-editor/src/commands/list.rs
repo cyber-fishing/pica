@@ -203,10 +203,10 @@ fn touched_items(
                 .into_iter()
                 .rev()
                 .find(|node| node.kind() == SyntaxKind::ListItem);
-            if let Some(item) = item {
-                if !found.contains(item) {
-                    found.push(item.clone());
-                }
+            if let Some(item) = item
+                && !found.contains(item)
+            {
+                found.push(item.clone());
             }
         }
     }

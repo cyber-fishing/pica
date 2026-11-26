@@ -149,12 +149,12 @@ impl SyntaxTree {
             ..Resume::default()
         };
         let mut keep = restart;
-        if let Some(previous) = restart.checked_sub(1).and_then(|index| self.child(index)) {
-            if previous.kind() == SyntaxKind::BlankLines {
-                keep = restart - 1;
-                resume.pending_blank = previous.children().to_vec();
-                resume.pending_clean = self.blocks_item(keep).is_some_and(|meta| meta.clean);
-            }
+        if let Some(previous) = restart.checked_sub(1).and_then(|index| self.child(index))
+            && previous.kind() == SyntaxKind::BlankLines
+        {
+            keep = restart - 1;
+            resume.pending_blank = previous.children().to_vec();
+            resume.pending_clean = self.blocks_item(keep).is_some_and(|meta| meta.clean);
         }
 
         let mut probe = Probe {

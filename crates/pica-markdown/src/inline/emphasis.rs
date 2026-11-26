@@ -156,8 +156,8 @@ impl Parser<'_> {
         match closer.ch {
             b'*' | b'_' => {
                 let odd = (closer.can_open || opener.can_close)
-                    && closer.orig_len % 3 != 0
-                    && (opener.orig_len + closer.orig_len) % 3 == 0;
+                    && !closer.orig_len.is_multiple_of(3)
+                    && (opener.orig_len + closer.orig_len).is_multiple_of(3);
                 !odd
             }
             b'~' => {

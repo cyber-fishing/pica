@@ -145,10 +145,8 @@ pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Op
         let candidate = clipboard.trim();
         let single_url = !candidate.chars().any(char::is_whitespace)
             && classify(candidate) == Some(Target::Absolute);
-        if single_url {
-            if let Some(link) = link_selection(session, selection, candidate) {
-                return Some(link);
-            }
+        if single_url && let Some(link) = link_selection(session, selection, candidate) {
+            return Some(link);
         }
     }
     if selections

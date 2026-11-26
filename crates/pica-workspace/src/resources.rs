@@ -174,13 +174,12 @@ fn collect_inline_targets(
     while let Some(node) = stack.pop() {
         if matches!(node.kind(), SyntaxKind::Link | SyntaxKind::Image)
             && has_token(&node, TokenKind::OpenParen)
-        {
-            if let (Some(destination), Some(target)) = (
+            && let (Some(destination), Some(target)) = (
                 child_of_kind(&node, SyntaxKind::Destination),
                 link_target(source, tree, &node),
-            ) {
-                push_target(out, source, &destination, target.destination);
-            }
+            )
+        {
+            push_target(out, source, &destination, target.destination);
         }
         // Destinations and titles are atomic; descending into them cannot
         // reveal another link. LinkText and emphasis can.

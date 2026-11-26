@@ -39,11 +39,11 @@ struct Tail {
 impl Parser<'_> {
     /// A `[`: a footnote reference when it is one, else a link opener.
     pub(super) fn open_bracket(&mut self) {
-        if self.dialect.footnotes {
-            if let Some(end) = self.footnote_reference_end(self.pos) {
-                self.footnote_reference(self.pos, end);
-                return;
-            }
+        if self.dialect.footnotes
+            && let Some(end) = self.footnote_reference_end(self.pos)
+        {
+            self.footnote_reference(self.pos, end);
+            return;
         }
         self.push_bracket(self.pos, self.pos, false);
         self.pos += 1;
@@ -145,11 +145,11 @@ impl Parser<'_> {
         let dest_end = destination(self.text, dest_start)?;
         let mut at = skip_spnl(self.text, dest_end);
         let mut title_range = None;
-        if whitespace_before(self.text, at) {
-            if let Some(end) = title(self.text, at) {
-                title_range = Some(at..end);
-                at = end;
-            }
+        if whitespace_before(self.text, at)
+            && let Some(end) = title(self.text, at)
+        {
+            title_range = Some(at..end);
+            at = end;
         }
         at = skip_spnl(self.text, at);
         (self.bytes.get(at) == Some(&b')')).then(|| Tail {
