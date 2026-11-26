@@ -42,17 +42,7 @@ impl WorkbenchView {
             self.open_file(path, selection, window, cx).map(Some)
         };
         if let Err(error) = outcome {
-            self.report(
-                crate::i18n::text(
-                    "documents.cannot_open",
-                    &[
-                        ("path".to_owned(), path.to_string()),
-                        ("error".to_owned(), error.to_string()),
-                    ],
-                    &format!("Cannot open {path}: {error}"),
-                ),
-                cx,
-            );
+            self.report_cannot_open(path, &error, cx);
         }
     }
 
@@ -405,76 +395,6 @@ impl WorkbenchView {
         }
     }
 
-    /// Opens the active Markdown document or PDF in a second horizontal pane.
-    /// Markdown editors share their session; PDF views keep independent scroll
-    /// positions.
-    pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        let Some(tab) = open.active().all_tabs.active() else {
-            return;
-        };
-        // The settings draft is a single window-level tab; splitting it would
-        // only show the same form twice.
-        if tab == super::PaneTab::Settings {
-            return;
-        }
-        let pdf_path = match tab {
-            super::PaneTab::Pdf(id) => open.pdf_path(id, cx),
-            super::PaneTab::Document(_) | super::PaneTab::Settings => None,
-        };
-        if open.panes.len() >= 2 {
-            let next = (open.active_pane + 1) % open.panes.len();
-            self.focus_pane(next, window, cx);
-            return;
-        }
-        let pane = open.active_pane + 1;
-        if let Some(open) = self.open.as_mut() {
-            open.panes.insert(pane, super::EditorPane::new());
-        }
-        let result = match tab {
-            super::PaneTab::Document(doc) => self
-                .attach_editor_in(pane, doc, window, cx)
-                .map(|_| self.activate_in_pane(pane, doc, window, cx)),
-            super::PaneTab::Pdf(_) => match pdf_path {
-                Some(path) => self.open_pdf_in_pane(pane, &path, None, window, cx),
-                None => Ok(()),
-            },
-            // Returned above; the settings tab is never split.
-            super::PaneTab::Settings => return,
-        };
-        if let Err(error) = &result {
-            if let Some(open) = self.open.as_mut() {
-                open.panes.remove(pane);
-                open.active_pane = pane.saturating_sub(1);
-            }
-            self.report(
-                crate::i18n::text(
-                    "documents.cannot_split",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Cannot split the editor: {error}"),
-                ),
-                cx,
-            );
-        } else if let Some(open) = self.open.as_mut() {
-            // New topology starts from equal shares, without replacing either
-            // retained editor/PDF entity.
-            open.pane_resize = cx.new(|_| crate::components::ResizableState::default());
-        }
-    }
-
-    /// Moves keyboard focus to the other horizontal pane.
-    pub fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref() else {
-            return;
-        };
-        if open.panes.len() > 1 {
-            let next = (open.active_pane + 1) % open.panes.len();
-            self.focus_pane(next, window, cx);
-        }
-    }
-
     /// Points the panels, the find bar and the status bar at the active tab
     /// and focuses its editor, PDF view or settings page.
     pub(super) fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -688,6 +608,7 @@ impl WorkbenchView {
         target.pdfs.remove(&id);
         target.pdf_events.remove(&id);
         self.retarget(window, cx);
+        self.close_pane_if_empty(pane, window, cx);
     }
 
     /// Closes the active tab, asking first when it has unsaved edits.
@@ -783,7 +704,12 @@ impl WorkbenchView {
         .detach();
     }
 
-    fn close_pane_now(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_pane_now(
+        &mut self,
+        pane: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -840,7 +766,22 @@ impl WorkbenchView {
         self.close_tab_in_pane_now(pane, doc, window, cx);
     }
 
+    /// Closes a tab, and the pane too when that was its last tab and other
+    /// panes remain.
     pub(super) fn close_tab_in_pane_now(
+        &mut self,
+        pane: usize,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_tab_from_pane(pane, doc, window, cx);
+        self.close_pane_if_empty(pane, window, cx);
+    }
+
+    /// Takes `doc` out of `pane`, closing the document when no other pane
+    /// shows it. The pane stays, even when it ends up empty.
+    pub(super) fn remove_tab_from_pane(
         &mut self,
         pane: usize,
         doc: DocumentId,

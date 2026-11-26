@@ -200,7 +200,8 @@ impl WorkbenchView {
     }
 
     /// Moves `tab` from one pane to sit before `before` (or last) in another,
-    /// or reorders it inside its own pane when both are the same.
+    /// or reorders it inside its own pane when both are the same. The pane
+    /// the last tab leaves closes.
     pub(crate) fn move_tab(
         &mut self,
         from: usize,
@@ -241,6 +242,14 @@ impl WorkbenchView {
             open.active_pane = to;
         }
         self.retarget(window, cx);
+        // A pane emptied by the move goes away; the tab lives on in `to`.
+        let emptied = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.panes[from].all_tabs.is_empty());
+        if emptied {
+            self.close_pane_now(from, window, cx);
+        }
         cx.notify();
     }
 
@@ -287,7 +296,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         match tab {
-            PaneTab::Document(doc) => self.close_tab_in_pane_now(from, doc, window, cx),
+            PaneTab::Document(doc) => self.remove_tab_from_pane(from, doc, window, cx),
             PaneTab::Pdf(id) => {
                 if let Some(open) = self.open.as_mut() {
                     open.panes[from].close_pdf(id);

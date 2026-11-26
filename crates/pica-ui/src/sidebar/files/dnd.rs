@@ -8,7 +8,7 @@ use gpui::{
     App, Context, DragMoveEvent, Entity, ExternalPaths, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Task, Window, div, px,
 };
-use pica_workspace::WorkspacePath;
+use pica_workspace::{EntryKind, WorkspacePath};
 
 use super::FilesPanel;
 use super::plan::plan_move;
@@ -18,10 +18,20 @@ use crate::theme::Theme;
 /// How long a dragged item must rest on a collapsed folder before it opens.
 const HOVER_EXPAND_DELAY: Duration = Duration::from_millis(600);
 
-/// The payload of an internal drag: one row of the tree.
+/// The payload of an internal drag: one row of the tree. Editor panes accept
+/// it as well, so it is visible to the whole crate.
 #[derive(Clone, Debug)]
-pub(super) struct DraggedEntry {
-    pub path: WorkspacePath,
+pub(crate) struct DraggedEntry {
+    pub(crate) path: WorkspacePath,
+    pub(crate) kind: EntryKind,
+}
+
+impl DraggedEntry {
+    /// Whether a click on this row would open it in a tab, which is also what
+    /// a drop on an editor pane does: Markdown and PDF files.
+    pub(crate) fn opens_in_tab(&self) -> bool {
+        matches!(self.kind, EntryKind::Markdown | EntryKind::Pdf)
+    }
 }
 
 /// A collapsed folder under a drag, and the timer that will open it.

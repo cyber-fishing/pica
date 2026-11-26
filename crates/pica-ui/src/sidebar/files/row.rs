@@ -181,6 +181,7 @@ fn file_row(
     .on_drag(
         DraggedEntry {
             path: row.entry.path.clone(),
+            kind: row.entry.kind,
         },
         move |_, _, _, cx| cx.new(|_| DragPreview::new(icon, name.clone())),
     )

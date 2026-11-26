@@ -10,6 +10,7 @@ use pica_markdown::OutlineItem;
 use pica_workspace::{WorkspacePath, WorkspaceSession};
 
 use super::WorkbenchView;
+use super::split_zones::{Side, beside_order};
 
 /// What to do with an activated link destination.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,7 +316,8 @@ impl WorkbenchView {
         }
     }
 
-    /// Opens a PDF in an existing other pane, or creates a pane to the left of
+    /// Opens a PDF in the pane that already shows it, else in the pane beside
+    /// the source (right first, then left), else in a new pane to the left of
     /// a single source note. The note stays active in its own pane even when
     /// the same PDF already has a tab there.
     fn open_pdf_link(
@@ -325,35 +327,30 @@ impl WorkbenchView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Result<(), super::ShellError> {
-        let (source, existing, create) = {
+        let (source, existing) = {
             let open = self.open.as_ref().ok_or(super::ShellError::NoWorkspace)?;
             let source = open.active_pane;
             let id = open.pdf_paths.get(path).copied();
-            let existing_other = id.and_then(|id| {
-                open.panes.iter().enumerate().find_map(|(index, pane)| {
-                    (index != source && pane.pdfs.contains_key(&id)).then_some(index)
-                })
+            let beside = beside_order(source, open.panes.len());
+            let showing = id.and_then(|id| {
+                beside
+                    .iter()
+                    .copied()
+                    .find(|&index| open.panes[index].pdfs.contains_key(&id))
             });
-            let other = (source + 1) % open.panes.len();
-            let create = open.panes.len() == 1;
-            (
-                source,
-                existing_other.or((!create).then_some(other)),
-                create,
-            )
+            (source, showing.or_else(|| beside.first().copied()))
         };
-        let target = existing.unwrap_or(source);
-        if create && let Some(open) = self.open.as_mut() {
-            open.panes.insert(target, super::EditorPane::new());
-        }
+        let (target, create) = match existing {
+            Some(target) => (target, false),
+            None => (
+                self.insert_pane(source, Side::Left, cx)
+                    .ok_or(super::ShellError::NoWorkspace)?,
+                true,
+            ),
+        };
         let result = self.open_pdf_in_pane(target, path, page, window, cx);
-        if result.is_err()
-            && create
-            && let Some(open) = self.open.as_mut()
-        {
-            open.panes.remove(target);
-            open.active_pane = source;
-            self.retarget_panels(cx);
+        if result.is_err() && create {
+            self.discard_pane(target, cx);
         }
         result
     }
@@ -371,15 +368,15 @@ impl WorkbenchView {
                 .session()
                 .document_path(document)?
                 .clone();
-            let pdf = open.panes.iter().enumerate().find_map(|(index, pane)| {
-                if index == source {
-                    return None;
-                }
-                let super::PaneTab::Pdf(id) = pane.all_tabs.active()? else {
-                    return None;
-                };
-                pane.pdfs.get(&id)
-            })?;
+            let pdf = beside_order(source, open.panes.len())
+                .into_iter()
+                .find_map(|index| {
+                    let pane = &open.panes[index];
+                    let super::PaneTab::Pdf(id) = pane.all_tabs.active()? else {
+                        return None;
+                    };
+                    pane.pdfs.get(&id)
+                })?;
             let pdf = pdf.read(cx);
             let page = pdf.current_page()?;
             let name = pdf.path().file_name().to_owned();

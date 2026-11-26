@@ -5,6 +5,7 @@ use gpui::{
     Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
 use crate::components::{
     ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, h_resizable, resizable_panel,
@@ -21,6 +22,7 @@ use crate::theme::Theme;
 impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll_recovery_errors(cx);
+        self.clear_stale_drop_hint(cx);
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
         let body = if self.settings_standalone && self.open.is_none() {
@@ -480,7 +482,7 @@ impl WorkbenchView {
             .with_state(&open.pane_resize)
             .children((0..open.panes.len()).map(|pane| {
                 resizable_panel()
-                    .size_range(px(240.0)..Pixels::MAX)
+                    .size_range(px(super::split::MIN_PANE_WIDTH)..Pixels::MAX)
                     .child(self.pane_view(open, pane, theme, cx))
             }))
             .on_double_click(move |_, _, cx| {
@@ -538,17 +540,24 @@ impl WorkbenchView {
                 (open.find_visible && open.active_pane == pane_index).then(|| open.find.clone()),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .debug_selector(move || format!("pane-editor-{pane_index}"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.focus_pane(pane_index, window, cx);
-                        }),
-                    )
-                    .child(content),
+                accepting_pane_drops(
+                    div()
+                        .group(super::split_drop::body_group(pane.id))
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .debug_selector(move || format!("pane-editor-{pane_index}")),
+                    pane.id,
+                    cx,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.focus_pane(pane_index, window, cx);
+                    }),
+                )
+                .child(content)
+                .children(open.drop_highlight(pane_index, &shell)),
             )
             .into_any_element()
     }

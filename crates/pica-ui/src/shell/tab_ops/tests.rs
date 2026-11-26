@@ -312,3 +312,23 @@ fn a_batch_close_follows_its_pane_when_an_earlier_pane_closes_meanwhile(cx: &mut
         "closed in the pane it was asked for"
     );
 }
+
+#[gpui::test]
+fn splitting_a_pdf_tab_without_a_view_reports_and_leaves_no_empty_pane(cx: &mut TestAppContext) {
+    let (dir, view, cx) = fixture(cx);
+    std::fs::write(dir.path().join("课件 🙂.pdf"), pdf_bytes(1)).expect("pdf");
+    open_all(&view, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.open_named("课件 🙂.pdf", window, cx)
+    })
+    .expect("open pdf");
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        if let Some(open) = view.open.as_mut() {
+            open.panes[0].pdfs.clear();
+        }
+    });
+    view.update_in(cx, |view, window, cx| view.split_right(window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.pane_count()), 1);
+}

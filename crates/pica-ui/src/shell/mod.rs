@@ -14,6 +14,9 @@ mod position;
 mod quit;
 mod recovery;
 mod render;
+mod split;
+mod split_drop;
+mod split_zones;
 mod status;
 mod tab_bar;
 mod tab_menu;
@@ -207,7 +210,8 @@ impl EditorPane {
 /// Everything that exists only while a folder is open.
 pub(crate) struct Open {
     pub(crate) model: Entity<WorkspaceModel>,
-    /// At most two horizontal panes. A document may have one editor in each.
+    /// At most [`split::MAX_PANES`] horizontal panes. A document may have one
+    /// editor in each.
     pub(crate) panes: Vec<EditorPane>,
     pub(crate) active_pane: usize,
     pub(crate) pdf_paths: HashMap<WorkspacePath, PdfId>,
@@ -223,6 +227,8 @@ pub(crate) struct Open {
     pub(crate) status: Entity<StatusBar>,
     /// Session-only editor split proportions; recreated after topology changes.
     pub(crate) pane_resize: Entity<ResizableState>,
+    /// The pane zone a file or tab drag is over, while one is.
+    pub(crate) drop_hint: Option<split_drop::DropHint>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -497,6 +503,7 @@ impl WorkbenchView {
             find_visible: false,
             status,
             pane_resize: cx.new(|_| ResizableState::default()),
+            drop_hint: None,
             _subscriptions: subscriptions,
         });
         self.error = None;
@@ -539,15 +546,24 @@ impl WorkbenchView {
     /// Closes the settings tab without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_standalone = false;
+        let mut emptied = None;
         if let Some(open) = self.open.as_mut() {
             for pane in &mut open.panes {
-                pane.all_tabs.close(PaneTab::Settings);
+                if pane.all_tabs.contains(PaneTab::Settings) {
+                    pane.all_tabs.close(PaneTab::Settings);
+                    if pane.all_tabs.is_empty() {
+                        emptied = Some(pane.id);
+                    }
+                }
             }
             open.active_mut().sync_markdown_active();
         }
         self.settings_manager.update(cx, |manager, cx| {
             manager.cancel_preview(cx);
         });
+        if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
+            self.close_pane_if_empty(index, window, cx);
+        }
         self.focus_editor_or_self(window, cx);
         cx.notify();
     }
