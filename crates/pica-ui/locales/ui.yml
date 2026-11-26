@@ -201,6 +201,13 @@ files:
   reveal_failed:
     en: "Cannot show %{path} in the file manager: %{error}"
     zh-CN: "无法在文件管理器中显示 %{path}：%{error}"
+  # Drag and drop in the file tree.
+  move_failed:
+    en: "Cannot move %{path}: %{error}"
+    zh-CN: "无法移动 %{path}：%{error}"
+  import_failed:
+    en: "Cannot copy into %{target}: %{error}"
+    zh-CN: "无法复制到 %{target}：%{error}"
   open_file:
     en: "Open a Markdown or PDF file from the sidebar."
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"

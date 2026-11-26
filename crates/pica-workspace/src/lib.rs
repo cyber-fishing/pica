@@ -10,6 +10,7 @@ mod disk;
 mod embedded;
 mod error;
 mod files;
+mod import;
 mod index;
 mod path;
 mod recovery;
@@ -27,6 +28,7 @@ mod watch;
 pub use asset::{AssetError, AssetStore, StoredAsset};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
+pub use import::{MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use path::WorkspacePath;
 pub use recovery::{

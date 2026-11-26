@@ -183,6 +183,7 @@ pub fn install(cx: &mut App) {
     cx.bind_keys(bindings());
     crate::editor::bind_keys(cx);
     crate::pdf::bind_keys(cx);
+    crate::sidebar::files::bind_keys(cx);
     cx.set_menus(menus());
 }
 
