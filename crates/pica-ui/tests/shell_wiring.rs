@@ -421,10 +421,23 @@ fn no_chord_is_claimed_twice() {
         for (chord, _) in &claimed {
             *counts.entry(chord).or_default() += 1;
         }
+        // The PDF view rebinds the zoom chords in its own key context, where
+        // the deeper context wins (see `shell_menus.rs`).
+        let primary = if platform == pica_ui::keymap::ShortcutPlatform::Mac {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let zoom_chords: Vec<String> = ["=", "+", "-", "0"]
+            .iter()
+            .map(|key| format!("{primary}-{key}"))
+            .collect();
         let clashes: Vec<&str> = claimed
             .iter()
             .filter(|(chord, global)| {
-                *global && counts.get(chord.as_str()).copied().unwrap_or(0) > 1
+                *global
+                    && !zoom_chords.contains(chord)
+                    && counts.get(chord.as_str()).copied().unwrap_or(0) > 1
             })
             .map(|(chord, _)| chord.as_str())
             .collect();

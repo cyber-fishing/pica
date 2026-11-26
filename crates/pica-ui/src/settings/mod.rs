@@ -10,6 +10,7 @@ use gpui::{
 };
 use pica_settings::{
     Language, LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
+    ZoomStep, zoomed_font_size,
 };
 
 pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
@@ -207,6 +208,23 @@ impl SettingsManager {
                 Err(error)
             }
         }
+    }
+
+    /// Changes the editor font size by one zoom step and persists it, the
+    /// same path as the settings page. A failed save is shown on the page.
+    pub fn zoom_editor(step: ZoomStep, cx: &mut App) {
+        let Some(manager) = Self::global(cx) else {
+            return;
+        };
+        manager.update(cx, |manager, cx| {
+            let mut next = manager.settings().clone();
+            let size = zoomed_font_size(next.typography.font_size, step);
+            if size == next.typography.font_size {
+                return;
+            }
+            next.typography.font_size = size;
+            let _ = manager.save(next, cx);
+        });
     }
 
     /// Toggles the persisted theme through the same save/event path as the

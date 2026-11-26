@@ -3,20 +3,28 @@
 //! This crate is deliberately free of GPUI. `pica-ui` owns the shared entity
 //! and change events; this crate owns values, parsing and durable storage.
 
+mod frame;
 mod model;
+mod state;
 mod store;
+mod zoom;
 
+pub use frame::{Rect, WindowFrame, WindowMode};
 pub use model::{
-    AgentSettings, AppearanceSettings, EditorSettings, FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings,
-    GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN,
-    LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX,
-    PARAGRAPH_SPACING_MIN, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX,
-    SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting, TypographySettings,
+    AgentSettings, AppearanceSettings, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
+    FONT_SIZE_MIN, FilesSettings, GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
+    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
+    LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION,
+    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel,
+    ThemeSetting, TypographySettings,
 };
+pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,
     user_data_dir,
 };
+
+pub use zoom::{ZoomStep, zoomed_font_size};
 
 use std::path::PathBuf;
 

@@ -14,6 +14,8 @@ pub const SIDEBAR_WIDTH_DEFAULT: f32 = 260.0;
 pub const FONT_SIZE_MIN: f32 = 10.0;
 /// Maximum body text size in logical pixels.
 pub const FONT_SIZE_MAX: f32 = 32.0;
+/// The font size a fresh installation starts with and "Actual Size" returns to.
+pub const FONT_SIZE_DEFAULT: f32 = 16.0;
 /// Minimum line-height multiplier.
 pub const LINE_HEIGHT_MIN: f32 = 1.2;
 /// Maximum line-height multiplier.
@@ -347,7 +349,7 @@ pub struct TypographySettings {
 impl Default for TypographySettings {
     fn default() -> Self {
         Self {
-            font_size: 16.0,
+            font_size: FONT_SIZE_DEFAULT,
             line_height: 1.6,
             paragraph_spacing: 6.0,
             leaf_spacing: 3.0,

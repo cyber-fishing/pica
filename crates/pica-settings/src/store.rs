@@ -246,12 +246,12 @@ fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsErro
 
 /// Writes a temporary sibling, flushes it, then atomically renames it over the
 /// destination. Tempfile's drop removes the sibling on every failure path.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)
         .map_err(|error| io("create the settings directory for", directory, error))?;
     let mut temporary = Builder::new()
-        .prefix(".settings-")
+        .prefix(".pica-")
         .suffix(".tmp")
         .tempfile_in(directory)
         .map_err(|error| io("create a temporary settings file in", directory, error))?;

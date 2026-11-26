@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Global, Window, WindowBounds,
-    WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Context, Entity, Global, Window, WindowOptions, px, size,
 };
 use pica_ipc::{Endpoint, IpcClient, SingleInstance};
-use pica_settings::{SettingsStore, user_data_dir};
+use pica_settings::{AppState, SettingsStore, user_data_dir, user_state_path};
 use pica_workspace::RecoveryStore;
 
-use super::{ShellError, WorkbenchView};
+use super::{ShellError, WorkbenchView, app_actions, app_state, frame};
 use crate::components;
 use crate::keymap;
 use crate::settings::SettingsManager;
@@ -146,6 +145,7 @@ pub fn resolve_target(arg: Option<&Path>) -> Result<Option<LaunchTarget>, ShellE
 /// opening; the window then still shows the empty state.
 pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError> {
     let target = resolve_target(arg)?;
+    let state_path = user_state_path();
     #[cfg(unix)]
     let instance = {
         let endpoint = Endpoint::user()?;
@@ -167,37 +167,44 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let sink = Rc::clone(&failure);
     components::application().run(move |cx: &mut App| {
         components::init(cx);
+        let state = AppState::load(&state_path);
+        let target = target.or_else(|| last_target(&state));
+        app_state::install(state, Some(state_path), cx);
         SettingsManager::install(store, cx);
         keymap::install(cx);
+        app_actions::install_app_actions(cx);
         // A focused workbench handles `Quit` itself (it asks about unsaved
         // work); every other `Quit` is routed to the workbench's question.
         super::install_quit(cx, |cx| cx.quit());
+        cx.on_app_quit(|cx| {
+            app_state::persist(cx);
+            async {}
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(720.0), px(480.0))),
+            window_bounds: Some(frame::initial_bounds(cx)),
+            window_min_size: Some(size(px(frame::MIN_SIZE.0), px(frame::MIN_SIZE.1))),
             ..WindowOptions::default()
         };
         let opened = components::open_window(options, cx, |window, cx| {
             let view = cx.new(|cx| {
                 let mut view = WorkbenchView::new(window, cx);
                 view.enable_recovery(RecoveryStore::new(user_data_dir().join("recovery")), cx);
+                // The frame is written out when the application quits.
+                cx.observe_window_bounds(window, |_, window, cx| {
+                    app_state::remember_window(frame::current_frame(window), cx);
+                })
+                .detach();
                 view
             });
             if let Some(target) = &target {
-                let result = view.update(cx, |view, cx| {
-                    view.open_folder(&target.root, window, cx)?;
-                    match &target.file {
-                        Some(file) => view.open_named(file, window, cx),
-                        None => Ok(()),
-                    }
-                });
+                let result = view.update(cx, |view, cx| view.enter_target(target, window, cx));
                 if let Err(error) = result {
                     view.update(cx, |view, cx| view.report(error.to_string(), cx));
                     *sink.borrow_mut() = Some(error);
@@ -229,6 +236,13 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// The place to reopen when nothing was asked for: the most recent folder or
+/// file that still exists. A place that no longer resolves is ignored.
+fn last_target(state: &AppState) -> Option<LaunchTarget> {
+    let entry = state.last_existing()?;
+    resolve_target(Some(&entry.path)).ok().flatten()
 }
 
 /// A workbench window: the platform window and the [`WorkbenchView`] in it.

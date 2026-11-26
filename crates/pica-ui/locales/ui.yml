@@ -70,6 +70,70 @@ menu:
   next_tab:
     en: "Next Tab"
     zh-CN: "下一个标签页"
+  # P5: application menus, window state and recents
+  about:
+    en: "About Pica"
+    zh-CN: "关于 Pica"
+  services:
+    en: "Services"
+    zh-CN: "服务"
+  hide:
+    en: "Hide Pica"
+    zh-CN: "隐藏 Pica"
+  hide_others:
+    en: "Hide Others"
+    zh-CN: "隐藏其他"
+  show_all:
+    en: "Show All"
+    zh-CN: "全部显示"
+  new_file:
+    en: "New File"
+    zh-CN: "新建文件"
+  open_file:
+    en: "Open File…"
+    zh-CN: "打开文件…"
+  open_recent:
+    en: "Open Recent"
+    zh-CN: "打开最近使用"
+  clear_recents:
+    en: "Clear Menu"
+    zh-CN: "清除菜单"
+  undo:
+    en: "Undo"
+    zh-CN: "撤销"
+  redo:
+    en: "Redo"
+    zh-CN: "重做"
+  cut:
+    en: "Cut"
+    zh-CN: "剪切"
+  copy:
+    en: "Copy"
+    zh-CN: "复制"
+  paste:
+    en: "Paste"
+    zh-CN: "粘贴"
+  select_all:
+    en: "Select All"
+    zh-CN: "全选"
+  zoom_in:
+    en: "Zoom In"
+    zh-CN: "放大"
+  zoom_out:
+    en: "Zoom Out"
+    zh-CN: "缩小"
+  actual_size:
+    en: "Actual Size"
+    zh-CN: "实际大小"
+  window:
+    en: "Window"
+    zh-CN: "窗口"
+  minimize:
+    en: "Minimize"
+    zh-CN: "最小化"
+  zoom_window:
+    en: "Zoom"
+    zh-CN: "缩放"
 
 editor:
   insert_image_prompt:
@@ -520,6 +584,16 @@ shell:
   open_folder_title:
     en: "Open Folder"
     zh-CN: "打开文件夹"
+  # P5: new file, open file, about
+  open_file_title:
+    en: "Open File"
+    zh-CN: "打开文件"
+  untitled_stem:
+    en: "Untitled"
+    zh-CN: "未命名"
+  about_message:
+    en: "Pica %{version}"
+    zh-CN: "Pica %{version}"
 
 tabs:
   close:

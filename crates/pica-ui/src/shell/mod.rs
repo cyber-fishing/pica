@@ -1,11 +1,15 @@
 //! The workbench: the window root that arranges the sidebar, the tab strip,
 //! the active editor, the find bar and the status bar around one workspace.
 
+mod app_actions;
+mod app_state;
 mod disk;
 mod documents;
 mod events;
+mod frame;
 mod launch;
 mod links;
+mod menu_commands;
 mod position;
 mod quit;
 mod recovery;
@@ -24,7 +28,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
 };
-use pica_settings::LayoutSettings;
+use pica_settings::{LayoutSettings, RecentKind};
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
     WorkspacePath, WorkspaceSession,
@@ -41,6 +45,10 @@ use crate::sidebar::{
     SearchEvent, SearchPanel, SidebarPanel,
 };
 
+pub use app_actions::install_app_actions;
+pub use app_state::{
+    clear_recents, install as install_app_state, recent_label, recents, record_recent,
+};
 #[cfg(unix)]
 pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
@@ -395,6 +403,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        app_state::record_recent(session.root(), RecentKind::Folder, cx);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
