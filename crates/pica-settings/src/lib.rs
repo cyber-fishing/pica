@@ -5,8 +5,10 @@
 
 mod frame;
 mod model;
+mod session;
 mod state;
 mod store;
+mod versioned;
 mod zoom;
 
 pub use frame::{Rect, WindowFrame, WindowMode};
@@ -17,6 +19,10 @@ pub use model::{
     LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION,
     SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel,
     ThemeSetting, TypographySettings,
+};
+pub use session::{
+    PaneSession, PdfPosition, PdfZoom, SessionState, TabSession, TextPosition, ViewPosition,
+    session_path,
 };
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{

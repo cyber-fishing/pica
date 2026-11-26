@@ -15,6 +15,8 @@ mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod session_cap;
+mod session_restore;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -312,6 +314,7 @@ pub struct WorkbenchView {
     pub(crate) closing: bool,
     pub(crate) recovery: Option<RecoveryStore>,
     pub(crate) recovery_writer: Option<recovery::RecoveryWriter>,
+    pub(crate) session: session_restore::SessionPersistence,
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
@@ -389,6 +392,7 @@ impl WorkbenchView {
             closing: false,
             recovery: None,
             recovery_writer: None,
+            session: session_restore::SessionPersistence::default(),
             recovery_drafts: Vec::new(),
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
@@ -424,6 +428,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
@@ -516,6 +521,7 @@ impl WorkbenchView {
         self.recovery_states.clear();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
+        self.restore_session(window, cx);
         cx.notify();
     }
 

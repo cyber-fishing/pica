@@ -11,6 +11,7 @@ mod goto;
 mod keys;
 mod navigate;
 mod plan;
+mod position;
 mod scrollbar;
 mod zoom;
 

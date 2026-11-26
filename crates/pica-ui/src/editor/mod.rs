@@ -10,6 +10,7 @@ mod input;
 mod island;
 mod motion;
 mod pointer;
+mod position;
 mod prepare;
 
 use std::ops::Range;
@@ -29,6 +30,7 @@ use pica_workspace::DocumentId;
 pub use actions::*;
 pub use dirty::DirtyFlags;
 pub use motion::Motion;
+pub use position::ViewPosition;
 pub use prepare::FrameStats;
 
 use crate::canvas::{

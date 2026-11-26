@@ -223,6 +223,7 @@ impl WorkbenchView {
         if from == to {
             open.panes[to].move_tab_before(tab, before);
             open.active_pane = to;
+            self.schedule_session_save(cx);
             cx.notify();
             return;
         }
