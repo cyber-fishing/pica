@@ -194,6 +194,113 @@ fn a_vanished_place_is_forgotten_instead_of_opened(cx: &mut TestAppContext) {
     assert!(recents.iter().all(|entry| entry.path != gone));
 }
 
+fn active_path(fx: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
+    fx.view.read_with(cx, |view, cx| {
+        let doc = view.active_document()?;
+        let path = view.model()?.read(cx).session().document_path(doc)?.clone();
+        Some(path.to_string())
+    })
+}
+
+fn root_of(fx: &Fixture, cx: &mut VisualTestContext) -> PathBuf {
+    fx.view.read_with(cx, |view, cx| {
+        view.model()
+            .expect("model")
+            .read(cx)
+            .session()
+            .root()
+            .to_path_buf()
+    })
+}
+
+#[gpui::test]
+fn a_nested_file_opens_in_the_current_workspace_by_every_route(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let root = root_of(&fx, cx);
+    let nested = fx.dir.path().join("日记 本/二〇二六");
+    std::fs::create_dir_all(&nested).expect("dirs");
+    std::fs::write(nested.join("今天 🙂.md"), "# 今天\n").expect("note");
+    std::fs::write(nested.join("明天.md"), "# 明天\n").expect("note");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_place(&nested.join("今天 🙂.md"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        active_path(&fx, cx).as_deref(),
+        Some("日记 本/二〇二六/今天 🙂.md")
+    );
+    assert_eq!(root_of(&fx, cx), root, "the workspace was not replaced");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_ipc_path(&nested.join("明天.md"), window, cx)
+            .expect("inside the workspace");
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        active_path(&fx, cx).as_deref(),
+        Some("日记 本/二〇二六/明天.md")
+    );
+    assert_eq!(root_of(&fx, cx), root);
+}
+
+#[gpui::test]
+fn zooming_keeps_unsaved_settings_edits_and_steps_from_the_size_on_screen(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let manager = cx.update(|_, cx| SettingsManager::global(cx).expect("manager"));
+    let panel = fx.view.read_with(cx, |view, _| view.settings().clone());
+    panel.update(cx, |panel, cx| {
+        panel.set_theme(pica_settings::ThemeSetting::Dark, cx);
+    });
+    let mut previewed = manager.read_with(cx, |manager, _| manager.settings().clone());
+    previewed.typography.font_size = 20.0;
+    previewed.appearance.theme = pica_settings::ThemeSetting::Dark;
+    manager.update(cx, |manager, cx| {
+        manager.preview(previewed, cx).expect("preview");
+    });
+    cx.dispatch_action(ZoomIn);
+    assert_eq!(saved_font_size(&fx), 21.0, "stepped from the preview");
+    assert_eq!(
+        SettingsStore::load(&fx.settings_path)
+            .settings()
+            .appearance
+            .theme,
+        pica_settings::ThemeSetting::Light,
+        "the previewed theme was not saved"
+    );
+    let applied = manager.read_with(cx, |manager, _| manager.applied().clone());
+    assert_eq!(applied.appearance.theme, pica_settings::ThemeSetting::Dark);
+    assert_eq!(applied.typography.font_size, 21.0);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.draft().appearance.theme,
+            pica_settings::ThemeSetting::Dark
+        );
+        assert_eq!(panel.draft().typography.font_size, 21.0);
+    });
+}
+
+#[gpui::test]
+fn a_failed_zoom_save_shows_an_error_toast_and_changes_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let blocker = fx.dir.path().join("blocker");
+    std::fs::write(&blocker, "a file, not a directory").expect("blocker");
+    cx.update(|_, cx| {
+        SettingsManager::install(SettingsStore::load(blocker.join("settings.toml")), cx);
+    });
+    cx.dispatch_action(ZoomIn);
+    cx.run_until_parked();
+    let toasts = cx.update(pica_ui::components::toast_count);
+    assert_eq!(toasts, 1);
+    let font = cx.update(|_, cx| {
+        SettingsManager::global(cx)
+            .expect("manager")
+            .read(cx)
+            .settings()
+            .typography
+            .font_size
+    });
+    assert_eq!(font, pica_settings::FONT_SIZE_DEFAULT);
+}
+
 #[gpui::test]
 fn the_menu_bar_has_the_standard_top_level_menus() {
     let names: Vec<String> = keymap::menus(&[])

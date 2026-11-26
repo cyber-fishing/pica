@@ -38,6 +38,10 @@ pub struct RecentEntry {
 #[serde(default)]
 pub struct AppState {
     version: u32,
+    /// Set when the file on disk was written by a newer Pica: it is never
+    /// replaced, so downgrading and upgrading again loses nothing.
+    #[serde(skip)]
+    keep_file: bool,
     /// The last window frame, if one was recorded.
     pub window: Option<WindowFrame>,
     recents: Vec<RecentEntry>,
@@ -47,6 +51,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             version: STATE_VERSION,
+            keep_file: false,
             window: None,
             recents: Vec::new(),
         }
@@ -60,27 +65,46 @@ pub fn user_state_path() -> PathBuf {
 }
 
 impl AppState {
-    /// Loads `path`. A missing, unreadable, corrupt or foreign-version file
-    /// yields an empty state; the file is only replaced by the next save.
+    /// Loads `path`. A missing, unreadable or corrupt file yields an empty
+    /// state, and so does one from a newer Pica, which a later [`save`] then
+    /// leaves alone. Recent places that are not absolute paths are dropped:
+    /// they would be looked up against whatever directory Pica started in.
+    ///
+    /// [`save`]: Self::save
     #[must_use]
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let Ok(input) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let version = toml::from_str::<toml::Table>(&input)
             .ok()
-            .and_then(|input| toml::from_str::<Self>(&input).ok())
-            .filter(|state| state.version == STATE_VERSION)
-            .map(|mut state| {
-                state.recents.truncate(RECENT_LIMIT);
-                state
-            })
-            .unwrap_or_default()
+            .and_then(|table| table.get("version")?.as_integer());
+        match version {
+            Some(version) if version > i64::from(STATE_VERSION) => {
+                return Self {
+                    keep_file: true,
+                    ..Self::default()
+                };
+            }
+            Some(version) if version != i64::from(STATE_VERSION) => return Self::default(),
+            _ => {}
+        }
+        let mut state = toml::from_str::<Self>(&input).unwrap_or_default();
+        state.recents.retain(|entry| entry.path.is_absolute());
+        state.recents.truncate(RECENT_LIMIT);
+        state
     }
 
-    /// Atomically writes the state to `path`.
+    /// Atomically writes the state to `path`, unless the file there came from
+    /// a newer Pica.
     ///
     /// # Errors
     ///
     /// Returns a serialization or I/O error; the old file is untouched.
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        if self.keep_file {
+            return Ok(());
+        }
         write_atomic(path, toml::to_string_pretty(self)?.as_bytes())
     }
 
@@ -91,10 +115,10 @@ impl AppState {
     }
 
     /// Moves `path` to the front, dropping an earlier entry for it and the
-    /// oldest entries beyond [`RECENT_LIMIT`]. Paths that cannot be stored as
-    /// UTF-8 text are not remembered.
+    /// oldest entries beyond [`RECENT_LIMIT`]. Paths that are not absolute or cannot
+    /// be stored as UTF-8 text are not remembered.
     pub fn push_recent(&mut self, path: PathBuf, kind: RecentKind) {
-        if path.to_str().is_none() {
+        if path.to_str().is_none() || !path.is_absolute() {
             return;
         }
         self.recents.retain(|entry| entry.path != path);
@@ -189,8 +213,35 @@ mod tests {
         assert_eq!(AppState::load(&path), AppState::default());
         std::fs::write(&path, "recents = [[[").expect("write");
         assert_eq!(AppState::load(&path), AppState::default());
-        std::fs::write(&path, "version = 99\n").expect("write");
+        std::fs::write(&path, "version = 0\n").expect("write");
         assert_eq!(AppState::load(&path), AppState::default());
+    }
+
+    #[test]
+    fn a_newer_state_file_is_never_overwritten() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("state.toml");
+        let newer = "version = 99\nfuture = \"keep\"\n";
+        std::fs::write(&path, newer).expect("write");
+        let mut state = AppState::load(&path);
+        state.push_recent(PathBuf::from("/notes"), RecentKind::Folder);
+        state.save(&path).expect("save is a no-op");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    #[test]
+    fn relative_recents_are_dropped_on_load_and_refused_on_push() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("state.toml");
+        std::fs::write(
+            &path,
+            "version = 1\n[[recents]]\npath = \"relative/笔记\"\nkind = \"folder\"\n\n[[recents]]\npath = \"/abs/日记\"\nkind = \"folder\"\n",
+        )
+        .expect("write");
+        let mut state = AppState::load(&path);
+        assert_eq!(state.recents().len(), 1);
+        state.push_recent(PathBuf::from("also/relative"), RecentKind::File);
+        assert_eq!(state.recents().len(), 1);
     }
 
     #[test]

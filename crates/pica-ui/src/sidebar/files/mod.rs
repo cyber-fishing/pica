@@ -16,7 +16,7 @@ use pica_workspace::{DocumentId, EntryKind, WorkspacePath};
 use crate::components::TextInput;
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
-pub(crate) use keys::bind_keys;
+pub(crate) use keys::{bind_keys, bindings_for};
 use names::markdown_extension_warning;
 pub use tree::{FileTree, TreeRow};
 

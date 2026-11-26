@@ -73,15 +73,26 @@ impl WorkbenchView {
     }
 
     fn open_target(&mut self, target: LaunchTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let same_workspace = self
+        let root = self
             .open
             .as_ref()
-            .is_some_and(|open| open.model.read(cx).session().root() == target.root);
-        if same_workspace {
-            if let Err(error) = self.enter_file(&target, window, cx) {
-                self.report(error.to_string(), cx);
+            .map(|open| open.model.read(cx).session().root().to_path_buf());
+        if let Some(root) = root {
+            // A file inside the open workspace opens there, however deep; the
+            // same folder again changes nothing.
+            if let Some(file) = super::launch::file_within(&root, &target) {
+                let inside = LaunchTarget {
+                    root,
+                    file: Some(file),
+                };
+                if let Err(error) = self.enter_file(&inside, window, cx) {
+                    self.report(error.to_string(), cx);
+                }
+                return;
             }
-            return;
+            if root == target.root {
+                return;
+            }
         }
         self.guard_dirty(
             window,

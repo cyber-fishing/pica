@@ -316,6 +316,7 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mut all = bindings_for(platform);
     all.extend(crate::editor::bindings_for(platform));
     all.extend(crate::pdf::bindings_for(platform));
+    all.extend(crate::sidebar::files::bindings_for(platform));
     all
 }
 

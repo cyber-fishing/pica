@@ -135,6 +135,21 @@ pub fn resolve_target(arg: Option<&Path>) -> Result<Option<LaunchTarget>, ShellE
     }))
 }
 
+/// The workspace-relative name of the target's file when it lies inside
+/// `root`, however deep: such a file opens as a tab of that workspace. `None`
+/// for a folder target, a file elsewhere, or a name that is not UTF-8.
+#[must_use]
+pub(super) fn file_within(root: &Path, target: &LaunchTarget) -> Option<String> {
+    let file = target.file.as_deref()?;
+    let folder = target.root.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for part in folder.components() {
+        parts.push(part.as_os_str().to_str()?);
+    }
+    parts.push(file);
+    Some(parts.join("/"))
+}
+
 /// Runs the application until the last window closes, using the loaded user
 /// settings for every window. Environment theme selection is handled by the
 /// desktop entry point before the store is passed here.
@@ -168,7 +183,13 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     components::application().run(move |cx: &mut App| {
         components::init(cx);
         let state = AppState::load(&state_path);
-        let target = target.or_else(|| last_target(&state));
+        let (target, restored_from) = match target {
+            Some(target) => (Some(target), None),
+            None => match last_target(&state) {
+                Some((place, target)) => (Some(target), Some(place)),
+                None => (None, None),
+            },
+        };
         app_state::install(state, Some(state_path), cx);
         SettingsManager::install(store, cx);
         keymap::install(cx);
@@ -207,7 +228,12 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
                 let result = view.update(cx, |view, cx| view.enter_target(target, window, cx));
                 if let Err(error) = result {
                     view.update(cx, |view, cx| view.report(error.to_string(), cx));
-                    *sink.borrow_mut() = Some(error);
+                    match &restored_from {
+                        // Reopening the last place was never asked for: forget
+                        // it and start normally.
+                        Some(place) => app_state::forget_recent(place, cx),
+                        None => *sink.borrow_mut() = Some(error),
+                    }
                 }
             }
             view
@@ -239,10 +265,12 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
 }
 
 /// The place to reopen when nothing was asked for: the most recent folder or
-/// file that still exists. A place that no longer resolves is ignored.
-fn last_target(state: &AppState) -> Option<LaunchTarget> {
+/// file that still exists, with the recent entry it came from. A place that no
+/// longer resolves is skipped.
+fn last_target(state: &AppState) -> Option<(PathBuf, LaunchTarget)> {
     let entry = state.last_existing()?;
-    resolve_target(Some(&entry.path)).ok().flatten()
+    let target = resolve_target(Some(&entry.path)).ok().flatten()?;
+    Some((entry.path.clone(), target))
 }
 
 /// A workbench window: the platform window and the [`WorkbenchView`] in it.
@@ -481,6 +509,56 @@ mod tests {
             .expect("some");
         assert_eq!(target.root, dir.path().canonicalize().expect("canonical"));
         assert_eq!(target.file.as_deref(), Some("笔记 1.md"));
+    }
+
+    #[test]
+    fn the_last_target_is_the_newest_place_that_still_exists() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path().join("笔记 本");
+        std::fs::create_dir(&folder).expect("folder");
+        let mut state = AppState::default();
+        state.push_recent(folder.clone(), pica_settings::RecentKind::Folder);
+        state.push_recent(dir.path().join("gone"), pica_settings::RecentKind::Folder);
+        let (place, target) = last_target(&state).expect("a place");
+        assert_eq!(place, folder);
+        assert_eq!(target.root, folder.canonicalize().expect("canonical"));
+        assert_eq!(last_target(&AppState::default()), None);
+    }
+
+    #[test]
+    fn app_state_persists_through_a_real_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("state.toml");
+        let mut state = AppState::default();
+        state.push_recent(dir.path().join("日记"), pica_settings::RecentKind::Folder);
+        state.save(&path).expect("save");
+        assert_eq!(AppState::load(&path), state);
+    }
+
+    #[test]
+    fn a_nested_file_is_within_the_workspace_root() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let nested = root.join("日记 本/二〇二六");
+        std::fs::create_dir_all(&nested).expect("dirs");
+        std::fs::write(nested.join("今天 🙂.md"), "# hi").expect("write");
+        std::fs::write(root.join("top.md"), "# hi").expect("write");
+        let target = |path: &Path| resolve_target(Some(path)).expect("resolved").expect("some");
+        assert_eq!(
+            file_within(&root, &target(&nested.join("今天 🙂.md"))).as_deref(),
+            Some("日记 本/二〇二六/今天 🙂.md")
+        );
+        assert_eq!(
+            file_within(&root, &target(&root.join("top.md"))).as_deref(),
+            Some("top.md")
+        );
+        let other = tempfile::tempdir().expect("other");
+        std::fs::write(other.path().join("x.md"), "x").expect("write");
+        assert_eq!(
+            file_within(&root, &target(&other.path().join("x.md"))),
+            None
+        );
+        assert_eq!(file_within(&root, &target(&nested)), None);
     }
 
     #[test]

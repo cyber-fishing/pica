@@ -200,6 +200,14 @@ impl WorkbenchView {
             path: path.to_path_buf(),
             reason: "no path was supplied".to_owned(),
         })?;
+        let inside = self.open.as_ref().and_then(|open| {
+            super::launch::file_within(open.model.read(cx).session().root(), &target)
+        });
+        if let Some(relative) = inside {
+            self.open_named(&relative, window, cx)?;
+            window.activate_window();
+            return Ok(());
+        }
         if let Some(open) = &self.open
             && open.model.read(cx).session().root() != target.root
         {

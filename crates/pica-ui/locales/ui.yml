@@ -747,6 +747,9 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  adjust_failed:
+    en: "Cannot save the setting: %{error}"
+    zh-CN: "无法保存该设置：%{error}"
   title:
     en: "Settings"
     zh-CN: "设置"
