@@ -561,6 +561,33 @@ fn dropped_image_files_are_imported_as_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn editor_drop_links_workspace_files_and_imports_images_in_one_undo_step(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    let folder = fx._dir.path().join("笔记 b");
+    std::fs::create_dir(&folder).expect("folder");
+    let inside = folder.join("报告 (1).pdf");
+    std::fs::write(&inside, b"pdf").expect("inside");
+    let sources = tempfile::tempdir().expect("sources");
+    let image = sources.path().join("first.png");
+    std::fs::write(&image, png(40, 20)).expect("PNG");
+    let outside = sources.path().join("外部 🙂.txt");
+    std::fs::write(&outside, b"x").expect("outside");
+    let position = point(px(60.0), px(32.0));
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths([inside, image, outside].into_iter().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    let inserted = text(&fx, cx);
+    assert!(
+        inserted.starts_with("[报告 (1).pdf](笔记%20b/报告%20%281%29.pdf)\n\n![](assets/pica-"),
+        "{inserted}"
+    );
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), "", "links and images form one edit");
+}
+
+#[gpui::test]
 fn insert_image_action_uses_the_native_file_picker(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "");
     let sources = tempfile::tempdir().expect("sources");

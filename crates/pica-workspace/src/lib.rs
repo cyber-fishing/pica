@@ -9,6 +9,7 @@ mod atomic;
 mod disk;
 mod embedded;
 mod error;
+mod file_link;
 mod files;
 mod import;
 mod index;

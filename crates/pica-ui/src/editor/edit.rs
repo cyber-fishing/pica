@@ -339,12 +339,23 @@ impl EditorView {
     /// files are validated and stored off the UI thread, then their references
     /// are inserted by one revision-pinned transaction and one Undo step.
     pub fn import_image_files(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if sources.is_empty() || self.marked_range(cx).is_some() {
+        self.import_files(sources, Vec::new(), cx);
+    }
+
+    /// Like [`Self::import_image_files`], inserting the ready-made Markdown
+    /// `links` of other dropped files in the same transaction.
+    pub(super) fn import_files(
+        &mut self,
+        sources: Vec<PathBuf>,
+        links: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if (sources.is_empty() && links.is_empty()) || self.marked_range(cx).is_some() {
             return;
         }
         self.spawn_asset_import(
             move |store, document| {
-                let mut markdown = Vec::with_capacity(sources.len());
+                let mut markdown = links;
                 for source in sources {
                     markdown.push(store.import_file(document, &source)?.markdown);
                 }

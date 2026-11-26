@@ -1009,3 +1009,8 @@ mermaid:
   render_failed:
     en: "Mermaid preview unavailable"
     zh-CN: "Mermaid 预览不可用"
+
+editor_drop:
+  skipped:
+    en: "%{name} is not a file inside the workspace; skipped."
+    zh-CN: "%{name} 不是工作区内的文件，已跳过。"
