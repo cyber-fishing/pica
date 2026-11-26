@@ -32,27 +32,26 @@ impl ItemParts {
         let mut checkbox = None;
         let mut content_start = marker.end;
         let mut rest = children.peekable();
-        if let Some(RedElement::Token(token)) = rest.peek() {
-            if token.kind() == TokenKind::Whitespace {
-                gap_end = token.range().end;
-                content_start = gap_end;
-                rest.next();
-            }
+        if let Some(RedElement::Token(token)) = rest.peek()
+            && token.kind() == TokenKind::Whitespace
+        {
+            gap_end = token.range().end;
+            content_start = gap_end;
+            rest.next();
         }
-        if let Some(RedElement::Node(node)) = rest.peek() {
-            if node.kind() == SyntaxKind::TaskCheckbox {
-                let range = node.range();
-                content_start = range.end;
-                checkbox = Some(range);
-                rest.next();
-                // The whitespace after the checkbox opens the paragraph.
-                if let Some(RedElement::Node(paragraph)) = rest.next() {
-                    if let Some(RedElement::Token(space)) = paragraph.children().next() {
-                        if space.kind() == TokenKind::Whitespace {
-                            content_start = space.range().end;
-                        }
-                    }
-                }
+        if let Some(RedElement::Node(node)) = rest.peek()
+            && node.kind() == SyntaxKind::TaskCheckbox
+        {
+            let range = node.range();
+            content_start = range.end;
+            checkbox = Some(range);
+            rest.next();
+            // The whitespace after the checkbox opens the paragraph.
+            if let Some(RedElement::Node(paragraph)) = rest.next()
+                && let Some(RedElement::Token(space)) = paragraph.children().next()
+                && space.kind() == TokenKind::Whitespace
+            {
+                content_start = space.range().end;
             }
         }
         Some(Self {

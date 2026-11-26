@@ -25,10 +25,11 @@ pub(super) fn append_cells(row: &Row, texts: &[String]) -> Option<TextEdit> {
         None => (row.pipes.last()?.end, false, false),
     };
     let mut out = String::new();
-    if let Some(last) = row.cells.last() {
-        if !last.is_blank() && last.content.end == last.range.end {
-            out.push(' ');
-        }
+    if let Some(last) = row.cells.last()
+        && !last.is_blank()
+        && last.content.end == last.range.end
+    {
+        out.push(' ');
     }
     for (index, text) in texts.iter().enumerate() {
         if index > 0 || separate_first {

@@ -83,10 +83,10 @@ impl Registry {
         let Some(document) = self.documents.get_mut(&id) else {
             return;
         };
-        if let Some(old) = document.file_id {
-            if self.by_file_id.get(&old) == Some(&id) {
-                self.by_file_id.remove(&old);
-            }
+        if let Some(old) = document.file_id
+            && self.by_file_id.get(&old) == Some(&id)
+        {
+            self.by_file_id.remove(&old);
         }
         document.file_id = file_id;
         if let Some(new) = file_id {
@@ -152,10 +152,10 @@ impl Registry {
         if self.by_canonical.get(&document.canonical) == Some(&id) {
             self.by_canonical.remove(&document.canonical);
         }
-        if let Some(file_id) = document.file_id {
-            if self.by_file_id.get(&file_id) == Some(&id) {
-                self.by_file_id.remove(&file_id);
-            }
+        if let Some(file_id) = document.file_id
+            && self.by_file_id.get(&file_id) == Some(&id)
+        {
+            self.by_file_id.remove(&file_id);
         }
         Some(document)
     }

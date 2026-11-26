@@ -43,10 +43,10 @@ impl RevisionLedger {
     /// unchanged, otherwise the next value of the server-wide counter
     /// (starting at 1).
     pub(crate) fn token(&mut self, id: DocumentId, revision: Revision) -> RevisionToken {
-        if let Some(&(known, token)) = self.entries.get(&id) {
-            if known == revision {
-                return token;
-            }
+        if let Some(&(known, token)) = self.entries.get(&id)
+            && known == revision
+        {
+            return token;
         }
         self.last = self.last.saturating_add(1);
         let token = RevisionToken(self.last);

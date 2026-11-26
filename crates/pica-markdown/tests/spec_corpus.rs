@@ -86,15 +86,15 @@ fn html_skeleton(html: &str) -> Vec<String> {
 
 fn heading_level(node: &GreenNode) -> usize {
     for child in node.children() {
-        if let Some(marker) = child.as_node() {
-            if marker.kind() == SyntaxKind::HeadingMarker {
-                let token = marker.children()[0].as_token().unwrap();
-                return match token.kind {
-                    TokenKind::HashRun => token.len as usize,
-                    TokenKind::EqualsRun => 1,
-                    _ => 2,
-                };
-            }
+        if let Some(marker) = child.as_node()
+            && marker.kind() == SyntaxKind::HeadingMarker
+        {
+            let token = marker.children()[0].as_token().unwrap();
+            return match token.kind {
+                TokenKind::HashRun => token.len as usize,
+                TokenKind::EqualsRun => 1,
+                _ => 2,
+            };
         }
     }
     panic!("heading without marker");

@@ -172,11 +172,9 @@ fn exit_empty_item(ctx: &Context<'_>, item: &RedNode, parts: &ItemParts) -> Opti
         .checked_sub(2)
         .and_then(|index| containers.get(index))
         .is_some_and(|parent| parent.kind() == SyntaxKind::ListItem);
-    if nested {
-        if let Some(edits) = item_shift_edits(ctx.session(), item, Direction::Out) {
-            let caret = transform_offset(ctx.caret(), Bias::Right, &edits);
-            return finish(edits, SelectionSet::caret(caret), UndoPolicy::Boundary);
-        }
+    if nested && let Some(edits) = item_shift_edits(ctx.session(), item, Direction::Out) {
+        let caret = transform_offset(ctx.caret(), Bias::Right, &edits);
+        return finish(edits, SelectionSet::caret(caret), UndoPolicy::Boundary);
     }
     let before: Vec<Segment> = ctx
         .segments_at(parts.marker.start)

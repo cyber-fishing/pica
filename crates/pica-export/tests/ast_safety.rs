@@ -18,10 +18,10 @@ fn convert_with(markdown: &str, options: &AstOptions) -> Value {
 fn image_urls(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            if map.get("t").and_then(Value::as_str) == Some("Image") {
-                if let Some(url) = value["c"][2][0].as_str() {
-                    out.push(url.to_owned());
-                }
+            if map.get("t").and_then(Value::as_str) == Some("Image")
+                && let Some(url) = value["c"][2][0].as_str()
+            {
+                out.push(url.to_owned());
             }
             map.values().for_each(|child| image_urls(child, out));
         }

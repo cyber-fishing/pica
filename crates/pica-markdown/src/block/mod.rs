@@ -91,17 +91,17 @@ pub(crate) fn parse_blocks<S: TextSource + ?Sized>(
         let eol = sub(&line, content_end - position, line.len());
 
         parser.line_clean = parser.stack.len() == 1;
-        if parser.line_clean {
-            if let Some(probe) = probe.as_deref_mut() {
-                let pending = parser
-                    .stack
-                    .first()
-                    .is_some_and(|doc| !doc.blank.is_empty());
-                if probe.should_stop(position, is_blank(text), pending) {
-                    parser.flush_blank();
-                    stopped = true;
-                    break;
-                }
+        if parser.line_clean
+            && let Some(probe) = probe.as_deref_mut()
+        {
+            let pending = parser
+                .stack
+                .first()
+                .is_some_and(|doc| !doc.blank.is_empty());
+            if probe.should_stop(position, is_blank(text), pending) {
+                parser.flush_blank();
+                stopped = true;
+                break;
             }
         }
         let mut cursor = Cursor::new(text, eol, position);

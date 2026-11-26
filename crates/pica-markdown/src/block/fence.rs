@@ -195,10 +195,10 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
     /// Adds a body line to the open fenced block.
     pub(super) fn add_fence_line(&mut self, cur: &Cursor<'_>) {
         let line = self.rest_of_line(cur);
-        if let Some(tip) = self.stack.last_mut() {
-            if let OpenKind::Fence(fence) = &mut tip.kind {
-                fence.body.extend(line);
-            }
+        if let Some(tip) = self.stack.last_mut()
+            && let OpenKind::Fence(fence) = &mut tip.kind
+        {
+            fence.body.extend(line);
         }
     }
 
