@@ -10,6 +10,7 @@ use gpui::{
 use super::scrollbar::{self, Axis, Bars};
 use super::zoom::{self, ZoomMode};
 use super::{PAGE_MARGIN, PdfEvent, PdfView};
+use crate::keymap::primary_modifier_held;
 use crate::theme::Theme;
 
 /// An `(x, y)` position in window coordinates.
@@ -40,6 +41,11 @@ impl PdfView {
             )
         };
         (bars.vertical.map(centre), bars.horizontal.map(centre))
+    }
+
+    /// Whether a scrollbar thumb drag is running.
+    pub(super) fn is_dragging_scrollbar(&self) -> bool {
+        self.scrollbar_drag.is_some()
     }
 
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
@@ -108,7 +114,7 @@ impl PdfView {
         let line = Theme::current(cx).base_font_size * Theme::current(cx).line_height_ratio;
         let delta = event.delta.pixel_delta(px(line));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-        if event.modifiers.platform || event.modifiers.control {
+        if primary_modifier_held(event.modifiers) {
             if let Some(scale) = self.scale()
                 && dy != 0.0
             {

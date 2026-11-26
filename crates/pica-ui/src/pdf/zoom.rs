@@ -105,19 +105,36 @@ pub(super) fn raster_scale(logical: f32, device: f32, page: (f32, f32)) -> f32 {
     ladder.exp2().min(budget)
 }
 
+/// One ladder step below `scale`.
+pub(super) fn step_down(scale: f32) -> f32 {
+    scale / (1.0 / LADDER_STEPS_PER_DOUBLING).exp2()
+}
+
 /// Pages beyond the visible ones are only pre-rendered at modest zoom.
 pub(super) fn overscan(scale: f32, base: usize) -> usize {
     if scale > OVERSCAN_MAX_SCALE { 0 } else { base }
 }
 
-/// The document point under a pointer: a page plus fractions of its size, so
-/// it survives any relayout. The fractions may fall outside `0..=1` over the
-/// gaps and margins.
+/// The document point under a pointer: a page, fractions of its size clamped
+/// to the page, and the pixels beyond the page edge. Gaps and margins do not
+/// scale with the page, so their overflow stays in absolute pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Focus {
     page: usize,
     rel_x: f32,
     rel_y: f32,
+    extra_x: f32,
+    extra_y: f32,
+}
+
+/// Splits `offset` within `0..extent` into a clamped fraction and the
+/// remaining overflow in pixels.
+fn split(offset: f32, extent: f32) -> (f32, f32) {
+    if extent <= 0.0 {
+        return (0.0, offset);
+    }
+    let clamped = offset.clamp(0.0, extent);
+    (clamped / extent, offset - clamped)
 }
 
 /// Content width: the widest page plus a margin on each side.
@@ -176,15 +193,15 @@ pub(super) fn focus_at(
         .unwrap_or(0);
     let slot = layout.pages.get(page)?;
     let origin = origin_x(viewport_width, first.width, margin, scroll.0);
+    let (rel_x, extra_x) = split(pointer.0 - origin, slot.width);
+    let (rel_y, extra_y) = split(y - slot.top, slot.height);
     Some(Focus {
         page,
-        rel_x: ratio(pointer.0 - origin, slot.width),
-        rel_y: ratio(y - slot.top, slot.height),
+        rel_x,
+        rel_y,
+        extra_x,
+        extra_y,
     })
-}
-
-fn ratio(offset: f32, extent: f32) -> f32 {
-    if extent > 0.0 { offset / extent } else { 0.0 }
 }
 
 /// The clamped scroll that puts `focus` back under `pointer` in a new layout.
@@ -198,10 +215,10 @@ pub(super) fn scroll_for_focus(
     let Some(slot) = layout.pages.get(focus.page) else {
         return (0.0, 0.0);
     };
-    let wanted_y = slot.top + slot.height * focus.rel_y - pointer.1;
+    let wanted_y = slot.top + slot.height * focus.rel_y + focus.extra_y - pointer.1;
     let wide = slot.width + 2.0 * margin > viewport.0;
     let wanted_x = if wide {
-        margin - (pointer.0 - slot.width * focus.rel_x)
+        margin - (pointer.0 - slot.width * focus.rel_x - focus.extra_x)
     } else {
         0.0
     };
@@ -325,8 +342,10 @@ mod tests {
         let new = layout(new_width, 4);
         let next = scroll_for_focus(&new, viewport, MARGIN, focus, pointer);
         let slot = new.pages[focus.page];
-        let x = origin_x(viewport.0, slot.width, MARGIN, next.0) + slot.width * focus.rel_x;
-        let y = slot.top + slot.height * focus.rel_y - next.1;
+        let x = origin_x(viewport.0, slot.width, MARGIN, next.0)
+            + slot.width * focus.rel_x
+            + focus.extra_x;
+        let y = slot.top + slot.height * focus.rel_y + focus.extra_y - next.1;
         let max = clamp_scroll(&new, viewport, MARGIN, (1e9, 1e9));
         if next.1 > 0.0 && next.1 < max.1 {
             assert!((y - pointer.1).abs() < 0.01, "y {y} vs {}", pointer.1);
@@ -354,8 +373,11 @@ mod tests {
         let new = layout(736.0, 3);
         let next = scroll_for_focus(&new, (400.0, 500.0), MARGIN, focus, (200.0, 0.0));
         let first = new.pages[0];
-        assert!(next.1 > first.top + first.height, "still below page 1");
-        assert!(next.1 < new.pages[1].top + new.pages[1].height / 2.0);
+        let landed = next.1;
+        assert!(
+            (landed - (first.top + first.height + 6.0)).abs() < 1e-3,
+            "the gap keeps its absolute 6 px below page 1: {landed}"
+        );
     }
 
     #[test]

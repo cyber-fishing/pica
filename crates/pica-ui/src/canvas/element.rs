@@ -18,15 +18,15 @@ use crate::editor::EditorView;
 use crate::theme::Theme;
 
 /// Width of the scrollbar's pointer hit target.
-const TRACK_WIDTH: f32 = 12.0;
+pub(crate) const TRACK_WIDTH: f32 = 12.0;
 /// Width of the painted scrollbar thumb.
-const THUMB_WIDTH: f32 = 6.0;
+pub(crate) const THUMB_WIDTH: f32 = 6.0;
 /// Space between the thumb and the window edge.
-const RIGHT_MARGIN: f32 = 2.0;
+pub(crate) const RIGHT_MARGIN: f32 = 2.0;
 /// Space above and below the scrollbar track.
-const VERTICAL_MARGIN: f32 = 4.0;
+pub(crate) const VERTICAL_MARGIN: f32 = 4.0;
 /// Minimum thumb length for long documents.
-const MIN_THUMB_HEIGHT: f32 = 24.0;
+pub(crate) const MIN_THUMB_HEIGHT: f32 = 24.0;
 
 /// A visible block with its layout.
 #[derive(Clone)]

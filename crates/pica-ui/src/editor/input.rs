@@ -14,7 +14,7 @@ use pica_editor::commands;
 
 use super::{DirtyFlags, EditorEvent, EditorView, ScrollbarDrag};
 use crate::canvas::{scroll_by, snap_to_grapheme};
-use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
+use crate::keymap::primary_modifier_held;
 
 /// How often a drag beyond the edge scrolls.
 const AUTOSCROLL_PERIOD: Duration = Duration::from_millis(32);
@@ -62,7 +62,7 @@ impl EditorView {
             return;
         }
         let hit = self.inline_hit(event.position, cx);
-        if primary_modifier_held(CURRENT_PLATFORM, event.modifiers)
+        if primary_modifier_held(event.modifiers)
             && let Some(destination) = hit.link
         {
             cx.emit(EditorEvent::LinkActivated { destination });
@@ -189,7 +189,7 @@ impl EditorView {
             .prepared
             .as_ref()
             .is_some_and(|frame| frame.bounds.contains(&position));
-        let hovered = primary_modifier_held(CURRENT_PLATFORM, modifiers)
+        let hovered = primary_modifier_held(modifiers)
             && over_editor
             && !self.scrollbar_hovered
             && self.drag_anchor.is_none()
@@ -352,15 +352,6 @@ impl EditorView {
     }
 }
 
-/// Whether the platform's primary shortcut modifier (Cmd on macOS, Ctrl
-/// elsewhere) is held.
-fn primary_modifier_held(platform: ShortcutPlatform, modifiers: Modifiers) -> bool {
-    match platform {
-        ShortcutPlatform::Mac => modifiers.platform,
-        ShortcutPlatform::Other => modifiers.control,
-    }
-}
-
 /// The UAX #29 word (or whitespace or punctuation run) around `offset`. At the
 /// seam between a word and a gap the word wins, so a double click on the right
 /// half of a word's last letter selects the word. CJK ideographs are words of
@@ -398,16 +389,6 @@ mod tests {
         let text = Rope::from(source);
         let selection = word_at(&text, BufferOffset::new(at));
         source[selection.start().get()..selection.end().get()].to_owned()
-    }
-
-    #[test]
-    fn the_primary_modifier_is_cmd_on_mac_and_ctrl_elsewhere() {
-        let cmd = Modifiers::command();
-        let ctrl = Modifiers::control();
-        assert!(primary_modifier_held(ShortcutPlatform::Mac, cmd));
-        assert!(!primary_modifier_held(ShortcutPlatform::Mac, ctrl));
-        assert!(primary_modifier_held(ShortcutPlatform::Other, ctrl));
-        assert!(!primary_modifier_held(ShortcutPlatform::Other, cmd));
     }
 
     #[test]

@@ -6,16 +6,18 @@
 
 mod cache;
 mod element;
+mod frame;
 mod goto;
 mod keys;
 mod navigate;
+mod plan;
 mod scrollbar;
 mod zoom;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, PinchEvent, Pixels, Render,
-    Styled, Window, div, point, px, size,
+    Styled, Window, div, px,
 };
 use pica_pdf::{ContinuousLayout, FileVersion, PdfDocument, PdfError};
 use pica_workspace::WorkspacePath;
@@ -23,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use crate::editor::{MoveDocEnd, MoveDocStart, PageDown, PageUp};
 use crate::theme::Theme;
-use cache::{CacheKey, PdfCache};
+use cache::PdfCache;
 use element::PdfCanvasElement;
 pub(crate) use goto::prompt_page;
 pub(crate) use keys::bind_keys;
@@ -323,6 +325,7 @@ impl PdfView {
         &mut self,
         view: &Entity<Self>,
         bounds: Bounds<Pixels>,
+        hitbox: gpui::Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) -> element::PreparedFrame {
@@ -348,55 +351,7 @@ impl PdfView {
             zoom::origin_x(viewport.0, page.width, PAGE_MARGIN, self.scroll_x)
         });
 
-        let overscan = zoom::overscan(self.scale().unwrap_or(1.0), OVERSCAN_PAGES);
-        let mut pages = Vec::new();
-        let mut requests = Vec::new();
-        if let Some(document) = &self.document
-            && let Some(range) = self
-                .layout
-                .visible_range(self.scroll_top, viewport.1, overscan)
-        {
-            let device_scale = window.scale_factor();
-            for index in range {
-                let Some(page) = self.layout.pages.get(index) else {
-                    continue;
-                };
-                let Some(info) = document.pages().get(index) else {
-                    continue;
-                };
-                let scale = zoom::raster_scale(
-                    page.width / info.width.max(0.0001),
-                    device_scale,
-                    (info.width, info.height),
-                );
-                let key = CacheKey::new(self.load_generation, index, scale);
-                let cached = self.cache.get(key);
-                let fallback = if cached.is_none() {
-                    self.cache.fallback(self.load_generation, index)
-                } else {
-                    None
-                };
-                let (image, error) = match cached {
-                    Some(Ok(image)) => (Some(image), None),
-                    Some(Err(error)) => (fallback, Some(error)),
-                    None => {
-                        if self.cache.mark_loading(key) {
-                            requests.push((key, document.clone(), scale));
-                        }
-                        (fallback, None)
-                    }
-                };
-                let origin = point(
-                    bounds.origin.x + px(page_origin_x),
-                    bounds.origin.y + px(page.top - self.scroll_top),
-                );
-                pages.push(element::PaintPage {
-                    bounds: gpui::Bounds::new(origin, size(px(page.width), px(page.height))),
-                    image,
-                    error,
-                });
-            }
-        }
+        let (pages, requests) = self.plan_pages(bounds, page_origin_x, window);
         for (key, document, scale) in requests {
             let weak = view.downgrade();
             cx.spawn(async move |cx| {
@@ -413,6 +368,7 @@ impl PdfView {
             bounds,
             pages,
             bars: self.bars(),
+            hitbox,
         }
     }
 }

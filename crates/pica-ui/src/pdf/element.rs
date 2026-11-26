@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Style, Window, fill, point, px, relative, size,
+    Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, point, px, relative, size,
 };
 
 use super::cache::PdfBitmap;
@@ -24,6 +24,7 @@ pub(super) struct PreparedFrame {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) pages: Vec<PaintPage>,
     pub(super) bars: Bars,
+    pub(super) hitbox: Hitbox,
 }
 
 /// The only document-body element of a [`PdfView`].
@@ -71,8 +72,10 @@ impl Element for PdfCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.view
-            .update(cx, |view, cx| view.prepare(&self.view, bounds, window, cx))
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.view.update(cx, |view, cx| {
+            view.prepare(&self.view, bounds, hitbox, window, cx)
+        })
     }
 
     fn paint(
@@ -85,26 +88,34 @@ impl Element for PdfCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // A scrollbar drag keeps reporting while the pointer leaves the pane,
-        // so moves and releases are window-level.
+        // Only a press that reaches this canvas may start a scrollbar drag:
+        // a dialog or menu above it occludes the hitbox.
         let view = self.view.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+        let hitbox = frame.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && hitbox.is_hovered_at(event.position, window)
+            {
                 view.update(cx, |view, cx| view.on_mouse_down(event, cx));
             }
         });
-        let view = self.view.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                view.update(cx, |view, cx| view.on_mouse_move(event, window, cx));
-            }
-        });
-        let view = self.view.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                view.update(cx, |view, cx| view.on_mouse_up(event, window, cx));
-            }
-        });
+        // A drag keeps reporting while the pointer leaves the pane, so moves
+        // and releases are window-level, but only while a drag is running.
+        if self.view.read(cx).is_dragging_scrollbar() {
+            let view = self.view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, cx| view.on_mouse_move(event, window, cx));
+                }
+            });
+            let view = self.view.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, cx| view.on_mouse_up(event, window, cx));
+                }
+            });
+        }
         let theme = Theme::current(cx);
         window.with_content_mask(
             Some(ContentMask {

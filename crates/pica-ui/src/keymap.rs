@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui::{App, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemMenuType, actions};
 use pica_settings::RecentEntry;
 
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
@@ -102,6 +102,23 @@ pub const CURRENT_PLATFORM: ShortcutPlatform = if cfg!(target_os = "macos") {
 } else {
     ShortcutPlatform::Other
 };
+
+/// Whether the primary shortcut modifier of `platform` (Cmd on macOS, Ctrl
+/// elsewhere) is held. The one rule for modifier-gated pointer actions such as
+/// Cmd-click links and Cmd+wheel zoom.
+#[must_use]
+pub fn primary_modifier_held_on(platform: ShortcutPlatform, modifiers: Modifiers) -> bool {
+    match platform {
+        ShortcutPlatform::Mac => modifiers.platform,
+        ShortcutPlatform::Other => modifiers.control,
+    }
+}
+
+/// [`primary_modifier_held_on`] for the platform this build runs on.
+#[must_use]
+pub fn primary_modifier_held(modifiers: Modifiers) -> bool {
+    primary_modifier_held_on(CURRENT_PLATFORM, modifiers)
+}
 
 /// The primary modifier's display name for shortcut labels in tooltips.
 pub const PRIMARY_MODIFIER_LABEL: &str = if cfg!(target_os = "macos") {
@@ -337,6 +354,16 @@ mod tests {
             .map(|keystroke| keystroke.inner().unparse(os))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn pointer_modifier_rule_matches_the_primary_chord_modifier() {
+        let cmd = Modifiers::command();
+        let ctrl = Modifiers::control();
+        assert!(primary_modifier_held_on(ShortcutPlatform::Mac, cmd));
+        assert!(!primary_modifier_held_on(ShortcutPlatform::Mac, ctrl));
+        assert!(primary_modifier_held_on(ShortcutPlatform::Other, ctrl));
+        assert!(!primary_modifier_held_on(ShortcutPlatform::Other, cmd));
     }
 
     #[test]

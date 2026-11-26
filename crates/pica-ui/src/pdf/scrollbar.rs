@@ -1,11 +1,9 @@
 //! Scrollbar geometry and drag math in viewport coordinates, without GPUI
 //! types. The canvas paints [`Bar`]s; the view hit-tests and drags them.
 
-/// Hit-test thickness of a bar; the painted thumb is thinner.
-const THICKNESS: f32 = 12.0;
-const PAINTED_THICKNESS: f32 = 3.0;
-const INSET: f32 = 4.0;
-const MIN_THUMB: f32 = 24.0;
+use pica_editor::{Pixels, ScrollbarMetrics, scrollbar_metrics};
+
+use crate::canvas::{MIN_THUMB_HEIGHT, RIGHT_MARGIN, THUMB_WIDTH, TRACK_WIDTH, VERTICAL_MARGIN};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Axis {
@@ -37,8 +35,7 @@ pub(super) struct Bar {
     pub(super) axis: Axis,
     pub(super) track: Rect,
     pub(super) thumb: Rect,
-    viewport: f32,
-    content: f32,
+    metrics: ScrollbarMetrics,
 }
 
 /// Both bars of a view; an axis whose content fits has none.
@@ -60,29 +57,21 @@ pub(super) fn bars(viewport: (f32, f32), content: (f32, f32), scroll: (f32, f32)
     let vertical = content.1 > viewport.1 && viewport.1 > 0.0;
     let horizontal = content.0 > viewport.0 && viewport.0 > 0.0;
     let corner = if vertical && horizontal {
-        THICKNESS
+        TRACK_WIDTH
     } else {
         0.0
     };
     Bars {
-        vertical: vertical.then(|| {
-            Bar::new(
-                Axis::Vertical,
-                (viewport.0, viewport.1),
-                content.1,
-                scroll.1,
-                corner,
-            )
-        }),
-        horizontal: horizontal.then(|| {
-            Bar::new(
-                Axis::Horizontal,
-                (viewport.0, viewport.1),
-                content.0,
-                scroll.0,
-                corner,
-            )
-        }),
+        vertical: if vertical {
+            Bar::new(Axis::Vertical, viewport, content.1, scroll.1, corner)
+        } else {
+            None
+        },
+        horizontal: if horizontal {
+            Bar::new(Axis::Horizontal, viewport, content.0, scroll.0, corner)
+        } else {
+            None
+        },
     }
 }
 
@@ -104,67 +93,79 @@ impl Bars {
 }
 
 impl Bar {
-    fn new(axis: Axis, viewport: (f32, f32), content: f32, scroll: f32, corner: f32) -> Self {
+    fn new(
+        axis: Axis,
+        viewport: (f32, f32),
+        content: f32,
+        scroll: f32,
+        corner: f32,
+    ) -> Option<Self> {
         let (along, across) = match axis {
             Axis::Vertical => (viewport.1, viewport.0),
             Axis::Horizontal => (viewport.0, viewport.1),
         };
-        let track_len = (along - 2.0 * INSET - corner).max(0.0);
-        let thumb_len = (track_len * along / content).clamp(MIN_THUMB.min(track_len), track_len);
-        let max_scroll = (content - along).max(0.0);
-        let thumb_start = INSET + (track_len - thumb_len) * (scroll / max_scroll).clamp(0.0, 1.0);
-        let cross = across - THICKNESS;
+        let track_len = (along - 2.0 * VERTICAL_MARGIN - corner).max(0.0);
+        let metrics = scrollbar_metrics(
+            Pixels::new(scroll),
+            Pixels::new(content),
+            Pixels::new(along),
+            Pixels::new(track_len),
+            Pixels::new(MIN_THUMB_HEIGHT),
+        )?;
+        let thumb_start = VERTICAL_MARGIN + metrics.thumb_offset.get();
+        let thumb_len = metrics.thumb_height.get();
+        let cross = across - TRACK_WIDTH;
         let (track, thumb) = match axis {
             Axis::Vertical => (
                 Rect {
                     x: cross,
-                    y: INSET,
-                    width: THICKNESS,
+                    y: VERTICAL_MARGIN,
+                    width: TRACK_WIDTH,
                     height: track_len,
                 },
                 Rect {
                     x: cross,
                     y: thumb_start,
-                    width: THICKNESS,
+                    width: TRACK_WIDTH,
                     height: thumb_len,
                 },
             ),
             Axis::Horizontal => (
                 Rect {
-                    x: INSET,
+                    x: VERTICAL_MARGIN,
                     y: cross,
                     width: track_len,
-                    height: THICKNESS,
+                    height: TRACK_WIDTH,
                 },
                 Rect {
                     x: thumb_start,
                     y: cross,
                     width: thumb_len,
-                    height: THICKNESS,
+                    height: TRACK_WIDTH,
                 },
             ),
         };
-        Self {
+        Some(Self {
             axis,
             track,
             thumb,
-            viewport: along,
-            content,
-        }
+            metrics,
+        })
     }
 
-    /// The thinner rectangle that is actually painted.
+    /// The thinner rectangle that is actually painted, inset from the edge
+    /// exactly like the editor's thumb.
     pub(super) fn painted_thumb(&self) -> Rect {
-        let inset = (THICKNESS - PAINTED_THICKNESS) / 2.0;
+        let inset = TRACK_WIDTH - RIGHT_MARGIN - THUMB_WIDTH;
         match self.axis {
             Axis::Vertical => Rect {
                 x: self.thumb.x + inset,
-                width: PAINTED_THICKNESS,
+                width: THUMB_WIDTH,
                 ..self.thumb
             },
             Axis::Horizontal => Rect {
                 y: self.thumb.y + inset,
-                height: PAINTED_THICKNESS,
+                height: THUMB_WIDTH,
                 ..self.thumb
             },
         }
@@ -198,13 +199,6 @@ impl Bar {
         }
     }
 
-    fn track_len(&self) -> f32 {
-        match self.axis {
-            Axis::Vertical => self.track.height,
-            Axis::Horizontal => self.track.width,
-        }
-    }
-
     /// Starts a drag at `pointer`. Grabbing the thumb keeps the grab offset; a
     /// track click centres the thumb under the pointer. Returns the drag and
     /// the scroll to apply immediately for a track click.
@@ -230,13 +224,8 @@ impl Bar {
 
     /// The scroll offset that places the dragged thumb under `pointer`.
     pub(super) fn scroll_for(&self, drag: Drag, pointer: (f32, f32)) -> f32 {
-        let travel = (self.track_len() - self.thumb_len()).max(0.0);
-        if travel <= 0.0 {
-            return 0.0;
-        }
         let offset = self.along(pointer) - self.track_start() - drag.grab;
-        let max_scroll = (self.content - self.viewport).max(0.0);
-        (offset / travel).clamp(0.0, 1.0) * max_scroll
+        self.metrics.scroll_top_at(Pixels::new(offset)).get()
     }
 }
 
@@ -320,6 +309,6 @@ mod tests {
         assert!(bar.scroll_for(drag, (pointer.0 + 50.0, pointer.1)) > 0.0);
         assert!(both.hit((10.0, 10.0)).is_none());
         let painted = bar.painted_thumb();
-        assert_eq!(painted.height, PAINTED_THICKNESS);
+        assert_eq!(painted.height, THUMB_WIDTH);
     }
 }

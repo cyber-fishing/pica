@@ -7,9 +7,10 @@
 )]
 
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
+use gpui_kit::test::TestWindowExt as _;
 use pica_ui::{PdfView, Theme, WorkbenchView};
 
 struct Fixture {
@@ -67,7 +68,15 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
     });
-    let (view, visual) = cx.add_window_view(WorkbenchView::new);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
+        std::rc::Rc::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
     visual.simulate_resize(size(px(1200.0), px(700.0)));
     let root = dir.path().to_path_buf();
     view.update_in(visual, |view, window, cx| {
@@ -300,4 +309,22 @@ fn the_horizontal_scrollbar_thumb_drags_sideways(cx: &mut TestAppContext) {
         .expect("horizontal bar");
     drag(cx, (x, y), (x + 60.0, y));
     assert!(pdf.read_with(cx, |pdf, _| pdf.scroll_x()) > 0.0);
+}
+
+#[gpui::test]
+fn a_dialog_over_the_scrollbar_does_not_start_a_drag(cx: &mut TestAppContext) {
+    let (_fx, cx, pdf) = open(cx);
+    let before = pdf.read_with(cx, |pdf, _| pdf.scroll_top());
+    cx.update(|window, cx| window.click("status-page", cx));
+    cx.run_until_parked();
+    assert!(
+        cx.update(pica_ui::components::has_dialog),
+        "page prompt is open"
+    );
+    let (x, y) = pdf
+        .read_with(cx, |pdf, _| pdf.scrollbar_thumbs().0)
+        .expect("vertical bar");
+    // Below the thumb is a track click, which would jump the document.
+    drag(cx, (x, y + 200.0), (x, y + 260.0));
+    assert_eq!(pdf.read_with(cx, |pdf, _| pdf.scroll_top()), before);
 }

@@ -21,6 +21,9 @@ mod tracking;
 
 pub use cache::{BlockLayoutCache, CacheStats, LayoutKey};
 pub use element::{EditorCanvasElement, ScrollbarGeometry};
+pub(crate) use element::{
+    MIN_THUMB_HEIGHT, RIGHT_MARGIN, THUMB_WIDTH, TRACK_WIDTH, VERTICAL_MARGIN,
+};
 pub use frame::{Frame, VisibleBlock};
 pub use geometry::Rect;
 pub use grid::{Grid, GridCell, TableDep};
