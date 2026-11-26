@@ -457,12 +457,6 @@ shell:
   tab_overflow:
     en: "Open Tabs"
     zh-CN: "打开的标签页"
-  collapse_sidebar:
-    en: "Collapse Sidebar (Cmd+Shift+B)"
-    zh-CN: "折叠侧栏 (Cmd+Shift+B)"
-  expand_sidebar:
-    en: "Expand Sidebar (Cmd+Shift+B)"
-    zh-CN: "展开侧栏 (Cmd+Shift+B)"
   settings_tooltip:
     en: "Settings (Cmd+,)"
     zh-CN: "设置 (Cmd+,)"

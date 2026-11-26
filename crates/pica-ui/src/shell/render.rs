@@ -280,13 +280,7 @@ impl WorkbenchView {
                 _ => bar.item(icon, label),
             };
         }
-        let toggle_label = if self.layout.sidebar_collapsed {
-            crate::i18n::tr("shell.expand_sidebar")
-        } else {
-            crate::i18n::tr("shell.collapse_sidebar")
-        };
-        bar.footer_item(Icon::Sidebar, toggle_label)
-            .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
+        bar.footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
             .on_select(move |index, window, cx| {
                 let _ = owner.update(cx, |this, cx| match index {
                     0..=4 => {
@@ -298,8 +292,7 @@ impl WorkbenchView {
                             this.show_panel(panel, window, cx);
                         }
                     }
-                    5 => this.toggle_sidebar(window, cx),
-                    6 => this.open_settings(window, cx),
+                    5 => this.open_settings(window, cx),
                     _ => {}
                 });
             })
