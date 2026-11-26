@@ -74,6 +74,36 @@ fn file_rename_updates_only_destinations_and_preserves_bytes() {
 }
 
 #[test]
+fn image_rename_updates_cjk_destinations_and_deletion_leaves_a_diagnostic() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("docs/assets")).unwrap();
+    std::fs::write(root.path().join("docs/assets/old image.png"), b"PNG").unwrap();
+    std::fs::write(
+        root.path().join("docs/note.md"),
+        "before\r\n\r\n![图🙂](assets/old%20image.png)\r\n",
+    )
+    .unwrap();
+    let mut workspace = workspace(root.path());
+    let source = resolve(&workspace, "docs/note.md");
+    let id = workspace.open_document(&source).unwrap();
+    let from = resolve(&workspace, "docs/assets/old image.png");
+    let to = resolve(&workspace, "docs/assets/新 图🙂.png");
+    workspace.rename_with_references(&from, &to).unwrap();
+    let updated = "before\r\n\r\n![图🙂](assets/新%20图🙂.png)\r\n";
+    assert_eq!(workspace.document(id).unwrap().text().to_string(), updated);
+
+    std::fs::remove_file(root.path().join("docs/assets/新 图🙂.png")).unwrap();
+    let diagnostics = workspace.diagnostics_with_resources(id);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == pica_markdown::DiagnosticCode::Vmd203),
+        "{diagnostics:?}"
+    );
+    assert_eq!(workspace.document(id).unwrap().text().to_string(), updated);
+}
+
+#[test]
 fn stale_open_revision_refuses_the_whole_rename_before_writes() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("old.md"), "old\n").unwrap();

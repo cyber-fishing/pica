@@ -13,6 +13,7 @@
 rust_i18n::i18n!("locales", fallback = "en");
 
 pub mod canvas;
+mod clipboard;
 pub mod components;
 pub mod editor;
 pub mod findbar;

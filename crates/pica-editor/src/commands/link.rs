@@ -5,7 +5,7 @@ use std::ops::Range;
 use pica_buffer::{Bias, BufferOffset, Selection, SelectionSet, TextEdit, Transaction, UndoPolicy};
 use pica_markdown::{RedNode, SyntaxKind};
 
-use super::context::{Context, single_selection, snapped_selections};
+use super::context::{Context, single_selection, snap_selections, snapped_selections};
 use super::edit::{finish, normalize_line_endings, replace_each};
 use super::url::{Target, classify, destination};
 use super::verify::Preview;
@@ -137,18 +137,30 @@ fn has_conflict(content: &RedNode, range: &Range<BufferOffset>) -> bool {
 /// empty clipboard and while an IME composition is active.
 #[must_use]
 pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Option<Transaction> {
+    paste_at(session, pane, pane.selections(), clipboard)
+}
+
+/// Pastes over an explicit selection set captured by an asynchronous operation.
+/// Grapheme snapping, container continuation, URL wrapping and the one-step undo
+/// policy are identical to [`paste`]. The caller should additionally pin the
+/// commit to the revision from which the selections were captured.
+#[must_use]
+pub fn paste_at(
+    session: &DocumentSession,
+    pane: &PaneState,
+    selections: &SelectionSet,
+    clipboard: &str,
+) -> Option<Transaction> {
     if pane.marked_range().is_some() || clipboard.is_empty() {
         return None;
     }
-    let selections = snapped_selections(session, pane);
+    let selections = snap_selections(session, selections);
     if let Some(selection) = single_selection(&selections).filter(|s| !s.is_empty()) {
         let candidate = clipboard.trim();
         let single_url = !candidate.chars().any(char::is_whitespace)
             && classify(candidate) == Some(Target::Absolute);
-        if single_url {
-            if let Some(link) = link_selection(session, selection, candidate) {
-                return Some(link);
-            }
+        if single_url && let Some(link) = link_selection(session, selection, candidate) {
+            return Some(link);
         }
     }
     if selections
@@ -168,6 +180,58 @@ pub fn paste(session: &DocumentSession, pane: &PaneState, clipboard: &str) -> Op
         stays_in_block(session, &edits, selection)?;
     }
     finish(edits, after, UndoPolicy::Boundary)
+}
+
+/// Normalizes an HTML clipboard fragment and pastes it as one transaction.
+/// `Ok(None)` means HTML is not appropriate here—an IME composition, a literal
+/// code/math/HTML context, empty converted content, or no applicable edit—and
+/// the caller should use the unchanged plain-text clipboard instead.
+///
+/// # Errors
+///
+/// Returns [`crate::html_paste::HtmlPasteError`] when the HTML input, nesting
+/// or generated Markdown exceeds its explicit budget.
+pub fn paste_html(
+    session: &DocumentSession,
+    pane: &PaneState,
+    html: &str,
+) -> Result<Option<Transaction>, crate::html_paste::HtmlPasteError> {
+    if pane.marked_range().is_some()
+        || pane
+            .selections()
+            .iter()
+            .any(|selection| literal_selection(session, selection))
+    {
+        return Ok(None);
+    }
+    let markdown = crate::html_paste::html_to_markdown(html)?;
+    if markdown.is_empty() {
+        return Ok(None);
+    }
+    Ok(paste(session, pane, &markdown))
+}
+
+fn literal_selection(session: &DocumentSession, selection: &Selection) -> bool {
+    [selection.start(), selection.end()]
+        .into_iter()
+        .any(|offset| {
+            let context = Context::new(session, offset);
+            context.leaf().is_some_and(|leaf| {
+                matches!(
+                    leaf.kind(),
+                    SyntaxKind::FencedCodeBlock
+                        | SyntaxKind::IndentedCodeBlock
+                        | SyntaxKind::MathBlock
+                        | SyntaxKind::HtmlBlock
+                )
+            }) || context
+                .enclosing(&[
+                    SyntaxKind::CodeSpan,
+                    SyntaxKind::InlineMath,
+                    SyntaxKind::InlineHtml,
+                ])
+                .is_some()
+        })
 }
 
 /// Starts every line of `text` after the first with `prefix`. A blank line

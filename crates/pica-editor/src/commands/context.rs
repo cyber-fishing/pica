@@ -26,6 +26,15 @@ pub(crate) use segments::{Segment, SegmentKind, continuation_text, line_segments
 /// so it covers both bytes. An edit never separates the escape from its
 /// pipe (#55).
 pub(crate) fn snapped_selections(session: &DocumentSession, pane: &PaneState) -> SelectionSet {
+    snap_selections(session, pane.selections())
+}
+
+/// Snaps an explicit selection set, for example one captured by an asynchronous
+/// paste, with the same grapheme and table-escape rules as the pane's selections.
+pub(crate) fn snap_selections(
+    session: &DocumentSession,
+    selections: &SelectionSet,
+) -> SelectionSet {
     let text = session.text();
     let syntax = session.syntax();
     let snap = |offset: BufferOffset, outward: Bias| {
@@ -41,7 +50,6 @@ pub(crate) fn snapped_selections(session: &DocumentSession, pane: &PaneState) ->
             (None, _) => offset,
         }
     };
-    let selections = pane.selections();
     let map = |selection: &Selection| {
         if selection.is_empty() {
             return Selection::caret(snap(selection.head, Bias::Left));

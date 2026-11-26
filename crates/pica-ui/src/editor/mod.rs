@@ -57,6 +57,16 @@ pub enum EditorEvent {
     Edited,
     /// The selections changed.
     SelectionChanged,
+    /// A clipboard or other editor operation failed without changing text.
+    OperationFailed {
+        /// A user-readable explanation suitable for the status area.
+        message: String,
+    },
+    /// A non-fatal notice, such as a plain-text clipboard fallback.
+    Notice {
+        /// A user-readable explanation suitable for the status area.
+        message: String,
+    },
     /// The user cmd-clicked a link.
     LinkActivated {
         /// The resolved destination of the link.
@@ -440,6 +450,18 @@ impl EditorView {
         )
     }
 
+    /// Deterministic completion seam for revision-pinned asynchronous imports.
+    #[doc(hidden)]
+    pub fn complete_image_paste_for_test(
+        &mut self,
+        result: Result<pica_workspace::StoredAsset, pica_workspace::AssetError>,
+        revision: Revision,
+        selections: SelectionSet,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_image_paste(result.map(|asset| asset.markdown), revision, selections, cx);
+    }
+
     /// Replaces the selections; they must be valid for the document text.
     pub fn set_selections(&mut self, selections: SelectionSet, cx: &mut Context<Self>) {
         let (doc, pane) = (self.doc, self.pane);
@@ -568,6 +590,8 @@ impl Render for EditorView {
             .bg(background)
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_drag_move(cx.listener(Self::on_file_drag))
+            .on_drop(cx.listener(Self::on_file_drop))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorCanvasElement::new(cx.entity()))
             .children(self.table_toolbar(cx));

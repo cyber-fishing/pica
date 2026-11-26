@@ -41,6 +41,14 @@ pub enum SettingsError {
         /// Inclusive upper bound.
         max: f32,
     },
+    /// One value is not a safe or supported representation.
+    #[error("{field}: {reason}")]
+    InvalidValue {
+        /// The dotted setting name.
+        field: &'static str,
+        /// What is wrong with the value.
+        reason: &'static str,
+    },
     /// A per-section migration could not preserve its original value.
     #[error("cannot migrate [{section}]: {reason}")]
     SectionMigration {
@@ -69,7 +77,7 @@ impl SettingsError {
     #[must_use]
     pub fn field(&self) -> Option<&'static str> {
         match self {
-            Self::OutOfRange { field, .. } => Some(field),
+            Self::OutOfRange { field, .. } | Self::InvalidValue { field, .. } => Some(field),
             _ => None,
         }
     }

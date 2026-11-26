@@ -214,6 +214,52 @@ fn invalid_settings_and_atomic_failures_never_replace_the_committed_value(cx: &m
 }
 
 #[gpui::test]
+fn image_asset_directory_is_editable_validated_and_persisted(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    let field = panel.read_with(cx, |panel, _| panel.asset_directory().clone());
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
+        "assets"
+    );
+
+    cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("../outside", window, cx)));
+    assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.section()),
+        pica_ui::settings::SettingsSection::Files
+    );
+    assert!(
+        panel
+            .read_with(cx, |panel, _| panel
+                .error()
+                .map(str::to_owned)
+                .unwrap_or_default())
+            .contains("files.asset_directory")
+    );
+    assert!(!path.exists());
+
+    cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("图片/附件", window, cx)));
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(
+        SettingsStore::load(&path).settings().files.asset_directory,
+        "图片/附件"
+    );
+    panel.update_in(cx, |panel, window, cx| panel.restore_defaults(window, cx));
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
+        "assets"
+    );
+    panel.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
+        "图片/附件"
+    );
+}
+
+#[gpui::test]
 fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("settings.toml");

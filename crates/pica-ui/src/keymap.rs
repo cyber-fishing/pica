@@ -139,6 +139,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action(tr("menu.find"), Find),
                 MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
                 MenuItem::separator(),
+                MenuItem::action(tr("menu.insert_image"), crate::editor::InsertImage),
                 MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
             ],
         },

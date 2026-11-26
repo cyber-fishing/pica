@@ -63,7 +63,8 @@ mod defs {
             Redo,
             Copy,
             Cut,
-            Paste
+            Paste,
+            InsertImage
         ]
     );
 }
@@ -205,5 +206,6 @@ pub(crate) fn register(mut el: Div, cx: &mut Context<EditorView>) -> Div {
         Cut => |view, cx| view.cut(cx);
         Paste => |view, cx| view.paste(cx);
     }
+    el = on::<InsertImage>(el, cx, |view, window, cx| view.choose_image(window, cx));
     el
 }

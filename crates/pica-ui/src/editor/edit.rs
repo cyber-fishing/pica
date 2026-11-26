@@ -2,14 +2,19 @@
 //! through a `pica_editor::commands` function and the session's commit; when
 //! a command returns `None` nothing happens (no fallback edit).
 
-use gpui::{ClipboardItem, Context};
-use pica_buffer::{Rope, TextSource, Timestamp, Transaction, UndoPolicy};
+use std::path::PathBuf;
+
+use gpui::{Context, PathPromptOptions, Window};
+use pica_buffer::{Revision, Rope, SelectionSet, TextSource, Timestamp, Transaction, UndoPolicy};
 use pica_editor::commands::{self, InlineFormat};
 use pica_editor::{
-    DocumentSession, PaneState, TableMove, TableNavPolicy, TableNavigation, TableOp,
+    DocumentSession, PaneState, ProjectionPolicy, SessionError, TableMove, TableNavPolicy,
+    TableNavigation, TableOp,
 };
+use pica_markdown::{HtmlOptions, SyntaxTree, render_html};
 
 use super::{EditorEvent, EditorView};
+use crate::settings::SettingsManager;
 
 /// A command's result: the transaction to commit, if it applies.
 type Command<'a> = &'a dyn Fn(&DocumentSession, &PaneState) -> Option<Transaction>;
@@ -39,19 +44,26 @@ impl EditorView {
     /// Commits `transaction` for this pane, then keeps the caret in view and
     /// announces [`EditorEvent::Edited`].
     pub(crate) fn commit(&mut self, transaction: &Transaction, cx: &mut Context<Self>) -> bool {
+        self.commit_inner(transaction, None, cx).unwrap_or(false)
+    }
+
+    fn commit_inner(
+        &mut self,
+        transaction: &Transaction,
+        expected_revision: Option<Revision>,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, SessionError> {
         let (doc, pane, at) = (self.doc, self.pane, self.timestamp());
-        let committed = self
-            .model
-            .update(cx, |model, cx| {
-                model.update_document(doc, cx, |document| {
-                    document.commit(Some(pane), transaction, None, at)
-                })
+        let Some(result) = self.model.update(cx, |model, cx| {
+            model.update_document(doc, cx, |document| {
+                document.commit(Some(pane), transaction, expected_revision, at)
             })
-            .is_some_and(|result| result.is_ok());
-        if committed {
-            self.after_edit(cx);
-        }
-        committed
+        }) else {
+            return Ok(false);
+        };
+        result?;
+        self.after_edit(cx);
+        Ok(true)
     }
 
     /// Drops the cached layouts waiting on an async result from both the
@@ -225,8 +237,9 @@ impl EditorView {
         }
     }
 
-    /// The text of every selection, joined by line feeds.
-    fn selected_text(&self, cx: &Context<Self>) -> Option<String> {
+    /// The exact selected Markdown and its semantic HTML rendering, both made
+    /// by the product's one parser. Multiple selections remain LF-separated.
+    fn selected_clipboard(&self, cx: &Context<Self>) -> Option<(String, String)> {
         let document = self.model.read(cx).document(self.doc)?;
         let text: &Rope = document.text();
         let parts: Vec<String> = self
@@ -235,12 +248,25 @@ impl EditorView {
             .filter(|selection| !selection.is_empty())
             .map(|selection| text.slice(selection.range()).into_owned())
             .collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        if parts.is_empty() {
+            return None;
+        }
+        let plain = parts.join("\n");
+        let syntax = SyntaxTree::parse(&plain, document.syntax().dialect());
+        let html = render_html(&syntax, &plain, HtmlOptions::default());
+        Some((plain, html))
+    }
+
+    fn clipboard_notice(&self, warning: Option<String>, cx: &mut Context<Self>) {
+        if let Some(message) = warning {
+            cx.emit(EditorEvent::Notice { message });
+        }
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text(cx) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some((plain, html)) = self.selected_clipboard(cx) {
+            let warning = crate::clipboard::write(cx, plain, Some(html));
+            self.clipboard_notice(warning, cx);
         }
     }
 
@@ -248,18 +274,201 @@ impl EditorView {
         if self.marked_range(cx).is_some() {
             return;
         }
-        if let Some(text) = self.selected_text(cx)
+        if let Some((plain, html)) = self.selected_clipboard(cx)
             && self.run(&commands::backspace, cx)
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            let warning = crate::clipboard::write(cx, plain, Some(html));
+            self.clipboard_notice(warning, cx);
         }
     }
 
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        let data = crate::clipboard::read(cx);
+        if let Some(image) = data.image {
+            self.paste_image(image.bytes, cx);
+            return;
+        }
+        if self.projection(cx) == ProjectionPolicy::LiveWysiwyg
+            && let Some(html) = data.html.as_deref()
+        {
+            let outcome = {
+                let Some(document) = self.model.read(cx).document(self.doc) else {
+                    return;
+                };
+                let Some(pane) = document.pane(self.pane) else {
+                    return;
+                };
+                commands::paste_html(document, pane, html)
+            };
+            match outcome {
+                Ok(Some(transaction)) => {
+                    self.commit(&transaction, cx);
+                    return;
+                }
+                Err(error) => {
+                    self.fail(
+                        format!("HTML paste failed; plain text was used: {error}"),
+                        cx,
+                    );
+                    // Continue with the independent plain-text representation.
+                }
+                Ok(None) => {}
+            }
+        }
+        let Some(text) = data.plain else {
             return;
         };
         self.run(&|session, pane| commands::paste(session, pane, &text), cx);
+    }
+
+    fn paste_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.spawn_asset_import(
+            move |store, document| {
+                store
+                    .import_bytes(document, &bytes)
+                    .map(|asset| asset.markdown)
+            },
+            cx,
+        );
+    }
+
+    /// Imports image files chosen in a picker or dropped onto the editor. All
+    /// files are validated and stored off the UI thread, then their references
+    /// are inserted by one revision-pinned transaction and one Undo step.
+    pub fn import_image_files(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if sources.is_empty() || self.marked_range(cx).is_some() {
+            return;
+        }
+        self.spawn_asset_import(
+            move |store, document| {
+                let mut markdown = Vec::with_capacity(sources.len());
+                for source in sources {
+                    markdown.push(store.import_file(document, &source)?.markdown);
+                }
+                Ok(markdown.join("\n\n"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(crate::i18n::tr("editor.insert_image_prompt")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                this.import_image_files(paths, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn spawn_asset_import(
+        &mut self,
+        work: impl FnOnce(
+            &pica_workspace::AssetStore,
+            &pica_workspace::WorkspacePath,
+        ) -> Result<String, pica_workspace::AssetError>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let selections = self.selections(cx);
+        let directory = SettingsManager::global(cx).map_or_else(
+            || "assets".to_owned(),
+            |manager| manager.read(cx).settings().files.asset_directory.clone(),
+        );
+        let prepared = {
+            let model = self.model.read(cx);
+            let Some(document) = model.document(self.doc) else {
+                return;
+            };
+            let Some(path) = model.session().document_path(self.doc).cloned() else {
+                return;
+            };
+            let revision = document.revision();
+            match model.session().asset_store(&directory) {
+                Ok(store) => Some((store, path, revision)),
+                Err(error) => {
+                    self.fail(format!("Cannot import image: {error}"), cx);
+                    None
+                }
+            }
+        };
+        let Some((store, path, revision)) = prepared else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { work(&store, &path) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.finish_image_paste(result, revision, selections, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_image_paste(
+        &mut self,
+        result: Result<String, pica_workspace::AssetError>,
+        revision: Revision,
+        selections: SelectionSet,
+        cx: &mut Context<Self>,
+    ) {
+        let markdown = match result {
+            Ok(markdown) => markdown,
+            Err(error) => {
+                self.fail(format!("Cannot import image: {error}"), cx);
+                return;
+            }
+        };
+        let transaction = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return;
+            };
+            if document.revision() != revision {
+                self.fail(
+                    "The image was saved, but the document changed before it could be inserted. Try again.".to_owned(),
+                    cx,
+                );
+                return;
+            }
+            let Some(pane) = document.pane(self.pane) else {
+                return;
+            };
+            commands::paste_at(document, pane, &selections, &markdown)
+        };
+        let Some(transaction) = transaction else {
+            self.fail(
+                "The image could not be inserted at the captured selection.".to_owned(),
+                cx,
+            );
+            return;
+        };
+        if let Err(error) = self.commit_inner(&transaction, Some(revision), cx) {
+            self.fail(format!("Image insertion failed: {error}"), cx);
+        }
+    }
+
+    fn fail(&self, message: String, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::OperationFailed { message });
     }
 
     /// Replaces the pane's selection with `range` (when given), so the next

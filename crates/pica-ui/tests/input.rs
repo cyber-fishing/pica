@@ -12,13 +12,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, IntoElement, Modifiers,
-    MouseButton, ParentElement, Render, Styled, TestAppContext, VisualContext, VisualTestContext,
-    Window, point, px, size,
+    AppContext, ClipboardItem, Context, Entity, EntityInputHandler, ExternalPaths, FileDropEvent,
+    Image, ImageFormat, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled,
+    TestAppContext, VisualContext, VisualTestContext, Window, point, px, size,
 };
 use pica_buffer::{BufferOffset, Selection};
+use pica_editor::ProjectionPolicy;
 use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel, bind_keys};
-use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
+use pica_workspace::{DocumentId, StoredAsset, WorkspaceConfig, WorkspaceSession};
 
 /// Navigation keystrokes differ between macOS and the other platforms (#37).
 const DOC_START: &str = if cfg!(target_os = "macos") {
@@ -131,6 +132,46 @@ fn set_selection(fx: &Fixture, cx: &mut VisualTestContext, anchor: usize, head: 
 
 fn off(value: usize) -> BufferOffset {
     BufferOffset::new(value)
+}
+
+fn html_clipboard(plain: &str, html: &str) -> ClipboardItem {
+    ClipboardItem::new_string_with_metadata(
+        plain.to_owned(),
+        serde_json::json!({ "dev.pica.clipboard.html": html }).to_string(),
+    )
+}
+
+fn clipboard_html(cx: &VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard()
+        .and_then(|item| item.metadata().cloned())
+        .and_then(|metadata| serde_json::from_str::<serde_json::Value>(&metadata).ok())
+        .and_then(|metadata| {
+            metadata
+                .get("dev.pica.clipboard.html")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::ImageBuffer::from_pixel(width, height, image::Rgba([20, 80, 200, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(pixels)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("PNG");
+    bytes.into_inner()
+}
+
+fn events(fx: &Fixture, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<EditorEvent>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    cx.update(|_, cx| {
+        cx.subscribe(&fx.view, move |_, event: &EditorEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    events
 }
 
 #[gpui::test]
@@ -385,6 +426,216 @@ fn copy_cut_and_paste_round_trip_cjk(cx: &mut TestAppContext) {
     cx.write_to_clipboard(ClipboardItem::new_string("再见".to_owned()));
     cx.simulate_keystrokes("secondary-v");
     assert_eq!(text(&fx, cx), "你好，世界 😀再见");
+}
+
+#[gpui::test]
+fn copy_writes_exact_markdown_and_semantic_html(cx: &mut TestAppContext) {
+    let source =
+        "你好 😀\n\n| 左 | 右 |\n| :- | -: |\n| **粗体** | [链接](https://example.com) |\n";
+    let (_fx, cx) = fixture(cx, source);
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    let item = cx.read_from_clipboard().expect("clipboard");
+    assert_eq!(item.text().as_deref(), Some(source));
+    let html = clipboard_html(cx).expect("HTML representation");
+    assert!(html.contains("你好 😀"), "{html}");
+    assert!(html.contains("<table>"), "{html}");
+    assert!(html.contains("<strong>粗体</strong>"), "{html}");
+    assert!(html.contains("href=\"https://example.com\""), "{html}");
+    assert!(html.contains("align=\"left\""), "{html}");
+    assert!(html.contains("align=\"right\""), "{html}");
+}
+
+#[gpui::test]
+fn html_paste_preserves_table_semantics_and_is_one_undo_step(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    let html = r#"<h2>标题 😀</h2><p><strong>粗体</strong> 与 <em>强调</em></p><table><thead><tr><th align="left">名称</th><th align="right">数量</th></tr></thead><tbody><tr><td>苹果</td><td>2</td></tr></tbody></table>"#;
+    cx.write_to_clipboard(html_clipboard("literal fallback", html));
+    cx.simulate_keystrokes("secondary-v");
+    let expected =
+        "## 标题 😀\n\n**粗体** 与 *强调*\n\n| 名称 | 数量 |\n| :--- | ---: |\n| 苹果 | 2 |";
+    assert_eq!(text(&fx, cx), expected);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), "");
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(text(&fx, cx), expected);
+}
+
+#[gpui::test]
+fn html_paste_uses_plain_text_in_raw_source_and_code(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.write_to_clipboard(html_clipboard("plain **literal**", "<strong>rich</strong>"));
+    cx.simulate_keystrokes("secondary-v");
+    assert_eq!(text(&fx, cx), "plain **literal**");
+
+    let (fx, cx) = fixture(cx, "```\n\n```");
+    set_selection(&fx, cx, 4, 4);
+    cx.write_to_clipboard(html_clipboard(
+        "plain <b>literal</b>",
+        "<strong>rich</strong>",
+    ));
+    cx.simulate_keystrokes("secondary-v");
+    assert_eq!(text(&fx, cx), "```\nplain <b>literal</b>\n```");
+}
+
+#[gpui::test]
+fn clipboard_image_is_imported_previewed_and_one_undo_step(cx: &mut TestAppContext) {
+    let original = "\n\nafter\n";
+    let (fx, cx) = fixture(cx, original);
+    let bytes = png(40, 20);
+    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+        ImageFormat::Png,
+        bytes.clone(),
+    )));
+    cx.simulate_keystrokes("secondary-v");
+    cx.run_until_parked();
+    let inserted = text(&fx, cx);
+    assert!(inserted.starts_with("![](assets/pica-"), "{inserted}");
+    assert!(inserted.ends_with(".png)\n\nafter\n"), "{inserted}");
+    let destination = inserted
+        .strip_prefix("![](")
+        .and_then(|text| text.split(')').next())
+        .expect("image destination");
+    let stored = fx._dir.path().join(destination);
+    assert_eq!(std::fs::read(&stored).expect("stored image"), bytes);
+    assert_eq!(
+        std::fs::read_dir(fx._dir.path().join("assets"))
+            .expect("asset directory")
+            .count(),
+        1
+    );
+
+    // Moving outside the image reveals its asynchronous Live replacement.
+    set_selection(&fx, cx, inserted.len(), inserted.len());
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.caret_bounds(off(3))),
+        None,
+        "the imported image is rendered, not left as Markdown"
+    );
+
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        text(&fx, cx),
+        original,
+        "one Undo removes only the reference"
+    );
+    assert!(stored.exists(), "Undo does not delete an imported resource");
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(text(&fx, cx), inserted);
+}
+
+#[gpui::test]
+fn dropped_image_files_are_imported_as_one_undo_step(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    let sources = tempfile::tempdir().expect("sources");
+    let first = sources.path().join("first.png");
+    let second = sources.path().join("second.png");
+    std::fs::write(&first, png(40, 20)).expect("first PNG");
+    std::fs::write(&second, png(41, 20)).expect("second PNG");
+    let paths = ExternalPaths([first, second].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered {
+        position: point(px(60.0), px(32.0)),
+        paths,
+    });
+    cx.simulate_event(FileDropEvent::Submit {
+        position: point(px(60.0), px(32.0)),
+    });
+    let inserted = text(&fx, cx);
+    assert_eq!(
+        inserted.matches("![](assets/pica-").count(),
+        2,
+        "{inserted}"
+    );
+    assert!(inserted.contains(".png)\n\n![](assets/pica-"), "{inserted}");
+    assert_eq!(
+        std::fs::read_dir(fx._dir.path().join("assets"))
+            .expect("assets")
+            .count(),
+        2
+    );
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), "", "both dropped images form one edit");
+}
+
+#[gpui::test]
+fn insert_image_action_uses_the_native_file_picker(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    let sources = tempfile::tempdir().expect("sources");
+    let source = sources.path().join("picked.png");
+    std::fs::write(&source, png(12, 8)).expect("source PNG");
+    cx.dispatch_action(pica_ui::editor::InsertImage);
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.files);
+        assert!(!options.directories);
+        assert!(options.multiple);
+        Some(vec![source])
+    });
+    cx.run_until_parked();
+    let inserted = text(&fx, cx);
+    assert!(inserted.starts_with("![](assets/pica-"), "{inserted}");
+    assert!(inserted.ends_with(".png)"), "{inserted}");
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), "");
+}
+
+#[gpui::test]
+fn invalid_clipboard_image_reports_an_error_without_editing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "unchanged");
+    let events = events(&fx, cx);
+    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+        ImageFormat::Png,
+        b"<svg onload=alert(1)>".to_vec(),
+    )));
+    cx.simulate_keystrokes("secondary-v");
+    cx.run_until_parked();
+    assert_eq!(text(&fx, cx), "unchanged");
+    assert!(events.borrow().iter().any(|event| matches!(
+        event,
+        EditorEvent::OperationFailed { message } if message.contains("unsupported image")
+    )));
+}
+
+#[gpui::test]
+fn stale_image_completion_never_overwrites_a_later_edit(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "before");
+    let events = events(&fx, cx);
+    let selections = fx.view.read_with(cx, |view, cx| view.selections(cx));
+    let (revision, path) = fx.model.read_with(cx, |model, _| {
+        let document = model.document(fx.doc).expect("document");
+        (
+            document.revision(),
+            model
+                .session()
+                .document_path(fx.doc)
+                .cloned()
+                .expect("path"),
+        )
+    });
+    cx.simulate_input("!");
+    assert_eq!(text(&fx, cx), "!before");
+    fx.view.update(cx, |view, cx| {
+        view.complete_image_paste_for_test(
+            Ok(StoredAsset {
+                path,
+                destination: "assets/stale.png".to_owned(),
+                markdown: "![](assets/stale.png)".to_owned(),
+                width: 1,
+                height: 1,
+                reused: false,
+            }),
+            revision,
+            selections,
+            cx,
+        );
+    });
+    assert_eq!(text(&fx, cx), "!before");
+    assert!(events.borrow().iter().any(|event| matches!(
+        event,
+        EditorEvent::OperationFailed { message } if message.contains("document changed")
+    )));
 }
 
 #[gpui::test]

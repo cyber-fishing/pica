@@ -40,6 +40,9 @@ menu:
   search_workspace:
     en: "Search in Workspace…"
     zh-CN: "在工作区中搜索…"
+  insert_image:
+    en: "Insert Image…"
+    zh-CN: "插入图片…"
   insert_pdf_page_link:
     en: "Insert Link to Current PDF Page"
     zh-CN: "插入当前 PDF 页链接"
@@ -67,6 +70,11 @@ menu:
   next_tab:
     en: "Next Tab"
     zh-CN: "下一个标签页"
+
+editor:
+  insert_image_prompt:
+    en: "Choose images to import"
+    zh-CN: "选择要导入的图片"
 
 panels:
   files:
@@ -764,6 +772,15 @@ settings:
   no_settings:
     en: "No options in this section yet. Its independent settings table is ready for future preferences."
     zh-CN: "此分类暂时没有选项，独立设置表已为后续选项预留。"
+  asset_directory:
+    en: "Image asset directory"
+    zh-CN: "图片资源目录"
+  asset_directory_description:
+    en: "Workspace-relative folder for pasted and imported images, for example assets or 图片/附件."
+    zh-CN: "粘贴或导入图片时使用的工作区相对目录，例如 assets 或 图片/附件。"
+  asset_directory_placeholder:
+    en: "assets"
+    zh-CN: "assets"
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"

@@ -1,6 +1,9 @@
 //! Mouse and scroll handling.
 
-use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent, Window, px};
+use gpui::{
+    Context, DragMoveEvent, ExternalPaths, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ScrollEvent, Window, px,
+};
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
@@ -20,6 +23,30 @@ const AUTOSCROLL_GAIN: f32 = 0.4;
 const AUTOSCROLL_MAX: f32 = 40.0;
 
 impl EditorView {
+    pub(crate) fn on_file_drag(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marked_range(cx).is_some() {
+            return;
+        }
+        if let Some(offset) = self.offset_at_point(event.event.position, cx) {
+            self.set_selections(SelectionSet::caret(offset), cx);
+        }
+    }
+
+    pub(crate) fn on_file_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.import_image_files(paths.paths().to_vec(), cx);
+    }
+
     pub(crate) fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,

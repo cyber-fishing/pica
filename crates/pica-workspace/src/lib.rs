@@ -4,6 +4,7 @@
 //! cross-file search, sandboxed paths and atomic file I/O.
 //! See `docs/mcp-server.zh-CN.md` §2. This crate must never depend on `gpui`.
 
+mod asset;
 mod atomic;
 mod disk;
 mod embedded;
@@ -22,6 +23,7 @@ mod snapshot;
 mod tree;
 mod visibility;
 
+pub use asset::{AssetError, AssetStore, StoredAsset};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};

@@ -50,7 +50,7 @@ pub struct Settings {
     pub typography: TypographySettings,
     /// Global workbench layout preferences.
     pub layout: LayoutSettings,
-    /// Editor behaviour. Empty until a behaviour is exposed by the UI.
+    /// Editor behaviour. New fields are validated by this section alone.
     pub editor: EditorSettings,
     /// File handling behaviour.
     pub files: FilesSettings,
@@ -237,11 +237,55 @@ empty_section!(
     "editor",
     "Editor behaviour. New fields are validated by this section alone."
 );
-empty_section!(
-    FilesSettings,
-    "files",
-    "File handling behaviour. New fields are validated by this section alone."
-);
+/// File handling and imported-resource behavior.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FilesSettings {
+    /// Workspace-relative directory used for imported images.
+    pub asset_directory: String,
+}
+
+impl Default for FilesSettings {
+    fn default() -> Self {
+        Self {
+            asset_directory: "assets".to_owned(),
+        }
+    }
+}
+
+impl SettingsSectionModel for FilesSettings {
+    const KEY: &'static str = "files";
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        let directory = &self.asset_directory;
+        let invalid = |reason| {
+            Err(SettingsError::InvalidValue {
+                field: "files.asset_directory",
+                reason,
+            })
+        };
+        if directory.is_empty() || directory.len() > 256 {
+            return invalid("asset directory must contain 1–256 UTF-8 bytes");
+        }
+        if directory.starts_with('/')
+            || directory.contains('\\')
+            || directory.contains('\0')
+            || directory.chars().any(char::is_control)
+        {
+            return invalid(
+                "asset directory must be relative and contain no backslashes or control characters",
+            );
+        }
+        if directory
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+        {
+            return invalid("asset directory cannot contain empty, `.` or `..` components");
+        }
+        Ok(())
+    }
+}
+
 empty_section!(
     AgentSettings,
     "agent",
@@ -373,6 +417,28 @@ mod tests {
         let decoded = Settings::from_toml(&encoded).expect("parse");
         assert_eq!(decoded, settings);
         assert_eq!(decoded.version, SETTINGS_VERSION);
+        assert_eq!(decoded.files.asset_directory, "assets");
+    }
+
+    #[test]
+    fn asset_directories_are_workspace_relative_and_validated() {
+        let settings = Settings::from_toml("[files]\nasset_directory = '资源 files'\n")
+            .expect("valid directory");
+        assert_eq!(settings.files.asset_directory, "资源 files");
+        for directory in ["", "/tmp", "../outside", "a//b", "a\\b", "."] {
+            let mut settings = Settings::default();
+            settings.files.asset_directory = directory.to_owned();
+            assert!(
+                matches!(
+                    settings.validate(),
+                    Err(SettingsError::InvalidValue {
+                        field: "files.asset_directory",
+                        ..
+                    })
+                ),
+                "{directory}"
+            );
+        }
     }
 
     #[test]

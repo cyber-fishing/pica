@@ -4,9 +4,10 @@ use gpui::{
     div, px,
 };
 use pica_settings::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
-    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, PARAGRAPH_SPACING_MAX,
-    PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting, TypographySettings,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
+    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
+    PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting,
+    TypographySettings,
 };
 
 use super::SettingsManager;
@@ -246,6 +247,7 @@ pub struct SettingsPanel {
     draft: Settings,
     section: SettingsSection,
     search: Entity<TextInput>,
+    asset_directory: Entity<TextInput>,
     query: String,
     numbers: [NumberControl; 5],
     preview: Option<TypographyPreview>,
@@ -269,6 +271,11 @@ impl SettingsPanel {
             TextInput::new(window, cx)
                 .placeholder(i18n::tr("settings.search_placeholder"), window, cx)
                 .aria_label(i18n::tr("settings.search"))
+        });
+        let asset_directory = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(i18n::tr("settings.asset_directory_placeholder"), window, cx)
+                .aria_label(i18n::tr("settings.asset_directory"))
         });
         let numbers = NumericField::ALL.map(|field| NumberControl::new(field, window, cx));
         let (preview, preview_error) = match TypographyPreview::new(window, cx) {
@@ -314,6 +321,22 @@ impl SettingsPanel {
                     TextInputEvent::Cancelled => this.cancel(window, cx),
                 },
             ),
+            cx.subscribe_in(
+                &asset_directory,
+                window,
+                |this, field, event, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.draft.files.asset_directory = field.read(cx).value(cx).to_string();
+                        this.status = None;
+                        this.error = None;
+                        cx.notify();
+                    }
+                    TextInputEvent::Submitted { .. } => {
+                        this.save(cx);
+                    }
+                    TextInputEvent::Cancelled => this.cancel(window, cx),
+                },
+            ),
         ];
         for (index, field) in NumericField::ALL.into_iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
@@ -344,6 +367,7 @@ impl SettingsPanel {
             manager,
             section: SettingsSection::default(),
             search,
+            asset_directory,
             query: String::new(),
             numbers,
             preview,
@@ -396,6 +420,12 @@ impl SettingsPanel {
     #[must_use]
     pub fn search(&self) -> &Entity<TextInput> {
         &self.search
+    }
+
+    /// The workspace-relative directory used for imported images.
+    #[must_use]
+    pub fn asset_directory(&self) -> &Entity<TextInput> {
+        &self.asset_directory
     }
 
     /// Sections with at least one setting matching the current filter.
@@ -630,6 +660,11 @@ impl SettingsPanel {
             .is_some_and(|field| field.starts_with("typography."))
         {
             self.section = SettingsSection::Typography;
+        } else if error
+            .field()
+            .is_some_and(|field| field.starts_with("files."))
+        {
+            self.section = SettingsSection::Files;
         }
     }
 
@@ -649,6 +684,10 @@ impl SettingsPanel {
         }
         self.search.update(cx, |search, cx| {
             search.set_aria_label(i18n::tr("settings.search"), cx);
+        });
+        self.asset_directory.update(cx, |field, cx| {
+            field.set_value(self.draft.files.asset_directory.clone(), window, cx);
+            field.set_aria_label(i18n::tr("settings.asset_directory"), cx);
         });
         self.error = None;
         self.status = None;
@@ -676,6 +715,10 @@ impl SettingsPanel {
             SettingsSection::Typography => NumericField::ALL
                 .into_iter()
                 .any(|field| matches(field.label()) || matches(field.description())),
+            SettingsSection::Files => {
+                matches(i18n::tr("settings.asset_directory"))
+                    || matches(i18n::tr("settings.asset_directory_description"))
+            }
             _ => false,
         }
     }
@@ -844,6 +887,23 @@ impl SettingsPanel {
         content.into_any_element()
     }
 
+    fn files_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
+        choice_row(
+            "asset-directory",
+            i18n::tr("settings.asset_directory"),
+            i18n::tr("settings.asset_directory_description"),
+            self.asset_directory.clone().into_any_element(),
+            &theme,
+            cx.listener(|this, _, window, cx| {
+                let value = FilesSettings::default().asset_directory;
+                this.asset_directory.update(cx, |field, cx| {
+                    field.set_text(value, window, cx);
+                });
+            }),
+        )
+    }
+
     fn number_row(&self, field: NumericField, cx: &mut Context<Self>) -> AnyElement {
         let shell = Theme::current(cx).shell;
         let (min, max, _, unit, range_key) = field.range();
@@ -972,6 +1032,7 @@ impl Render for SettingsPanel {
             SettingsSection::General => self.general_section(cx),
             SettingsSection::Appearance => self.appearance_section(cx),
             SettingsSection::Typography => self.typography_section(cx),
+            SettingsSection::Files => self.files_section(cx),
             SettingsSection::About => div()
                 .text_color(shell.text_muted)
                 .child(i18n::tr("settings.about"))

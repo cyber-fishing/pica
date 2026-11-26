@@ -10,6 +10,7 @@ mod display_map;
 mod find;
 mod frontmatter;
 mod height;
+pub mod html_paste;
 mod pane;
 mod pixels;
 mod presentation;

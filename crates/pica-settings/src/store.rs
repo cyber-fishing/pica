@@ -111,7 +111,9 @@ impl SettingsStore {
                         SettingsError::UnsupportedVersion(_) => {
                             SettingsNoticeKind::UnsupportedVersion
                         }
-                        SettingsError::OutOfRange { .. } => SettingsNoticeKind::Invalid,
+                        SettingsError::OutOfRange { .. } | SettingsError::InvalidValue { .. } => {
+                            SettingsNoticeKind::Invalid
+                        }
                         _ => SettingsNoticeKind::Corrupt,
                     };
                     store.notice = Some(SettingsNotice {

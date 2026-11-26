@@ -231,12 +231,18 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 
 - **Copy / Cut**：
   - 同时向系统剪贴板写入 `text/plain`（精确 `Rope` Markdown 切片，跨块/跨表/跨公式无损保真）与 `text/html`（由同一 `pica-markdown` CST 切片渲染，方便无缝粘贴至外部富文本应用）；
+  - GPUI 0.3.14 的桌面 `ClipboardItem` 不提供 HTML 传输，因此 `pica-ui` 在生产平台通过 `clipboard-rs` 写原生双格式，确定性 GPUI 测试才使用私有 metadata 携带 HTML；原生富格式写入失败时仍写入精确 Markdown 纯文本并向用户报告降级，绝不丢失复制内容；
   - 选区仅落在单个格式化节点内部子串时复制对应子串，覆盖完整节点或跨块时复制完整 Markdown 源码。
-- **Paste 智能路由（`PasteNormalizer`）**：
-  - 位于 `FencedCodeBlock`、`CodeSpan`、`MathBlock` 或 `RawSource` 模式时，一律按纯文本原样写入，不做富文本转换；
+- **Paste 智能路由**：
+  - 位于 fenced/indented code、code span、math、inline/block HTML 或 `RawSource` 模式时，一律按独立纯文本表示原样写入，不做富文本转换；IME 预编辑期间不执行结构粘贴；
   - 选中文本状态下粘贴合法 URL 时，通过单次 `Transaction` 自动包裹为 `[selected](url)`；
-  - 粘贴网页 HTML 时，经 `PasteNormalizer` 清洗转换为规范 Markdown 再写入；
-  - 粘贴剪贴板位图或拖入本地图片文件时，交由后台异步 **`AssetStore` 管线**（按配置落盘至文档相对资源目录或上传图床），完成后以受控 `Transaction` 写入 Markdown 图片语法，绝不阻塞 UI 主线程。
+  - 网页 HTML 先由 `pica-editor::html_paste` 用 `html5ever` DOM 做有界清洗与语义转换（输入 4 MiB、输出 8 MiB、深度 128），脚本、样式、事件属性、嵌入活动内容及不安全 URL 被丢弃；产出的 Markdown 仍由唯一 `pica-markdown` CST 解析，HTML 解析器不是第二个 Markdown parser，也不使用正则预处理。转换失败或不适用时回退到未修改的纯文本，并显示错误；
+  - 粘贴剪贴板位图、拖入本地图片文件或通过 Edit → Insert Image 选择文件时，统一进入后台异步 **`AssetStore` 管线**。多文件引用合并后只调用一次 `commands::paste_at`；完成提交捕获原选区与 `Revision`，并以 `expected_revision` 拒绝覆盖等待期间的后续编辑，全文插入始终是一笔 Undo。Undo 只撤销正文引用，不删除可能已经共享的资源文件。
+- **本地 `AssetStore`（`pica-workspace`）**：
+  - `[files] asset_directory` 是工作区相对目录，默认 `assets`，支持 CJK/空格但拒绝绝对路径、反斜杠、控制字符及空/`.`/`..` 分量；目录和最终文件必须同时通过 canonical 沙箱与文件树 hidden/`.gitignore` 规则，创建父目录后、原子写入前再次检查真实路径；
+  - 当前接受 PNG、JPEG、GIF、WebP、BMP。单图编码字节上限 32 MiB，宽高各不超过 8192，解码分配上限 128 MiB且最多 3200 万像素；完整解码成功后才接受输入，SVG 或伪装脚本不会被当作图片保存；
+  - 文件名采用内容 SHA-256 的前 128 bit 与真实格式扩展名，相同字节重复导入直接复用且不改写，短哈希指向不同字节则报告冲突。写入复用工作区原子写；正文使用相对当前文档、百分号编码的普通 Markdown 目的地，不引入 `pica://` 或第二份文本真相；
+  - 文件/目录重命名沿用 `rename_with_references` 的 CST `Destination` 精确更新。删除资源不自动重写正文；缺失目标由相同 revision 的后台资源分析产生 `VMD203`，可在 Problems 面板查看。远程 URL 抓取、图床上传和托管资源提案仍不属于当前实现。
 
 ---
 

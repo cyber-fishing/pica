@@ -307,7 +307,13 @@ fn decode(bytes: &[u8]) -> Result<MediaImage, MediaError> {
         .map_err(|error| MediaError::Io(error.to_string()))?;
     if !matches!(
         reader.format(),
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)
+        Some(
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::Gif
+                | ImageFormat::WebP
+                | ImageFormat::Bmp,
+        )
     ) {
         return Err(MediaError::Unsupported);
     }

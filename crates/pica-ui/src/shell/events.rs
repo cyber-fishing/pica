@@ -164,6 +164,9 @@ impl WorkbenchView {
                     }
                 }
             }
+            EditorEvent::OperationFailed { message } | EditorEvent::Notice { message } => {
+                self.report(message.clone(), cx);
+            }
             EditorEvent::LinkActivated { destination } => {
                 if let Some(pane) = self.open.as_ref().and_then(|open| {
                     open.panes

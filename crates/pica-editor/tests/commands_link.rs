@@ -4,7 +4,7 @@ mod commands_support;
 
 use commands_support::{check, check_none, commit_and_check_undo, open};
 use pica_buffer::UndoPolicy;
-use pica_editor::commands::{insert_link, paste};
+use pica_editor::commands::{insert_link, paste, paste_html};
 use pica_editor::{DocumentSession, PaneState};
 
 type Tx = Option<pica_buffer::Transaction>;
@@ -163,4 +163,23 @@ fn paste_and_link_start_a_new_undo_step_and_freeze_during_composition() {
     let mut editor = open("«b»", true);
     let transaction = insert_link(&editor.session, editor.pane_state(), "u").unwrap();
     commit_and_check_undo(&mut editor, &transaction);
+}
+
+#[test]
+fn html_paste_preserves_crlf_cjk_and_emoji_in_one_undo_step() {
+    let mut editor = open("前缀|", true);
+    let transaction = paste_html(
+        &editor.session,
+        editor.pane_state(),
+        "<p>你好🙂</p><p>第二段</p>",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(transaction.undo_policy, UndoPolicy::Boundary);
+    commit_and_check_undo(&mut editor, &transaction);
+    assert_eq!(
+        editor.session.text().to_string(),
+        "前缀你好🙂\r\n\r\n第二段"
+    );
+    assert_eq!(editor.render(), "前缀你好🙂\r\n\r\n第二段|");
 }

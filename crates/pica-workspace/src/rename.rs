@@ -301,7 +301,10 @@ fn session_error(path: &WorkspacePath, error: SessionError) -> WorkspaceError {
     }
 }
 
-fn relative_path(source_parent: Option<&WorkspacePath>, target: Option<&WorkspacePath>) -> String {
+pub(crate) fn relative_path(
+    source_parent: Option<&WorkspacePath>,
+    target: Option<&WorkspacePath>,
+) -> String {
     let parent: Vec<&str> = source_parent
         .map(WorkspacePath::components)
         .into_iter()
@@ -325,7 +328,7 @@ fn relative_path(source_parent: Option<&WorkspacePath>, target: Option<&Workspac
 /// Percent-encode destination path delimiters and whitespace while retaining
 /// readable UTF-8 names. The index percent-decodes paths before comparison, so
 /// this encoding does not change the file identity.
-fn encode_path(path: &str) -> String {
+pub(crate) fn encode_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for character in path.chars() {
         if !character.is_ascii()
