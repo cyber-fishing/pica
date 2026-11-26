@@ -259,7 +259,14 @@ mod tests {
                 diagram.pixels.len(),
                 (diagram.width_px * diagram.height_px * 4) as usize
             );
-            assert!(diagram.pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+            assert!(
+                diagram
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] > 0)
+            );
         }
     }
 

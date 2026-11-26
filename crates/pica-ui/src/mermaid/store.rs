@@ -72,7 +72,7 @@ pub fn render_key(key: &MermaidKey) -> Result<MermaidImage, MermaidError> {
     let diagram = render::render(&key.source, &key.options())?;
     let mut pixels = diagram.pixels;
     // resvg produces premultiplied RGBA; GPUI paints premultiplied BGRA.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let cost = pixels.len();
