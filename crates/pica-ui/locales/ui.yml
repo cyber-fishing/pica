@@ -416,6 +416,30 @@ pdf:
   page_status:
     en: "Page %{page} / %{count}"
     zh-CN: "第 %{page} / %{count} 页"
+  zoom_fit_width:
+    en: "Fit Width"
+    zh-CN: "适合宽度"
+  zoom_fit_page:
+    en: "Fit Page"
+    zh-CN: "适合页面"
+  zoom_percent:
+    en: "%{percent}%"
+    zh-CN: "%{percent}%"
+  zoom_toggle_fit:
+    en: "Toggle Fit Width / Fit Page (%{modifier}+0 / %{modifier}+9)"
+    zh-CN: "切换适合宽度 / 适合页面 (%{modifier}+0 / %{modifier}+9)"
+  goto_title:
+    en: "Go to page"
+    zh-CN: "跳转到页码"
+  goto_label:
+    en: "Page (1–%{count})"
+    zh-CN: "页码（1–%{count}）"
+  goto_confirm:
+    en: "Go"
+    zh-CN: "跳转"
+  goto_invalid:
+    en: "Enter a page from 1 to %{count}"
+    zh-CN: "请输入 1 到 %{count} 之间的页码"
   page_link_label:
     en: "%{name} · page %{page}"
     zh-CN: "%{name} · 第 %{page} 页"

@@ -15,7 +15,7 @@ use super::widgets::dirty_dot;
 use crate::components::{Button, Icon, icon_button, test_target, tooltip};
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::pdf::PdfView;
+use crate::pdf::{PdfStatus, PdfView, ZoomLabel};
 use crate::theme::Theme;
 
 /// A command sent from the status bar to the workbench.
@@ -206,7 +206,7 @@ impl Render for StatusBar {
                     path.file_name().to_owned(),
                     false,
                     false,
-                    pdf.current_page().zip(pdf.page_count()),
+                    pdf.status(),
                 )
             } else {
                 (String::new(), String::new(), false, false, None)
@@ -306,15 +306,10 @@ impl Render for StatusBar {
                 &format!("Ln {}, Col {}", position.line, position.column),
             ));
         }
-        if let Some((page, count)) = page {
-            bar = bar.child(crate::i18n::text(
-                "pdf.page_status",
-                &[
-                    ("page".to_owned(), page.to_string()),
-                    ("count".to_owned(), count.to_string()),
-                ],
-                &format!("Page {page} / {count}"),
-            ));
+        if let (Some(status), Some(pdf)) = (page, self.pdf_target.clone()) {
+            bar = bar
+                .child(zoom_button(status.zoom, &pdf))
+                .child(page_button(status, &pdf));
         }
         if has_target {
             bar = bar.child(
@@ -334,4 +329,48 @@ impl Render for StatusBar {
         }
         bar
     }
+}
+
+fn zoom_button(zoom: ZoomLabel, pdf: &Entity<PdfView>) -> Button {
+    let label = match zoom {
+        ZoomLabel::FitWidth => crate::i18n::tr("pdf.zoom_fit_width"),
+        ZoomLabel::FitPage => crate::i18n::tr("pdf.zoom_fit_page"),
+        ZoomLabel::Percent(percent) => crate::i18n::text(
+            "pdf.zoom_percent",
+            &[("percent".to_owned(), percent.to_string())],
+            &format!("{percent}%"),
+        ),
+    };
+    let pdf = pdf.clone();
+    Button::new("status-zoom")
+        .label(label)
+        .ghost()
+        .small()
+        .tooltip(crate::i18n::text(
+            "pdf.zoom_toggle_fit",
+            &[(
+                "modifier".to_owned(),
+                crate::keymap::PRIMARY_MODIFIER_LABEL.to_owned(),
+            )],
+            "Toggle Fit Width / Fit Page",
+        ))
+        .on_click(move |_, _, cx| pdf.update(cx, |pdf, cx| pdf.toggle_fit(cx)))
+}
+
+fn page_button(status: PdfStatus, pdf: &Entity<PdfView>) -> Button {
+    let label = crate::i18n::text(
+        "pdf.page_status",
+        &[
+            ("page".to_owned(), status.page.to_string()),
+            ("count".to_owned(), status.count.to_string()),
+        ],
+        &format!("Page {} / {}", status.page, status.count),
+    );
+    let pdf = pdf.clone();
+    Button::new("status-page")
+        .label(label)
+        .ghost()
+        .small()
+        .tooltip(crate::i18n::tr("pdf.goto_title"))
+        .on_click(move |_, window, cx| crate::pdf::prompt_page(&pdf, window, cx))
 }
