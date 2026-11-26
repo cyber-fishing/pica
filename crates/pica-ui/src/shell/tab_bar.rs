@@ -1,0 +1,426 @@
+//! The tab strip of one editor pane: its tabs, overflow menu and pane controls.
+
+use gpui::{
+    AnyElement, AppContext, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
+
+use super::tab_menu::tab_context_menu;
+use super::widgets::dirty_dot;
+use super::{Open, PaneTab, WorkbenchView};
+use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
+use crate::theme::Theme;
+
+/// What is being dragged when a tab is picked up.
+#[derive(Clone)]
+pub(super) struct DraggedTab {
+    pane: usize,
+    tab: PaneTab,
+    label: SharedString,
+}
+
+/// The floating label that follows the pointer while a tab is dragged.
+struct TabGhost {
+    label: SharedString,
+}
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        div()
+            .px(px(shell.panel_padding))
+            .h(px(shell.tab_height - shell.gap))
+            .flex()
+            .items_center()
+            .rounded(px(theme.corner_radius))
+            .border_1()
+            .border_color(shell.border)
+            .bg(shell.chrome_background)
+            .text_color(theme.text)
+            .text_size(px(shell.ui_font_size))
+            .child(self.label.clone())
+    }
+}
+
+/// One tab as the strip shows it.
+struct TabEntry {
+    tab: PaneTab,
+    name: String,
+    dirty: bool,
+}
+
+impl WorkbenchView {
+    pub(super) fn tab_strip(
+        &self,
+        open: &Open,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let shell = theme.shell;
+        let pane = &open.panes[pane_index];
+        let entries = self.tab_entries(open, pane_index, cx);
+        let active = pane.all_tabs.active();
+        if pane.revealed_tab.replace(active) != active
+            && let Some(index) = entries.iter().position(|entry| Some(entry.tab) == active)
+        {
+            pane.tab_scroll.scroll_to_item(index);
+        }
+        let tabs: Vec<AnyElement> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| self.tab_item(entry, index, active, pane_index, theme, cx))
+            .collect();
+        div()
+            .id(("tab-strip", pane_index))
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(shell.tab_height))
+            .bg(shell.chrome_background)
+            .border_b_1()
+            .border_color(shell.border)
+            .child(
+                div()
+                    .id(("tab-scroll", pane_index))
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&pane.tab_scroll)
+                    .children(tabs)
+                    .child(self.tab_end_drop(pane_index, theme, cx)),
+            )
+            .child(self.pane_controls(&entries, open.panes.len(), pane_index, cx))
+    }
+
+    fn tab_entries(&self, open: &Open, pane_index: usize, cx: &Context<Self>) -> Vec<TabEntry> {
+        let model = open.model.read(cx);
+        let pane = &open.panes[pane_index];
+        pane.all_tabs
+            .tabs()
+            .iter()
+            .map(|&tab| {
+                let (name, dirty) = match tab {
+                    PaneTab::Document(doc) => (
+                        model
+                            .session()
+                            .document_path(doc)
+                            .map(|path| path.file_name().to_owned())
+                            .unwrap_or_default(),
+                        model.document(doc).is_some_and(|d| d.is_dirty()),
+                    ),
+                    PaneTab::Pdf(id) => (
+                        pane.pdfs
+                            .get(&id)
+                            .map(|pdf| pdf.read(cx).path().file_name().to_owned())
+                            .unwrap_or_default(),
+                        false,
+                    ),
+                    PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
+                };
+                TabEntry { tab, name, dirty }
+            })
+            .collect()
+    }
+
+    fn tab_item(
+        &self,
+        entry: &TabEntry,
+        index: usize,
+        active: Option<PaneTab>,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shell = theme.shell;
+        let tab = entry.tab;
+        let is_active = active == Some(tab);
+        let drop_group = SharedString::from(format!("tab-drop-{pane_index}-{index}"));
+        let dragged = DraggedTab {
+            pane: pane_index,
+            tab,
+            label: entry.name.clone().into(),
+        };
+        let owner = cx.weak_entity();
+        div()
+            .id((
+                gpui::ElementId::from(("tab-item", pane_index)),
+                index.to_string(),
+            ))
+            .group(drop_group.clone())
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .max_w(px(220.0))
+            .h_full()
+            .pl(px(shell.panel_padding))
+            .pr(px(shell.space_xs))
+            .gap(px(shell.space_xs))
+            .border_r_1()
+            .border_color(shell.border)
+            .text_size(px(shell.ui_font_size))
+            .map(|element| {
+                if is_active {
+                    element.bg(theme.editor_background).text_color(theme.text)
+                } else {
+                    element.text_color(theme.text_muted)
+                }
+            })
+            .on_drag(dragged, |dragged, _, _, cx| {
+                let label = dragged.label.clone();
+                cx.new(|_| TabGhost { label })
+            })
+            .can_drop(move |value, _, _| {
+                value
+                    .downcast_ref::<DraggedTab>()
+                    .is_some_and(|dragged| dragged.pane != pane_index || dragged.tab != tab)
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                this.move_tab(dragged.pane, dragged.tab, pane_index, Some(tab), window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_pane_tab(pane_index, tab, window, cx);
+                }),
+            )
+            .child(drop_marker(drop_group, theme))
+            .child(self.tab_label(entry, index, pane_index, theme, cx))
+            .child(self.close_button(entry, index, pane_index, theme, cx))
+            .when(is_active, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .h(px(2.0))
+                        .bg(shell.accent),
+                )
+            })
+            .with_context_menu(tab_context_menu(owner, pane_index, tab))
+            .into_any_element()
+    }
+
+    fn tab_label(
+        &self,
+        entry: &TabEntry,
+        index: usize,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shell = theme.shell;
+        let tab = entry.tab;
+        test_target(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(shell.gap))
+                .min_w_0()
+                .id((
+                    gpui::ElementId::from(("tab", pane_index)),
+                    index.to_string(),
+                ))
+                .cursor(CursorStyle::PointingHand)
+                .aria_label(entry.name.clone())
+                .children(match tab {
+                    PaneTab::Pdf(_) => Some(Icon::File.element().size(shell.ui_font_size)),
+                    PaneTab::Settings => Some(Icon::Settings.element().size(shell.ui_font_size)),
+                    PaneTab::Document(_) => None,
+                })
+                .child(div().min_w_0().truncate().child(entry.name.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate_pane_tab(pane_index, tab, window, cx);
+                })),
+        )
+    }
+
+    fn close_button(
+        &self,
+        entry: &TabEntry,
+        index: usize,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shell = theme.shell;
+        let tab = entry.tab;
+        let dirty = entry.dirty;
+        let group = SharedString::from(format!("tab-hover-{pane_index}-{index}"));
+        let close_group = group.clone();
+        let dot_group = group.clone();
+        test_target(
+            div()
+                .id((
+                    gpui::ElementId::from(("tab-close", pane_index)),
+                    index.to_string(),
+                ))
+                .group(group)
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(shell.row_height - shell.gap))
+                .rounded(px(theme.corner_radius))
+                .cursor(CursorStyle::PointingHand)
+                .aria_label(crate::i18n::tr("shell.close_tab"))
+                .hover(|style| style.bg(shell.row_hover))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(dirty, |this| this.invisible())
+                        .group_hover(close_group, |this| this.visible())
+                        .child(Icon::Close.element().size(shell.icon_size - 2.0)),
+                )
+                .when(dirty, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover(dot_group, |this| this.invisible())
+                            .child(dirty_dot(theme)),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_pane_tab(pane_index, tab, window, cx);
+                })),
+        )
+    }
+
+    /// The empty strip after the last tab; dropping a tab here moves it last.
+    fn tab_end_drop(
+        &self,
+        pane_index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let group = SharedString::from(format!("tab-drop-end-{pane_index}"));
+        div()
+            .id(("tab-end", pane_index))
+            .group(group.clone())
+            .relative()
+            .flex_1()
+            .min_w(px(theme.shell.panel_padding * 2.0))
+            .h_full()
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                this.move_tab(dragged.pane, dragged.tab, pane_index, None, window, cx);
+            }))
+            .child(drop_marker(group, theme))
+    }
+
+    fn pane_controls(
+        &self,
+        entries: &[TabEntry],
+        pane_count: usize,
+        pane_index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let shell = Theme::current(cx).shell;
+        let overflow_entries: Vec<(PaneTab, String)> = entries
+            .iter()
+            .map(|entry| (entry.tab, entry.name.clone()))
+            .collect();
+        let overflow_owner = cx.weak_entity();
+        let overflow = icon_button(
+            ("tab-overflow", pane_index),
+            Icon::Ellipsis,
+            crate::i18n::tr("shell.tab_overflow"),
+        )
+        .dropdown_menu(move |_, _cx| {
+            let mut menu = Menu::new();
+            for (tab, name) in &overflow_entries {
+                let owner = overflow_owner.clone();
+                let tab = *tab;
+                let icon = match tab {
+                    PaneTab::Document(_) => Icon::FileText,
+                    PaneTab::Pdf(_) => Icon::File,
+                    PaneTab::Settings => Icon::Settings,
+                };
+                menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.activate_pane_tab(pane_index, tab, window, cx);
+                    });
+                });
+            }
+            menu
+        });
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h_full()
+            .px(px(shell.space_xs))
+            .child(overflow)
+            .child(
+                icon_button(
+                    ("split", pane_index),
+                    Icon::Columns,
+                    crate::i18n::tr("shell.split_tooltip"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.split_right(window, cx))),
+            );
+        if pane_count > 1 {
+            controls = controls.child(
+                icon_button(
+                    ("pane-close", pane_index),
+                    Icon::Close,
+                    crate::i18n::tr("shell.close_pane"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_pane(pane_index, window, cx);
+                })),
+            );
+        }
+        controls
+    }
+
+    /// Shows a tab's content in its pane and makes the pane active.
+    pub(super) fn activate_pane_tab(
+        &mut self,
+        pane: usize,
+        tab: PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            PaneTab::Document(doc) => self.activate_in_pane(pane, doc, window, cx),
+            PaneTab::Pdf(id) => {
+                let path = self.open.as_ref().and_then(|open| open.pdf_path(id, cx));
+                if let Some(path) = path {
+                    let _ = self.open_pdf_in_pane(pane, &path, None, window, cx);
+                }
+            }
+            PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
+        }
+    }
+}
+
+/// The insertion line shown at the left edge of a drop target while a tab is
+/// dragged over it.
+fn drop_marker(group: SharedString, theme: &Theme) -> impl IntoElement + use<> {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .w(px(2.0))
+        .bg(theme.shell.accent)
+        .invisible()
+        .group_drag_over::<DraggedTab>(group, |style| style.visible())
+}

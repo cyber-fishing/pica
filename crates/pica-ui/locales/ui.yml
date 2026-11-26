@@ -514,6 +514,26 @@ shell:
     en: "Open Folder"
     zh-CN: "打开文件夹"
 
+tabs:
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  close_others:
+    en: "Close Others"
+    zh-CN: "关闭其他标签页"
+  close_right:
+    en: "Close to the Right"
+    zh-CN: "关闭右侧标签页"
+  close_all:
+    en: "Close All"
+    zh-CN: "全部关闭"
+  copy_path:
+    en: "Copy Path"
+    zh-CN: "复制路径"
+  cannot_move:
+    en: "Cannot move the tab: %{error}"
+    zh-CN: "无法移动标签页：%{error}"
+
 documents:
   cannot_open:
     en: "Cannot open %{path}: %{error}"

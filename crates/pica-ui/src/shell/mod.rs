@@ -11,13 +11,19 @@ mod quit;
 mod recovery;
 mod render;
 mod status;
+mod tab_bar;
+mod tab_menu;
+mod tab_ops;
 mod tabs;
 pub(crate) mod widgets;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+};
 use pica_settings::LayoutSettings;
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
@@ -94,6 +100,10 @@ pub(crate) struct EditorPane {
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
     pub(crate) pdf_events: HashMap<PdfId, Subscription>,
+    /// Horizontal scroll of the tab strip.
+    pub(crate) tab_scroll: ScrollHandle,
+    /// The active tab the strip last scrolled into view.
+    pub(crate) revealed_tab: Cell<Option<PaneTab>>,
 }
 
 impl EditorPane {
@@ -105,6 +115,8 @@ impl EditorPane {
             editor_events: HashMap::new(),
             pdfs: HashMap::new(),
             pdf_events: HashMap::new(),
+            tab_scroll: ScrollHandle::new(),
+            revealed_tab: Cell::new(None),
         }
     }
 
@@ -126,6 +138,40 @@ impl EditorPane {
     fn close_pdf(&mut self, pdf: PdfId) {
         self.all_tabs.close(PaneTab::Pdf(pdf));
         self.sync_markdown_active();
+    }
+
+    /// Reorders `tab` to sit before `before` (or last), keeping the
+    /// Markdown-only projection in the same order.
+    pub(crate) fn move_tab_before(&mut self, tab: PaneTab, before: Option<PaneTab>) {
+        self.all_tabs.move_before(tab, before);
+        self.sync_markdown_order(tab);
+    }
+
+    /// Opens and activates `tab` before `before` (or last).
+    pub(crate) fn open_tab_before(&mut self, tab: PaneTab, before: Option<PaneTab>) {
+        if let PaneTab::Document(doc) = tab {
+            self.tabs.open(doc);
+        }
+        self.all_tabs.open_before(tab, before);
+        self.sync_markdown_order(tab);
+        self.sync_markdown_active();
+    }
+
+    fn sync_markdown_order(&mut self, tab: PaneTab) {
+        let PaneTab::Document(doc) = tab else {
+            return;
+        };
+        let next_document = self
+            .all_tabs
+            .tabs()
+            .iter()
+            .skip_while(|&&other| other != tab)
+            .skip(1)
+            .find_map(|other| match other {
+                PaneTab::Document(next) => Some(*next),
+                PaneTab::Pdf(_) | PaneTab::Settings => None,
+            });
+        self.tabs.move_before(doc, next_document);
     }
 
     fn step_tab(&mut self, next: bool) -> Option<PaneTab> {

@@ -1,0 +1,94 @@
+//! The right-click menu of a tab.
+
+use gpui::{App, WeakEntity, Window};
+
+use super::{PaneTab, WorkbenchView};
+use crate::components::Menu;
+
+/// Builds the tab's context menu each time it opens, so its enabled entries
+/// reflect the strip as it is then.
+pub(super) fn tab_context_menu(
+    owner: WeakEntity<WorkbenchView>,
+    pane: usize,
+    tab: PaneTab,
+) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
+    move |_, cx| {
+        let (others, right, has_path) = owner
+            .read_with(cx, |this, cx| {
+                let strip = this.open.as_ref().map(|open| &open.panes[pane].all_tabs);
+                (
+                    strip.is_some_and(|strip| !strip.others(tab).is_empty()),
+                    strip.is_some_and(|strip| !strip.right_of(tab).is_empty()),
+                    this.tab_path(tab, cx).is_some(),
+                )
+            })
+            .unwrap_or_default();
+        let mut menu = Menu::new().item(crate::i18n::tr("tabs.close"), {
+            let owner = owner.clone();
+            move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.close_pane_tab(pane, tab, window, cx));
+            }
+        });
+        menu = bulk_item(
+            menu,
+            "tabs.close_others",
+            others,
+            &owner,
+            pane,
+            move |strip| strip.others(tab),
+        );
+        menu = bulk_item(
+            menu,
+            "tabs.close_right",
+            right,
+            &owner,
+            pane,
+            move |strip| strip.right_of(tab),
+        );
+        menu = bulk_item(menu, "tabs.close_all", true, &owner, pane, |strip| {
+            strip.tabs().to_vec()
+        });
+        if has_path {
+            let copy_owner = owner.clone();
+            let reveal_owner = owner.clone();
+            menu = menu
+                .separator()
+                .item(crate::i18n::tr("tabs.copy_path"), move |_, cx| {
+                    let _ = copy_owner.update(cx, |this, cx| this.copy_tab_path(tab, cx));
+                })
+                .item(
+                    crate::i18n::tr("files.show_in_file_manager"),
+                    move |_, cx| {
+                        let _ = reveal_owner.update(cx, |this, cx| this.reveal_tab(tab, cx));
+                    },
+                );
+        }
+        menu
+    }
+}
+
+/// A "close several" entry: greyed out when `enabled` is false, otherwise it
+/// closes what `targets` picks from the pane's strip when chosen.
+fn bulk_item(
+    menu: Menu,
+    key: &'static str,
+    enabled: bool,
+    owner: &WeakEntity<WorkbenchView>,
+    pane: usize,
+    targets: impl Fn(&super::tabs::TabStrip<PaneTab>) -> Vec<PaneTab> + 'static,
+) -> Menu {
+    if !enabled {
+        return menu.disabled_item(crate::i18n::tr(key));
+    }
+    let owner = owner.clone();
+    menu.item(crate::i18n::tr(key), move |window, cx| {
+        let _ = owner.update(cx, |this, cx| {
+            let tabs = this
+                .open
+                .as_ref()
+                .map(|open| targets(&open.panes[pane].all_tabs))
+                .unwrap_or_default();
+            this.close_pane_tabs(pane, tabs, window, cx);
+        });
+    })
+}

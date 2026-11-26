@@ -7,6 +7,7 @@ use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Window};
 use pica_buffer::{BufferOffset, Selection, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
 
+use super::tab_ops::SaveChoice;
 use super::{ShellError, WorkbenchView};
 use crate::sidebar::SidebarPanel;
 
@@ -638,47 +639,19 @@ impl WorkbenchView {
             return;
         }
         open.active_pane = pane;
-        let shared = open
-            .panes
-            .iter()
-            .enumerate()
-            .any(|(index, other)| index != pane && other.tabs.contains(doc));
-        if shared {
-            self.close_tab_now(doc, window, cx);
-            return;
-        }
-        let Some((_, name)) = self
-            .dirty_documents(cx)
-            .into_iter()
-            .find(|(id, _)| *id == doc)
-        else {
+        let Some(name) = self.unsaved_name(pane, doc, cx) else {
             self.close_tab_now(doc, window, cx);
             return;
         };
-        let title = crate::i18n::text(
-            "documents.save_changes",
-            &[("name".to_owned(), name.clone())],
-            &format!("Save changes to {name}?"),
-        );
-        let detail = crate::i18n::tr("documents.save_changes_detail");
-        let save = crate::i18n::tr("documents.save").to_string();
-        let dont_save = crate::i18n::tr("documents.dont_save").to_string();
-        let cancel = crate::i18n::tr("documents.cancel").to_string();
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(&detail),
-            &[save.as_str(), dont_save.as_str(), cancel.as_str()],
-            cx,
-        );
+        let answer = super::tab_ops::ask_save_changes(&name, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(choice) = answer.await else { return };
+            let choice = SaveChoice::from_answer(answer.await);
             this.update_in(cx, |this, window, cx| match choice {
-                0 if this.save(doc, window, cx) => {
+                SaveChoice::Save if this.save(doc, window, cx) => {
                     this.close_tab_in_pane_now(pane, doc, window, cx)
                 }
-                1 => this.close_tab_in_pane_now(pane, doc, window, cx),
-                _ => {}
+                SaveChoice::Discard => this.close_tab_in_pane_now(pane, doc, window, cx),
+                SaveChoice::Save | SaveChoice::Cancel => {}
             })
             .ok();
         })
@@ -859,7 +832,7 @@ impl WorkbenchView {
         self.close_tab_in_pane_now(pane, doc, window, cx);
     }
 
-    fn close_tab_in_pane_now(
+    pub(super) fn close_tab_in_pane_now(
         &mut self,
         pane: usize,
         doc: DocumentId,

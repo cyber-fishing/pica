@@ -1,0 +1,272 @@
+//! Tab operations beyond open and activate: moving a tab within or between
+//! panes, closing several tabs under the unsaved-edits guard, and the
+//! path-based context menu actions.
+
+use futures::channel::oneshot::{self, Canceled};
+use gpui::{App, ClipboardItem, Context, PromptLevel, Window};
+use pica_workspace::{DocumentId, WorkspacePath};
+
+use super::{PaneTab, WorkbenchView};
+
+/// The answer to "Save changes to X?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SaveChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
+impl SaveChoice {
+    /// Maps the prompt's button index; a dismissed prompt counts as cancel.
+    pub(super) fn from_answer(answer: Result<usize, Canceled>) -> Self {
+        match answer {
+            Ok(0) => Self::Save,
+            Ok(1) => Self::Discard,
+            _ => Self::Cancel,
+        }
+    }
+}
+
+/// Opens the save/don't save/cancel dialog for one unsaved document.
+pub(super) fn ask_save_changes(
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<usize> {
+    let title = crate::i18n::text(
+        "documents.save_changes",
+        &[("name".to_owned(), name.to_owned())],
+        &format!("Save changes to {name}?"),
+    );
+    let detail = crate::i18n::tr("documents.save_changes_detail");
+    let save = crate::i18n::tr("documents.save").to_string();
+    let dont_save = crate::i18n::tr("documents.dont_save").to_string();
+    let cancel = crate::i18n::tr("documents.cancel").to_string();
+    window.prompt(
+        PromptLevel::Warning,
+        &title,
+        Some(&detail),
+        &[save.as_str(), dont_save.as_str(), cancel.as_str()],
+        cx,
+    )
+}
+
+impl WorkbenchView {
+    /// The file name to ask about when closing `doc` in `pane` would lose
+    /// unsaved edits. `None` when it can close silently: it is clean, or
+    /// another pane keeps the shared buffer open.
+    pub(super) fn unsaved_name(&self, pane: usize, doc: DocumentId, cx: &App) -> Option<String> {
+        let open = self.open.as_ref()?;
+        let shared = open
+            .panes
+            .iter()
+            .enumerate()
+            .any(|(index, other)| index != pane && other.tabs.contains(doc));
+        if shared {
+            return None;
+        }
+        self.dirty_documents(cx)
+            .into_iter()
+            .find_map(|(id, name)| (id == doc).then_some(name))
+    }
+
+    /// Closes one tab of a pane with the guard the close button uses.
+    pub(crate) fn close_pane_tab(
+        &mut self,
+        pane: usize,
+        tab: PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            PaneTab::Document(doc) => self.close_tab_in_pane(pane, doc, window, cx),
+            PaneTab::Pdf(id) => self.close_pdf_in_pane(pane, id, window, cx),
+            PaneTab::Settings => self.close_settings(window, cx),
+        }
+    }
+
+    /// Closes `tabs` of one pane in order. Each tab with unsaved edits asks
+    /// first; cancelling (or a failed save) stops the rest of the batch.
+    pub(crate) fn close_pane_tabs(
+        &mut self,
+        pane: usize,
+        tabs: Vec<PaneTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            for tab in tabs {
+                let Ok(question) = this.update_in(cx, |this, window, cx| {
+                    let doc = match tab {
+                        PaneTab::Document(doc) => doc,
+                        PaneTab::Pdf(_) | PaneTab::Settings => {
+                            this.close_pane_tab(pane, tab, window, cx);
+                            return None;
+                        }
+                    };
+                    let Some(name) = this.unsaved_name(pane, doc, cx) else {
+                        this.close_pane_tab(pane, tab, window, cx);
+                        return None;
+                    };
+                    if let Some(open) = this.open.as_mut() {
+                        open.active_pane = pane;
+                    }
+                    Some((doc, ask_save_changes(&name, window, cx)))
+                }) else {
+                    return;
+                };
+                let Some((doc, answer)) = question else {
+                    continue;
+                };
+                let choice = SaveChoice::from_answer(answer.await);
+                let proceed = this
+                    .update_in(cx, |this, window, cx| {
+                        let go = match choice {
+                            SaveChoice::Save => this.save(doc, window, cx),
+                            SaveChoice::Discard => true,
+                            SaveChoice::Cancel => false,
+                        };
+                        if go {
+                            this.close_tab_in_pane_now(pane, doc, window, cx);
+                        }
+                        go
+                    })
+                    .unwrap_or(false);
+                if !proceed {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The workspace path behind a document or PDF tab.
+    pub(super) fn tab_path(&self, tab: PaneTab, cx: &App) -> Option<WorkspacePath> {
+        let open = self.open.as_ref()?;
+        match tab {
+            PaneTab::Document(doc) => open.model.read(cx).session().document_path(doc).cloned(),
+            PaneTab::Pdf(id) => open.pdf_path(id, cx),
+            PaneTab::Settings => None,
+        }
+    }
+
+    /// Copies the absolute path of a document or PDF tab to the clipboard.
+    pub(crate) fn copy_tab_path(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
+        let Some(path) = self.tab_path(tab, cx) else {
+            return;
+        };
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let real = open.model.read(cx).session().sandboxed_real_path(&path);
+        match real {
+            Ok(real) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(real.display().to_string()));
+            }
+            Err(error) => self.report(error.to_string(), cx),
+        }
+    }
+
+    /// Shows a document or PDF tab's file in the platform file manager.
+    pub(crate) fn reveal_tab(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
+        let (Some(path), Some(open)) = (self.tab_path(tab, cx), self.open.as_ref()) else {
+            return;
+        };
+        open.files
+            .update(cx, |files, cx| files.show_in_file_manager(&path, cx));
+    }
+
+    /// Moves `tab` from one pane to sit before `before` (or last) in another,
+    /// or reorders it inside its own pane when both are the same.
+    pub(crate) fn move_tab(
+        &mut self,
+        from: usize,
+        tab: PaneTab,
+        to: usize,
+        before: Option<PaneTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if from >= open.panes.len()
+            || to >= open.panes.len()
+            || !open.panes[from].all_tabs.contains(tab)
+        {
+            return;
+        }
+        if from == to {
+            open.panes[to].move_tab_before(tab, before);
+            open.active_pane = to;
+            cx.notify();
+            return;
+        }
+        if let Err(error) = self.attach_tab(to, tab, before, window, cx) {
+            self.report(
+                crate::i18n::text(
+                    "tabs.cannot_move",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Cannot move the tab: {error}"),
+                ),
+                cx,
+            );
+            return;
+        }
+        self.detach_tab(from, tab, window, cx);
+        if let Some(open) = self.open.as_mut() {
+            open.active_pane = to;
+        }
+        self.retarget(window, cx);
+        cx.notify();
+    }
+
+    /// Shows `tab` in pane `to`, creating its view there when needed.
+    fn attach_tab(
+        &mut self,
+        to: usize,
+        tab: PaneTab,
+        before: Option<PaneTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), super::ShellError> {
+        match tab {
+            PaneTab::Document(doc) => self.attach_editor_in(to, doc, window, cx)?,
+            PaneTab::Pdf(_) => {
+                if let Some(path) = self.tab_path(tab, cx) {
+                    self.open_pdf_in_pane(to, &path, None, window, cx)?;
+                }
+            }
+            PaneTab::Settings => {}
+        }
+        if let Some(open) = self.open.as_mut() {
+            open.panes[to].open_tab_before(tab, before);
+        }
+        Ok(())
+    }
+
+    /// Removes `tab` from pane `from` without discarding the document, which
+    /// the pane it moved to keeps open.
+    fn detach_tab(
+        &mut self,
+        from: usize,
+        tab: PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match tab {
+            PaneTab::Document(doc) => self.close_tab_in_pane_now(from, doc, window, cx),
+            PaneTab::Pdf(id) => self.close_pdf_in_pane(from, id, window, cx),
+            PaneTab::Settings => {
+                if let Some(open) = self.open.as_mut() {
+                    let pane = &mut open.panes[from];
+                    pane.all_tabs.close(PaneTab::Settings);
+                    pane.sync_markdown_active();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
