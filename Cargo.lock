@@ -5844,6 +5844,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "image",
+ "mermaid-rs-renderer",
  "pica-buffer",
  "pica-editor",
  "pica-ipc",

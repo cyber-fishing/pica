@@ -934,3 +934,7 @@ table:
   align_right:
     en: "Right"
     zh-CN: "右对齐"
+mermaid:
+  render_failed:
+    en: "Mermaid preview unavailable"
+    zh-CN: "Mermaid 预览不可用"

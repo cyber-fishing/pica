@@ -20,13 +20,16 @@ pub enum Slot<V> {
 struct Entry<V> {
     slot: Slot<V>,
     used: u64,
+    /// Retained byte cost; zero for the formula-only count-bounded cache.
+    cost: usize,
 }
 
 /// A bounded LRU cache. Pending entries are never evicted, so a result that
-/// arrives always finds its slot.
+/// arrives always finds its slot. A byte budget can be added for raster images.
 pub struct MathCache<K, V> {
     entries: HashMap<K, Entry<V>>,
     capacity: usize,
+    max_cost: usize,
     clock: u64,
 }
 
@@ -34,9 +37,16 @@ impl<K: Hash + Eq + Clone, V: Clone> MathCache<K, V> {
     /// Creates a cache that keeps at most `capacity` finished entries.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
+        Self::with_cost_limit(capacity, usize::MAX)
+    }
+
+    /// Creates a cache bounded by both finished entries and their byte cost.
+    #[must_use]
+    pub fn with_cost_limit(capacity: usize, max_cost: usize) -> Self {
         Self {
             entries: HashMap::new(),
             capacity: capacity.max(1),
+            max_cost,
             clock: 0,
         }
     }
@@ -67,6 +77,7 @@ impl<K: Hash + Eq + Clone, V: Clone> MathCache<K, V> {
             Entry {
                 slot: Slot::Pending,
                 used,
+                cost: 0,
             },
         );
         true
@@ -75,9 +86,18 @@ impl<K: Hash + Eq + Clone, V: Clone> MathCache<K, V> {
     /// Stores the outcome of the render of `key` and evicts the least
     /// recently used finished entries beyond the capacity.
     pub fn finish(&mut self, key: K, slot: Slot<V>) {
+        self.finish_with_cost(key, slot, 0);
+    }
+
+    /// Stores an outcome with its retained byte cost, enforcing both budgets.
+    pub fn finish_with_cost(&mut self, key: K, slot: Slot<V>, cost: usize) {
         let used = self.tick();
-        self.entries.insert(key, Entry { slot, used });
-        while self.finished() > self.capacity {
+        self.entries.insert(key, Entry { slot, used, cost });
+        let mut total_cost = self
+            .entries
+            .values()
+            .fold(0_usize, |total, entry| total.saturating_add(entry.cost));
+        while self.finished() > self.capacity || total_cost > self.max_cost {
             let oldest = self
                 .entries
                 .iter()
@@ -86,7 +106,9 @@ impl<K: Hash + Eq + Clone, V: Clone> MathCache<K, V> {
                 .map(|(key, _)| key.clone());
             match oldest {
                 Some(key) => {
-                    self.entries.remove(&key);
+                    if let Some(removed) = self.entries.remove(&key) {
+                        total_cost = total_cost.saturating_sub(removed.cost);
+                    }
                 }
                 None => break,
             }
@@ -157,5 +179,19 @@ mod tests {
         assert_eq!(cache.get(&3), Some(Slot::Ready(30)));
         cache.finish(1, Slot::Ready(10));
         assert_eq!(cache.len(), 1, "the oldest finished entry made room");
+    }
+
+    #[test]
+    fn a_byte_budget_evicts_finished_entries_but_never_pending_ones() {
+        let mut cache: MathCache<u32, u32> = MathCache::with_cost_limit(8, 100);
+        assert!(cache.begin(&1));
+        cache.finish_with_cost(2, Slot::Ready(20), 60);
+        cache.finish_with_cost(3, Slot::Ready(30), 60);
+        assert_eq!(cache.get(&1), Some(Slot::Pending));
+        assert_eq!(cache.get(&2), None, "the oldest finished entry left");
+        assert_eq!(cache.get(&3), Some(Slot::Ready(30)));
+        cache.finish_with_cost(1, Slot::Ready(10), 70);
+        assert_eq!(cache.get(&1), Some(Slot::Ready(10)));
+        assert_eq!(cache.get(&3), None);
     }
 }

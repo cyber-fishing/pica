@@ -35,6 +35,7 @@ use crate::canvas::{
 use crate::highlight::{HighlightCacheStats, HighlightStore};
 use crate::math::MathStore;
 use crate::media::MediaStore;
+use crate::mermaid::MermaidStore;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
 
@@ -107,10 +108,12 @@ pub struct EditorView {
     inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     pub(crate) math: MathStore,
+    pub(crate) mermaid: MermaidStore,
     /// Test seam: keep async work queued instead of spawning it, so a test
     /// decides when it completes.
     pub(crate) hold_media_for_test: bool,
     pub(crate) hold_math_for_test: bool,
+    pub(crate) hold_mermaid_for_test: bool,
     pub(crate) hold_highlight_for_test: bool,
     pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
@@ -245,9 +248,11 @@ impl EditorView {
             inactive_cache: None,
             hold_media_for_test: false,
             hold_math_for_test: false,
+            hold_mermaid_for_test: false,
             hold_highlight_for_test: false,
             cache: BlockLayoutCache::new(),
             math: MathStore::new(),
+            mermaid: MermaidStore::new(),
             highlighting: HighlightStore::new(),
             media: MediaStore::new(),
             diagnostics: DiagnosticSet::default(),
@@ -410,6 +415,7 @@ impl EditorView {
     pub fn hold_async_for_test(&mut self, hold: bool) {
         self.hold_media_for_test = hold;
         self.hold_math_for_test = hold;
+        self.hold_mermaid_for_test = hold;
         self.hold_highlight_for_test = hold;
     }
 
@@ -422,6 +428,7 @@ impl EditorView {
         let waiting = |layout: &crate::canvas::BlockLayout| {
             layout.math.iter().any(|dep| dep.pending)
                 || layout.media.iter().any(|dep| dep.pending)
+                || layout.mermaid.iter().any(|dep| dep.pending)
                 || layout.highlight.is_some()
         };
         let count = |cache: &crate::canvas::BlockLayoutCache<crate::canvas::BlockLayout>| {

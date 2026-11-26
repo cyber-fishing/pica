@@ -292,6 +292,7 @@ fn place(
         map: cell.shaped.map,
         math: Vec::new(),
         media: Vec::new(),
+        mermaid: Vec::new(),
         grid: None,
         table: None,
         newline_width: cx.theme.base_font_size * 0.4,

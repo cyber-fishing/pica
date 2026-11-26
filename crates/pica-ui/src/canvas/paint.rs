@@ -320,4 +320,23 @@ fn paint_leaf_text(
             )
             .ok();
     }
+    for mermaid in &leaf.mermaid {
+        if !on_screen(frame, block, mermaid.y, mermaid.h) {
+            continue;
+        }
+        let bounds = Bounds::new(
+            point(origin.x + px(dx + mermaid.x), origin.y + px(dy + mermaid.y)),
+            size(px(mermaid.w), px(mermaid.h)),
+        );
+        window
+            .paint_image(
+                bounds,
+                bounds,
+                Corners::default(),
+                Arc::clone(&mermaid.image.image),
+                0,
+                false,
+            )
+            .ok();
+    }
 }

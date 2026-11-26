@@ -19,6 +19,7 @@ use crate::highlight::CodeKey;
 use crate::math::inline::Placeholder;
 use crate::math::{MathImage, MathKey};
 use crate::media::{MediaImage, MediaKey};
+use crate::mermaid::{MermaidImage, MermaidKey};
 use pica_buffer::{Bias, BufferOffset};
 
 /// One hard line of a leaf, shaped and wrapped.
@@ -87,6 +88,20 @@ pub struct MediaBox {
     pub h: f32,
 }
 
+/// A statically rendered Mermaid diagram placed in a leaf.
+pub struct MermaidBox {
+    /// The image to paint.
+    pub image: Arc<MermaidImage>,
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Painted width.
+    pub w: f32,
+    /// Painted height.
+    pub h: f32,
+}
+
 /// What a block's layout assumed about one formula; when it no longer holds
 /// the layout is stale.
 pub struct MathDep {
@@ -119,6 +134,18 @@ pub struct MediaDep {
     pub pending: bool,
 }
 
+/// What a block's layout assumed about one Mermaid diagram.
+pub struct MermaidDep {
+    /// The fence range whose selection reveals the source.
+    pub range: Range<BlockOffset>,
+    /// Whether this layout showed the source.
+    pub revealed: bool,
+    /// Source, theme-epoch and scale key.
+    pub key: MermaidKey,
+    /// Whether this layout is waiting for the render.
+    pub pending: bool,
+}
+
 /// One leaf block, laid out.
 pub struct LeafLayout {
     /// The block-relative buffer range the leaf covers (see `Leaf::range`).
@@ -147,6 +174,8 @@ pub struct LeafLayout {
     pub math: Vec<MathBox>,
     /// The local Markdown images painted in this leaf.
     pub media: Vec<MediaBox>,
+    /// The static Mermaid diagram painted in this leaf.
+    pub mermaid: Vec<MermaidBox>,
     /// The grid of a table shown rendered; the leaf has no rows then.
     pub grid: Option<Grid>,
     /// What a table's layout assumed about the selection.
@@ -331,6 +360,8 @@ pub struct BlockLayout {
     pub math: Vec<MathDep>,
     /// The local Markdown images the layout depends on.
     pub media: Vec<MediaDep>,
+    /// The Mermaid diagrams the layout depends on.
+    pub mermaid: Vec<MermaidDep>,
     /// A pending Tree-sitter scope request, if this is a supported code block.
     pub highlight: Option<HighlightDep>,
 }
@@ -356,8 +387,14 @@ impl BlockLayout {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             crate::math::source::touched(reveal, &range) == dep.revealed
         });
+        let mermaid = self.mermaid.iter().all(|dep| {
+            let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
+            dep.key.scale_bits == scale_bits
+                && crate::math::source::touched(reveal, &range) == dep.revealed
+        });
         formulas
             && media
+            && mermaid
             && self
                 .leaves
                 .iter()
@@ -378,6 +415,14 @@ impl BlockLayout {
     #[must_use]
     pub fn waits_on_media(&self, key: &MediaKey) -> bool {
         self.media.iter().any(|dep| dep.pending && dep.key == *key)
+    }
+
+    /// Whether the layout is waiting for the Mermaid render of `key`.
+    #[must_use]
+    pub fn waits_on_mermaid(&self, key: &MermaidKey) -> bool {
+        self.mermaid
+            .iter()
+            .any(|dep| dep.pending && dep.key == *key)
     }
 
     /// Whether the layout is waiting for the code-body scopes of `key`.

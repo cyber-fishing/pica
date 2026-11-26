@@ -22,6 +22,7 @@ use crate::editor::DirtyFlags;
 use crate::highlight::code_body_range;
 use crate::math::MathContext;
 use crate::media::MediaContext;
+use crate::mermaid::MermaidContext;
 use crate::theme::Theme;
 
 /// The ranges whose Markdown syntax must stay visible: every selection and
@@ -155,6 +156,7 @@ impl EditorView {
         self.cache.end_frame();
         self.spawn_math(cx);
         self.spawn_media(cx);
+        self.spawn_mermaid(cx);
         self.spawn_highlighting(cx);
         if dirty.contains(DirtyFlags::DIAGNOSTICS) {
             let doc = self.doc;
@@ -270,6 +272,11 @@ impl EditorView {
                     reveal: &reveal,
                     root,
                     document: document_path.as_str(),
+                },
+                mermaid: MermaidContext {
+                    store: &self.mermaid,
+                    reveal: &reveal,
+                    scale,
                 },
                 highlighting: &self.highlighting,
                 revision: document.revision(),
@@ -511,6 +518,11 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
+                mermaid: MermaidContext {
+                    store: &self.mermaid,
+                    reveal: &reveal,
+                    scale,
+                },
                 highlighting: &self.highlighting,
                 revision: document.revision(),
                 syntax: document.syntax(),
@@ -692,6 +704,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
         math: Vec::new(),
         media: Vec::new(),
+        mermaid: Vec::new(),
         highlight: None,
     }
 }

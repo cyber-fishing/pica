@@ -198,6 +198,7 @@ mod tests {
                     .map,
                     math: Vec::new(),
                     media: Vec::new(),
+                    mermaid: Vec::new(),
                     grid: None,
                     table: None,
                     newline_width: 6.0,

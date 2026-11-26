@@ -9,12 +9,13 @@ use pica_markdown::SyntaxTree;
 
 use crate::canvas::decor::{
     CalloutTitleInput, Decoration, DecorationInput, callout_band_decorations, callout_bands,
-    callout_title, decorations as leaf_decorations,
+    callout_title, decorations as leaf_decorations, shape_styled_label,
 };
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
 use crate::canvas::layout::{
-    BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep,
+    BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep, MermaidBox,
+    MermaidDep,
 };
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
@@ -24,6 +25,8 @@ use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
 use crate::media::{self, MediaBlock, MediaContext};
+use crate::mermaid::leaf::{self as mermaid_leaf, MermaidBlock};
+use crate::mermaid::{MermaidContext, MermaidImage};
 use crate::theme::Theme;
 
 /// The narrowest text area a leaf is shaped for.
@@ -43,6 +46,8 @@ pub struct BuildContext<'a> {
     pub math: MathContext<'a>,
     /// Where decoded local Markdown images come from.
     pub media: MediaContext<'a>,
+    /// Where statically rendered Mermaid diagrams come from.
+    pub mermaid: MermaidContext<'a>,
     /// The bounded Tree-sitter scope cache.
     pub highlighting: &'a HighlightStore,
     /// The document revision queued jobs must belong to.
@@ -70,6 +75,7 @@ pub fn layout_block(
     let mut y = 0.0;
     let mut math = Vec::new();
     let mut media = Vec::new();
+    let mut mermaid = Vec::new();
     let mut leaves = Vec::with_capacity(block.leaves.len());
     for (at, leaf) in block.leaves.iter().enumerate() {
         let next = block.leaves.get(at + 1);
@@ -85,9 +91,12 @@ pub fn layout_block(
             text,
             leaf,
             site,
-            &mut math,
-            &mut media,
-            &highlight_scopes,
+            LeafExtras {
+                math: &mut math,
+                media: &mut media,
+                mermaid: &mut mermaid,
+                highlight_scopes: &highlight_scopes,
+            },
         );
         y += laid.height;
         if let Some(next) = next
@@ -129,6 +138,7 @@ pub fn layout_block(
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
         media,
+        mermaid,
         highlight,
     }
 }
@@ -238,6 +248,10 @@ fn fit(image: &MathImage, available: f32) -> (f32, f32) {
     fit_size(image.width, image.height, available)
 }
 
+fn fit_mermaid(image: &MermaidImage, available: f32) -> (f32, f32) {
+    fit_size(image.width, image.height, available)
+}
+
 fn fit_size(width: f32, height: f32, available: f32) -> (f32, f32) {
     if width > available && width > 0.0 {
         (available, height * available / width)
@@ -246,15 +260,27 @@ fn fit_size(width: f32, height: f32, available: f32) -> (f32, f32) {
     }
 }
 
+/// Dependency collectors and CST-derived source data shared by a block's leaves.
+struct LeafExtras<'a> {
+    math: &'a mut Vec<MathDep>,
+    media: &'a mut Vec<MediaDep>,
+    mermaid: &'a mut Vec<MermaidDep>,
+    highlight_scopes: &'a [BufferScopeSpan],
+}
+
 fn layout_leaf(
     cx: &BuildContext<'_>,
     text: &Rope,
     leaf: &Leaf,
     site: Site<'_>,
-    deps: &mut Vec<MathDep>,
-    media_deps: &mut Vec<MediaDep>,
-    highlight_scopes: &[BufferScopeSpan],
+    extras: LeafExtras<'_>,
 ) -> LeafLayout {
+    let LeafExtras {
+        math: deps,
+        media: media_deps,
+        mermaid: mermaid_deps,
+        highlight_scopes,
+    } = extras;
     let Site {
         origin,
         top,
@@ -281,12 +307,26 @@ fn layout_leaf(
         None
     };
     let has_media = media_block.is_some();
-    let formulas = if grid.is_some() || has_media {
+    let mermaid_block = if live && grid.is_none() && !has_media {
+        mermaid_leaf::present(&cx.mermaid, theme, text, origin, leaf, mermaid_deps)
+    } else {
+        None
+    };
+    let has_mermaid = mermaid_block.is_some();
+    let mermaid_hides_source = matches!(
+        &mermaid_block,
+        Some(MermaidBlock::Rendered(_) | MermaidBlock::Placeholder)
+    );
+    let formulas = if grid.is_some() || has_media || has_mermaid {
         Formulas::default()
     } else {
         formulas_of(cx, text, origin, leaf, font_size, deps)
     };
-    let surface = if formulas.rendered.is_some() || grid.is_some() || has_media {
+    let surface = if formulas.rendered.is_some()
+        || matches!(&mermaid_block, Some(MermaidBlock::Rendered(_)))
+        || grid.is_some()
+        || has_media
+    {
         None
     } else {
         style.surface
@@ -331,7 +371,8 @@ fn layout_leaf(
     let text_left = indent + pad + title_offset;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
-    let shows_text = !formulas.hides_source && grid.is_none() && !has_media;
+    let shows_text =
+        !formulas.hides_source && !mermaid_hides_source && grid.is_none() && !has_media;
     let tail = if last_of_document && shows_text {
         tail_range(text, leaf)
     } else {
@@ -358,7 +399,11 @@ fn layout_leaf(
         width: available,
         blank_row: (live && is_blank(leaf)).then_some(line_height * theme.blank_line_ratio),
     };
-    let (rows, row_top) = if formulas.rendered.is_some() || grid.is_some() || has_media {
+    let (rows, row_top) = if formulas.rendered.is_some()
+        || matches!(&mermaid_block, Some(MermaidBlock::Rendered(_)))
+        || grid.is_some()
+        || has_media
+    {
         (Vec::new(), 0.0)
     } else {
         shape_rows(cx, &shaped, &style, &metrics, &placeholders)
@@ -391,6 +436,36 @@ fn layout_leaf(
             h,
         });
         height += gap + h;
+    }
+    let mut mermaid_images = Vec::new();
+    match &mermaid_block {
+        Some(MermaidBlock::Rendered(image)) => {
+            let (w, h) = fit_mermaid(image, room.max(MIN_TEXT_WIDTH));
+            height = h + 2.0 * theme.math_block_padding;
+            mermaid_images.push(MermaidBox {
+                image: Arc::clone(image),
+                x: centred(w),
+                y: top + theme.math_block_padding,
+                w,
+                h,
+            });
+        }
+        Some(MermaidBlock::Source {
+            preview: Some(image),
+            ..
+        }) => {
+            let (w, h) = fit_mermaid(image, room.max(MIN_TEXT_WIDTH));
+            let gap = theme.math_block_padding;
+            mermaid_images.push(MermaidBox {
+                image: Arc::clone(image),
+                x: centred(w),
+                y: top + pad + row_top + gap,
+                w,
+                h,
+            });
+            height += gap + h;
+        }
+        _ => {}
     }
     let mut media_images = Vec::new();
     let media_placeholder = matches!(media_block, Some(MediaBlock::Placeholder));
@@ -448,7 +523,46 @@ fn layout_leaf(
             radius: theme.corner_radius,
         });
     }
-    if formulas.failed {
+    let mermaid_error = match &mermaid_block {
+        Some(MermaidBlock::Source {
+            error: Some(error), ..
+        }) => Some(error),
+        _ => None,
+    };
+    if let Some(error) = mermaid_error {
+        let mut message = format!("{}: {error}", crate::i18n::tr("mermaid.render_failed"));
+        if message.chars().count() > 180 {
+            message = message.chars().take(177).collect();
+            message.push('…');
+        }
+        let error_height = theme.base_font_size * theme.line_height_ratio;
+        let error_top = top + height;
+        height += error_height + pad;
+        decorations.push(Decoration::Label {
+            x: text_left,
+            y: error_top,
+            line_height: error_height,
+            line: Box::new(shape_styled_label(
+                cx.text_system,
+                theme,
+                &message,
+                theme.base_font_size * 0.85,
+                theme.math_error,
+                false,
+            )),
+        });
+        decorations.push(Decoration::Outline {
+            rect: Rect {
+                x: indent,
+                y: top,
+                w: room.max(0.0),
+                h: height,
+            },
+            color: theme.math_error,
+            width: 1.0,
+            radius: theme.corner_radius,
+        });
+    } else if formulas.failed {
         decorations.push(Decoration::Outline {
             rect: Rect {
                 x: indent,
@@ -476,6 +590,7 @@ fn layout_leaf(
         map: shaped.map,
         math,
         media: media_images,
+        mermaid: mermaid_images,
         grid,
         table,
         newline_width: font_size * 0.4,

@@ -341,7 +341,7 @@ fn shape_label_colored(
     shape_styled_label(input.text_system, input.theme, text, size, color, false)
 }
 
-fn shape_styled_label(
+pub(super) fn shape_styled_label(
     text_system: &WindowTextSystem,
     theme: &Theme,
     text: &str,
