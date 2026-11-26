@@ -10,10 +10,12 @@ use gpui::{
 };
 use pica_settings::{
     Language, LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
+    ZoomStep, zoomed_font_size,
 };
 
 pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
 
+use crate::components::ToastKind;
 use crate::shell::ThemeChoice;
 
 /// A settings replacement or draft-preview transition visible to every window.
@@ -23,10 +25,32 @@ pub enum SettingsEvent {
     Changed(SettingsChange),
     /// Only global layout changed; typography, theme and other drafts stay as-is.
     LayoutChanged(SettingsChange),
+    /// One setting was changed from outside the settings page (editor zoom,
+    /// theme toggle). Open drafts keep their other edits.
+    Adjusted(Adjustment),
     /// A validated draft is applied in memory but has not been persisted.
     Previewed(Settings),
     /// A draft was discarded and the committed value is visible again.
     PreviewCancelled(Settings),
+}
+
+/// A single setting changed outside the settings page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Adjustment {
+    /// The editor font size, in pixels.
+    FontSize(f32),
+    /// The theme selection.
+    Theme(ThemeSetting),
+}
+
+impl Adjustment {
+    /// Writes this one setting into `settings`.
+    pub fn apply(self, settings: &mut Settings) {
+        match self {
+            Self::FontSize(size) => settings.typography.font_size = size,
+            Self::Theme(theme) => settings.appearance.theme = theme,
+        }
+    }
 }
 
 /// The application-wide settings entity. Every window's panel clones this
@@ -209,18 +233,81 @@ impl SettingsManager {
         }
     }
 
-    /// Toggles the persisted theme through the same save/event path as the
-    /// settings page. An app without a manager retains the standalone action.
-    pub fn toggle_theme(cx: &mut App) {
-        if let Some(manager) = Self::global(cx) {
-            manager.update(cx, |manager, cx| {
-                let mut next = manager.settings().clone();
-                next.appearance.theme = match ThemeChoice::current(cx) {
-                    ThemeChoice::Light => ThemeSetting::Dark,
-                    ThemeChoice::Dark => ThemeSetting::Light,
-                };
-                let _ = manager.save(next, cx);
+    /// Persists one changed setting without touching the rest of an open
+    /// settings draft: the adjustment is merged into the committed settings
+    /// and into a live preview, then applied and announced as
+    /// [`SettingsEvent::Adjusted`]. On failure nothing changes and the error
+    /// is shown as a toast in the active window.
+    fn adjust(adjustment: Adjustment, cx: &mut App) {
+        let Some(manager) = Self::global(cx) else {
+            return;
+        };
+        let failure = manager.update(cx, |manager, cx| {
+            let mut next = manager.store.settings().clone();
+            adjustment.apply(&mut next);
+            match manager.store.save(next) {
+                Ok(change) => {
+                    manager.last_error = None;
+                    if let Some(preview) = &mut manager.preview {
+                        adjustment.apply(preview);
+                    }
+                    if change.previous != change.current {
+                        let applied = manager.applied().clone();
+                        apply_theme(&applied, cx);
+                        cx.emit(SettingsEvent::Adjusted(adjustment));
+                        cx.refresh_windows();
+                    }
+                    None
+                }
+                Err(error) => {
+                    manager.last_error = Some(error.to_string().into());
+                    cx.notify();
+                    Some(error)
+                }
+            }
+        });
+        if let Some(error) = failure {
+            let message = crate::i18n::text(
+                "settings.adjust_failed",
+                &[("error".to_owned(), error.to_string())],
+                &format!("Cannot save the setting: {error}"),
+            );
+            // The action runs while its window is being updated; the toast
+            // goes in once that is over.
+            cx.defer(move |cx| {
+                if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+                    window
+                        .update(cx, |_, window, cx| {
+                            crate::components::toast(window, cx, ToastKind::Error, message);
+                        })
+                        .ok();
+                }
             });
+        }
+    }
+
+    /// Changes the editor font size by one zoom step, starting from the size
+    /// on screen (a settings preview included), and persists it.
+    pub fn zoom_editor(step: ZoomStep, cx: &mut App) {
+        let Some(manager) = Self::global(cx) else {
+            return;
+        };
+        let current = manager.read(cx).applied().typography.font_size;
+        let size = zoomed_font_size(current, step);
+        if size != current {
+            Self::adjust(Adjustment::FontSize(size), cx);
+        }
+    }
+
+    /// Toggles the persisted theme. An app without a manager retains the
+    /// standalone action.
+    pub fn toggle_theme(cx: &mut App) {
+        if Self::global(cx).is_some() {
+            let theme = match ThemeChoice::current(cx) {
+                ThemeChoice::Light => ThemeSetting::Dark,
+                ThemeChoice::Dark => ThemeSetting::Light,
+            };
+            Self::adjust(Adjustment::Theme(theme), cx);
         } else {
             ThemeChoice::toggle(cx);
         }

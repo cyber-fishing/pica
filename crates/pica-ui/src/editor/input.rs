@@ -1,8 +1,8 @@
 //! Mouse and scroll handling.
 
 use gpui::{
-    Context, DragMoveEvent, ExternalPaths, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ScrollEvent, Window, px,
+    Context, DragMoveEvent, ExternalPaths, Modifiers, ModifiersChangedEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ScrollEvent, Window, px,
 };
 use std::ops::Range;
 
@@ -14,6 +14,7 @@ use pica_editor::commands;
 
 use super::{DirtyFlags, EditorEvent, EditorView, ScrollbarDrag};
 use crate::canvas::{scroll_by, snap_to_grapheme};
+use crate::keymap::primary_modifier_held;
 
 /// How often a drag beyond the edge scrolls.
 const AUTOSCROLL_PERIOD: Duration = Duration::from_millis(32);
@@ -44,7 +45,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        self.import_image_files(paths.paths().to_vec(), cx);
+        self.drop_files(paths.paths().to_vec(), cx);
     }
 
     pub(crate) fn on_mouse_down(
@@ -61,7 +62,7 @@ impl EditorView {
             return;
         }
         let hit = self.inline_hit(event.position, cx);
-        if event.modifiers.platform
+        if primary_modifier_held(event.modifiers)
             && let Some(destination) = hit.link
         {
             cx.emit(EditorEvent::LinkActivated { destination });
@@ -176,6 +177,38 @@ impl EditorView {
         self.invalidate(DirtyFlags::SCROLL, cx);
     }
 
+    /// Tracks whether the primary modifier is held over a link, which turns
+    /// the cursor into a pointing hand (the same chord follows the link).
+    fn update_link_hover(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let over_editor = self
+            .prepared
+            .as_ref()
+            .is_some_and(|frame| frame.bounds.contains(&position));
+        let hovered = primary_modifier_held(modifiers)
+            && over_editor
+            && !self.scrollbar_hovered
+            && self.drag_anchor.is_none()
+            && self.inline_hit(position, cx).link.is_some();
+        if self.link_hovered != hovered {
+            self.link_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_link_hover(window.mouse_position(), event.modifiers, cx);
+    }
+
     pub(crate) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -189,6 +222,7 @@ impl EditorView {
             self.scrollbar_hovered = hovered;
             cx.notify();
         }
+        self.update_link_hover(event.position, event.modifiers, cx);
         if let Some(drag) = self.scrollbar_drag {
             if !event.dragging() {
                 self.scrollbar_drag = None;

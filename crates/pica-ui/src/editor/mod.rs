@@ -2,8 +2,10 @@
 
 mod actions;
 mod dirty;
+mod drop;
 mod edit;
 mod ime;
+mod import;
 mod input;
 mod island;
 mod motion;
@@ -138,6 +140,8 @@ pub struct EditorView {
     pub(crate) autoscroll: Option<Task<()>>,
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     pub(crate) scrollbar_hovered: bool,
+    /// Whether a link is under the pointer while the primary modifier is held.
+    pub(crate) link_hovered: bool,
     pub(crate) goal_x: Option<f32>,
     pub(crate) pending_reveal: Option<BufferOffset>,
     pub(crate) started: Instant,
@@ -276,6 +280,7 @@ impl EditorView {
             autoscroll: None,
             scrollbar_drag: None,
             scrollbar_hovered: false,
+            link_hovered: false,
             goal_x: None,
             pending_reveal: None,
             started: Instant::now(),
@@ -580,6 +585,8 @@ impl Render for EditorView {
         let background = Theme::current(cx).editor_background;
         let cursor = if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
             CursorStyle::Arrow
+        } else if self.link_hovered {
+            CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
         };
@@ -593,6 +600,7 @@ impl Render for EditorView {
             .on_drag_move(cx.listener(Self::on_file_drag))
             .on_drop(cx.listener(Self::on_file_drop))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(EditorCanvasElement::new(cx.entity()))
             .children(self.table_toolbar(cx));
         actions::register(root, cx)

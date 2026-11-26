@@ -12,6 +12,8 @@ use super::PdfView;
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 32;
 const MAX_IN_FLIGHT: usize = 8;
+/// What one frame may ask for, leaving room for stale fallbacks.
+pub(super) const FRAME_BUDGET_BYTES: usize = MAX_CACHE_BYTES / 4 * 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct CacheKey {
@@ -46,6 +48,7 @@ struct Entry {
 pub(super) struct PdfCache {
     entries: HashMap<CacheKey, Entry>,
     in_flight: HashSet<CacheKey>,
+    pinned: HashSet<CacheKey>,
     generation: u64,
     clock: u64,
 }
@@ -55,6 +58,7 @@ impl PdfCache {
         Self {
             entries: HashMap::new(),
             in_flight: HashSet::new(),
+            pinned: HashSet::new(),
             generation: 0,
             clock: 0,
         }
@@ -67,6 +71,11 @@ impl PdfCache {
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Marks the keys the current frame needs; eviction never removes them.
+    pub(super) fn pin(&mut self, keys: impl IntoIterator<Item = CacheKey>) {
+        self.pinned = keys.into_iter().collect();
     }
 
     fn tick(&mut self) -> u64 {
@@ -151,6 +160,7 @@ impl PdfCache {
             let Some(oldest) = self
                 .entries
                 .iter()
+                .filter(|(key, _)| !self.pinned.contains(key))
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(key, _)| *key)
             else {
@@ -231,6 +241,23 @@ mod tests {
         assert!(cache.finish(current, Ok(bitmap(4))));
         assert!(cache.get(old).is_none());
         assert!(cache.get(current).is_some_and(|result| result.is_ok()));
+    }
+
+    #[test]
+    fn pinned_entries_survive_eviction_even_over_budget() {
+        let mut cache = PdfCache::new();
+        cache.reset(1);
+        let pinned: Vec<_> = (0..4).map(|page| CacheKey::new(1, page, 1.0)).collect();
+        cache.pin(pinned.iter().copied());
+        for key in &pinned {
+            assert!(cache.finish(*key, Ok(bitmap(MAX_CACHE_BYTES / 2))));
+        }
+        let stale = CacheKey::new(1, 9, 0.5);
+        assert!(cache.finish(stale, Ok(bitmap(4))));
+        for key in &pinned {
+            assert!(cache.get(*key).is_some(), "{key:?} is needed by the frame");
+        }
+        assert!(cache.get(stale).is_none(), "unpinned entries go first");
     }
 
     #[test]

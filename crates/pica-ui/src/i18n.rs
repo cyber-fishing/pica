@@ -111,7 +111,7 @@ pub fn set_locale(tag: &'static str, cx: &mut App) -> &'static str {
     components::set_locale(tag);
     components::UiStrings::refresh(cx);
     cx.set_global(Locale { tag });
-    cx.set_menus(crate::keymap::menus());
+    crate::keymap::refresh_menus(cx);
     cx.refresh_windows();
     tag
 }

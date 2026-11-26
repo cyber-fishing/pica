@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Style, Window, fill, point, px, relative, size,
+    App, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
+    Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, point, px, relative, size,
 };
 
 use super::cache::PdfBitmap;
+use super::scrollbar::Bars;
 use super::{PdfView, Theme};
 
 pub(super) struct PaintPage {
@@ -21,8 +23,8 @@ pub(super) struct PaintPage {
 pub(super) struct PreparedFrame {
     pub(super) bounds: Bounds<Pixels>,
     pub(super) pages: Vec<PaintPage>,
-    pub(super) content_height: f32,
-    pub(super) scroll_top: f32,
+    pub(super) bars: Bars,
+    pub(super) hitbox: Hitbox,
 }
 
 /// The only document-body element of a [`PdfView`].
@@ -70,8 +72,10 @@ impl Element for PdfCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.view
-            .update(cx, |view, cx| view.prepare(&self.view, bounds, window, cx))
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.view.update(cx, |view, cx| {
+            view.prepare(&self.view, bounds, hitbox, window, cx)
+        })
     }
 
     fn paint(
@@ -84,6 +88,34 @@ impl Element for PdfCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // Only a press that reaches this canvas may start a scrollbar drag:
+        // a dialog or menu above it occludes the hitbox.
+        let view = self.view.clone();
+        let hitbox = frame.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && hitbox.is_hovered_at(event.position, window)
+            {
+                view.update(cx, |view, cx| view.on_mouse_down(event, cx));
+            }
+        });
+        // A drag keeps reporting while the pointer leaves the pane, so moves
+        // and releases are window-level, but only while a drag is running.
+        if self.view.read(cx).is_dragging_scrollbar() {
+            let view = self.view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, cx| view.on_mouse_move(event, window, cx));
+                }
+            });
+            let view = self.view.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, cx| view.on_mouse_up(event, window, cx));
+                }
+            });
+        }
         let theme = Theme::current(cx);
         window.with_content_mask(
             Some(ContentMask {
@@ -106,25 +138,27 @@ impl Element for PdfCanvasElement {
                         );
                     }
                 }
-                paint_scrollbar(frame, &theme, window);
+                paint_scrollbars(frame, &theme, window);
             },
         );
     }
 }
 
-fn paint_scrollbar(frame: &PreparedFrame, theme: &Theme, window: &mut Window) {
-    let viewport = f32::from(frame.bounds.size.height);
-    if viewport <= 0.0 || frame.content_height <= viewport {
-        return;
+fn paint_scrollbars(frame: &PreparedFrame, theme: &Theme, window: &mut Window) {
+    for bar in [frame.bars.vertical, frame.bars.horizontal]
+        .into_iter()
+        .flatten()
+    {
+        let thumb = bar.painted_thumb();
+        window.paint_quad(fill(
+            Bounds::new(
+                point(
+                    frame.bounds.origin.x + px(thumb.x),
+                    frame.bounds.origin.y + px(thumb.y),
+                ),
+                size(px(thumb.width), px(thumb.height)),
+            ),
+            theme.text_muted,
+        ));
     }
-    let track_height = (viewport - 8.0).max(0.0);
-    let thumb_height = (track_height * viewport / frame.content_height).clamp(24.0, track_height);
-    let max_scroll = frame.content_height - viewport;
-    let thumb_top = 4.0 + (track_height - thumb_height) * frame.scroll_top / max_scroll;
-    let right = frame.bounds.origin.x + frame.bounds.size.width;
-    let thumb = Bounds::new(
-        point(right - px(6.0), frame.bounds.origin.y + px(thumb_top)),
-        size(px(3.0), px(thumb_height)),
-    );
-    window.paint_quad(fill(thumb, theme.text_muted));
 }

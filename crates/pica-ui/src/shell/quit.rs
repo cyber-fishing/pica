@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyWindowHandle, App, Context, Global, WeakEntity, Window};
+use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, Window};
 
 use super::WorkbenchView;
 use crate::keymap::Quit;
@@ -51,19 +51,27 @@ pub(super) fn exit(cx: &mut App) {
     }
 }
 
-/// Asks the first open workbench to quit; ends at once when there is none.
-fn quit_application(cx: &mut App) {
+/// The workbenches still alive, forgetting the ones that closed.
+pub(super) fn live_workbenches(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<WorkbenchView>)> {
     let open: Vec<_> = match cx.try_global::<Workbenches>() {
         Some(workbenches) => workbenches.0.clone(),
         None => Vec::new(),
     };
     let live: Vec<_> = open
         .into_iter()
-        .filter(|(_, view)| view.upgrade().is_some())
+        .filter_map(|(window, view)| Some((window, view.upgrade()?)))
         .collect();
-    cx.default_global::<Workbenches>().0.clone_from(&live);
-    for (window, view) in live {
-        let Some(view) = view.upgrade() else { continue };
+    let remembered = live
+        .iter()
+        .map(|(window, view)| (*window, view.downgrade()))
+        .collect();
+    cx.default_global::<Workbenches>().0 = remembered;
+    live
+}
+
+/// Asks the first open workbench to quit; ends at once when there is none.
+fn quit_application(cx: &mut App) {
+    for (window, view) in live_workbenches(cx) {
         let asked = window.update(cx, |_, window, cx| {
             view.update(cx, |view, cx| view.quit(window, cx));
         });

@@ -107,6 +107,78 @@ impl<T: Copy + PartialEq> TabStrip<T> {
         true
     }
 
+    /// Moves `tab` to sit right before `before`, or to the end when `before`
+    /// is `None`. The active tab does not change. Returns whether the order
+    /// changed; `false` when `tab` is not open, `before` is not open, or the
+    /// tab would stay where it is.
+    pub fn move_before(&mut self, tab: T, before: Option<T>) -> bool {
+        let Some((from, at)) = self.move_plan(tab, before) else {
+            return false;
+        };
+        self.tabs.remove(from);
+        self.tabs.insert(at, tab);
+        true
+    }
+
+    /// Whether [`move_before`](Self::move_before) would change the order.
+    #[must_use]
+    pub fn would_move(&self, tab: T, before: Option<T>) -> bool {
+        self.move_plan(tab, before).is_some()
+    }
+
+    /// The tab's current index and the index it would be re-inserted at.
+    fn move_plan(&self, tab: T, before: Option<T>) -> Option<(usize, usize)> {
+        let from = self.tabs.iter().position(|&t| t == tab)?;
+        let target = match before {
+            Some(before) if before == tab => return None,
+            Some(before) => self.tabs.iter().position(|&t| t == before)?,
+            None => self.tabs.len(),
+        };
+        if target == from + 1 {
+            return None;
+        }
+        Some((from, if target > from { target - 1 } else { target }))
+    }
+
+    /// Opens `tab` right before `before` (or at the end) and activates it.
+    /// A tab that is already open is moved there instead.
+    pub fn open_before(&mut self, tab: T, before: Option<T>) {
+        if self.contains(tab) {
+            self.move_before(tab, before);
+        } else {
+            let at = before
+                .and_then(|before| self.tabs.iter().position(|&t| t == before))
+                .unwrap_or(self.tabs.len());
+            self.tabs.insert(at, tab);
+        }
+        self.active = Some(tab);
+    }
+
+    /// The first tab after `tab`, if any.
+    #[must_use]
+    pub fn next_after(&self, tab: T) -> Option<T> {
+        let index = self.tabs.iter().position(|&t| t == tab)?;
+        self.tabs.get(index + 1).copied()
+    }
+
+    /// Every tab except `tab`, in display order (empty when `tab` is not open).
+    #[must_use]
+    pub fn others(&self, tab: T) -> Vec<T> {
+        if !self.contains(tab) {
+            return Vec::new();
+        }
+        self.tabs.iter().copied().filter(|&t| t != tab).collect()
+    }
+
+    /// The tabs after `tab`, in display order.
+    #[must_use]
+    pub fn right_of(&self, tab: T) -> Vec<T> {
+        self.tabs
+            .iter()
+            .position(|&t| t == tab)
+            .map_or_else(Vec::new, |index| self.tabs[index + 1..].to_vec())
+    }
+
     /// Activates the tab after the active one, wrapping around.
     pub fn activate_next(&mut self) -> Option<T> {
         self.step(1)
@@ -201,5 +273,63 @@ mod tests {
         let mut tabs = strip(&[1]);
         assert!(!tabs.activate(5));
         assert_eq!(tabs.active(), Some(1));
+    }
+
+    #[test]
+    fn move_before_reorders_without_touching_the_active_tab() {
+        let mut tabs = strip(&[1, 2, 3, 4]);
+        tabs.activate(2);
+        assert!(tabs.move_before(4, Some(2)));
+        assert_eq!(tabs.tabs(), &[1, 4, 2, 3]);
+        assert!(tabs.move_before(1, None));
+        assert_eq!(tabs.tabs(), &[4, 2, 3, 1]);
+        assert!(tabs.move_before(4, Some(1)));
+        assert_eq!(tabs.tabs(), &[2, 3, 4, 1]);
+        assert_eq!(tabs.active(), Some(2));
+    }
+
+    #[test]
+    fn move_before_reports_no_ops() {
+        let mut tabs = strip(&[1, 2, 3]);
+        assert!(!tabs.move_before(2, Some(2)), "onto itself");
+        assert!(!tabs.move_before(2, Some(3)), "already right before it");
+        assert!(!tabs.move_before(3, None), "already last");
+        assert!(!tabs.move_before(9, Some(1)), "unknown tab");
+        assert!(!tabs.move_before(1, Some(9)), "unknown anchor");
+        assert_eq!(tabs.tabs(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn would_move_matches_move_before() {
+        let tabs = strip(&[1, 2, 3]);
+        for tab in [1, 2, 3, 9] {
+            for before in [None, Some(1), Some(2), Some(3), Some(9)] {
+                let mut copy = tabs.clone();
+                assert_eq!(tabs.would_move(tab, before), copy.move_before(tab, before));
+            }
+        }
+    }
+
+    #[test]
+    fn open_before_inserts_activates_or_moves() {
+        let mut tabs = strip(&[1, 2]);
+        tabs.open_before(7, Some(2));
+        assert_eq!((tabs.tabs(), tabs.active()), (&[1, 7, 2][..], Some(7)));
+        tabs.open_before(8, None);
+        assert_eq!((tabs.tabs(), tabs.active()), (&[1, 7, 2, 8][..], Some(8)));
+        tabs.open_before(1, None);
+        assert_eq!((tabs.tabs(), tabs.active()), (&[7, 2, 8, 1][..], Some(1)));
+    }
+
+    #[test]
+    fn close_target_lists_follow_display_order() {
+        let tabs = strip(&[1, 2, 3, 4]);
+        assert_eq!(tabs.others(2), vec![1, 3, 4]);
+        assert_eq!(tabs.right_of(2), vec![3, 4]);
+        assert!(tabs.right_of(4).is_empty());
+        assert!(tabs.others(9).is_empty());
+        assert!(tabs.right_of(9).is_empty());
+        assert_eq!(tabs.next_after(2), Some(3));
+        assert_eq!(tabs.next_after(4), None);
     }
 }

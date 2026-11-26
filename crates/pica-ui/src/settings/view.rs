@@ -299,6 +299,18 @@ impl SettingsPanel {
                     this.load(change.current.clone(), window, cx);
                     this.status = Some(i18n::tr("settings.saved"));
                 }
+                super::SettingsEvent::Adjusted(adjustment) => {
+                    // Zoom or a theme toggle elsewhere: take over just that
+                    // setting and keep every other unsaved edit.
+                    adjustment.apply(&mut this.draft);
+                    if let super::Adjustment::FontSize(size) = adjustment {
+                        this.control(NumericField::FontSize)
+                            .set_value(*size, window, cx);
+                        this.control(NumericField::FontSize)
+                            .refresh_label(NumericField::FontSize, cx);
+                    }
+                    cx.notify();
+                }
                 super::SettingsEvent::LayoutChanged(change) => {
                     // A drag in another part of the window must not discard
                     // unrelated edits in this draft.

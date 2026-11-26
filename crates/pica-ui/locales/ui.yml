@@ -70,6 +70,70 @@ menu:
   next_tab:
     en: "Next Tab"
     zh-CN: "下一个标签页"
+  # P5: application menus, window state and recents
+  about:
+    en: "About Pica"
+    zh-CN: "关于 Pica"
+  services:
+    en: "Services"
+    zh-CN: "服务"
+  hide:
+    en: "Hide Pica"
+    zh-CN: "隐藏 Pica"
+  hide_others:
+    en: "Hide Others"
+    zh-CN: "隐藏其他"
+  show_all:
+    en: "Show All"
+    zh-CN: "全部显示"
+  new_file:
+    en: "New File"
+    zh-CN: "新建文件"
+  open_file:
+    en: "Open File…"
+    zh-CN: "打开文件…"
+  open_recent:
+    en: "Open Recent"
+    zh-CN: "打开最近使用"
+  clear_recents:
+    en: "Clear Menu"
+    zh-CN: "清除菜单"
+  undo:
+    en: "Undo"
+    zh-CN: "撤销"
+  redo:
+    en: "Redo"
+    zh-CN: "重做"
+  cut:
+    en: "Cut"
+    zh-CN: "剪切"
+  copy:
+    en: "Copy"
+    zh-CN: "复制"
+  paste:
+    en: "Paste"
+    zh-CN: "粘贴"
+  select_all:
+    en: "Select All"
+    zh-CN: "全选"
+  zoom_in:
+    en: "Zoom In"
+    zh-CN: "放大"
+  zoom_out:
+    en: "Zoom Out"
+    zh-CN: "缩小"
+  actual_size:
+    en: "Actual Size"
+    zh-CN: "实际大小"
+  window:
+    en: "Window"
+    zh-CN: "窗口"
+  minimize:
+    en: "Minimize"
+    zh-CN: "最小化"
+  zoom_window:
+    en: "Zoom"
+    zh-CN: "缩放"
 
 editor:
   insert_image_prompt:
@@ -201,6 +265,16 @@ files:
   reveal_failed:
     en: "Cannot show %{path} in the file manager: %{error}"
     zh-CN: "无法在文件管理器中显示 %{path}：%{error}"
+  # Drag and drop in the file tree.
+  move_failed:
+    en: "Cannot move %{path}: %{error}"
+    zh-CN: "无法移动 %{path}：%{error}"
+  import_failed:
+    en: "Cannot copy into %{target}: %{error}"
+    zh-CN: "无法复制到 %{target}：%{error}"
+  import_skipped:
+    en: "Skipped %{count} items that are not regular files or folders."
+    zh-CN: "已跳过 %{count} 个不是普通文件或文件夹的项目。"
   open_file:
     en: "Open a Markdown or PDF file from the sidebar."
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"
@@ -416,6 +490,30 @@ pdf:
   page_status:
     en: "Page %{page} / %{count}"
     zh-CN: "第 %{page} / %{count} 页"
+  zoom_fit_width:
+    en: "Fit Width"
+    zh-CN: "适合宽度"
+  zoom_fit_page:
+    en: "Fit Page"
+    zh-CN: "适合页面"
+  zoom_percent:
+    en: "%{percent}%"
+    zh-CN: "%{percent}%"
+  zoom_toggle_fit:
+    en: "Toggle Fit Width / Fit Page (%{modifier}+0 / %{modifier}+9)"
+    zh-CN: "切换适合宽度 / 适合页面 (%{modifier}+0 / %{modifier}+9)"
+  goto_title:
+    en: "Go to page"
+    zh-CN: "跳转到页码"
+  goto_label:
+    en: "Page (1–%{count})"
+    zh-CN: "页码（1–%{count}）"
+  goto_confirm:
+    en: "Go"
+    zh-CN: "跳转"
+  goto_invalid:
+    en: "Enter a page from 1 to %{count}"
+    zh-CN: "请输入 1 到 %{count} 之间的页码"
   page_link_label:
     en: "%{name} · page %{page}"
     zh-CN: "%{name} · 第 %{page} 页"
@@ -489,6 +587,36 @@ shell:
   open_folder_title:
     en: "Open Folder"
     zh-CN: "打开文件夹"
+  # P5: new file, open file, about
+  open_file_title:
+    en: "Open File"
+    zh-CN: "打开文件"
+  untitled_stem:
+    en: "Untitled"
+    zh-CN: "未命名"
+  about_message:
+    en: "Pica %{version}"
+    zh-CN: "Pica %{version}"
+
+tabs:
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  close_others:
+    en: "Close Others"
+    zh-CN: "关闭其他标签页"
+  close_right:
+    en: "Close to the Right"
+    zh-CN: "关闭右侧标签页"
+  close_all:
+    en: "Close All"
+    zh-CN: "全部关闭"
+  copy_path:
+    en: "Copy Path"
+    zh-CN: "复制路径"
+  cannot_move:
+    en: "Cannot move the tab: %{error}"
+    zh-CN: "无法移动标签页：%{error}"
 
 documents:
   cannot_open:
@@ -619,6 +747,9 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  adjust_failed:
+    en: "Cannot save the setting: %{error}"
+    zh-CN: "无法保存该设置：%{error}"
   title:
     en: "Settings"
     zh-CN: "设置"
@@ -958,3 +1089,8 @@ mermaid:
   render_failed:
     en: "Mermaid preview unavailable"
     zh-CN: "Mermaid 预览不可用"
+
+editor_drop:
+  skipped:
+    en: "%{name} is not a file inside the workspace; skipped."
+    zh-CN: "%{name} 不是工作区内的文件，已跳过。"

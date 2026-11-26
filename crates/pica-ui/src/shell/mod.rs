@@ -1,24 +1,35 @@
 //! The workbench: the window root that arranges the sidebar, the tab strip,
 //! the active editor, the find bar and the status bar around one workspace.
 
+mod app_actions;
+mod app_state;
 mod disk;
 mod documents;
 mod events;
+mod frame;
 mod launch;
 mod links;
+mod menu_commands;
 mod position;
 mod quit;
 mod recovery;
 mod render;
 mod status;
+mod tab_bar;
+mod tab_menu;
+mod tab_ops;
 mod tabs;
 pub(crate) mod widgets;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, SharedString, Subscription, Window};
-use pica_settings::LayoutSettings;
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+};
+use pica_settings::{LayoutSettings, RecentKind};
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
     WorkspacePath, WorkspaceSession,
@@ -35,6 +46,10 @@ use crate::sidebar::{
     SearchEvent, SearchPanel, SidebarPanel,
 };
 
+pub use app_actions::install_app_actions;
+pub use app_state::{
+    clear_recents, install as install_app_state, recent_label, recents, record_recent,
+};
 #[cfg(unix)]
 pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
@@ -87,6 +102,8 @@ pub(crate) enum PaneTab {
 
 /// The tabs, editors and subscriptions owned by one horizontal editor pane.
 pub(crate) struct EditorPane {
+    /// Stable identity: pane indices shift when a pane closes.
+    pub(crate) id: u64,
     /// Markdown-only projection retained for the existing public shell API.
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) all_tabs: TabStrip<PaneTab>,
@@ -94,17 +111,25 @@ pub(crate) struct EditorPane {
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
     pub(crate) pdf_events: HashMap<PdfId, Subscription>,
+    /// Horizontal scroll of the tab strip.
+    pub(crate) tab_scroll: ScrollHandle,
+    /// The active tab the strip last scrolled into view.
+    pub(crate) revealed_tab: Cell<Option<PaneTab>>,
 }
 
 impl EditorPane {
     fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             tabs: TabStrip::new(),
             all_tabs: TabStrip::new(),
             editors: HashMap::new(),
             editor_events: HashMap::new(),
             pdfs: HashMap::new(),
             pdf_events: HashMap::new(),
+            tab_scroll: ScrollHandle::new(),
+            revealed_tab: Cell::new(None),
         }
     }
 
@@ -126,6 +151,40 @@ impl EditorPane {
     fn close_pdf(&mut self, pdf: PdfId) {
         self.all_tabs.close(PaneTab::Pdf(pdf));
         self.sync_markdown_active();
+    }
+
+    /// Reorders `tab` to sit before `before` (or last), keeping the
+    /// Markdown-only projection in the same order.
+    pub(crate) fn move_tab_before(&mut self, tab: PaneTab, before: Option<PaneTab>) {
+        self.all_tabs.move_before(tab, before);
+        self.sync_markdown_order(tab);
+    }
+
+    /// Opens and activates `tab` before `before` (or last).
+    pub(crate) fn open_tab_before(&mut self, tab: PaneTab, before: Option<PaneTab>) {
+        if let PaneTab::Document(doc) = tab {
+            self.tabs.open(doc);
+        }
+        self.all_tabs.open_before(tab, before);
+        self.sync_markdown_order(tab);
+        self.sync_markdown_active();
+    }
+
+    fn sync_markdown_order(&mut self, tab: PaneTab) {
+        let PaneTab::Document(doc) = tab else {
+            return;
+        };
+        let next_document = self
+            .all_tabs
+            .tabs()
+            .iter()
+            .skip_while(|&&other| other != tab)
+            .skip(1)
+            .find_map(|other| match other {
+                PaneTab::Document(next) => Some(*next),
+                PaneTab::Pdf(_) | PaneTab::Settings => None,
+            });
+        self.tabs.move_before(doc, next_document);
     }
 
     fn step_tab(&mut self, next: bool) -> Option<PaneTab> {
@@ -168,6 +227,11 @@ pub(crate) struct Open {
 }
 
 impl Open {
+    /// The current index of the pane with `id`, if it still exists.
+    pub(crate) fn pane_index(&self, id: u64) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
+    }
+
     pub(crate) fn active(&self) -> &EditorPane {
         &self.panes[self.active_pane]
     }
@@ -349,6 +413,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        app_state::record_recent(session.root(), RecentKind::Folder, cx);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));

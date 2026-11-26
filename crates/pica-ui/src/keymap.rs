@@ -1,14 +1,43 @@
 //! Workbench actions, their key bindings and the application menu.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use std::path::PathBuf;
 
+use gpui::{App, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemMenuType, actions};
+use pica_settings::RecentEntry;
+
+use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
+use crate::shell::{recent_label, recents};
 
 actions!(
     pica,
     [
         /// Chooses a folder and opens it as the workspace (cmd-o).
         OpenFolder,
+        /// Chooses one file and opens it with its folder (cmd-shift-o).
+        OpenFile,
+        /// Creates an untitled Markdown file in the workspace root (cmd-n).
+        NewFile,
+        /// Forgets every recently opened folder and file.
+        ClearRecents,
+        /// Shows the version of Pica.
+        About,
+        /// Hides the application (cmd-h).
+        Hide,
+        /// Hides every other application (cmd-alt-h).
+        HideOthers,
+        /// Shows every hidden application.
+        ShowAll,
+        /// Minimises the window (cmd-m).
+        Minimize,
+        /// Zooms the window to fill the screen, or restores it.
+        ZoomWindow,
+        /// Makes the editor text one pixel larger (cmd-=).
+        ZoomIn,
+        /// Makes the editor text one pixel smaller (cmd--).
+        ZoomOut,
+        /// Returns the editor text to its default size (cmd-0).
+        ActualSize,
         /// Opens the settings page (cmd-,).
         OpenSettings,
         /// Cancels the settings draft and closes its panel (Escape).
@@ -48,6 +77,14 @@ actions!(
     ]
 );
 
+/// Opens one recently used folder or file (File > Open Recent).
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = pica, no_json)]
+pub struct OpenRecent {
+    /// The folder or file to open.
+    pub path: PathBuf,
+}
+
 /// The platform a binding table targets. The primary shortcut modifier is
 /// Cmd on macOS and Ctrl everywhere else; `cmd` alone would mean Super/Win
 /// on Linux/Windows, where desktop environments swallow those chords (#37).
@@ -65,6 +102,23 @@ pub const CURRENT_PLATFORM: ShortcutPlatform = if cfg!(target_os = "macos") {
 } else {
     ShortcutPlatform::Other
 };
+
+/// Whether the primary shortcut modifier of `platform` (Cmd on macOS, Ctrl
+/// elsewhere) is held. The one rule for modifier-gated pointer actions such as
+/// Cmd-click links and Cmd+wheel zoom.
+#[must_use]
+pub fn primary_modifier_held_on(platform: ShortcutPlatform, modifiers: Modifiers) -> bool {
+    match platform {
+        ShortcutPlatform::Mac => modifiers.platform,
+        ShortcutPlatform::Other => modifiers.control,
+    }
+}
+
+/// [`primary_modifier_held_on`] for the platform this build runs on.
+#[must_use]
+pub fn primary_modifier_held(modifiers: Modifiers) -> bool {
+    primary_modifier_held_on(CURRENT_PLATFORM, modifiers)
+}
 
 /// The primary modifier's display name for shortcut labels in tooltips.
 pub const PRIMARY_MODIFIER_LABEL: &str = if cfg!(target_os = "macos") {
@@ -85,8 +139,14 @@ pub fn bindings() -> Vec<KeyBinding> {
 pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mac = platform == ShortcutPlatform::Mac;
     let p = move |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
-    vec![
+    let mut bindings = vec![
         KeyBinding::new(p("cmd-o", "ctrl-o"), OpenFolder, None),
+        KeyBinding::new(p("cmd-shift-o", "ctrl-shift-o"), OpenFile, None),
+        KeyBinding::new(p("cmd-n", "ctrl-n"), NewFile, None),
+        KeyBinding::new(p("cmd-=", "ctrl-="), ZoomIn, None),
+        KeyBinding::new(p("cmd-+", "ctrl-+"), ZoomIn, None),
+        KeyBinding::new(p("cmd--", "ctrl--"), ZoomOut, None),
+        KeyBinding::new(p("cmd-0", "ctrl-0"), ActualSize, None),
         KeyBinding::new(p("cmd-,", "ctrl-,"), OpenSettings, None),
         KeyBinding::new("escape", CloseSettings, Some("PicaSettings")),
         KeyBinding::new(p("cmd-s", "ctrl-s"), Save, None),
@@ -104,63 +164,149 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-shift-[", "ctrl-shift-["), PreviousTab, None),
         KeyBinding::new(p("cmd-shift-]", "ctrl-shift-]"), NextTab, None),
         KeyBinding::new(p("cmd-q", "ctrl-q"), Quit, None),
+    ];
+    if mac {
+        // Window and application management belong to macOS; elsewhere the
+        // window manager owns these chords.
+        bindings.extend([
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-alt-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+        ]);
+    }
+    bindings
+}
+
+/// The application menu bar; `recents` fill File > Open Recent.
+#[must_use]
+pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
+    vec![
+        app_menu(),
+        file_menu(recents),
+        edit_menu(),
+        view_menu(),
+        window_menu(),
     ]
 }
 
-/// The application menu bar.
-#[must_use]
-pub fn menus() -> Vec<Menu> {
-    vec![
-        Menu {
-            name: tr("menu.app"),
-            disabled: false,
-            items: vec![
-                MenuItem::action(tr("menu.settings"), OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.quit"), Quit),
-            ],
-        },
-        Menu {
-            name: tr("menu.file"),
-            disabled: false,
-            items: vec![
-                MenuItem::action(tr("menu.open_folder"), OpenFolder),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.save"), Save),
-                MenuItem::action(tr("menu.save_as"), SaveAs),
-                MenuItem::action(tr("menu.rename_entry"), RenameEntry),
-                MenuItem::action(tr("menu.close_tab"), CloseTab),
-            ],
-        },
-        Menu {
-            name: tr("menu.edit"),
-            disabled: false,
-            items: vec![
-                MenuItem::action(tr("menu.find"), Find),
-                MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.insert_image"), crate::editor::InsertImage),
-                MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
-            ],
-        },
-        Menu {
-            name: tr("menu.view"),
-            disabled: false,
-            items: vec![
-                MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
-                MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.split_right"), SplitRight),
-                MenuItem::action(tr("menu.close_pane"), ClosePane),
-                MenuItem::action(tr("menu.focus_next_pane"), FocusNextPane),
-                MenuItem::separator(),
-                MenuItem::action(tr("menu.previous_tab"), PreviousTab),
-                MenuItem::action(tr("menu.next_tab"), NextTab),
-            ],
-        },
-    ]
+fn app_menu() -> Menu {
+    Menu {
+        name: tr("menu.app"),
+        disabled: false,
+        items: vec![
+            MenuItem::action(tr("menu.about"), About),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.settings"), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu(tr("menu.services"), SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.hide"), Hide),
+            MenuItem::action(tr("menu.hide_others"), HideOthers),
+            MenuItem::action(tr("menu.show_all"), ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.quit"), Quit),
+        ],
+    }
+}
+
+fn file_menu(recents: &[RecentEntry]) -> Menu {
+    let mut recent_items: Vec<MenuItem> = recents
+        .iter()
+        .map(|entry| {
+            MenuItem::action(
+                recent_label(&entry.path),
+                OpenRecent {
+                    path: entry.path.clone(),
+                },
+            )
+        })
+        .collect();
+    if !recent_items.is_empty() {
+        recent_items.push(MenuItem::separator());
+    }
+    recent_items.push(MenuItem::action(tr("menu.clear_recents"), ClearRecents));
+    Menu {
+        name: tr("menu.file"),
+        disabled: false,
+        items: vec![
+            MenuItem::action(tr("menu.new_file"), NewFile),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.open_file"), OpenFile),
+            MenuItem::action(tr("menu.open_folder"), OpenFolder),
+            MenuItem::submenu(Menu {
+                name: tr("menu.open_recent"),
+                disabled: false,
+                items: recent_items,
+            }),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.save"), Save),
+            MenuItem::action(tr("menu.save_as"), SaveAs),
+            MenuItem::action(tr("menu.rename_entry"), RenameEntry),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.close_tab"), CloseTab),
+        ],
+    }
+}
+
+fn edit_menu() -> Menu {
+    Menu {
+        name: tr("menu.edit"),
+        disabled: false,
+        items: vec![
+            MenuItem::os_action(tr("menu.undo"), Undo, OsAction::Undo),
+            MenuItem::os_action(tr("menu.redo"), Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(tr("menu.cut"), Cut, OsAction::Cut),
+            MenuItem::os_action(tr("menu.copy"), Copy, OsAction::Copy),
+            MenuItem::os_action(tr("menu.paste"), Paste, OsAction::Paste),
+            MenuItem::os_action(tr("menu.select_all"), SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.find"), Find),
+            MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.insert_image"), crate::editor::InsertImage),
+            MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
+        ],
+    }
+}
+
+fn view_menu() -> Menu {
+    Menu {
+        name: tr("menu.view"),
+        disabled: false,
+        items: vec![
+            MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
+            MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.zoom_in"), ZoomIn),
+            MenuItem::action(tr("menu.zoom_out"), ZoomOut),
+            MenuItem::action(tr("menu.actual_size"), ActualSize),
+        ],
+    }
+}
+
+fn window_menu() -> Menu {
+    Menu {
+        name: tr("menu.window"),
+        disabled: false,
+        items: vec![
+            MenuItem::action(tr("menu.minimize"), Minimize),
+            MenuItem::action(tr("menu.zoom_window"), ZoomWindow),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.split_right"), SplitRight),
+            MenuItem::action(tr("menu.close_pane"), ClosePane),
+            MenuItem::action(tr("menu.focus_next_pane"), FocusNextPane),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.previous_tab"), PreviousTab),
+            MenuItem::action(tr("menu.next_tab"), NextTab),
+        ],
+    }
+}
+
+/// Rebuilds the menu bar from the current recent places.
+pub fn refresh_menus(cx: &mut App) {
+    cx.set_menus(menus(&recents(cx)));
 }
 
 /// Workbench, editor and PDF bindings for one platform, so the
@@ -170,6 +316,7 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mut all = bindings_for(platform);
     all.extend(crate::editor::bindings_for(platform));
     all.extend(crate::pdf::bindings_for(platform));
+    all.extend(crate::sidebar::files::bindings_for(platform));
     all
 }
 
@@ -177,13 +324,15 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
 ///
 /// The editor's own bindings go in after the workbench's: where both claim a
 /// chord inside the editor the editor wins, and the workbench chord applies
-/// everywhere else. Today they share none (see the `no_chord_is_claimed_twice`
-/// test).
+/// everywhere else. The one deliberate overlap is the zoom chords, which the PDF
+/// view rebinds in its own key context (see the `no_chord_is_claimed_twice`
+/// test); GPUI prefers the binding of the deeper context.
 pub fn install(cx: &mut App) {
     cx.bind_keys(bindings());
     crate::editor::bind_keys(cx);
     crate::pdf::bind_keys(cx);
-    cx.set_menus(menus());
+    crate::sidebar::files::bind_keys(cx);
+    refresh_menus(cx);
 }
 
 #[cfg(test)]
@@ -206,6 +355,16 @@ mod tests {
             .map(|keystroke| keystroke.inner().unparse(os))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn pointer_modifier_rule_matches_the_primary_chord_modifier() {
+        let cmd = Modifiers::command();
+        let ctrl = Modifiers::control();
+        assert!(primary_modifier_held_on(ShortcutPlatform::Mac, cmd));
+        assert!(!primary_modifier_held_on(ShortcutPlatform::Mac, ctrl));
+        assert!(primary_modifier_held_on(ShortcutPlatform::Other, ctrl));
+        assert!(!primary_modifier_held_on(ShortcutPlatform::Other, cmd));
     }
 
     #[test]
@@ -272,6 +431,32 @@ mod tests {
             })
             .collect();
         assert_eq!(other_redos, ["ctrl-shift-z", "ctrl-y"]);
+    }
+
+    #[test]
+    fn zoom_and_file_chords_use_the_primary_modifier_on_each_platform() {
+        for (platform, primary) in [
+            (ShortcutPlatform::Mac, "cmd"),
+            (ShortcutPlatform::Other, "ctrl"),
+        ] {
+            assert_eq!(chord(platform, &ZoomOut), format!("{primary}--"));
+            assert_eq!(chord(platform, &ActualSize), format!("{primary}-0"));
+            assert_eq!(chord(platform, &NewFile), format!("{primary}-n"));
+            assert_eq!(chord(platform, &OpenFile), format!("{primary}-shift-o"));
+        }
+    }
+
+    #[test]
+    fn hiding_and_minimising_are_bound_on_macos_only() {
+        let bound = |platform, action: &dyn Action| {
+            bindings_for(platform)
+                .iter()
+                .any(|binding| binding.action().name() == action.name())
+        };
+        for action in [&Hide as &dyn Action, &HideOthers, &Minimize] {
+            assert!(bound(ShortcutPlatform::Mac, action));
+            assert!(!bound(ShortcutPlatform::Other, action));
+        }
     }
 
     #[test]
