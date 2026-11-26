@@ -495,3 +495,81 @@ fn split_drag_reset_and_cancelled_close_keep_topology_and_retained_views(cx: &mu
         original
     );
 }
+
+#[gpui::test]
+fn settings_is_a_regular_tab_beside_the_documents(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let a = fx
+        .view
+        .read_with(cx, |view, _| view.active_document().expect("a"));
+    let c = open_doc(&fx, cx, "c.md");
+
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+    assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        None
+    );
+
+    // The settings tab cycles with the document tabs.
+    fx.view
+        .update_in(cx, |view, window, cx| view.previous_tab(window, cx));
+    settle(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(c)
+    );
+    fx.view
+        .update_in(cx, |view, window, cx| view.next_tab(window, cx));
+    settle(cx);
+    assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+
+    // Closing the active tab closes settings and reveals its neighbour.
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    settle(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(c)
+    );
+    fx.view.read_with(cx, |view, _| {
+        assert_eq!(view.pane_tabs(0), Some(&[a, c][..]));
+    });
+
+    // Activating a document hides but keeps the settings tab; reopening
+    // through the shortcut path reactivates the same tab.
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.activate_in_pane(0, a, window, cx)
+    });
+    settle(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.settings_open()));
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+    assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+    fx.view.read_with(cx, |view, _| {
+        assert_eq!(view.pane_tabs(0), Some(&[a, c][..]));
+    });
+
+    // The tab's own close control works too: the settings tab is the last
+    // one ([a.md, c.md, Settings]), so closing it activates c.md.
+    cx.update(|window, cx| {
+        window.click(
+            (gpui::ElementId::from(("tab-close", 0usize)), "2".to_owned()),
+            cx,
+        )
+    });
+    settle(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(c)
+    );
+}

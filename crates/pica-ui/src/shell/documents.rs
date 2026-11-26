@@ -369,8 +369,30 @@ impl WorkbenchView {
         }
         open.active_pane = pane;
         self.retarget(window, cx);
-        if self.active_editor().is_none() && self.active_pdf().is_none() {
+        if self.active_editor().is_none() && self.active_pdf().is_none() && !self.settings_open() {
             window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    /// Activates the settings tab in one pane, opening it there when needed.
+    pub(crate) fn activate_settings_in_pane(
+        &mut self,
+        pane: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if pane >= open.panes.len() {
+            return;
+        }
+        if open.panes[pane].all_tabs.contains(super::PaneTab::Settings) {
+            open.active_pane = pane;
+            open.panes[pane].all_tabs.activate(super::PaneTab::Settings);
+            self.retarget(window, cx);
+        } else {
+            self.open_settings(window, cx);
         }
     }
 
@@ -384,9 +406,14 @@ impl WorkbenchView {
         let Some(tab) = open.active().all_tabs.active() else {
             return;
         };
+        // The settings draft is a single window-level tab; splitting it would
+        // only show the same form twice.
+        if tab == super::PaneTab::Settings {
+            return;
+        }
         let pdf_path = match tab {
             super::PaneTab::Pdf(id) => open.pdf_path(id, cx),
-            super::PaneTab::Document(_) => None,
+            super::PaneTab::Document(_) | super::PaneTab::Settings => None,
         };
         if open.panes.len() >= 2 {
             let next = (open.active_pane + 1) % open.panes.len();
@@ -405,6 +432,8 @@ impl WorkbenchView {
                 Some(path) => self.open_pdf_in_pane(pane, &path, None, window, cx),
                 None => Ok(()),
             },
+            // Returned above; the settings tab is never split.
+            super::PaneTab::Settings => return,
         };
         if let Err(error) = &result {
             if let Some(open) = self.open.as_mut() {
@@ -438,13 +467,16 @@ impl WorkbenchView {
     }
 
     /// Points the panels, the find bar and the status bar at the active tab
-    /// and focuses its editor.
-    fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// and focuses its editor, PDF view or settings page.
+    pub(super) fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.retarget_panels(cx);
         if let Some(editor) = self.active_editor() {
             window.focus(&editor.read(cx).focus().clone(), cx);
         } else if let Some(pdf) = self.active_pdf() {
             window.focus(&pdf.read(cx).focus().clone(), cx);
+        } else if self.settings_open() {
+            let settings = self.settings.clone();
+            settings.update(cx, |settings, cx| settings.focus(window, cx));
         }
     }
 
@@ -686,6 +718,7 @@ impl WorkbenchView {
         match open.active().all_tabs.active() {
             Some(super::PaneTab::Document(doc)) => self.close_tab(doc, window, cx),
             Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
+            Some(super::PaneTab::Settings) => self.close_settings(window, cx),
             None => {}
         }
     }
@@ -777,6 +810,11 @@ impl WorkbenchView {
             return;
         }
         let removed = open.panes.remove(pane);
+        if removed.all_tabs.contains(super::PaneTab::Settings) {
+            self.settings_manager.update(cx, |manager, cx| {
+                manager.cancel_preview(cx);
+            });
+        }
         open.active_pane = if open.active_pane > pane {
             open.active_pane - 1
         } else {

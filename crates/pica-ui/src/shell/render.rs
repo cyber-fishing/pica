@@ -25,7 +25,7 @@ impl Render for WorkbenchView {
         self.poll_recovery_errors(cx);
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
-        let body = if self.settings_open && self.open.is_none() {
+        let body = if self.settings_standalone && self.open.is_none() {
             self.settings.clone().into_any_element()
         } else {
             match &self.open {
@@ -478,7 +478,7 @@ impl WorkbenchView {
 
     fn main_column(&self, open: &Open, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let pane_reset = cx.weak_entity();
-        let editor_group = h_resizable("editor-panes")
+        h_resizable("editor-panes")
             .with_state(&open.pane_resize)
             .children((0..open.panes.len()).map(|pane| {
                 resizable_panel()
@@ -487,28 +487,7 @@ impl WorkbenchView {
             }))
             .on_double_click(move |_, _, cx| {
                 let _ = pane_reset.update(cx, |this, cx| this.reset_pane_sizes(cx));
-            });
-        h_resizable("editor-and-settings")
-            .child(
-                resizable_panel()
-                    .size_range(px(240.0)..Pixels::MAX)
-                    .child(editor_group),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(theme.shell.sidebar_width * 2.0))
-                    .size_range(px(240.0)..Pixels::MAX)
-                    .fixed()
-                    .flex_none()
-                    .visible(self.settings_open)
-                    .child(
-                        div()
-                            .size_full()
-                            .border_l_1()
-                            .border_color(theme.shell.border)
-                            .child(self.settings.clone()),
-                    ),
-            )
+            })
             .into_any_element()
     }
 
@@ -544,6 +523,9 @@ impl WorkbenchView {
                             .unwrap_or_default(),
                         false,
                     ),
+                    super::PaneTab::Settings => {
+                        (crate::i18n::tr("settings.title").to_string(), false)
+                    }
                 };
                 (tab, name, dirty)
             })
@@ -600,6 +582,7 @@ impl WorkbenchView {
                             super::PaneTab::Pdf(id) => {
                                 this.close_pdf_in_pane(pane_index, id, window, cx);
                             }
+                            super::PaneTab::Settings => this.close_settings(window, cx),
                         })),
                 );
                 div()
@@ -638,10 +621,15 @@ impl WorkbenchView {
                             ))
                             .cursor(CursorStyle::PointingHand)
                             .aria_label(name.clone())
-                            .children(
-                                matches!(tab, super::PaneTab::Pdf(_))
-                                    .then(|| Icon::File.element().size(shell.ui_font_size)),
-                            )
+                            .children(match tab {
+                                super::PaneTab::Pdf(_) => {
+                                    Some(Icon::File.element().size(shell.ui_font_size))
+                                }
+                                super::PaneTab::Settings => {
+                                    Some(Icon::Settings.element().size(shell.ui_font_size))
+                                }
+                                super::PaneTab::Document(_) => None,
+                            })
                             .child(div().min_w_0().truncate().child(name.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| match tab {
                                 super::PaneTab::Document(doc) => {
@@ -654,6 +642,9 @@ impl WorkbenchView {
                                         let _ = this
                                             .open_pdf_in_pane(pane_index, &path, None, window, cx);
                                     }
+                                }
+                                super::PaneTab::Settings => {
+                                    this.activate_settings_in_pane(pane_index, window, cx);
                                 }
                             })),
                     ))
@@ -688,6 +679,7 @@ impl WorkbenchView {
                 let icon = match tab {
                     super::PaneTab::Document(_) => Icon::FileText,
                     super::PaneTab::Pdf(_) => Icon::File,
+                    super::PaneTab::Settings => Icon::Settings,
                 };
                 menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
                     let _ = owner.update(cx, |this, cx| match tab {
@@ -699,6 +691,9 @@ impl WorkbenchView {
                             if let Some(path) = path {
                                 let _ = this.open_pdf_in_pane(pane_index, &path, None, window, cx);
                             }
+                        }
+                        super::PaneTab::Settings => {
+                            this.activate_settings_in_pane(pane_index, window, cx);
                         }
                     });
                 });
@@ -754,6 +749,10 @@ impl WorkbenchView {
                 Some(pdf) => div().size_full().child(pdf.clone()).into_any_element(),
                 None => empty_pane(theme),
             },
+            Some(super::PaneTab::Settings) => div()
+                .size_full()
+                .child(self.settings.clone())
+                .into_any_element(),
             None => empty_pane(theme),
         };
         div()

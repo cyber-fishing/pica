@@ -81,6 +81,8 @@ pub(crate) struct PdfId(u64);
 pub(crate) enum PaneTab {
     Document(DocumentId),
     Pdf(PdfId),
+    /// The window's settings draft, a regular tab in one editor pane.
+    Settings,
 }
 
 /// The tabs, editors and subscriptions owned by one horizontal editor pane.
@@ -233,7 +235,8 @@ pub struct WorkbenchView {
     pub(crate) open: Option<Open>,
     pub(crate) settings_manager: Entity<SettingsManager>,
     pub(crate) settings: Entity<SettingsPanel>,
-    pub(crate) settings_open: bool,
+    /// Full-window settings while no folder is open and no tab strip exists.
+    pub(crate) settings_standalone: bool,
     /// Global persisted sidebar layout, independent of editor split ratios.
     pub(crate) layout: LayoutSettings,
     pub(crate) sidebar_resize: Entity<ResizableState>,
@@ -311,7 +314,7 @@ impl WorkbenchView {
             open: None,
             settings_manager,
             settings,
-            settings_open: false,
+            settings_standalone: false,
             layout,
             sidebar_resize,
             error: load_notice,
@@ -445,19 +448,44 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    /// Opens this window's settings draft and focuses its first field.
+    /// Opens the settings draft as a regular tab in the active pane, or as
+    /// the whole window body while no folder is open. Reopening an existing
+    /// settings tab activates it without discarding the draft.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = true;
-        self.settings
-            .update(cx, |settings, cx| settings.reload(window, cx));
-        self.settings
-            .update(cx, |settings, cx| settings.focus(window, cx));
+        let newly_opened = match &mut self.open {
+            Some(open) => {
+                if let Some(index) = open
+                    .panes
+                    .iter()
+                    .position(|pane| pane.all_tabs.contains(PaneTab::Settings))
+                {
+                    open.active_pane = index;
+                    open.panes[index].all_tabs.activate(PaneTab::Settings);
+                    false
+                } else {
+                    open.active_mut().all_tabs.open(PaneTab::Settings);
+                    true
+                }
+            }
+            None => !std::mem::replace(&mut self.settings_standalone, true),
+        };
+        if newly_opened {
+            self.settings
+                .update(cx, |settings, cx| settings.reload(window, cx));
+        }
+        self.retarget(window, cx);
         cx.notify();
     }
 
-    /// Closes the settings page without changing the committed settings.
+    /// Closes the settings tab without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        self.settings_standalone = false;
+        if let Some(open) = self.open.as_mut() {
+            for pane in &mut open.panes {
+                pane.all_tabs.close(PaneTab::Settings);
+            }
+            open.active_mut().sync_markdown_active();
+        }
         self.settings_manager.update(cx, |manager, cx| {
             manager.cancel_preview(cx);
         });
@@ -587,11 +615,11 @@ impl WorkbenchView {
     }
 
     /// Gives focus a home again after the focused element left the window:
-    /// the settings page while it is open, otherwise the active editor,
+    /// the settings tab while it is active, otherwise the active editor,
     /// otherwise the workbench. Keys and workbench actions (the question
     /// before quitting among them) then reach this view again.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open {
+        if self.settings_open() {
             self.settings
                 .update(cx, |settings, cx| settings.focus(window, cx));
         } else {
@@ -642,10 +670,15 @@ impl WorkbenchView {
         })
     }
 
-    /// Whether the settings page is visible.
+    /// Whether the settings page is visible: the active tab of the active
+    /// pane, or the whole window body while no folder is open.
     #[must_use]
     pub fn settings_open(&self) -> bool {
-        self.settings_open
+        self.settings_standalone
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.active().all_tabs.active() == Some(PaneTab::Settings))
     }
 
     /// The workspace model, while a folder is open.
