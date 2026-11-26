@@ -11,6 +11,7 @@ mod embedded;
 mod error;
 mod file_link;
 mod files;
+mod fuzzy;
 mod import;
 mod index;
 mod path;
@@ -29,6 +30,7 @@ mod watch;
 pub use asset::{AssetError, AssetStore, StoredAsset, is_importable_image_path};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
+pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};
 pub use import::{ImportOutcome, ImportPlan, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use path::WorkspacePath;
@@ -40,7 +42,8 @@ pub use rename::{ReferenceUpdate, RenameReferences};
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use search::{SearchHit, SearchQuery, SearchResults};
 pub use session::{
-    DocumentId, EntryKind, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig, WorkspaceSession,
+    DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,
+    WorkspaceSession,
 };
 pub use snapshot::WorkspaceSnapshot;
 pub use watch::FileWatchUpdate;

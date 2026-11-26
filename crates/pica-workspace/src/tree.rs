@@ -113,6 +113,31 @@ pub(crate) fn list_dir(
 /// Symbolic links to directories are not descended; symbolic links to files
 /// inside the workspace are included. Unreadable entries are skipped.
 pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
+    files_of_kind(root, config, is_markdown_name, |kind| {
+        kind == EntryKind::Markdown
+    })
+}
+
+/// Every Markdown and PDF file the tree lists, sorted by path: the files a
+/// click in the tree opens.
+pub(crate) fn openable_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
+    files_of_kind(
+        root,
+        config,
+        |name| is_markdown_name(name) || is_pdf_name(name),
+        |kind| matches!(kind, EntryKind::Markdown | EntryKind::Pdf),
+    )
+}
+
+/// The listed files whose name passes `name_ok` and whose kind passes
+/// `wanted`. The name test runs first, so entries that cannot qualify (every
+/// symbolic link among them) never reach the file system.
+fn files_of_kind(
+    root: &Path,
+    config: &WorkspaceConfig,
+    name_ok: impl Fn(&str) -> bool,
+    wanted: impl Fn(EntryKind) -> bool,
+) -> Vec<WorkspacePath> {
     let visibility = Arc::new(Visibility::new(root, config));
     let mut files: Vec<WorkspacePath> = walker(root, visibility)
         .build()
@@ -120,10 +145,7 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
         .filter(|entry| entry.depth() > 0)
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?;
-            if !is_markdown_name(name) {
-                return None;
-            }
-            if classify(root, entry.path(), entry.file_type()?, name)? != EntryKind::Markdown {
+            if !name_ok(name) || !wanted(classify(root, entry.path(), entry.file_type()?, name)?) {
                 return None;
             }
             let relative = entry.path().strip_prefix(root).ok()?;

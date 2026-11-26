@@ -89,6 +89,9 @@ menu:
   new_file:
     en: "New File"
     zh-CN: "新建文件"
+  go_to_file:
+    en: "Go to File…"
+    zh-CN: "转到文件…"
   open_file:
     en: "Open File…"
     zh-CN: "打开文件…"
@@ -1094,3 +1097,14 @@ editor_drop:
   skipped:
     en: "%{name} is not a file inside the workspace; skipped."
     zh-CN: "%{name} 不是工作区内的文件，已跳过。"
+
+quick_open:
+  title:
+    en: "Go to file"
+    zh-CN: "转到文件"
+  placeholder:
+    en: "Type to find a file by name or path"
+    zh-CN: "输入文件名或路径以查找文件"
+  empty:
+    en: "No matching files"
+    zh-CN: "没有匹配的文件"

@@ -8,8 +8,8 @@ use super::{WorkbenchView, app_state, quit};
 use crate::components::{self, ToastKind};
 use crate::i18n;
 use crate::keymap::{
-    About, ActualSize, ClearRecents, Hide, HideOthers, Minimize, NewFile, OpenFile, OpenRecent,
-    ShowAll, ZoomIn, ZoomOut, ZoomWindow,
+    About, ActivateLastTab, ActivateTab, ActualSize, ClearRecents, GoToFile, Hide, HideOthers,
+    Minimize, NewFile, OpenFile, OpenRecent, ShowAll, ZoomIn, ZoomOut, ZoomWindow,
 };
 use crate::settings::SettingsManager;
 
@@ -28,6 +28,18 @@ pub fn install_app_actions(cx: &mut App) {
         cx.defer(move |cx| {
             run_in_workbench(cx, move |view, window, cx| {
                 view.open_place(&path, window, cx);
+            });
+        });
+    });
+    workbench_command::<GoToFile>(cx, |view, window, cx| view.show_quick_open(window, cx));
+    workbench_command::<ActivateLastTab>(cx, |view, window, cx| {
+        view.activate_tab_at(None, window, cx);
+    });
+    cx.on_action(|action: &ActivateTab, cx| {
+        let index = action.index;
+        cx.defer(move |cx| {
+            run_in_workbench(cx, move |view, window, cx| {
+                view.activate_tab_at(Some(index), window, cx);
             });
         });
     });

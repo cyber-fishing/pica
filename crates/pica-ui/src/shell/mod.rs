@@ -11,6 +11,7 @@ mod launch;
 mod links;
 mod menu_commands;
 mod position;
+mod quick_open;
 mod quit;
 mod recovery;
 mod render;
@@ -20,6 +21,7 @@ mod split_zones;
 mod status;
 mod tab_bar;
 mod tab_menu;
+mod tab_numbers;
 mod tab_ops;
 mod tabs;
 pub(crate) mod widgets;
@@ -313,6 +315,8 @@ pub struct WorkbenchView {
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
+    /// The quick-open palette while it is showing.
+    pub(crate) quick_open: quick_open::QuickOpenHost,
     _activation: Subscription,
     _appearance: Subscription,
     _settings_events: Subscription,
@@ -388,6 +392,7 @@ impl WorkbenchView {
             recovery_drafts: Vec::new(),
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
+            quick_open: quick_open::QuickOpenHost::default(),
             _activation: activation,
             _appearance: appearance,
             _settings_events: settings_events,

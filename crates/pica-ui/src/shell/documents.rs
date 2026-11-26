@@ -41,6 +41,9 @@ impl WorkbenchView {
         } else {
             self.open_file(path, selection, window, cx).map(Some)
         };
+        if outcome.is_ok() {
+            self.note_opened(path);
+        }
         if let Err(error) = outcome {
             self.report_cannot_open(path, &error, cx);
         }

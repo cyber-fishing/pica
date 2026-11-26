@@ -6,6 +6,7 @@
 //! the library's input are not reachable from here (invariant 6).
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, EventEmitter,
@@ -13,7 +14,7 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::input::{
-    Escape, Input, InputEvent, InputState, NumberInput as ComponentNumber, Paste,
+    Escape, Input, InputEvent, InputState, MoveDown, MoveUp, NumberInput as ComponentNumber, Paste,
 };
 
 use super::UiStrings;
@@ -62,6 +63,9 @@ fn paste_single_line(
     true
 }
 
+/// Runs when the field's owner takes the Up or Down arrow (`true`: down).
+type VerticalHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// A single-line text field with an optional label above it and an error
 /// below it. A shown error is cleared as soon as the text changes.
 pub struct TextInput {
@@ -69,6 +73,7 @@ pub struct TextInput {
     label: Option<SharedString>,
     name: Option<SharedString>,
     error: Option<SharedString>,
+    on_vertical: Option<VerticalHandler>,
     /// The text last reported, so an edit that leaves it as it was (Enter's
     /// newline stripped from a single line) is not reported as a change.
     reported: SharedString,
@@ -104,9 +109,22 @@ impl TextInput {
             label: None,
             name: None,
             error: None,
+            on_vertical: None,
             reported: SharedString::default(),
             _subscription: subscription,
         }
+    }
+
+    /// Hands the Up and Down arrows to `handler` (`true` for down) instead of
+    /// the field, which has no other line to move to: a palette moves its
+    /// selection with them.
+    #[must_use]
+    pub fn on_vertical_arrow(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_vertical = Some(Rc::new(handler));
+        self
     }
 
     /// Sets the label drawn above the field, which is also its accessible
@@ -265,7 +283,7 @@ impl Render for TextInput {
         // composition. Otherwise the library hands the key on once it has
         // nothing of its own to dismiss, and that is the field's cancel.
         let composing = self.state.clone();
-        let control = div()
+        let mut control = div()
             .capture_action(move |_: &Escape, window, cx| {
                 composing.update(cx, |state, cx| {
                     if state.marked_text_range(window, cx).is_some() {
@@ -274,9 +292,33 @@ impl Render for TextInput {
                     }
                 });
             })
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(TextInputEvent::Cancelled)))
-            .child(input)
-            .into_any_element();
+            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(TextInputEvent::Cancelled)));
+        if let Some(handler) = self.on_vertical.clone() {
+            // During an input-method composition the arrows belong to the
+            // candidate window, so the owner never sees them (invariant 7).
+            let (up, up_state) = (Rc::clone(&handler), self.state.clone());
+            let down_state = self.state.clone();
+            control = control
+                .capture_action(move |_: &MoveUp, window, cx| {
+                    let composing = up_state.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    });
+                    if !composing {
+                        up(false, window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+                .capture_action(move |_: &MoveDown, window, cx| {
+                    let composing = down_state.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    });
+                    if !composing {
+                        handler(true, window, cx);
+                        cx.stop_propagation();
+                    }
+                });
+        }
+        let control = control.child(input).into_any_element();
         field(self.label.clone(), self.error.clone(), control, cx)
     }
 }

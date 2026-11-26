@@ -99,6 +99,7 @@ impl Render for WorkbenchView {
             // rescales `rem` to size its own controls.
             .text_size(px(theme.shell.ui_font_size_inherited))
             .child(body)
+            .children(self.quick_open.view().cloned())
     }
 }
 

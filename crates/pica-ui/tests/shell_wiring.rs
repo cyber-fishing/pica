@@ -406,7 +406,7 @@ fn no_chord_is_claimed_twice() {
             pica_ui::keymap::ShortcutPlatform::Mac => OperatingSystem::Mac,
             pica_ui::keymap::ShortcutPlatform::Other => OperatingSystem::Linux,
         };
-        let claimed: Vec<(String, bool, bool)> = pica_ui::keymap::all_bindings_for(platform)
+        let claimed: Vec<(String, bool, bool, bool)> = pica_ui::keymap::all_bindings_for(platform)
             .iter()
             .map(|binding| {
                 let chord: Vec<String> = binding
@@ -418,34 +418,37 @@ fn no_chord_is_claimed_twice() {
                     chord.join(" "),
                     binding.predicate().is_none(),
                     format!("{:?}", binding.predicate()).contains("PicaPdf"),
+                    format!("{:?}", binding.predicate()).contains("PicaQuickOpen"),
                 )
             })
             .collect();
-        // Only the zoom chords may be rebound, and only in the PDF key
-        // context, where the deeper context wins (see `shell_menus.rs`).
+        // Only the zoom chords and the tab chord for the last tab (fit page in
+        // a PDF) may be rebound in the PDF key context, and the palette owns
+        // its selection chords inside its own context; the deeper context
+        // wins (see `shell_menus.rs`).
         let primary = if platform == pica_ui::keymap::ShortcutPlatform::Mac {
             "cmd"
         } else {
             "ctrl"
         };
-        let zoom_chords: Vec<String> = ["=", "+", "-", "0"]
+        let zoom_chords: Vec<String> = ["=", "+", "-", "0", "9"]
             .iter()
             .map(|key| format!("{primary}-{key}"))
             .collect();
-        let competing: Vec<&(String, bool, bool)> = claimed
+        let competing: Vec<&(String, bool, bool, bool)> = claimed
             .iter()
-            .filter(|(chord, _, pdf)| !(*pdf && zoom_chords.contains(chord)))
+            .filter(|(chord, _, pdf, palette)| !(*pdf && zoom_chords.contains(chord)) && !*palette)
             .collect();
         let mut counts: HashMap<&str, usize> = HashMap::new();
-        for (chord, _, _) in &competing {
+        for (chord, _, _, _) in &competing {
             *counts.entry(chord).or_default() += 1;
         }
         let clashes: Vec<&str> = competing
             .iter()
-            .filter(|(chord, global, _)| {
+            .filter(|(chord, global, _, _)| {
                 *global && counts.get(chord.as_str()).copied().unwrap_or(0) > 1
             })
-            .map(|(chord, _, _)| chord.as_str())
+            .map(|(chord, _, _, _)| chord.as_str())
             .collect();
         assert!(
             clashes.is_empty(),
