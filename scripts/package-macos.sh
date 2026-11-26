@@ -25,6 +25,7 @@ rm -rf "${app}" "${staging}" "${image}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp target/release/pica-desktop "${app}/Contents/MacOS/pica-desktop"
 cp target/release/pica "${app}/Contents/MacOS/pica"
+cp docs/assets/pica.icns "${app}/Contents/Resources/pica.icns"
 
 cat > "${app}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,6 +36,7 @@ cat > "${app}/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Pica</string>
   <key>CFBundleIdentifier</key><string>io.github.shihuaidexianyu.pica</string>
   <key>CFBundleExecutable</key><string>pica-desktop</string>
+  <key>CFBundleIconFile</key><string>pica</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>
