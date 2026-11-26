@@ -15,7 +15,11 @@ pub(super) fn tab_context_menu(
     move |_, cx| {
         let (others, right, has_path) = owner
             .read_with(cx, |this, cx| {
-                let strip = this.open.as_ref().map(|open| &open.panes[pane].all_tabs);
+                let strip = this
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.panes.get(pane))
+                    .map(|pane| &pane.all_tabs);
                 (
                     strip.is_some_and(|strip| !strip.others(tab).is_empty()),
                     strip.is_some_and(|strip| !strip.right_of(tab).is_empty()),
@@ -86,7 +90,8 @@ fn bulk_item(
             let tabs = this
                 .open
                 .as_ref()
-                .map(|open| targets(&open.panes[pane].all_tabs))
+                .and_then(|open| open.panes.get(pane))
+                .map(|pane| targets(&pane.all_tabs))
                 .unwrap_or_default();
             this.close_pane_tabs(pane, tabs, window, cx);
         });

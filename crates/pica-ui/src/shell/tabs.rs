@@ -112,24 +112,32 @@ impl<T: Copy + PartialEq> TabStrip<T> {
     /// changed; `false` when `tab` is not open, `before` is not open, or the
     /// tab would stay where it is.
     pub fn move_before(&mut self, tab: T, before: Option<T>) -> bool {
-        let Some(from) = self.tabs.iter().position(|&t| t == tab) else {
+        let Some((from, at)) = self.move_plan(tab, before) else {
             return false;
         };
+        self.tabs.remove(from);
+        self.tabs.insert(at, tab);
+        true
+    }
+
+    /// Whether [`move_before`](Self::move_before) would change the order.
+    #[must_use]
+    pub fn would_move(&self, tab: T, before: Option<T>) -> bool {
+        self.move_plan(tab, before).is_some()
+    }
+
+    /// The tab's current index and the index it would be re-inserted at.
+    fn move_plan(&self, tab: T, before: Option<T>) -> Option<(usize, usize)> {
+        let from = self.tabs.iter().position(|&t| t == tab)?;
         let target = match before {
-            Some(before) if before == tab => return false,
-            Some(before) => match self.tabs.iter().position(|&t| t == before) {
-                Some(index) => index,
-                None => return false,
-            },
+            Some(before) if before == tab => return None,
+            Some(before) => self.tabs.iter().position(|&t| t == before)?,
             None => self.tabs.len(),
         };
         if target == from + 1 {
-            return false;
+            return None;
         }
-        self.tabs.remove(from);
-        let at = if target > from { target - 1 } else { target };
-        self.tabs.insert(at, tab);
-        true
+        Some((from, if target > from { target - 1 } else { target }))
     }
 
     /// Opens `tab` right before `before` (or at the end) and activates it.
@@ -289,6 +297,17 @@ mod tests {
         assert!(!tabs.move_before(9, Some(1)), "unknown tab");
         assert!(!tabs.move_before(1, Some(9)), "unknown anchor");
         assert_eq!(tabs.tabs(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn would_move_matches_move_before() {
+        let tabs = strip(&[1, 2, 3]);
+        for tab in [1, 2, 3, 9] {
+            for before in [None, Some(1), Some(2), Some(3), Some(9)] {
+                let mut copy = tabs.clone();
+                assert_eq!(tabs.would_move(tab, before), copy.move_before(tab, before));
+            }
+        }
     }
 
     #[test]

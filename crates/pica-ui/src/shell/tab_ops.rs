@@ -86,7 +86,9 @@ impl WorkbenchView {
     }
 
     /// Closes `tabs` of one pane in order. Each tab with unsaved edits asks
-    /// first; cancelling (or a failed save) stops the rest of the batch.
+    /// first; cancelling (or a failed save) stops the rest of the batch. The
+    /// pane is followed by identity, so a pane closing meanwhile ends the
+    /// batch instead of redirecting it.
     pub(crate) fn close_pane_tabs(
         &mut self,
         pane: usize,
@@ -94,33 +96,54 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(pane_id) = self
+            .open
+            .as_ref()
+            .and_then(|open| open.panes.get(pane))
+            .map(|pane| pane.id)
+        else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             for tab in tabs {
-                let Ok(question) = this.update_in(cx, |this, window, cx| {
+                let Ok(step) = this.update_in(cx, |this, window, cx| {
+                    let open = this.open.as_ref()?;
+                    let pane = open.pane_index(pane_id)?;
+                    if !open.panes[pane].all_tabs.contains(tab) {
+                        return Some(None);
+                    }
                     let doc = match tab {
                         PaneTab::Document(doc) => doc,
                         PaneTab::Pdf(_) | PaneTab::Settings => {
                             this.close_pane_tab(pane, tab, window, cx);
-                            return None;
+                            return Some(None);
                         }
                     };
                     let Some(name) = this.unsaved_name(pane, doc, cx) else {
                         this.close_pane_tab(pane, tab, window, cx);
-                        return None;
+                        return Some(None);
                     };
                     if let Some(open) = this.open.as_mut() {
                         open.active_pane = pane;
                     }
-                    Some((doc, ask_save_changes(&name, window, cx)))
+                    Some(Some((doc, ask_save_changes(&name, window, cx))))
                 }) else {
                     return;
                 };
-                let Some((doc, answer)) = question else {
+                let Some(step) = step else {
+                    return;
+                };
+                let Some((doc, answer)) = step else {
                     continue;
                 };
                 let choice = SaveChoice::from_answer(answer.await);
                 let proceed = this
                     .update_in(cx, |this, window, cx| {
+                        let Some(pane) =
+                            this.open.as_ref().and_then(|open| open.pane_index(pane_id))
+                        else {
+                            return false;
+                        };
                         let go = match choice {
                             SaveChoice::Save => this.save(doc, window, cx),
                             SaveChoice::Discard => true,
@@ -202,7 +225,7 @@ impl WorkbenchView {
             cx.notify();
             return;
         }
-        if let Err(error) = self.attach_tab(to, tab, before, window, cx) {
+        if let Err(error) = self.attach_tab(from, to, tab, before, window, cx) {
             self.report(
                 crate::i18n::text(
                     "tabs.cannot_move",
@@ -221,9 +244,11 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    /// Shows `tab` in pane `to`, creating its view there when needed.
+    /// Shows `tab` in pane `to`, creating its view there when needed. A PDF
+    /// view moves as it is, so its page and zoom survive.
     fn attach_tab(
         &mut self,
+        from: usize,
         to: usize,
         tab: PaneTab,
         before: Option<PaneTab>,
@@ -232,9 +257,16 @@ impl WorkbenchView {
     ) -> Result<(), super::ShellError> {
         match tab {
             PaneTab::Document(doc) => self.attach_editor_in(to, doc, window, cx)?,
-            PaneTab::Pdf(_) => {
-                if let Some(path) = self.tab_path(tab, cx) {
-                    self.open_pdf_in_pane(to, &path, None, window, cx)?;
+            PaneTab::Pdf(id) => {
+                if let Some(open) = self.open.as_mut() {
+                    let moved = open.panes[from].pdfs.remove(&id);
+                    let events = open.panes[from].pdf_events.remove(&id);
+                    if let (Some(pdf), Some(events)) = (moved, events)
+                        && !open.panes[to].pdfs.contains_key(&id)
+                    {
+                        open.panes[to].pdfs.insert(id, pdf);
+                        open.panes[to].pdf_events.insert(id, events);
+                    }
                 }
             }
             PaneTab::Settings => {}
@@ -256,7 +288,11 @@ impl WorkbenchView {
     ) {
         match tab {
             PaneTab::Document(doc) => self.close_tab_in_pane_now(from, doc, window, cx),
-            PaneTab::Pdf(id) => self.close_pdf_in_pane(from, id, window, cx),
+            PaneTab::Pdf(id) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.panes[from].close_pdf(id);
+                }
+            }
             PaneTab::Settings => {
                 if let Some(open) = self.open.as_mut() {
                     let pane = &mut open.panes[from];

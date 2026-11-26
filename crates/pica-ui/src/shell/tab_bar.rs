@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::tab_menu::tab_context_menu;
+use super::tabs::TabStrip;
 use super::widgets::dirty_dot;
 use super::{Open, PaneTab, WorkbenchView};
 use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
@@ -71,7 +72,9 @@ impl WorkbenchView {
         let tabs: Vec<AnyElement> = entries
             .iter()
             .enumerate()
-            .map(|(index, entry)| self.tab_item(entry, index, active, pane_index, theme, cx))
+            .map(|(index, entry)| {
+                self.tab_item(entry, index, &pane.all_tabs, pane_index, theme, cx)
+            })
             .collect();
         div()
             .id(("tab-strip", pane_index))
@@ -93,7 +96,7 @@ impl WorkbenchView {
                     .overflow_x_scroll()
                     .track_scroll(&pane.tab_scroll)
                     .children(tabs)
-                    .child(self.tab_end_drop(pane_index, theme, cx)),
+                    .child(self.tab_end_drop(pane.all_tabs.clone(), pane_index, theme, cx)),
             )
             .child(self.pane_controls(&entries, open.panes.len(), pane_index, cx))
     }
@@ -132,14 +135,15 @@ impl WorkbenchView {
         &self,
         entry: &TabEntry,
         index: usize,
-        active: Option<PaneTab>,
+        strip: &TabStrip<PaneTab>,
         pane_index: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let strip = strip.clone();
         let shell = theme.shell;
         let tab = entry.tab;
-        let is_active = active == Some(tab);
+        let is_active = strip.active() == Some(tab);
         let drop_group = SharedString::from(format!("tab-drop-{pane_index}-{index}"));
         let dragged = DraggedTab {
             pane: pane_index,
@@ -177,11 +181,7 @@ impl WorkbenchView {
                 let label = dragged.label.clone();
                 cx.new(|_| TabGhost { label })
             })
-            .can_drop(move |value, _, _| {
-                value
-                    .downcast_ref::<DraggedTab>()
-                    .is_some_and(|dragged| dragged.pane != pane_index || dragged.tab != tab)
-            })
+            .can_drop(drop_changes_strip(strip.clone(), pane_index, Some(tab)))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.move_tab(dragged.pane, dragged.tab, pane_index, Some(tab), window, cx);
             }))
@@ -305,6 +305,7 @@ impl WorkbenchView {
     /// The empty strip after the last tab; dropping a tab here moves it last.
     fn tab_end_drop(
         &self,
+        strip: TabStrip<PaneTab>,
         pane_index: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -317,6 +318,7 @@ impl WorkbenchView {
             .flex_1()
             .min_w(px(theme.shell.panel_padding * 2.0))
             .h_full()
+            .can_drop(drop_changes_strip(strip, pane_index, None))
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                 this.move_tab(dragged.pane, dragged.tab, pane_index, None, window, cx);
             }))
@@ -402,8 +404,20 @@ impl WorkbenchView {
             PaneTab::Document(doc) => self.activate_in_pane(pane, doc, window, cx),
             PaneTab::Pdf(id) => {
                 let path = self.open.as_ref().and_then(|open| open.pdf_path(id, cx));
-                if let Some(path) = path {
-                    let _ = self.open_pdf_in_pane(pane, &path, None, window, cx);
+                if let Some(path) = path
+                    && let Err(error) = self.open_pdf_in_pane(pane, &path, None, window, cx)
+                {
+                    self.report(
+                        crate::i18n::text(
+                            "documents.cannot_open",
+                            &[
+                                ("path".to_owned(), path.to_string()),
+                                ("error".to_owned(), error.to_string()),
+                            ],
+                            &format!("Cannot open {path}: {error}"),
+                        ),
+                        cx,
+                    );
                 }
             }
             PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
@@ -423,4 +437,19 @@ fn drop_marker(group: SharedString, theme: &Theme) -> impl IntoElement + use<> {
         .bg(theme.shell.accent)
         .invisible()
         .group_drag_over::<DraggedTab>(group, |style| style.visible())
+}
+
+/// A drop predicate that accepts a dragged tab only when dropping it before
+/// `before` (or last) in `pane_index` changes something: another pane always
+/// does, the same pane only when the order would change.
+fn drop_changes_strip(
+    strip: TabStrip<PaneTab>,
+    pane_index: usize,
+    before: Option<PaneTab>,
+) -> impl Fn(&dyn std::any::Any, &mut Window, &mut gpui::App) -> bool + 'static {
+    move |value, _, _| {
+        value.downcast_ref::<DraggedTab>().is_some_and(|dragged| {
+            dragged.pane != pane_index || strip.would_move(dragged.tab, before)
+        })
+    }
 }

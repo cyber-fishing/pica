@@ -24,6 +24,7 @@ pub(crate) mod widgets;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
@@ -101,6 +102,8 @@ pub(crate) enum PaneTab {
 
 /// The tabs, editors and subscriptions owned by one horizontal editor pane.
 pub(crate) struct EditorPane {
+    /// Stable identity: pane indices shift when a pane closes.
+    pub(crate) id: u64,
     /// Markdown-only projection retained for the existing public shell API.
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) all_tabs: TabStrip<PaneTab>,
@@ -116,7 +119,9 @@ pub(crate) struct EditorPane {
 
 impl EditorPane {
     fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             tabs: TabStrip::new(),
             all_tabs: TabStrip::new(),
             editors: HashMap::new(),
@@ -222,6 +227,11 @@ pub(crate) struct Open {
 }
 
 impl Open {
+    /// The current index of the pane with `id`, if it still exists.
+    pub(crate) fn pane_index(&self, id: u64) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
+    }
+
     pub(crate) fn active(&self) -> &EditorPane {
         &self.panes[self.active_pane]
     }

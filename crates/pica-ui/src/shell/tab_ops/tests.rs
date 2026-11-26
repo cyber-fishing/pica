@@ -179,3 +179,136 @@ fn close_all_asks_for_each_dirty_tab_in_order_and_cancel_stops_the_batch(cx: &mu
     assert_eq!(tabs(&view, cx, 0), vec![docs[2]], "cancel keeps the rest");
     assert!(!cx.has_pending_prompt());
 }
+
+/// A valid PDF with `pages` pages, built with a real xref table.
+fn pdf_bytes(pages: usize) -> Vec<u8> {
+    let kids = (0..pages)
+        .map(|index| format!("{} 0 R", 3 + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+    ];
+    for index in 0..pages {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 400] /Contents {} 0 R >>",
+            4 + index * 2
+        ));
+        let content = "0.1 0.2 0.8 rg 0 0 200 400 re f\n";
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ));
+    }
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    bytes
+}
+
+#[gpui::test]
+fn moving_a_pdf_tab_keeps_the_same_view_with_its_page_and_zoom(cx: &mut TestAppContext) {
+    let (dir, view, cx) = fixture(cx);
+    std::fs::write(dir.path().join("课件 🙂.pdf"), pdf_bytes(3)).expect("pdf");
+    let docs = open_all(&view, cx);
+    view.update_in(cx, |view, window, cx| view.split_right(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.open_named("课件 🙂.pdf", window, cx)
+    })
+    .expect("open pdf");
+    cx.run_until_parked();
+    let pdf = view
+        .read_with(cx, |view, _| view.active_pdf().cloned())
+        .expect("active pdf");
+    pdf.update(cx, |pdf, cx| pdf.show_page(3, cx));
+    cx.simulate_keystrokes("secondary-=");
+    cx.run_until_parked();
+    let (page, zoom) = pdf.read_with(cx, |pdf, _| (pdf.current_page(), pdf.zoom_percent()));
+    assert_eq!(page, Some(3));
+
+    let id = view
+        .read_with(cx, |view, _| {
+            view.open.as_ref().and_then(|open| {
+                open.panes[1]
+                    .all_tabs
+                    .tabs()
+                    .iter()
+                    .find_map(|tab| match tab {
+                        PaneTab::Pdf(id) => Some(*id),
+                        _ => None,
+                    })
+            })
+        })
+        .expect("pdf tab");
+    view.update_in(cx, |view, window, cx| {
+        view.move_tab(1, PaneTab::Pdf(id), 0, Some(doc_tab(docs[0])), window, cx);
+    });
+    cx.run_until_parked();
+
+    let moved = view
+        .read_with(cx, |view, _| {
+            view.open
+                .as_ref()
+                .and_then(|open| open.panes[0].pdfs.get(&id).cloned())
+        })
+        .expect("pdf in the first pane");
+    assert_eq!(moved, pdf, "the same view entity moved");
+    assert_eq!(
+        moved.read_with(cx, |pdf, _| (pdf.current_page(), pdf.zoom_percent())),
+        (page, zoom)
+    );
+    assert!(view.read_with(cx, |view, _| {
+        view.open
+            .as_ref()
+            .is_some_and(|open| !open.panes[1].pdfs.contains_key(&id))
+    }));
+}
+
+#[gpui::test]
+fn a_batch_close_follows_its_pane_when_an_earlier_pane_closes_meanwhile(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = fixture(cx);
+    let docs = open_all(&view, cx);
+    dirty(&view, cx, docs[0]);
+    view.update_in(cx, |view, window, cx| view.split_right(window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        view.move_tab(0, doc_tab(docs[0]), 1, None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(tabs(&view, cx, 1), vec![docs[2], docs[0]]);
+
+    view.update_in(cx, |view, window, cx| {
+        view.close_pane_tabs(1, vec![doc_tab(docs[0])], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    view.update_in(cx, |view, window, cx| view.close_pane(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.pane_count()), 1);
+    cx.simulate_prompt_answer(&crate::i18n::tr("documents.dont_save"));
+    cx.run_until_parked();
+    assert_eq!(
+        tabs(&view, cx, 0),
+        vec![docs[2]],
+        "closed in the pane it was asked for"
+    );
+}
