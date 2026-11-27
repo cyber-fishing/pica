@@ -40,9 +40,25 @@ CLI 既有 `--allow-remote-images` 仍是显式的低层 `AllowRemote` 选项；
 
 ## 4. MCP `doc_export`
 
+### 4.1 既有 M3 实现（issue #114 前）
+
 `doc_export` 从文档闸门读取当前内存 `Rope` 和 CST，输出路径必须在工作区真实路径沙箱内，扩展名必须与格式匹配，不得覆盖源文档或任何已有 Markdown 文档。`standalone=false` 当前明确拒绝，因为生成主题和 Mermaid 资源必须随产物保留。
 
-工具使用真实 Pandoc 探测（10 秒上限）和导出（60 秒上限）；PDF 按既定顺序探测引擎。成功响应包含路径、当前不透明 revision、输出路径、格式、主题、Pandoc 版本和字节数。它不改写源 Markdown，因此属于只读文档能力，但会按请求创建或替换非 Markdown 导出产物。
+工具使用真实 Pandoc 探测（10 秒上限）和导出（60 秒上限）；PDF 按既定顺序探测引擎。成功响应包含路径、当前不透明 revision、输出路径、格式、主题、Pandoc 版本和字节数。它不改写源 Markdown，因此旧实现将其作为只读文档能力，但会按请求创建或替换非 Markdown 导出产物。此段及 §5 的测试记录不代表 issue #114 契约已经实现或通过验收。
+
+### 4.2 issue #114 产物写权限与覆盖保护
+
+除下列写入语义外，既有格式、资源和 `standalone` 边界保持不变；完整规范见 `docs/mcp-server.zh-CN.md` §5.3。当前实现与回归范围包括：
+
+- `doc_export` 改为独立的 `ArtifactWrite`，`readOnlyHint=false`，不按普通 Read 或文档 Write 处理；新增 `overwrite=false` 与可选 `expected_output_fingerprint`，既有新建产物调用无需迁移。
+- 新建非 Markdown 产物在 `read_only`、`review_required`、`auto_apply` 下都立即导出。已有目标必须传 `overwrite=true`，否则返回带 `current_output_fingerprint` 的 `ALREADY_EXISTS`；Markdown 目标永不通过 `doc_export` 覆盖。
+- 对已有非 Markdown 目标的覆盖：`read_only` 返回 `WRITE_FORBIDDEN`；`review_required` 创建绑定源 revision 和当前输出指纹的本地人工提案；`auto_apply` 要求 `expected_output_fingerprint`，缺失返回 `INVALID_ARGUMENT`。
+- 输出指纹是已有目标精确字节的 SHA-256，以 64 个小写十六进制字符表示；提案创建或直接应用对账时不匹配返回 `DISK_CONFLICT`。即使 Agent 使用 `ALREADY_EXISTS` 返回的指纹重试，初始提案创建或直接应用仍须重新对账。
+- 导出写入同级临时文件；新建采用原子 no-clobber 发布。覆盖在发布前一刻重新验证沙箱、源/输出非别名、目标类型及精确指纹；目标在导出期间变化或消失则失败，不得覆盖。接受审阅时再次检查源 revision。
+- 输出必须位于工作区内，词法或真实路径中的 `.git` 组件始终禁止；其他隐藏或 gitignored 输出目录为 build/dist 工作流有意保留，但仍受沙箱与覆盖规则约束。已有 Markdown 按请求路径与真实路径共同识别，不能借 symlink 别名覆盖。源文档继续通过既有 listed-document 闸门。
+- 本地审阅 manifest 将导出表示为文件操作，不伪造文本 diff；Accept 继续绑定 `expected_plan_hash`，只经本地人类审阅 API，不提供 Agent 可调用的 accept RPC。
+
+上述写权限、指纹对账、临时产物与发布边界已经代码实现；§4.2 的确定性回归使用本地 synthetic Pandoc，不依赖网络或私人文件。2026-11-28 已在新构建配置下执行并通过完整 `scripts/check.sh`，包含默认与 `no-default-features` 测试、Clippy、格式、doctests 和组件边界。
 
 ## 5. 真实 Pandoc 验收
 

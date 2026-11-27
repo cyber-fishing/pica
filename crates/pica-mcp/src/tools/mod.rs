@@ -20,6 +20,8 @@ mod doc_diagnostics;
 mod doc_edit_section;
 mod doc_edit_table;
 mod doc_export;
+
+pub(crate) use doc_export::apply_export;
 mod doc_frontmatter;
 mod doc_outline;
 mod doc_read;
@@ -36,6 +38,8 @@ pub(crate) enum ToolKind {
     Read,
     /// Writes, and therefore passes through the write gate.
     Write,
+    /// May create an artifact immediately; overwriting one has its own policy.
+    ArtifactWrite,
 }
 
 /// What a tool may touch while it runs.
@@ -96,10 +100,10 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Runs `tool`, refusing a `Write` tool in `read_only` mode before its code
-/// executes, and a call whose text arguments exceed the payload limit.
-/// [`crate::policy::submit`] enforces the read-only rule again, so a tool that
-/// forgets the gate still cannot write.
+/// Runs `tool`, refusing a document `Write` tool in `read_only` mode before its
+/// code executes, and a call whose text arguments exceed the payload limit.
+/// [`crate::policy::submit`] enforces the document read-only rule again.
+/// `ArtifactWrite` performs its own target-dependent create/overwrite gate.
 pub(crate) fn run(
     tool: &dyn Tool,
     ctx: &mut ToolContext<'_>,
@@ -279,6 +283,16 @@ mod tests {
     }
 
     #[test]
+    fn artifact_export_is_not_advertised_as_read_only() {
+        let export = registry()
+            .into_iter()
+            .find(|tool| tool.name() == "doc_export")
+            .expect("doc_export registration");
+        assert_eq!(export.kind(), ToolKind::ArtifactWrite);
+        assert_eq!(describe(&*export)["annotations"]["readOnlyHint"], false);
+    }
+
+    #[test]
     fn read_only_mode_refuses_every_write_tool_before_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let mut workspace = workspace(dir.path());
@@ -313,7 +327,7 @@ mod tests {
         let mut readers = 0;
         for tool in registry()
             .iter()
-            .filter(|tool| tool.kind() == ToolKind::Read && tool.name() != "doc_export")
+            .filter(|tool| tool.kind() == ToolKind::Read)
         {
             readers += 1;
             let outcome = call(

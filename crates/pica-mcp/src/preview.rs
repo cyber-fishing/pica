@@ -77,6 +77,16 @@ impl ProposalManifest {
                 paths.push(path.as_str().to_owned());
                 ("create", 1, 1, PreviewStatus::FileOperation)
             }
+            ProposalAction::Export(action) => {
+                paths.push(action.path.as_str().to_owned());
+                paths.push(action.output_path.as_str().to_owned());
+                let status = if current == Some(action.base_revision) {
+                    PreviewStatus::Ready
+                } else {
+                    PreviewStatus::Stale { current }
+                };
+                ("export", 1, 0, status)
+            }
             ProposalAction::Rename {
                 from,
                 to,
@@ -271,6 +281,22 @@ impl ProposalReview {
                 ReviewBase::Edits(text)
             }
             ProposalAction::Create { .. } => ReviewBase::FileOperation,
+            ProposalAction::Export(action) => {
+                let id = gate.workspace.find_open(&action.path).ok_or_else(|| {
+                    unavailable("the export source is no longer open for exact capture")
+                })?;
+                let revision = gate
+                    .workspace
+                    .document(id)
+                    .ok_or_else(|| unavailable("the export source vanished during capture"))?
+                    .revision();
+                if gate.ledger.token(id, revision) != action.base_revision {
+                    return Err(unavailable(
+                        "the export source revision changed during exact capture",
+                    ));
+                }
+                ReviewBase::FileOperation
+            }
             ProposalAction::Rename { references, .. } => {
                 if let Some(plan) = references {
                     for update in plan.updates() {
@@ -336,6 +362,7 @@ fn logical_edit(proposal: &PendingAgentProposal, index: usize) -> Option<Logical
             after: content,
         }),
         ProposalAction::Create { .. } => None,
+        ProposalAction::Export(_) => None,
         ProposalAction::Rename { references, .. } => {
             let plan = references.as_ref()?;
             let mut remaining = index;
@@ -456,6 +483,21 @@ fn hash_plan(action: &ProposalAction, base: &ReviewBase) -> Result<String, ToolF
             hash.update(b"create\0");
             hash_bytes(&mut hash, path.as_str().as_bytes());
             hash_bytes(&mut hash, content.as_bytes());
+        }
+        ProposalAction::Export(action) => {
+            hash.update(b"export\0");
+            hash_bytes(&mut hash, action.path.as_str().as_bytes());
+            hash_u64(&mut hash, action.base_revision.get());
+            hash_bytes(&mut hash, action.output_path.as_str().as_bytes());
+            hash_bytes(&mut hash, action.format.as_pandoc_writer().as_bytes());
+            hash.update([match action.theme {
+                pica_export::ExportTheme::Light => 0,
+                pica_export::ExportTheme::Dark => 1,
+            }]);
+            hash.update([u8::from(action.expected_output_fingerprint.is_some())]);
+            if let Some(fingerprint) = &action.expected_output_fingerprint {
+                hash_bytes(&mut hash, fingerprint.as_bytes());
+            }
         }
         ProposalAction::Rename {
             from,

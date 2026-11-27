@@ -24,6 +24,6 @@ pub use error::ExportError;
 pub use job::{ExportJob, ExportReport, ExportStage};
 pub use pandoc::{
     CancelToken, ExportFormat, ExportRequest, PandocInfo, PandocLocator, PandocVersion, PdfEngine,
-    fallback_dirs, probe, run_export,
+    StagedExport, fallback_dirs, probe, run_export, stage_export,
 };
 pub use portable::{ASSETS_DIRECTORY, OutputLayout, ensure_free, supports_portable_directory};

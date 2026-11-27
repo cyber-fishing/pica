@@ -1,10 +1,12 @@
 //! Running an export.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+
+use tempfile::TempPath;
 
 use super::format::{ExportFormat, PdfEngine};
 use super::probe::PandocInfo;
@@ -68,31 +70,101 @@ pub struct ExportRequest<'a> {
     pub cancel: Option<&'a CancelToken>,
 }
 
-/// Removes the temporary output file unless it was moved into place.
-struct TempFile {
-    path: PathBuf,
-    keep: bool,
+/// A successful export that has been written to a temporary sibling of its
+/// target but has not been published yet.
+///
+/// Dropping this value without publishing it removes the temporary output.
+#[derive(Debug)]
+#[must_use = "dropping the staged export deletes its temporary output"]
+pub struct StagedExport {
+    temp: TempPath,
+    output: PathBuf,
 }
 
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        if !self.keep {
-            // Pandoc may never have created it.
-            let _ = std::fs::remove_file(&self.path);
-        }
+impl StagedExport {
+    /// Returns the staged byte length without publishing the output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Io`] if the temporary file cannot be inspected.
+    pub fn byte_len(&self) -> Result<u64, ExportError> {
+        std::fs::metadata(&self.temp)
+            .map(|metadata| metadata.len())
+            .map_err(|error| ExportError::io("inspecting the staged export", error))
+    }
+
+    /// Publishes the export, atomically replacing the target if it exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::Io`] if the temporary output cannot be moved to
+    /// the target. The temporary output is removed on failure.
+    pub fn publish(self) -> Result<(), ExportError> {
+        let Self { temp, output } = self;
+        temp.persist(&output).map(|_| ()).map_err(|error| {
+            ExportError::io(
+                format!("moving the result to {}", output.display()),
+                error.error,
+            )
+        })
+    }
+
+    /// Publishes the export without replacing an existing target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError::OutputExists`] if the target already exists, or
+    /// [`ExportError::Io`] if publication fails for another reason. The
+    /// temporary output is removed on failure.
+    pub fn publish_new(self) -> Result<(), ExportError> {
+        let Self { temp, output } = self;
+        temp.persist_noclobber(&output)
+            .map(|_| ())
+            .map_err(|error| {
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    ExportError::OutputExists {
+                        path: output.clone(),
+                    }
+                } else {
+                    ExportError::io(
+                        format!("moving the result to {}", output.display()),
+                        error.error,
+                    )
+                }
+            })
     }
 }
 
-/// A sibling of `output` with the same extension (pandoc picks PDF output by
-/// extension) and a name unique to this export.
-fn temp_path(output: &Path) -> PathBuf {
-    let name = output.file_name().map_or_else(
-        || "export".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+/// Creates a sibling of `output` with the same extension (pandoc picks PDF
+/// output by extension) and a name unique to this export.
+fn temp_file(output: &Path) -> Result<TempPath, ExportError> {
+    let name = output.file_name().unwrap_or_else(|| OsStr::new("export"));
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_name = format!(".pica-{}-{unique}.{name}", std::process::id());
-    output.with_file_name(temp_name)
+    let prefix = format!(".pica-{}-{unique}-", std::process::id());
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let temp = tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(name)
+        .tempfile_in(parent)
+        .map_err(|error| {
+            ExportError::io(
+                format!("creating a temporary output next to {}", output.display()),
+                error,
+            )
+        })?
+        .into_temp_path();
+    // Pandoc must create the output itself. Keeping an empty pre-created file
+    // would make a successful process that never wrote look like an empty export.
+    std::fs::remove_file(&temp).map_err(|error| {
+        ExportError::io(
+            format!("preparing a temporary output next to {}", output.display()),
+            error,
+        )
+    })?;
+    Ok(temp)
 }
 
 fn arguments(request: &ExportRequest<'_>, temp: &Path) -> Result<Vec<OsString>, ExportError> {
@@ -135,14 +207,13 @@ fn arguments(request: &ExportRequest<'_>, temp: &Path) -> Result<Vec<OsString>, 
     Ok(args)
 }
 
-/// Runs `pandoc --from=json` on the document and writes the result to
-/// `request.output`.
+/// Runs `pandoc --from=json` on the document and stages the result next to
+/// `request.output` without publishing it.
 ///
 /// Pandoc is started from an argument array (no shell). It writes to a
-/// temporary file next to the output, which replaces the output only when
-/// pandoc succeeds; after a failure, timeout or cancellation the output is
-/// untouched and no temporary file is left. `--pdf-engine` is passed for
-/// [`ExportFormat::Pdf`] only.
+/// temporary file next to the output; after a failure, timeout or cancellation
+/// the output is untouched and no temporary file is left. `--pdf-engine` is
+/// passed for [`ExportFormat::Pdf`] only.
 ///
 /// # Errors
 ///
@@ -150,19 +221,18 @@ fn arguments(request: &ExportRequest<'_>, temp: &Path) -> Result<Vec<OsString>, 
 /// anything is started), [`ExportError::Cancelled`], [`ExportError::Timeout`],
 /// [`ExportError::Failed`] with pandoc's standard error, and
 /// [`ExportError::Io`].
-pub fn run_export(pandoc: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+pub fn stage_export(
+    pandoc: &PandocInfo,
+    request: &ExportRequest<'_>,
+) -> Result<StagedExport, ExportError> {
     if request.format == ExportFormat::Pdf && request.pdf_engine.is_none() {
         return Err(ExportError::NoPdfEngine);
     }
     if request.cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(ExportError::Cancelled);
     }
-    let temp = TempFile {
-        path: temp_path(request.output),
-        keep: false,
-    };
-    let args = arguments(request, &temp.path)?;
-    let mut temp = temp;
+    let temp = temp_file(request.output)?;
+    let args = arguments(request, &temp)?;
     let captured = run(&Job {
         program: &pandoc.path,
         args: &args,
@@ -176,12 +246,33 @@ pub fn run_export(pandoc: &PandocInfo, request: &ExportRequest<'_>) -> Result<()
             stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
         });
     }
-    std::fs::rename(&temp.path, request.output).map_err(|error| {
-        ExportError::io(
-            format!("moving the result to {}", request.output.display()),
-            error,
-        )
-    })?;
-    temp.keep = true;
-    Ok(())
+    let metadata = std::fs::metadata(&temp)
+        .map_err(|error| ExportError::io("pandoc did not create its temporary output", error))?;
+    if !metadata.is_file() {
+        return Err(ExportError::io(
+            "pandoc did not create a regular temporary output",
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "temporary output is not a file",
+            ),
+        ));
+    }
+    Ok(StagedExport {
+        temp,
+        output: request.output.to_path_buf(),
+    })
+}
+
+/// Runs `pandoc --from=json` on the document and writes the result to
+/// `request.output`, atomically replacing an existing output on success.
+///
+/// See [`stage_export`] for process execution, cancellation, and temporary
+/// output handling.
+///
+/// # Errors
+///
+/// Returns any error from [`stage_export`], or [`ExportError::Io`] if the
+/// successful temporary output cannot be published.
+pub fn run_export(pandoc: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+    stage_export(pandoc, request).and_then(StagedExport::publish)
 }

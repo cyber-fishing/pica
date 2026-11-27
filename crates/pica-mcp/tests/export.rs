@@ -4,9 +4,21 @@
 
 mod common;
 
-use common::fixture;
-use pica_mcp::WriteMode;
-use serde_json::json;
+use common::{Fixture, fixture};
+use pica_mcp::{ErrorCode, McpError, PreviewStatus, ProposalId, WriteMode};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::Mutex;
 
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -124,4 +136,526 @@ fn doc_export_runs_real_pandoc_with_current_memory_and_safe_assets() {
     assert!(!f.root.join("dist").join(".pica-generated").exists());
     assert_eq!(f.read("a.md"), b"old\n", "export does not save the source");
     assert_eq!(f.text("a.md"), replacement);
+}
+
+const EXISTING_HTML: &[u8] = b"<!doctype html>\n<title>known bytes</title>\n";
+const EXISTING_DOCX: &[u8] = b"PK\x03\x04\x00\xffknown binary bytes\x00\x80";
+const EXISTING_MARKDOWN: &[u8] = b"# Existing Markdown\n";
+
+fn fingerprint(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn assert_lowercase_sha256(value: &str) {
+    assert_eq!(value.len(), 64);
+    assert!(
+        value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "not lowercase SHA-256 hex: {value}"
+    );
+}
+
+fn overwrite_args(output: &str, format: &str, expected: Option<&str>) -> Value {
+    let mut args = json!({
+        "path": "a.md",
+        "format": format,
+        "output_path": output,
+        "overwrite": true,
+    });
+    if let Some(expected) = expected {
+        args["expected_output_fingerprint"] = json!(expected);
+    }
+    args
+}
+
+fn submit_export(f: &mut Fixture, args: Value) -> ProposalId {
+    let reply = f.ok("doc_export", args);
+    assert_eq!(reply["status"], "pending_review");
+    ProposalId::new(reply["proposal_id"].as_u64().unwrap())
+}
+
+fn make_source_stale(f: &mut Fixture) {
+    let path = f.server.workspace().resolve("a.md").unwrap();
+    let id = f.server.workspace().find_open(&path).unwrap();
+    f.server
+        .workspace_mut()
+        .document_mut(id)
+        .unwrap()
+        .commit(
+            None,
+            &pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+                pica_buffer::BufferOffset::ZERO,
+                "user edit ",
+            )]),
+            None,
+            pica_buffer::Timestamp::from_millis(1),
+        )
+        .unwrap();
+}
+
+#[test]
+fn existing_html_and_binary_artifacts_report_their_exact_current_fingerprints() {
+    let mut f = fixture(
+        WriteMode::ReadOnly,
+        &[
+            ("a.md", b"# A\n"),
+            ("out.html", EXISTING_HTML),
+            ("out.docx", EXISTING_DOCX),
+        ],
+    );
+
+    for (format, output, bytes) in [
+        ("html", "out.html", EXISTING_HTML),
+        ("docx", "out.docx", EXISTING_DOCX),
+    ] {
+        let reply = f.fail(
+            "doc_export",
+            json!({"path": "a.md", "format": format, "output_path": output}),
+        );
+        assert_eq!(reply.code(), "ALREADY_EXISTS");
+        let current = reply.content["current_output_fingerprint"]
+            .as_str()
+            .unwrap();
+        assert_lowercase_sha256(current);
+        assert_eq!(current, fingerprint(bytes));
+        assert_eq!(f.read(output), bytes, "the existing artifact was modified");
+    }
+    assert_eq!(f.server.proposals().count(), 0);
+}
+
+#[test]
+fn existing_markdown_is_refused_with_overwrite_in_every_write_mode() {
+    for mode in [
+        WriteMode::ReadOnly,
+        WriteMode::ReviewRequired,
+        WriteMode::AutoApply,
+    ] {
+        let mut f = fixture(mode, &[("a.md", b"# A\n"), ("note.md", EXISTING_MARKDOWN)]);
+        let expected = fingerprint(EXISTING_MARKDOWN);
+        let reply = f.fail(
+            "doc_export",
+            overwrite_args("note.md", "markdown", Some(&expected)),
+        );
+        assert_eq!(reply.code(), "ALREADY_EXISTS", "mode {}", mode.as_str());
+        assert_eq!(f.read("note.md"), EXISTING_MARKDOWN);
+        assert_eq!(f.server.proposals().count(), 0);
+    }
+}
+
+#[test]
+fn read_only_overwrite_is_forbidden_and_preserves_the_existing_bytes() {
+    let mut f = fixture(
+        WriteMode::ReadOnly,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let expected = fingerprint(EXISTING_HTML);
+    let reply = f.fail(
+        "doc_export",
+        overwrite_args("out.html", "html", Some(&expected)),
+    );
+    assert_eq!(reply.code(), "WRITE_FORBIDDEN");
+    assert_eq!(f.read("out.html"), EXISTING_HTML);
+    assert_eq!(f.server.proposals().count(), 0);
+}
+
+#[test]
+fn review_overwrite_has_a_terminal_zero_edit_preview_and_stale_accept_is_atomic() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let id = submit_export(&mut f, overwrite_args("out.html", "html", None));
+    assert_eq!(f.read("out.html"), EXISTING_HTML);
+
+    let manifests = f.server.review_manifests();
+    assert_eq!(manifests.len(), 1);
+    let manifest = &manifests[0];
+    assert_eq!(manifest.id, id);
+    assert_eq!(manifest.kind, "export");
+    assert_eq!(manifest.paths, ["a.md", "out.html"]);
+    assert_eq!(manifest.edit_count, 0);
+    assert_eq!(manifest.status, PreviewStatus::Ready);
+    assert_lowercase_sha256(&manifest.plan_hash);
+
+    let preview = f.server.review_preview_page(id, None).unwrap();
+    assert_eq!(preview.manifest, *manifest);
+    assert!(preview.hunks.is_empty(), "export fabricated a text diff");
+    assert!(
+        preview.next_cursor.is_none(),
+        "a zero-edit export preview must be terminal"
+    );
+
+    let original = f.server.proposals().next().unwrap().clone();
+    assert_eq!(
+        f.server
+            .accept_proposal(id, "not-the-reviewed-plan-hash")
+            .unwrap_err(),
+        McpError::PlanHashMismatch(id)
+    );
+    assert_eq!(f.server.proposals().next(), Some(&original));
+    assert_eq!(f.read("out.html"), EXISTING_HTML);
+
+    make_source_stale(&mut f);
+    let McpError::Apply(failure) = f.accept(id).unwrap_err() else {
+        panic!("a stale source must reach the revision gate")
+    };
+    assert_eq!(failure.code, ErrorCode::RevisionConflict);
+    assert_eq!(f.read("out.html"), EXISTING_HTML);
+    assert_eq!(f.read("a.md"), b"# A\n", "the user edit stayed in memory");
+    assert_eq!(
+        f.server.proposals().next(),
+        Some(&original),
+        "a failed acceptance must retain the exact proposal"
+    );
+    assert!(matches!(
+        f.server.review_manifests()[0].status,
+        PreviewStatus::Stale { .. }
+    ));
+}
+
+#[test]
+fn review_accept_rechecks_the_output_fingerprint_before_starting_pandoc() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let id = submit_export(&mut f, overwrite_args("out.html", "html", None));
+    std::fs::write(f.root.join("out.html"), "changed during review").unwrap();
+
+    let McpError::Apply(failure) = f.accept(id).unwrap_err() else {
+        panic!("a changed artifact must reach the output fingerprint gate")
+    };
+    assert_eq!(failure.code, ErrorCode::DiskConflict);
+    assert_eq!(f.read("out.html"), b"changed during review");
+    assert_eq!(f.server.proposals().count(), 1);
+}
+
+#[test]
+fn review_submission_rechecks_a_supplied_output_fingerprint() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let failure = f.fail(
+        "doc_export",
+        overwrite_args("out.html", "html", Some(&"0".repeat(64))),
+    );
+    assert_eq!(failure.code(), "DISK_CONFLICT");
+    assert_eq!(f.read("out.html"), EXISTING_HTML);
+    assert_eq!(f.server.proposals().count(), 0);
+}
+
+#[cfg(unix)]
+static FAKE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(unix)]
+const FAKE_OUTPUT: &[u8] = b"synthetic pandoc artifact\n";
+
+#[cfg(unix)]
+const FAKE_PANDOC: &str = r#"if [ "${1:-}" = "--version" ]; then
+    printf '%s\n' 'pandoc 3.1.9'
+    exit 0
+fi
+out=""
+for arg in "$@"; do
+    case "$arg" in
+        --output=*) out="${arg#--output=}" ;;
+    esac
+done
+[ -n "$out" ] || exit 64
+cat > /dev/null
+case "${PICA_MCP_TEST_FAKE_ACTION:-}" in
+    replace|create)
+        printf '%s' "$PICA_MCP_TEST_FAKE_CONTENT" > "$PICA_MCP_TEST_FAKE_TARGET"
+        ;;
+    delete)
+        rm -f -- "$PICA_MCP_TEST_FAKE_TARGET"
+        ;;
+esac
+printf '%s\n' 'synthetic pandoc artifact' > "$out"
+"#;
+
+#[cfg(unix)]
+enum FakeMutation<'a> {
+    Replace(&'a Path, &'a str),
+    Delete(&'a Path),
+    Create(&'a Path, &'a str),
+}
+
+#[cfg(unix)]
+fn with_fake_pandoc<R>(mutation: Option<FakeMutation<'_>>, run: impl FnOnce() -> R) -> R {
+    let _guard = FAKE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tools = tempfile::tempdir().unwrap();
+    let fake = tools.path().join("pandoc");
+    fs::write(&fake, format!("#!/bin/sh\n{FAKE_PANDOC}")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (action, target, content) = match mutation {
+        None => (None, None, None),
+        Some(FakeMutation::Replace(target, content)) => (
+            Some(OsString::from("replace")),
+            Some(target.as_os_str().to_os_string()),
+            Some(OsString::from(content)),
+        ),
+        Some(FakeMutation::Delete(target)) => (
+            Some(OsString::from("delete")),
+            Some(target.as_os_str().to_os_string()),
+            None,
+        ),
+        Some(FakeMutation::Create(target, content)) => (
+            Some(OsString::from("create")),
+            Some(target.as_os_str().to_os_string()),
+            Some(OsString::from(content)),
+        ),
+    };
+    temp_env::with_vars(
+        [
+            ("PANDOC", Some(fake.into_os_string())),
+            ("PICA_MCP_TEST_FAKE_ACTION", action),
+            ("PICA_MCP_TEST_FAKE_TARGET", target),
+            ("PICA_MCP_TEST_FAKE_CONTENT", content),
+        ],
+        run,
+    )
+}
+
+#[cfg(unix)]
+fn assert_no_staging_files(root: &Path) {
+    for entry in fs::read_dir(root).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(
+            !name.to_string_lossy().starts_with(".pica-"),
+            "staged output was not cleaned up: {}",
+            PathBuf::from(&name).display()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn accepted_review_overwrite_exports_and_replaces_the_fingerprinted_bytes() {
+    with_fake_pandoc(None, || {
+        let mut f = fixture(
+            WriteMode::ReviewRequired,
+            &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+        );
+        let id = submit_export(&mut f, overwrite_args("out.html", "html", None));
+        assert_eq!(f.read("out.html"), EXISTING_HTML);
+        assert_eq!(
+            f.server.accept_proposal(id, "wrong-hash").unwrap_err(),
+            McpError::PlanHashMismatch(id)
+        );
+        assert_eq!(f.read("out.html"), EXISTING_HTML);
+
+        let outcome = f.accept(id).unwrap();
+        assert!(matches!(
+            outcome,
+            pica_mcp::ProposalOutcome::Exported { .. }
+        ));
+        assert_eq!(f.read("out.html"), FAKE_OUTPUT);
+        assert_eq!(f.server.proposals().count(), 0);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_apply_overwrite_requires_a_valid_current_fingerprint() {
+    with_fake_pandoc(None, || {
+        let mut f = fixture(
+            WriteMode::AutoApply,
+            &[("a.md", b"# A\n"), ("out.docx", EXISTING_DOCX)],
+        );
+        let missing = f.fail("doc_export", overwrite_args("out.docx", "docx", None));
+        assert_eq!(missing.code(), "INVALID_ARGUMENT");
+        assert_eq!(f.read("out.docx"), EXISTING_DOCX);
+
+        let uppercase = "A".repeat(64);
+        for malformed in ["abc", uppercase.as_str()] {
+            let reply = f.fail(
+                "doc_export",
+                overwrite_args("out.docx", "docx", Some(malformed)),
+            );
+            assert_eq!(reply.code(), "INVALID_ARGUMENT");
+            assert_eq!(f.read("out.docx"), EXISTING_DOCX);
+        }
+
+        let wrong = "0".repeat(64);
+        let mismatch = f.fail(
+            "doc_export",
+            overwrite_args("out.docx", "docx", Some(&wrong)),
+        );
+        assert_eq!(mismatch.code(), "DISK_CONFLICT");
+        assert_eq!(f.read("out.docx"), EXISTING_DOCX);
+
+        let expected = fingerprint(EXISTING_DOCX);
+        let reply = f.ok(
+            "doc_export",
+            overwrite_args("out.docx", "docx", Some(&expected)),
+        );
+        assert_eq!(reply["status"], "exported");
+        assert_eq!(reply["bytes"], FAKE_OUTPUT.len() as u64);
+        assert_eq!(f.read("out.docx"), FAKE_OUTPUT);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn create_new_is_immediate_in_every_mode_and_allows_hidden_and_ignored_directories() {
+    with_fake_pandoc(None, || {
+        for (mode, format, output) in [
+            (WriteMode::ReadOnly, "html", ".隐藏/导出🙂.html"),
+            (WriteMode::ReviewRequired, "docx", "ignored/审阅🙂.docx"),
+            (WriteMode::AutoApply, "html", "dist/新規🙂.html"),
+        ] {
+            let mut f = fixture(mode, &[("a.md", b"# A\n"), (".gitignore", b"ignored/\n")]);
+            let reply = f.ok(
+                "doc_export",
+                json!({"path": "a.md", "format": format, "output_path": output}),
+            );
+            assert_eq!(reply["status"], "exported", "mode {}", mode.as_str());
+            assert_eq!(reply["output_path"], output);
+            assert_eq!(f.read(output), FAKE_OUTPUT);
+            assert_eq!(
+                f.server.proposals().count(),
+                0,
+                "create-new must not enter review in {}",
+                mode.as_str()
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn replacement_during_export_is_detected_before_publication() {
+    const EXTERNAL: &str = "external replacement\n";
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let target = f.root.join("out.html");
+    with_fake_pandoc(Some(FakeMutation::Replace(&target, EXTERNAL)), || {
+        let expected = fingerprint(EXISTING_HTML);
+        let reply = f.fail(
+            "doc_export",
+            overwrite_args("out.html", "html", Some(&expected)),
+        );
+        assert_eq!(reply.code(), "DISK_CONFLICT");
+        assert_eq!(f.read("out.html"), EXTERNAL.as_bytes());
+        assert_no_staging_files(&f.root);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn deletion_during_export_is_detected_before_publication() {
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
+    );
+    let target = f.root.join("out.html");
+    with_fake_pandoc(Some(FakeMutation::Delete(&target)), || {
+        let expected = fingerprint(EXISTING_HTML);
+        let reply = f.fail(
+            "doc_export",
+            overwrite_args("out.html", "html", Some(&expected)),
+        );
+        assert_eq!(reply.code(), "DISK_CONFLICT");
+        assert!(!target.exists(), "the deleted target was republished");
+        assert_no_staging_files(&f.root);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn creation_during_create_new_export_fails_atomically_and_preserves_external_bytes() {
+    const EXTERNAL: &str = "externally created first\n";
+    let mut f = fixture(WriteMode::ReadOnly, &[("a.md", b"# A\n")]);
+    let target = f.root.join("out.docx");
+    with_fake_pandoc(Some(FakeMutation::Create(&target, EXTERNAL)), || {
+        let reply = f.fail(
+            "doc_export",
+            json!({"path": "a.md", "format": "docx", "output_path": "out.docx"}),
+        );
+        assert_eq!(reply.code(), "ALREADY_EXISTS");
+        assert_eq!(
+            reply.content["current_output_fingerprint"],
+            fingerprint(EXTERNAL.as_bytes())
+        );
+        assert_eq!(f.read("out.docx"), EXTERNAL.as_bytes());
+        assert_eq!(f.server.proposals().count(), 0);
+        assert_no_staging_files(&f.root);
+    });
+}
+
+#[test]
+fn directories_lexical_git_paths_and_lexical_source_aliases_are_rejected() {
+    let mut f = fixture(WriteMode::AutoApply, &[("a.md", b"# A\n")]);
+    std::fs::create_dir(f.root.join("directory.html")).unwrap();
+    let directory = f.fail(
+        "doc_export",
+        json!({"path": "a.md", "format": "html", "output_path": "directory.html"}),
+    );
+    assert_eq!(directory.code(), "INVALID_PATH");
+
+    for output in [".git/out.html", "nested/.git/out.html"] {
+        let reply = f.fail(
+            "doc_export",
+            json!({"path": "a.md", "format": "html", "output_path": output}),
+        );
+        assert_eq!(reply.code(), "INVALID_PATH", "output {output}");
+    }
+
+    let lexical = f.fail(
+        "doc_export",
+        json!({"path": "a.md", "format": "html", "output_path": "./a.md"}),
+    );
+    assert_eq!(lexical.code(), "INVALID_ARGUMENT");
+    assert_eq!(f.read("a.md"), b"# A\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_and_hard_link_outputs_cannot_alias_the_open_source() {
+    use std::os::unix::fs::symlink;
+
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[("a.md", b"# A\n"), ("other.md", EXISTING_MARKDOWN)],
+    );
+    symlink(f.root.join("a.md"), f.root.join("symlink.html")).unwrap();
+    fs::hard_link(f.root.join("a.md"), f.root.join("hard-link.html")).unwrap();
+    let expected = fingerprint(b"# A\n");
+    for output in ["symlink.html", "hard-link.html"] {
+        let reply = f.fail(
+            "doc_export",
+            overwrite_args(output, "html", Some(&expected)),
+        );
+        assert_eq!(reply.code(), "INVALID_ARGUMENT", "output {output}");
+    }
+    assert_eq!(f.read("a.md"), b"# A\n");
+
+    symlink(f.root.join("other.md"), f.root.join("markdown-alias.html")).unwrap();
+    let markdown = f.fail(
+        "doc_export",
+        overwrite_args(
+            "markdown-alias.html",
+            "html",
+            Some(&fingerprint(EXISTING_MARKDOWN)),
+        ),
+    );
+    assert_eq!(markdown.code(), "ALREADY_EXISTS");
+    assert_eq!(f.read("other.md"), EXISTING_MARKDOWN);
+
+    std::fs::create_dir(f.root.join(".git")).unwrap();
+    symlink(f.root.join(".git"), f.root.join("git-link")).unwrap();
+    let git = f.fail(
+        "doc_export",
+        json!({"path": "a.md", "format": "html", "output_path": "git-link/out.html"}),
+    );
+    assert_eq!(git.code(), "INVALID_PATH");
+    assert!(!f.root.join(".git/out.html").exists());
 }

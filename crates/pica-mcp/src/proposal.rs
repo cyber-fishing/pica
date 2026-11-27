@@ -1,6 +1,7 @@
 //! Pending agent proposals: write requests held for human review (docs §6.1).
 
 use pica_buffer::{Rope, TextEdit};
+use pica_export::{ExportFormat, ExportTheme};
 use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
@@ -25,6 +26,23 @@ impl ProposalId {
     }
 }
 
+/// An artifact export and the output state it is allowed to replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportAction {
+    /// The source Markdown document.
+    pub path: WorkspacePath,
+    /// The source revision whose in-memory CST and Rope are exported.
+    pub base_revision: RevisionToken,
+    /// The artifact destination inside the workspace.
+    pub output_path: WorkspacePath,
+    /// The requested output format.
+    pub format: ExportFormat,
+    /// The generated resource theme.
+    pub theme: ExportTheme,
+    /// SHA-256 of the exact existing output bytes, or `None` for create-new.
+    pub expected_output_fingerprint: Option<String>,
+}
+
 /// What an accepted proposal will do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProposalAction {
@@ -45,6 +63,8 @@ pub enum ProposalAction {
         /// The file content.
         content: String,
     },
+    /// Export one source revision, replacing only the fingerprinted artifact.
+    Export(ExportAction),
     /// Move a Markdown file.
     Rename {
         /// The current path.
@@ -61,6 +81,7 @@ impl ProposalAction {
     pub(crate) fn touches(&self, path: &WorkspacePath) -> bool {
         match self {
             Self::Edits { path: target, .. } | Self::Create { path: target, .. } => target == path,
+            Self::Export(action) => action.path == *path || action.output_path == *path,
             Self::Rename {
                 from,
                 to,
@@ -162,6 +183,23 @@ pub enum ProposalOutcome {
         /// The new file.
         path: WorkspacePath,
     },
+    /// The artifact was exported and published.
+    Exported {
+        /// The source document.
+        path: WorkspacePath,
+        /// The exported source revision.
+        revision: RevisionToken,
+        /// The published artifact.
+        output_path: WorkspacePath,
+        /// The artifact format.
+        format: ExportFormat,
+        /// The generated resource theme.
+        theme: ExportTheme,
+        /// The probed Pandoc version.
+        pandoc_version: String,
+        /// Published byte length.
+        bytes: u64,
+    },
     /// The file was moved.
     Renamed {
         /// The old path.
@@ -225,6 +263,27 @@ impl ProposalOutcome {
                 value
             }
             Self::Created { path } => json!({ "status": "applied", "path": path.as_str() }),
+            Self::Exported {
+                path,
+                revision,
+                output_path,
+                format,
+                theme,
+                pandoc_version,
+                bytes,
+            } => json!({
+                "status": "exported",
+                "path": path.as_str(),
+                "revision": revision.get(),
+                "output_path": output_path.as_str(),
+                "format": format.as_pandoc_writer(),
+                "theme": match theme {
+                    ExportTheme::Light => "light",
+                    ExportTheme::Dark => "dark",
+                },
+                "pandoc_version": pandoc_version,
+                "bytes": bytes,
+            }),
             Self::Renamed { from, to, updates } => {
                 let mut value =
                     json!({ "status": "applied", "from": from.as_str(), "to": to.as_str() });

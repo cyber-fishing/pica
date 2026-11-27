@@ -12,4 +12,4 @@ mod run;
 pub use format::{ExportFormat, PdfEngine};
 pub use locate::{PandocLocator, fallback_dirs};
 pub use probe::{PandocInfo, PandocVersion, probe};
-pub use run::{CancelToken, ExportRequest, run_export};
+pub use run::{CancelToken, ExportRequest, StagedExport, run_export, stage_export};

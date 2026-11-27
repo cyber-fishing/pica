@@ -36,7 +36,9 @@ fn root_listing(f: &Fixture) -> Vec<String> {
 #[test]
 fn read_only_rejects_every_write_tool() {
     let mut f = fixture(WriteMode::ReadOnly, &[("a.md", b"abc")]);
-    // The write tools are exactly the ones not annotated read-only.
+    // Non-read-only tools include doc_export's independent ArtifactWrite. Its
+    // target-dependent read_only rules are covered in export.rs; this list checks
+    // the document-write gate while the annotation assertion keeps export visible.
     let listed = f.rpc("tools/list", json!({}));
     let mut writers: Vec<&str> = listed["result"]["tools"]
         .as_array()
@@ -55,6 +57,7 @@ fn read_only_rejects_every_write_tool() {
             "doc_create",
             "doc_edit_section",
             "doc_edit_table",
+            "doc_export",
             "doc_rename",
             "doc_update_frontmatter"
         ]
