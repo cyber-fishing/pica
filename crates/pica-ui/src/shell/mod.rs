@@ -599,8 +599,9 @@ impl WorkbenchView {
             }
             open.active_mut().sync_markdown_active();
         }
+        let owner = self.settings.entity_id();
         self.settings_manager.update(cx, |manager, cx| {
-            manager.cancel_preview(cx);
+            manager.cancel_preview(owner, cx);
         });
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);

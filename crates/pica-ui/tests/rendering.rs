@@ -69,7 +69,7 @@ mod rendering {
             pica_ui::keymap::install(cx);
             set_locale("en", cx);
         });
-        let (window, _) = cx
+        let (window, workbench) = cx
             .update(|cx| {
                 components::open_window(
                     WindowOptions {
@@ -125,19 +125,29 @@ mod rendering {
                 manager.save(settings, cx).expect("disable autosave");
             });
         });
-        for (locale, load_disk_name, recovery_name) in [
+        for (locale, load_disk_name, recovery_name, settings_name) in [
             (
                 "en",
                 "load-disk-confirmation-en.png",
                 "recovery-center-en.png",
+                "settings-conflict-en.png",
             ),
             (
                 "zh-CN",
                 "load-disk-confirmation-zh-cn.png",
                 "recovery-center-zh-cn.png",
+                "settings-conflict-zh-cn.png",
             ),
         ] {
             cx.update(|cx| set_locale(locale, cx));
+            capture_settings_conflict(
+                &mut cx,
+                window,
+                &workbench,
+                locale,
+                screenshot_directory.as_deref(),
+                settings_name,
+            );
             capture_load_disk(
                 &mut cx,
                 locale,
@@ -280,6 +290,83 @@ mod rendering {
         save(screenshot_directory, filename, &image);
         assert_region_has_detail("Load Disk confirmation", &image, confirm_bounds);
         assert_danger_pixels(locale, &image, confirm_bounds);
+    }
+
+    fn capture_settings_conflict(
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+        workbench: &Entity<WorkbenchView>,
+        locale: &'static str,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_settings(window, cx);
+                let panel = workbench.settings().clone();
+                let input = panel.read(cx).font_size().clone();
+                let local = workbench
+                    .settings_manager()
+                    .read(cx)
+                    .settings()
+                    .typography
+                    .font_size
+                    + 2.0;
+                input.update(cx, |input, cx| {
+                    input.set_text(local.to_string(), window, cx);
+                });
+            });
+        })
+        .expect("edit the local settings draft");
+        cx.run_until_parked();
+        cx.update_window(window, |_, _window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                let mut committed = workbench.settings_manager().read(cx).settings().clone();
+                committed.typography.font_size += 1.0;
+                workbench.settings_manager().update(cx, |manager, cx| {
+                    manager.save(committed, cx).expect("external settings save");
+                });
+            });
+        })
+        .expect("commit a conflicting settings value");
+        cx.run_until_parked();
+        assert!(
+            workbench.read_with(cx, |workbench, app| {
+                workbench.settings().read(app).has_conflict()
+            }),
+            "{locale}: conflict state"
+        );
+        render_frames(cx, window);
+        cx.run_until_parked();
+        render_frames(cx, window);
+        let image = cx
+            .capture_screenshot(window)
+            .expect("capture localized settings conflict");
+        save(screenshot_directory, filename, &image);
+        let warning = cx
+            .update_window(window, |_, window, cx| {
+                assert!(
+                    workbench.read(cx).settings().read(cx).has_conflict(),
+                    "{locale}: rendered conflict state"
+                );
+                let warning = window.find("settings-conflict");
+                assert!(warning.visible(), "{locale}: warning is visible");
+                warning.bounds()
+            })
+            .expect("locate localized settings conflict");
+        assert_inside_window(locale, warning, 1200.0, 800.0);
+        assert_rendered(locale, &image, 1200, 800);
+        assert_region_has_detail_in_window("settings conflict", &image, warning, 1200.0);
+
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.settings().update(cx, |panel, cx| {
+                    panel.reload(window, cx);
+                });
+                workbench.close_settings(window, cx);
+            });
+        })
+        .expect("reset settings after conflict capture");
     }
 
     fn capture_recovery(
@@ -435,15 +522,19 @@ mod rendering {
     }
 
     fn assert_inside(label: &str, bounds: Bounds<Pixels>) {
+        assert_inside_window(label, bounds, NARROW_WIDTH, NARROW_HEIGHT);
+    }
+
+    fn assert_inside_window(label: &str, bounds: Bounds<Pixels>, width: f32, height: f32) {
         assert!(bounds.origin.x >= px(0.0), "{label}: negative x origin");
         assert!(bounds.origin.y >= px(0.0), "{label}: negative y origin");
         assert!(
-            bounds.origin.x + bounds.size.width <= px(NARROW_WIDTH),
-            "{label}: content exceeds the narrow window horizontally: {bounds:?}"
+            bounds.origin.x + bounds.size.width <= px(width),
+            "{label}: content exceeds the window horizontally: {bounds:?}"
         );
         assert!(
-            bounds.origin.y + bounds.size.height <= px(NARROW_HEIGHT),
-            "{label}: content exceeds the narrow window vertically: {bounds:?}"
+            bounds.origin.y + bounds.size.height <= px(height),
+            "{label}: content exceeds the window vertically: {bounds:?}"
         );
     }
 
@@ -451,7 +542,15 @@ mod rendering {
         image: &RgbaImage,
         bounds: Bounds<Pixels>,
     ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
-        let scale = image.width() as f32 / NARROW_WIDTH;
+        device_region_in_window(image, bounds, NARROW_WIDTH)
+    }
+
+    fn device_region_in_window(
+        image: &RgbaImage,
+        bounds: Bounds<Pixels>,
+        logical_width: f32,
+    ) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+        let scale = image.width() as f32 / logical_width;
         let clamp = |value: f32, limit: u32| (value.max(0.0).round() as u32).min(limit);
         let left = clamp(f32::from(bounds.origin.x) * scale, image.width());
         let top = clamp(f32::from(bounds.origin.y) * scale, image.height());
@@ -471,7 +570,16 @@ mod rendering {
     }
 
     fn assert_region_has_detail(label: &str, image: &RgbaImage, bounds: Bounds<Pixels>) {
-        let (xs, ys) = device_region(image, bounds);
+        assert_region_has_detail_in_window(label, image, bounds, NARROW_WIDTH);
+    }
+
+    fn assert_region_has_detail_in_window(
+        label: &str,
+        image: &RgbaImage,
+        bounds: Bounds<Pixels>,
+        logical_width: f32,
+    ) {
+        let (xs, ys) = device_region_in_window(image, bounds, logical_width);
         let colours: HashSet<_> = ys
             .flat_map(|y| xs.clone().map(move |x| (x, y)))
             .map(|(x, y)| {
