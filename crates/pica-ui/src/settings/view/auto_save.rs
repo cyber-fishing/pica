@@ -60,6 +60,9 @@ impl SettingsPanel {
             "settings.auto_save_description",
             "settings.auto_save_delay",
             "settings.auto_save_delay_description",
+            "settings.auto_save_off",
+            "settings.auto_save_after_delay",
+            "settings.auto_save_on_focus_change",
         ]
         .into_iter()
         .any(|key| i18n::tr(key).to_lowercase().contains(query))

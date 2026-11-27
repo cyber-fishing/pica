@@ -1,0 +1,173 @@
+//! The settings page tells the user what each category configures, when it
+//! applies and what is missing; search and About reach those texts.
+
+#![allow(
+    clippy::expect_used,
+    reason = "integration test crates do not inherit the lib test allowances"
+)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use pica_settings::SettingsStore;
+use pica_ui::settings::{BuildInfo, STATUS_PAGE_URL, SettingsSection};
+use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
+
+use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Mcp, Typography};
+
+fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        pica_ui::keymap::install(cx);
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
+        SettingsManager::install(SettingsStore::in_memory(), cx);
+    });
+    let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
+    let out = Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
+    visual.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(650.0)));
+    view.update_in(visual, |view, window, cx| view.open_settings(window, cx));
+    let panel = view.read_with(visual, |view, _| view.settings().clone());
+    (panel, visual)
+}
+
+fn sections_for(
+    panel: &Entity<SettingsPanel>,
+    cx: &mut VisualTestContext,
+    query: &str,
+) -> Vec<SettingsSection> {
+    panel.update(cx, |panel, cx| panel.set_query(query.to_owned(), cx));
+    panel.read_with(cx, |panel, _| panel.visible_sections())
+}
+
+#[gpui::test]
+fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let cases: [(&str, &[SettingsSection]); 12] = [
+        ("preferences not implemented", &[Editor, Agent, Mcp]),
+        ("issue #98", &[Editor]),
+        ("permission mode", &[Agent]),
+        ("server status", &[Mcp]),
+        ("rolls it back", &[Typography]),
+        ("ignore rules", &[Files]),
+        ("Cancel or Esc restores", &[Appearance]),
+        ("every open window", &[General]),
+        ("wrapped-line", &[Typography]),
+        ("platform", &[About]),
+        ("after delay", &[Files]),
+        (env!("CARGO_PKG_VERSION"), &[About]),
+    ];
+    for (query, expected) in cases {
+        assert_eq!(sections_for(&panel, cx, query), expected, "{query}");
+    }
+}
+
+/// Whether an element with this debug selector prefix and text is laid out.
+fn shown(cx: &mut VisualTestContext, prefix: &str, text: &str) -> bool {
+    // `debug_bounds` wants a `'static` selector; a test may leak a few strings.
+    let selector: &'static str = Box::leak(format!("{prefix}:{text}").into_boxed_str());
+    cx.debug_bounds(selector).is_some()
+}
+
+#[gpui::test]
+fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    assert!(sections_for(&panel, cx, "no setting matches this").is_empty());
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(shown(
+        cx,
+        "settings-no-results",
+        "No settings match \"no setting matches this\"."
+    ));
+    cx.update(|window, cx| window.click("settings-clear-search", cx));
+    assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.visible_sections().len()),
+        8
+    );
+}
+
+#[gpui::test]
+fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update_in(cx, |panel, window, cx| panel.focus(window, cx));
+    assert!(sections_for(&panel, cx, "no setting matches this").is_empty());
+    cx.update(|window, cx| window.render_frame(cx));
+    // Search is first in keyboard order; the clear button follows it.
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, cx| window.render_frame(cx));
+    let focused = cx.update(|window, _| {
+        window
+            .elements()
+            .iter()
+            .find(|element| element.focused() == Some(true))
+            .and_then(|element| element.label().map(str::to_owned))
+    });
+    assert_eq!(focused.as_deref(), Some("Clear search"));
+    let enter = gpui::Keystroke::parse("enter").expect("enter");
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    cx.run_until_parked();
+    assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.visible_sections().len()),
+        8
+    );
+}
+
+#[gpui::test]
+fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let expected: [(SettingsSection, Vec<String>); 8] = [
+        (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
+        (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc restores the saved theme."#.to_owned()]),
+        (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls it back. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
+        (Editor, vec![r#"Preferences not implemented yet. The editor itself works."#.to_owned()]),
+        (Files, vec![r#"Available now: auto save and the image folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The image folder is relative to the workspace root and only affects images added afterwards."#.to_owned()]),
+        (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
+        (Mcp, vec![r#"Preferences not implemented yet. The built-in MCP server itself works."#.to_owned()]),
+        (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP (Pandoc must be installed). The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),
+    ];
+    for (section, texts) in expected {
+        panel.update(cx, |panel, cx| panel.select_section(section, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+        for text in texts {
+            assert!(
+                shown(cx, "settings-guidance", &text) || shown(cx, "settings-about", &text),
+                "{section:?} shows {text:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn planned_preferences_are_a_labelled_list(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.select_section(Editor, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    for item in [
+        "Code block syntax highlighting in Live mode (issue #98)",
+        "Format Document rules (issue #100)",
+    ] {
+        assert!(shown(cx, "settings-planned-item", item), "{item}");
+    }
+}
+
+#[gpui::test]
+fn about_opens_the_status_page_through_the_url_policy(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    assert_eq!(BuildInfo::current().version, env!("CARGO_PKG_VERSION"));
+    assert!(panel.update(cx, |panel, cx| panel.open_status_page(cx)));
+    assert_eq!(cx.opened_url().as_deref(), Some(STATUS_PAGE_URL));
+}

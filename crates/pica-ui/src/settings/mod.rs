@@ -13,7 +13,7 @@ use pica_settings::{
     ZoomStep, zoomed_font_size,
 };
 
-pub use view::{SettingsPanel, SettingsPanelEvent, SettingsSection};
+pub use view::{BuildInfo, STATUS_PAGE_URL, SettingsPanel, SettingsPanelEvent, SettingsSection};
 
 use crate::components::ToastKind;
 use crate::shell::ThemeChoice;

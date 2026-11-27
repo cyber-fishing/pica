@@ -479,7 +479,7 @@ fn settings_search_filters_names_and_descriptions(cx: &mut TestAppContext) {
     );
 
     panel.update(cx, |panel, cx| {
-        panel.set_query("language used".to_owned(), cx);
+        panel.set_query("language of menus".to_owned(), cx);
     });
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections()),

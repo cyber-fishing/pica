@@ -245,9 +245,9 @@ fn discarding_on_window_close_removes_the_crash_draft(cx: &mut TestAppContext) {
     let (fx, cx) = drafted(cx);
     assert!(!cx.simulate_close(), "the window waits for the answer");
     cx.simulate_prompt_answer("Discard");
-    cx.run_until_parked();
-    // The window is gone, so the writer is reached through the store alone;
-    // dropping the workbench drained every accepted command.
+    // The discard is queued on the pica-recovery OS thread, which
+    // `run_until_parked` does not wait for; flushing does.
+    flush(&fx, cx).expect("flush cleanup");
     assert_eq!(drafts(&fx), 0);
 }
 

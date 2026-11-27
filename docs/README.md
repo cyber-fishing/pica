@@ -70,7 +70,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    记录共享 Frontmatter/AST/Backlinks 接口、完整重命名审阅计划、Mermaid/主题/本地图片资源策略，以及真实 Pandoc 全格式、PDF 和 MCP 导出验收。
 8. [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)
    记录共享 session/独立 PaneState、投影缓存、诊断波浪线、可见块/可见行虚拟化、超长行防护和 100k 行实测；首屏 `<100 ms` 仍未达到。
-9. [协作与开发指南](../CONTRIBUTING.md)
+9. [Pica 能力状态](feature-status.zh-CN.md)
+   面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
+10. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）
