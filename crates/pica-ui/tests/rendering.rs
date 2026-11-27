@@ -351,10 +351,20 @@ mod rendering {
             })
             .expect("headless workbench window");
         render_frames(&mut cx, window);
+        let export_button = cx
+            .update_window(window, |_, window, _| {
+                let button = window.find(("export-document", 0usize));
+                assert!(button.visible(), "the Markdown pane shows Export");
+                assert_eq!(button.bounds().size, size(px(32.0), px(32.0)));
+                button.bounds()
+            })
+            .expect("inspect the visible export button");
+        assert_inside_window("export toolbar button", export_button, 1200.0, 800.0);
         let light = cx
             .capture_screenshot(window)
             .expect("real offscreen rendering must be available");
         assert_rendered("light", &light, 1200, 800);
+        assert_region_has_minimum_detail("light Export glyph", &light, export_button, 1200.0, 2);
 
         cx.update(|cx| ThemeChoice::Dark.install(cx));
         render_frames(&mut cx, window);
@@ -362,6 +372,7 @@ mod rendering {
             .capture_screenshot(window)
             .expect("real offscreen rendering must be available");
         assert_rendered("dark", &dark, 1200, 800);
+        assert_region_has_minimum_detail("dark Export glyph", &dark, export_button, 1200.0, 2);
         assert_ne!(
             light.as_raw(),
             dark.as_raw(),

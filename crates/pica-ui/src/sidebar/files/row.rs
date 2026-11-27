@@ -8,7 +8,7 @@ use pica_workspace::EntryKind;
 
 use super::dnd::{DragPreview, DraggedEntry, accepting_drops, watching_hover};
 use super::keys::{KEY_CONTEXT, handle_keys};
-use super::{CreateKind, FilesPanel, TreeRow};
+use super::{CreateKind, FilesEvent, FilesPanel, TreeRow};
 use crate::components::{ContextMenuExt as _, Icon, ListRow, Menu, icon_button, test_target};
 use crate::i18n;
 use crate::shell::widgets::dirty_dot;
@@ -216,6 +216,19 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
         });
     }
     if let Some(entry) = target.and_then(|target| target.entry) {
+        if entry.is_markdown() {
+            let export_files = files.clone();
+            let export_entry = entry.clone();
+            menu = menu.separator().item_with_icon(
+                Icon::Export,
+                i18n::tr("menu.export"),
+                move |_, cx| {
+                    export_files.update(cx, |_, cx| {
+                        cx.emit(FilesEvent::ExportFile(export_entry.clone()))
+                    });
+                },
+            );
+        }
         let rename_files = files.clone();
         let rename_entry = entry.clone();
         let reveal_files = files.clone();

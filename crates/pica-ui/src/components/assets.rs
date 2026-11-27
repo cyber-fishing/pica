@@ -8,6 +8,7 @@ use gpui::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        FileOutput,
         FilePlus,
         FolderPlus,
         Pencil,

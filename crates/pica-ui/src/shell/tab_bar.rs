@@ -101,7 +101,13 @@ impl WorkbenchView {
                     .children(tabs)
                     .child(self.tab_end_drop(pane.all_tabs.clone(), pane_index, theme, cx)),
             )
-            .child(self.pane_controls(&entries, open.panes.len(), pane_index, cx))
+            .child(self.pane_controls(
+                &entries,
+                open.panes[pane_index].all_tabs.active(),
+                open.panes.len(),
+                pane_index,
+                cx,
+            ))
     }
 
     fn tab_entries(&self, open: &Open, pane_index: usize, cx: &Context<Self>) -> Vec<TabEntry> {
@@ -314,6 +320,7 @@ impl WorkbenchView {
     fn pane_controls(
         &self,
         entries: &[TabEntry],
+        active_tab: Option<PaneTab>,
         pane_count: usize,
         pane_index: usize,
         cx: &mut Context<Self>,
@@ -330,7 +337,19 @@ impl WorkbenchView {
             crate::i18n::tr("shell.tab_overflow"),
         )
         .dropdown_menu(move |_, _cx| {
-            let mut menu = Menu::new();
+            let export_owner = overflow_owner.clone();
+            let mut menu = Menu::new().item_with_icon(
+                Icon::Export,
+                crate::i18n::tr("menu.export"),
+                move |window, cx| {
+                    let _ = export_owner.update(cx, |this, cx| {
+                        this.export_pane(pane_index, window, cx);
+                    });
+                },
+            );
+            if !overflow_entries.is_empty() {
+                menu = menu.separator();
+            }
             for (tab, name) in &overflow_entries {
                 let owner = overflow_owner.clone();
                 let tab = *tab;
@@ -347,6 +366,18 @@ impl WorkbenchView {
             }
             menu
         });
+        let export = active_tab
+            .filter(|tab| matches!(tab, PaneTab::Document(_)))
+            .map(|tab| {
+                icon_button(
+                    ("export-document", pane_index),
+                    Icon::Export,
+                    crate::i18n::tr("shell.export_current"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.export_pane_tab(pane_index, tab, window, cx);
+                }))
+            });
         let mut controls = div()
             .flex()
             .flex_row()
@@ -354,6 +385,7 @@ impl WorkbenchView {
             .flex_none()
             .h_full()
             .px(px(shell.space_xs))
+            .children(export)
             .child(overflow)
             .child(
                 icon_button(

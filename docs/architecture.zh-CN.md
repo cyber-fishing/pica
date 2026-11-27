@@ -463,6 +463,8 @@ Pandoc JSON AST (经 stdin 管道直传，无需临时 .md 文件)
 pandoc --from=json --to=<target> --resource-path=<doc_dir>:<temp_assets>
 ```
 
+- **桌面入口与目标绑定**：File 菜单、每个 Markdown pane 的可见 Export 工具栏按钮（18px glyph / 32×32 target，可访问名称为“导出当前文档”）、pane 的“⋯”菜单、Markdown 标签右键菜单、Markdown 文件树右键菜单及全局快捷键都只分发同一个 `ExportDocument`，打开或聚焦同一个 Export Panel，不建立第二套导出器。标签入口先激活其 pane 中被点击的准确标签；文件树入口通过现有 workspace/document 路径打开准确文件（未保存编辑继续使用同一 `DocumentSession`），再分发动作，避免面板的 active-tab 同步改写目标。PDF、Settings 与非 Markdown 文件不显示标签/文件树导出入口或直接按钮；pane“⋯”仍可打开面板并显示既有不可用原因。入口只绑定文档，真正开始导出时才冻结文本、CST 与 revision，运行期间继续编辑不污染任务。
+- **快捷键冲突决策**：`Cmd/Ctrl+E` 已用于编辑器行内代码，不能同时作为全局导出键；导出使用无冲突的 `Cmd/Ctrl+Shift+E`，并纳入跨 Editor、PDF、文件树、Quick Open 与 Export Panel 的重复 chord 回归检查。
 - **Pandoc 不解析 Markdown**：`pica-export` 直接把 `pica-markdown` 的 CST 序列化为 Pandoc JSON AST，由 `pandoc --from=json` 负责目标格式排版与打包，确保编辑器与所有导出格式 100% 共享同一语义事实。
 - **Pica 扩展精确映射**：
   - `Frontmatter`（YAML/TOML）→ Pandoc `Meta` 元数据；

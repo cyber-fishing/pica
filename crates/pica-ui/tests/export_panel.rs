@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
-use gpui_kit::test::TestWindowExt as _;
+use gpui::{
+    AppContext as _, ElementId, Entity, Modifiers, TestAppContext, VisualTestContext, px, size,
+};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{Revision, TextEdit, Timestamp, Transaction};
 use pica_export::{
     ExportError, ExportFormat, ExportRequest, PandocEnvironment, PandocInfo, PandocStatus,
@@ -119,6 +121,8 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join(NOTE), "# 标题\n\n正文\n").expect("note");
     std::fs::write(dir.path().join(SECOND), "# 第二\n").expect("second note");
+    std::fs::write(dir.path().join("reference.pdf"), "%PDF-1.4\n%%EOF\n").expect("pdf");
+    std::fs::write(dir.path().join("plain.txt"), "not Markdown").expect("text");
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
@@ -222,6 +226,304 @@ fn run_of(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) -> Run {
 
 fn blocker(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) -> Option<Blocker> {
     panel.read_with(cx, |panel, _| panel.blocker())
+}
+
+fn output(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) -> PathBuf {
+    panel.read_with(cx, |panel, _| panel.output().to_path_buf())
+}
+
+fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui::Role::MenuItem)
+            .iter()
+            .filter_map(|item| item.label().map(str::to_owned))
+            .collect()
+    })
+}
+
+fn click_menu_item(label: &str, cx: &mut VisualTestContext) {
+    let point = cx.update(|window, _| window.find_by_label(label).bounds().center());
+    cx.simulate_click(point, Modifiers::default());
+    settle(cx);
+}
+
+fn file_row(fx: &Fixture, cx: &mut VisualTestContext, name: &str) -> usize {
+    let files = fx
+        .view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files panel");
+    files.read_with(cx, |files, _| {
+        files
+            .rows()
+            .iter()
+            .position(|row| row.entry.name == name)
+            .expect("file row is listed")
+    })
+}
+
+fn export_from_file_tree(fx: &Fixture, cx: &mut VisualTestContext, name: &str) {
+    let index = file_row(fx, cx, name);
+    cx.update(|window, cx| window.right_click(("file-row", index), cx));
+    settle(cx);
+    click_menu_item("Export…", cx);
+}
+
+fn tab_id(pane: usize, index: usize) -> (ElementId, String) {
+    (ElementId::from(("tab", pane)), index.to_string())
+}
+
+#[gpui::test]
+fn the_visible_export_button_has_a_full_toolbar_target_and_chinese_name(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    cx.update(|_, cx| {
+        pica_ui::i18n::set_locale("zh-CN", cx);
+    });
+    settle(cx);
+    let target = cx.update(|window, _| {
+        let target = window.find(("export-document", 0usize));
+        assert_eq!(target.bounds().size, size(px(32.0), px(32.0)));
+        assert_eq!(target.role(), Some(gpui::Role::Button));
+        assert_eq!(target.label(), Some("导出当前文档"));
+        assert_eq!(target.description(), Some("导出当前文档"));
+        target.bounds()
+    });
+    cx.update(|_, cx| {
+        pica_ui::i18n::set_locale("en", cx);
+    });
+    settle(cx);
+    assert_eq!(
+        cx.update(|window, _| {
+            window
+                .find(("export-document", 0usize))
+                .label()
+                .map(str::to_owned)
+        }),
+        Some("Export current document".to_owned())
+    );
+
+    // The glyph is smaller than this target; its top-left edge must still work.
+    cx.simulate_click(
+        target.origin + gpui::point(px(1.0), px(1.0)),
+        Modifiers::default(),
+    );
+    settle(cx);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("the visible button opens the export panel");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+}
+
+#[gpui::test]
+fn the_visible_button_in_an_inactive_split_exports_that_panes_document(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| view.split_right(window, cx));
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_file_named(SECOND, window, cx)
+        })
+        .expect("open second in the active right pane");
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(1)
+    );
+
+    cx.update(|window, cx| window.click(("export-document", 0usize), cx));
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(0)
+    );
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("the inactive pane's visible button opens export");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+}
+
+#[gpui::test]
+fn the_keyboard_shortcut_opens_export_without_pointer_input(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    cx.simulate_keystrokes("secondary-shift-e");
+    settle(cx);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("Cmd/Ctrl+Shift+E opens export from the editor");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+}
+
+#[gpui::test]
+fn the_pane_overflow_exports_its_current_document(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    cx.update(|window, cx| window.click(("tab-overflow", 0usize), cx));
+    settle(cx);
+    let labels = menu_labels(cx);
+    assert!(labels.iter().any(|label| label == "Export…"));
+    assert!(labels.iter().any(|label| label == NOTE));
+    click_menu_item("Export…", cx);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("overflow export opens the panel");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+}
+
+#[gpui::test]
+fn a_tab_context_export_targets_the_clicked_tab_in_an_inactive_pane(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_file_named(SECOND, window, cx)
+        })
+        .expect("open second");
+    fx.view
+        .update_in(cx, |view, window, cx| view.split_right(window, cx));
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(1)
+    );
+
+    // Pane 0 has NOTE at index 0 and SECOND active at index 1. Pane 1 is the
+    // active pane. The entry must bind NOTE, not either active-tab fallback.
+    cx.update(|window, cx| window.right_click(tab_id(0, 0), cx));
+    settle(cx);
+    assert!(menu_labels(cx).iter().any(|label| label == "Export…"));
+    click_menu_item("Export…", cx);
+
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(0)
+    );
+    assert_eq!(
+        fx.view.read_with(cx, |view, cx| {
+            let doc = view.active_document().expect("active document");
+            view.model()
+                .expect("model")
+                .read(cx)
+                .session()
+                .document_path(doc)
+                .expect("path")
+                .to_string()
+        }),
+        NOTE
+    );
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("tab export opens the panel");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+}
+
+#[gpui::test]
+fn file_tree_export_reuses_open_buffers_and_opens_the_exact_unopened_file(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let captured = edit(&fx, "文件树入口的未保存修订\n", 11, cx);
+
+    // NOTE is already open and dirty. The entry must export its in-memory
+    // revision, rather than introducing a disk-only exporter.
+    export_from_file_tree(&fx, cx, NOTE);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("file export opens the panel");
+    assert_eq!(output(&panel, cx), default_output(&fx));
+    start(&panel, cx);
+    settle(cx);
+    let Run::Succeeded(report) = run_of(&panel, cx) else {
+        panic!("the file-tree export should succeed");
+    };
+    assert_eq!(report.revision, captured);
+    assert!(
+        std::fs::read_to_string(default_output(&fx))
+            .expect("export output")
+            .contains("文件树入口的未保存修订")
+    );
+
+    // SECOND has never been opened. Its context entry opens it through the
+    // workspace and retargets the same panel to that exact document.
+    export_from_file_tree(&fx, cx, SECOND);
+    assert_eq!(
+        fx.view.read_with(cx, |view, cx| {
+            let doc = view.active_document().expect("active document");
+            view.model()
+                .expect("model")
+                .read(cx)
+                .session()
+                .document_path(doc)
+                .expect("path")
+                .to_string()
+        }),
+        SECOND
+    );
+    assert_eq!(output(&panel, cx), fx.root.join("第二 篇.html"));
+}
+
+#[gpui::test]
+fn non_markdown_file_tree_entries_have_no_export_item(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    let index = file_row(&fx, cx, "plain.txt");
+    cx.update(|window, cx| window.right_click(("file-row", index), cx));
+    settle(cx);
+    let labels = menu_labels(cx);
+    assert!(!labels.is_empty());
+    assert!(!labels.iter().any(|label| label == "Export…"));
+}
+
+#[gpui::test]
+fn pdf_and_settings_hide_the_direct_entry_but_overflow_explains_the_target(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_named("reference.pdf", window, cx)
+        })
+        .expect("open PDF");
+    settle(cx);
+    assert!(cx.update(|window, _| window.try_find(("export-document", 0usize)).is_none()));
+    cx.update(|window, cx| window.right_click(tab_id(0, 1), cx));
+    settle(cx);
+    assert!(!menu_labels(cx).iter().any(|label| label == "Export…"));
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(cx);
+
+    cx.update(|window, cx| window.click(("tab-overflow", 0usize), cx));
+    settle(cx);
+    click_menu_item("Export…", cx);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("the overflow can explain a PDF target");
+    assert_eq!(blocker(&panel, cx), Some(Blocker::Target(Unavailable::Pdf)));
+
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+    assert!(cx.update(|window, _| window.try_find(("export-document", 0usize)).is_none()));
+    cx.update(|window, cx| window.right_click(tab_id(0, 2), cx));
+    settle(cx);
+    assert!(!menu_labels(cx).iter().any(|label| label == "Export…"));
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(("tab-overflow", 0usize), cx));
+    settle(cx);
+    click_menu_item("Export…", cx);
+    assert_eq!(
+        blocker(&panel, cx),
+        Some(Blocker::Target(Unavailable::Settings))
+    );
 }
 
 #[gpui::test]

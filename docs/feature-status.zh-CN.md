@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-28，本轮合并（fix/icon-hit-target-hierarchy）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-28，本轮合并（feat/export-entry-points）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -61,6 +61,7 @@
 | --- | --- | --- |
 | CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → `pandoc --from=json`，见 `m3-acceptance.zh-CN.md`；需要本机已安装 Pandoc |
 | 桌面 Export 面板与 Pandoc 状态检查 | 已实装 | #103；本轮合并（feat/round4）。需已安装 Pandoc，通过环境变量 PANDOC / PATH 以及 `/opt/homebrew/bin`、`/usr/local/bin`、`/Library/TeX/texbin` 查找 |
+| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码 |
 | 设置页中的 Pandoc 路径 | 未实装 | 底层 `PandocLocator` 支持配置路径，设置模型尚未暴露；这是“功能存在但偏好设置为空” |
 
 ## 5. 设置
