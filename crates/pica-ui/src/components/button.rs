@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ClickEvent, ElementId, IntoElement, RenderOnce, SharedString, Window};
+use gpui::{
+    App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce, SharedString, Styled as _,
+    Window,
+};
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
@@ -52,6 +55,8 @@ pub struct Button {
     accessibility_label: Option<SharedString>,
     on_click: Option<ClickHandler>,
     menu: Option<MenuHandler>,
+    flex_fill: bool,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl Button {
@@ -71,6 +76,8 @@ impl Button {
             accessibility_label: None,
             on_click: None,
             menu: None,
+            flex_fill: false,
+            focus_handle: None,
         }
     }
 
@@ -175,6 +182,21 @@ impl Button {
         self
     }
 
+    /// Lets the button share the remaining row width and truncate its label.
+    #[must_use]
+    pub fn flex_fill(mut self) -> Self {
+        self.flex_fill = true;
+        self
+    }
+
+    /// Uses a caller-owned focus handle so a keyboard command can focus and
+    /// later restore this exact native button.
+    #[must_use]
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
+        self
+    }
+
     /// Runs `handler` on click.
     #[must_use]
     pub fn on_click(
@@ -191,6 +213,12 @@ impl RenderOnce for Button {
         let mut button = ComponentButton::new(self.id)
             .disabled(self.disabled)
             .selected(self.selected);
+        if self.flex_fill {
+            button = button.flex_1().min_w_0();
+        }
+        if let Some(focus_handle) = self.focus_handle {
+            button = button.track_focus(&focus_handle);
+        }
         if let Some(toggled) = self.toggled {
             button = button.toggled(toggled);
         }

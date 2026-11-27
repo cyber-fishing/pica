@@ -13,8 +13,8 @@ use crate::components::{
 };
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
-    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight, ToggleProjection,
-    ToggleSidebar, ToggleTheme,
+    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight,
+    ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -86,6 +86,15 @@ impl Render for WorkbenchView {
         .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
             this.toggle_sidebar(window, cx);
         }))
+        .on_action(
+            cx.listener(|this, _: &ToggleNotificationCenter, window, cx| {
+                if let Some(open) = &this.open {
+                    open.status.update(cx, |status, cx| {
+                        status.toggle_notice_center(window, cx);
+                    });
+                }
+            }),
+        )
         .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
             this.previous_tab(window, cx);
         }))
@@ -398,107 +407,109 @@ impl WorkbenchView {
                         .flex()
                         .flex_col()
                         .gap(px(shell.gap))
-                        .children(self.recovery_drafts.iter().enumerate().map(
-                            |(index, draft)| {
-                                let path = draft.path.to_string();
-                                let metadata = crate::i18n::text(
-                                    "recovery.draft_metadata",
-                                    &[
-                                        ("updated".to_owned(), draft.updated_at_ms.to_string()),
-                                        ("base_bytes".to_owned(), draft.base.len.to_string()),
-                                        ("checksum".to_owned(), format!("{:016x}", draft.base.checksum)),
-                                        ("bytes".to_owned(), draft.content.len().to_string()),
-                                    ],
-                                    "Captured (Unix ms) {updated} · base {base_bytes} bytes \
+                        .children(
+                            self.recovery_drafts
+                                .iter()
+                                .enumerate()
+                                .map(|(index, draft)| {
+                                    let path = draft.path.to_string();
+                                    let metadata = crate::i18n::text(
+                                        "recovery.draft_metadata",
+                                        &[
+                                            ("updated".to_owned(), draft.updated_at_ms.to_string()),
+                                            ("base_bytes".to_owned(), draft.base.len.to_string()),
+                                            (
+                                                "checksum".to_owned(),
+                                                format!("{:016x}", draft.base.checksum),
+                                            ),
+                                            ("bytes".to_owned(), draft.content.len().to_string()),
+                                        ],
+                                        "Captured (Unix ms) {updated} · base {base_bytes} bytes \
                                      ({checksum}) · draft {bytes} bytes",
-                                );
-                                let preview = recovery_preview(&draft.content);
-                                let preview = if preview.is_empty() {
-                                    crate::i18n::tr("recovery.empty_preview")
-                                } else {
-                                    preview.into()
-                                };
-                                div()
-                                    .id(("recovery-entry", index))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(shell.space_xs))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(px(shell.gap))
-                                            .child(test_target(
-                                                div()
-                                                    .id(("recovery-path", index))
-                                                    .flex_1()
-                                                    .min_w(px(160.0))
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .aria_label(path.clone())
-                                                    .tooltip(tooltip(path.clone()))
-                                                    .child(path),
-                                            ))
-                                            .child(
-                                                Button::new(("restore-recovery", index))
-                                                    .label(crate::i18n::tr("shell.restore"))
-                                                    .small()
-                                                    .primary()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            if let Err(error) = this
-                                                                .restore_recovery(index, window, cx)
-                                                            {
-                                                                this.report(
-                                                                    crate::i18n::text(
-                                                                        "recovery.cannot_restore",
-                                                                        &[(
-                                                                            "error".to_owned(),
-                                                                            error.to_string(),
-                                                                        )],
-                                                                        &format!(
-                                                                            "Cannot restore draft: {error}"
-                                                                        ),
-                                                                    ),
+                                    );
+                                    let preview = recovery_preview(&draft.content);
+                                    let preview = if preview.is_empty() {
+                                        crate::i18n::tr("recovery.empty_preview")
+                                    } else {
+                                        preview.into()
+                                    };
+                                    div()
+                                        .id(("recovery-entry", index))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(shell.space_xs))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(shell.gap))
+                                                .child(test_target(
+                                                    div()
+                                                        .id(("recovery-path", index))
+                                                        .flex_1()
+                                                        .min_w(px(160.0))
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .aria_label(path.clone())
+                                                        .tooltip(tooltip(path.clone()))
+                                                        .child(path),
+                                                ))
+                                                .child(
+                                                    Button::new(("restore-recovery", index))
+                                                        .label(crate::i18n::tr("shell.restore"))
+                                                        .small()
+                                                        .primary()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                if let Err(error) = this
+                                                                    .restore_recovery(
+                                                                        index, window, cx,
+                                                                    )
+                                                                {
+                                                                    this.report_recovery(
+                                                                    None,
+                                                                    "recovery.cannot_restore",
+                                                                    super::NoticeSeverity::Error,
+                                                                    error,
                                                                     cx,
                                                                 );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new(("discard-recovery", index))
-                                                    .label(crate::i18n::tr("shell.discard"))
-                                                    .small()
-                                                    .danger()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.confirm_discard_recovery(
-                                                                index, window, cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(shell.ui_font_size_small))
-                                            .text_color(theme.text_muted)
-                                            .child(metadata),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(shell.ui_font_size_small))
-                                            .text_color(theme.text_muted)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(preview),
-                                    )
-                            },
-                        )),
+                                                                }
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new(("discard-recovery", index))
+                                                        .label(crate::i18n::tr("shell.discard"))
+                                                        .small()
+                                                        .danger()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.confirm_discard_recovery(
+                                                                    index, window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(shell.ui_font_size_small))
+                                                .text_color(theme.text_muted)
+                                                .child(metadata),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(shell.ui_font_size_small))
+                                                .text_color(theme.text_muted)
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(preview),
+                                        )
+                                }),
+                        ),
                 ))
                 .into_any_element(),
         )

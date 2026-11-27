@@ -15,6 +15,7 @@ mod launch;
 mod links;
 mod menu_commands;
 mod navigation;
+mod notices;
 mod position;
 mod quick_open;
 mod quit;
@@ -66,6 +67,7 @@ pub use app_state::{
 pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
+pub use notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 pub use position::{LineColumn, line_column};
 pub use quit::install_quit;
 pub use status::{StatusBar, StatusBarEvent};
@@ -521,6 +523,8 @@ impl WorkbenchView {
                             this.show_panel(SidebarPanel::Problems, window, cx)
                         }
                         StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
+                        StatusBarEvent::OpenDocument(doc) => this.activate(*doc, window, cx),
+                        StatusBarEvent::RestoreFocus => this.restore_focus(window, cx),
                     },
                 ),
             ];

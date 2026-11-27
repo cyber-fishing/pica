@@ -70,6 +70,8 @@ actions!(
         ToggleProjection,
         /// Collapses or expands the sidebar (cmd-shift-b).
         ToggleSidebar,
+        /// Opens the notification center and focuses its actions (cmd-shift-n).
+        ToggleNotificationCenter,
         /// Activates the previous tab (cmd-shift-[).
         PreviousTab,
         /// Activates the next tab (cmd-shift-]).
@@ -186,6 +188,11 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-alt-l", "ctrl-alt-l"), InsertPdfPageLink, None),
         KeyBinding::new(p("cmd-/", "ctrl-/"), ToggleProjection, None),
         KeyBinding::new(p("cmd-shift-b", "ctrl-shift-b"), ToggleSidebar, None),
+        KeyBinding::new(
+            p("cmd-shift-n", "ctrl-shift-n"),
+            ToggleNotificationCenter,
+            None,
+        ),
         KeyBinding::new(p("cmd-shift-[", "ctrl-shift-["), PreviousTab, None),
         KeyBinding::new(p("cmd-shift-]", "ctrl-shift-]"), NextTab, None),
         KeyBinding::new(p("cmd-p", "ctrl-p"), GoToFile, None),
@@ -325,6 +332,7 @@ fn view_menu() -> Menu {
         disabled: false,
         items: vec![
             MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(tr("menu.view_notifications"), ToggleNotificationCenter),
             MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
             MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
             MenuItem::separator(),

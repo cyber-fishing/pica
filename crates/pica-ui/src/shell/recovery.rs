@@ -9,7 +9,7 @@ use pica_workspace::{
     DocumentId, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryStore, WorkspacePath,
 };
 
-use super::WorkbenchView;
+use super::{NoticeKind, NoticeSeverity, WorkbenchView};
 
 const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
 const RECOVERY_QUEUE: usize = 256;
@@ -29,6 +29,7 @@ impl RecoveryState {
 
 struct Write {
     store: RecoveryStore,
+    document: Option<DocumentId>,
     /// The document's generation counter and the generation this write was
     /// scheduled at: a newer generation means a newer write for the same path
     /// follows, so this one is skipped. `None` for the removal of a path the
@@ -45,11 +46,17 @@ enum RecoveryCommand {
     Flush(mpsc::SyncSender<()>),
 }
 
+#[derive(Debug)]
+struct RecoveryFailure {
+    document: Option<DocumentId>,
+    error: String,
+}
+
 /// One ordered, bounded queue per workbench, serviced by a dedicated thread so
 /// GPUI's test executor and foreground executor never wait on a channel.
 pub(crate) struct RecoveryWriter {
     sender: Option<mpsc::SyncSender<RecoveryCommand>>,
-    errors: Arc<std::sync::Mutex<Vec<String>>>,
+    errors: Arc<std::sync::Mutex<Vec<RecoveryFailure>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -63,11 +70,15 @@ impl RecoveryWriter {
                 while let Ok(command) = receiver.recv() {
                     match command {
                         RecoveryCommand::Write(write) => {
+                            let document = write.document;
                             if let Err(error) = write_snapshot(*write) {
                                 worker_errors
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .push(error.to_string());
+                                    .push(RecoveryFailure {
+                                        document,
+                                        error: error.to_string(),
+                                    });
                             }
                         }
                         RecoveryCommand::Flush(done) => {
@@ -100,7 +111,7 @@ impl RecoveryWriter {
             })
     }
 
-    fn take_errors(&self) -> Vec<String> {
+    fn take_errors(&self) -> Vec<RecoveryFailure> {
         std::mem::take(
             &mut *self
                 .errors
@@ -136,6 +147,35 @@ fn write_snapshot(write: Write) -> Result<(), RecoveryError> {
 }
 
 impl WorkbenchView {
+    pub(super) fn report_recovery(
+        &mut self,
+        document: Option<DocumentId>,
+        key: &'static str,
+        severity: NoticeSeverity,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = error.to_string();
+        let summary = crate::i18n::text(
+            key,
+            &[("error".to_owned(), detail.clone())],
+            &format!("Crash recovery: {detail}"),
+        )
+        .to_string();
+        if let Some(document) = document {
+            self.report_document(
+                document,
+                NoticeKind::Recovery,
+                severity,
+                summary,
+                detail,
+                cx,
+            );
+        } else {
+            self.report_global(NoticeKind::Recovery, severity, summary, cx);
+        }
+    }
+
     fn recovery_state(&mut self, document: DocumentId) -> Arc<RecoveryState> {
         self.recovery_states
             .entry(document)
@@ -157,14 +197,9 @@ impl WorkbenchView {
                 self.recovery_writer = Some(writer);
                 self.recovery = Some(store);
             }
-            Err(error) => self.report(
-                crate::i18n::text(
-                    "recovery.disabled",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Crash recovery is disabled: {error}"),
-                ),
-                cx,
-            ),
+            Err(error) => {
+                self.report_recovery(None, "recovery.disabled", NoticeSeverity::Error, error, cx)
+            }
         }
     }
 
@@ -187,7 +222,13 @@ impl WorkbenchView {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(RecoveryError::Corrupt(errors.join("; ")))
+            Err(RecoveryError::Corrupt(
+                errors
+                    .into_iter()
+                    .map(|failure| failure.error)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ))
         }
     }
 
@@ -196,13 +237,12 @@ impl WorkbenchView {
             .recovery_writer
             .as_ref()
             .map_or_else(Vec::new, |writer| writer.take_errors());
-        for error in errors {
-            self.report(
-                crate::i18n::text(
-                    "recovery.failed",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Crash recovery: {error}"),
-                ),
+        for failure in errors {
+            self.report_recovery(
+                failure.document,
+                "recovery.failed",
+                NoticeSeverity::Error,
+                failure.error,
                 cx,
             );
         }
@@ -241,6 +281,7 @@ impl WorkbenchView {
         let generation = state.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let write = Write {
             store,
+            document: Some(document),
             state: Some(state),
             generation,
             root: root.clone(),
@@ -253,12 +294,11 @@ impl WorkbenchView {
             // The previous stored draft was never cleared. Keep the in-memory
             // copy offered as well, and report persistence separately from the
             // already-successful document reload.
-            self.report(
-                crate::i18n::text(
-                    "recovery.draft_not_queued",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Crash draft not queued: {error}"),
-                ),
+            self.report_recovery(
+                Some(document),
+                "recovery.draft_not_queued",
+                NoticeSeverity::Error,
+                error,
                 cx,
             );
         }
@@ -333,12 +373,11 @@ impl WorkbenchView {
             Ok(Some(value)) => value,
             Ok(None) => return,
             Err(error) => {
-                self.report(
-                    crate::i18n::text(
-                        "recovery.draft_not_updated",
-                        &[("error".to_owned(), error.to_string())],
-                        &format!("Crash draft not updated: {error}"),
-                    ),
+                self.report_recovery(
+                    Some(document),
+                    "recovery.draft_not_updated",
+                    NoticeSeverity::Error,
+                    error,
                     cx,
                 );
                 return;
@@ -346,6 +385,7 @@ impl WorkbenchView {
         };
         let write = Write {
             store,
+            document: Some(document),
             state: Some(state),
             generation,
             root,
@@ -355,12 +395,11 @@ impl WorkbenchView {
         if let Some(writer) = &self.recovery_writer
             && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
-            self.report(
-                crate::i18n::text(
-                    "recovery.draft_not_queued",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Crash draft not queued: {error}"),
-                ),
+            self.report_recovery(
+                Some(document),
+                "recovery.draft_not_queued",
+                NoticeSeverity::Error,
+                error,
                 cx,
             );
         }
@@ -380,7 +419,18 @@ impl WorkbenchView {
         };
         let state = self.recovery_state(document);
         let generation = state.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        self.queue_removal(store, Some(state), generation, root, path, cx);
+        self.queue_removal(
+            Write {
+                store,
+                document: Some(document),
+                state: Some(state),
+                generation,
+                root,
+                path,
+                draft: None,
+            },
+            cx,
+        );
     }
 
     /// Removes the draft stored under `(root, path)`, a path no open document
@@ -399,7 +449,18 @@ impl WorkbenchView {
         };
         self.recovery_drafts
             .retain(|draft| draft.workspace != root || draft.path != path);
-        self.queue_removal(store, None, 0, root, path, cx);
+        self.queue_removal(
+            Write {
+                store,
+                document: None,
+                state: None,
+                generation: 0,
+                root,
+                path,
+                draft: None,
+            },
+            cx,
+        );
     }
 
     /// Writes the draft of `document` under its current path now, without
@@ -448,32 +509,16 @@ impl WorkbenchView {
         }
     }
 
-    fn queue_removal(
-        &mut self,
-        store: RecoveryStore,
-        state: Option<Arc<RecoveryState>>,
-        generation: u64,
-        root: std::path::PathBuf,
-        path: pica_workspace::WorkspacePath,
-        cx: &mut Context<Self>,
-    ) {
-        let write = Write {
-            store,
-            state,
-            generation,
-            root,
-            path,
-            draft: None,
-        };
+    fn queue_removal(&mut self, write: Write, cx: &mut Context<Self>) {
+        let document = write.document;
         if let Some(writer) = &self.recovery_writer
             && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
         {
-            self.report(
-                crate::i18n::text(
-                    "recovery.cleanup_not_queued",
-                    &[("error".to_owned(), error.to_string())],
-                    &format!("Crash draft cleanup was not queued: {error}"),
-                ),
+            self.report_recovery(
+                document,
+                "recovery.cleanup_not_queued",
+                NoticeSeverity::Error,
+                error,
                 cx,
             );
         }
@@ -509,22 +554,27 @@ impl WorkbenchView {
                             .filter(|draft| draft.workspace == root)
                             .collect();
                         if !report.warnings.is_empty() {
-                            this.report(
-                                format!(
-                                    "{} crash draft(s) were retained but could not be read.",
-                                    report.warnings.len()
+                            this.report_global(
+                                NoticeKind::Recovery,
+                                NoticeSeverity::Warning,
+                                crate::i18n::text(
+                                    "recovery.unreadable",
+                                    &[("count".to_owned(), report.warnings.len().to_string())],
+                                    &format!(
+                                        "{} crash draft(s) were retained but could not be read.",
+                                        report.warnings.len()
+                                    ),
                                 ),
                                 cx,
                             );
                         }
                         cx.notify();
                     }
-                    Err(error) => this.report(
-                        crate::i18n::text(
-                            "recovery.cannot_scan",
-                            &[("error".to_owned(), error.to_string())],
-                            &format!("Cannot scan crash drafts: {error}"),
-                        ),
+                    Err(error) => this.report_recovery(
+                        None,
+                        "recovery.cannot_scan",
+                        NoticeSeverity::Error,
+                        error,
                         cx,
                     ),
                 }
@@ -601,12 +651,11 @@ impl WorkbenchView {
                     return;
                 };
                 if let Err(error) = this.discard_recovery(index, cx) {
-                    this.report(
-                        crate::i18n::text(
-                            "recovery.cannot_discard",
-                            &[("error".to_owned(), error.to_string())],
-                            &format!("Cannot discard draft: {error}"),
-                        ),
+                    this.report_recovery(
+                        None,
+                        "recovery.cannot_discard",
+                        NoticeSeverity::Error,
+                        error,
                         cx,
                     );
                 }
@@ -694,6 +743,7 @@ mod tests {
         state.latest.store(2, Ordering::Relaxed);
         write_snapshot(Write {
             store: store.clone(),
+            document: Some(document),
             state: Some(Arc::clone(&state)),
             generation: 1,
             root: session.root().to_path_buf(),
@@ -704,6 +754,7 @@ mod tests {
         assert!(store.scan().expect("empty").drafts.is_empty());
         write_snapshot(Write {
             store: store.clone(),
+            document: Some(document),
             state: Some(Arc::clone(&state)),
             generation: 2,
             root: session.root().to_path_buf(),
@@ -719,6 +770,7 @@ mod tests {
         state.latest.store(3, Ordering::Relaxed);
         write_snapshot(Write {
             store: store.clone(),
+            document: Some(document),
             state: Some(Arc::clone(&state)),
             generation: 3,
             root: session.root().to_path_buf(),
@@ -760,6 +812,7 @@ mod tests {
         state.latest.store(9, Ordering::Relaxed);
         write_snapshot(Write {
             store: store.clone(),
+            document: Some(document),
             state: None,
             generation: 0,
             root: session.root().to_path_buf(),

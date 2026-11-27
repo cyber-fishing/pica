@@ -21,8 +21,8 @@ use gpui::Context;
 use pica_settings::{AutoSaveMode, FilesSettings};
 use pica_workspace::{DocumentId, WorkspaceError};
 
-use super::WorkbenchView;
 use super::disk::{Reconciled, conflict_notice, save_notice};
+use super::{NoticeKind, NoticeSeverity, WorkbenchView};
 
 /// Per-document debounce: the latest timer armed for a document is the only
 /// one allowed to fire.
@@ -329,7 +329,15 @@ impl WorkbenchView {
         let name = self.file_name(doc, cx);
         if matches!(self.reconcile(doc, cx), Reconciled::Conflict) {
             if self.mark_conflict(doc, &name, cx) {
-                self.report(conflict_notice(&name), cx);
+                let notice = conflict_notice(&name);
+                self.report_document(
+                    doc,
+                    NoticeKind::Conflict,
+                    NoticeSeverity::Warning,
+                    notice.clone(),
+                    notice,
+                    cx,
+                );
             }
             return Attempt::Kept;
         }
@@ -337,7 +345,14 @@ impl WorkbenchView {
             Ok(()) => Attempt::Done,
             Err(error) => {
                 if self.autosave.failures.is_new(doc, FailureKind::of(&error)) {
-                    self.report(save_notice(&error), cx);
+                    self.report_document(
+                        doc,
+                        NoticeKind::Save,
+                        NoticeSeverity::Error,
+                        save_notice(&error),
+                        error.to_string(),
+                        cx,
+                    );
                 }
                 Attempt::Kept
             }

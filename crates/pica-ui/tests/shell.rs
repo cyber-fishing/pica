@@ -16,7 +16,7 @@ use pica_ui::keymap::{Save, ToggleTheme};
 use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
 use pica_ui::sidebar::{CreateKind, QuickFixError, SearchRow, SidebarPanel};
-use pica_ui::{Theme, ThemeChoice, WorkbenchView};
+use pica_ui::{NoticeDraft, NoticeKind, NoticeSeverity, Theme, ThemeChoice, WorkbenchView};
 use pica_workspace::DocumentId;
 
 /// Navigation keystrokes differ between macOS and the other platforms (#37).
@@ -148,6 +148,72 @@ fn insert(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId, at: usize, 
 
 fn dirty(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> bool {
     model(fx, cx).read_with(cx, |m, _| m.document(doc).is_some_and(|d| d.is_dirty()))
+}
+
+fn save_document(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> bool {
+    fx.view
+        .update_in(cx, |view, window, cx| view.save(doc, window, cx))
+}
+
+fn make_writable(path: &std::path::Path) {
+    let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        permissions.set_mode(permissions.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions).expect("make target writable");
+}
+
+fn status(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<pica_ui::StatusBar> {
+    fx.view
+        .read_with(cx, |view, _| view.status().cloned())
+        .expect("status")
+}
+
+fn render_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.run_until_parked();
+}
+
+fn focus_by_keyboard(cx: &mut VisualTestContext, selector: &str) {
+    focus_using(cx, selector, "tab");
+}
+
+fn focus_previous_by_keyboard(cx: &mut VisualTestContext, selector: &str) {
+    focus_using(cx, selector, "shift-tab");
+}
+
+fn focus_using(cx: &mut VisualTestContext, selector: &str, key: &str) {
+    let selector = selector.to_owned();
+    let mut reachable = false;
+    for _ in 0..160 {
+        if cx.update(|window, _| window.find(selector.clone()).focused()) == Some(true) {
+            reachable = true;
+            break;
+        }
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    let focused = cx.update(|window, _| {
+        window
+            .elements()
+            .iter()
+            .find(|element| element.focused() == Some(true))
+            .and_then(|element| element.label().map(str::to_owned))
+    });
+    assert!(
+        reachable,
+        "{selector} was not keyboard reachable with {key}; focused label: {focused:?}"
+    );
+}
+
+fn press_enter(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    render_frame(cx);
 }
 
 #[gpui::test]
@@ -1105,6 +1171,277 @@ fn saving_after_an_external_change_shows_a_notice_and_keeps_both(cx: &mut TestAp
     );
     assert!(dirty(&fx, cx, doc));
     assert!(text(&fx, cx, doc).starts_with("mine "));
+}
+
+#[gpui::test]
+fn document_save_failures_survive_unrelated_success_and_stale_cleanup(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let first_name = "很长的保存失败路径-第一篇-中文🙂.md";
+    let second_name = "很长的保存失败路径-第二篇-中文🚀.md";
+    for name in [first_name, second_name] {
+        std::fs::write(fx.dir.path().join(name), format!("# {name}\r\n正文\r\n"))
+            .expect("failure fixture");
+    }
+    let files = fx
+        .view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files");
+    files.update(cx, |files, cx| files.refresh(cx));
+    cx.run_until_parked();
+    let first = open_doc(&fx, cx, first_name);
+    let second = open_doc(&fx, cx, second_name);
+    let third = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, first, 0, "未保存一🙂 ");
+    insert(&fx, cx, second, 0, "未保存二🚀 ");
+    insert(&fx, cx, third, 0, "成功保存 ");
+
+    // write_atomic explicitly rejects read-only targets, so this is a real
+    // permission failure even when the tests run as root.
+    for name in [first_name, second_name] {
+        let path = fx.dir.path().join(name);
+        let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(path, permissions).expect("make target read-only");
+    }
+    assert!(!save_document(&fx, cx, first));
+    assert!(!save_document(&fx, cx, second));
+    let status = status(&fx, cx);
+    let original = status.read_with(cx, |status, _| {
+        status
+            .notices()
+            .iter()
+            .map(|notice| {
+                (
+                    notice.document().copied(),
+                    notice.kind(),
+                    notice.generation(),
+                    notice.path().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(original.len(), 2, "{original:?}");
+    assert_eq!(original[0].0, Some(first));
+    assert_eq!(original[0].1, NoticeKind::Save);
+    assert_eq!(original[0].3.as_deref(), Some(first_name));
+    assert_eq!(original[1].0, Some(second));
+    assert_eq!(original[1].3.as_deref(), Some(second_name));
+    assert!(dirty(&fx, cx, first));
+    assert!(dirty(&fx, cx, second));
+
+    // Repeating the identical failure neither duplicates it nor makes it the
+    // latest entry. A successful write of a third document changes nothing.
+    assert!(!save_document(&fx, cx, first));
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 2);
+    assert_eq!(
+        status.read_with(cx, |status, _| {
+            status.notices().last().map(|notice| notice.generation())
+        }),
+        Some(original[1].2),
+        "de-duplication does not change arrival order"
+    );
+    assert!(save_document(&fx, cx, third));
+    assert!(!dirty(&fx, cx, third));
+    let after_third = status.read_with(cx, |status, _| {
+        status
+            .notices()
+            .iter()
+            .map(|notice| {
+                (
+                    notice.document().copied(),
+                    notice.kind(),
+                    notice.generation(),
+                    notice.path().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        after_third, original,
+        "the other two failures are untouched"
+    );
+
+    let stale = original[0].2;
+    let current = status.update(cx, |status, cx| {
+        status.show_document_notice(
+            NoticeDraft::document(
+                first,
+                NoticeKind::Save,
+                NoticeSeverity::Error,
+                first_name.to_owned(),
+                "保存失败：模拟磁盘已满 🙂".to_owned(),
+                "simulated disk full: no space left on device".to_owned(),
+            ),
+            cx,
+        )
+    });
+    assert_ne!(current, stale);
+    status.update(cx, |status, cx| {
+        status.clear_document_notice(first, NoticeKind::Save, stale, cx);
+    });
+    assert_eq!(
+        status.read_with(cx, |status, _| status
+            .notice_generation(first, NoticeKind::Save)),
+        current,
+        "a stale completion cannot clear the newer failure"
+    );
+    status.update(cx, |status, cx| {
+        status.show_document_notice(
+            NoticeDraft::document(
+                first,
+                NoticeKind::Conflict,
+                NoticeSeverity::Warning,
+                first_name.to_owned(),
+                "磁盘冲突".to_owned(),
+                "another writer changed the file".to_owned(),
+            ),
+            cx,
+        );
+    });
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 3);
+    let first_path = fx.dir.path().join(first_name);
+    make_writable(&first_path);
+    assert!(save_document(&fx, cx, first));
+    assert_eq!(
+        status.read_with(cx, |status, _| status
+            .notice_generation(first, NoticeKind::Save)),
+        0
+    );
+    assert_eq!(
+        status.read_with(cx, |status, _| status
+            .notice_generation(first, NoticeKind::Conflict)),
+        0
+    );
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 1);
+    assert_eq!(
+        status.read_with(cx, |status, _| status
+            .notice_generation(second, NoticeKind::Save)),
+        original[1].2,
+        "saving the first document clears only its own matching generations"
+    );
+
+    let path = fx.dir.path().join(second_name);
+    make_writable(&path);
+}
+
+#[gpui::test]
+fn notice_center_supports_complete_details_and_keyboard_actions(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let first = open_doc(&fx, cx, "a.md");
+    let second = open_doc(&fx, cx, "c.md");
+    let first_path = "目录🚀/非常长的中文路径/第一篇未保存笔记🙂.md";
+    let first_summary = "保存失败：模拟磁盘已满 🙂";
+    let first_detail = "simulated disk full: no space left on device\n第二行完整错误详情🚀";
+    let status = status(&fx, cx);
+    let first_generation = status.update(cx, |status, cx| {
+        status.show_document_notice(
+            NoticeDraft::document(
+                first,
+                NoticeKind::Save,
+                NoticeSeverity::Error,
+                first_path.to_owned(),
+                first_summary.to_owned(),
+                first_detail.to_owned(),
+            ),
+            cx,
+        )
+    });
+    let second_generation = status.update(cx, |status, cx| {
+        status.show_document_notice(
+            NoticeDraft::document(
+                second,
+                NoticeKind::Save,
+                NoticeSeverity::Error,
+                "c.md".to_owned(),
+                "Permission denied".to_owned(),
+                "The document remains dirty and no bytes were replaced.".to_owned(),
+            ),
+            cx,
+        )
+    });
+    render_frame(cx);
+
+    cx.simulate_keystrokes("secondary-shift-n");
+    render_frame(cx);
+    assert_eq!(
+        cx.update(|window, _| window.find("notice-center-close").focused()),
+        Some(true)
+    );
+    assert!(status.read_with(cx, |status, _| status.notice_center_open()));
+    cx.update(|window, _| {
+        assert_eq!(
+            window
+                .find(format!("notice-summary-{first_generation}"))
+                .label(),
+            Some(first_summary)
+        );
+        assert_eq!(
+            window
+                .find(format!("notice-path-{first_generation}"))
+                .label(),
+            Some(first_path)
+        );
+        assert_eq!(
+            window
+                .find(format!("notice-detail-{first_generation}"))
+                .label(),
+            Some(first_detail)
+        );
+    });
+
+    focus_by_keyboard(cx, &format!("notice-copy-{first_generation}"));
+    press_enter(cx);
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied notice");
+    assert_eq!(
+        copied,
+        format!("{first_summary}\n{first_path}\n{first_detail}")
+    );
+
+    focus_previous_by_keyboard(cx, &format!("notice-open-{first_generation}"));
+    press_enter(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(first)
+    );
+    assert!(!status.read_with(cx, |status, _| status.notice_center_open()));
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 2);
+
+    cx.simulate_keystrokes("secondary-shift-n");
+    render_frame(cx);
+    assert_eq!(
+        cx.update(|window, _| window.find("notice-center-close").focused()),
+        Some(true)
+    );
+    focus_by_keyboard(cx, &format!("notice-dismiss-{first_generation}"));
+    press_enter(cx);
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 1);
+    assert_eq!(
+        status.read_with(cx, |status, _| status.notices()[0].document().copied()),
+        Some(second)
+    );
+    assert!(status.read_with(cx, |status, _| status.notice_center_open()));
+    focus_by_keyboard(cx, "notice-center-close");
+    press_enter(cx);
+    assert!(!status.read_with(cx, |status, _| status.notice_center_open()));
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 1);
+
+    // Dismissing the final entry closes the empty center and returns focus to
+    // the editor instead of leaving a removed native button focused.
+    cx.simulate_keystrokes("secondary-shift-n");
+    render_frame(cx);
+    focus_by_keyboard(cx, &format!("notice-dismiss-{second_generation}"));
+    press_enter(cx);
+    assert!(status.read_with(cx, |status, _| status.notices().is_empty()));
+    assert!(!status.read_with(cx, |status, _| status.notice_center_open()));
+    assert!(cx.update(|window, cx| {
+        fx.view
+            .read(cx)
+            .active_editor()
+            .is_some_and(|editor| editor.read(cx).focus().is_focused(window))
+    }));
 }
 
 #[gpui::test]

@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use gpui::{Context, Window};
 use pica_workspace::{DiskState, DocumentId, RecoveryBase, RecoveryDraft, WorkspaceError};
 
-use super::{ShellError, WorkbenchView};
+use super::{NoticeKind, NoticeSeverity, ShellError, WorkbenchView};
 use crate::model::ModelEvent;
 
 #[derive(Clone, Debug)]
@@ -61,7 +61,9 @@ impl WorkbenchView {
             .update(cx, |model, _| model.session_mut().poll_file_events());
         let changed = update.changed;
         if let Some(reason) = update.degraded {
-            self.report(
+            self.report_global(
+                NoticeKind::Watch,
+                NoticeSeverity::Warning,
                 crate::i18n::text(
                     "disk.watch_degraded",
                     &[("reason".to_owned(), reason.clone())],
@@ -97,48 +99,59 @@ impl WorkbenchView {
         for pdf in pdfs {
             pdf.update(cx, |pdf, cx| pdf.refresh(cx));
         }
-        let mut notices = Vec::new();
         for doc in open.documents() {
             let name = self.file_name(doc, cx);
-            let notice = match self.reconcile(doc, cx) {
+            match self.reconcile(doc, cx) {
                 Reconciled::Unchanged => {
                     self.disk_conflicts.remove(&doc);
-                    continue;
                 }
                 Reconciled::Reloaded => {
                     self.disk_conflicts.remove(&doc);
-                    crate::i18n::text(
-                        "disk.reloaded",
-                        &[("name".to_owned(), name.clone())],
-                        &format!("{name} reloaded from disk."),
-                    )
-                    .to_string()
+                    self.report(
+                        crate::i18n::text(
+                            "disk.reloaded",
+                            &[("name".to_owned(), name.clone())],
+                            &format!("{name} reloaded from disk."),
+                        ),
+                        cx,
+                    );
                 }
                 Reconciled::Conflict => {
-                    if !self.mark_conflict(doc, &name, cx) {
-                        continue;
+                    if self.mark_conflict(doc, &name, cx) {
+                        let notice = conflict_notice(&name);
+                        self.report_document(
+                            doc,
+                            NoticeKind::Conflict,
+                            NoticeSeverity::Warning,
+                            notice.clone(),
+                            notice,
+                            cx,
+                        );
                     }
-                    conflict_notice(&name)
                 }
                 Reconciled::Failed(error) => {
                     self.disk_conflicts.remove(&doc);
-                    crate::i18n::text(
+                    let summary = crate::i18n::text(
                         "disk.cannot_compare",
                         &[
                             ("name".to_owned(), name.clone()),
-                            ("error".to_owned(), error.to_string()),
+                            ("error".to_owned(), error.clone()),
                         ],
                         &format!("{name}: cannot compare with the disk: {error}"),
                     )
-                    .to_string()
+                    .to_string();
+                    self.report_document(
+                        doc,
+                        NoticeKind::Compare,
+                        NoticeSeverity::Error,
+                        summary,
+                        error,
+                        cx,
+                    );
                 }
-            };
-            notices.push(notice);
+            }
         }
         files.update(cx, |files, cx| files.refresh(cx));
-        if !notices.is_empty() {
-            self.report(notices.join(" "), cx);
-        }
     }
 
     pub(super) fn file_name(&self, doc: DocumentId, cx: &gpui::App) -> String {
@@ -147,6 +160,31 @@ impl WorkbenchView {
             .and_then(|open| open.model.read(cx).session().document_path(doc))
             .map(|path| path.file_name().to_owned())
             .unwrap_or_default()
+    }
+
+    fn save_notice_generations(&self, doc: DocumentId, cx: &gpui::App) -> (u64, u64) {
+        self.open.as_ref().map_or((0, 0), |open| {
+            let status = open.status.read(cx);
+            (
+                status.notice_generation(doc, NoticeKind::Save),
+                status.notice_generation(doc, NoticeKind::Conflict),
+            )
+        })
+    }
+
+    fn clear_saved_notices(
+        &self,
+        doc: DocumentId,
+        generations: (u64, u64),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        open.status.update(cx, |status, cx| {
+            status.clear_document_notice(doc, NoticeKind::Save, generations.0, cx);
+            status.clear_document_notice(doc, NoticeKind::Conflict, generations.1, cx);
+        });
     }
 
     pub(super) fn mark_conflict(
@@ -225,27 +263,42 @@ impl WorkbenchView {
         let name = self.file_name(doc, cx);
         match self.reconcile(doc, cx) {
             Reconciled::Reloaded => {
-                self.report(format!("{name} reloaded from disk."), cx);
+                self.report(
+                    crate::i18n::text(
+                        "disk.reloaded",
+                        &[("name".to_owned(), name.clone())],
+                        &format!("{name} reloaded from disk."),
+                    ),
+                    cx,
+                );
                 return true;
             }
             Reconciled::Conflict => {
                 self.mark_conflict(doc, &name, cx);
-                self.report(conflict_notice(&name), cx);
+                let notice = conflict_notice(&name);
+                self.report_document(
+                    doc,
+                    NoticeKind::Conflict,
+                    NoticeSeverity::Warning,
+                    notice.clone(),
+                    notice,
+                    cx,
+                );
                 return false;
             }
             Reconciled::Unchanged | Reconciled::Failed(_) => {}
         }
         match self.write_document(doc, cx) {
-            Ok(()) => {
-                if let Some(open) = self.open.as_ref() {
-                    open.status
-                        .clone()
-                        .update(cx, |status, cx| status.clear_notice(cx));
-                }
-                true
-            }
+            Ok(()) => true,
             Err(error) => {
-                self.report(save_notice(&error), cx);
+                self.report_document(
+                    doc,
+                    NoticeKind::Save,
+                    NoticeSeverity::Error,
+                    save_notice(&error),
+                    error.to_string(),
+                    cx,
+                );
                 false
             }
         }
@@ -273,12 +326,14 @@ impl WorkbenchView {
                     path.clone(),
                 )
             });
+        let generations = self.save_notice_generations(doc, cx);
         let result = open.model.clone().update(cx, |model, cx| {
             let result = model.session_mut().save_document(doc);
             cx.notify();
             result
         });
         if result.is_ok() {
+            self.clear_saved_notices(doc, generations, cx);
             self.disk_conflicts.remove(&doc);
             self.autosave.saved(doc);
             if let Some((root, path)) = identity {
@@ -313,7 +368,7 @@ impl WorkbenchView {
         let expected = match model.read(cx).session().disk_base(doc) {
             Ok(expected) => expected,
             Err(error) => {
-                self.report_load_disk_error(&error, cx);
+                self.report_load_disk_error(doc, &error, cx);
                 return;
             }
         };
@@ -337,7 +392,7 @@ impl WorkbenchView {
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
                 if let Err(error) = this.load_disk_version_if_matches(doc, expected, window, cx) {
-                    this.report_load_disk_error(&error, cx);
+                    this.report_load_disk_error(doc, &error, cx);
                 }
             })
             .ok();
@@ -345,13 +400,25 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    fn report_load_disk_error(&mut self, error: &impl std::fmt::Display, cx: &mut Context<Self>) {
-        self.report(
-            crate::i18n::text(
-                "shell.load_disk_failed",
-                &[("error".to_owned(), error.to_string())],
-                &format!("Cannot load disk version: {error}"),
-            ),
+    fn report_load_disk_error(
+        &mut self,
+        doc: DocumentId,
+        error: &impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        let detail = error.to_string();
+        let summary = crate::i18n::text(
+            "shell.load_disk_failed",
+            &[("error".to_owned(), detail.clone())],
+            &format!("Cannot load disk version: {detail}"),
+        )
+        .to_string();
+        self.report_document(
+            doc,
+            NoticeKind::Recovery,
+            NoticeSeverity::Error,
+            summary,
+            detail,
             cx,
         );
     }
@@ -443,12 +510,19 @@ impl WorkbenchView {
             };
             this.update_in(cx, |this, _, cx| {
                 if let Err(error) = this.save_as_path(doc, &path, cx) {
-                    this.report(
-                        crate::i18n::text(
-                            "disk.not_saved",
-                            &[("error".to_owned(), error.to_string())],
-                            &format!("Not saved: {error}. Your edits are kept."),
-                        ),
+                    let detail = error.to_string();
+                    let summary = crate::i18n::text(
+                        "disk.not_saved",
+                        &[("error".to_owned(), detail.clone())],
+                        &format!("Not saved: {detail}. Your edits are kept."),
+                    )
+                    .to_string();
+                    this.report_document(
+                        doc,
+                        NoticeKind::Save,
+                        NoticeSeverity::Error,
+                        summary,
+                        detail,
                         cx,
                     );
                 }
@@ -491,11 +565,13 @@ impl WorkbenchView {
             reason: "the destination is not valid UTF-8".to_owned(),
         })?;
         let target = model.read(cx).session().resolve(raw)?;
+        let generations = self.save_notice_generations(doc, cx);
         model.update(cx, |model, cx| {
             let result = model.session_mut().save_document_as(doc, &target);
             cx.notify();
             result
         })?;
+        self.clear_saved_notices(doc, generations, cx);
         self.disk_conflicts.remove(&doc);
         // Both identities are left behind: the original keeps its bytes (and
         // so would accept a draft of the edits saved elsewhere), and a draft
@@ -546,8 +622,38 @@ impl WorkbenchView {
 
 /// The notice for a document with unsaved edits whose file changed.
 pub(super) fn conflict_notice(name: &str) -> String {
-    format!(
-        "{name} changed on disk while you have unsaved edits. Not saved: the file on disk and \
-         your edits are both kept."
+    crate::i18n::text(
+        "disk.conflict",
+        &[("name".to_owned(), name.to_owned())],
+        &format!(
+            "{name} changed on disk while you have unsaved edits. Not saved: the file on disk and \
+             your edits are both kept."
+        ),
     )
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_full_details_keep_the_complete_cjk_path_and_error() {
+        let error = WorkspaceError::Io {
+            path: "目录🚀/非常长的中文路径/笔记🙂.md".into(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated disk full: 磁盘已满 🙂",
+            ),
+        };
+        let notice = save_notice(&error);
+        assert!(
+            notice.contains("目录🚀/非常长的中文路径/笔记🙂.md"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("simulated disk full: 磁盘已满 🙂"),
+            "{notice}"
+        );
+    }
 }

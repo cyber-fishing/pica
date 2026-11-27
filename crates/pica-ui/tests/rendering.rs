@@ -29,7 +29,10 @@ mod rendering {
     use gpui_kit::test::TestWindowExt as _;
     use image::RgbaImage;
     use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
-    use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView, components};
+    use pica_ui::{
+        NoticeDraft, NoticeKind, NoticeSeverity, SettingsManager, Theme, ThemeChoice,
+        WorkbenchView, components,
+    };
     use pica_workspace::{RecoveryDraft, RecoveryStore, WorkspaceConfig, WorkspaceSession};
 
     const LIGHT: &str = "workbench-light.png";
@@ -125,18 +128,20 @@ mod rendering {
                 manager.save(settings, cx).expect("disable autosave");
             });
         });
-        for (locale, load_disk_name, recovery_name, settings_name) in [
+        for (locale, load_disk_name, recovery_name, settings_name, notices_name) in [
             (
                 "en",
                 "load-disk-confirmation-en.png",
                 "recovery-center-en.png",
                 "settings-conflict-en.png",
+                "notice-center-en.png",
             ),
             (
                 "zh-CN",
                 "load-disk-confirmation-zh-cn.png",
                 "recovery-center-zh-cn.png",
                 "settings-conflict-zh-cn.png",
+                "notice-center-zh-cn.png",
             ),
         ] {
             cx.update(|cx| set_locale(locale, cx));
@@ -160,9 +165,17 @@ mod rendering {
                 screenshot_directory.as_deref(),
                 recovery_name,
             );
+            capture_notices(
+                &mut cx,
+                locale,
+                screenshot_directory.as_deref(),
+                notices_name,
+            );
         }
 
-        println!("rendering: light/dark workbench and English/zh-CN recovery safeguards rendered");
+        println!(
+            "rendering: light/dark workbench and English/zh-CN recovery/notification safeguards rendered"
+        );
     }
 
     fn set_locale(locale: &'static str, cx: &mut gpui::App) {
@@ -457,6 +470,166 @@ mod rendering {
         assert_rendered(locale, &image, NARROW_WIDTH as u32, NARROW_HEIGHT as u32);
         assert_region_has_detail("tenth recovery draft", &image, tenth_bounds);
         assert_region_has_detail("scrollable recovery viewport", &image, viewport);
+        save(screenshot_directory, filename, &image);
+    }
+
+    fn capture_notices(
+        cx: &mut HeadlessAppContext,
+        locale: &'static str,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        let fixture = tempfile::tempdir().expect("notice fixture");
+        let workspace = fixture.path().join("workspace");
+        let name = "通知中心🚀/非常长的中文目录/未保存笔记-磁盘已满-中文🙂.md";
+        let file = workspace.join(name);
+        std::fs::create_dir_all(file.parent().expect("notice parent")).expect("workspace");
+        std::fs::write(&file, "# 通知🙂\r\n\r\n```rust\r\nfn main() {}\r\n")
+            .expect("document with a persistent diagnostic");
+        let store = RecoveryStore::new(fixture.path().join("recovery"));
+        let (window, view) = open_narrow_workbench(cx, &workspace, store, Some(name));
+        cx.run_until_parked();
+        let document = view.update(cx, |view, _| view.active_document().expect("document"));
+        let status = view.update(cx, |view, _| view.status().cloned().expect("status"));
+        let detail = match locale {
+            "en" => "simulated disk full: no space left on device; complete English detail 🙂",
+            "zh-CN" => {
+                "模拟磁盘已满：设备没有剩余空间；完整中文错误详情🙂🚀；请释放磁盘空间后重试，当前文档仍保留所有未保存编辑，完整详情不得被截断"
+            }
+            _ => unreachable!("the harness has two locales"),
+        };
+        let summary = pica_ui::i18n::text(
+            "disk.not_saved",
+            &[("error".to_owned(), detail.to_owned())],
+            &format!("Not saved: {detail}. Your edits are kept."),
+        )
+        .to_string();
+        let recovery_generation = status.update(cx, |status, cx| {
+            let recovery_generation = status.show_global_notice(
+                NoticeKind::Recovery,
+                NoticeSeverity::Warning,
+                pica_ui::i18n::text(
+                    "recovery.unreadable",
+                    &[("count".to_owned(), "1".to_owned())],
+                    "1 crash draft(s) were retained but could not be read.",
+                ),
+                cx,
+            );
+            let conflict = pica_ui::i18n::text(
+                "disk.conflict",
+                &[("name".to_owned(), name.to_owned())],
+                &format!("{name} changed on disk while you have unsaved edits."),
+            )
+            .to_string();
+            status.show_document_notice(
+                NoticeDraft::document(
+                    document,
+                    NoticeKind::Conflict,
+                    NoticeSeverity::Warning,
+                    name.to_owned(),
+                    conflict.clone(),
+                    conflict,
+                ),
+                cx,
+            );
+            recovery_generation
+        });
+        let generation = status.update(cx, |status, cx| {
+            status.show_document_notice(
+                NoticeDraft::document(
+                    document,
+                    NoticeKind::Save,
+                    NoticeSeverity::Error,
+                    name.to_owned(),
+                    summary,
+                    detail.to_owned(),
+                ),
+                cx,
+            )
+        });
+        render_frames(cx, window);
+
+        let (center_bounds, summary_bounds, position_bounds) = cx
+            .update_window(window, |_, window, cx| {
+                render_frame(window, cx);
+                let before = (
+                    window.find("status-errors").bounds(),
+                    window.find("status-warnings").bounds(),
+                    window.find("status-position").bounds(),
+                );
+                window.click("notice", cx);
+                render_frame(window, cx);
+                assert!(
+                    status.read(cx).notice_center_open(),
+                    "{locale}: center opens"
+                );
+                assert_eq!(status.read(cx).notices().len(), 3);
+                let center = window.find("notice-center");
+                let summary_button = window.find("notice");
+                let errors = window.find("status-errors");
+                let warnings = window.find("status-warnings");
+                let position = window.find("status-position");
+                let full_summary = window.find(format!("notice-summary-{generation}"));
+                let full_path = window.find(format!("notice-path-{generation}"));
+                let full_detail = window.find(format!("notice-detail-{generation}"));
+                let recovery_dismiss = window.find(format!("notice-dismiss-{recovery_generation}"));
+                for (label, element) in [
+                    ("center", &center),
+                    ("summary", &summary_button),
+                    ("errors", &errors),
+                    ("warnings", &warnings),
+                    ("position", &position),
+                    ("full summary", &full_summary),
+                    ("full path", &full_path),
+                    ("full detail", &full_detail),
+                    ("recovery dismissal", &recovery_dismiss),
+                ] {
+                    assert!(element.visible(), "{locale}: {label} is visible");
+                    assert_inside(label, element.bounds());
+                }
+                let after = (errors.bounds(), warnings.bounds(), position.bounds());
+                assert_eq!(
+                    before, after,
+                    "{locale}: center expansion preserves the status bar"
+                );
+                assert!(
+                    summary_button.bounds().origin.x + summary_button.bounds().size.width
+                        <= errors.bounds().origin.x,
+                    "{locale}: the long summary cannot overlap diagnostics"
+                );
+                assert_eq!(full_path.label(), Some(name), "{locale}: complete CJK path");
+                assert_eq!(
+                    full_detail.label(),
+                    Some(detail),
+                    "{locale}: complete error detail"
+                );
+                assert!(
+                    full_summary.bounds().size.height > px(20.0),
+                    "{locale}: the complete long summary wraps instead of clipping"
+                );
+                assert_eq!(
+                    window.find(format!("notice-copy-{generation}")).label(),
+                    Some(match locale {
+                        "en" => "Copy details",
+                        "zh-CN" => "复制详情",
+                        _ => unreachable!(),
+                    })
+                );
+                (center.bounds(), summary_button.bounds(), position.bounds())
+            })
+            .expect("inspect localized notification center");
+        render_frames(cx, window);
+        let image = cx
+            .capture_screenshot(window)
+            .expect("capture localized notification center");
+        assert_rendered(locale, &image, NARROW_WIDTH as u32, NARROW_HEIGHT as u32);
+        assert_region_has_detail("notification center", &image, center_bounds);
+        assert_region_has_detail("truncated notification summary", &image, summary_bounds);
+        assert_region_has_detail(
+            "caret position beside a long notice",
+            &image,
+            position_bounds,
+        );
         save(screenshot_directory, filename, &image);
     }
 

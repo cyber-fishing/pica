@@ -55,6 +55,9 @@ menu:
   toggle_sidebar:
     en: "Toggle Sidebar"
     zh-CN: "切换侧栏"
+  view_notifications:
+    en: "Notification Center"
+    zh-CN: "通知中心"
   toggle_projection:
     en: "Toggle Live / Source"
     zh-CN: "切换实时 / 源码"
@@ -555,6 +558,39 @@ status:
   projection_source:
     en: "Source — Switch to Live Preview (%{mod}+/)"
     zh-CN: "源码 — 切换到实时预览 (%{mod}+/)"
+  notice_center:
+    en: "Notifications (%{count})"
+    zh-CN: "通知（%{count}）"
+  notice_close:
+    en: "Close"
+    zh-CN: "关闭"
+  notice_open_document:
+    en: "Open document"
+    zh-CN: "打开文档"
+  notice_copy:
+    en: "Copy details"
+    zh-CN: "复制详情"
+  notice_dismiss:
+    en: "Dismiss"
+    zh-CN: "关闭通知"
+  notice_kind_general:
+    en: "General"
+    zh-CN: "通用"
+  notice_kind_save:
+    en: "Save"
+    zh-CN: "保存"
+  notice_kind_conflict:
+    en: "Disk conflict"
+    zh-CN: "磁盘冲突"
+  notice_kind_compare:
+    en: "Disk check"
+    zh-CN: "磁盘检查"
+  notice_kind_recovery:
+    en: "Recovery"
+    zh-CN: "恢复"
+  notice_kind_watch:
+    en: "File watching"
+    zh-CN: "文件监听"
 
 pdf:
   loading:
@@ -752,6 +788,9 @@ disk:
   cannot_compare:
     en: "%{name}: cannot compare with the disk: %{error}"
     zh-CN: "%{name}：无法与磁盘比较：%{error}"
+  conflict:
+    en: "%{name} changed on disk while you have unsaved edits. Not saved: the file on disk and your edits are both kept."
+    zh-CN: "%{name} 在磁盘上被修改时仍有未保存编辑。未保存：磁盘文件和你的编辑均已保留。"
   loaded_disk:
     en: "Loaded the disk version."
     zh-CN: "已加载磁盘版本。"
@@ -784,6 +823,9 @@ recovery:
   cannot_scan:
     en: "Cannot scan crash drafts: %{error}"
     zh-CN: "无法扫描崩溃草稿：%{error}"
+  unreadable:
+    en: "%{count} crash draft(s) were retained but could not be read."
+    zh-CN: "%{count} 份崩溃草稿已保留，但无法读取。"
   cannot_restore:
     en: "Cannot restore draft: %{error}"
     zh-CN: "无法恢复草稿：%{error}"
