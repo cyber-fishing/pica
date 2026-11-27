@@ -13,7 +13,7 @@ pub(super) fn tab_context_menu(
     tab: PaneTab,
 ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
     move |_, cx| {
-        let (others, right, has_path) = owner
+        let (others, right, has_path, reopen_enabled) = owner
             .read_with(cx, |this, cx| {
                 let strip = this
                     .open
@@ -24,6 +24,7 @@ pub(super) fn tab_context_menu(
                     strip.is_some_and(|strip| !strip.others(tab).is_empty()),
                     strip.is_some_and(|strip| !strip.right_of(tab).is_empty()),
                     this.tab_path(tab, cx).is_some(),
+                    this.has_closed_tabs(),
                 )
             })
             .unwrap_or_default();
@@ -52,6 +53,15 @@ pub(super) fn tab_context_menu(
         menu = bulk_item(menu, "tabs.close_all", true, &owner, pane, |strip| {
             strip.tabs().to_vec()
         });
+        let reopen_owner = owner.clone();
+        menu = menu.separator();
+        menu = if reopen_enabled {
+            menu.item(crate::i18n::tr("tabs.reopen_closed"), move |window, cx| {
+                let _ = reopen_owner.update(cx, |this, cx| this.reopen_closed_tab(window, cx));
+            })
+        } else {
+            menu.disabled_item(crate::i18n::tr("tabs.reopen_closed"))
+        };
         if has_path {
             let copy_owner = owner.clone();
             let reveal_owner = owner.clone();

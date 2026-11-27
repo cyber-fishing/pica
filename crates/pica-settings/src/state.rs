@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::store::write_atomic;
+use crate::versioned::{Versioned, read_versioned};
 use crate::{SettingsError, WindowFrame, user_data_dir};
 
 /// How many recent places are remembered.
@@ -73,22 +74,16 @@ impl AppState {
     /// [`save`]: Self::save
     #[must_use]
     pub fn load(path: &Path) -> Self {
-        let Ok(input) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        let version = toml::from_str::<toml::Table>(&input)
-            .ok()
-            .and_then(|table| table.get("version")?.as_integer());
-        match version {
-            Some(version) if version > i64::from(STATE_VERSION) => {
+        let input = match read_versioned(path, STATE_VERSION) {
+            Versioned::Current(input) => input,
+            Versioned::Newer => {
                 return Self {
                     keep_file: true,
                     ..Self::default()
                 };
             }
-            Some(version) if version != i64::from(STATE_VERSION) => return Self::default(),
-            _ => {}
-        }
+            Versioned::Unusable => return Self::default(),
+        };
         let mut state = toml::from_str::<Self>(&input).unwrap_or_default();
         state.recents.retain(|entry| entry.path.is_absolute());
         state.recents.truncate(RECENT_LIMIT);

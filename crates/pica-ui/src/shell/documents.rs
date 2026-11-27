@@ -8,7 +8,7 @@ use pica_buffer::{BufferOffset, Selection, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use super::tab_ops::SaveChoice;
-use super::{ShellError, WorkbenchView};
+use super::{PdfId, ShellError, WorkbenchView};
 use crate::sidebar::SidebarPanel;
 
 type Continuation = Box<dyn FnOnce(&mut WorkbenchView, &mut Window, &mut Context<WorkbenchView>)>;
@@ -63,6 +63,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
+        let arrived = self
+            .current_location(cx)
+            .is_none_or(|here| here.path != *path);
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         let model = open.model.clone();
         let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
@@ -72,7 +75,7 @@ impl WorkbenchView {
         }
         self.activate_in_pane(pane, doc, window, cx);
         if let Some(range) = selection {
-            self.select_in_active(range, window, cx);
+            self.select_opened(range, arrived, window, cx);
         }
         Ok(doc)
     }
@@ -111,20 +114,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
-        let id = {
-            let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
-            if pane >= open.panes.len() {
-                return Err(ShellError::NoWorkspace);
-            }
-            if let Some(id) = open.pdf_paths.get(path) {
-                *id
-            } else {
-                let id = super::PdfId(open.next_pdf_id);
-                open.next_pdf_id = open.next_pdf_id.wrapping_add(1);
-                open.pdf_paths.insert(path.clone(), id);
-                id
-            }
-        };
+        let id = self.register_pdf(pane, path)?;
         self.attach_pdf_in(pane, id, window, cx)?;
         let pdf = {
             let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
@@ -139,6 +129,26 @@ impl WorkbenchView {
         }
         self.retarget(window, cx);
         Ok(())
+    }
+
+    /// The identity of the PDF at `path`, registering it on first use.
+    /// `pane` must exist.
+    pub(super) fn register_pdf(
+        &mut self,
+        pane: usize,
+        path: &WorkspacePath,
+    ) -> Result<PdfId, ShellError> {
+        let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
+        if pane >= open.panes.len() {
+            return Err(ShellError::NoWorkspace);
+        }
+        if let Some(id) = open.pdf_paths.get(path) {
+            return Ok(*id);
+        }
+        let id = PdfId(open.next_pdf_id);
+        open.next_pdf_id = open.next_pdf_id.wrapping_add(1);
+        open.pdf_paths.insert(path.clone(), id);
+        Ok(id)
     }
 
     /// Opens either supported workspace resource by its relative name.
@@ -431,12 +441,25 @@ impl WorkbenchView {
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
         open.status
             .update(cx, |status, cx| status.set_targets(editor, pdf, cx));
+        self.schedule_session_save(cx);
+        self.on_active_tab_changed(cx);
         cx.notify();
     }
 
     /// Selects `range` in the active editor, scrolls it into view and focuses
     /// the editor.
     pub(crate) fn select_in_active(
+        &mut self,
+        range: Range<BufferOffset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_range(range, window, cx);
+        self.note_jump(cx);
+    }
+
+    /// [`WorkbenchView::select_in_active`] without recording a place.
+    pub(super) fn select_range(
         &mut self,
         range: Range<BufferOffset>,
         window: &mut Window,
@@ -607,6 +630,11 @@ impl WorkbenchView {
             return;
         }
         open.active_pane = pane;
+        self.remember_closed(pane, super::PaneTab::Pdf(id), cx);
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        let target = &mut open.panes[pane];
         target.close_pdf(id);
         target.pdfs.remove(&id);
         target.pdf_events.remove(&id);
@@ -713,12 +741,17 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|open| open.panes.len() <= 1 || pane >= open.panes.len())
+        {
+            return;
+        }
+        self.remember_pane_closed(pane, cx);
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if open.panes.len() <= 1 || pane >= open.panes.len() {
-            return;
-        }
         let removed = open.panes.remove(pane);
         if removed.all_tabs.contains(super::PaneTab::Settings) {
             self.settings_manager.update(cx, |manager, cx| {
@@ -778,6 +811,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remember_closed(pane, super::PaneTab::Document(doc), cx);
         self.remove_tab_from_pane(pane, doc, window, cx);
         self.close_pane_if_empty(pane, window, cx);
     }
@@ -909,6 +943,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.save_session(cx);
         if self.closing || self.dirty_documents(cx).is_empty() {
             return true;
         }
@@ -925,6 +960,7 @@ impl WorkbenchView {
 
     /// Quits the application after asking about unsaved documents.
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_session(cx);
         self.guard_dirty(window, cx, Box::new(|_, _, cx| super::quit::exit(cx)));
     }
 

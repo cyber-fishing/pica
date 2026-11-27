@@ -137,6 +137,19 @@ menu:
   zoom_window:
     en: "Zoom"
     zh-CN: "缩放"
+  # P9: navigation
+  go:
+    en: "Go"
+    zh-CN: "前往"
+  go_back:
+    en: "Back"
+    zh-CN: "后退"
+  go_forward:
+    en: "Forward"
+    zh-CN: "前进"
+  reopen_closed_tab:
+    en: "Reopen Closed Tab"
+    zh-CN: "重新打开已关闭的标签页"
 
 editor:
   insert_image_prompt:
@@ -620,6 +633,10 @@ tabs:
   cannot_move:
     en: "Cannot move the tab: %{error}"
     zh-CN: "无法移动标签页：%{error}"
+  # P9: navigation
+  reopen_closed:
+    en: "Reopen Closed Tab"
+    zh-CN: "重新打开已关闭的标签页"
 
 documents:
   cannot_open:
@@ -1108,3 +1125,8 @@ quick_open:
   empty:
     en: "No matching files"
     zh-CN: "没有匹配的文件"
+
+pdf_find:
+  searching:
+    en: "Searching %{done} / %{pages}"
+    zh-CN: "正在搜索 %{done} / %{pages}"

@@ -217,6 +217,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
             let view = cx.new(|cx| {
                 let mut view = WorkbenchView::new(window, cx);
                 view.enable_recovery(RecoveryStore::new(user_data_dir().join("recovery")), cx);
+                view.enable_session_restore(user_data_dir().join("sessions"));
                 // The frame is written out when the application quits.
                 cx.observe_window_bounds(window, |_, window, cx| {
                     app_state::remember_window(frame::current_frame(window), cx);

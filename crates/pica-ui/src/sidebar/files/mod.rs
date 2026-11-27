@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod dnd;
+mod follow;
 mod keys;
 mod moves;
 mod names;

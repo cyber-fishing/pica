@@ -3,18 +3,23 @@
 
 mod app_actions;
 mod app_state;
+mod closed_tabs;
 mod disk;
 mod documents;
 mod events;
 mod frame;
+mod history;
 mod launch;
 mod links;
 mod menu_commands;
+mod navigation;
 mod position;
 mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod session_cap;
+mod session_restore;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -312,11 +317,14 @@ pub struct WorkbenchView {
     pub(crate) closing: bool,
     pub(crate) recovery: Option<RecoveryStore>,
     pub(crate) recovery_writer: Option<recovery::RecoveryWriter>,
+    pub(crate) session: session_restore::SessionPersistence,
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
+    /// Back/forward places and the recently closed tabs.
+    nav: navigation::Navigation,
     _activation: Subscription,
     _appearance: Subscription,
     _settings_events: Subscription,
@@ -389,10 +397,12 @@ impl WorkbenchView {
             closing: false,
             recovery: None,
             recovery_writer: None,
+            session: session_restore::SessionPersistence::default(),
             recovery_drafts: Vec::new(),
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             quick_open: quick_open::QuickOpenHost::default(),
+            nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,
             _settings_events: settings_events,
@@ -424,6 +434,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
@@ -451,7 +462,10 @@ impl WorkbenchView {
                 cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
                     match event {
                         FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
-                        FilesEvent::Renamed { from, to } => this.migrate_recovery(from, to, cx),
+                        FilesEvent::Renamed { from, to } => {
+                            this.nav.rebase(from, to);
+                            this.migrate_recovery(from, to, cx);
+                        }
                     }
                 }),
                 cx.subscribe_in(
@@ -512,10 +526,12 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_states.clear();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
+        self.restore_session(window, cx);
         cx.notify();
     }
 

@@ -56,6 +56,31 @@ impl FileTree {
         self.expanded.insert(dir);
     }
 
+    /// Expands the ancestors of `path` that are collapsed, leaving every
+    /// other directory as it is, and returns the row of `path` when it is
+    /// listed.
+    pub(super) fn reveal(
+        &mut self,
+        path: &WorkspacePath,
+        session: &WorkspaceSession,
+    ) -> Option<usize> {
+        let mut ancestors = Vec::new();
+        let mut parent = path.parent();
+        while let Some(directory) = parent {
+            parent = directory.parent();
+            ancestors.push(directory);
+        }
+        let collapsed: Vec<WorkspacePath> = ancestors
+            .into_iter()
+            .filter(|directory| !self.expanded.contains(directory))
+            .collect();
+        if !collapsed.is_empty() {
+            self.expanded.extend(collapsed);
+            self.refresh(session);
+        }
+        self.rows.iter().position(|row| &row.entry.path == path)
+    }
+
     /// Collapses every directory and rebuilds the visible root rows. Hidden
     /// descendants do not retain expansion state for a later reveal.
     pub fn collapse_all(&mut self, session: &WorkspaceSession) {
@@ -239,6 +264,45 @@ mod tests {
         assert!(tree.is_expanded(&renamed));
         let deep = session.resolve("新 notes/deep").expect("new deep");
         assert!(tree.is_expanded(&deep));
+    }
+
+    #[test]
+    fn revealing_a_nested_file_expands_only_its_ancestors() {
+        let (_dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let target = session.resolve("notes/deep/c.md").expect("path");
+        let row = tree.reveal(&target, &session).expect("row");
+        assert_eq!(tree.rows()[row].entry.name, "c.md");
+        assert!(tree.is_expanded(&session.resolve("notes").expect("notes")));
+        assert!(tree.is_expanded(&session.resolve("notes/deep").expect("deep")));
+        let again = tree.reveal(&target, &session);
+        assert_eq!(again, Some(row));
+    }
+
+    #[test]
+    fn revealing_keeps_what_the_user_expanded() {
+        let (_dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let notes = session.resolve("notes").expect("notes");
+        tree.toggle(&notes, &session);
+        let deep = session.resolve("notes/deep").expect("deep");
+        tree.toggle(&deep, &session);
+        let b = session.resolve("notes/b.md").expect("b");
+        tree.reveal(&b, &session).expect("row");
+        assert!(tree.is_expanded(&deep));
+    }
+
+    #[test]
+    fn a_top_level_or_unlisted_path_expands_nothing() {
+        let (_dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let a = session.resolve("a.md").expect("a");
+        assert_eq!(tree.reveal(&a, &session), Some(1));
+        let missing = session.resolve("nothing/x.md").expect("path");
+        assert_eq!(tree.reveal(&missing, &session), None);
     }
 
     #[test]
