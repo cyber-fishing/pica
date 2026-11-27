@@ -145,11 +145,39 @@ fn locate_fails_without_falling_through_and_skips_non_executables() {
     // Without the executable bit a PATH entry does not count.
     fs::set_permissions(&on_path, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        PandocLocator::default().locate_with(None, Some(&search_path)),
+        PandocLocator::default().locate_with_fallback_dirs(None, Some(&search_path), &[]),
         Err(ExportError::PandocNotFound)
     ));
     assert!(matches!(
-        PandocLocator::default().locate_with(None, None),
+        PandocLocator::default().locate_with_fallback_dirs(None, None, &[]),
+        Err(ExportError::PandocNotFound)
+    ));
+}
+
+#[test]
+fn locate_searches_explicit_fallback_dirs_after_path() {
+    let path_dir = TempDir::new().unwrap();
+    let fallback_dir = TempDir::new().unwrap();
+    let on_path = script(path_dir.path(), "pandoc", "exit 0");
+    let fallback = script(fallback_dir.path(), "pandoc", "exit 0");
+    let search_path = std::env::join_paths([path_dir.path()]).unwrap();
+    let fallbacks = [fallback_dir.path().to_path_buf()];
+    assert_eq!(
+        PandocLocator::default()
+            .locate_with_fallback_dirs(None, Some(&search_path), &fallbacks)
+            .unwrap(),
+        on_path
+    );
+    fs::remove_file(&on_path).unwrap();
+    assert_eq!(
+        PandocLocator::default()
+            .locate_with_fallback_dirs(None, Some(&search_path), &fallbacks)
+            .unwrap(),
+        fallback
+    );
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        PandocLocator::default().locate_with_fallback_dirs(None, Some(&search_path), &fallbacks,),
         Err(ExportError::PandocNotFound)
     ));
 }
@@ -712,14 +740,51 @@ fn formats_map_to_writers_and_extensions() {
 fn pdf_engine_detection_follows_the_preference_order() {
     let dir = TempDir::new().unwrap();
     let search = std::env::join_paths([dir.path()]).unwrap();
-    assert_eq!(PdfEngine::detect(&search), None);
+    let detect = || PdfEngine::detect_with_fallback_dirs(&search, &[]);
+    assert_eq!(detect(), None);
     script(dir.path(), "weasyprint", "exit 0");
-    assert_eq!(PdfEngine::detect(&search), Some(PdfEngine::Weasyprint));
+    assert_eq!(detect(), Some(PdfEngine::Weasyprint));
     script(dir.path(), "xelatex", "exit 0");
-    assert_eq!(PdfEngine::detect(&search), Some(PdfEngine::Xelatex));
+    assert_eq!(detect(), Some(PdfEngine::Xelatex));
     script(dir.path(), "lualatex", "exit 0");
-    assert_eq!(PdfEngine::detect(&search), Some(PdfEngine::Xelatex));
+    assert_eq!(detect(), Some(PdfEngine::Xelatex));
     script(dir.path(), "typst", "exit 0");
-    assert_eq!(PdfEngine::detect(&search), Some(PdfEngine::Typst));
+    assert_eq!(detect(), Some(PdfEngine::Typst));
+    assert_eq!(
+        PdfEngine::available_with_fallback_dirs(&search, &[]),
+        [
+            PdfEngine::Typst,
+            PdfEngine::Xelatex,
+            PdfEngine::Lualatex,
+            PdfEngine::Weasyprint,
+        ]
+    );
+
+    let lua_dir = TempDir::new().unwrap();
+    let lua_search = std::env::join_paths([lua_dir.path()]).unwrap();
+    script(lua_dir.path(), "weasyprint", "exit 0");
+    script(lua_dir.path(), "lualatex", "exit 0");
+    assert_eq!(
+        PdfEngine::detect_with_fallback_dirs(&lua_search, &[]),
+        Some(PdfEngine::Lualatex)
+    );
     assert_eq!(PdfEngine::Lualatex.executable_name(), "lualatex");
+}
+
+#[test]
+fn pdf_engine_detection_uses_explicit_fallback_dirs() {
+    let path_dir = TempDir::new().unwrap();
+    let fallback_dir = TempDir::new().unwrap();
+    let search = std::env::join_paths([path_dir.path()]).unwrap();
+    let fallbacks = [fallback_dir.path().to_path_buf()];
+    let engine = script(fallback_dir.path(), "weasyprint", "exit 0");
+    assert_eq!(
+        PdfEngine::detect_with_fallback_dirs(&search, &fallbacks),
+        Some(PdfEngine::Weasyprint)
+    );
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        PdfEngine::detect_with_fallback_dirs(&search, &fallbacks),
+        None
+    );
 }

@@ -727,16 +727,9 @@ fn cmd_click_on_a_link_emits_an_event_and_keeps_the_caret(cx: &mut TestAppContex
         .detach();
     });
     let before = selection(&fx, cx);
-    cx.simulate_mouse_down(
-        point(px(38.0), px(32.0)),
-        MouseButton::Left,
-        Modifiers::command(),
-    );
-    cx.simulate_mouse_up(
-        point(px(38.0), px(32.0)),
-        MouseButton::Left,
-        Modifiers::command(),
-    );
+    let primary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    cx.simulate_mouse_down(point(px(38.0), px(32.0)), MouseButton::Left, primary);
+    cx.simulate_mouse_up(point(px(38.0), px(32.0)), MouseButton::Left, primary);
     let events = events.borrow();
     assert!(
         events.contains(&EditorEvent::LinkActivated {

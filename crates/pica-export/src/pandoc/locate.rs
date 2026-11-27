@@ -93,13 +93,25 @@ impl PandocLocator {
         pandoc_env: Option<&OsStr>,
         search_path: Option<&OsStr>,
     ) -> Result<PathBuf, ExportError> {
+        self.locate_with_fallback_dirs(pandoc_env, search_path, &fallback_dirs())
+    }
+
+    /// Like [`locate_with`](Self::locate_with), with an explicit fallback list.
+    /// This keeps discovery tests independent of tools installed on the host.
+    #[doc(hidden)]
+    pub fn locate_with_fallback_dirs(
+        &self,
+        pandoc_env: Option<&OsStr>,
+        search_path: Option<&OsStr>,
+        fallback_dirs: &[PathBuf],
+    ) -> Result<PathBuf, ExportError> {
         if let Some(path) = &self.configured {
             return checked(path);
         }
         if let Some(value) = pandoc_env.filter(|value| !value.is_empty()) {
             return checked(Path::new(value));
         }
-        find_in_path(PANDOC_NAME, &with_fallback_dirs(search_path))
+        find_in_path(PANDOC_NAME, &extend_path(search_path, fallback_dirs))
             .ok_or(ExportError::PandocNotFound)
     }
 }

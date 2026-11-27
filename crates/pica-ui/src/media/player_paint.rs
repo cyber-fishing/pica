@@ -6,9 +6,9 @@ use gpui::{
     App, BorderStyle, Bounds, Hsla, PathBuilder, Pixels, Point, SharedString, TextAlign, Window,
     fill, point, px, quad, size, transparent_black,
 };
-use pica_media::{
-    FramePixels, MediaKind, PlaybackState, PlayerSnapshot, VideoFrame, format_clock, fraction_of,
-};
+#[cfg(target_os = "macos")]
+use pica_media::FramePixels;
+use pica_media::{MediaKind, PlaybackState, PlayerSnapshot, VideoFrame, format_clock, fraction_of};
 
 use super::scrub::Slider;
 use super::store::MediaKey;
@@ -160,7 +160,7 @@ fn paint_picture(
         window.paint_surface(bounds, buffer.clone());
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (bounds, &frame.pixels);
+    let _ = (bounds, &frame.pixels, window);
 }
 
 fn paint_controls(

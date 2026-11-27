@@ -40,7 +40,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// The palette's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {
-    let context = Some(KEY_CONTEXT);
+    // Match at the nested input's depth so these chords outrank context-free
+    // global bindings such as Ctrl-N (New File) and Ctrl-P (Quick Open).
+    let context = Some("PicaQuickOpen > Input");
     vec![
         KeyBinding::new("ctrl-n", QuickOpenNext, context),
         KeyBinding::new("ctrl-p", QuickOpenPrevious, context),
