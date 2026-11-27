@@ -1053,6 +1053,9 @@ diagnostics:
     unresolvable:
       en: "Local target is outside the workspace or unresolvable: %{target}"
       zh-CN: "本地目标在工作区之外或无法解析：%{target}"
+    media_mismatch:
+      en: "Embedded file is not a recognised image, audio or video: %{target}"
+      zh-CN: "嵌入的文件不是可识别的图片、音频或视频：%{target}"
   VMD204:
     forbidden_tag:
       en: "HTML `%{name}` is not allowed"
@@ -1321,3 +1324,49 @@ export:
   overwrite_confirm:
     en: "Replace"
     zh-CN: "替换"
+media:
+  play:
+    en: "Play"
+    zh-CN: "播放"
+  pause:
+    en: "Pause"
+    zh-CN: "暂停"
+  progress:
+    en: "Playback position"
+    zh-CN: "播放进度"
+  volume:
+    en: "Volume"
+    zh-CN: "音量"
+  mute:
+    en: "Mute"
+    zh-CN: "静音"
+  unmute:
+    en: "Unmute"
+    zh-CN: "取消静音"
+  player_audio:
+    en: "Audio player: %{name}"
+    zh-CN: "音频播放器：%{name}"
+  player_video:
+    en: "Video player: %{name}"
+    zh-CN: "视频播放器：%{name}"
+  loading:
+    en: "Loading…"
+    zh-CN: "正在加载…"
+  missing:
+    en: "File not found"
+    zh-CN: "找不到文件"
+  unsafe:
+    en: "File is outside the workspace or not listed"
+    zh-CN: "文件在工作区之外或未被列出"
+  unrecognised:
+    en: "Not a recognised audio or video file"
+    zh-CN: "不是可识别的音频或视频文件"
+  unsupported:
+    en: "This system cannot play this file"
+    zh-CN: "此系统无法播放该文件"
+  platform:
+    en: "Playback is not supported on this platform yet"
+    zh-CN: "此平台暂不支持播放"
+  corrupt:
+    en: "The file is damaged or cannot be opened"
+    zh-CN: "文件已损坏或无法打开"

@@ -10,6 +10,7 @@ mod ast;
 mod environment;
 mod error;
 mod job;
+mod media;
 mod pandoc;
 
 pub use assets::{ExportTheme, PreparedExport, prepare_export};

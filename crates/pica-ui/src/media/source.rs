@@ -1,11 +1,12 @@
 //! Finding standalone images in the shared CST and resolving their local
 //! destinations without touching the file system on the layout thread.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::Leaf;
+use pica_editor::{Leaf, LeafKind};
 use pica_markdown::cst::link_target;
 use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 
@@ -32,6 +33,19 @@ pub(crate) fn present(
     let range = node.range();
     let revealed = touched(cx.reveal, &range);
     let slot = cx.store.lookup(&key);
+    if matches!(slot, Slot::Failed(_))
+        && let Some(kind) = cx.store.playable(&key)
+    {
+        let view = cx.players.lookup(&key, kind);
+        deps.push(MediaDep {
+            range: BlockOffset::relative(origin, range.start)
+                ..BlockOffset::relative(origin, range.end),
+            revealed,
+            key: key.clone(),
+            pending: view.pending(),
+        });
+        return (!revealed).then_some(MediaBlock::Player { key, view });
+    }
     deps.push(MediaDep {
         range: BlockOffset::relative(origin, range.start)..BlockOffset::relative(origin, range.end),
         revealed,
@@ -45,11 +59,45 @@ pub(crate) fn present(
     }
 }
 
+/// The key of every local `![]()` destination in the document, so players of
+/// embeds that were deleted can be released. Structure comes from the CST;
+/// nothing is scanned as text.
+pub(crate) fn embedded_keys(
+    root: &Path,
+    document: &str,
+    text: &Rope,
+    syntax: &SyntaxTree,
+) -> HashSet<MediaKey> {
+    let mut keys = HashSet::new();
+    let mut stack = vec![syntax.root()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == SyntaxKind::InlineContent {
+            let resolved = syntax.inline(text, &node);
+            let mut inline = vec![resolved];
+            while let Some(inner) = inline.pop() {
+                if inner.kind() == SyntaxKind::Image
+                    && let Some(target) = link_target(text, syntax, &inner)
+                    && let Some(path) = local_path(root, document, &target.destination)
+                {
+                    keys.insert(MediaKey::new(root, path));
+                }
+                inline.extend(inner.child_nodes());
+            }
+        } else {
+            stack.extend(node.child_nodes());
+        }
+    }
+    keys
+}
+
 /// Finds the only meaningful inline child when it is an image. The inline
 /// structure comes from `pica-markdown`; this module never scans Markdown.
 fn standalone_image(text: &Rope, syntax: &SyntaxTree, leaf: &Leaf) -> Option<RedNode> {
     let top = syntax.top_level_block_at(leaf.range.start)?;
-    let paragraph = find_paragraph(&top, &leaf.range)?;
+    if !matches!(leaf.kind, LeafKind::Paragraph) {
+        return None;
+    }
+    let paragraph = find_paragraph(&top, &leaf.content_range)?;
     let content = paragraph
         .child_nodes()
         .find(|node| node.kind() == SyntaxKind::InlineContent)?;
@@ -67,6 +115,8 @@ fn standalone_image(text: &Rope, syntax: &SyntaxTree, leaf: &Leaf) -> Option<Red
     image
 }
 
+/// The paragraph a leaf shows: its range is exactly the leaf's content range
+/// (container markers such as `- ` and `> ` are outside both).
 fn find_paragraph(node: &RedNode, range: &Range<BufferOffset>) -> Option<RedNode> {
     if node.kind() == SyntaxKind::Paragraph && node.range() == *range {
         return Some(node.clone());

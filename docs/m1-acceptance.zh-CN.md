@@ -18,7 +18,7 @@ LaTeX、Mermaid 和本地资源是 **workspace 宿主适配层**，不是第二�
 | `VMD202` | `pica-workspace` 只将 info string 为 `mermaid` 的 `CodeBody` 交给 `mermaid-rs-renderer` | 结构化行列映射到块内真实位置；不提供通用安全修复 | 不自动改写 |
 | `VMD203` | 从 resolved CST 的 Link/Image/Destination 和 reference definition 提取目标 | 只查本地相对目标；剥离 query/fragment、百分号解码、词法规范化，并执行 workspace/symlink 沙箱检查 | 不擅自创建、删除或重定向资源 |
 
-`VMD203` 跳过外部 URI、锚点、绝对/根相对路径和空目标。检查只读取元数据，不读取目标正文、不写文件。缺失、越出工作区、符号链接逃逸或无法检查的目标均给出诊断。
+`VMD203` 跳过外部 URI、锚点、绝对/根相对路径和空目标。链接与普通图片目标只读取元数据；`![]()` embed 的目标额外读取文件头部（至多 64 KiB，ISO BMFF 另读至多 4 MiB 的 `moov`）做内容探测，内容既非图片也非音视频时给出 `issue=media_mismatch`（ADR 0004）。探测结果按 (真实路径, 长度, mtime) 缓存，未变化的文件不会在每个文档版本重复读取；长度与 mtime 都不变的改写是已知的新鲜度限制。不写文件。缺失、越出工作区、符号链接逃逸或无法检查的目标均给出诊断。
 
 前台 `WorkspaceSession::diagnostics` 只计算结构/语义诊断与 lint。`AnalysisSnapshot` 以低成本克隆不可变 `Rope` / `SyntaxTree`，把行内目标提取、LaTeX/Mermaid 解析和资源 I/O 一起放到后台。UI 仅在文档仍为同一 `revision` 时合并结果并发出 `DiagnosticsChanged`；过期任务不得覆盖新文本的诊断。CLI/MCP 的 `diagnostics_with_resources` 同步执行同一快照检查。
 

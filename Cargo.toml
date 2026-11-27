@@ -20,6 +20,8 @@ pica-mcp = { path = "crates/pica-mcp" }
 pica-ipc = { path = "crates/pica-ipc" }
 pica-settings = { path = "crates/pica-settings" }
 pica-pdf = { path = "crates/pica-pdf" }
+pica-media = { path = "crates/pica-media" }
+pica-media-avf = { path = "crates/pica-media-avf" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.

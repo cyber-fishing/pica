@@ -215,6 +215,10 @@ pub struct RedNode {
 
 ---
 
+### 6.4 媒体 embed 不是新语法
+
+音频/视频 embed 复用标准 `Image` 节点：`![说明](路径)` 是 embed，`[说明](路径)` 仍是普通链接。CST、方言标志和 lexer 都不变；island 种类（图片/音频/视频）由宿主对目标文件做内容探测得到，不由扩展名或 MIME 声明决定，因此不属于 `pica-markdown` 的职责（见 [ADR 0004](adr/0004-media-embeds.zh-CN.md)）。目标内容与 embed 冲突时由 `pica-workspace` 的后台资源分析给出 `VMD203`（`issue = media_mismatch`），Live 投影降级为普通链接投影。其他 Markdown 工具会把 embed 当作图片显示（通常是裂图或 alt 文本），这一静态降级在 ADR 中如实记录。
+
 ## 7. 下游消费模型（零二次解析）
 
 1. **`DisplayMap` 投影（`pica-editor`）**：
@@ -268,7 +272,7 @@ pub struct CodeAction {
 | 块内结构 | `VMD104` | Pipe Table 某行单元格列数与表头不一致 | 按 `Arc<GreenBlock>` 缓存 |
 | 嵌入式领域 | `VMD201` | LaTeX 语法错误（workspace 调用 `ratex-parser`） | `AnalysisSnapshot` 后台按 revision 计算 |
 | 嵌入式领域 | `VMD202` | Mermaid 语法错误（workspace 子语言适配） | `AnalysisSnapshot` 后台按 revision 计算 |
-| 资源/安全 | `VMD203` | 本地相对图片/链接目标不存在 | 后台异步校验，按文档版本回写 |
+| 资源/安全 | `VMD203` | 本地相对图片/链接目标不存在，或 `![]()` embed 的内容既非图片也非音视频（`media_mismatch`） | 后台异步校验，按文档版本回写 |
 | 资源/安全 | `VMD204` | 不安全 HTML 标签/属性被安全过滤 | 按 `Arc<GreenBlock>` 缓存 |
 
 所有块缓存命中都必须 rebase 诊断、owning block、QuickFix edits 与引用事实；首个换行风格是键的一部分，因为未闭合块 QuickFix 依赖文档换行。同一根另有完整结果缓存。`VMD003`/`VMD004` 的唯一修复是在未匹配 run 前插入 `\`，执行后对应诊断应消失。`VMD201`–`VMD203` 由宿主在不可变快照上计算，不向核心前端引入 I/O 或第二套 Markdown parser，也不提供不安全的通用 QuickFix。实际实现和实测限制见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。

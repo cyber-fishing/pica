@@ -38,7 +38,7 @@ use crate::canvas::{
 };
 use crate::highlight::{HighlightCacheStats, HighlightStore};
 use crate::math::MathStore;
-use crate::media::MediaStore;
+use crate::media::{MediaStore, PlayerStore};
 use crate::mermaid::MermaidStore;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::theme::Theme;
@@ -131,6 +131,10 @@ pub struct EditorView {
     pub(crate) hold_highlight_for_test: bool,
     pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
+    pub(crate) players: PlayerStore,
+    /// The progress or volume control a held mouse button drags.
+    pub(crate) player_drag: Option<crate::media::PlayerDrag>,
+    pub(crate) player_timer_running: bool,
     pub(crate) diagnostics: DiagnosticSet,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
@@ -223,6 +227,7 @@ impl EditorView {
         let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
             ModelEvent::DocumentChanged(id) if *id == this.doc => {
                 this.invalidate(DirtyFlags::LAYOUT | DirtyFlags::DIAGNOSTICS, cx);
+                this.reconcile_players(cx);
             }
             ModelEvent::DiagnosticsChanged(id) if *id == this.doc => {
                 this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
@@ -271,6 +276,9 @@ impl EditorView {
             mermaid: MermaidStore::new(),
             highlighting: HighlightStore::new(),
             media: MediaStore::new(),
+            players: PlayerStore::new(crate::media::backend_of(cx)),
+            player_drag: None,
+            player_timer_running: false,
             diagnostics: DiagnosticSet::default(),
             prepared: None,
             signature: None,
@@ -602,6 +610,7 @@ impl Render for EditorView {
             .on_drag_move(cx.listener(Self::on_file_drag))
             .on_drop(cx.listener(Self::on_file_drop))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(EditorCanvasElement::new(cx.entity()))
             .children(self.table_toolbar(cx));

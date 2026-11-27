@@ -182,6 +182,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let sink = Rc::clone(&failure);
     components::application().run(move |cx: &mut App| {
         components::init(cx);
+        crate::media::install_default_backend(cx);
         let state = AppState::load(&state_path);
         let (target, restored_from) = match target {
             Some(target) => (Some(target), None),

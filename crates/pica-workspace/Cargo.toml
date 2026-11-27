@@ -11,6 +11,7 @@ repository.workspace = true
 pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-markdown.workspace = true
+pica-media.workspace = true
 ignore.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 sha2.workspace = true

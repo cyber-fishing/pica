@@ -3,6 +3,10 @@
 //! canvas paints the cached result. Remote resources are deliberately not
 //! fetched by this first pipeline.
 
+mod player;
+mod player_geometry;
+mod player_input;
+mod player_paint;
 mod source;
 mod store;
 mod view;
@@ -12,18 +16,25 @@ use std::path::Path;
 
 use pica_buffer::BufferOffset;
 
+pub use player::{PlaybackBackend, install_backend};
+pub(crate) use player::{PlayerStore, PlayerView, ViewState, backend_of, install_default_backend};
+pub(crate) use player_geometry::{Controls, player_size};
+pub(crate) use player_input::PlayerDrag;
+pub(crate) use player_paint::{PlayerPaint, paint_player};
 /// The file read a background load performs; re-exported so tests can hand a
 /// real outcome to the completion seam.
 #[doc(hidden)]
 pub use store::load as load_for_test;
 pub use store::{MediaError, MediaImage, MediaKey, MediaStore};
 
-pub(crate) use source::present;
+pub(crate) use source::{embedded_keys, present};
 
 /// What laying a block out needs to know about local Markdown images.
 pub(crate) struct MediaContext<'a> {
     /// Where decoded images are looked up and requested.
     pub store: &'a MediaStore,
+    /// Open audio and video players.
+    pub players: &'a PlayerStore,
     /// The selections: an image they touch shows its Markdown source.
     pub reveal: &'a [Range<BufferOffset>],
     /// Canonical workspace root.
@@ -38,4 +49,11 @@ pub(crate) enum MediaBlock {
     Rendered(std::sync::Arc<MediaImage>),
     /// The image is loading; reserve a stable box.
     Placeholder,
+    /// The target is audio or video: a player island occupies the block.
+    Player {
+        /// The embedded file.
+        key: MediaKey,
+        /// The player's state at layout time.
+        view: PlayerView,
+    },
 }

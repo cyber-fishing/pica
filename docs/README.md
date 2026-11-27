@@ -78,6 +78,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - [ADR 0001：外围 UI 组件层采用 gpui-component 0.11（经 gpui-kit）](adr/0001-ui-component-layer.zh-CN.md) — **已接受**：`pica_ui::components` 门面是唯一可使用组件库的位置；组件只用于窗口壳，正文仍由单一 `EditorView` 直绘、`pica-markdown` 唯一解析；`Palette → Theme → ShellTheme → 组件主题` 单向派生；`clippy.toml`、边界扫描测试与 `scripts/check-boundaries.sh` 机械护栏。
 - [ADR 0002：界面语言采用 rust-i18n 单一语言包](adr/0002-i18n.zh-CN.md) — **已接受**：语言包唯一存在于 `crates/pica-ui/locales/ui.yml`；`rust-i18n` 的进程级 locale 与组件库共享，一次 `set_locale` 同时切换两边并重建菜单；核心层只产出 `DiagnosticCode` + 结构化 `args` + 英文回退，译文在 `pica-ui` 组装；`tests/i18n_keys.rs` 机械校验“代码用到的键都存在”。
 - [ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接](adr/0003-pdf-notes.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-pdf`，PDF 不进入 `Rope`；连续滚动只光栅化可见页，宽度变化保持页内锚点；`[笔记](slides.pdf#page=3)` 是标准 Markdown 链接，可复用或自动创建相邻 PDF 窗格。
+- [ADR 0004：音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md) — **已接受**：`![说明](路径)` 为 embed，种类由内容探测决定，冲突降级为链接并给出 `VMD203`；`MediaBackend` trait，macOS 首发 AVFoundation，其他平台稳定占位；导出按格式 lowering。
 ## 设计提案（未验收）
 
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。

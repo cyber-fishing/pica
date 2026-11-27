@@ -88,6 +88,24 @@ pub struct MediaBox {
     pub h: f32,
 }
 
+/// An audio or video player island placed in a leaf, in block-local
+/// coordinates. What it shows (state, position, frame) is read from the
+/// player store at prepaint, so layout never depends on playback progress.
+pub struct PlayerBox {
+    /// The embedded file.
+    pub key: MediaKey,
+    /// Audio or video.
+    pub kind: pica_media::MediaKind,
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Width.
+    pub w: f32,
+    /// Height.
+    pub h: f32,
+}
+
 /// A statically rendered Mermaid diagram placed in a leaf.
 pub struct MermaidBox {
     /// The image to paint.
@@ -174,6 +192,8 @@ pub struct LeafLayout {
     pub math: Vec<MathBox>,
     /// The local Markdown images painted in this leaf.
     pub media: Vec<MediaBox>,
+    /// The audio and video players placed in this leaf.
+    pub players: Vec<PlayerBox>,
     /// The static Mermaid diagram painted in this leaf.
     pub mermaid: Vec<MermaidBox>,
     /// The grid of a table shown rendered; the leaf has no rows then.

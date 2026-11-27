@@ -292,6 +292,7 @@ fn place(
         map: cell.shaped.map,
         math: Vec::new(),
         media: Vec::new(),
+        players: Vec::new(),
         mermaid: Vec::new(),
         grid: None,
         table: None,

@@ -15,7 +15,9 @@ bitflags! {
     /// - `THEME`: as `LAYOUT`; layouts made under the old theme never match
     ///   again, because the layout cache is keyed by the theme epoch.
     /// - `DIAGNOSTICS`: refresh source underlines, without touching the map or
-    ///   shaped text.
+    ///   shaped text,
+    /// - `PLAYERS`: repaint player islands, without touching the map or shaped
+    ///   text.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct DirtyFlags: u8 {
         /// The caret blinked or moved.
@@ -30,6 +32,9 @@ bitflags! {
         const THEME = 1 << 4;
         /// A text or background-analysis change requires fresh diagnostics.
         const DIAGNOSTICS = 1 << 5;
+        /// A player's state or video frame changed: repaint the islands with
+        /// the cached layouts.
+        const PLAYERS = 1 << 6;
     }
 }
 

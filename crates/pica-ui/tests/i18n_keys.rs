@@ -38,7 +38,7 @@ const GROUPS: [&str; 21] = [
 ];
 
 /// Keys built from a value at run time, so no literal contains them.
-const DYNAMIC_KEYS: [&str; 24] = [
+const DYNAMIC_KEYS: [&str; 25] = [
     "panels.files",
     "panels.outline",
     "panels.search",
@@ -53,6 +53,7 @@ const DYNAMIC_KEYS: [&str; 24] = [
     "diagnostics.VMD203.percent_encoding",
     "diagnostics.VMD203.uninspectable",
     "diagnostics.VMD203.unresolvable",
+    "diagnostics.VMD203.media_mismatch",
     "diagnostics.VMD204.forbidden_tag",
     "diagnostics.VMD204.event_handler_attribute",
     "diagnostics.VMD204.forbidden_attribute",
