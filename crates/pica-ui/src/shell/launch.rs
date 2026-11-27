@@ -199,6 +199,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         super::install_quit(cx, |cx| cx.quit());
         cx.on_app_quit(|cx| {
             app_state::persist(cx);
+            super::quit::stop_exports(cx);
             async {}
         })
         .detach();

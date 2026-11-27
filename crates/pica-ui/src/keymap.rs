@@ -46,6 +46,8 @@ actions!(
         Save,
         /// Saves the active document to another workspace path (cmd-shift-s).
         SaveAs,
+        /// Opens the export panel for the active document.
+        ExportDocument,
         /// Closes the active tab (cmd-w).
         CloseTab,
         /// Opens the active document in a second horizontal pane (cmd-\\).
@@ -287,6 +289,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
             MenuItem::action(tr("menu.save"), Save),
             MenuItem::action(tr("menu.save_as"), SaveAs),
             MenuItem::action(tr("menu.rename_entry"), RenameEntry),
+            MenuItem::action(tr("menu.export"), ExportDocument),
             MenuItem::separator(),
             MenuItem::action(tr("menu.close_tab"), CloseTab),
             MenuItem::action(tr("menu.reopen_closed_tab"), ReopenClosedTab),
@@ -391,6 +394,7 @@ pub fn install(cx: &mut App) {
     crate::pdf::bind_keys(cx);
     crate::sidebar::files::bind_keys(cx);
     crate::quick_open::bind_keys(cx);
+    crate::export::bind_keys(cx);
     refresh_menus(cx);
 }
 

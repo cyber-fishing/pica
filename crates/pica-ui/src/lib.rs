@@ -16,6 +16,7 @@ pub mod canvas;
 mod clipboard;
 pub mod components;
 pub mod editor;
+pub mod export;
 pub mod findbar;
 pub mod highlight;
 pub mod i18n;

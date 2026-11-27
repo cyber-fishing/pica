@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// The top-level groups of the language pack. A string literal that starts
 /// with one of them and a dot is treated as a key.
-const GROUPS: [&str; 20] = [
+const GROUPS: [&str; 21] = [
     "menu",
     "panels",
     "files",
@@ -34,6 +34,7 @@ const GROUPS: [&str; 20] = [
     "components",
     "diagnostics",
     "fixes",
+    "export",
 ];
 
 /// Keys built from a value at run time, so no literal contains them.

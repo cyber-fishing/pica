@@ -1,0 +1,580 @@
+//! The export panel driven through the workbench with a fake pandoc: no test
+//! here starts a process or needs Pandoc installed.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "clippy's allow-*-in-tests covers `#[cfg(test)]` modules, not integration test crates"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::TestWindowExt as _;
+use pica_buffer::{Revision, TextEdit, Timestamp, Transaction};
+use pica_export::{
+    ExportError, ExportFormat, ExportRequest, PandocEnvironment, PandocInfo, PandocStatus,
+    PandocVersion, PdfEngine,
+};
+use pica_ui::components::{CONFIRM_BUTTON, close_dialog, has_dialog, toast_count};
+use pica_ui::export::{Blocker, Check, ExportPanel, Failure, Run, Unavailable};
+use pica_ui::keymap::ExportDocument;
+use pica_ui::{Theme, WorkbenchView};
+
+const PRIMARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
+#[derive(Clone, Copy)]
+enum Machine {
+    Missing,
+    TooOld,
+    NoAnswer,
+    Ready,
+}
+
+/// A pandoc that does not exist: it answers as told and "converts" by writing
+/// the JSON AST it was given to the output.
+struct FakePandoc {
+    machine: Mutex<Machine>,
+    engines: Mutex<Vec<PdfEngine>>,
+    failure: Mutex<Option<ExportError>>,
+    runs: Mutex<Vec<PathBuf>>,
+}
+
+impl FakePandoc {
+    fn new(machine: Machine) -> Arc<Self> {
+        Arc::new(Self {
+            machine: Mutex::new(machine),
+            engines: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
+            runs: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set(&self, machine: Machine) {
+        *self.machine.lock().unwrap() = machine;
+    }
+
+    fn runs(&self) -> usize {
+        self.runs.lock().unwrap().len()
+    }
+}
+
+impl PandocEnvironment for FakePandoc {
+    fn locate(&self) -> Result<PathBuf, ExportError> {
+        match *self.machine.lock().unwrap() {
+            Machine::Missing => Err(ExportError::PandocNotFound),
+            _ => Ok(PathBuf::from("/opt/pandoc")),
+        }
+    }
+
+    fn probe(&self, path: &Path, _: Duration) -> Result<PandocInfo, ExportError> {
+        match *self.machine.lock().unwrap() {
+            Machine::TooOld => Err(ExportError::UnsupportedVersion {
+                found: "2.19.2".to_owned(),
+            }),
+            Machine::NoAnswer => Err(ExportError::Timeout),
+            _ => Ok(PandocInfo {
+                path: path.to_path_buf(),
+                version: PandocVersion {
+                    major: 3,
+                    minor: 1,
+                    patch: 9,
+                },
+            }),
+        }
+    }
+
+    fn pdf_engines(&self) -> Vec<PdfEngine> {
+        self.engines.lock().unwrap().clone()
+    }
+
+    fn run(&self, _: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+        if let Some(error) = self.failure.lock().unwrap().take() {
+            return Err(error);
+        }
+        self.runs.lock().unwrap().push(request.output.to_path_buf());
+        std::fs::write(request.output, request.document.to_json()).expect("fake output");
+        Ok(())
+    }
+}
+
+struct Fixture {
+    /// The canonical workspace root (the workspace resolves symlinks).
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+    view: Entity<WorkbenchView>,
+    pandoc: Arc<FakePandoc>,
+}
+
+const NOTE: &str = "笔记 📝.md";
+const SECOND: &str = "第二 篇.md";
+
+fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTestContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join(NOTE), "# 标题\n\n正文\n").expect("note");
+    std::fs::write(dir.path().join(SECOND), "# 第二\n").expect("second note");
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+        pica_ui::keymap::install(cx);
+        pica_ui::shell::install_app_actions(cx);
+    });
+    let pandoc = FakePandoc::new(machine);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
+        std::rc::Rc::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench built");
+    visual.simulate_resize(size(px(1000.0), px(700.0)));
+    let root = dir.path().canonicalize().expect("canonical root");
+    let root_copy = root.clone();
+    let environment = pandoc.clone();
+    view.update_in(visual, |view, window, cx| {
+        view.set_export_environment(environment);
+        view.open_folder(&root, window, cx).expect("open folder");
+    });
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    (
+        Fixture {
+            root: root_copy,
+            _dir: dir,
+            view,
+            pandoc,
+        },
+        visual,
+    )
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.run_until_parked();
+}
+
+fn open_note(fx: &Fixture, cx: &mut VisualTestContext) {
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_file_named(NOTE, window, cx)
+        })
+        .expect("open note");
+    settle(cx);
+}
+
+fn open_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<ExportPanel> {
+    cx.dispatch_action(ExportDocument);
+    settle(cx);
+    fx.view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("the export panel is open")
+}
+
+fn panel_open(fx: &Fixture, cx: &mut VisualTestContext) -> bool {
+    fx.view
+        .read_with(cx, |view, _| view.export_panel().is_some())
+}
+
+fn start(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) {
+    panel.update_in(cx, |panel, window, cx| panel.start_export(window, cx));
+}
+
+fn edit(fx: &Fixture, text: &str, stamp: u64, cx: &mut VisualTestContext) -> Revision {
+    let (model, doc) = fx.view.read_with(cx, |view, _| {
+        (
+            view.model().cloned().expect("model"),
+            view.active_document().expect("active document"),
+        )
+    });
+    model.update(cx, |model, cx| {
+        model
+            .update_document(doc, cx, |document| {
+                document
+                    .commit(
+                        None,
+                        &Transaction::new(vec![TextEdit::insert(document.text().end(), text)]),
+                        None,
+                        Timestamp::from_millis(stamp),
+                    )
+                    .expect("commit");
+                document.revision()
+            })
+            .expect("edit")
+    })
+}
+
+fn default_output(fx: &Fixture) -> PathBuf {
+    fx.root.join("笔记 📝.html")
+}
+
+fn run_of(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) -> Run {
+    panel.read_with(cx, |panel, _| panel.run().clone())
+}
+
+fn blocker(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) -> Option<Blocker> {
+    panel.read_with(cx, |panel, _| panel.blocker())
+}
+
+#[gpui::test]
+fn the_menu_action_opens_the_panel_even_without_a_document(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    let panel = open_panel(&fx, cx);
+    assert_eq!(
+        blocker(&panel, cx),
+        Some(Blocker::Target(Unavailable::NoDocument))
+    );
+
+    open_note(&fx, cx);
+
+    assert_eq!(blocker(&panel, cx), None);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.output().to_path_buf()),
+        default_output(&fx)
+    );
+}
+
+#[gpui::test]
+fn settings_cannot_be_exported_and_say_why(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    assert_eq!(blocker(&panel, cx), None);
+
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+
+    assert_eq!(
+        blocker(&panel, cx),
+        Some(Blocker::Target(Unavailable::Settings))
+    );
+}
+
+#[gpui::test]
+fn the_pandoc_status_follows_the_machine(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Missing);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    let check = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.check().clone());
+    assert_eq!(check(cx), Check::Done(PandocStatus::NotFound));
+    assert_eq!(blocker(&panel, cx), Some(Blocker::Pandoc));
+
+    for (machine, expected) in [
+        (
+            Machine::TooOld,
+            PandocStatus::Outdated {
+                found: "2.19.2".to_owned(),
+            },
+        ),
+        (Machine::NoAnswer, PandocStatus::TimedOut),
+    ] {
+        fx.pandoc.set(machine);
+        panel.update_in(cx, |panel, window, cx| panel.recheck(window, cx));
+        assert_eq!(check(cx), Check::Checking);
+        settle(cx);
+        assert_eq!(check(cx), Check::Done(expected));
+        assert_eq!(blocker(&panel, cx), Some(Blocker::Pandoc));
+    }
+
+    fx.pandoc.set(Machine::Ready);
+    panel.update_in(cx, |panel, window, cx| panel.recheck(window, cx));
+    settle(cx);
+    assert!(panel.read_with(cx, |panel, _| panel.ready().is_some()));
+    assert_eq!(blocker(&panel, cx), None);
+}
+
+#[gpui::test]
+fn options_follow_the_format(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    let controls = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.controls());
+
+    let html = controls(cx);
+    assert!(html.standalone && html.embed_resources && !html.pdf_engine);
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Pdf, window, cx);
+    });
+    let pdf = controls(cx);
+    assert!(!pdf.standalone && !pdf.embed_resources && pdf.pdf_engine);
+    assert_eq!(blocker(&panel, cx), Some(Blocker::NoPdfEngine));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.output().to_path_buf()),
+        fx.root.join("笔记 📝.pdf")
+    );
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Docx, window, cx);
+    });
+    let docx = controls(cx);
+    assert!(!docx.standalone && !docx.embed_resources && !docx.pdf_engine);
+    assert_eq!(blocker(&panel, cx), None);
+}
+
+#[gpui::test]
+fn pdf_is_exportable_once_an_engine_is_installed(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    *fx.pandoc.engines.lock().unwrap() = vec![PdfEngine::Typst];
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Pdf, window, cx);
+    });
+    assert_eq!(blocker(&panel, cx), None);
+    start(&panel, cx);
+    settle(cx);
+    assert!(matches!(run_of(&panel, cx), Run::Succeeded(_)));
+    assert!(fx.root.join("笔记 📝.pdf").exists());
+}
+
+#[gpui::test]
+fn the_exported_revision_is_the_one_captured_while_editing_goes_on(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let captured = edit(&fx, "未保存的段落\n", 1, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    assert!(panel.read_with(cx, |panel, _| panel.is_running()));
+    let later = edit(&fx, "导出之后的编辑\n", 2, cx);
+    settle(cx);
+
+    let Run::Succeeded(report) = run_of(&panel, cx) else {
+        panic!("the export should have succeeded");
+    };
+    assert_eq!(report.revision, captured);
+    assert_ne!(report.revision, later);
+    let written = std::fs::read_to_string(default_output(&fx)).expect("output");
+    assert!(written.contains("未保存的段落"));
+    assert!(!written.contains("导出之后的编辑"));
+    assert_eq!(cx.update(toast_count), 1);
+}
+
+#[gpui::test]
+fn replacing_an_existing_output_needs_confirmation(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let output = default_output(&fx);
+    std::fs::write(&output, "old").expect("existing output");
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
+    cx.update(close_dialog);
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
+    assert_eq!(fx.pandoc.runs(), 0);
+
+    start(&panel, cx);
+    settle(cx);
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    settle(cx);
+    assert!(matches!(run_of(&panel, cx), Run::Succeeded(_)));
+    assert_ne!(std::fs::read_to_string(&output).unwrap(), "old");
+}
+
+#[gpui::test]
+fn the_source_document_is_never_an_output(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let source = fx.root.join(NOTE);
+    let panel = open_panel(&fx, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Markdown, window, cx);
+        panel.set_output(&source, cx);
+    });
+
+    start(&panel, cx);
+    settle(cx);
+
+    assert!(matches!(
+        run_of(&panel, cx),
+        Run::Failed(Failure::OutputIsSource)
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&source).unwrap(),
+        "# 标题\n\n正文\n"
+    );
+    assert_eq!(fx.pandoc.runs(), 0);
+}
+
+#[gpui::test]
+fn a_cancelled_export_leaves_nothing_and_reports_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    panel.update(cx, |panel, _| panel.cancel_export());
+    settle(cx);
+
+    assert!(matches!(
+        run_of(&panel, cx),
+        Run::Failed(Failure::Cancelled)
+    ));
+    assert!(!panel.read_with(cx, |panel, _| panel.is_running()));
+    assert!(!default_output(&fx).exists());
+}
+
+#[gpui::test]
+fn switching_tabs_lets_a_running_export_finish(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+
+    let Run::Succeeded(report) = run_of(&panel, cx) else {
+        panic!("the export belongs to its document and should finish");
+    };
+    assert_eq!(report.output, default_output(&fx));
+    assert!(default_output(&fx).exists());
+    assert_eq!(
+        blocker(&panel, cx),
+        Some(Blocker::Target(Unavailable::Settings))
+    );
+}
+
+#[gpui::test]
+fn a_running_export_is_labelled_with_its_document_and_survives_another_tab(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_file_named(SECOND, window, cx)
+        })
+        .expect("open second");
+    // Before the job runs: it is still the first document's export.
+    cx.update(|window, cx| window.render_frame(cx));
+    match run_of(&panel, cx) {
+        Run::Running { name, .. } => assert_eq!(name, NOTE),
+        other => panic!("expected a running export, got {other:?}"),
+    }
+    assert_eq!(blocker(&panel, cx), Some(Blocker::Busy));
+    settle(cx);
+    assert!(matches!(run_of(&panel, cx), Run::Succeeded(_)));
+    assert!(default_output(&fx).exists());
+    assert!(!fx.root.join("第二 篇.html").exists());
+}
+
+#[gpui::test]
+fn confirming_a_replacement_after_a_tab_change_exports_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let first = default_output(&fx);
+    let second = fx.root.join("第二 篇.html");
+    std::fs::write(&first, "old first").expect("first output");
+    std::fs::write(&second, "old second").expect("second output");
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    fx.view
+        .update_in(cx, |view, window, cx| {
+            view.open_file_named(SECOND, window, cx)
+        })
+        .expect("open second");
+    settle(cx);
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    settle(cx);
+
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "old first");
+    assert_eq!(std::fs::read_to_string(&second).unwrap(), "old second");
+    assert_eq!(fx.pandoc.runs(), 0);
+    assert!(matches!(run_of(&panel, cx), Run::Idle));
+}
+
+#[gpui::test]
+fn only_one_export_runs_at_a_time(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    start(&panel, cx);
+    settle(cx);
+
+    assert_eq!(fx.pandoc.runs(), 1);
+}
+
+#[gpui::test]
+fn a_failed_export_keeps_the_choices_and_the_existing_file(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Docx, window, cx);
+    });
+    *fx.pandoc.failure.lock().unwrap() = Some(ExportError::Failed {
+        status: Some(64),
+        stderr: "boom".to_owned(),
+    });
+
+    start(&panel, cx);
+    settle(cx);
+
+    assert!(matches!(
+        run_of(&panel, cx),
+        Run::Failed(Failure::Pandoc {
+            status: Some(64),
+            ..
+        })
+    ));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.format()),
+        ExportFormat::Docx
+    );
+    assert!(!fx.root.join("笔记 📝.docx").exists());
+    assert_eq!(cx.update(toast_count), 1);
+}
+
+#[gpui::test]
+fn the_keyboard_exports_and_closes(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    open_panel(&fx, cx);
+
+    cx.simulate_keystrokes(&format!("{PRIMARY}-enter"));
+    settle(cx);
+    assert_eq!(fx.pandoc.runs(), 1);
+
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!panel_open(&fx, cx));
+}
+
+#[gpui::test]
+fn closing_the_panel_stops_the_export_before_pandoc_starts(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    assert!(!panel_open(&fx, cx));
+    assert_eq!(fx.pandoc.runs(), 0);
+    assert!(!default_output(&fx).exists());
+}

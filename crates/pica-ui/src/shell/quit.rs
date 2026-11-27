@@ -81,3 +81,10 @@ fn quit_application(cx: &mut App) {
     }
     exit(cx);
 }
+
+/// Stops the exports of every open workbench, for the application quitting.
+pub(super) fn stop_exports(cx: &mut App) {
+    for (_, view) in live_workbenches(cx) {
+        view.update(cx, |view, cx| view.stop_exports(cx));
+    }
+}

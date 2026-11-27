@@ -8,6 +8,7 @@ mod closed_tabs;
 mod disk;
 mod documents;
 mod events;
+mod export_host;
 mod frame;
 mod history;
 mod launch;
@@ -325,6 +326,8 @@ pub struct WorkbenchView {
     pub(crate) autosave: autosave::AutoSave,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
+    /// The export panel while it is showing.
+    pub(crate) export: export_host::ExportHost,
     /// Back/forward places and the recently closed tabs.
     nav: navigation::Navigation,
     _activation: Subscription,
@@ -411,6 +414,7 @@ impl WorkbenchView {
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
             quick_open: quick_open::QuickOpenHost::default(),
+            export: export_host::ExportHost::default(),
             nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,

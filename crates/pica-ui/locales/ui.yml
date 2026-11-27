@@ -28,6 +28,9 @@ menu:
   save_as:
     en: "Save As…"
     zh-CN: "另存为…"
+  export:
+    en: "Export…"
+    zh-CN: "导出…"
   rename_entry:
     en: "Rename File or Folder…"
     zh-CN: "重命名文件或文件夹…"
@@ -1154,3 +1157,167 @@ pdf_find:
   searching:
     en: "Searching %{done} / %{pages}"
     zh-CN: "正在搜索 %{done} / %{pages}"
+
+export:
+  title:
+    en: "Export"
+    zh-CN: "导出"
+  close:
+    en: "Close the export panel"
+    zh-CN: "关闭导出面板"
+  format:
+    en: "Format"
+    zh-CN: "格式"
+  format_html:
+    en: "HTML"
+    zh-CN: "HTML"
+  format_pdf:
+    en: "PDF"
+    zh-CN: "PDF"
+  format_docx:
+    en: "Word (.docx)"
+    zh-CN: "Word (.docx)"
+  format_epub:
+    en: "EPUB"
+    zh-CN: "EPUB"
+  format_odt:
+    en: "OpenDocument (.odt)"
+    zh-CN: "OpenDocument (.odt)"
+  format_rtf:
+    en: "RTF"
+    zh-CN: "RTF"
+  format_latex:
+    en: "LaTeX"
+    zh-CN: "LaTeX"
+  format_typst:
+    en: "Typst"
+    zh-CN: "Typst"
+  format_pptx:
+    en: "PowerPoint (.pptx)"
+    zh-CN: "PowerPoint (.pptx)"
+  format_plain:
+    en: "Plain text"
+    zh-CN: "纯文本"
+  format_markdown:
+    en: "Markdown"
+    zh-CN: "Markdown"
+  output:
+    en: "Save as"
+    zh-CN: "保存位置"
+  choose:
+    en: "Choose…"
+    zh-CN: "选择…"
+  theme:
+    en: "Theme"
+    zh-CN: "主题"
+  theme_light:
+    en: "Light"
+    zh-CN: "浅色"
+  theme_dark:
+    en: "Dark"
+    zh-CN: "深色"
+  standalone:
+    en: "Complete document (standalone)"
+    zh-CN: "完整文档（standalone）"
+  embed:
+    en: "Embed images and styles in the file"
+    zh-CN: "把图片和样式嵌入文件"
+  pdf_engine:
+    en: "PDF engine"
+    zh-CN: "PDF 引擎"
+  pdf_engine_found:
+    en: "PDF engine found: %{engines}"
+    zh-CN: "已找到 PDF 引擎：%{engines}"
+  pdf_engine_missing:
+    en: "No PDF engine found. Install Typst, XeLaTeX, LuaLaTeX or WeasyPrint, then check again."
+    zh-CN: "未找到 PDF 引擎。请安装 Typst、XeLaTeX、LuaLaTeX 或 WeasyPrint，然后重新检查。"
+  status_checking:
+    en: "Checking for Pandoc…"
+    zh-CN: "正在检查 Pandoc…"
+  status_available:
+    en: "Pandoc %{version} at %{path}"
+    zh-CN: "Pandoc %{version}，位于 %{path}"
+  status_not_found:
+    en: "Pandoc is not installed."
+    zh-CN: "未安装 Pandoc。"
+  status_outdated:
+    en: "Pandoc is too old (%{found}); Pica needs 3.0 or newer."
+    zh-CN: "Pandoc 版本过旧（%{found}），Pica 需要 3.0 或更新版本。"
+  status_timed_out:
+    en: "Pandoc did not answer in time."
+    zh-CN: "Pandoc 没有及时响应。"
+  status_failed:
+    en: "Pandoc could not be started: %{message}"
+    zh-CN: "无法启动 Pandoc：%{message}"
+  recheck:
+    en: "Check again"
+    zh-CN: "重新检查"
+  install_hint:
+    en: "Install Pandoc 3 or newer from the official page, then check again. Pica never downloads or runs installers for you."
+    zh-CN: "请从官方页面安装 Pandoc 3 或更新版本，然后重新检查。Pica 不会自动下载或运行安装程序。"
+  install_link:
+    en: "Open installation page"
+    zh-CN: "打开安装说明页面"
+  export:
+    en: "Export"
+    zh-CN: "导出"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  progress_preparing:
+    en: "Exporting %{name}: preparing revision %{revision}…"
+    zh-CN: "正在导出 %{name}：准备修订 %{revision}…"
+  progress_converting:
+    en: "Exporting %{name}: converting revision %{revision} with Pandoc…"
+    zh-CN: "正在导出 %{name}：用 Pandoc 转换修订 %{revision}…"
+  unavailable_no_document:
+    en: "Open a Markdown document to export it."
+    zh-CN: "请先打开一个 Markdown 文档再导出。"
+  unavailable_pdf:
+    en: "A PDF tab cannot be exported. Switch to a Markdown document."
+    zh-CN: "PDF 标签无法导出，请切换到 Markdown 文档。"
+  unavailable_settings:
+    en: "The settings page cannot be exported. Switch to a Markdown document."
+    zh-CN: "设置页无法导出，请切换到 Markdown 文档。"
+  done:
+    en: "Exported revision %{revision} to %{path}"
+    zh-CN: "已导出修订 %{revision} 到 %{path}"
+  done_edited_since:
+    en: "The document has changed since (now revision %{current}); the file does not include those edits."
+    zh-CN: "文档此后已被修改（当前为修订 %{current}），导出的文件不包含这些改动。"
+  reveal:
+    en: "Reveal in file manager"
+    zh-CN: "在文件管理器中显示"
+  failed_cancelled:
+    en: "Export cancelled."
+    zh-CN: "导出已取消。"
+  failed_timeout:
+    en: "Pandoc took too long and was stopped."
+    zh-CN: "Pandoc 耗时过长，已被终止。"
+  failed_output_is_source:
+    en: "The output cannot be the source document itself."
+    zh-CN: "输出不能是源文档本身。"
+  failed_output_is_directory:
+    en: "The output is a folder. Choose a file name."
+    zh-CN: "输出位置是文件夹，请选择文件名。"
+  failed_document_closed:
+    en: "The document was closed before the export started."
+    zh-CN: "导出开始前文档已被关闭。"
+  failed_mermaid:
+    en: "Mermaid diagram %{index} could not be rendered: %{message}"
+    zh-CN: "无法渲染第 %{index} 个 Mermaid 图：%{message}"
+  failed_pandoc:
+    en: "Pandoc failed (status %{status}): %{stderr}"
+    zh-CN: "Pandoc 失败（状态 %{status}）：%{stderr}"
+  failed_other:
+    en: "The export failed: %{message}"
+    zh-CN: "导出失败：%{message}"
+  overwrite_title:
+    en: "Replace existing file?"
+    zh-CN: "替换已有文件？"
+  overwrite_message:
+    en: "\"%{name}\" already exists. Exporting replaces it."
+    zh-CN: "“%{name}”已存在，导出将替换它。"
+  overwrite_confirm:
+    en: "Replace"
+    zh-CN: "替换"

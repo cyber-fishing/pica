@@ -10,6 +10,50 @@ const PANDOC_NAME: &str = "pandoc";
 /// The environment variable that names the executable.
 const PANDOC_ENV: &str = "PANDOC";
 
+/// Directories searched after `PATH`, because an application started from
+/// Finder, the Dock or a desktop launcher gets a minimal `PATH` that lacks the
+/// places package managers install to:
+///
+/// - macOS: `/opt/homebrew/bin` (Homebrew on Apple silicon), `/usr/local/bin`
+///   (Homebrew on Intel, pandoc's own installer) and `/Library/TeX/texbin`
+///   (MacTeX, BasicTeX);
+/// - other Unix: `/usr/local/bin` and `/usr/bin`;
+/// - Windows: none.
+///
+/// They apply to `pandoc` itself, to the PDF engines, and to the `PATH` of the
+/// pandoc process, so pandoc finds the engine the same way Pica did.
+#[must_use]
+pub fn fallback_dirs() -> Vec<PathBuf> {
+    let dirs: &[&str] = if cfg!(target_os = "macos") {
+        &["/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin"]
+    } else if cfg!(unix) {
+        &["/usr/local/bin", "/usr/bin"]
+    } else {
+        &[]
+    };
+    dirs.iter().map(PathBuf::from).collect()
+}
+
+/// `path` (a `PATH`-style list) followed by the directories of `extra` that
+/// it does not already contain.
+#[must_use]
+pub(crate) fn extend_path(path: Option<&OsStr>, extra: &[PathBuf]) -> OsString {
+    let mut dirs: Vec<PathBuf> = path
+        .map(|path| std::env::split_paths(path).collect())
+        .unwrap_or_default();
+    for dir in extra {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.unwrap_or_default().to_owned())
+}
+
+/// `path` extended with [`fallback_dirs`].
+pub(crate) fn with_fallback_dirs(path: Option<&OsStr>) -> OsString {
+    extend_path(path, &fallback_dirs())
+}
+
 /// Where to look for `pandoc`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PandocLocator {
@@ -19,7 +63,7 @@ pub struct PandocLocator {
 
 impl PandocLocator {
     /// Finds `pandoc`: the configured path, else the `PANDOC` environment
-    /// variable, else a search of `PATH`.
+    /// variable, else a search of `PATH` followed by [`fallback_dirs`].
     ///
     /// A configured path or `PANDOC` value that is not an executable file is
     /// an error and does not fall through to the next source, so a typo is
@@ -55,8 +99,7 @@ impl PandocLocator {
         if let Some(value) = pandoc_env.filter(|value| !value.is_empty()) {
             return checked(Path::new(value));
         }
-        search_path
-            .and_then(|search_path| find_in_path(PANDOC_NAME, search_path))
+        find_in_path(PANDOC_NAME, &with_fallback_dirs(search_path))
             .ok_or(ExportError::PandocNotFound)
     }
 }
@@ -89,4 +132,57 @@ fn is_executable_file(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_executable_file(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn extending_a_path_keeps_its_order_and_skips_duplicates() {
+        let joined = extend_path(
+            Some(OsStr::new("/a:/b")),
+            &[PathBuf::from("/b"), PathBuf::from("/c")],
+        );
+        let dirs: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(dirs, [Path::new("/a"), Path::new("/b"), Path::new("/c")]);
+        assert_eq!(
+            std::env::split_paths(&extend_path(None, &[PathBuf::from("/c")])).count(),
+            1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_minimal_path_still_finds_tools_in_the_extra_directories() {
+        let minimal = tempfile::tempdir().unwrap();
+        let installed = tempfile::tempdir().unwrap();
+        executable(installed.path(), "pandoc");
+        let search = extend_path(
+            Some(minimal.path().as_os_str()),
+            &[installed.path().to_path_buf()],
+        );
+        assert_eq!(
+            find_in_path("pandoc", &search),
+            Some(installed.path().join("pandoc"))
+        );
+        assert_eq!(find_in_path("pandoc", minimal.path().as_os_str()), None);
+    }
+
+    #[test]
+    fn the_fallback_list_is_documented_platform_directories() {
+        let dirs = fallback_dirs();
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        if cfg!(target_os = "macos") {
+            assert!(dirs.contains(&PathBuf::from("/Library/TeX/texbin")));
+        }
+    }
 }

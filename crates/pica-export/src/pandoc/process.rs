@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::locate::with_fallback_dirs;
 use super::run::CancelToken;
 use crate::error::ExportError;
 
@@ -123,6 +124,12 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Captured, ExportError> {
         // paths like `\\input{/etc/passwd}` or `\\openout` elsewhere.
         .env("openin_any", "p")
         .env("openout_any", "p")
+        // A launcher-started app has a minimal PATH; pandoc must still find
+        // the PDF engine Pica detected.
+        .env(
+            "PATH",
+            with_fallback_dirs(std::env::var_os("PATH").as_deref()),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
