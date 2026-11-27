@@ -160,4 +160,19 @@ fn media_outside_the_document_directory_is_never_read() {
     let mut raw = Vec::new();
     nodes(prepared.document().as_value(), "RawInline", &mut raw);
     assert!(raw.is_empty());
+    let mut images = Vec::new();
+    nodes(prepared.document().as_value(), "Image", &mut images);
+    assert!(images.is_empty(), "no unsafe image target survives");
+    let mut text = Vec::new();
+    nodes(prepared.document().as_value(), "Str", &mut text);
+    let labels: Vec<&str> = text
+        .iter()
+        .map(|text| text["c"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        ["up", "link"],
+        "unsafe media keeps readable alt text without a target: {}",
+        prepared.document().as_value()
+    );
 }

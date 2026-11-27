@@ -4,11 +4,15 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, Window};
+use gpui::{
+    AccessibleAction, Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, Window,
+    accesskit::ActionData,
+};
 use pica_media::{Command, MediaKind, key_command};
 use pica_workspace::{MediaProbeError, MediaProber, ResolvedMedia};
 
 use super::ViewState;
+use super::accessibility::{AccessibleControl, accessibility_command, accessibility_slider};
 use super::player_geometry::{Controls, Hit};
 use super::player_paint::PlayerPaint;
 use super::scrub::Slider;
@@ -88,6 +92,22 @@ impl EditorView {
             ViewState::Ready(snapshot) => Some(snapshot.clone()),
             _ => None,
         }
+    }
+
+    /// Test seam: the visible players' stable failure statuses, in order.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn displayed_player_statuses_for_test(&self) -> Vec<Option<&'static str>> {
+        self.prepared.as_ref().map_or_else(Vec::new, |frame| {
+            frame
+                .players
+                .iter()
+                .map(|player| match &player.view.state {
+                    ViewState::Failed(placeholder) => Some(placeholder.key()),
+                    ViewState::Loading | ViewState::Ready(_) => None,
+                })
+                .collect()
+        })
     }
 
     /// Test seam: the first visible player's progress track as window
@@ -276,6 +296,34 @@ impl EditorView {
                 })
             })
             .collect()
+    }
+
+    /// Cycles keyboard focus through the ready players in the visible frame.
+    /// F6 uses this instead of taking Tab away from Markdown indentation.
+    pub(crate) fn focus_adjacent_player(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        let visible: Vec<MediaKey> = self
+            .prepared
+            .as_ref()
+            .into_iter()
+            .flat_map(|frame| &frame.players)
+            .filter(|player| matches!(player.view.state, ViewState::Ready(_)))
+            .map(|player| player.key.clone())
+            .collect();
+        if visible.is_empty() {
+            return;
+        }
+        let focused = self.players.focused();
+        let current = focused
+            .as_ref()
+            .and_then(|key| visible.iter().position(|item| item == key));
+        let next = match current {
+            Some(index) if reverse => (index + visible.len() - 1) % visible.len(),
+            Some(index) => (index + 1) % visible.len(),
+            None if reverse => visible.len() - 1,
+            None => 0,
+        };
+        self.players.focus(Some(visible[next].clone()));
+        self.invalidate(DirtyFlags::PLAYERS, cx);
     }
 
     /// The slider of `key` that is hovered or being dragged.
@@ -487,6 +535,35 @@ impl EditorView {
         self.run_player_command(&player, command, cx);
         self.after_player_change(cx);
         true
+    }
+
+    /// Runs the equivalent player operation for an assistive-technology action.
+    pub(crate) fn player_accessibility_action(
+        &mut self,
+        key: &MediaKey,
+        control: AccessibleControl,
+        action: AccessibleAction,
+        data: Option<&ActionData>,
+        cx: &mut Context<Self>,
+    ) {
+        self.players.focus(Some(key.clone()));
+        let changed = if let Some(command) = accessibility_command(control, action) {
+            self.players.command(key, command)
+        } else if action == AccessibleAction::SetValue {
+            match (accessibility_slider(control), data) {
+                (Some(slider), Some(ActionData::NumericValue(value))) => {
+                    self.players.set_slider_value(key, slider, *value)
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.after_player_change(cx);
+        } else {
+            self.invalidate(DirtyFlags::PLAYERS, cx);
+        }
     }
 
     fn run_player_command(&mut self, key: &MediaKey, command: Command, _cx: &mut Context<Self>) {

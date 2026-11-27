@@ -40,14 +40,14 @@
 
 ### 2.4 后端：`MediaBackend` trait，macOS 首发 AVFoundation
 
-- 探测放在 `pica-media` 而不是 `pica-workspace`，是因为 `pica-export` 与 `pica-workspace` 都需要它且彼此不依赖。`pica-media`（无 GPUI、无 unsafe）还定义 `MediaBackend::open(&MediaSource) -> Box<dyn MediaPlayer>` 与 `MediaPlayer`（`play/pause/seek/set_volume/snapshot/latest_frame`），以及纯函数：进度比例↔时间、键盘步进、aspect-fit、占位状态机。另带 `FakeBackend`（脚本化时钟与帧），供 `pica-ui` 与单元测试使用。
+- 探测放在 `pica-media` 而不是 `pica-workspace`，是因为 `pica-export` 与 `pica-workspace` 都需要它且彼此不依赖。`pica-media`（无 GPUI、无 unsafe）还定义 `MediaBackend::open(&MediaSource) -> Box<dyn MediaPlayer>` 与 `MediaPlayer`（`play/pause/seek/seek_exact/set_volume/set_muted/snapshot/take_frame`），以及纯函数：进度比例↔时间、键盘步进、aspect-fit、占位状态机。另带 `FakeBackend`（脚本化时钟、控制命令与视频尺寸，不伪造解码像素帧），供 `pica-ui` 与单元测试使用。
 - `pica-media-avf`（仅 macOS，包含全部 FFI/unsafe，独立 `Cargo.toml` lint 配置，不继承 workspace 的 `unsafe_code = "forbid"`）：`AVPlayer` + `AVPlayerItem`；视频经 `AVPlayerItemVideoOutput` 以 `420YpCbCr8BiPlanarFullRange` `CVPixelBuffer` 取帧（GPUI 的 Metal 渲染器只接受这一种 surface 格式，其他格式会让整个窗口帧被跳过），交给 GPUI `surface(...)`（`gpui-pre 0.3.14` 的 `elements/surface.rs`）。音频走同一个 `AVPlayer`。FFI 代码只在该 crate 内，任何 `unsafe` 块都带不变量注释。
 - 非 macOS：`NullBackend` 对每个文件报告 `Unsupported(PlatformNotSupported)`，island 显示稳定占位“此平台暂不支持播放”并附文件链接。Windows（Media Foundation）与 Linux（GStreamer）以后只需实现同一 trait。
 - 播放器在 Live 投影首次需要某个 embed 时创建，不在 paint 中创建；文件系统读取与探测在后台 executor；AVFoundation 自身的解码线程与 `copyPixelBuffer` 轮询不在 prepaint/paint 中执行（轮询是前台定时任务，paint 只读取已存的最新帧）。
 
 #### 支持矩阵（AVFoundation 后端）
 
-权威判定是运行时 `AVPlayerItem` 的状态（`AVAsset` 可播放性）；不可播放时 island 显示“不受支持”或“已损坏”而不是空白。下表中“实测”来自 `crates/pica-media-avf/tests/playback.rs` 在 macOS 26（Darwin 25.6，Apple Silicon）上用 `ffmpeg` 生成 1 秒样本的结果（`PICA_AVF_TEST=1` 才运行）；“预期”是未实测的文档说法。其他 macOS 版本可能不同。
+权威判定是运行时 `AVPlayerItem` 的状态（`AVAsset` 可播放性）；不可播放时 island 显示“不受支持”或“已损坏”而不是空白。下表中“实测”来自 `crates/pica-media-avf/tests/playback.rs` 在 macOS 26（Darwin 25.6，Apple Silicon）上用 `ffmpeg` 生成 1 秒样本的结果。该文件是需要主线程 run loop 的自定义 `main` harness（不是 libtest 的 `#[ignore]` 测试），只在 macOS 且设置 `PICA_AVF_TEST=1` 时执行真实验收，其他平台不据此报告通过；“预期”是未实测的文档说法。其他 macOS 版本可能不同。
 
 | 容器 / 编码 | 状态 |
 | --- | --- |
@@ -69,7 +69,7 @@
 - 播放状态属于 `EditorView` 的 `PlayerStore`（每个窗格一份：分屏后的新窗格有自己的播放器，已有窗格不受影响），以 `(canonical 路径, 文件 fingerprint)` 为键，**不进入 Rope、撤销或 DocumentSession**。切换主题、编辑邻近文本（包括上方的编辑，只要同一 embed 仍在文档中）、分屏、滚动都不重建播放器；embed 离开视口只暂停绘制，不销毁。
 - 关闭标签（`EditorView` 被丢弃）、切换/关闭工作区、该文件的 fingerprint 变化，或文档中不再有指向该文件的 `![]()`（编辑后按 CST 对账）时，对应播放器被丢弃并释放（停止、释放 `AVPlayer`/输出缓冲）。同一视图最多保留 8 个已打开的播放器，超出时释放最久未显示且未在播放的那个。
 - 高度变化（占位 → 实际宽高比）只使该块的布局失效，由 `ScrollAnchor` 补偿，视口不跳。
-- 键盘：island 获得焦点后 Space 播放/暂停，←/→ 后退/前进 5 秒（Shift 为 15 秒），↑/↓ 调音量，M 静音；所有控件有本地化的无障碍名称（ADR 0002）。
+- 键盘：编辑器获得焦点时，F6 / Shift+F6 在可见播放器间正向/反向循环聚焦（不抢占正文 Tab 缩进）；island 获得焦点后 Space 播放/暂停，←/→ 后退/前进 5 秒（Shift 为 15 秒），↑/↓ 调音量，M 静音，Escape 返回正文。正文不改为组件树：单一 `EditorCanvasElement` 通过 GPUI synthetic accessibility nodes 暴露播放器名称、状态以及 Play/Pause、Mute、Progress、Volume 的本地化名称、角色、数值与辅助技术动作；真实键盘焦点仍属于编辑器，播放器焦点只是其 active island 状态。
 - 状态占位：`Loading`、`Missing`（文件不存在）、`Unsafe`（沙箱/不可见）、`Unsupported`（容器已识别但后端无法解码）、`PlatformNotSupported`、`Corrupt`（打开失败）、`Unrecognised`（内容不是图片/音频/视频）。占位是稳定尺寸的状态，不在 paint 中重试；仅当文件 fingerprint 变化或用户点击“重试”时才再次打开。
 
 ### 2.6 已知限制
@@ -104,4 +104,4 @@
 ## 3. 后果
 
 - 新增两个 crate 需写入 `scripts/check-boundaries.sh` 与架构 crate 清单：`pica-media` 不得依赖 GPUI；`pica-media-avf` 仅在 macOS 目标下编译，不得依赖 GPUI 或 Markdown 解析器。
-- 验收见 Issue #101：探测、伪装扩展名、路径逃逸与符号链接、CJK/emoji/空格/百分号/CRLF 名称、列表与引用中的媒体、冲突诊断、编辑上方文本后播放状态保持、关闭标签释放播放器（fake 后端）；真实 AVFoundation 仅有显式 `#[ignore]` 的 macOS 测试。
+- 验收见 Issue #101：探测、伪装扩展名、路径逃逸与符号链接、CJK/emoji/空格/百分号/CRLF 名称、列表与引用中的媒体、冲突诊断、编辑上方文本/Live↔Source/主题/滚动后的播放状态保持、分屏独立播放器、关闭标签释放播放器、F6+Space 纯键盘操作与无障碍节点（fake 后端）；真实 AVFoundation 仅在上述显式环境变量门控的 macOS harness 中验收。

@@ -3,6 +3,7 @@
 //! canvas paints the cached result. Remote resources are deliberately not
 //! fetched by this first pipeline.
 
+mod accessibility;
 mod player;
 mod player_geometry;
 mod player_input;
@@ -17,6 +18,10 @@ use std::path::Path;
 
 use pica_buffer::BufferOffset;
 
+pub(crate) use accessibility::{
+    AccessibleNode, register_actions as register_player_accessibility_actions,
+    write_players as write_player_accessibility,
+};
 pub use player::{PlaybackBackend, install_backend};
 pub(crate) use player::{PlayerStore, PlayerView, ViewState, backend_of, install_default_backend};
 pub(crate) use player_geometry::{Controls, player_size};

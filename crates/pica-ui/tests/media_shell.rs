@@ -8,7 +8,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size,
+};
+use pica_buffer::{BufferOffset, SelectionSet};
 use pica_media::fake::FakeBackend;
 use pica_ui::{Theme, WorkbenchView};
 
@@ -47,6 +50,53 @@ fn workbench<'a>(
     });
     visual.run_until_parked();
     (view, visual)
+}
+
+#[gpui::test]
+fn splitting_preserves_the_source_player_and_gives_the_new_pane_its_own(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let markdown = "![x](a.wav)\n\ntail\n";
+    std::fs::write(dir.path().join("a.md"), markdown).expect("note");
+    std::fs::write(dir.path().join("a.wav"), wav()).expect("wav");
+    let backend = FakeBackend::new();
+    let installed = backend.clone();
+    cx.update(|cx| pica_ui::media::install_backend(Rc::new(installed), cx));
+    let (view, cx) = workbench(cx, dir.path());
+    let files = view
+        .read_with(cx, |v, _| v.files().cloned())
+        .expect("files");
+    let index = files
+        .read_with(cx, |f, _| {
+            f.rows().iter().position(|r| r.entry.name == "a.md")
+        })
+        .expect("row");
+    files.update(cx, |f, cx| f.click_row(index, cx));
+    cx.run_until_parked();
+    let editor = view
+        .read_with(cx, |v, _| v.active_editor().cloned())
+        .expect("source editor");
+    editor.update(cx, |editor, cx| {
+        editor.set_selections(SelectionSet::caret(BufferOffset::new(markdown.len())), cx);
+    });
+    cx.run_until_parked();
+    let bounds = editor
+        .read_with(cx, |editor, _| editor.first_player_bounds_for_test())
+        .expect("source player");
+    cx.simulate_click(
+        point(
+            bounds.origin.x + px(24.0),
+            bounds.origin.y + bounds.size.height / 2.0,
+        ),
+        Modifiers::none(),
+    );
+    assert!(backend.is_playing(0));
+
+    view.update_in(cx, |view, window, cx| view.split_right(window, cx));
+    cx.run_until_parked();
+    assert_eq!(backend.live_players(), 2);
+    assert_eq!(backend.opened().len(), 2);
+    assert!(backend.is_playing(0), "the source kept playing");
+    assert!(!backend.is_playing(1), "the new pane did not inherit play");
 }
 
 #[gpui::test]

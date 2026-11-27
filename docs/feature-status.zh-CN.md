@@ -31,7 +31,7 @@
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 的验收项尚未逐条核对，核对前不要当作已关闭 |
 | Live 模式 fenced code block 语法高亮 | 未实装 | #98；Source 模式已有 Tree-sitter 高亮 |
 | Markdown Format Document | 未实装 | #100 |
-| 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；本轮合并（feat/round4）。仅 macOS（AVFoundation），Windows / Linux 显示占位 |
+| 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；仅 macOS（AVFoundation）可实际播放，Windows / Linux 显示占位。F6 / Shift+F6 循环聚焦可见播放器，Space 播放/暂停，方向键调整进度/音量，M 静音，Escape 返回正文；控件通过合成无障碍节点暴露名称、角色、数值与操作，尚未做原生读屏人工验收 |
 | 内容寻址资源库、`pica://asset`、远端 Provider、协作 blob 同步、PicaPack | Proposed | `managed-assets.zh-CN.md`，没有任何代码 |
 
 ## 2. 图片与资源
