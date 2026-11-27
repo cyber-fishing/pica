@@ -5,7 +5,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -80,6 +80,12 @@ pub fn copy_hashed(
     }
 }
 
+/// Filesystems can timestamp a newly-created file with a coarse cached clock
+/// slightly earlier than our precise process-start reading. Keep this small
+/// grace interval conservative: a leftover may survive one extra sweep, but an
+/// active staging file must never be deleted.
+const STAGING_MTIME_GRACE: Duration = Duration::from_secs(1);
+
 /// When this process first asked; staging files older than this belong to a
 /// run that no longer exists.
 fn process_start() -> SystemTime {
@@ -110,10 +116,11 @@ pub fn sweep_stale_staging(directory: &Path, is_staging: &dyn Fn(&str) -> bool) 
         let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        if metadata
-            .modified()
-            .map_or(true, |modified| modified >= start)
-        {
+        if metadata.modified().map_or(true, |modified| {
+            start
+                .duration_since(modified)
+                .map_or(true, |age| age <= STAGING_MTIME_GRACE)
+        }) {
             continue;
         }
         let path = entry.path();
@@ -231,12 +238,24 @@ mod tests {
             .unwrap();
         let fresh = dir.path().join(".pica-x-new.tmp");
         std::fs::write(&fresh, "1").unwrap();
+        let coarse = dir.path().join(".pica-x-coarse.tmp");
+        std::fs::write(&coarse, "1").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&coarse)
+            .unwrap()
+            .set_modified(process_start() - std::time::Duration::from_millis(500))
+            .unwrap();
         sweep_stale_staging(dir.path(), &|name| name.starts_with(".pica-x-"));
         assert!(!stale.exists());
         assert!(other.exists(), "non-matching names are never touched");
         assert!(
             fresh.exists(),
             "this process's own staging is never touched"
+        );
+        assert!(
+            coarse.exists(),
+            "a coarse filesystem timestamp just before process start is preserved"
         );
     }
 }

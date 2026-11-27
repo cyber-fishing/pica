@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --package pica-ui --no-default-features --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo test --locked --package pica-ui --no-default-features
 scripts/check-boundaries.sh
