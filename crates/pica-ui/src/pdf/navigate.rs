@@ -111,6 +111,7 @@ impl PdfView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_link_press();
         let line = Theme::current(cx).base_font_size * Theme::current(cx).line_height_ratio;
         let delta = event.delta.pixel_delta(px(line));
         let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
@@ -150,6 +151,7 @@ impl PdfView {
         let pointer = self.local(event.position);
         let Some(bar) = self.bars().hit(pointer) else {
             self.begin_selection(pointer, event.click_count, cx);
+            self.begin_link_press(pointer, event.click_count);
             return;
         };
         let (drag, jump) = bar.begin(pointer);
@@ -167,6 +169,7 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.scrollbar_drag else {
+            self.move_link_press(self.local(event.position), event.dragging());
             self.track_pointer(event, hovered, cx);
             return;
         };
@@ -185,6 +188,7 @@ impl PdfView {
 
     pub(super) fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
         self.end_selection(cx);
+        self.finish_link_press(cx);
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }
@@ -193,7 +197,7 @@ impl PdfView {
     /// Whether a drag (scrollbar or text selection) needs the pointer even
     /// outside the canvas.
     pub(super) fn is_dragging(&self) -> bool {
-        self.is_dragging_scrollbar() || self.select.is_dragging()
+        self.is_dragging_scrollbar() || self.select.is_dragging() || self.links.is_pressed()
     }
 
     fn scroll_axis(&mut self, axis: Axis, offset: f32, cx: &mut Context<Self>) {

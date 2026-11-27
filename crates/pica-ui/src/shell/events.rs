@@ -99,7 +99,12 @@ impl WorkbenchView {
             })?;
         let root = open.model.read(cx).session().root().to_path_buf();
         let pdf = cx.new(|cx| PdfView::open(&root, path, window, cx));
-        let subscription = cx.subscribe_in(&pdf, window, |this, pdf, _: &PdfEvent, _, cx| {
+        let subscription = cx.subscribe_in(&pdf, window, |this, pdf, event: &PdfEvent, _, cx| {
+            match event {
+                PdfEvent::Changed => {}
+                PdfEvent::Jumped { from } => this.note_pdf_jump(pdf, *from, cx),
+                PdfEvent::OpenUrl(uri) => this.open_pdf_uri(uri, cx),
+            }
             if this.active_pdf() == Some(pdf)
                 && let Some(open) = this.open.as_ref()
             {

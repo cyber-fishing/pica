@@ -12,6 +12,7 @@ mod frame;
 mod goto;
 mod hit;
 mod keys;
+mod links;
 mod matches;
 mod navigate;
 mod plan;
@@ -41,6 +42,7 @@ pub(crate) use goto::prompt_page;
 pub(crate) use keys::bind_keys;
 pub use keys::bindings_for;
 use keys::{ZoomFitPage, ZoomFitWidth, ZoomIn, ZoomOut};
+use links::LinkState;
 use scrollbar::Drag;
 use select::SelectState;
 pub(crate) use zoom::ZoomLabel;
@@ -62,10 +64,18 @@ pub(crate) struct PdfStatus {
 }
 
 /// Changes the surrounding workbench may need to reflect in its status bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PdfEvent {
     /// The document or its visible page changed.
     Changed,
+    /// An internal link moved the view from the one-based page `from`.
+    Jumped {
+        /// The page the view was on before the jump.
+        from: usize,
+    },
+    /// A link asked to open an external address. The view does not vet it;
+    /// the workbench applies the same scheme allowlist as editor links.
+    OpenUrl(String),
 }
 
 /// One independently scrolled view of a workspace PDF.
@@ -88,8 +98,11 @@ pub struct PdfView {
     bounds_origin: (f32, f32),
     current_page: usize,
     requested_page: Option<usize>,
+    /// Where on `requested_page`, in page points from its top, to scroll to.
+    requested_offset: f32,
     page_origin_x: f32,
     select: SelectState,
+    links: LinkState,
     find: Option<PdfFind>,
     text_requested: HashMap<usize, gpui::Task<()>>,
 }
@@ -121,8 +134,10 @@ impl PdfView {
             bounds_origin: (0.0, 0.0),
             current_page: 0,
             requested_page: None,
+            requested_offset: 0.0,
             page_origin_x: 0.0,
             select: SelectState::default(),
+            links: LinkState::default(),
             find: None,
             text_requested: HashMap::new(),
         };
@@ -201,27 +216,6 @@ impl PdfView {
         self.loading
     }
 
-    /// Scrolls a one-based page number to the viewport top. Numbers beyond the
-    /// final page clamp to it; page zero is ignored.
-    pub fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        if page == 0 {
-            return;
-        }
-        let requested = page - 1;
-        let index = self
-            .page_count()
-            .map_or(requested, |count| requested.min(count - 1));
-        self.requested_page = Some(index);
-        if self.page_count().is_some() {
-            self.current_page = index;
-            if let Some(top) = self.layout.page_top(index) {
-                self.scroll_top = self.clamp_scroll(top);
-            }
-        }
-        cx.emit(PdfEvent::Changed);
-        cx.notify();
-    }
-
     /// Checks the file fingerprint and reloads a created, replaced or removed
     /// resource. Called when the containing window becomes active.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -270,6 +264,8 @@ impl PdfView {
         }
         self.loading = false;
         self.select.clear();
+        self.links = LinkState::default();
+        self.requested_offset = 0.0;
         self.text_requested.clear();
         match outcome {
             Ok(document) => {
@@ -361,7 +357,7 @@ impl PdfView {
         self.bounds_origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         self.relayout();
         self.scroll_top = if let Some(page) = self.requested_page.take() {
-            self.layout.page_top(page).unwrap_or(0.0)
+            self.page_offset_top(page)
         } else if old_viewport.0 > 0.0 && old_viewport != viewport && !old_layout.pages.is_empty() {
             self.layout.restore(old_layout.anchor(old_scroll))
         } else {
@@ -396,6 +392,7 @@ impl PdfView {
             bars: self.bars(),
             hitbox,
             over_text: self.select.is_over_text(),
+            over_link: self.links.is_over_link(),
         }
     }
 }

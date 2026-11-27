@@ -40,6 +40,34 @@ pub enum LinkAction {
     Refuse(String),
 }
 
+/// The destination, trimmed, when it is non-empty, free of control characters
+/// and of a kind `is_safe_url` accepts; otherwise the reason it is refused.
+fn screened(destination: &str) -> Result<&str, &'static str> {
+    let destination = destination.trim();
+    if destination.is_empty() {
+        return Err("links.reason_empty");
+    }
+    if destination.chars().any(char::is_control) {
+        return Err("links.reason_control");
+    }
+    if !pica_markdown::is_safe_url(destination, false) {
+        return Err("links.reason_kind");
+    }
+    Ok(destination)
+}
+
+/// Decides what a click on the external address `uri` of a PDF link does:
+/// the same scheme allowlist as every other link, and no relative targets,
+/// since a PDF's own folder is not the workspace.
+#[must_use]
+pub fn pdf_uri_action(uri: &str) -> LinkAction {
+    match screened(uri) {
+        Ok(uri) if has_scheme(uri) => LinkAction::OpenUrl(uri.to_owned()),
+        Ok(_) => LinkAction::Refuse("links.reason_kind".to_owned()),
+        Err(reason) => LinkAction::Refuse(reason.to_owned()),
+    }
+}
+
 /// Decides what a click on `destination` does. `current` is the document the
 /// link is in; relative paths are resolved against its folder (the workspace
 /// root when there is none).
@@ -54,17 +82,11 @@ pub fn link_action(
     current: Option<&WorkspacePath>,
     session: &WorkspaceSession,
 ) -> LinkAction {
-    let destination = destination.trim();
     let refuse = |reason: &str| LinkAction::Refuse(reason.to_owned());
-    if destination.is_empty() {
-        return refuse("links.reason_empty");
-    }
-    if destination.chars().any(char::is_control) {
-        return refuse("links.reason_control");
-    }
-    if !pica_markdown::is_safe_url(destination, false) {
-        return refuse("links.reason_kind");
-    }
+    let destination = match screened(destination) {
+        Ok(destination) => destination,
+        Err(reason) => return refuse(reason),
+    };
     if has_scheme(destination) {
         return LinkAction::OpenUrl(destination.to_owned());
     }
@@ -279,6 +301,15 @@ fn percent_encode_path(path: &str) -> String {
 }
 
 impl WorkbenchView {
+    /// Opens the external address of a clicked PDF link, or says why not.
+    pub(super) fn open_pdf_uri(&mut self, uri: &str, cx: &mut Context<Self>) {
+        match pdf_uri_action(uri) {
+            LinkAction::OpenUrl(url) => cx.open_url(&url),
+            LinkAction::Refuse(reason) => self.report(refusal(uri, &reason), cx),
+            _ => {}
+        }
+    }
+
     /// Follows a link activated in the editor: see [`link_action`]. A refusal
     /// is shown as a notice naming the destination; nothing is opened.
     pub fn open_link(
@@ -446,6 +477,37 @@ fn refusal(destination: &str, reason: &str) -> String {
 mod tests {
     use super::*;
     use pica_workspace::WorkspaceConfig;
+
+    #[test]
+    fn a_pdf_uri_opens_only_through_the_editor_allowlist() {
+        for uri in [
+            "https://example.com/页面?q=1",
+            " http://example.com ",
+            "mailto:me@example.com",
+        ] {
+            assert_eq!(
+                pdf_uri_action(uri),
+                LinkAction::OpenUrl(uri.trim().to_owned()),
+                "{uri}"
+            );
+        }
+        for uri in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<b>x</b>",
+            "vbscript:x",
+            "notes/other.md",
+            "//example.com",
+            "",
+            "https://example.com/\nx",
+        ] {
+            assert!(
+                matches!(pdf_uri_action(uri), LinkAction::Refuse(_)),
+                "{uri}"
+            );
+        }
+    }
 
     fn workspace() -> (tempfile::TempDir, WorkspaceSession) {
         let dir = tempfile::tempdir().expect("temp dir");

@@ -264,6 +264,29 @@ impl WorkbenchView {
         self.nav.history.visit(now);
     }
 
+    /// Records an internal PDF link as a jump: the page left is stored as the
+    /// place to go back to, the page arrived at becomes the current place.
+    pub(super) fn note_pdf_jump(&mut self, pdf: &Entity<PdfView>, from: usize, cx: &gpui::App) {
+        if self.nav.replaying || self.active_pdf() != Some(pdf) {
+            return;
+        }
+        let Some(now) = self.pdf_location(pdf, cx) else {
+            return;
+        };
+        if self
+            .nav
+            .history
+            .current()
+            .is_some_and(|place| place.path == now.path)
+        {
+            self.nav.history.update_current(Location {
+                path: now.path.clone(),
+                spot: Spot::Page(from),
+            });
+        }
+        self.nav.history.visit(now);
+    }
+
     /// Selects `range` in the editor `open_file` just showed. When that
     /// opened a different tab the selection only refines the arrival already
     /// recorded; inside the same document it is a jump of its own.

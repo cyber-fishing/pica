@@ -29,6 +29,7 @@ pub(super) struct PreparedFrame {
     pub(super) bars: Bars,
     pub(super) hitbox: Hitbox,
     pub(super) over_text: bool,
+    pub(super) over_link: bool,
 }
 
 /// The only document-body element of a [`PdfView`].
@@ -123,7 +124,9 @@ impl Element for PdfCanvasElement {
                 }
             });
         }
-        if frame.over_text {
+        if frame.over_link {
+            window.set_cursor_style(CursorStyle::PointingHand, &frame.hitbox);
+        } else if frame.over_text {
             window.set_cursor_style(CursorStyle::IBeam, &frame.hitbox);
         }
         let theme = Theme::current(cx);
