@@ -91,8 +91,12 @@ pub trait MediaPlayer {
     fn play(&mut self);
     /// Pauses playback.
     fn pause(&mut self);
-    /// Moves to `position`, clamped to the duration.
+    /// Moves near `position` (clamped to the duration), favouring speed: the
+    /// result may land on a nearby keyframe. Used for scrubbing previews.
     fn seek(&mut self, position: Duration);
+    /// Moves exactly to `position` (clamped to the duration), however long it
+    /// takes. Playing keeps playing and paused stays paused.
+    fn seek_exact(&mut self, position: Duration);
     /// Sets the volume, clamped to `0.0..=1.0`.
     fn set_volume(&mut self, volume: f32);
     /// Mutes or unmutes without losing the volume.

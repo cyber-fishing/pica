@@ -2,14 +2,16 @@
 //! opening on the background executor, the poll timer that feeds new frames,
 //! pointer and keyboard commands, and releasing players for deleted embeds.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, Window};
 use pica_media::{Command, MediaKind, key_command};
 use pica_workspace::{MediaProbeError, MediaProber, ResolvedMedia};
 
+use super::ViewState;
 use super::player_geometry::{Controls, Hit};
 use super::player_paint::PlayerPaint;
+use super::scrub::Slider;
 use super::store::MediaKey;
 use crate::canvas::Rect;
 use crate::editor::{DirtyFlags, EditorView};
@@ -17,11 +19,12 @@ use crate::editor::{DirtyFlags, EditorView};
 /// Poll period while something is loading or playing (about 30 frames/s).
 const BUSY_POLL: Duration = Duration::from_millis(33);
 
-/// What a held mouse button is dragging on an island.
+/// The island and slider a held mouse button is dragging. Its position and
+/// previews live in the store; this only routes window-level moves.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum PlayerDrag {
-    Progress(MediaKey),
-    Volume(MediaKey),
+pub(crate) struct PlayerDrag {
+    pub key: MediaKey,
+    pub slider: Slider,
 }
 
 impl EditorView {
@@ -75,6 +78,33 @@ impl EditorView {
     #[doc(hidden)]
     pub fn poll_players_for_test(&mut self, cx: &mut Context<Self>) {
         self.poll_players(cx);
+    }
+
+    /// Test seam: the snapshot the first visible player is drawn from.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn displayed_player_for_test(&self) -> Option<pica_media::PlayerSnapshot> {
+        match &self.prepared.as_ref()?.players.first()?.view.state {
+            ViewState::Ready(snapshot) => Some(snapshot.clone()),
+            _ => None,
+        }
+    }
+
+    /// Test seam: the first visible player's progress track as window
+    /// `(left, right, centre_y)`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn progress_track_for_test(&self) -> Option<(f32, f32, f32)> {
+        let frame = self.prepared.as_ref()?;
+        let player = frame.players.first()?;
+        let controls = Controls::new(player.view.kind, player.rect.w, player.rect.h);
+        let left = f32::from(frame.bounds.origin.x) + player.rect.x + controls.progress.x;
+        let top = f32::from(frame.bounds.origin.y) + player.rect.y + controls.progress.y;
+        Some((
+            left,
+            left + controls.progress.w,
+            top + controls.progress.h / 2.0,
+        ))
     }
 
     /// Test seam: how many players are open in the backend.
@@ -240,11 +270,23 @@ impl EditorView {
                         h: player.h,
                     },
                     key: player.key.clone(),
+                    hot: self.hot_slider(&player.key),
                     focused: focused.as_ref() == Some(&player.key),
                     view,
                 })
             })
             .collect()
+    }
+
+    /// The slider of `key` that is hovered or being dragged.
+    fn hot_slider(&self, key: &MediaKey) -> Option<Slider> {
+        if let Some((dragged, slider)) = self.players.dragging() {
+            return (dragged == *key).then_some(slider);
+        }
+        self.player_hover
+            .as_ref()
+            .filter(|(hovered, _)| hovered == key)
+            .map(|(_, slider)| *slider)
     }
 
     /// The island under a window point with the point in island coordinates.
@@ -281,6 +323,7 @@ impl EditorView {
     pub(crate) fn player_mouse_down(
         &mut self,
         event: &MouseDownEvent,
+        editor_was_focused: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((index, x, y)) = self.player_at(event.position) else {
@@ -302,17 +345,28 @@ impl EditorView {
         self.players.focus(Some(key.clone()));
         match Controls::new(kind, rect.w, rect.h).hit(x, y) {
             Some(Hit::Play) => self.run_player_command(&key, Command::TogglePlay, cx),
-            Some(Hit::Surface) if kind == MediaKind::Video => {
+            // The press that merely focuses the window or the editor must not
+            // start playback: only a press on an already focused editor's
+            // picture toggles it. The Play button always does.
+            Some(Hit::Surface) if kind == MediaKind::Video && editor_was_focused => {
                 self.run_player_command(&key, Command::TogglePlay, cx);
             }
             Some(Hit::Mute) => self.run_player_command(&key, Command::ToggleMute, cx),
             Some(Hit::Progress(fraction)) => {
-                self.players.seek_to(&key, fraction);
-                self.player_drag = Some(PlayerDrag::Progress(key));
+                self.players
+                    .begin_scrub(&key, Slider::Progress, fraction, Instant::now());
+                self.player_drag = Some(PlayerDrag {
+                    key,
+                    slider: Slider::Progress,
+                });
             }
             Some(Hit::Volume(fraction)) => {
-                self.players.set_volume(&key, fraction);
-                self.player_drag = Some(PlayerDrag::Volume(key));
+                self.players
+                    .begin_scrub(&key, Slider::Volume, fraction, Instant::now());
+                self.player_drag = Some(PlayerDrag {
+                    key,
+                    slider: Slider::Volume,
+                });
             }
             Some(Hit::Surface) | None => {}
         }
@@ -320,48 +374,67 @@ impl EditorView {
         true
     }
 
-    /// Continues a progress or volume drag; `true` while one is active.
+    /// Continues a slider drag, which keeps tracking wherever the pointer
+    /// goes (the canvas registers window-level moves); `true` while one is
+    /// active. Without a drag it only updates which slider is hovered.
     pub(crate) fn player_drag_move(
         &mut self,
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(drag) = self.player_drag.clone() else {
+            self.update_player_hover(event, cx);
             return false;
         };
         if !event.dragging() {
-            self.player_drag = None;
+            // The release happened where no event reached us.
+            self.player_drag_end(cx);
             return false;
         }
-        let (key, volume) = match &drag {
-            PlayerDrag::Progress(key) => (key, false),
-            PlayerDrag::Volume(key) => (key, true),
-        };
         let Some(frame) = self.prepared.as_ref() else {
             return true;
         };
-        let Some(player) = frame
-            .blocks
-            .iter()
-            .flat_map(|block| &block.layout.leaves)
-            .flat_map(|leaf| &leaf.players)
-            .position(|player| player.key == *key)
-            .and_then(|index| frame.players.get(index))
-        else {
+        let Some(player) = frame.players.iter().find(|player| player.key == drag.key) else {
             return true;
         };
         let rect: Rect = player.rect;
         let controls = Controls::new(player.view.kind, rect.w, rect.h);
         let x = f32::from(event.position.x - frame.bounds.origin.x) - rect.x;
-        if volume {
-            if let Some(fraction) = controls.volume_fraction(x) {
-                self.players.set_volume(key, fraction);
-            }
-        } else {
-            self.players.seek_to(key, controls.progress_fraction(x));
+        let fraction = match drag.slider {
+            Slider::Progress => Some(controls.progress_fraction(x)),
+            Slider::Volume => controls.volume_fraction(x),
+        };
+        if let Some(fraction) = fraction {
+            self.players.scrub_move(&drag.key, fraction, Instant::now());
         }
         self.after_player_change(cx);
         true
+    }
+
+    /// The button went up: one exact seek to where the drag ended.
+    pub(crate) fn player_drag_end(&mut self, cx: &mut Context<Self>) {
+        if self.player_drag.take().is_some() {
+            self.players.end_scrub(Instant::now());
+            self.after_player_change(cx);
+        }
+    }
+
+    /// Tracks the slider under the pointer, for the thumb and the cursor.
+    fn update_player_hover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let hovered = self.player_at(event.position).and_then(|(index, x, y)| {
+            let key = self.player_key(index)?;
+            let player = self.prepared.as_ref()?.players.get(index)?;
+            let rect = player.rect;
+            match Controls::new(player.view.kind, rect.w, rect.h).hit(x, y)? {
+                Hit::Progress(_) => Some((key, Slider::Progress)),
+                Hit::Volume(_) => Some((key, Slider::Volume)),
+                _ => None,
+            }
+        });
+        if self.player_hover != hovered {
+            self.player_hover = hovered;
+            self.invalidate(DirtyFlags::PLAYERS, cx);
+        }
     }
 
     /// The editor root's key-down listener: only players use it, and only
@@ -378,6 +451,12 @@ impl EditorView {
     /// A key while a player has focus: Space, arrows and `M` drive it.
     /// Escape returns focus to the text.
     pub(crate) fn player_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.player_drag.take().is_some() {
+            self.players.cancel_scrub();
+            self.after_player_change(cx);
+            cx.stop_propagation();
+            return;
+        }
         let Some(key) = self.players.focused() else {
             return;
         };

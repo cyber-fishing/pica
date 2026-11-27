@@ -23,3 +23,9 @@ pub(crate) fn cm_time(position: Duration) -> CMTime {
     // SAFETY: `CMTimeMakeWithSeconds` is a pure function of its arguments.
     unsafe { CMTime::with_seconds(position.as_secs_f64(), TIMESCALE) }
 }
+
+/// The zero time, as the tolerance of an exact seek.
+pub(crate) fn zero() -> CMTime {
+    // SAFETY: `CMTimeMake` is a pure function of its arguments.
+    unsafe { CMTime::new(0, 1) }
+}

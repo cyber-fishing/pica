@@ -7,6 +7,7 @@ mod player;
 mod player_geometry;
 mod player_input;
 mod player_paint;
+mod scrub;
 mod source;
 mod store;
 mod view;
@@ -21,6 +22,7 @@ pub(crate) use player::{PlayerStore, PlayerView, ViewState, backend_of, install_
 pub(crate) use player_geometry::{Controls, player_size};
 pub(crate) use player_input::PlayerDrag;
 pub(crate) use player_paint::{PlayerPaint, paint_player};
+pub(crate) use scrub::Slider;
 /// The file read a background load performs; re-exported so tests can hand a
 /// real outcome to the completion seam.
 #[doc(hidden)]

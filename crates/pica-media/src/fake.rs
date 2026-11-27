@@ -18,6 +18,7 @@ struct World {
     next_failure: Option<OpenError>,
     duration: Option<Duration>,
     video_size: Option<(u32, u32)>,
+    delay_seeks: bool,
     players: Vec<PlayerCell>,
 }
 
@@ -28,6 +29,10 @@ struct PlayerCell {
     volume: f32,
     muted: bool,
     released: bool,
+    /// Every command the host sent, in order.
+    commands: Vec<&'static str>,
+    /// A seek the backend has accepted but not yet completed.
+    pending_seek: Option<Duration>,
 }
 
 /// A backend whose players are driven by the test.
@@ -52,6 +57,22 @@ impl FakeBackend {
     /// Players opened after this report `size` as the video size.
     pub fn set_video_size(&self, size: (u32, u32)) {
         lock(&self.world).video_size = Some(size);
+    }
+
+    /// While on, seeks are accepted but only take effect on
+    /// [`FakeBackend::finish_seeks`], like a real backend that is still
+    /// decoding to the new position.
+    pub fn delay_seeks(&self, delay: bool) {
+        lock(&self.world).delay_seeks = delay;
+    }
+
+    /// Completes every delayed seek.
+    pub fn finish_seeks(&self) {
+        for cell in &mut lock(&self.world).players {
+            if let Some(position) = cell.pending_seek.take() {
+                cell.position = position;
+            }
+        }
     }
 
     /// The next `open` fails with `error`.
@@ -107,6 +128,17 @@ impl FakeBackend {
             .is_some_and(|cell| cell.state == Some(PlaybackState::Playing))
     }
 
+    /// The commands (`play`, `pause`, `seek`, `volume`, `mute`) the host sent
+    /// to the `index`-th opened player, in order.
+    #[must_use]
+    pub fn commands(&self, index: usize) -> Vec<&'static str> {
+        lock(&self.world)
+            .players
+            .get(index)
+            .map(|cell| cell.commands.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether the `index`-th opened player was dropped.
     #[must_use]
     pub fn is_released(&self, index: usize) -> bool {
@@ -151,9 +183,28 @@ impl FakePlayer {
     }
 }
 
+impl FakePlayer {
+    fn move_to(&self, command: &'static str, position: Duration) {
+        let mut world = lock(&self.world);
+        let (duration, delay) = (world.duration, world.delay_seeks);
+        let cell = &mut world.players[self.index];
+        cell.commands.push(command);
+        let target = duration.map_or(position, |total| position.min(total));
+        if delay {
+            cell.pending_seek = Some(target);
+        } else {
+            cell.position = target;
+        }
+        if cell.state == Some(PlaybackState::Ended) {
+            cell.state = Some(PlaybackState::Paused);
+        }
+    }
+}
+
 impl MediaPlayer for FakePlayer {
     fn play(&mut self) {
         self.with(|cell, _| {
+            cell.commands.push("play");
             if cell.state == Some(PlaybackState::Ended) {
                 cell.position = Duration::ZERO;
             }
@@ -162,24 +213,32 @@ impl MediaPlayer for FakePlayer {
     }
 
     fn pause(&mut self) {
-        self.with(|cell, _| cell.state = Some(PlaybackState::Paused));
-    }
-
-    fn seek(&mut self, position: Duration) {
-        self.with(|cell, duration| {
-            cell.position = duration.map_or(position, |total| position.min(total));
-            if cell.state == Some(PlaybackState::Ended) {
-                cell.state = Some(PlaybackState::Paused);
-            }
+        self.with(|cell, _| {
+            cell.commands.push("pause");
+            cell.state = Some(PlaybackState::Paused);
         });
     }
 
+    fn seek(&mut self, position: Duration) {
+        self.move_to("seek", position);
+    }
+
+    fn seek_exact(&mut self, position: Duration) {
+        self.move_to("seek_exact", position);
+    }
+
     fn set_volume(&mut self, volume: f32) {
-        self.with(|cell, _| cell.volume = step_volume(volume, 0.0));
+        self.with(|cell, _| {
+            cell.commands.push("volume");
+            cell.volume = step_volume(volume, 0.0);
+        });
     }
 
     fn set_muted(&mut self, muted: bool) {
-        self.with(|cell, _| cell.muted = muted);
+        self.with(|cell, _| {
+            cell.commands.push("mute");
+            cell.muted = muted;
+        });
     }
 
     fn snapshot(&mut self) -> PlayerSnapshot {

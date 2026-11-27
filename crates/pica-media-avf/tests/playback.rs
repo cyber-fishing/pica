@@ -155,6 +155,17 @@ fn main() {
             }
             if name == "h264.mp4" {
                 assert_eq!(settled.video_size, Some((160, 90)));
+                // Nothing may start playback by itself: idle for two seconds
+                // with no command and stay paused at the start.
+                let idle = Instant::now();
+                while idle.elapsed() < Duration::from_secs(2) {
+                    let slice = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.05);
+                    objc2_foundation::NSRunLoop::currentRunLoop().runUntilDate(&slice);
+                    let _ = player.take_frame();
+                }
+                let quiet = player.snapshot();
+                assert_eq!(quiet.state, PlaybackState::Paused, "no autoplay");
+                assert_eq!(quiet.position, Duration::ZERO, "position did not move");
                 player.play();
                 let started = Instant::now();
                 let frame = loop {
@@ -173,6 +184,29 @@ fn main() {
                     objc2_core_video::CVPixelBufferGetPixelFormatType(buffer),
                     objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                 );
+
+                // An exact seek while paused lands on the target, stays
+                // paused and delivers the frame at the new position.
+                player.pause();
+                player.seek_exact(Duration::from_millis(500));
+                let landed = wait_for(player.as_mut(), "the exact seek", &|s| {
+                    s.position.as_secs_f64() >= 0.45
+                });
+                assert!(
+                    (landed.position.as_secs_f64() - 0.5).abs() < 0.04,
+                    "exact seek landed at {:?}",
+                    landed.position
+                );
+                assert_eq!(landed.state, PlaybackState::Paused, "paused stays paused");
+                let started = Instant::now();
+                while player.take_frame().is_none() {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(3),
+                        "no frame after the seek"
+                    );
+                    let slice = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.02);
+                    objc2_foundation::NSRunLoop::currentRunLoop().runUntilDate(&slice);
+                }
             }
         }
     }

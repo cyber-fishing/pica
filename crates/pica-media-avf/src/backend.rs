@@ -17,7 +17,7 @@ use pica_media::{
     PlayerSnapshot, VideoFrame,
 };
 
-use crate::time::{cm_time, duration, seconds};
+use crate::time::{cm_time, duration, seconds, zero};
 
 /// How close to the end counts as having ended.
 const END_SLACK: f64 = 0.05;
@@ -141,6 +141,17 @@ impl MediaPlayer for AvfPlayer {
         });
         // SAFETY: as above; the time is a valid `CMTime`.
         unsafe { self.player.seekToTime(cm_time(target)) };
+    }
+
+    fn seek_exact(&mut self, position: Duration) {
+        let target = self.duration_seconds().map_or(position, |total| {
+            position.min(Duration::from_secs_f64(total))
+        });
+        // SAFETY: as above; zero tolerances ask for a sample-accurate seek.
+        unsafe {
+            self.player
+                .seekToTime_toleranceBefore_toleranceAfter(cm_time(target), zero(), zero());
+        }
     }
 
     fn set_volume(&mut self, volume: f32) {

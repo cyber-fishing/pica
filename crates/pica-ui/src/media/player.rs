@@ -6,14 +6,17 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{App, Global};
 use pica_media::{
     Command, MediaBackend, MediaKind, MediaPlayer, MediaSource, NullBackend, OpenError,
-    PlaybackState, PlayerSnapshot, VideoFrame, position_at, step_position, step_volume,
+    PlaybackState, PlayerSnapshot, VideoFrame, fraction_of, position_at, step_position,
+    step_volume,
 };
 use pica_workspace::{MediaProbeError, ResolvedMedia};
 
+use super::scrub::{Scrub, Slider};
 use super::store::{Fingerprint, MediaKey};
 
 /// The most players one view keeps open; beyond it the least recently shown
@@ -186,6 +189,8 @@ pub(crate) struct PlayerStore {
     /// Polls left after a command, so a frame that arrives a little late (a
     /// seek while paused) is still picked up.
     settle: Cell<u8>,
+    /// The slider drag in progress, or just released and still shown.
+    scrub: RefCell<Option<(MediaKey, Scrub)>>,
 }
 
 /// Polls (about 30 ms each) that follow a command or a newly opened player.
@@ -202,6 +207,7 @@ impl PlayerStore {
             frame_floor: Cell::new(0),
             evicted: RefCell::new(Vec::new()),
             settle: Cell::new(0),
+            scrub: RefCell::new(None),
         }
     }
 
@@ -245,9 +251,27 @@ impl PlayerStore {
         self.clock.set(self.clock.get() + 1);
         entry.used.set(self.clock.get());
         entry.fresh.set(false);
+        let mut state = view_state(&entry.phase);
+        if let ViewState::Ready(snapshot) = &mut state
+            && let Some((scrubbed, scrub)) = &*self.scrub.borrow()
+            && scrubbed == key
+            && scrub.shows_target(Instant::now(), slider_fraction(scrub.slider, snapshot))
+        {
+            // While dragging (and until the player catches up) the bar shows
+            // the drag position, never the polled one.
+            match scrub.slider {
+                Slider::Progress => {
+                    snapshot.position = position_at(scrub.target, snapshot.duration)
+                }
+                Slider::Volume => {
+                    snapshot.volume = scrub.target;
+                    snapshot.muted = false;
+                }
+            }
+        }
         Some(PlayerView {
             kind: entry.kind,
-            state: view_state(&entry.phase),
+            state,
         })
     }
 
@@ -336,7 +360,30 @@ impl PlayerStore {
                 }
             }
         }
+        self.expire_scrub(&mut poll);
         poll
+    }
+
+    /// Ends the hold of a released drag once the player caught up (or the
+    /// hold timed out); while it lasts, polling stays fast.
+    fn expire_scrub(&self, poll: &mut Poll) {
+        let mut scrub = self.scrub.borrow_mut();
+        let Some((key, active)) = &*scrub else {
+            return;
+        };
+        if active.is_dragging() {
+            return;
+        }
+        let reported = match self.entries.borrow().get(key).map(|entry| &entry.phase) {
+            Some(Phase::Ready(live)) => slider_fraction(active.slider, &live.snapshot),
+            _ => active.target,
+        };
+        if active.shows_target(Instant::now(), reported) {
+            poll.busy = true;
+        } else {
+            *scrub = None;
+            poll.repaint = true;
+        }
     }
 
     /// The newest video frame of an open player.
@@ -374,23 +421,91 @@ impl PlayerStore {
         })
     }
 
-    /// Seeks to `fraction` of the duration.
-    pub(crate) fn seek_to(&self, key: &MediaKey, fraction: f32) -> bool {
-        self.settle.set(SETTLE_POLLS);
-        self.with_live(key, |live| {
-            live.player
-                .seek(position_at(fraction, live.snapshot.duration));
-            live.snapshot = live.player.snapshot();
-        })
+    /// Starts dragging `slider` at `target`: the press jumps there with a
+    /// preview seek (or sets the volume).
+    pub(crate) fn begin_scrub(&self, key: &MediaKey, slider: Slider, target: f32, now: Instant) {
+        let Some(origin) = self.slider_value(key, slider) else {
+            return;
+        };
+        *self.scrub.borrow_mut() = Some((key.clone(), Scrub::new(slider, target, origin, now)));
+        self.apply_slider(key, slider, target, false);
     }
 
-    /// Sets the volume (and unmutes).
-    pub(crate) fn set_volume(&self, key: &MediaKey, volume: f32) -> bool {
+    /// The pointer moved: seeks are throttled previews, the volume is live.
+    pub(crate) fn scrub_move(&self, key: &MediaKey, fraction: f32, now: Instant) {
+        let step = match &mut *self.scrub.borrow_mut() {
+            Some((scrubbed, scrub)) if scrubbed == key && scrub.is_dragging() => {
+                let due = scrub.moved(fraction, now);
+                Some((scrub.slider, scrub.target, due))
+            }
+            _ => None,
+        };
+        if let Some((slider, target, due)) = step
+            && (due || slider == Slider::Volume)
+        {
+            self.apply_slider(key, slider, target, false);
+        }
+    }
+
+    /// The button was released: one exact seek to the target, which stays
+    /// shown until the player reports it.
+    pub(crate) fn end_scrub(&self, now: Instant) {
+        let released = match &mut *self.scrub.borrow_mut() {
+            Some((key, scrub)) if scrub.is_dragging() => {
+                scrub.release(now);
+                Some((key.clone(), scrub.slider, scrub.target))
+            }
+            _ => None,
+        };
+        if let Some((key, slider, target)) = released {
+            self.apply_slider(&key, slider, target, true);
+            self.settle.set(SETTLE_POLLS);
+        }
+    }
+
+    /// Esc: back to where the drag started, with no hold.
+    pub(crate) fn cancel_scrub(&self) -> bool {
+        let Some((key, scrub)) = self.scrub.borrow_mut().take() else {
+            return false;
+        };
+        self.apply_slider(&key, scrub.slider, scrub.origin, true);
+        true
+    }
+
+    /// The slider being dragged with the button still down.
+    pub(crate) fn dragging(&self) -> Option<(MediaKey, Slider)> {
+        match &*self.scrub.borrow() {
+            Some((key, scrub)) if scrub.is_dragging() => Some((key.clone(), scrub.slider)),
+            _ => None,
+        }
+    }
+
+    fn slider_value(&self, key: &MediaKey, slider: Slider) -> Option<f32> {
+        match &self.entries.borrow().get(key)?.phase {
+            Phase::Ready(live) => Some(slider_fraction(slider, &live.snapshot)),
+            _ => None,
+        }
+    }
+
+    fn apply_slider(&self, key: &MediaKey, slider: Slider, fraction: f32, exact: bool) {
+        self.settle.set(SETTLE_POLLS);
         self.with_live(key, |live| {
-            live.player.set_volume(step_volume(volume, 0.0));
-            live.player.set_muted(false);
+            match slider {
+                Slider::Progress => {
+                    let position = position_at(fraction, live.snapshot.duration);
+                    if exact {
+                        live.player.seek_exact(position);
+                    } else {
+                        live.player.seek(position);
+                    }
+                }
+                Slider::Volume => {
+                    live.player.set_volume(step_volume(fraction, 0.0));
+                    live.player.set_muted(false);
+                }
+            }
             live.snapshot = live.player.snapshot();
-        })
+        });
     }
 
     fn with_live(&self, key: &MediaKey, act: impl FnOnce(&mut Live)) -> bool {
@@ -474,5 +589,19 @@ fn view_state(phase: &Phase) -> ViewState {
         Phase::Probing => ViewState::Loading,
         Phase::Ready(live) => ViewState::Ready(live.snapshot.clone()),
         Phase::Failed(placeholder) => ViewState::Failed(placeholder.clone()),
+    }
+}
+
+/// A slider's value in `0.0..=1.0` as the snapshot reports it.
+fn slider_fraction(slider: Slider, snapshot: &PlayerSnapshot) -> f32 {
+    match slider {
+        Slider::Progress => fraction_of(snapshot.position, snapshot.duration),
+        Slider::Volume => {
+            if snapshot.muted {
+                0.0
+            } else {
+                snapshot.volume
+            }
+        }
     }
 }

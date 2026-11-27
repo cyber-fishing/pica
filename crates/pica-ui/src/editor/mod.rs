@@ -134,6 +134,8 @@ pub struct EditorView {
     pub(crate) players: PlayerStore,
     /// The progress or volume control a held mouse button drags.
     pub(crate) player_drag: Option<crate::media::PlayerDrag>,
+    /// The slider under the pointer.
+    pub(crate) player_hover: Option<(crate::media::MediaKey, crate::media::Slider)>,
     pub(crate) player_timer_running: bool,
     pub(crate) diagnostics: DiagnosticSet,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
@@ -278,6 +280,7 @@ impl EditorView {
             media: MediaStore::new(),
             players: PlayerStore::new(crate::media::backend_of(cx)),
             player_drag: None,
+            player_hover: None,
             player_timer_running: false,
             diagnostics: DiagnosticSet::default(),
             prepared: None,
@@ -595,7 +598,7 @@ impl Render for EditorView {
         let background = Theme::current(cx).editor_background;
         let cursor = if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
             CursorStyle::Arrow
-        } else if self.link_hovered {
+        } else if self.link_hovered || self.player_hover.is_some() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam

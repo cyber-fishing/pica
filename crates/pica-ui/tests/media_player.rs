@@ -10,8 +10,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, EntityInputHandler, IntoElement, Modifiers, ParentElement, Pixels,
-    Point, Render, Styled, TestAppContext, VisualTestContext, Window, point, px, size,
+    AppContext, Context, Entity, EntityInputHandler, IntoElement, Modifiers, MouseButton,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Styled, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use pica_buffer::{BufferOffset, Selection, SelectionSet, TextSource};
 use pica_media::OpenError;
@@ -406,4 +407,295 @@ fn edit_next_to_island(cx: &mut TestAppContext, marker: &str) {
         // The paragraph now has other text, so it is not a standalone embed.
         assert_eq!(visible(&fx, cx), 0, "{marker:?}: no island among text");
     }
+}
+
+fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    out.extend(kind);
+    out.extend(body);
+    out
+}
+
+/// A tiny ISO BMFF file with a video track: content probing calls it video.
+fn mp4() -> Vec<u8> {
+    let mut hdlr = vec![0_u8; 8];
+    hdlr.extend(b"vide");
+    hdlr.extend([0_u8; 12]);
+    let mdia = boxed(b"mdia", &boxed(b"hdlr", &hdlr));
+    [
+        boxed(b"ftyp", b"isom\0\0\0\0isom"),
+        boxed(b"moov", &boxed(b"trak", &mdia)),
+    ]
+    .concat()
+}
+
+#[gpui::test]
+fn a_video_embed_never_plays_without_input(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(
+        cx,
+        "intro\n\n![clip](clip.mp4)\n\ntail\n",
+        &[("clip.mp4", mp4())],
+    );
+    fx.backend.set_video_size((320, 180));
+    for _ in 0..5 {
+        fx.backend.advance(Duration::from_secs(2));
+        fx.view
+            .update(cx, |view, cx| view.poll_players_for_test(cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(fx.backend.opened().len(), 1);
+    assert!(
+        fx.backend.commands(0).is_empty(),
+        "{:?}",
+        fx.backend.commands(0)
+    );
+    assert!(!fx.backend.is_playing(0));
+    assert_eq!(fx.backend.position(0), Some(Duration::ZERO));
+}
+
+#[gpui::test]
+fn the_press_that_focuses_the_editor_does_not_toggle_a_video(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(
+        cx,
+        "intro\n\n![clip](clip.mp4)\n\ntail\n",
+        &[("clip.mp4", mp4())],
+    );
+    let bounds = fx
+        .view
+        .read_with(cx, |view, _| view.first_player_bounds_for_test())
+        .expect("a video island");
+    // The picture, well above the control bar.
+    let picture = point(bounds.origin.x + px(40.0), bounds.origin.y + px(10.0));
+    cx.simulate_click(picture, Modifiers::none());
+    assert!(
+        fx.backend.commands(0).is_empty(),
+        "a focusing press only focuses"
+    );
+    cx.simulate_click(picture, Modifiers::none());
+    assert_eq!(
+        fx.backend.commands(0),
+        ["play"],
+        "a press on a focused editor toggles"
+    );
+}
+
+#[gpui::test]
+fn space_typed_next_to_an_island_is_text_not_a_player_command(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(
+        cx,
+        "intro\n\n![clip](clip.mp4)\n\ntail\n",
+        &[("clip.mp4", mp4())],
+    );
+    let focus = fx.view.read_with(cx, |view, _| view.focus().clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    // Caret at the end of the embed's line: adjacent to the island.
+    let end = "intro\n\n![clip](clip.mp4)".len();
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(end)), cx);
+    });
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(
+        fx.backend.commands(0).is_empty(),
+        "{:?}",
+        fx.backend.commands(0)
+    );
+    assert!(
+        document_text(&fx, cx).contains("![clip](clip.mp4) "),
+        "the space was typed"
+    );
+}
+
+fn track_point(fx: &Fixture, cx: &VisualTestContext, fraction: f32) -> Point<Pixels> {
+    let (left, right, y) = fx
+        .view
+        .read_with(cx, |view, _| view.progress_track_for_test())
+        .expect("a progress track");
+    point(px(left + (right - left) * fraction), px(y))
+}
+
+fn drag_to(fx: &Fixture, cx: &mut VisualTestContext, fraction: f32) {
+    let position = track_point(fx, cx, fraction);
+    drag_point(cx, position);
+}
+
+fn drag_point(cx: &mut VisualTestContext, position: Point<Pixels>) {
+    cx.simulate_event(MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::none(),
+    });
+    cx.run_until_parked();
+}
+
+fn shown(fx: &Fixture, cx: &mut VisualTestContext) -> Duration {
+    fx.view
+        .read_with(cx, |view, _| view.displayed_player_for_test())
+        .expect("a ready player")
+        .position
+}
+
+fn scrub_fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let (fx, cx) = fixture(cx, "intro\n\n![a](a.wav)\n\ntail\n", &[("a.wav", wav())]);
+    // The doc is 60 s long in the fake; seeks complete only when told to.
+    fx.backend.delay_seeks(true);
+    (fx, cx)
+}
+
+#[gpui::test]
+fn a_drag_shows_its_own_position_until_the_backend_catches_up(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    let start = track_point(&fx, cx, 0.25);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    drag_to(&fx, cx, 0.75);
+    assert_eq!(
+        fx.backend.position(0),
+        Some(Duration::ZERO),
+        "backend still at the old place"
+    );
+    let target = shown(&fx, cx);
+    assert!(
+        (target.as_secs_f32() - 45.0).abs() < 1.0,
+        "the bar shows the drag position, not the polled one: {target:?}"
+    );
+
+    cx.simulate_mouse_up(
+        track_point(&fx, cx, 0.75),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    // Released, the backend has not completed the seek: no snap-back.
+    fx.view
+        .update(cx, |view, cx| view.poll_players_for_test(cx));
+    cx.run_until_parked();
+    assert!((shown(&fx, cx).as_secs_f32() - 45.0).abs() < 1.0);
+    let commands = fx.backend.commands(0);
+    assert_eq!(
+        commands.iter().filter(|c| **c == "seek_exact").count(),
+        1,
+        "exactly one exact seek on release: {commands:?}"
+    );
+    assert_eq!(commands.last(), Some(&"seek_exact"));
+
+    // Once the backend reports the position, the bar follows the player.
+    fx.backend.finish_seeks();
+    fx.view
+        .update(cx, |view, cx| view.poll_players_for_test(cx));
+    cx.run_until_parked();
+    assert!((shown(&fx, cx).as_secs_f32() - 45.0).abs() < 1.0);
+    assert!(!fx.backend.is_playing(0), "paused stays paused");
+}
+
+#[gpui::test]
+fn a_click_jumps_exactly_to_the_point(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    let at = track_point(&fx, cx, 0.5);
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(fx.backend.commands(0).last(), Some(&"seek_exact"));
+    fx.backend.finish_seeks();
+    let position = fx.backend.position(0).expect("player").as_secs_f32();
+    assert!((position - 30.0).abs() < 1.0, "{position}");
+}
+
+#[gpui::test]
+fn preview_seeks_while_dragging_are_throttled(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    cx.simulate_mouse_down(
+        track_point(&fx, cx, 0.0),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    for step in 1..=100 {
+        let position = track_point(&fx, cx, step as f32 / 100.0);
+        cx.simulate_event(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        });
+    }
+    let previews = fx
+        .backend
+        .commands(0)
+        .iter()
+        .filter(|c| **c == "seek")
+        .count();
+    assert!(previews <= 3, "100 moves made {previews} preview seeks");
+}
+
+#[gpui::test]
+fn a_drag_keeps_tracking_outside_the_island_and_never_selects_text(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    cx.simulate_mouse_down(
+        track_point(&fx, cx, 0.1),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let (_, right, y) = fx
+        .view
+        .read_with(cx, |v, _| v.progress_track_for_test())
+        .expect("track");
+    // Far to the right of the track and well below the island.
+    drag_point(cx, point(px(right + 200.0), px(y + 300.0)));
+    let target = shown(&fx, cx);
+    assert!(
+        (target.as_secs_f32() - 60.0).abs() < 0.5,
+        "clamped to the end: {target:?}"
+    );
+    let selection = fx.view.read_with(cx, |v, cx| v.selections(cx).primary());
+    assert!(selection.is_empty(), "no text selection was started");
+}
+
+#[gpui::test]
+fn escape_cancels_a_drag_back_to_where_it_started(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    cx.simulate_mouse_down(
+        track_point(&fx, cx, 0.0),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    drag_to(&fx, cx, 0.8);
+    assert!(shown(&fx, cx) > Duration::from_secs(40));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    fx.backend.finish_seeks();
+    assert_eq!(shown(&fx, cx), Duration::ZERO);
+    assert_eq!(fx.backend.position(0), Some(Duration::ZERO));
+    // The release afterwards does nothing.
+    cx.simulate_mouse_up(
+        track_point(&fx, cx, 0.8),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let seeks = fx
+        .backend
+        .commands(0)
+        .iter()
+        .filter(|c| **c == "seek_exact")
+        .count();
+    assert_eq!(seeks, 1, "only the cancel's seek back to the start");
+}
+
+#[gpui::test]
+fn playing_keeps_playing_through_a_scrub(cx: &mut TestAppContext) {
+    let (fx, cx) = scrub_fixture(cx);
+    let play = centre_of_play_button(&fx, cx);
+    cx.simulate_click(play, Modifiers::none());
+    assert!(fx.backend.is_playing(0));
+    cx.simulate_mouse_down(
+        track_point(&fx, cx, 0.2),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    drag_to(&fx, cx, 0.6);
+    cx.simulate_mouse_up(
+        track_point(&fx, cx, 0.6),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(fx.backend.is_playing(0), "playback was not interrupted");
 }

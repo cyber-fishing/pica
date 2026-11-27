@@ -10,6 +10,7 @@ use pica_media::{
     FramePixels, MediaKind, PlaybackState, PlayerSnapshot, VideoFrame, format_clock, fraction_of,
 };
 
+use super::scrub::Slider;
 use super::store::MediaKey;
 use super::{Controls, PlayerView, ViewState};
 use crate::canvas::Rect;
@@ -24,12 +25,16 @@ pub(crate) struct PlayerPaint {
     pub key: MediaKey,
     /// What the player shows.
     pub view: PlayerView,
+    /// The slider that is hovered or being dragged, drawn with a thumb.
+    pub hot: Option<Slider>,
     /// Whether keyboard commands currently go to this player.
     pub focused: bool,
 }
 
 const TEXT_SIZE: f32 = 12.0;
 const TRACK_HEIGHT: f32 = 4.0;
+const HOT_TRACK_HEIGHT: f32 = 6.0;
+const THUMB_SIZE: f32 = 14.0;
 
 /// Paints `player` with its top-left at `origin`.
 pub(crate) fn paint_player(
@@ -75,7 +80,7 @@ pub(crate) fn paint_player(
             if player.view.kind == MediaKind::Video {
                 paint_picture(player, frame, &controls, origin, window);
             }
-            paint_controls(&controls, snapshot, origin, rect, theme, window, cx);
+            paint_controls(player, &controls, snapshot, origin, theme, window, cx);
         }
     }
 }
@@ -159,14 +164,15 @@ fn paint_picture(
 }
 
 fn paint_controls(
+    player: &PlayerPaint,
     controls: &Controls,
     snapshot: &PlayerSnapshot,
     origin: Point<Pixels>,
-    rect: Rect,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let (rect, hot) = (player.rect, player.hot);
     let on_video = controls.picture.h > 0.0;
     if on_video {
         window.paint_quad(fill(
@@ -181,6 +187,7 @@ fn paint_controls(
     track(
         at(origin, rect, controls.progress),
         fraction_of(snapshot.position, snapshot.duration),
+        hot == Some(Slider::Progress),
         theme,
         window,
     );
@@ -219,19 +226,22 @@ fn paint_controls(
         track(
             at(origin, rect, volume),
             if silent { 0.0 } else { snapshot.volume },
+            hot == Some(Slider::Volume),
             theme,
             window,
         );
     }
 }
 
-/// A thin track with a filled part, centred in its hit area.
-fn track(area: Bounds<Pixels>, fraction: f32, theme: &Theme, window: &mut Window) {
-    let y = area.origin.y + (area.size.height - px(TRACK_HEIGHT)) / 2.0;
-    let radius = px(TRACK_HEIGHT / 2.0);
+/// A thin track with a filled part, centred in its hit area. A hovered or
+/// dragged track is thicker and shows a round thumb at its fill end.
+fn track(area: Bounds<Pixels>, fraction: f32, hot: bool, theme: &Theme, window: &mut Window) {
+    let thickness = if hot { HOT_TRACK_HEIGHT } else { TRACK_HEIGHT };
+    let y = area.origin.y + (area.size.height - px(thickness)) / 2.0;
+    let radius = px(thickness / 2.0);
     let whole = Bounds::new(
         point(area.origin.x, y),
-        size(area.size.width, px(TRACK_HEIGHT)),
+        size(area.size.width, px(thickness)),
     );
     window.paint_quad(quad(
         whole,
@@ -241,10 +251,8 @@ fn track(area: Bounds<Pixels>, fraction: f32, theme: &Theme, window: &mut Window
         transparent_black(),
         BorderStyle::default(),
     ));
-    let filled = Bounds::new(
-        whole.origin,
-        size(area.size.width * fraction.clamp(0.0, 1.0), px(TRACK_HEIGHT)),
-    );
+    let filled_width = area.size.width * fraction.clamp(0.0, 1.0);
+    let filled = Bounds::new(whole.origin, size(filled_width, px(thickness)));
     window.paint_quad(quad(
         filled,
         radius,
@@ -253,6 +261,23 @@ fn track(area: Bounds<Pixels>, fraction: f32, theme: &Theme, window: &mut Window
         transparent_black(),
         BorderStyle::default(),
     ));
+    if hot {
+        let thumb = Bounds::new(
+            point(
+                whole.origin.x + filled_width - px(THUMB_SIZE / 2.0),
+                area.origin.y + (area.size.height - px(THUMB_SIZE)) / 2.0,
+            ),
+            size(px(THUMB_SIZE), px(THUMB_SIZE)),
+        );
+        window.paint_quad(quad(
+            thumb,
+            px(THUMB_SIZE / 2.0),
+            theme.link,
+            0.0,
+            transparent_black(),
+            BorderStyle::default(),
+        ));
+    }
 }
 
 fn paint_play(button: Bounds<Pixels>, playing: bool, color: Hsla, window: &mut Window) {
