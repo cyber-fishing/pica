@@ -55,9 +55,9 @@ fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
         ("issue #98", &[Editor]),
         ("permission mode", &[Agent]),
         ("server status", &[Mcp]),
-        ("rolls it back", &[Typography]),
+        ("rolls back only", &[Typography]),
         ("ignore rules", &[Files]),
-        ("Cancel or Esc restores", &[Appearance]),
+        ("cancels only this window's preview", &[Appearance]),
         ("every open window", &[General]),
         ("wrapped-line", &[Typography]),
         ("platform", &[About]),
@@ -131,8 +131,8 @@ fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let expected: [(SettingsSection, Vec<String>); 8] = [
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
-        (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc restores the saved theme."#.to_owned()]),
-        (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls it back. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
+        (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
+        (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
         (Editor, vec![r#"Preferences not implemented yet. The editor itself works."#.to_owned()]),
         (Files, vec![r#"Available now: auto save and the image folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The image folder is relative to the workspace root and only affects images added afterwards."#.to_owned()]),
         (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),

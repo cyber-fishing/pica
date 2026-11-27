@@ -40,6 +40,7 @@ impl SettingsPanel {
     /// Selects the draft auto-save mode; it applies when the draft is saved.
     pub fn set_auto_save(&mut self, mode: AutoSaveMode, cx: &mut Context<Self>) {
         self.draft.files.auto_save = mode;
+        self.clear_resolved_conflicts();
         self.status = None;
         self.error = None;
         cx.notify();
@@ -48,6 +49,7 @@ impl SettingsPanel {
     /// Selects the draft auto-save delay in milliseconds.
     pub fn set_auto_save_delay(&mut self, milliseconds: u32, cx: &mut Context<Self>) {
         self.draft.files.auto_save_delay_ms = milliseconds;
+        self.clear_resolved_conflicts();
         self.status = None;
         self.error = None;
         cx.notify();

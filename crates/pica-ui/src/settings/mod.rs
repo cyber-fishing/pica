@@ -6,7 +6,8 @@ mod preview;
 mod view;
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, Global, SharedString, WindowAppearance,
+    App, AppContext, Context, Entity, EntityId, EventEmitter, Global, SharedString,
+    WindowAppearance,
 };
 use pica_settings::{
     Language, LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
@@ -26,8 +27,8 @@ pub enum SettingsEvent {
     /// Only global layout changed; typography, theme and other drafts stay as-is.
     LayoutChanged(SettingsChange),
     /// One setting was changed from outside the settings page (editor zoom,
-    /// theme toggle). Open drafts keep their other edits.
-    Adjusted(Adjustment),
+    /// theme toggle). Open drafts merge the committed change field by field.
+    Adjusted(Adjustment, SettingsChange),
     /// A validated draft is applied in memory but has not been persisted.
     Previewed(Settings),
     /// A draft was discarded and the committed value is visible again.
@@ -53,11 +54,18 @@ impl Adjustment {
     }
 }
 
+/// The single application-wide preview and the panel allowed to cancel it.
+#[derive(Clone, Debug)]
+struct SettingsPreview {
+    owner: EntityId,
+    settings: Settings,
+}
+
 /// The application-wide settings entity. Every window's panel clones this
 /// entity; theme globals reflect either the committed value or a validated draft.
 pub struct SettingsManager {
     store: SettingsStore,
-    preview: Option<Settings>,
+    preview: Option<SettingsPreview>,
     last_error: Option<SharedString>,
 }
 
@@ -121,7 +129,14 @@ impl SettingsManager {
     pub fn applied(&self) -> &Settings {
         self.preview
             .as_ref()
+            .map(|preview| &preview.settings)
             .unwrap_or_else(|| self.store.settings())
+    }
+
+    /// The panel whose Cancel/reload may release the current preview.
+    #[must_use]
+    pub fn preview_owner(&self) -> Option<EntityId> {
+        self.preview.as_ref().map(|preview| preview.owner)
     }
 
     /// The backing store, including its load notice and optional path.
@@ -136,31 +151,45 @@ impl SettingsManager {
         self.last_error.as_ref().map(SharedString::as_ref)
     }
 
-    /// Validates and applies a draft without writing it. Every editor observes
-    /// the new theme immediately; `save` remains the only persistence path.
-    pub fn preview(&mut self, next: Settings, cx: &mut Context<Self>) -> Result<(), SettingsError> {
+    /// Validates and applies a draft without writing it. The latest preview
+    /// transfers ownership, including when another panel previews the same
+    /// values; only that owner can cancel it without saving.
+    pub fn preview(
+        &mut self,
+        owner: EntityId,
+        next: Settings,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SettingsError> {
         next.validate()?;
-        if self.preview.as_ref() == Some(&next)
-            || (self.preview.is_none() && self.store.settings() == &next)
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.owner == owner && preview.settings == next)
         {
             return Ok(());
         }
         apply_theme(&next, cx);
-        self.preview = Some(next.clone());
+        self.preview = Some(SettingsPreview {
+            owner,
+            settings: next.clone(),
+        });
         cx.emit(SettingsEvent::Previewed(next));
         cx.refresh_windows();
         Ok(())
     }
 
-    /// Drops any draft preview and reapplies the committed settings without
-    /// touching the settings file.
-    pub fn cancel_preview(&mut self, cx: &mut Context<Self>) {
-        if self.preview.take().is_some() {
-            let committed = self.store.settings().clone();
-            apply_theme(&committed, cx);
-            cx.emit(SettingsEvent::PreviewCancelled(committed));
-            cx.refresh_windows();
+    /// Releases this panel's preview and reapplies committed settings. Another
+    /// panel's owner token leaves both the preview and applied theme untouched.
+    pub fn cancel_preview(&mut self, owner: EntityId, cx: &mut Context<Self>) -> bool {
+        if self.preview_owner() != Some(owner) {
+            return false;
         }
+        self.preview = None;
+        let committed = self.store.settings().clone();
+        apply_theme(&committed, cx);
+        cx.emit(SettingsEvent::PreviewCancelled(committed));
+        cx.refresh_windows();
+        true
     }
 
     /// Re-resolves a system-following committed or previewed theme after the
@@ -217,7 +246,7 @@ impl SettingsManager {
             Ok(change) => {
                 self.last_error = None;
                 if let Some(preview) = &mut self.preview {
-                    preview.layout = layout;
+                    preview.settings.layout = layout;
                 }
                 if change.layout_changed() {
                     cx.emit(SettingsEvent::LayoutChanged(change.clone()));
@@ -243,18 +272,19 @@ impl SettingsManager {
             return;
         };
         let failure = manager.update(cx, |manager, cx| {
+            let previous_applied = manager.applied().clone();
             let mut next = manager.store.settings().clone();
             adjustment.apply(&mut next);
             match manager.store.save(next) {
                 Ok(change) => {
                     manager.last_error = None;
                     if let Some(preview) = &mut manager.preview {
-                        adjustment.apply(preview);
+                        adjustment.apply(&mut preview.settings);
                     }
-                    if change.previous != change.current {
+                    if change.previous != change.current || manager.applied() != &previous_applied {
                         let applied = manager.applied().clone();
                         apply_theme(&applied, cx);
-                        cx.emit(SettingsEvent::Adjusted(adjustment));
+                        cx.emit(SettingsEvent::Adjusted(adjustment, change));
                         cx.refresh_windows();
                     }
                     None

@@ -14,7 +14,7 @@ use super::SettingsManager;
 use super::preview::TypographyPreview;
 use crate::components::{
     Button, ButtonKind, ListRow, NumberInput, NumberInputEvent, SegmentedControl, Slider,
-    SliderEvent, TextInput, TextInputEvent,
+    SliderEvent, TextInput, TextInputEvent, test_target,
 };
 use crate::i18n;
 use crate::theme::Theme;
@@ -189,15 +189,77 @@ impl NumericField {
         }
     }
 
-    fn set(self, settings: &mut TypographySettings, value: f32) {
+    fn get_mut(self, settings: &mut TypographySettings) -> &mut f32 {
         match self {
-            Self::FontSize => settings.font_size = value,
-            Self::LineHeight => settings.line_height = value,
-            Self::ParagraphSpacing => settings.paragraph_spacing = value,
-            Self::LeafSpacing => settings.leaf_spacing = value,
-            Self::LetterSpacing => settings.letter_spacing = value,
+            Self::FontSize => &mut settings.font_size,
+            Self::LineHeight => &mut settings.line_height,
+            Self::ParagraphSpacing => &mut settings.paragraph_spacing,
+            Self::LeafSpacing => &mut settings.leaf_spacing,
+            Self::LetterSpacing => &mut settings.letter_spacing,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DraftField {
+    Language,
+    Theme,
+    Typography(NumericField),
+    SidebarWidth,
+    SidebarCollapsed,
+    AssetDirectory,
+    AutoSave,
+    AutoSaveDelay,
+}
+
+impl DraftField {
+    fn matches_committed(self, committed: &Settings, draft: &Settings) -> bool {
+        match self {
+            Self::Language => draft.general.language == committed.general.language,
+            Self::Theme => draft.appearance.theme == committed.appearance.theme,
+            Self::Typography(field) => {
+                field.get(&draft.typography) == field.get(&committed.typography)
+            }
+            Self::SidebarWidth => draft.layout.sidebar_width == committed.layout.sidebar_width,
+            Self::SidebarCollapsed => {
+                draft.layout.sidebar_collapsed == committed.layout.sidebar_collapsed
+            }
+            Self::AssetDirectory => draft.files.asset_directory == committed.files.asset_directory,
+            Self::AutoSave => draft.files.auto_save == committed.files.auto_save,
+            Self::AutoSaveDelay => {
+                draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
+            }
+        }
+    }
+}
+
+/// Three-way merges one field. Returns whether its entity-backed control
+/// should be refreshed; dirty and malformed local input is never overwritten.
+fn merge_draft_value<T: Clone + PartialEq>(
+    field: DraftField,
+    base: &T,
+    committed: &T,
+    local: &mut T,
+    malformed_local: bool,
+    conflicts: &mut Vec<DraftField>,
+) -> bool {
+    let dirty = malformed_local || local != base;
+    if !dirty {
+        let changed = local != committed;
+        if changed {
+            *local = committed.clone();
+        }
+        conflicts.retain(|candidate| *candidate != field);
+        return changed;
+    }
+    if local == committed {
+        conflicts.retain(|candidate| *candidate != field);
+        return !malformed_local;
+    }
+    if committed != base && !conflicts.contains(&field) {
+        conflicts.push(field);
+    }
+    false
 }
 
 struct NumberControl {
@@ -253,7 +315,11 @@ impl NumberControl {
 /// application-wide [`SettingsManager`]; previews never write the settings file.
 pub struct SettingsPanel {
     manager: Entity<SettingsManager>,
+    /// Latest committed snapshot used to distinguish local and remote edits.
+    base: Settings,
     draft: Settings,
+    /// Fields changed both here and by another window since the last merge.
+    conflicts: Vec<DraftField>,
     section: SettingsSection,
     search: Entity<TextInput>,
     asset_directory: Entity<TextInput>,
@@ -305,26 +371,19 @@ impl SettingsPanel {
         let mut subscriptions = vec![
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 super::SettingsEvent::Changed(change) => {
-                    this.load(change.current.clone(), window, cx);
-                    this.status = Some(i18n::tr("settings.saved"));
-                }
-                super::SettingsEvent::Adjusted(adjustment) => {
-                    // Zoom or a theme toggle elsewhere: take over just that
-                    // setting and keep every other unsaved edit.
-                    adjustment.apply(&mut this.draft);
-                    if let super::Adjustment::FontSize(size) = adjustment {
-                        this.control(NumericField::FontSize)
-                            .set_value(*size, window, cx);
-                        this.control(NumericField::FontSize)
-                            .refresh_label(NumericField::FontSize, cx);
+                    let committed = change.current.clone();
+                    this.merge_committed(committed.clone(), window, cx);
+                    let clean = this.conflicts.is_empty() && this.draft == committed;
+                    this.status = clean.then(|| i18n::tr("settings.saved"));
+                    if clean {
+                        this.error = None;
                     }
-                    cx.notify();
                 }
-                super::SettingsEvent::LayoutChanged(change) => {
-                    // A drag in another part of the window must not discard
-                    // unrelated edits in this draft.
-                    this.draft.layout = change.current.layout;
-                    cx.notify();
+                super::SettingsEvent::Adjusted(_, change)
+                | super::SettingsEvent::LayoutChanged(change) => {
+                    // Zoom, theme toggles and layout saves are committed
+                    // changes too: merge them without taking dirty fields.
+                    this.merge_committed(change.current.clone(), window, cx);
                 }
                 super::SettingsEvent::Previewed(_) | super::SettingsEvent::PreviewCancelled(_) => {
                     cx.notify()
@@ -348,6 +407,7 @@ impl SettingsPanel {
                 |this, field, event, window, cx| match event {
                     TextInputEvent::Changed => {
                         this.draft.files.asset_directory = field.read(cx).value(cx).to_string();
+                        this.clear_resolved_conflicts();
                         this.status = None;
                         this.error = None;
                         cx.notify();
@@ -383,8 +443,11 @@ impl SettingsPanel {
                 },
             ));
         }
+        let committed = manager.read(cx).settings().clone();
         let mut panel = Self {
-            draft: manager.read(cx).settings().clone(),
+            base: committed.clone(),
+            draft: committed,
+            conflicts: Vec::new(),
             manager,
             section: SettingsSection::default(),
             search,
@@ -397,7 +460,7 @@ impl SettingsPanel {
             status: None,
             _subscriptions: subscriptions,
         };
-        let settings = panel.manager.read(cx).settings().clone();
+        let settings = panel.base.clone();
         panel.load(settings, window, cx);
         panel
     }
@@ -407,7 +470,7 @@ impl SettingsPanel {
         self.search.update(cx, |field, cx| field.focus(window, cx));
     }
 
-    /// The complete draft shared by every section component.
+    /// This window's complete draft, shared by its section components.
     #[must_use]
     pub fn draft(&self) -> &Settings {
         &self.draft
@@ -470,7 +533,13 @@ impl SettingsPanel {
         self.status.as_ref().map(SharedString::as_ref)
     }
 
-    /// Selects a category without changing the shared draft.
+    /// Whether another window committed a conflicting change to a dirty field.
+    #[must_use]
+    pub fn has_conflict(&self) -> bool {
+        !self.conflicts.is_empty()
+    }
+
+    /// Selects a category without changing this window's draft.
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.section = section;
         cx.notify();
@@ -497,17 +566,20 @@ impl SettingsPanel {
     /// Selects the draft interface language. The locale itself changes on Save.
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
         self.draft.general.language = language;
+        self.clear_resolved_conflicts();
         self.status = None;
         self.error = None;
         cx.notify();
     }
 
-    /// Resets every draft field to the committed value and removes its preview.
+    /// Resets every draft field to committed settings and releases only this
+    /// panel's preview; another window's preview remains applied.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.manager.read(cx).settings().clone();
         self.load(settings, window, cx);
+        let owner = cx.entity_id();
         self.manager.update(cx, |manager, cx| {
-            manager.cancel_preview(cx);
+            manager.cancel_preview(owner, cx);
         });
     }
 
@@ -519,7 +591,7 @@ impl SettingsPanel {
 
     /// Loads defaults into the draft and previews them without persisting.
     pub fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.load(Settings::default(), window, cx);
+        self.replace_draft(Settings::default(), window, cx);
         self.preview_draft(cx);
     }
 
@@ -555,7 +627,10 @@ impl SettingsPanel {
             .manager
             .update(cx, |manager, cx| manager.save(self.draft.clone(), cx))
         {
-            Ok(_) => {
+            Ok(change) => {
+                self.base = change.current.clone();
+                self.draft = change.current;
+                self.conflicts.clear();
                 self.error = None;
                 self.status = Some(i18n::tr("settings.saved"));
                 cx.notify();
@@ -651,7 +726,7 @@ impl SettingsPanel {
     ) {
         let (min, max, _, _, _) = field.range();
         let value = value.clamp(min, max);
-        field.set(&mut self.draft.typography, value);
+        *field.get_mut(&mut self.draft.typography) = value;
         let control = self.control(field);
         if update_input {
             control.set_input(value, window, cx);
@@ -663,11 +738,13 @@ impl SettingsPanel {
     }
 
     fn preview_draft(&mut self, cx: &mut Context<Self>) {
+        self.clear_resolved_conflicts();
         self.error = None;
         self.status = None;
-        let result = self
-            .manager
-            .update(cx, |manager, cx| manager.preview(self.draft.clone(), cx));
+        let owner = cx.entity_id();
+        let result = self.manager.update(cx, |manager, cx| {
+            manager.preview(owner, self.draft.clone(), cx)
+        });
         if let Err(error) = result {
             self.locate_error(&error);
             self.error = Some(error.to_string().into());
@@ -696,23 +773,148 @@ impl SettingsPanel {
         false
     }
 
-    fn load(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_resolved_conflicts(&mut self) {
+        let committed = &self.base;
+        let draft = &self.draft;
+        self.conflicts
+            .retain(|field| !field.matches_committed(committed, draft));
+    }
+
+    /// Merges a newly committed snapshot into this window's independent draft.
+    /// Clean fields follow the commit; fields edited on both sides stay local
+    /// and remain marked until Save, Cancel or an explicit matching edit.
+    fn merge_committed(
+        &mut self,
+        committed: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let malformed =
+            NumericField::ALL.map(|field| self.control(field).input.read(cx).error().is_some());
+        merge_draft_value(
+            DraftField::Language,
+            &self.base.general.language,
+            &committed.general.language,
+            &mut self.draft.general.language,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
+            DraftField::Theme,
+            &self.base.appearance.theme,
+            &committed.appearance.theme,
+            &mut self.draft.appearance.theme,
+            false,
+            &mut self.conflicts,
+        );
+        let base_typography = self.base.typography;
+        let committed_typography = committed.typography;
+        let mut refresh_numbers = [false; 5];
+        for (index, field) in NumericField::ALL.into_iter().enumerate() {
+            refresh_numbers[index] = merge_draft_value(
+                DraftField::Typography(field),
+                &field.get(&base_typography),
+                &field.get(&committed_typography),
+                field.get_mut(&mut self.draft.typography),
+                malformed[index],
+                &mut self.conflicts,
+            );
+        }
+        merge_draft_value(
+            DraftField::SidebarWidth,
+            &self.base.layout.sidebar_width,
+            &committed.layout.sidebar_width,
+            &mut self.draft.layout.sidebar_width,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
+            DraftField::SidebarCollapsed,
+            &self.base.layout.sidebar_collapsed,
+            &committed.layout.sidebar_collapsed,
+            &mut self.draft.layout.sidebar_collapsed,
+            false,
+            &mut self.conflicts,
+        );
+        let refresh_asset = merge_draft_value(
+            DraftField::AssetDirectory,
+            &self.base.files.asset_directory,
+            &committed.files.asset_directory,
+            &mut self.draft.files.asset_directory,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
+            DraftField::AutoSave,
+            &self.base.files.auto_save,
+            &committed.files.auto_save,
+            &mut self.draft.files.auto_save,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
+            DraftField::AutoSaveDelay,
+            &self.base.files.auto_save_delay_ms,
+            &committed.files.auto_save_delay_ms,
+            &mut self.draft.files.auto_save_delay_ms,
+            false,
+            &mut self.conflicts,
+        );
+        // Schema and currently empty sections have no independent UI draft.
+        self.draft.version = committed.version;
+        self.draft.editor = committed.editor;
+        self.draft.agent = committed.agent;
+        self.draft.mcp = committed.mcp;
+        self.base = committed;
+
+        for (index, field) in NumericField::ALL.into_iter().enumerate() {
+            if refresh_numbers[index] {
+                self.control(field)
+                    .set_value(field.get(&self.draft.typography), window, cx);
+            }
+        }
+        if refresh_asset {
+            self.asset_directory.update(cx, |field, cx| {
+                field.set_value(self.draft.files.asset_directory.clone(), window, cx);
+            });
+        }
+        self.refresh_labels(cx);
+        cx.notify();
+    }
+
+    /// Replaces only the local draft, retaining the committed merge base.
+    fn replace_draft(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = settings;
         for field in NumericField::ALL {
             self.control(field)
                 .set_value(field.get(&self.draft.typography), window, cx);
+        }
+        self.asset_directory.update(cx, |field, cx| {
+            field.set_value(self.draft.files.asset_directory.clone(), window, cx);
+        });
+        self.error = None;
+        self.status = None;
+        self.refresh_labels(cx);
+        cx.notify();
+    }
+
+    /// Starts a clean draft from a committed snapshot.
+    fn load(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = settings.clone();
+        self.conflicts.clear();
+        self.replace_draft(settings, window, cx);
+    }
+
+    fn refresh_labels(&mut self, cx: &mut App) {
+        for field in NumericField::ALL {
             self.control(field).refresh_label(field, cx);
         }
         self.search.update(cx, |search, cx| {
             search.set_aria_label(i18n::tr("settings.search"), cx);
         });
         self.asset_directory.update(cx, |field, cx| {
-            field.set_value(self.draft.files.asset_directory.clone(), window, cx);
             field.set_aria_label(i18n::tr("settings.asset_directory"), cx);
         });
-        self.error = None;
-        self.status = None;
-        cx.notify();
     }
 
     fn section_matches(&self, section: SettingsSection) -> bool {
@@ -1151,6 +1353,18 @@ impl Render for SettingsPanel {
                                     .child(notice)
                             }))
                             .child(content)
+                            .children(self.has_conflict().then(|| {
+                                let message = i18n::tr("settings.conflict");
+                                let selector = format!("settings-conflict:{message}");
+                                test_target(
+                                    div()
+                                        .id("settings-conflict")
+                                        .debug_selector(move || selector)
+                                        .text_size(px(shell.ui_font_size_small))
+                                        .text_color(shell.warning)
+                                        .child(message),
+                                )
+                            }))
                             .children(self.error.clone().map(|error| {
                                 div()
                                     .id("settings-error")

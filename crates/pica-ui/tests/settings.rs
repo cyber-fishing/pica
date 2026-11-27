@@ -12,7 +12,7 @@ use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestCo
 use gpui_kit::component::Theme as ComponentTheme;
 use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{AutoSaveMode, Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
-use pica_ui::keymap::{OpenSettings, ToggleTheme};
+use pica_ui::keymap::{OpenSettings, ToggleTheme, ZoomIn};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
 
 fn app(
@@ -74,6 +74,31 @@ fn field_text(
     select: fn(&pica_ui::SettingsPanel) -> Entity<pica_ui::components::NumberInput>,
 ) -> String {
     field(panel, cx, select).read_with(cx, |field, _| field.value().to_string())
+}
+
+type TwoWindowFixture<'a> = (
+    Entity<WorkbenchView>,
+    Entity<WorkbenchView>,
+    Entity<pica_ui::SettingsPanel>,
+    Entity<pica_ui::SettingsPanel>,
+    Entity<SettingsManager>,
+    &'a mut VisualTestContext,
+);
+
+fn two_windows(cx: &mut TestAppContext, store: SettingsStore) -> TwoWindowFixture<'_> {
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        pica_ui::keymap::install(cx);
+        pica_ui::shell::install_app_actions(cx);
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
+        SettingsManager::install(store, cx);
+    });
+    let (first, cx) = cx.add_window_view(WorkbenchView::new);
+    let first_panel = open(&first, cx);
+    let (second, cx) = cx.add_window_view(WorkbenchView::new);
+    let second_panel = open(&second, cx);
+    let manager = first.read_with(cx, |view, _| view.settings_manager().clone());
+    (first, second, first_panel, second_panel, manager, cx)
 }
 
 #[gpui::test]
@@ -370,6 +395,199 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
             .theme,
         ThemeSetting::Light
     );
+}
+
+#[gpui::test]
+fn dirty_drafts_merge_nonconflicting_fields_from_another_window(cx: &mut TestAppContext) {
+    let (_first, _second, first, second, manager, cx) = two_windows(cx, SettingsStore::in_memory());
+    set_field(&first, cx, |p| p.font_size().clone(), "20");
+    set_field(&second, cx, |p| p.line_height().clone(), "1.9");
+    assert!(second.update(cx, |panel, cx| panel.save(cx)));
+
+    assert_eq!(field_text(&first, cx, |p| p.font_size().clone()), "20");
+    assert_eq!(field_text(&first, cx, |p| p.line_height().clone()), "1.9");
+    assert!(!first.read_with(cx, |panel, _| panel.has_conflict()));
+    assert_eq!(
+        first.read_with(cx, |panel, _| panel.status().map(str::to_owned)),
+        None
+    );
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 16.0);
+        assert_eq!(manager.settings().typography.line_height, 1.9);
+        assert_eq!(manager.applied(), manager.settings());
+    });
+
+    assert!(first.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(field_text(&second, cx, |p| p.font_size().clone()), "20");
+    assert_eq!(field_text(&second, cx, |p| p.line_height().clone()), "1.9");
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 20.0);
+        assert_eq!(manager.settings().typography.line_height, 1.9);
+        assert_eq!(manager.applied(), manager.settings());
+    });
+}
+
+#[gpui::test]
+fn same_field_conflicts_keep_the_unsaved_value_and_show_a_warning(cx: &mut TestAppContext) {
+    let (_first, _second, first, second, manager, cx) = two_windows(cx, SettingsStore::in_memory());
+    set_field(&second, cx, |p| p.font_size().clone(), "24");
+    set_field(&first, cx, |p| p.font_size().clone(), "20");
+    assert!(first.update(cx, |panel, cx| panel.save(cx)));
+
+    assert_eq!(field_text(&second, cx, |p| p.font_size().clone()), "24");
+    assert!(second.read_with(cx, |panel, _| panel.has_conflict()));
+    assert_eq!(
+        second.read_with(cx, |panel, _| panel.status().map(str::to_owned)),
+        None
+    );
+    assert!(!first.read_with(cx, |panel, _| panel.has_conflict()));
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 20.0);
+        assert_eq!(manager.applied(), manager.settings());
+    });
+
+    cx.update(|window, cx| window.render_frame(cx));
+    let message = "Another window changed the same setting. Your unsaved values were kept. Save to overwrite the other change, or Cancel to reload the saved settings.";
+    let selector = Box::leak(format!("settings-conflict:{message}").into_boxed_str());
+    assert!(cx.debug_bounds(selector).is_some());
+
+    assert!(second.update(cx, |panel, cx| panel.save(cx)));
+    assert!(!second.read_with(cx, |panel, _| panel.has_conflict()));
+    assert_eq!(
+        second.read_with(cx, |panel, _| panel.status().map(str::to_owned)),
+        Some("Saved".to_owned())
+    );
+    assert_eq!(field_text(&first, cx, |p| p.font_size().clone()), "24");
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 24.0);
+        assert_eq!(manager.applied(), manager.settings());
+    });
+}
+
+#[gpui::test]
+fn malformed_dirty_text_survives_a_conflicting_external_save(cx: &mut TestAppContext) {
+    let (_first, _second, first, second, manager, cx) = two_windows(cx, SettingsStore::in_memory());
+    set_field(&second, cx, |p| p.font_size().clone(), "not a number");
+    set_field(&first, cx, |p| p.font_size().clone(), "20");
+    assert!(first.update(cx, |panel, cx| panel.save(cx)));
+
+    let input = field(&second, cx, |p| p.font_size().clone());
+    assert!(input.read_with(cx, |input, _| input.error().is_some()));
+    assert_eq!(input.read_with(cx, |input, _| input.value()), 16.0);
+    assert!(second.read_with(cx, |panel, _| panel.has_conflict()));
+    assert!(!second.update(cx, |panel, cx| panel.save(cx)));
+    assert!(input.read_with(cx, |input, _| input.error().is_some()));
+    assert_eq!(input.read_with(cx, |input, _| input.value()), 16.0);
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 20.0);
+    });
+
+    second.update_in(cx, |panel, window, cx| panel.reload(window, cx));
+    assert_eq!(field_text(&second, cx, |p| p.font_size().clone()), "20");
+    assert!(!second.read_with(cx, |panel, _| panel.has_conflict()));
+}
+
+#[gpui::test]
+fn preview_cancellation_is_limited_to_the_latest_owner(cx: &mut TestAppContext) {
+    let (first_view, _second, first, second, manager, cx) =
+        two_windows(cx, SettingsStore::in_memory());
+    first.update(cx, |panel, cx| panel.set_theme(ThemeSetting::Dark, cx));
+    assert_eq!(
+        manager.read_with(cx, |manager, _| manager.preview_owner()),
+        Some(first.entity_id())
+    );
+    second.update(cx, |panel, cx| panel.set_theme(ThemeSetting::Dark, cx));
+    assert_eq!(
+        manager.read_with(cx, |manager, _| manager.preview_owner()),
+        Some(second.entity_id()),
+        "the latest preview takes ownership even when the values match"
+    );
+
+    first.update_in(cx, |panel, window, cx| panel.reload(window, cx));
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Dark
+    );
+    first.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
+    assert!(!first_view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        manager.read_with(cx, |manager, _| manager.preview_owner()),
+        Some(second.entity_id())
+    );
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Dark
+    );
+    assert_eq!(
+        second.read_with(cx, |panel, _| panel.draft_theme()),
+        ThemeSetting::Dark
+    );
+
+    second.update_in(cx, |panel, window, cx| panel.reload(window, cx));
+    assert_eq!(
+        manager.read_with(cx, |manager, _| manager.preview_owner()),
+        None
+    );
+    assert_eq!(
+        cx.update(|_, cx| ThemeChoice::current(cx)),
+        ThemeChoice::Light
+    );
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.applied(), manager.settings())
+    });
+}
+
+#[gpui::test]
+fn zoom_commits_merge_without_taking_a_conflicting_dirty_font_size(cx: &mut TestAppContext) {
+    let (_first, _second, first, second, manager, cx) = two_windows(cx, SettingsStore::in_memory());
+    set_field(&second, cx, |p| p.font_size().clone(), "24");
+    set_field(&second, cx, |p| p.line_height().clone(), "1.9");
+    cx.dispatch_action(ZoomIn);
+
+    assert_eq!(field_text(&second, cx, |p| p.font_size().clone()), "24");
+    assert_eq!(field_text(&second, cx, |p| p.line_height().clone()), "1.9");
+    assert!(second.read_with(cx, |panel, _| panel.has_conflict()));
+    assert_eq!(field_text(&first, cx, |p| p.font_size().clone()), "25");
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 25.0);
+        assert_eq!(manager.settings().typography.line_height, 1.6);
+        assert_eq!(manager.applied().typography.font_size, 25.0);
+        assert_eq!(manager.applied().typography.line_height, 1.9);
+    });
+
+    assert!(second.update(cx, |panel, cx| panel.save(cx)));
+    assert!(!second.read_with(cx, |panel, _| panel.has_conflict()));
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 24.0);
+        assert_eq!(manager.settings().typography.line_height, 1.9);
+        assert_eq!(manager.applied(), manager.settings());
+    });
+}
+
+#[gpui::test]
+fn zooming_a_preview_to_the_committed_value_still_updates_the_ui(cx: &mut TestAppContext) {
+    let (_first, _second, first, second, manager, cx) = two_windows(cx, SettingsStore::in_memory());
+    set_field(&first, cx, |p| p.font_size().clone(), "17");
+    assert!(first.update(cx, |panel, cx| panel.save(cx)));
+    set_field(&first, cx, |p| p.font_size().clone(), "16");
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 17.0);
+        assert_eq!(manager.applied().typography.font_size, 16.0);
+    });
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 16.0);
+
+    // The second window has focus. Its zoom lands exactly on the committed
+    // value, so only the preview changes; that still requires an event/paint.
+    cx.dispatch_action(ZoomIn);
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.settings().typography.font_size, 17.0);
+        assert_eq!(manager.applied().typography.font_size, 17.0);
+        assert_eq!(manager.preview_owner(), Some(first.entity_id()));
+    });
+    assert_eq!(cx.update(|_, cx| Theme::current(cx)).base_font_size, 17.0);
+    assert_eq!(field_text(&first, cx, |p| p.font_size().clone()), "16");
+    assert_eq!(field_text(&second, cx, |p| p.font_size().clone()), "17");
+    assert!(!first.read_with(cx, |panel, _| panel.has_conflict()));
 }
 
 #[gpui::test]

@@ -253,8 +253,9 @@ fn zooming_keeps_unsaved_settings_edits_and_steps_from_the_size_on_screen(cx: &m
     let mut previewed = manager.read_with(cx, |manager, _| manager.settings().clone());
     previewed.typography.font_size = 20.0;
     previewed.appearance.theme = pica_settings::ThemeSetting::Dark;
+    let owner = panel.entity_id();
     manager.update(cx, |manager, cx| {
-        manager.preview(previewed, cx).expect("preview");
+        manager.preview(owner, previewed, cx).expect("preview");
     });
     cx.dispatch_action(ZoomIn);
     assert_eq!(saved_font_size(&fx), 21.0, "stepped from the preview");

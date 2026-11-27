@@ -184,8 +184,9 @@ fn sidebar_drag_persists_and_collapse_restores_without_touching_editor_state(
     let mut preview = manager.read_with(cx, |manager, _| manager.settings().clone());
     preview.typography.font_size += 2.0;
     let preview_typography = preview.typography;
+    let owner = fx.view.entity_id();
     manager.update(cx, |manager, cx| {
-        manager.preview(preview, cx).expect("valid preview");
+        manager.preview(owner, preview, cx).expect("valid preview");
     });
     settle(cx);
     let identity = editor.entity_id();

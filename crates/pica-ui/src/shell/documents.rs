@@ -764,8 +764,9 @@ impl WorkbenchView {
         };
         let removed = open.panes.remove(pane);
         if removed.all_tabs.contains(super::PaneTab::Settings) {
+            let owner = self.settings.entity_id();
             self.settings_manager.update(cx, |manager, cx| {
-                manager.cancel_preview(cx);
+                manager.cancel_preview(owner, cx);
             });
         }
         open.active_pane = if open.active_pane > pane {

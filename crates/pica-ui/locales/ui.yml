@@ -914,6 +914,9 @@ settings:
   saved:
     en: "Saved"
     zh-CN: "已保存"
+  conflict:
+    en: "Another window changed the same setting. Your unsaved values were kept. Save to overwrite the other change, or Cancel to reload the saved settings."
+    zh-CN: "另一窗口已修改同一设置。你的未保存值已保留；保存可覆盖另一窗口的修改，取消则重新载入已保存设置。"
   must_be_number:
     en: "%{name} must be a number, got %{text}"
     zh-CN: "%{name} 必须是数字，当前为 %{text}"
@@ -981,8 +984,8 @@ settings:
     en: "Language of menus, dialogs and window controls. Applies to every window when you save."
     zh-CN: "菜单、对话框和窗口控件使用的语言。保存后对所有窗口生效。"
   theme_description:
-    en: "Light, dark or follow the system. Previewed in every window right away; Save keeps it, Cancel restores the saved theme."
-    zh-CN: "浅色、深色或跟随系统。会立即在所有窗口预览；保存后保留，取消则恢复已保存的主题。"
+    en: "Light, dark or follow the system. Previewed in every window right away; Save keeps it, Cancel releases this window's preview."
+    zh-CN: "浅色、深色或跟随系统。会立即在所有窗口预览；保存后保留，取消会释放本窗口的预览。"
   body_font_size_description:
     en: "Set the body text size without changing window controls."
     zh-CN: "调整正文字号，不改变窗口控件字号。"
@@ -1062,11 +1065,11 @@ settings:
     en: "Applies when you press Save, in every open window. Cancel discards the change."
     zh-CN: "点击保存后在所有已打开的窗口生效；取消会放弃修改。"
   scope_appearance:
-    en: "Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc restores the saved theme."
-    zh-CN: "立即在所有窗口预览。保存后下次启动仍然保留；取消或按 Esc 会恢复已保存的主题。"
+    en: "Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."
+    zh-CN: "立即在所有窗口预览。保存后下次启动仍然保留；取消或按 Esc 只取消本窗口的预览。"
   scope_typography:
-    en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls it back. Zoom shortcuts change the body font size and save it immediately."
-    zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 回滚。缩放快捷键会直接修改并保存正文字号。"
+    en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."
+    zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 只回滚本窗口的预览。缩放快捷键会直接修改并保存正文字号。"
   scope_files:
     en: "Applies when you press Save. The image folder is relative to the workspace root and only affects images added afterwards."
     zh-CN: "点击保存后生效。图片目录相对于工作区根目录，只影响之后添加的图片。"

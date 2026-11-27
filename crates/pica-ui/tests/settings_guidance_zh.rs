@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{Language, SettingsStore};
 use pica_ui::settings::SettingsSection::{About, Agent, Editor, Mcp, Typography};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
@@ -51,4 +52,30 @@ fn search_follows_the_saved_language(cx: &mut TestAppContext) {
     assert_eq!(sections(cx, "块内换行间距"), [Typography]);
     assert_eq!(sections(cx, "能力状态页"), [About]);
     assert_eq!(sections(cx, "停顿后").len(), 1);
+}
+
+#[gpui::test]
+fn conflicting_draft_shows_the_chinese_warning(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| {
+        panel.set_language(Language::SimplifiedChinese, cx);
+    });
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    let input = panel.read_with(cx, |panel, _| panel.font_size().clone());
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| input.set_text("24".to_owned(), window, cx));
+    });
+    cx.update(|_, cx| {
+        let manager = SettingsManager::global(cx).expect("manager");
+        manager.update(cx, |manager, cx| {
+            let mut committed = manager.settings().clone();
+            committed.typography.font_size = 20.0;
+            manager.save(committed, cx).expect("external save");
+        });
+    });
+    assert!(panel.read_with(cx, |panel, _| panel.has_conflict()));
+    cx.update(|window, cx| window.render_frame(cx));
+    let message = "另一窗口已修改同一设置。你的未保存值已保留；保存可覆盖另一窗口的修改，取消则重新载入已保存设置。";
+    let selector = Box::leak(format!("settings-conflict:{message}").into_boxed_str());
+    assert!(cx.debug_bounds(selector).is_some());
 }
