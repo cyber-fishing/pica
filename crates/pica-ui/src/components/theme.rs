@@ -167,6 +167,15 @@ mod tests {
                 serde_json::from_value(value.clone()).expect("a valid theme file");
             assert_eq!(config.mode.is_dark(), theme.is_dark());
             assert_eq!(
+                value["colors"]["muted.foreground"],
+                json!(hex(theme.shell.text_muted)),
+                "placeholder, tooltip and disabled labels inherit the readable token"
+            );
+            assert_eq!(
+                value["colors"]["popover.foreground"],
+                json!(hex(theme.shell.text))
+            );
+            assert_eq!(
                 value["colors"]["primary.background"],
                 json!(hex(theme.shell.accent))
             );

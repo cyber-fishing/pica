@@ -23,10 +23,11 @@ mod rendering {
     use std::sync::Arc;
 
     use gpui::{
-        AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext, Pixels, ScrollDelta,
-        WindowBounds, WindowOptions, point, px, size,
+        AnyWindowHandle, AppContext as _, Bounds, Entity, HeadlessAppContext,
+        InteractiveElement as _, ParentElement as _, Pixels, Render, ScrollDelta, Styled as _,
+        WindowBounds, WindowOptions, div, point, px, size,
     };
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestSupportExt as _, TestWindowExt as _};
     use image::RgbaImage;
     use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
     use pica_ui::{
@@ -40,6 +41,131 @@ mod rendering {
     const NARROW_WIDTH: f32 = 520.0;
     const NARROW_HEIGHT: f32 = 700.0;
     const RECOVERY_DRAFTS: usize = 10;
+    const ACCESSIBILITY_TOOLTIP: &str = "目录🚀/非常长的中文路径/search-result🙂.md:12";
+
+    /// Real chrome components in every state whose text contrast is audited.
+    struct AccessibilityView {
+        placeholder: Entity<components::TextInput>,
+    }
+
+    impl AccessibilityView {
+        fn new(window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> Self {
+            let placeholder = cx.new(|cx| {
+                let mut input = components::TextInput::new(window, cx);
+                input.set_placeholder(pica_ui::i18n::tr("settings.search_placeholder"), window, cx);
+                input
+            });
+            Self { placeholder }
+        }
+    }
+
+    impl Render for AccessibilityView {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let theme = Theme::current(cx);
+            let shell = theme.shell;
+            let search_summary = pica_ui::i18n::text(
+                "search.summary",
+                &[
+                    ("hits".to_owned(), "12".to_owned()),
+                    ("more".to_owned(), String::new()),
+                    ("files".to_owned(), "3".to_owned()),
+                ],
+                "12 results in 3 files",
+            );
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(shell.space_md))
+                .p(px(shell.space_xl))
+                .bg(theme.editor_background)
+                .text_color(shell.text)
+                .child(
+                    div()
+                        .text_size(px(shell.ui_font_size_title))
+                        .child(pica_ui::i18n::tr("settings.title")),
+                )
+                .child(
+                    div()
+                        .id("accessibility-settings-help")
+                        .text_size(px(shell.ui_font_size_small))
+                        .text_color(shell.text_muted)
+                        .child(pica_ui::i18n::tr("settings.theme_description"))
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id("accessibility-search-summary")
+                        .text_size(px(shell.ui_font_size_small))
+                        .text_color(shell.text_muted)
+                        .child(search_summary)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id("accessibility-placeholder")
+                        .child(self.placeholder.clone())
+                        .test_support(),
+                )
+                .child(
+                    components::ListRow::new(
+                        "accessibility-hover",
+                        pica_ui::i18n::tr("search.results"),
+                    )
+                    .icon(components::Icon::Search)
+                    .muted(true)
+                    .detail("12")
+                    .tooltip(ACCESSIBILITY_TOOLTIP),
+                )
+                .child(
+                    components::ListRow::new(
+                        "accessibility-selected",
+                        pica_ui::i18n::tr("settings.theme"),
+                    )
+                    .icon(components::Icon::FileText)
+                    .muted(true)
+                    .active(true)
+                    .detail("12"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(shell.space_sm))
+                        .child(
+                            components::Button::new("accessibility-primary")
+                                .label(pica_ui::i18n::tr("settings.save"))
+                                .primary(),
+                        )
+                        .child(
+                            components::Button::new("accessibility-disabled")
+                                .label(pica_ui::i18n::tr("settings.save"))
+                                .primary()
+                                .disabled(true),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("accessibility-disabled-segment")
+                        .child(
+                            components::SegmentedControl::new("accessibility-disabled-options")
+                                .option(pica_ui::i18n::tr("settings.light"))
+                                .option(pica_ui::i18n::tr("settings.dark"))
+                                .selected(0)
+                                .disabled(true),
+                        )
+                        .test_support(),
+                )
+                .child(
+                    components::Switch::new("accessibility-disabled-switch")
+                        .label(pica_ui::i18n::tr("settings.theme"))
+                        .disabled(true),
+                )
+        }
+    }
 
     pub fn run() {
         let screenshot_directory = std::env::var_os("PICA_SCREENSHOT_DIR").map(PathBuf::from);
@@ -171,10 +297,21 @@ mod rendering {
                 screenshot_directory.as_deref(),
                 notices_name,
             );
+            for (dark, theme_name) in [(false, "light"), (true, "dark")] {
+                let language_name = if locale == "en" { "en" } else { "zh-cn" };
+                let filename = format!("accessibility-{theme_name}-{language_name}.png");
+                capture_accessibility(
+                    &mut cx,
+                    locale,
+                    dark,
+                    screenshot_directory.as_deref(),
+                    &filename,
+                );
+            }
         }
 
         println!(
-            "rendering: light/dark workbench and English/zh-CN recovery/notification safeguards rendered"
+            "rendering: light/dark workbench and English/zh-CN recovery/notification/accessibility safeguards rendered"
         );
     }
 
@@ -221,6 +358,104 @@ mod rendering {
             })
         })
         .expect("narrow headless workbench")
+    }
+
+    fn capture_accessibility(
+        cx: &mut HeadlessAppContext,
+        locale: &'static str,
+        dark: bool,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        const WIDTH: f32 = 900.0;
+        const HEIGHT: f32 = 700.0;
+        cx.update(|cx| {
+            set_locale(locale, cx);
+            if dark {
+                ThemeChoice::Dark.install(cx);
+            } else {
+                ThemeChoice::Light.install(cx);
+            }
+        });
+        let (window, _) = cx
+            .update(|cx| {
+                components::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Default::default(),
+                            size: size(px(WIDTH), px(HEIGHT)),
+                        })),
+                        focus: false,
+                        show: false,
+                        ..WindowOptions::default()
+                    },
+                    cx,
+                    |window, cx| cx.new(|cx| AccessibilityView::new(window, cx)),
+                )
+            })
+            .expect("headless accessibility window");
+        render_frames(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            window.hover("accessibility-hover", cx);
+            render_frame(window, cx);
+        })
+        .expect("hover the secondary search row");
+        cx.advance_clock(std::time::Duration::from_millis(800));
+        cx.run_until_parked();
+        render_frames(cx, window);
+        let regions = cx
+            .update_window(window, |_, window, cx| {
+                let mut regions = Vec::new();
+                for selector in [
+                    "accessibility-settings-help",
+                    "accessibility-search-summary",
+                    "accessibility-placeholder",
+                    "accessibility-hover",
+                    "accessibility-selected",
+                    "accessibility-primary",
+                    "accessibility-disabled",
+                    "accessibility-disabled-segment",
+                    "accessibility-disabled-switch",
+                ] {
+                    let element = window.find(selector);
+                    assert!(element.visible(), "{locale} {dark}: {selector} is visible");
+                    assert_inside_window(selector, element.bounds(), WIDTH, HEIGHT);
+                    regions.push((selector, element.bounds()));
+                }
+                let tooltip_background: gpui::Background =
+                    gpui_kit::component::Theme::global(cx).popover.into();
+                let scale_factor = window.scale_factor();
+                let tooltip_bounds = window
+                    .painted_quads()
+                    .iter()
+                    .find(|quad| {
+                        quad.background == tooltip_background
+                            && quad.bounds.size.width.as_f32() / scale_factor > 200.0
+                    })
+                    .map(|quad| Bounds {
+                        origin: point(
+                            px(quad.bounds.origin.x.as_f32() / scale_factor),
+                            px(quad.bounds.origin.y.as_f32() / scale_factor),
+                        ),
+                        size: size(
+                            px(quad.bounds.size.width.as_f32() / scale_factor),
+                            px(quad.bounds.size.height.as_f32() / scale_factor),
+                        ),
+                    })
+                    .expect("the hovered row's painted tooltip");
+                assert_inside_window("tooltip", tooltip_bounds, WIDTH, HEIGHT);
+                regions.push(("tooltip", tooltip_bounds));
+                regions
+            })
+            .expect("inspect accessibility states");
+        let image = cx
+            .capture_screenshot(window)
+            .expect("capture accessibility states");
+        assert_rendered(locale, &image, WIDTH as u32, HEIGHT as u32);
+        for (label, bounds) in regions {
+            assert_region_has_detail_in_window(label, &image, bounds, WIDTH);
+        }
+        save(screenshot_directory, filename, &image);
     }
 
     fn capture_load_disk(

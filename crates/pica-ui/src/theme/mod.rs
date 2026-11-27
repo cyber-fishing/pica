@@ -6,6 +6,8 @@
 //! derived from the installed [`Theme`] (see [`crate::components`]); nothing
 //! ever writes back.
 
+#[cfg(test)]
+mod contrast;
 mod palette;
 mod shell;
 mod syntax;
@@ -195,16 +197,16 @@ impl Theme {
             epoch: 0,
             editor_background: palette.paper,
             text: palette.ink,
-            text_muted: palette.ink_muted,
+            text_muted: palette.readable_muted,
             link: palette.accent,
             syntax: SyntaxTheme::from_palette(palette),
             code_background: palette.paper_sunken,
             table_background: palette.paper_sunken,
-            quote_bar: palette.ink_faint,
+            quote_bar: palette.decorative_faint,
             selection: palette.accent_wash,
             caret: palette.accent,
-            marker: palette.ink_muted,
-            rule: palette.ink_faint,
+            marker: palette.readable_muted,
+            rule: palette.decorative_faint,
             checkbox_fill: palette.accent,
             callout_info: palette.blue,
             callout_tip: palette.green,
@@ -237,7 +239,7 @@ impl Theme {
             math_block_scale: 1.25,
             math_block_padding: 8.0,
             math_inline_padding_x: 3.0,
-            table_rule: palette.ink_faint,
+            table_rule: palette.decorative_faint,
             table_rule_width: 1.0,
             table_header_background: palette.paper_sunken,
             table_zebra: palette.paper_sunken.opacity(0.5),
