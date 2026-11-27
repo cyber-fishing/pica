@@ -50,4 +50,7 @@ jobs:
         run: rustup component add rustfmt clippy
 
       - name: Run verification gate
+        env:
+          # Avoid concurrent rust-lld failures on large GPUI test binaries.
+          CARGO_BUILD_JOBS: "2"
         run: xvfb-run -a scripts/check.sh
