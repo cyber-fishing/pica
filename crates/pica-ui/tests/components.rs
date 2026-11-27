@@ -19,8 +19,8 @@ use gpui::{
 use gpui_kit::test::{TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
 use pica_ui::Theme;
 use pica_ui::components::{
-    self, CONFIRM_BUTTON, ConfirmDialog, ContextMenuExt as _, Menu, PromptDialog, SegmentedControl,
-    Select, SelectEvent, Switch, TextInput, ToastKind, UiStrings,
+    self, CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, ContextMenuExt as _, Menu, PromptDialog,
+    SegmentedControl, Select, SelectEvent, Switch, TextInput, ToastKind, UiStrings,
 };
 
 /// Everything the host view's controls reported.
@@ -229,6 +229,32 @@ fn confirming_runs_the_action_once_and_gives_focus_back(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn danger_confirmation_focuses_cancel_and_enter_cancels(cx: &mut TestAppContext) {
+    let (view, _, cx) = host(cx);
+    let confirmed = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&confirmed);
+    cx.update(|window, cx| {
+        ConfirmDialog::new("Delete note?", "笔记.md will be moved to the trash.")
+            .danger()
+            .open(window, cx, move |_, _| counter.set(counter.get() + 1));
+    });
+    frame(cx);
+    assert!(has_dialog(cx));
+    assert_eq!(
+        cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
+        Some(true),
+        "Cancel starts focused in a danger confirmation"
+    );
+
+    cx.update(|window, cx| window.press("enter", cx));
+    frame(cx);
+    assert_eq!(confirmed.get(), 0);
+    assert!(!has_dialog(cx), "Enter activates Cancel");
+    settle(cx, TRANSITION);
+    assert!(host_focused(&view, cx), "focus returns to the opener");
+}
+
+#[gpui::test]
 fn escape_and_cancel_close_without_confirming(cx: &mut TestAppContext) {
     let (view, _, cx) = host(cx);
     let confirmed = Rc::new(Cell::new(0));
@@ -246,7 +272,7 @@ fn escape_and_cancel_close_without_confirming(cx: &mut TestAppContext) {
         if dismiss == "escape" {
             cx.update(|window, cx| window.press("escape", cx));
         } else {
-            cx.update(|window, cx| window.click("close", cx));
+            cx.update(|window, cx| window.click(CANCEL_BUTTON, cx));
         }
         frame(cx);
         assert!(!has_dialog(cx), "{dismiss}: closed");
@@ -276,7 +302,7 @@ fn the_confirm_dialog_uses_the_installed_strings(cx: &mut TestAppContext) {
     let (confirm, cancel) = cx.update(|window, _| {
         (
             window.find(CONFIRM_BUTTON).label().map(str::to_owned),
-            window.find("close").label().map(str::to_owned),
+            window.find(CANCEL_BUTTON).label().map(str::to_owned),
         )
     });
     assert_eq!(confirm.as_deref(), Some("删除"));

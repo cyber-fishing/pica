@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use gpui::{Context, Window};
-use pica_workspace::{DiskState, DocumentId, WorkspaceError};
+use pica_workspace::{DiskState, DocumentId, RecoveryBase, RecoveryDraft, WorkspaceError};
 
 use super::{ShellError, WorkbenchView};
 use crate::model::ModelEvent;
@@ -297,9 +297,67 @@ impl WorkbenchView {
         }
     }
 
-    /// Loads the disk bytes after explicit user confirmation, replacing the
-    /// dirty buffer through the same session and one broadcast transaction.
-    /// The old recovery draft is then abandoned.
+    /// Asks before replacing the dirty buffer. The disk fingerprint is captured
+    /// now, not when the answer arrives, so a second external edit rejects the
+    /// confirmation instead of silently replacing a version nobody approved.
+    pub fn confirm_load_disk(
+        &mut self,
+        doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let model = open.model.clone();
+        let expected = match model.read(cx).session().disk_base(doc) {
+            Ok(expected) => expected,
+            Err(error) => {
+                self.report_load_disk_error(&error, cx);
+                return;
+            }
+        };
+        let name = self.file_name(doc, cx);
+        let this = cx.weak_entity();
+        crate::components::ConfirmDialog::new(
+            crate::i18n::text(
+                "shell.load_disk_title",
+                &[("name".to_owned(), name.clone())],
+                &format!("Load the disk version of {name}?"),
+            ),
+            crate::i18n::text(
+                "shell.load_disk_confirm",
+                &[("name".to_owned(), name)],
+                "Replace the unsaved edits in every pane? A restorable recovery copy of the \
+                 current edits will be kept. Save As is the non-destructive alternative.",
+            ),
+        )
+        .confirm_label(crate::i18n::tr("shell.load_disk"))
+        .danger()
+        .open(window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                if let Err(error) = this.load_disk_version_if_matches(doc, expected, window, cx) {
+                    this.report_load_disk_error(&error, cx);
+                }
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    fn report_load_disk_error(&mut self, error: &impl std::fmt::Display, cx: &mut Context<Self>) {
+        self.report(
+            crate::i18n::text(
+                "shell.load_disk_failed",
+                &[("error".to_owned(), error.to_string())],
+                &format!("Cannot load disk version: {error}"),
+            ),
+            cx,
+        );
+    }
+
+    /// Loads the disk bytes for tests and internal callers that have already
+    /// made the destructive decision. The banner uses [`Self::confirm_load_disk`].
     ///
     /// # Errors
     ///
@@ -308,6 +366,20 @@ impl WorkbenchView {
     pub fn load_disk_version(
         &mut self,
         doc: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<DocumentId, ShellError> {
+        let Some(open) = &self.open else {
+            return Err(ShellError::NoWorkspace);
+        };
+        let expected = open.model.read(cx).session().disk_base(doc)?;
+        self.load_disk_version_if_matches(doc, expected, window, cx)
+    }
+
+    fn load_disk_version_if_matches(
+        &mut self,
+        doc: DocumentId,
+        expected: RecoveryBase,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
@@ -315,30 +387,37 @@ impl WorkbenchView {
             return Err(ShellError::NoWorkspace);
         };
         let model = open.model.clone();
-        let was_dirty = model
-            .read(cx)
-            .document(doc)
-            .is_some_and(|doc| doc.is_dirty());
-        let identity = model
-            .read(cx)
-            .session()
-            .document_path(doc)
-            .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
         let result = model.update(cx, |model, cx| {
-            let result = model.session_mut().reload_document_from_disk(doc);
-            if result.is_ok() {
-                cx.emit(ModelEvent::DocumentChanged(doc));
-                cx.notify();
-            }
-            result
+            // Capture before replacement, but publish only after the guarded
+            // reload succeeds. A rejected confirmation has no recovery effect.
+            let local = RecoveryDraft::capture(model.session(), doc, 0)?;
+            let loaded = model
+                .session_mut()
+                .reload_document_from_disk_if_matches(doc, expected)?;
+            cx.emit(ModelEvent::DocumentChanged(doc));
+            cx.notify();
+            Ok::<_, WorkspaceError>((loaded, local))
         });
         match result {
-            Ok(new) => {
+            Ok((new, local)) => {
                 self.disk_conflicts.remove(&doc);
-                if was_dirty && let Some((root, path)) = identity {
-                    self.clear_recovery_path(doc, root, path, cx);
-                }
-                self.report(crate::i18n::tr("disk.loaded_disk"), cx);
+                let preserved = if let Some(draft) = local {
+                    let has_bom = model
+                        .read(cx)
+                        .document(doc)
+                        .is_some_and(|document| document.metadata().has_bom);
+                    self.preserve_rebased_recovery(doc, draft, expected, has_bom, cx)
+                } else {
+                    false
+                };
+                self.report(
+                    if preserved {
+                        crate::i18n::tr("disk.loaded_disk_preserved")
+                    } else {
+                        crate::i18n::tr("disk.loaded_disk")
+                    },
+                    cx,
+                );
                 Ok(new)
             }
             Err(error) => Err(error.into()),

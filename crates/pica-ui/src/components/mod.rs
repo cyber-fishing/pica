@@ -45,7 +45,9 @@ pub fn set_locale(locale: &str) {
 }
 pub use button::{Button, ButtonKind, ControlSize, icon_button};
 pub(crate) use dialog::PromptDecision;
-pub use dialog::{CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog};
+pub use dialog::{
+    CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog,
+};
 pub use icon::{Icon, IconElement};
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
