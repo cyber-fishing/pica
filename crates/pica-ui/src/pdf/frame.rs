@@ -97,6 +97,7 @@ impl PdfView {
                 bounds: Bounds::new(origin, size(px(page.width), px(page.height))),
                 image,
                 error,
+                highlights: self.page_highlights(planned.index, bounds),
             });
         }
         (pages, requests)

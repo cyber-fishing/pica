@@ -1125,3 +1125,8 @@ quick_open:
   empty:
     en: "No matching files"
     zh-CN: "没有匹配的文件"
+
+pdf_find:
+  searching:
+    en: "Searching %{done} / %{pages}"
+    zh-CN: "正在搜索 %{done} / %{pages}"

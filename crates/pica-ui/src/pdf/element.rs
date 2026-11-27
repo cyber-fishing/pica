@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, point, px, relative, size,
+    App, Bounds, ContentMask, Corners, CursorStyle, DispatchPhase, Element, ElementId, Entity,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, point, px, relative,
+    size,
 };
 
 use super::cache::PdfBitmap;
 use super::scrollbar::Bars;
+use super::text_layer::Highlight;
 use super::{PdfView, Theme};
 
 pub(super) struct PaintPage {
@@ -18,6 +20,7 @@ pub(super) struct PaintPage {
     pub(super) image: Option<Arc<PdfBitmap>>,
     #[allow(dead_code)]
     pub(super) error: Option<Arc<str>>,
+    pub(super) highlights: Vec<Highlight>,
 }
 
 pub(super) struct PreparedFrame {
@@ -25,6 +28,7 @@ pub(super) struct PreparedFrame {
     pub(super) pages: Vec<PaintPage>,
     pub(super) bars: Bars,
     pub(super) hitbox: Hitbox,
+    pub(super) over_text: bool,
 }
 
 /// The only document-body element of a [`PdfView`].
@@ -100,21 +104,27 @@ impl Element for PdfCanvasElement {
                 view.update(cx, |view, cx| view.on_mouse_down(event, cx));
             }
         });
-        // A drag keeps reporting while the pointer leaves the pane, so moves
-        // and releases are window-level, but only while a drag is running.
-        if self.view.read(cx).is_dragging_scrollbar() {
+        // Hover tracking (the I-beam) needs every move; a drag keeps reporting
+        // while the pointer leaves the pane, so releases are window-level, but
+        // only while a drag is running.
+        let view = self.view.clone();
+        let hitbox = frame.hitbox.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let hovered = hitbox.is_hovered_at(event.position, window);
+                view.update(cx, |view, cx| view.on_mouse_move(event, hovered, cx));
+            }
+        });
+        if self.view.read(cx).is_dragging() {
             let view = self.view.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    view.update(cx, |view, cx| view.on_mouse_move(event, window, cx));
+                    view.update(cx, |view, cx| view.on_mouse_up(cx));
                 }
             });
-            let view = self.view.clone();
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble {
-                    view.update(cx, |view, cx| view.on_mouse_up(event, window, cx));
-                }
-            });
+        }
+        if frame.over_text {
+            window.set_cursor_style(CursorStyle::IBeam, &frame.hitbox);
         }
         let theme = Theme::current(cx);
         window.with_content_mask(
@@ -136,6 +146,9 @@ impl Element for PdfCanvasElement {
                             0,
                             false,
                         );
+                    }
+                    for highlight in &page.highlights {
+                        window.paint_quad(fill(highlight.bounds, highlight.kind.color(&theme)));
                     }
                 }
                 paint_scrollbars(frame, &theme, window);

@@ -1,10 +1,8 @@
 //! Painting of the find bar.
 
-use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px,
-};
+use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div};
 
-use super::{FindBar, FindBarEvent};
+use super::{FindBar, FindBarEvent, shared};
 use crate::components::{Icon, icon_button};
 use crate::i18n;
 use crate::theme::Theme;
@@ -12,51 +10,22 @@ use crate::theme::Theme;
 impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
-        let shell = theme.shell;
         let options = self.options;
         let (total, active) = self.counts(cx);
-        let status = match (&self.error, total, active) {
-            (Some(error), _, _) => error.to_string(),
-            (None, 0, _) => i18n::tr("find.no_results").to_string(),
-            (None, total, Some(active)) => i18n::text(
-                "find.of_total",
-                &[
-                    ("active".to_owned(), active.to_string()),
-                    ("total".to_owned(), total.to_string()),
-                ],
-                &format!("{active} of {total}"),
-            )
-            .to_string(),
-            (None, total, None) => i18n::text(
-                "find.found",
-                &[("total".to_owned(), total.to_string())],
-                &format!("{total} found"),
-            )
-            .to_string(),
+        let status = match &self.error {
+            Some(error) => error.to_string(),
+            None => shared::match_status(total, active),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(shell.gap))
-            .p(px(shell.panel_padding))
-            .bg(shell.chrome_background)
-            .border_b_1()
-            .border_color(shell.border)
-            .text_size(px(shell.ui_font_size))
-            .text_color(theme.text)
+        shared::frame(&theme)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(shell.gap))
+                shared::row(&theme)
                     .child(
                         div()
                             .flex_1()
                             .debug_selector(|| "find-query".into())
                             .child(self.query.clone()),
                     )
-                    .child(div().text_color(theme.text_muted).child(status))
+                    .child(shared::status_label(&theme, status))
                     .child(
                         icon_button("find-prev", Icon::ArrowUp, i18n::tr("find.previous"))
                             .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
@@ -95,11 +64,7 @@ impl Render for FindBar {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(shell.gap))
+                shared::row(&theme)
                     .child(
                         div()
                             .flex_1()

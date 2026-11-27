@@ -2,12 +2,12 @@
 
 use gpui::{App, KeyBinding};
 
-use crate::editor::{MoveDocEnd, MoveDocStart, PageDown, PageUp};
+use crate::editor::{Copy, MoveDocEnd, MoveDocStart, PageDown, PageUp, SelectAll};
 use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
 
 pub(super) const KEY_CONTEXT: &str = "PicaPdf";
 
-/// Binds keyboard scrolling and zoom only while a PDF has focus.
+/// Binds keyboard scrolling, zoom and text copy only while a PDF has focus.
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings_for(CURRENT_PLATFORM));
 }
@@ -30,6 +30,8 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd--", "ctrl--"), ZoomOut, context),
         KeyBinding::new(p("cmd-0", "ctrl-0"), ZoomFitWidth, context),
         KeyBinding::new(p("cmd-9", "ctrl-9"), ZoomFitPage, context),
+        KeyBinding::new(p("cmd-c", "ctrl-c"), Copy, context),
+        KeyBinding::new(p("cmd-a", "ctrl-a"), SelectAll, context),
     ]
 }
 

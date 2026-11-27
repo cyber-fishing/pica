@@ -4,6 +4,7 @@
 //! drives it and shows the active match by selecting it.
 
 mod render;
+pub(crate) mod shared;
 
 use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Window};
 use pica_buffer::{Revision, Rope, Selection, SelectionSet, Timestamp, Transaction};

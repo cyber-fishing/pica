@@ -17,6 +17,13 @@ use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
+mod text;
+
+pub use text::{
+    Frame, MAX_CHARS_PER_GLYPH, MAX_CHARS_PER_PAGE, MAX_CONTENT_BYTES, MAX_GLYPHS_PER_PAGE,
+    PageText, TextChar, TextLine, TextPosition, TextRect, TextSelection, find_all,
+};
+
 /// Maximum encoded bytes read for one PDF.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum pixels in one rasterised page.
@@ -80,6 +87,7 @@ pub struct PdfDocument {
     pdf: Arc<Pdf>,
     pages: Arc<[PageInfo]>,
     version: Option<FileVersion>,
+    text_cache: text::TextCache,
 }
 
 impl fmt::Debug for PdfDocument {
@@ -229,6 +237,7 @@ fn parse_with_version(
         pdf: Arc::new(pdf),
         pages: pages.into(),
         version,
+        text_cache: text::TextCache::new(),
     })
 }
 

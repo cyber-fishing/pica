@@ -6,33 +6,43 @@
 
 mod cache;
 mod element;
+mod find;
+mod find_bar;
 mod frame;
 mod goto;
+mod hit;
 mod keys;
+mod matches;
 mod navigate;
 mod plan;
 mod position;
 mod scrollbar;
+mod select;
+mod text_layer;
 mod zoom;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, PinchEvent, Pixels, Render,
-    Styled, Window, div, px,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, PinchEvent,
+    Pixels, Render, Styled, Window, div, px,
 };
 use pica_pdf::{ContinuousLayout, FileVersion, PdfDocument, PdfError};
 use pica_workspace::WorkspacePath;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::editor::{MoveDocEnd, MoveDocStart, PageDown, PageUp};
+use crate::editor::{Copy, MoveDocEnd, MoveDocStart, PageDown, PageUp, SelectAll};
+use crate::keymap::Find;
 use crate::theme::Theme;
 use cache::PdfCache;
 use element::PdfCanvasElement;
+use find::PdfFind;
 pub(crate) use goto::prompt_page;
 pub(crate) use keys::bind_keys;
 pub use keys::bindings_for;
 use keys::{ZoomFitPage, ZoomFitWidth, ZoomIn, ZoomOut};
 use scrollbar::Drag;
+use select::SelectState;
 pub(crate) use zoom::ZoomLabel;
 use zoom::ZoomMode;
 
@@ -78,6 +88,10 @@ pub struct PdfView {
     bounds_origin: (f32, f32),
     current_page: usize,
     requested_page: Option<usize>,
+    page_origin_x: f32,
+    select: SelectState,
+    find: Option<PdfFind>,
+    text_requested: HashMap<usize, gpui::Task<()>>,
 }
 
 impl PdfView {
@@ -107,6 +121,10 @@ impl PdfView {
             bounds_origin: (0.0, 0.0),
             current_page: 0,
             requested_page: None,
+            page_origin_x: 0.0,
+            select: SelectState::default(),
+            find: None,
+            text_requested: HashMap::new(),
         };
         view.reload(cx);
         view
@@ -251,6 +269,8 @@ impl PdfView {
             return;
         }
         self.loading = false;
+        self.select.clear();
+        self.text_requested.clear();
         match outcome {
             Ok(document) => {
                 let requested = self.requested_page.take().unwrap_or(self.current_page);
@@ -270,6 +290,9 @@ impl PdfView {
                 self.scroll_top = 0.0;
                 self.scroll_x = 0.0;
             }
+        }
+        if self.find.is_some() {
+            self.start_search(cx);
         }
         cx.emit(PdfEvent::Changed);
         cx.notify();
@@ -351,8 +374,10 @@ impl PdfView {
         let page_origin_x = self.layout.pages.first().map_or(0.0, |page| {
             zoom::origin_x(viewport.0, page.width, PAGE_MARGIN, self.scroll_x)
         });
+        self.page_origin_x = page_origin_x;
 
         let (pages, requests) = self.plan_pages(bounds, page_origin_x, window);
+        self.load_visible_text(view, cx);
         for (key, document, scale) in requests {
             let weak = view.downgrade();
             cx.spawn(async move |cx| {
@@ -370,8 +395,18 @@ impl PdfView {
             pages,
             bars: self.bars(),
             hitbox,
+            over_text: self.select.is_over_text(),
         }
     }
+}
+
+/// A press handler that gives the view the keyboard focus.
+fn focus_on_press(
+    cx: &mut Context<PdfView>,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    cx.listener(|this, _, window, cx| {
+        window.focus(&this.focus_handle.clone(), cx);
+    })
 }
 
 impl Focusable for PdfView {
@@ -417,33 +452,44 @@ impl Render for PdfView {
             .on_action(cx.listener(|this, _: &ZoomFitPage, _, cx| {
                 this.zoom_to(ZoomMode::FitPage, None, cx);
             }))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all_on_page(cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.on_pinch(event, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus_handle.clone(), cx);
-                }),
-            );
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| this.on_pinch(event, cx)));
         if let Some(error) = &self.error {
             let message = crate::i18n::text(
                 "pdf.load_failed",
                 &[("error".to_owned(), error.to_string())],
                 &format!("Cannot display PDF: {error}"),
             );
-            root.flex()
+            root.on_mouse_down(MouseButton::Left, focus_on_press(cx))
+                .flex()
                 .items_center()
                 .justify_center()
                 .child(message)
                 .into_any_element()
         } else if self.document.is_none() {
-            root.flex()
+            root.on_mouse_down(MouseButton::Left, focus_on_press(cx))
+                .flex()
                 .items_center()
                 .justify_center()
                 .child(crate::i18n::tr("pdf.loading"))
                 .into_any_element()
         } else {
-            root.child(PdfCanvasElement::new(cx.entity()))
+            // The press handler sits on the pages only, so a click in the find
+            // bar keeps the focus its field takes.
+            root.flex()
+                .flex_col()
+                .children(self.find_bar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .on_mouse_down(MouseButton::Left, focus_on_press(cx))
+                        .child(PdfCanvasElement::new(cx.entity())),
+                )
                 .into_any_element()
         }
     }

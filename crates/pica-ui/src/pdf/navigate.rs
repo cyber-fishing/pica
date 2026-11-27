@@ -3,8 +3,8 @@
 //! [`super::zoom`] and [`super::scrollbar`].
 
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
-    ScrollEvent, Window, px,
+    Context, MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, ScrollEvent,
+    Window, px,
 };
 
 use super::scrollbar::{self, Axis, Bars};
@@ -48,7 +48,7 @@ impl PdfView {
         self.scrollbar_drag.is_some()
     }
 
-    fn local(&self, position: Point<Pixels>) -> (f32, f32) {
+    pub(super) fn local(&self, position: Point<Pixels>) -> (f32, f32) {
         (
             f32::from(position.x) - self.bounds_origin.0,
             f32::from(position.y) - self.bounds_origin.1,
@@ -130,6 +130,7 @@ impl PdfView {
             (dx, dy)
         };
         self.scroll_by_to((self.scroll_x - dx, self.scroll_top - dy), cx);
+        self.follow_scroll(cx);
     }
 
     pub(super) fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
@@ -148,6 +149,7 @@ impl PdfView {
         }
         let pointer = self.local(event.position);
         let Some(bar) = self.bars().hit(pointer) else {
+            self.begin_selection(pointer, event.click_count, cx);
             return;
         };
         let (drag, jump) = bar.begin(pointer);
@@ -161,10 +163,11 @@ impl PdfView {
     pub(super) fn on_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        hovered: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(drag) = self.scrollbar_drag else {
+            self.track_pointer(event, hovered, cx);
             return;
         };
         let Some(bar) = self.bars().get(drag.axis) else {
@@ -180,15 +183,17 @@ impl PdfView {
         self.scroll_axis(drag.axis, offset, cx);
     }
 
-    pub(super) fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.end_selection(cx);
         if self.scrollbar_drag.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Whether a drag (scrollbar or text selection) needs the pointer even
+    /// outside the canvas.
+    pub(super) fn is_dragging(&self) -> bool {
+        self.is_dragging_scrollbar() || self.select.is_dragging()
     }
 
     fn scroll_axis(&mut self, axis: Axis, offset: f32, cx: &mut Context<Self>) {
