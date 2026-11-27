@@ -42,8 +42,8 @@ pub use model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 pub use pdf::{PdfEvent, PdfView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{
-    LaunchTarget, LineColumn, ShellError, StatusBar, TabStrip, ThemeChoice, WorkbenchView, launch,
-    line_column, resolve_target,
+    LaunchTarget, LineColumn, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity, ShellError,
+    StatusBar, TabStrip, ThemeChoice, WorkbenchView, launch, line_column, resolve_target,
 };
 pub use sidebar::{FilesPanel, OutlinePanel, ReviewPanel, SearchPanel, SidebarPanel};
 pub use theme::{Palette, ShellTheme, Theme};

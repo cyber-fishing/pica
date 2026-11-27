@@ -331,6 +331,53 @@ fn recovering<'a>(
     (view, visual)
 }
 
+#[gpui::test]
+fn unreadable_recovery_drafts_remain_persistent_structured_warnings(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let recovery = directory.path().join("recovery");
+    std::fs::create_dir(&recovery).expect("recovery");
+    std::fs::write(recovery.join("corrupt.json"), b"{ not valid JSON").expect("corrupt draft");
+    let store = RecoveryStore::new(recovery);
+    let (view, cx) = recovering(cx, &store, &workspace);
+    cx.run_until_parked();
+    let status = view
+        .read_with(cx, |view, _| view.status().cloned())
+        .expect("status");
+    let generation = status.read_with(cx, |status, _| {
+        let notice = status
+            .notices()
+            .iter()
+            .find(|notice| notice.kind() == pica_ui::NoticeKind::Recovery)
+            .expect("recovery warning");
+        assert_eq!(notice.severity(), pica_ui::NoticeSeverity::Warning);
+        assert!(notice.document().is_none());
+        assert!(
+            notice.summary().contains("1 crash draft"),
+            "{}",
+            notice.summary()
+        );
+        notice.generation()
+    });
+
+    view.update(cx, |view, cx| {
+        view.report("unrelated later information", cx)
+    });
+    assert_eq!(status.read_with(cx, |status, _| status.notices().len()), 2);
+    assert_eq!(
+        status.read_with(cx, |status, _| {
+            status
+                .notices()
+                .iter()
+                .find(|notice| notice.kind() == pica_ui::NoticeKind::Recovery)
+                .map(|notice| notice.generation())
+        }),
+        Some(generation),
+        "an unrelated general notice cannot replace the recovery warning"
+    );
+}
+
 /// Opens `name`, appends `text` and waits for its crash draft.
 fn edit_and_draft(
     view: &gpui::Entity<WorkbenchView>,

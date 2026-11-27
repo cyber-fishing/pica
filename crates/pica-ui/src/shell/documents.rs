@@ -8,7 +8,7 @@ use pica_buffer::{BufferOffset, Selection, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use super::tab_ops::SaveChoice;
-use super::{PdfId, ShellError, WorkbenchView};
+use super::{NoticeDraft, NoticeKind, NoticeSeverity, PdfId, ShellError, WorkbenchView};
 use crate::sidebar::SidebarPanel;
 
 type Continuation = Box<dyn FnOnce(&mut WorkbenchView, &mut Window, &mut Context<WorkbenchView>)>;
@@ -24,6 +24,66 @@ impl WorkbenchView {
                 .update(cx, |status, cx| status.show_notice(message, cx)),
             None => {
                 self.error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Reports a persistent global warning or error without touching document
+    /// failures already retained by the status bar.
+    pub(crate) fn report_global(
+        &mut self,
+        kind: NoticeKind,
+        severity: NoticeSeverity,
+        message: impl Into<gpui::SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let message = message.into();
+        match &self.open {
+            Some(open) => open.status.update(cx, |status, cx| {
+                status.show_global_notice(kind, severity, message, cx);
+            }),
+            None => {
+                self.error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Retains one complete error under its document and operation identity.
+    pub(crate) fn report_document(
+        &mut self,
+        doc: DocumentId,
+        kind: NoticeKind,
+        severity: NoticeSeverity,
+        summary: String,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) {
+        let path = self
+            .open
+            .as_ref()
+            .and_then(|open| open.model.read(cx).session().document_path(doc))
+            .map(|path| path.as_str().to_owned());
+        match (&self.open, path) {
+            (Some(open), Some(path)) => {
+                open.status.update(cx, |status, cx| {
+                    status.show_document_notice(
+                        NoticeDraft::document(doc, kind, severity, path, summary, detail),
+                        cx,
+                    );
+                });
+            }
+            (Some(open), None) => {
+                // A queued recovery write can finish after its document closes.
+                // Keep the failure visible instead of putting it in the empty-
+                // workspace error slot, which an open workbench does not paint.
+                open.status.update(cx, |status, cx| {
+                    status.show_global_notice(kind, severity, summary, cx);
+                });
+            }
+            (None, _) => {
+                self.error = Some(summary.into());
                 cx.notify();
             }
         }

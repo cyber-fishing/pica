@@ -2,14 +2,17 @@
 //! Live/Source toggle and the notice area.
 
 use gpui::{
-    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
 use pica_buffer::Revision;
 use pica_editor::ProjectionPolicy;
 use pica_markdown::DiagnosticSeverity;
 use pica_workspace::DocumentId;
 
+use super::notices::NoticeCollection;
+pub use super::notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 use super::position::{LineColumn, line_column};
 use super::widgets::dirty_dot;
 use crate::components::{Button, Icon, icon_button, test_target, tooltip};
@@ -25,6 +28,10 @@ pub enum StatusBarEvent {
     ShowProblems,
     /// Collapses or expands the sidebar content.
     ToggleSidebar,
+    /// Activates the document associated with a notice.
+    OpenDocument(DocumentId),
+    /// Returns focus to the active tab after its last notice is dismissed.
+    RestoreFocus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +52,10 @@ pub struct StatusBar {
     model: Entity<WorkspaceModel>,
     target: Option<Entity<EditorView>>,
     pdf_target: Option<Entity<PdfView>>,
-    notice: Option<SharedString>,
+    notices: NoticeCollection<DocumentId>,
+    notice_center_open: bool,
+    notice_focus: FocusHandle,
+    notice_center_focus: FocusHandle,
     diagnostics: Option<(DocumentId, Revision, DiagnosticCounts)>,
     _model_changed: Subscription,
     _model_events: Subscription,
@@ -67,7 +77,10 @@ impl StatusBar {
             model,
             target: None,
             pdf_target: None,
-            notice: None,
+            notices: NoticeCollection::default(),
+            notice_center_open: false,
+            notice_focus: cx.focus_handle(),
+            notice_center_focus: cx.focus_handle(),
             diagnostics: None,
             _model_changed: model_changed,
             _model_events: model_events,
@@ -98,23 +111,129 @@ impl StatusBar {
         cx.notify();
     }
 
-    /// Shows `text` in the status area until dismissed or replaced.
+    /// Shows a general informational notice. Document failures use
+    /// [`Self::show_document_notice`] so unrelated saves cannot replace them.
     pub fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notice = Some(text.into());
-        cx.notify();
+        self.show_global_notice(NoticeKind::General, NoticeSeverity::Info, text, cx);
     }
 
-    /// Removes the notice.
+    /// Shows a persistent global warning or error of a specific kind.
+    pub fn show_global_notice(
+        &mut self,
+        kind: NoticeKind,
+        severity: NoticeSeverity,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let text = text.into().to_string();
+        self.upsert(
+            NoticeDraft {
+                document: None,
+                kind,
+                severity,
+                path: None,
+                summary: text.clone(),
+                detail: text,
+            },
+            cx,
+        )
+    }
+
+    /// Adds or updates one document's structured notice and returns its
+    /// generation. Identical content is de-duplicated without becoming newer.
+    pub fn show_document_notice(
+        &mut self,
+        draft: NoticeDraft<DocumentId>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.upsert(draft, cx)
+    }
+
+    fn upsert(&mut self, draft: NoticeDraft<DocumentId>, cx: &mut Context<Self>) -> u64 {
+        let old = self.notices.latest().map(|entry| entry.generation);
+        let generation = self.notices.upsert(draft);
+        if old != self.notices.latest().map(|entry| entry.generation) {
+            cx.notify();
+        }
+        generation
+    }
+
+    /// Removes only the latest notice. Kept for existing explicit dismissals;
+    /// saving a document uses the guarded document/type API below instead.
     pub fn clear_notice(&mut self, cx: &mut Context<Self>) {
-        if self.notice.take().is_some() {
+        let Some(generation) = self.notices.latest().map(|entry| entry.generation) else {
+            return;
+        };
+        self.dismiss_notice(generation, cx);
+    }
+
+    /// Dismisses exactly the notice whose close action was activated.
+    pub fn dismiss_notice(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.notices.dismiss(generation) {
+            if self.notices.entries().is_empty() {
+                self.notice_center_open = false;
+            }
             cx.notify();
         }
     }
 
-    /// The notice being shown.
+    /// Captures the generation a document operation may clear on success.
+    #[must_use]
+    pub fn notice_generation(&self, document: DocumentId, kind: NoticeKind) -> u64 {
+        self.notices.generation(document, kind)
+    }
+
+    /// Clears one document/type only if no newer notice replaced it.
+    pub fn clear_document_notice(
+        &mut self,
+        document: DocumentId,
+        kind: NoticeKind,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.notices.clear_for(document, kind, generation) {
+            if self.notices.entries().is_empty() {
+                self.notice_center_open = false;
+            }
+            cx.notify();
+        }
+    }
+
+    /// The latest full summary; the rendered status control truncates it.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_ref().map(SharedString::as_ref)
+        self.notices.latest().map(|entry| entry.summary())
+    }
+
+    /// Every retained notice in arrival/update order.
+    #[must_use]
+    pub fn notices(&self) -> &[NoticeEntry<DocumentId>] {
+        self.notices.entries()
+    }
+
+    /// Whether the details center is expanded.
+    #[must_use]
+    pub fn notice_center_open(&self) -> bool {
+        self.notice_center_open
+    }
+
+    /// Toggles the center and moves focus into it so Tab reaches the actions
+    /// even when the editor consumes Tab as an indentation command.
+    pub fn toggle_notice_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notices.latest().is_none() {
+            return;
+        }
+        self.notice_center_open = !self.notice_center_open;
+        if self.notice_center_open {
+            window.focus(&self.notice_center_focus, cx);
+        } else {
+            window.focus(&self.notice_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_summary(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.notice_focus, cx);
     }
 
     /// The caret's line and column in the followed editor.
@@ -171,6 +290,179 @@ impl StatusBar {
             editor.set_projection(next, cx);
         });
         cx.notify();
+    }
+
+    fn notice_center(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = Theme::current(cx).shell;
+        let corner_radius = Theme::current(cx).corner_radius;
+        let title = crate::i18n::text(
+            "status.notice_center",
+            &[("count".to_owned(), self.notices.entries().len().to_string())],
+            &format!("Notifications ({})", self.notices.entries().len()),
+        );
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(shell.gap))
+            .child(title)
+            .child(
+                Button::new("notice-center-close")
+                    .icon(Icon::Close)
+                    .label(crate::i18n::tr("status.notice_close"))
+                    .ghost()
+                    .small()
+                    .track_focus(&self.notice_center_focus)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.notice_center_open = false;
+                        this.focus_summary(window, cx);
+                        cx.notify();
+                    })),
+            );
+        let mut list = div()
+            .id("notice-list")
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(px(shell.space_xs))
+            .max_h(px(400.0))
+            .overflow_y_scroll();
+        for notice in self.notices.entries().iter().rev() {
+            let generation = notice.generation();
+            let icon = match notice.severity() {
+                NoticeSeverity::Info => Icon::Info,
+                NoticeSeverity::Warning => Icon::Warning,
+                NoticeSeverity::Error => Icon::Error,
+            };
+            let kind = match notice.kind() {
+                NoticeKind::General => crate::i18n::tr("status.notice_kind_general"),
+                NoticeKind::Save => crate::i18n::tr("status.notice_kind_save"),
+                NoticeKind::Conflict => crate::i18n::tr("status.notice_kind_conflict"),
+                NoticeKind::Compare => crate::i18n::tr("status.notice_kind_compare"),
+                NoticeKind::Recovery => crate::i18n::tr("status.notice_kind_recovery"),
+                NoticeKind::Watch => crate::i18n::tr("status.notice_kind_watch"),
+            };
+            let summary = notice.summary().to_owned();
+            let mut item = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(px(shell.space_xs))
+                .p(px(shell.space_xs))
+                .rounded(px(corner_radius))
+                .bg(shell.notice_background)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(shell.gap))
+                        .child(
+                            icon.element()
+                                .size(shell.ui_font_size)
+                                .color(shell.notice_text),
+                        )
+                        .child(kind),
+                )
+                .child(test_target(
+                    div()
+                        .id(format!("notice-summary-{generation}"))
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .aria_label(summary.clone())
+                        .child(summary),
+                ))
+                .children(notice.path().map(|path| {
+                    let path = path.to_owned();
+                    test_target(
+                        div()
+                            .id(format!("notice-path-{generation}"))
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(shell.text_muted)
+                            .aria_label(path.clone())
+                            .child(path),
+                    )
+                }))
+                .children((notice.detail() != notice.summary()).then(|| {
+                    let detail = notice.detail().to_owned();
+                    test_target(
+                        div()
+                            .id(format!("notice-detail-{generation}"))
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(shell.notice_text)
+                            .aria_label(detail.clone())
+                            .child(detail),
+                    )
+                }));
+            let mut actions = div().flex().flex_row().flex_wrap().gap(px(shell.gap));
+            if let Some(document) = notice.document().copied() {
+                actions = actions.child(
+                    Button::new(format!("notice-open-{generation}"))
+                        .icon(Icon::FileText)
+                        .label(crate::i18n::tr("status.notice_open_document"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.notice_center_open = false;
+                            cx.emit(StatusBarEvent::OpenDocument(document));
+                            cx.notify();
+                        })),
+                );
+            }
+            let copied = notice.clipboard_text();
+            actions = actions
+                .child(
+                    Button::new(format!("notice-copy-{generation}"))
+                        .icon(Icon::Copy)
+                        .label(crate::i18n::tr("status.notice_copy"))
+                        .ghost()
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        }),
+                )
+                .child(
+                    Button::new(format!("notice-dismiss-{generation}"))
+                        .icon(Icon::Close)
+                        .label(crate::i18n::tr("status.notice_dismiss"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dismiss_notice(generation, cx);
+                            if this.notices.entries().is_empty() {
+                                cx.emit(StatusBarEvent::RestoreFocus);
+                            } else {
+                                window.focus(&this.notice_center_focus, cx);
+                            }
+                        })),
+                );
+            item = item.child(actions);
+            list = list.child(item);
+        }
+        test_target(
+            div()
+                .id("notice-center")
+                .flex()
+                .flex_col()
+                .gap(px(shell.space_xs))
+                .w_full()
+                .p(px(shell.space_xs))
+                .bg(shell.chrome_background)
+                .border_t_1()
+                .border_color(shell.border)
+                .text_size(px(shell.ui_font_size_small))
+                .text_color(shell.notice_text)
+                .child(header)
+                .child(list),
+        )
     }
 }
 
@@ -244,20 +536,31 @@ impl Render for StatusBar {
                     .child(name),
             ))
             .children(dirty.then(|| dirty_dot(&theme)));
-        bar = match &self.notice {
-            Some(notice) => bar.child(
-                div()
-                    .id("notice")
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .px(px(shell.gap))
-                    .rounded(px(theme.corner_radius))
-                    .bg(shell.notice_background)
-                    .text_color(shell.notice_text)
-                    .child(notice.clone())
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_notice(cx))),
-            ),
+        let latest_notice = self.notices.latest().cloned();
+        bar = match latest_notice {
+            Some(notice) => {
+                let summary = notice.summary().to_owned();
+                let icon = match notice.severity() {
+                    NoticeSeverity::Info => Icon::Info,
+                    NoticeSeverity::Warning => Icon::Warning,
+                    NoticeSeverity::Error => Icon::Error,
+                };
+                bar.child(
+                    Button::new("notice")
+                        .icon(icon)
+                        .label(summary.clone())
+                        .tooltip(summary)
+                        .ghost()
+                        .small()
+                        .flex_fill()
+                        .track_focus(&self.notice_focus)
+                        .toggled(self.notice_center_open)
+                        .selected(self.notice_center_open)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_notice_center(window, cx);
+                        })),
+                )
+            }
             None => bar.child(div().flex_1().min_w_0()),
         };
         if let Some(counts) = diagnostics {
@@ -297,13 +600,20 @@ impl Render for StatusBar {
                 );
         }
         if let Some(position) = position {
-            bar = bar.child(crate::i18n::text(
+            let position = crate::i18n::text(
                 "status.position",
                 &[
                     ("line".to_owned(), position.line.to_string()),
                     ("column".to_owned(), position.column.to_string()),
                 ],
                 &format!("Ln {}, Col {}", position.line, position.column),
+            );
+            bar = bar.child(test_target(
+                div()
+                    .id("status-position")
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(position),
             ));
         }
         if let (Some(status), Some(pdf)) = (page, self.pdf_target.clone()) {
@@ -327,7 +637,13 @@ impl Render for StatusBar {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_projection(cx))),
             );
         }
-        bar
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .children(self.notice_center_open.then(|| self.notice_center(cx)))
+            .child(bar)
     }
 }
 
