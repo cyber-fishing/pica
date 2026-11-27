@@ -103,6 +103,45 @@ fn image_rename_updates_cjk_destinations_and_deletion_leaves_a_diagnostic() {
     assert_eq!(workspace.document(id).unwrap().text().to_string(), updated);
 }
 
+// Regression test only: the rename code is kind-agnostic (it rewrites `Destination`
+// nodes), so this passed before #102; it pins that audio and video embeds keep
+// following renames.
+#[test]
+fn audio_and_video_embeds_follow_a_rename_and_a_missing_file_is_a_diagnostic() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("notes")).unwrap();
+    std::fs::create_dir_all(root.path().join("媒体")).unwrap();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(36_u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0]);
+    wav.extend(b"data");
+    wav.extend(0_u32.to_le_bytes());
+    std::fs::write(root.path().join("媒体/讲座 一.wav"), &wav).unwrap();
+    std::fs::write(
+        root.path().join("notes/note.md"),
+        "![讲座](../媒体/讲座%20一.wav)\n\n![clip](../媒体/clip.mp4)\n",
+    )
+    .unwrap();
+    let mut workspace = workspace(root.path());
+    let source = resolve(&workspace, "notes/note.md");
+    let id = workspace.open_document(&source).unwrap();
+    let from = resolve(&workspace, "媒体/讲座 一.wav");
+    let to = resolve(&workspace, "媒体/第 2 讲 🙂.wav");
+    workspace.rename_with_references(&from, &to).unwrap();
+    assert_eq!(
+        workspace.document(id).unwrap().text().to_string(),
+        "![讲座](../媒体/第%202%20讲%20🙂.wav)\n\n![clip](../媒体/clip.mp4)\n"
+    );
+    let diagnostics = workspace.diagnostics_with_resources(id);
+    let missing: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == pica_markdown::DiagnosticCode::Vmd203)
+        .collect();
+    assert_eq!(missing.len(), 1, "only the missing video: {diagnostics:?}");
+}
+
 #[test]
 fn stale_open_revision_refuses_the_whole_rename_before_writes() {
     let root = tempfile::tempdir().unwrap();

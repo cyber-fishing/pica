@@ -48,6 +48,12 @@ pub enum ImagePolicy {
     /// Like [`LocalOnly`](Self::LocalOnly), and also keep `http` and `https`
     /// images, which pandoc then fetches.
     AllowRemote,
+    /// Like [`LocalOnly`](Self::LocalOnly), but a relative path may climb out
+    /// of the document directory with `..` (a workspace keeps its media in a
+    /// folder next to or above its notes). The caller must contain every such
+    /// path against the workspace root before a file is read; the portable
+    /// export does, and turns an escaping path into its alt text.
+    WorkspaceRelative,
 }
 
 /// How fenced Mermaid blocks are projected.

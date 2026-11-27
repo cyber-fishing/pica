@@ -2,7 +2,7 @@
 //! state it describes.
 
 use gpui::SharedString;
-use pica_export::{PandocStatus, PdfEngine};
+use pica_export::{ExportReport, PandocStatus, PdfEngine};
 
 use super::state::{Blocker, Check, Failure};
 use super::target::Unavailable;
@@ -87,6 +87,7 @@ pub(crate) fn failure_message(failure: &Failure) -> SharedString {
         Failure::NoPdfEngine => i18n::tr("export.pdf_engine_missing"),
         Failure::OutputIsSource => i18n::tr("export.failed_output_is_source"),
         Failure::OutputIsDirectory => i18n::tr("export.failed_output_is_directory"),
+        Failure::OutputOccupied => i18n::tr("export.failed_output_occupied"),
         Failure::DocumentClosed => i18n::tr("export.failed_document_closed"),
         Failure::Mermaid { index, message } => i18n::text(
             "export.failed_mermaid",
@@ -112,13 +113,21 @@ pub(crate) fn failure_message(failure: &Failure) -> SharedString {
     }
 }
 
-/// The success sentence: which revision went where.
-pub(crate) fn success_message(revision: u64, path: &std::path::Path) -> SharedString {
-    i18n::text(
-        "export.done",
-        &[arg("revision", revision), arg("path", path.display())],
-        "Exported",
-    )
+/// The success sentence: which revision went where, and for a portable
+/// directory how many media files came with it and what was left out.
+pub(crate) fn success_message(report: &ExportReport) -> SharedString {
+    let args = [
+        arg("revision", report.revision.get()),
+        arg("path", report.output.display()),
+        arg("assets", report.assets),
+        arg("skipped", report.skipped.len()),
+    ];
+    let key = match (report.portable, report.skipped.is_empty()) {
+        (false, _) => "export.done",
+        (true, true) => "export.done_portable",
+        (true, false) => "export.done_portable_skipped",
+    };
+    i18n::text(key, &args, "Exported")
 }
 
 /// The note that the document moved on after an export.

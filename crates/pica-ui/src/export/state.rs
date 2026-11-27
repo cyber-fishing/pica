@@ -36,6 +36,8 @@ pub enum Failure {
     OutputIsSource,
     /// The chosen output is a directory.
     OutputIsDirectory,
+    /// A portable export's folder already has content.
+    OutputOccupied,
     /// The document was closed before the export could start.
     DocumentClosed,
     /// Anything else: pandoc disappeared, the folder is not writable, …
@@ -48,6 +50,7 @@ impl From<&ExportError> for Failure {
             ExportError::Cancelled => Self::Cancelled,
             ExportError::Timeout => Self::Timeout,
             ExportError::NoPdfEngine => Self::NoPdfEngine,
+            ExportError::OutputExists { .. } => Self::OutputOccupied,
             ExportError::Mermaid { index, message } => Self::Mermaid {
                 index: *index,
                 message: message.clone(),
@@ -273,6 +276,9 @@ mod tests {
             output: PathBuf::from("/o/a.html"),
             revision: Revision::new(revision),
             bytes: 10,
+            portable: false,
+            assets: 0,
+            skipped: Vec::new(),
         }
     }
 
@@ -354,6 +360,12 @@ mod tests {
     #[test]
     fn errors_map_to_failures() {
         assert_eq!(Failure::from(&ExportError::Timeout), Failure::Timeout);
+        assert_eq!(
+            Failure::from(&ExportError::OutputExists {
+                path: PathBuf::from("/o/out")
+            }),
+            Failure::OutputOccupied
+        );
         assert_eq!(
             Failure::from(&ExportError::NoPdfEngine),
             Failure::NoPdfEngine

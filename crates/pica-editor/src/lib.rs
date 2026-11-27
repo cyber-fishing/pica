@@ -35,7 +35,7 @@ pub use presentation::{
 };
 pub use projection::ProjectionPolicy;
 pub use scroll::{ScrollAnchor, ScrollbarMetrics, scrollbar_metrics};
-pub use session::{DocumentChange, DocumentSession, SessionError};
+pub use session::{DocumentChange, DocumentSession, SessionError, TrackId};
 pub use table::{
     ColumnAlignment, TableError, TableMove, TableNavPolicy, TableNavigation, TableOp, TableView,
     escape_cell_insert, escape_cell_text, table_rewrite,

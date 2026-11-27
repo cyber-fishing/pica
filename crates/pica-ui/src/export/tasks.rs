@@ -12,6 +12,7 @@ use gpui::{App, AppContext as _, Context, SharedString, Window};
 use pica_export::{ExportError, ExportJob, ExportReport, ExportStage, PandocReady, PandocStatus};
 
 use super::messages;
+use super::options::portable_file_name;
 use super::panel::ExportPanel;
 use super::state::{Failure, Run};
 use super::target::ExportTarget;
@@ -183,6 +184,14 @@ impl ExportPanel {
             embed_resources: self.options.effective_embed(),
             pdf_engine: self.options.effective_engine(&ready.pdf_engines),
             output: self.output.clone(),
+            layout: if self.options.effective_portable() {
+                pica_export::OutputLayout::PortableDirectory {
+                    file_name: portable_file_name(&target.stem(), self.options.format),
+                    resource_root: model.session().root().to_path_buf(),
+                }
+            } else {
+                pica_export::OutputLayout::SingleFile
+            },
             timeout: EXPORT_TIMEOUT,
         })
     }
@@ -219,7 +228,7 @@ impl ExportPanel {
                     window,
                     cx,
                     ToastKind::Success,
-                    messages::success_message(report.revision.get(), &report.output),
+                    messages::success_message(report),
                     i18n::tr("export.reveal"),
                     move |_, cx| cx.reveal_path(&output),
                 );

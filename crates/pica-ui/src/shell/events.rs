@@ -4,7 +4,9 @@ use gpui::{AppContext, Context, Entity, Window};
 use pica_workspace::DocumentId;
 
 use super::{PdfId, ShellError, WorkbenchView};
+use crate::components::{ToastKind, toast_with_action};
 use crate::editor::{EditorEvent, EditorView};
+use crate::i18n;
 use crate::pdf::{PdfEvent, PdfView};
 
 impl WorkbenchView {
@@ -142,6 +144,17 @@ impl WorkbenchView {
             }
             EditorEvent::OperationFailed { message } | EditorEvent::Notice { message } => {
                 self.report(message.clone(), cx);
+            }
+            EditorEvent::ImportStarted { cancel } => {
+                let cancel = cancel.clone();
+                toast_with_action(
+                    window,
+                    cx,
+                    ToastKind::Info,
+                    i18n::tr("editor.importing_large"),
+                    i18n::tr("editor.cancel_import"),
+                    move |_, _| cancel.cancel(),
+                );
             }
             EditorEvent::LinkActivated { destination } => {
                 if let Some(pane) = self.open.as_ref().and_then(|open| {

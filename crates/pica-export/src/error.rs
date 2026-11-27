@@ -39,6 +39,13 @@ pub enum ExportError {
         /// The first 64 KiB of pandoc's standard error.
         stderr: String,
     },
+    /// The chosen output directory exists and is not empty (or is a file);
+    /// exporting there would merge into or overwrite it.
+    #[error("{} already exists; choose a new name", path.display())]
+    OutputExists {
+        /// The path that is in the way.
+        path: std::path::PathBuf,
+    },
     /// An I/O operation failed.
     #[error("{context}: {source}")]
     Io {

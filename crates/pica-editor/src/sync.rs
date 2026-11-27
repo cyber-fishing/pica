@@ -28,7 +28,7 @@ impl Mapping<'_> {
         }
     }
 
-    fn selections(&self, selections: &SelectionSet) -> SelectionSet {
+    pub(crate) fn selections(&self, selections: &SelectionSet) -> SelectionSet {
         match self {
             Self::Edits(edits) => selections.transform(edits),
             Self::Hull(hull) => selections.transform_input_edit(*hull),

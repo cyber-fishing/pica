@@ -13,6 +13,9 @@ pub(crate) enum OutputCheck {
     IsSource,
     /// The path is a directory.
     IsDirectory,
+    /// A portable export's folder exists and is not empty, or is a file:
+    /// exporting there would merge into it.
+    Occupied,
 }
 
 /// Looks at `output` before an export writes it. Symlinks and `..` cannot
@@ -25,6 +28,16 @@ pub(crate) fn inspect(output: &Path, source: &Path) -> OutputCheck {
         Ok(meta) if meta.is_dir() => OutputCheck::IsDirectory,
         Ok(_) => OutputCheck::Replaces,
         Err(_) => OutputCheck::Free,
+    }
+}
+
+/// Looks at the folder a portable export would create: absent or empty is
+/// fine, anything else is occupied.
+pub(crate) fn inspect_directory(output: &Path) -> OutputCheck {
+    match pica_export::ensure_free(output) {
+        Err(pica_export::ExportError::OutputExists { .. }) => OutputCheck::Occupied,
+        // Anything else is for the export itself to report.
+        Ok(()) | Err(_) => OutputCheck::Free,
     }
 }
 
@@ -95,5 +108,19 @@ mod tests {
         let source = dir.path().join("a.md");
         std::fs::write(&source, "x").unwrap();
         assert_eq!(inspect(dir.path(), &source), OutputCheck::IsDirectory);
+    }
+
+    #[test]
+    fn a_portable_folder_is_free_only_when_absent_or_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("导出 📦");
+        assert_eq!(inspect_directory(&folder), OutputCheck::Free);
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(inspect_directory(&folder), OutputCheck::Free);
+        std::fs::write(folder.join("x"), "1").unwrap();
+        assert_eq!(inspect_directory(&folder), OutputCheck::Occupied);
+        let file = dir.path().join("file");
+        std::fs::write(&file, "1").unwrap();
+        assert_eq!(inspect_directory(&file), OutputCheck::Occupied);
     }
 }

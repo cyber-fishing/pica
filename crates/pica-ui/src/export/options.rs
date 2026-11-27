@@ -2,12 +2,12 @@
 //! format. Pure data and functions: nothing here needs a window.
 //!
 //! The panel builds its option rows from [`ExportOptions`] one section at a
-//! time. A future "portable directory" strategy (#102) is one more field here
-//! and one more section there, feeding the same [`pica_export::ExportJob`].
+//! time. The "portable directory" strategy (#102) is one field here and one
+//! section there, feeding the same [`pica_export::ExportJob`].
 
 use std::path::{Path, PathBuf};
 
-use pica_export::{ExportFormat, ExportTheme, PdfEngine};
+use pica_export::{ExportFormat, ExportTheme, PdfEngine, supports_portable_directory};
 
 /// The formats the panel offers, in display order, with their locale keys.
 pub(crate) const FORMATS: [(ExportFormat, &str); 11] = [
@@ -48,6 +48,9 @@ pub(crate) struct ExportOptions {
     pub embed_resources: bool,
     /// The chosen PDF engine; `None` picks the first installed one.
     pub pdf_engine: Option<PdfEngine>,
+    /// Write a directory with the document and its media instead of one file;
+    /// only for formats that have that form.
+    pub portable: bool,
 }
 
 impl Default for ExportOptions {
@@ -58,6 +61,7 @@ impl Default for ExportOptions {
             standalone: true,
             embed_resources: true,
             pdf_engine: None,
+            portable: false,
         }
     }
 }
@@ -71,6 +75,8 @@ pub struct FormatControls {
     pub embed_resources: bool,
     /// The PDF-engine choice.
     pub pdf_engine: bool,
+    /// The portable-directory switch.
+    pub portable: bool,
 }
 
 impl ExportOptions {
@@ -89,6 +95,7 @@ impl ExportOptions {
             standalone: source_like,
             embed_resources: self.format == ExportFormat::Html,
             pdf_engine: self.format == ExportFormat::Pdf,
+            portable: supports_portable_directory(self.format),
         }
     }
 
@@ -101,7 +108,16 @@ impl ExportOptions {
     /// The `--embed-resources` value actually used: only HTML, and only when
     /// it is a complete document.
     pub(crate) fn effective_embed(&self) -> bool {
-        self.controls().embed_resources && self.effective_standalone() && self.embed_resources
+        self.controls().embed_resources
+            && self.effective_standalone()
+            && self.embed_resources
+            && !self.effective_portable()
+    }
+
+    /// Whether the export writes a directory: asked for and available for the
+    /// format.
+    pub(crate) fn effective_portable(&self) -> bool {
+        self.portable && self.controls().portable
     }
 
     /// The engine to hand to the job: the chosen one if it is installed,
@@ -123,9 +139,19 @@ fn suggested_name(stem: &str, format: ExportFormat) -> String {
     }
 }
 
-/// The output the panel suggests: a file next to the document.
-pub(crate) fn default_output(directory: &Path, stem: &str, format: ExportFormat) -> PathBuf {
-    directory.join(suggested_name(stem, format))
+/// The output the panel suggests: a file next to the document, or for a
+/// portable export a new folder next to it.
+pub(crate) fn default_output(directory: &Path, stem: &str, options: &ExportOptions) -> PathBuf {
+    if options.effective_portable() {
+        directory.join(format!("{stem}-portable"))
+    } else {
+        directory.join(suggested_name(stem, options.format))
+    }
+}
+
+/// The document's file name inside a portable directory.
+pub(crate) fn portable_file_name(stem: &str, format: ExportFormat) -> String {
+    suggested_name(stem, format)
 }
 
 /// `output` as a file of `format`: a name that already has one of the
@@ -241,7 +267,11 @@ mod tests {
     #[test]
     fn default_output_sits_next_to_the_document() {
         assert_eq!(
-            default_output(Path::new("/笔记 本"), "周报 📝", ExportFormat::Docx),
+            default_output(
+                Path::new("/笔记 本"),
+                "周报 📝",
+                &options(ExportFormat::Docx)
+            ),
             Path::new("/笔记 本/周报 📝.docx")
         );
     }
@@ -277,7 +307,7 @@ mod tests {
     #[test]
     fn markdown_output_never_suggests_the_source_name() {
         assert_eq!(
-            default_output(Path::new("/o"), "笔记 📝", ExportFormat::Markdown),
+            default_output(Path::new("/o"), "笔记 📝", &options(ExportFormat::Markdown)),
             Path::new("/o/笔记 📝.export.md")
         );
         let to_markdown = retarget_output(
@@ -305,6 +335,53 @@ mod tests {
         assert_eq!(
             retarget_output(Path::new("/o/mine"), ExportFormat::Html, ExportFormat::Pdf),
             Path::new("/o/mine")
+        );
+    }
+
+    #[test]
+    fn portable_applies_only_to_formats_that_have_a_directory_form() {
+        let portable = |format| ExportOptions {
+            portable: true,
+            ..options(format)
+        };
+        for format in [
+            ExportFormat::Html,
+            ExportFormat::Markdown,
+            ExportFormat::Latex,
+            ExportFormat::Typst,
+        ] {
+            assert!(portable(format).effective_portable(), "{format:?}");
+        }
+        for format in [
+            ExportFormat::Pdf,
+            ExportFormat::Docx,
+            ExportFormat::Epub,
+            ExportFormat::Odt,
+            ExportFormat::Pptx,
+        ] {
+            assert!(!portable(format).effective_portable(), "{format:?}");
+            assert!(!portable(format).controls().portable);
+        }
+        assert!(!options(ExportFormat::Html).effective_portable());
+        assert!(
+            !portable(ExportFormat::Html).effective_embed(),
+            "links, never embeds"
+        );
+    }
+
+    #[test]
+    fn a_portable_export_is_suggested_as_a_new_folder_next_to_the_document() {
+        let portable = ExportOptions {
+            portable: true,
+            ..options(ExportFormat::Html)
+        };
+        assert_eq!(
+            default_output(Path::new("/笔记 本"), "周报 📝", &portable),
+            Path::new("/笔记 本/周报 📝-portable")
+        );
+        assert_eq!(
+            portable_file_name("周报 📝", ExportFormat::Markdown),
+            "周报 📝.export.md"
         );
     }
 }

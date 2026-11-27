@@ -170,6 +170,28 @@ fn prepared_html_is_self_contained_sanitized_and_themed() {
     assert!(!html.contains(".pica-generated/"), "{html}");
 }
 
+/// `source` without Pandoc's skylighting macros (`\\KeywordTok{..}`,
+/// `\\NormalTok{..}`) and braces.
+fn strip_highlighting(source: &str) -> String {
+    let mut out = String::new();
+    let mut rest = source;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let name_end = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        if tail[..name_end].ends_with("Tok") {
+            rest = &tail[name_end..];
+        } else {
+            out.push('\\');
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out.replace(['{', '}'], "")
+}
+
 #[test]
 #[ignore = "requires pandoc 3.x on PATH"]
 fn every_non_pdf_format_accepts_the_shared_ast() {
@@ -223,7 +245,20 @@ fn every_non_pdf_format_accepts_the_shared_ast() {
                 | ExportFormat::Markdown
         ) {
             let source = std::fs::read_to_string(&output).unwrap();
-            assert!(source.contains("graph TD;"), "{format:?}: {source}");
+            // The contract: the diagram stays code, it is not turned into an
+            // image reference. Pandoc's LaTeX writer syntax-highlights code and
+            // splits `graph TD;` into `\KeywordTok{graph} …` macros, so compare
+            // the text with the highlighting macros and braces removed.
+            let plain = strip_highlighting(&source);
+            assert!(
+                plain.contains("graph") && plain.contains("TD"),
+                "{format:?}: {source}"
+            );
+            assert!(
+                plain.contains("-->") || plain.contains("\\textgreater"),
+                "{format:?}: {source}"
+            );
+            assert!(!source.contains("includegraphics"), "{format:?}: {source}");
             assert!(!source.contains(".pica-generated"), "{format:?}: {source}");
         }
         if matches!(
@@ -309,6 +344,7 @@ fn export_job_through_the_system_environment() {
         embed_resources: true,
         pdf_engine: None,
         output: output.clone(),
+        layout: pica_export::OutputLayout::SingleFile,
         timeout: Duration::from_secs(60),
     };
     let report = job
@@ -317,4 +353,222 @@ fn export_job_through_the_system_environment() {
 
     assert_eq!(report.revision, Revision::new(3));
     assert!(std::fs::read_to_string(&output).unwrap().contains("标题"));
+}
+
+#[test]
+#[ignore = "requires pandoc 3.x on PATH"]
+fn portable_directory_through_real_pandoc() {
+    use pica_buffer::{Revision, Rope};
+    use pica_export::{CancelToken, ExportJob, OutputLayout, PandocStatus, SystemEnvironment};
+
+    let environment = SystemEnvironment::default();
+    let status = PandocStatus::check(&environment, Duration::from_secs(10));
+    let ready = status.ready().expect("pandoc 3.x is installed");
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("notes")).unwrap();
+    std::fs::create_dir_all(root.path().join("媒体")).unwrap();
+    // The smallest valid PNG and a stand-in "video" file made of an ISO BMFF header.
+    let png = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xFF, 0xFF, 0x3F, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0xA7, 0x35, 0x81, 0x84, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(root.path().join("媒体/图 🙂.png"), png).unwrap();
+    let markdown = "# 便携\n\n![图](../媒体/图%20🙂.png)\n";
+    for (format, name) in [
+        (ExportFormat::Html, "笔记.html"),
+        (ExportFormat::Markdown, "笔记.md"),
+    ] {
+        let output = root.path().join(format!("out-{name}"));
+        let job = ExportJob {
+            tree: SyntaxTree::parse(markdown, DialectFlags::pica()),
+            source: Rope::from(markdown),
+            revision: Revision::new(1),
+            document_dir: root.path().join("notes"),
+            format,
+            theme: ExportTheme::Light,
+            standalone: true,
+            embed_resources: false,
+            pdf_engine: None,
+            output: output.clone(),
+            layout: OutputLayout::PortableDirectory {
+                file_name: name.to_owned(),
+                resource_root: root.path().to_path_buf(),
+            },
+            timeout: Duration::from_secs(60),
+        };
+        let report = job
+            .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+            .unwrap();
+        assert!(report.assets >= 1);
+        let text = std::fs::read_to_string(output.join(name)).unwrap();
+        assert!(text.contains("assets/pica-"), "{text}");
+        assert!(!text.contains(".."), "{text}");
+    }
+}
+
+/// Exports one mixed image / audio / video document to every format the
+/// issue names, with a real pandoc, and prints what each format did with the
+/// audio and video. Run with `PANDOC=/path/to/pandoc` and `--ignored
+/// --nocapture`.
+#[test]
+#[ignore = "requires pandoc 3.x on PATH or PANDOC"]
+fn mixed_media_degradation_matrix_through_real_pandoc() {
+    use pica_buffer::{Revision, Rope};
+    use pica_export::{CancelToken, ExportJob, OutputLayout, PandocStatus, SystemEnvironment};
+
+    let environment = SystemEnvironment::default();
+    let status = PandocStatus::check(&environment, Duration::from_secs(10));
+    let ready = status.ready().expect("pandoc 3.x is installed");
+    println!(
+        "pandoc {} at {}",
+        ready.info.version,
+        ready.info.path.display()
+    );
+    println!("pdf engines: {:?}", ready.pdf_engines);
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("notes")).unwrap();
+    std::fs::create_dir_all(root.path().join("媒体")).unwrap();
+    let png = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xFF, 0xFF, 0x3F, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0xA7, 0x35, 0x81, 0x84, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(44_u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0]);
+    wav.extend(b"data");
+    wav.extend(8_u32.to_le_bytes());
+    wav.extend([0x80_u8; 8]);
+    let boxed = |kind: &[u8; 4], body: &[u8]| {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend(kind);
+        out.extend(body);
+        out
+    };
+    let mut hdlr = vec![0_u8; 8];
+    hdlr.extend(b"vide");
+    hdlr.extend([0_u8; 12]);
+    let mdia = boxed(b"mdia", &boxed(b"hdlr", &hdlr));
+    let mp4 = [
+        boxed(b"ftyp", b"isom\0\0\0\0isom"),
+        boxed(b"moov", &boxed(b"trak", &mdia)),
+    ]
+    .concat();
+    std::fs::write(root.path().join("媒体/图 🙂.png"), png).unwrap();
+    std::fs::write(root.path().join("媒体/讲座 一.wav"), wav).unwrap();
+    std::fs::write(root.path().join("媒体/演示 clip.mp4"), mp4).unwrap();
+    let markdown = "# 混合媒体\n\n![图](../媒体/图%20🙂.png)\n\n![讲座](../媒体/讲座%20一.wav)\n\n![演示](../媒体/演示%20clip.mp4)\n";
+
+    for (format, extension) in [
+        (ExportFormat::Html, "html"),
+        (ExportFormat::Markdown, "md"),
+        (ExportFormat::Docx, "docx"),
+        (ExportFormat::Epub, "epub"),
+    ] {
+        let output = root.path().join(format!("single.{extension}"));
+        let job = ExportJob {
+            tree: SyntaxTree::parse(markdown, DialectFlags::pica()),
+            source: Rope::from(markdown),
+            revision: Revision::new(1),
+            document_dir: root.path().join("notes"),
+            format,
+            theme: ExportTheme::Light,
+            standalone: true,
+            embed_resources: format == ExportFormat::Html,
+            pdf_engine: None,
+            output: output.clone(),
+            layout: OutputLayout::SingleFile,
+            timeout: Duration::from_secs(60),
+        };
+        // Single-file output only resolves targets inside the document's own
+        // directory, so give it a copy of the media next to the document.
+        for name in ["图 🙂.png", "讲座 一.wav", "演示 clip.mp4"] {
+            std::fs::copy(
+                root.path().join("媒体").join(name),
+                root.path().join("notes").join(name),
+            )
+            .unwrap();
+        }
+        let single = markdown.replace("../媒体/", "");
+        let job = ExportJob {
+            tree: SyntaxTree::parse(&single, DialectFlags::pica()),
+            source: Rope::from(single.as_str()),
+            ..job
+        };
+        job.run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+            .unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        println!(
+            "single-file {extension:>8}: {} bytes; image={} audio={} video={} (<audio>={}, <video>={})",
+            bytes.len(),
+            text.contains("png") || text.contains("data:image"),
+            text.contains("wav"),
+            text.contains("mp4"),
+            text.contains("<audio"),
+            text.contains("<video"),
+        );
+    }
+
+    for (format, name) in [
+        (ExportFormat::Html, "笔记.html"),
+        (ExportFormat::Markdown, "笔记.md"),
+    ] {
+        let output = root.path().join(format!("portable-{name}"));
+        let job = ExportJob {
+            tree: SyntaxTree::parse(markdown, DialectFlags::pica()),
+            source: Rope::from(markdown),
+            revision: Revision::new(1),
+            document_dir: root.path().join("notes"),
+            format,
+            theme: ExportTheme::Light,
+            standalone: true,
+            embed_resources: false,
+            pdf_engine: None,
+            output: output.clone(),
+            layout: OutputLayout::PortableDirectory {
+                file_name: name.to_owned(),
+                resource_root: root.path().to_path_buf(),
+            },
+            timeout: Duration::from_secs(60),
+        };
+        let report = job
+            .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+            .unwrap();
+        // Move the folder somewhere that has never seen the workspace.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let moved = elsewhere.path().join("moved 📦");
+        std::fs::rename(&output, &moved).unwrap();
+        let text = std::fs::read_to_string(moved.join(name)).unwrap();
+        let mut resolved = 0;
+        for entry in std::fs::read_dir(moved.join("assets")).unwrap() {
+            let file = entry.unwrap().file_name().to_string_lossy().into_owned();
+            if file.ends_with(".css") {
+                continue;
+            }
+            assert!(
+                text.contains(&format!("assets/{file}")),
+                "{file} linked in {text}"
+            );
+            resolved += 1;
+        }
+        assert_eq!(resolved, 3, "image, audio and video: {text}");
+        assert!(!text.contains(".."), "{text}");
+        println!(
+            "portable {name}: {} assets, <audio>={} <video>={} skipped={:?}",
+            report.assets,
+            text.contains("<audio"),
+            text.contains("<video"),
+            report.skipped,
+        );
+    }
 }

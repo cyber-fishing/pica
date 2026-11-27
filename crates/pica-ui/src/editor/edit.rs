@@ -325,7 +325,7 @@ impl EditorView {
 
     fn paste_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.spawn_asset_import(
-            move |store, document| {
+            Box::new(move |store, document, _hooks| {
                 let imported = store
                     .and_then(|store| {
                         store
@@ -337,12 +337,12 @@ impl EditorView {
                     Ok(markdown) => ImportBatch::inserted(markdown),
                     Err(error) => ImportBatch::failed(format!("Cannot import image: {error}")),
                 }
-            },
+            }),
             cx,
         );
     }
 
-    pub(crate) fn choose_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range(cx).is_some() {
             return;
         }
@@ -358,7 +358,7 @@ impl EditorView {
             };
             this.update_in(cx, |this, window, cx| {
                 window.focus(&this.focus_handle, cx);
-                this.import_image_files(paths, cx);
+                this.import_media_files(paths, cx);
             })
             .ok();
         })

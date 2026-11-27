@@ -6,6 +6,8 @@ mod drop;
 mod edit;
 mod ime;
 mod import;
+mod import_insert;
+mod import_job;
 mod input;
 mod island;
 mod motion;
@@ -29,6 +31,7 @@ use pica_workspace::DocumentId;
 
 pub use actions::*;
 pub use dirty::DirtyFlags;
+pub use import_job::ImportCancel;
 pub use motion::Motion;
 pub use position::ViewPosition;
 pub use prepare::FrameStats;
@@ -70,6 +73,11 @@ pub enum EditorEvent {
     Notice {
         /// A user-readable explanation suitable for the status area.
         message: String,
+    },
+    /// A large media import started; the workbench may offer to cancel it.
+    ImportStarted {
+        /// Cancels the import.
+        cancel: ImportCancel,
     },
     /// The user cmd-clicked a link.
     LinkActivated {
@@ -132,6 +140,8 @@ pub struct EditorView {
     pub(crate) highlighting: HighlightStore,
     pub(crate) media: MediaStore,
     pub(crate) players: PlayerStore,
+    /// Media imports still running; closing the view cancels them.
+    imports: Vec<Arc<import_job::ImportJob>>,
     /// The progress or volume control a held mouse button drags.
     pub(crate) player_drag: Option<crate::media::PlayerDrag>,
     /// The slider under the pointer.
@@ -156,6 +166,12 @@ pub struct EditorView {
     pub(crate) stats: FrameStats,
     _subscriptions: Vec<Subscription>,
     _blink: Task<()>,
+}
+
+impl Drop for EditorView {
+    fn drop(&mut self) {
+        self.cancel_imports();
+    }
 }
 
 impl EditorView {
@@ -264,6 +280,7 @@ impl EditorView {
             pane,
             focus_handle: cx.focus_handle(),
             dirty: DirtyFlags::all(),
+            imports: Vec::new(),
             map: None,
             map_revision: None,
             map_reveal: Vec::new(),
@@ -468,16 +485,27 @@ impl EditorView {
         )
     }
 
-    /// Deterministic completion seam for revision-pinned asynchronous imports.
+    /// Test seam: starts tracking the current selection like an import does.
     #[doc(hidden)]
-    pub fn complete_image_paste_for_test(
+    pub fn track_selection_for_test(
         &mut self,
-        result: Result<pica_workspace::StoredAsset, pica_workspace::AssetError>,
-        revision: Revision,
-        selections: SelectionSet,
+        cx: &mut Context<Self>,
+    ) -> Option<pica_editor::TrackId> {
+        let (doc, selections) = (self.doc, self.selections(cx));
+        self.model.update(cx, |model, _| {
+            model.configure_document(doc, |document| document.track(selections))
+        })
+    }
+
+    /// Test seam: completes an import that tracked its selection earlier.
+    #[doc(hidden)]
+    pub fn complete_import_for_test(
+        &mut self,
+        markdown: &str,
+        track: pica_editor::TrackId,
         cx: &mut Context<Self>,
     ) {
-        self.finish_image_paste(result.map(|asset| asset.markdown), revision, selections, cx);
+        self.insert_at_track(markdown, track, cx);
     }
 
     /// Replaces the selections; they must be valid for the document text.

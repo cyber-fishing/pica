@@ -4,7 +4,6 @@
 //! AST converter, and local images are copied into a private temporary directory
 //! before Pandoc can read them.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use mermaid_rs_renderer::render::render_svg_with_dimensions;
@@ -15,19 +14,14 @@ use mermaid_rs_renderer::{
 use pica_buffer::TextSource;
 use pica_markdown::cst::{child_of_kind, code_block_text, text_without_prefixes};
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, unescape};
-use pica_media::MediaKind;
 use resvg::{tiny_skia, usvg};
-use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::ast::image::percent_decode;
 use crate::ast::{AstOptions, MermaidPolicy, PandocDocument, to_pandoc};
 use crate::error::ExportError;
-use crate::media;
+use crate::materialize::{Embedding, Materializer, rewrite_images};
 use crate::pandoc::ExportFormat;
 
-const GENERATED_PREFIX: &str = ".pica-generated/";
-const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// The built-in export palettes. Kept independent of GPUI so headless export
@@ -52,14 +46,14 @@ impl ExportTheme {
         }
     }
 
-    fn css(self) -> &'static str {
+    pub(crate) fn css(self) -> &'static str {
         match self {
             Self::Light => LIGHT_CSS,
             Self::Dark => DARK_CSS,
         }
     }
 
-    fn mermaid(self) -> MermaidTheme {
+    pub(crate) fn mermaid(self) -> MermaidTheme {
         match self {
             Self::Light => MermaidTheme::modern(),
             Self::Dark => MermaidTheme::dark(),
@@ -155,7 +149,7 @@ pub fn prepare_export(
         mermaid_policy,
         theme.mermaid(),
     )?;
-    let mut images = ImageMaterializer::new(
+    let mut images = Materializer::temporary(
         document_dir,
         temporary.path(),
         if source_output {
@@ -187,7 +181,7 @@ pub fn prepare_export(
     })
 }
 
-fn render_mermaids(
+pub(crate) fn render_mermaids(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     asset_root: &Path,
@@ -277,166 +271,6 @@ fn is_mermaid(source: &(impl TextSource + ?Sized), block: &RedNode) -> bool {
             .next()
             .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
     })
-}
-
-/// What the target writer does with local files.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Embedding {
-    /// Source-oriented output: images keep their original paths and nothing is
-    /// copied; audio and video become links.
-    LinksOnly,
-    /// Compiled output without media elements: images are copied into the
-    /// task directory; audio and video become links.
-    Copies,
-    /// HTML-family output: images are copied, audio and video are copied and
-    /// referenced from `<audio>` / `<video>` elements.
-    Elements,
-}
-
-struct ImageMaterializer {
-    document_root: PathBuf,
-    asset_root: PathBuf,
-    next: usize,
-    copied: HashMap<PathBuf, String>,
-    embedding: Embedding,
-}
-
-impl ImageMaterializer {
-    fn new(
-        document_dir: &Path,
-        asset_root: &Path,
-        embedding: Embedding,
-    ) -> Result<Self, ExportError> {
-        let document_root = document_dir
-            .canonicalize()
-            .map_err(|error| ExportError::io("resolving the document directory", error))?;
-        if !document_root.is_dir() {
-            return Err(ExportError::invalid_argument(
-                "the document directory is not a directory",
-            ));
-        }
-        Ok(Self {
-            document_root,
-            asset_root: asset_root.to_path_buf(),
-            next: 0,
-            copied: HashMap::new(),
-            embedding,
-        })
-    }
-
-    /// The canonical file a destination names, when it is a regular file
-    /// inside the document directory.
-    fn resolve(&self, url: &str) -> Option<PathBuf> {
-        let raw_path = url.split(['?', '#']).next().unwrap_or_default();
-        if raw_path.is_empty() {
-            return None;
-        }
-        let real = self
-            .document_root
-            .join(percent_decode(raw_path))
-            .canonicalize()
-            .ok()?;
-        (real.starts_with(&self.document_root) && real.is_file()).then_some(real)
-    }
-
-    /// Copies `real` into the task directory under a generated name, or
-    /// `None` when it exceeds the size cap.
-    fn copy(&mut self, real: PathBuf, stem: &str) -> Result<Option<String>, ExportError> {
-        if let Some(existing) = self.copied.get(&real) {
-            return Ok(Some(existing.clone()));
-        }
-        let metadata = std::fs::metadata(&real)
-            .map_err(|error| ExportError::io("inspecting a local image", error))?;
-        if metadata.len() > MAX_IMAGE_BYTES {
-            return Ok(None);
-        }
-        let bytes = std::fs::read(&real)
-            .map_err(|error| ExportError::io("reading a local image", error))?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            return Ok(None);
-        }
-        let extension = real
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|extension| {
-                !extension.is_empty()
-                    && extension.len() <= 8
-                    && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            })
-            .unwrap_or("bin");
-        let name = format!("{GENERATED_PREFIX}{stem}-{}.{extension}", self.next);
-        self.next += 1;
-        std::fs::write(self.asset_root.join(&name), bytes)
-            .map_err(|error| ExportError::io("materializing a local image", error))?;
-        self.copied.insert(real, name.clone());
-        Ok(Some(name))
-    }
-}
-
-fn rewrite_images(value: &mut Value, images: &mut ImageMaterializer) -> Result<(), ExportError> {
-    match value {
-        Value::Object(map) => {
-            if map.get("t").and_then(Value::as_str) == Some("Image") {
-                *value = lower_image(map, images)?;
-                return Ok(());
-            }
-            for child in map.values_mut() {
-                rewrite_images(child, images)?;
-            }
-        }
-        Value::Array(items) => {
-            for child in items {
-                rewrite_images(child, images)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// The node one `Image` becomes, by what its target really contains.
-fn lower_image(
-    map: &mut serde_json::Map<String, Value>,
-    images: &mut ImageMaterializer,
-) -> Result<Value, ExportError> {
-    let content = map.get("c").cloned().unwrap_or(Value::Null);
-    let url = content[2][0].as_str().unwrap_or_default().to_owned();
-    let title = content[2][1].as_str().unwrap_or_default().to_owned();
-    let unchanged = || serde_json::json!({"t": "Image", "c": content});
-    if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-"))
-        && images.asset_root.join(&url).is_file()
-    {
-        return Ok(unchanged());
-    }
-    let alt = content[1].clone();
-    let span = || serde_json::json!({"t": "Span", "c": [["", [], []], alt]});
-    let real = images.resolve(&url);
-    let kind = real.as_deref().and_then(media::probe_file);
-    if let (Some(real), Some(kind @ (MediaKind::Audio | MediaKind::Video))) = (&real, kind) {
-        let embedded = if images.embedding == Embedding::Elements {
-            images.copy(real.clone(), "media")?
-        } else {
-            None
-        };
-        return Ok(media::lower(kind, &alt, &url, &title, embedded.as_deref()));
-    }
-    if images.embedding == Embedding::LinksOnly {
-        return Ok(unchanged());
-    }
-    // Everything that is not audio or video is copied as it was before: the
-    // sniffer knows few image formats (TIFF, AVIF, HEIC, ICO, ... are not among
-    // them) and pandoc decides what it can place.
-    let Some(real) = real else {
-        return Ok(span());
-    };
-    match images.copy(real, "image")? {
-        Some(generated) => {
-            let mut node = content;
-            node[2][0] = Value::String(generated);
-            Ok(serde_json::json!({"t": "Image", "c": node}))
-        }
-        None => Ok(span()),
-    }
 }
 
 const LIGHT_CSS: &str = r#":root{color-scheme:light}html{background:#fbfaf7;color:#26231f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#2f6fd0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#f0eee8}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #d5d1c7;margin-left:0;padding-left:16px;color:#625e56}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d1c7;padding:6px 10px}th{background:#f0eee8}.callout{border-left:4px solid #2f6fd0;background:#f0eee8;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#2e8b57}.callout-warning,.callout-caution{border-color:#c98a12}.callout-danger,.callout-error{border-color:#c8453b}img,svg{max-width:100%;height:auto}"#;

@@ -10,6 +10,7 @@ use crate::assets::{ExportTheme, prepare_export};
 use crate::environment::PandocEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest, PandocInfo, PdfEngine};
+use crate::portable::{OutputLayout, PortableTarget};
 
 /// A document revision frozen for export. Holding it is cheap (the rope and
 /// the syntax tree are copy-on-write), and later edits of the document never
@@ -34,8 +35,11 @@ pub struct ExportJob {
     pub embed_resources: bool,
     /// The PDF engine; required for [`ExportFormat::Pdf`].
     pub pdf_engine: Option<PdfEngine>,
-    /// The file to write; it only changes when the export succeeds.
+    /// The file to write; it only changes when the export succeeds. For
+    /// [`OutputLayout::PortableDirectory`] it is the directory.
     pub output: PathBuf,
+    /// One file, or a directory with the document and its resources.
+    pub layout: OutputLayout,
     /// How long pandoc may run before it is killed.
     pub timeout: Duration,
 }
@@ -56,8 +60,16 @@ pub struct ExportReport {
     pub output: PathBuf,
     /// The revision of the document that was exported.
     pub revision: Revision,
-    /// The size of the output in bytes.
+    /// The size of the output in bytes (the whole directory for a portable
+    /// export).
     pub bytes: u64,
+    /// Whether `output` is a portable directory rather than a file.
+    pub portable: bool,
+    /// Files written to the `assets` directory of a portable export.
+    pub assets: usize,
+    /// Local targets of a portable export that were left out (missing, outside
+    /// the workspace or too large), as written in the document.
+    pub skipped: Vec<String>,
 }
 
 impl ExportJob {
@@ -77,6 +89,22 @@ impl ExportJob {
     ) -> Result<ExportReport, ExportError> {
         if self.format == ExportFormat::Pdf && self.pdf_engine.is_none() {
             return Err(ExportError::NoPdfEngine);
+        }
+        if let OutputLayout::PortableDirectory {
+            file_name,
+            resource_root,
+        } = &self.layout
+        {
+            return self.run_portable(
+                &PortableTarget {
+                    file_name,
+                    resource_root,
+                },
+                environment,
+                pandoc,
+                cancel,
+                progress,
+            );
         }
         progress(ExportStage::Preparing);
         let prepared = prepare_export(
@@ -113,6 +141,9 @@ impl ExportJob {
             output: self.output.clone(),
             revision: self.revision,
             bytes,
+            portable: false,
+            assets: 0,
+            skipped: Vec::new(),
         })
     }
 

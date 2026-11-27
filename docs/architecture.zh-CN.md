@@ -237,7 +237,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
   - 位于 fenced/indented code、code span、math、inline/block HTML 或 `RawSource` 模式时，一律按独立纯文本表示原样写入，不做富文本转换；IME 预编辑期间不执行结构粘贴；
   - 选中文本状态下粘贴合法 URL 时，通过单次 `Transaction` 自动包裹为 `[selected](url)`；
   - 网页 HTML 先由 `pica-editor::html_paste` 用 `html5ever` DOM 做有界清洗与语义转换（输入 4 MiB、输出 8 MiB、深度 128），脚本、样式、事件属性、嵌入活动内容及不安全 URL 被丢弃；产出的 Markdown 仍由唯一 `pica-markdown` CST 解析，HTML 解析器不是第二个 Markdown parser，也不使用正则预处理。转换失败或不适用时回退到未修改的纯文本，并显示错误；
-  - 粘贴剪贴板位图、拖入本地图片文件或通过 Edit → Insert Image 选择文件时，统一进入后台异步 **`AssetStore` 管线**。多文件引用合并后只调用一次 `commands::paste_at`；完成提交捕获原选区与 `Revision`，并以 `expected_revision` 拒绝覆盖等待期间的后续编辑，全文插入始终是一笔 Undo。Undo 只撤销正文引用，不删除可能已经共享的资源文件。
+  - 粘贴剪贴板位图、拖入本地图片文件或通过 Edit → Insert Image 选择文件时，统一进入后台异步 **`AssetStore` 管线**（图片、音频、视频；见 #102）。多文件引用合并后只调用一次 `commands::paste_at`；完成提交捕获原选区与 `Revision`，并以 `expected_revision` 拒绝覆盖等待期间的后续编辑，全文插入始终是一笔 Undo。Undo 只撤销正文引用，不删除可能已经共享的资源文件。
 - **本地 `AssetStore`（`pica-workspace`）**：
   - `[files] asset_directory` 是工作区相对目录，默认 `assets`，支持 CJK/空格但拒绝绝对路径、反斜杠、控制字符及空/`.`/`..` 分量；目录和最终文件必须同时通过 canonical 沙箱与文件树 hidden/`.gitignore` 规则，创建父目录后、原子写入前再次检查真实路径；
   - 当前接受 PNG、JPEG、GIF、WebP、BMP。单图编码字节上限 32 MiB，宽高各不超过 8192，解码分配上限 128 MiB且最多 3200 万像素；完整解码成功后才接受输入，SVG 或伪装脚本不会被当作图片保存；
