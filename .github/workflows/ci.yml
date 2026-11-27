@@ -40,6 +40,7 @@ jobs:
             libxcursor-dev \
             libxi-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             libxrandr-dev \
             pkg-config \
             xauth \
