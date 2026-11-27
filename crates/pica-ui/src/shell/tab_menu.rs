@@ -3,7 +3,7 @@
 use gpui::{App, WeakEntity, Window};
 
 use super::{PaneTab, WorkbenchView};
-use crate::components::Menu;
+use crate::components::{Icon, Menu};
 
 /// Builds the tab's context menu each time it opens, so its enabled entries
 /// reflect the strip as it is then.
@@ -76,6 +76,18 @@ pub(super) fn tab_context_menu(
                         let _ = reveal_owner.update(cx, |this, cx| this.reveal_tab(tab, cx));
                     },
                 );
+        }
+        if matches!(tab, PaneTab::Document(_)) {
+            let export_owner = owner.clone();
+            menu = menu.separator().item_with_icon(
+                Icon::Export,
+                crate::i18n::tr("menu.export"),
+                move |window, cx| {
+                    let _ = export_owner.update(cx, |this, cx| {
+                        this.export_pane_tab(pane, tab, window, cx);
+                    });
+                },
+            );
         }
         menu
     }

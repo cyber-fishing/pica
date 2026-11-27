@@ -27,6 +27,8 @@ pub use tree::{FileTree, TreeRow};
 pub enum FilesEvent {
     /// The user clicked a Markdown file or created one.
     OpenFile(WorkspacePath),
+    /// Export the exact Markdown file chosen in the context menu.
+    ExportFile(WorkspacePath),
     /// A file or directory was renamed; open documents inside it now go by
     /// paths under `to`.
     Renamed {

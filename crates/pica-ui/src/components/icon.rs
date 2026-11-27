@@ -12,6 +12,8 @@ pub enum Icon {
     File,
     /// A document with text lines.
     FileText,
+    /// A document with an outward arrow: export.
+    Export,
     /// A document with a plus sign: new file.
     FilePlus,
     /// A closed folder.
@@ -101,6 +103,7 @@ impl Icon {
     pub const ALL: &'static [Self] = &[
         Self::File,
         Self::FileText,
+        Self::Export,
         Self::FilePlus,
         Self::Folder,
         Self::FolderOpen,
@@ -148,6 +151,7 @@ impl Icon {
         match self {
             Self::File => IconName::File,
             Self::FileText => IconName::FileText,
+            Self::Export => IconName::FileOutput,
             Self::FilePlus => IconName::FilePlus,
             Self::Folder => IconName::Folder,
             Self::FolderOpen => IconName::FolderOpen,

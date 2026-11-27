@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Focusable as _, Subscription, Window};
 use pica_export::{PandocEnvironment, SystemEnvironment};
+use pica_workspace::WorkspacePath;
 
 use super::{PaneTab, WorkbenchView};
 use crate::export::{ExportEvent, ExportPanel, ExportTarget, TargetState, Unavailable};
+use crate::keymap::ExportDocument;
 
 /// How long quitting waits for an export's pandoc process to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -79,6 +81,46 @@ impl WorkbenchView {
             _events: events,
         });
         cx.notify();
+    }
+
+    /// Dispatches the shared export action after activating the exact tab a
+    /// targeted button or context menu names. This ordering matters because an
+    /// open panel follows the active tab on the next render.
+    pub(super) fn export_pane_tab(
+        &mut self,
+        pane: usize,
+        tab: PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(tab, PaneTab::Document(_)) {
+            self.activate_pane_tab(pane, tab, window, cx);
+            window.dispatch_action(Box::new(ExportDocument), cx);
+        }
+    }
+
+    /// Exports the current tab of `pane`, including the panel's explanatory
+    /// unavailable state for PDF, settings and empty panes.
+    pub(super) fn export_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_pane(pane, window, cx);
+        window.dispatch_action(Box::new(ExportDocument), cx);
+    }
+
+    /// Opens the exact Markdown file through the ordinary workspace document
+    /// path, then runs the same command as the menu, shortcut and tab entries.
+    pub(crate) fn export_workspace_file(
+        &mut self,
+        path: &WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.open_file(path, None, window, cx) {
+            Ok(_) => {
+                self.note_opened(path);
+                window.dispatch_action(Box::new(ExportDocument), cx);
+            }
+            Err(error) => self.report_cannot_open(path, &error, cx),
+        }
     }
 
     /// Closes the panel, which stops a running export, and gives focus back.

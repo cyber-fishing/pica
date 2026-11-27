@@ -46,7 +46,7 @@ actions!(
         Save,
         /// Saves the active document to another workspace path (cmd-shift-s).
         SaveAs,
-        /// Opens the export panel for the active document.
+        /// Opens the export panel for the active document (cmd-shift-e).
         ExportDocument,
         /// Closes the active tab (cmd-w).
         CloseTab,
@@ -178,6 +178,9 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseSettings, Some("PicaSettings")),
         KeyBinding::new(p("cmd-s", "ctrl-s"), Save, None),
         KeyBinding::new(p("cmd-shift-s", "ctrl-shift-s"), SaveAs, None),
+        // Cmd/Ctrl+E is the editor's inline-code command. Keep that deeper
+        // binding unambiguous and use Shift+E for the global export command.
+        KeyBinding::new(p("cmd-shift-e", "ctrl-shift-e"), ExportDocument, None),
         KeyBinding::new(p("cmd-w", "ctrl-w"), CloseTab, None),
         KeyBinding::new(p("cmd-\\", "ctrl-\\"), SplitRight, None),
         KeyBinding::new(p("cmd-shift-w", "ctrl-shift-w"), ClosePane, None),
@@ -502,6 +505,20 @@ mod tests {
             })
             .collect();
         assert_eq!(other_redos, ["ctrl-shift-z", "ctrl-y"]);
+    }
+
+    #[test]
+    fn export_uses_shift_e_because_primary_e_toggles_inline_code() {
+        for (platform, expected) in [
+            (ShortcutPlatform::Mac, "cmd-shift-e"),
+            (ShortcutPlatform::Other, "ctrl-shift-e"),
+        ] {
+            assert_eq!(chord(platform, &ExportDocument), expected);
+            assert_eq!(
+                chord(platform, &crate::editor::ToggleCode),
+                expected.replace("-shift", "")
+            );
+        }
     }
 
     #[test]

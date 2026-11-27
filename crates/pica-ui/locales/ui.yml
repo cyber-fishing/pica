@@ -681,6 +681,9 @@ shell:
   tab_overflow:
     en: "Open Tabs"
     zh-CN: "打开的标签页"
+  export_current:
+    en: "Export current document"
+    zh-CN: "导出当前文档"
   settings_tooltip:
     en: "Settings (%{mod}+,)"
     zh-CN: "设置 (%{mod}+,)"
