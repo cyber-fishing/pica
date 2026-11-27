@@ -188,7 +188,11 @@ impl From<FrontmatterError> for ToolFailure {
 
 impl From<pica_export::ExportError> for ToolFailure {
     fn from(error: pica_export::ExportError) -> Self {
-        Self::new(ErrorCode::ExportFailed, error.to_string())
+        let code = match error {
+            pica_export::ExportError::OutputExists { .. } => ErrorCode::AlreadyExists,
+            _ => ErrorCode::ExportFailed,
+        };
+        Self::new(code, error.to_string())
     }
 }
 

@@ -29,7 +29,8 @@ pub use error::{ErrorCode, McpError, ToolFailure};
 pub use live::{LiveMessage, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
-    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, RenameUpdateOutcome,
+    ExportAction, PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome,
+    RenameUpdateOutcome,
 };
 pub use revision::RevisionToken;
 pub use server::{McpServer, ServerConfig, WriteMode};

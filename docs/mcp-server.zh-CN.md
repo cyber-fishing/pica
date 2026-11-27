@@ -123,16 +123,39 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 | `doc_apply_lint_fixes` | `path`, `expected_revision` | 显式将当前全部兼容 lint 首选修复合并为一次原子事务；继续走审阅/自动应用策略，不触及其他文件或保存时自动修复 |
 | `doc_create` | `path`, `content`, `overwrite=false`, `expected_revision?` | 新建 Markdown 文档并原子落盘（只创建新文件）。目标已存在时必须 `overwrite=true` 且携带 `expected_revision`（缺失为 `INVALID_ARGUMENT`），此时按 `doc_apply_edits` 同一路径整文替换（同一闸门、同为一次可撤回事务，对已打开文档同样适用）；目标不存在时 `overwrite` 无意义 |
 | `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并默认更新全部入链及移动文档的出链；完整引用计划进入同一审阅提案，接受前逐文件重新对账。每篇打开文档是一次可撤销事务，但跨文件写入不承诺整体回滚 |
-| `doc_export` | `path`, `format(html\|pdf\|docx\|epub\|odt\|rtf\|latex\|typst\|pptx\|plain\|markdown)`, `output_path`, `standalone?`, `theme(light\|dark)?` | 调用 `pica-export` 统一 CST → Pandoc JSON AST 管线导出目标文件；优先读取当前内存 `Rope`。输出必须位于工作区沙箱内，且不得覆盖工作区 Markdown 源文件。HTML 默认注入所选主题的本地 CSS；编译/容器格式的 Mermaid 在临时目录预渲染为 SVG 或高 DPI PNG，并随任务结束清理，LaTeX/Typst/Plain/Markdown 源码产物则保留 Mermaid 代码与原始安全相对图片路径，不留下失效临时链接。MCP 固定使用 `ImagePolicy::LocalOnly`，不接收开启远程图片的参数，HTTP(S)、绝对路径与逃逸路径图片在进入 Pandoc AST 前降级为 alt 文本。 |
+
+### 5.3 `doc_export`：独立的 `ArtifactWrite`
+
+`doc_export` 的参数为 `path`, `format(html\|pdf\|docx\|epub\|odt\|rtf\|latex\|typst\|pptx\|plain\|markdown)`, `output_path`, `standalone?`, `theme(light\|dark)?`, `overwrite=false`, `expected_output_fingerprint?`。既有新建产物调用无需迁移。
+
+导出读取源文档的当前内存 `Rope` / CST，但写入独立产物，因此具有独立的 **`ArtifactWrite`** 语义，MCP 注解为 **`readOnlyHint=false`**；它既不是普通 Read，也不套用文档 Write 的 `expected_revision` / `Transaction` 语义。权限策略按目标状态分别处理：
+
+- **新建非 Markdown 产物**：在 `read_only`、`review_required` 和 `auto_apply` 下都立即导出，保持既有自动化能力，不创建提案。
+- **已有目标**：必须显式传入 `overwrite=true`；否则返回 `ALREADY_EXISTS`，并附带 `current_output_fingerprint`，供 Agent 明确重试。Markdown 目标永不通过 `doc_export` 覆盖，即使传入 `overwrite=true` 也不例外。
+- **已有非 Markdown 目标且 `overwrite=true`**：
+
+| 模式 | 行为 |
+| --- | --- |
+| `read_only` | 返回 `WRITE_FORBIDDEN` |
+| `review_required` | 创建本地人工审阅提案，绑定源文档 revision 与当前输出指纹 |
+| `auto_apply` | 必须提供 `expected_output_fingerprint`，缺失返回 `INVALID_ARGUMENT`；匹配后应用 |
+
+`expected_output_fingerprint` 是已有目标**精确字节**的 SHA-256，编码为 64 个小写十六进制字符；提案创建或直接应用对账时不匹配返回 `DISK_CONFLICT`。Agent 使用 `ALREADY_EXISTS` 返回的指纹重试时，初始提案创建或直接应用仍会重新对账，不能把先前响应当作免检凭证。
+
+导出先写入与目标同级的临时文件。新建目标使用原子 no-clobber 发布；覆盖则在发布前一刻重新验证工作区沙箱、源/输出非别名、目标类型和精确指纹。若目标在导出期间变化或消失，操作失败而不是覆盖。审阅提案被接受时还会重新检查源文档 revision。
+
+输出必须留在工作区内，词法路径或解析后的真实路径中任何 `.git` 路径组件都始终禁止；其他隐藏目录或被 gitignore 的输出目录则有意允许，以支持 build/dist 工作流，但仍受沙箱与覆盖规则约束。输出不要求出现在文档文件树中；源文档仍必须通过 §5.2 的 listed-document 文档闸门。已有 Markdown 按请求路径与真实路径共同识别，不能借 `.html` 等 symlink 别名覆盖。
+
+导出仍使用 `pica-export` 统一 CST → Pandoc JSON AST 管线。HTML 默认注入所选主题的本地 CSS；编译/容器格式的 Mermaid 在临时目录预渲染为 SVG 或高 DPI PNG，并随任务结束清理，LaTeX/Typst/Plain/Markdown 源码产物保留 Mermaid 代码与原始安全相对图片路径，不留下失效临时链接。MCP 固定使用 `ImagePolicy::LocalOnly`，不接收开启远程图片的参数，HTTP(S)、绝对路径与逃逸路径图片在进入 Pandoc AST 前降级为 alt 文本。
 
 ---
 
 ## 6. 权限模型、人机协同审阅与安全边界
 
 ### 6.1 三级工作区写入策略（可按工作区配置）
-1. **`read_only`**：仅开放查询、大纲、诊断与导出只读能力，拦截所有写入工具；
-2. **`review_required`（推荐默认）**：Agent 提交的写入工具生成 **待审提案（`PendingAgentProposal`）**，在编辑器侧栏/行内以轻量 Diff 高亮展示，用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；
-3. **`auto_apply`**：Agent 写入直接作为原子 `Transaction`（标记 `TransactionOrigin::Agent`）生效，界面短暂提示变更行槽并支持一步 `Cmd+Z` 完整撤回整次 Agent 事务。
+1. **`read_only`**：开放查询、大纲与诊断，拦截文档写入；`doc_export` 仅允许立即新建产物，覆盖已有非 Markdown 目标返回 `WRITE_FORBIDDEN`（见 §5.3）；
+2. **`review_required`（推荐默认）**：Agent 提交的文档写入生成 **待审提案（`PendingAgentProposal`）**，在编辑器侧栏/行内以轻量 Diff 高亮展示，用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；`doc_export` 新建产物仍立即导出，仅已有非 Markdown 目标的覆盖生成文件操作提案；
+3. **`auto_apply`**：Agent 文档写入直接作为原子 `Transaction`（标记 `TransactionOrigin::Agent`）生效，界面短暂提示变更行槽并支持一步 `Cmd+Z` 完整撤回整次 Agent 事务；`doc_export` 按 §5.3 的独立 `ArtifactWrite` 与输出指纹规则应用。
 
 ### 6.2 完整、精确且可分页的本地审阅协议
 
@@ -160,6 +183,8 @@ McpServer::accept_proposal(
 - Accept 必须回传所审阅 manifest 的 `expected_plan_hash`。服务器在进入 `policy::apply` 之前比较它；不匹配返回专用 `McpError::PlanHashMismatch`，提案与 workspace 均不变，即使提案同时已经 stale 也先报告哈希不匹配。匹配后仍完整保留 `expected_revision`、磁盘对账、沙箱、stale 与 post-commit/save-error 语义。
 
 审阅列表只构造 manifest，不克隆整个队列的 diff；单页除 manifest 与游标外只持有有界 hunk 元数据及最多 8 KiB 文本。普通编辑提案只增加 CoW 基线；rename 复用计划捕获的原始 `Rope` 及既有磁盘 preimage/更新字节。UI 可以逐提案、逐页审阅，不能以“响应太大”为理由隐藏第 65 项或长 replacement 的后续内容。
+
+`doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 仍须回传 `expected_plan_hash`，并只能经由上述本地人类审阅 API 完成，不提供任何 Agent 可调用的 accept RPC。
 
 ### 6.3 严格安全护栏
 - **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；

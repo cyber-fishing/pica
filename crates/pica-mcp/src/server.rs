@@ -306,8 +306,10 @@ impl McpServer {
         ledger: &mut RevisionLedger,
         proposal: &PendingAgentProposal,
     ) -> Option<RevisionToken> {
-        let ProposalAction::Edits { path, .. } = &proposal.action else {
-            return None;
+        let path = match &proposal.action {
+            ProposalAction::Edits { path, .. } => path,
+            ProposalAction::Export(action) => &action.path,
+            _ => return None,
         };
         let id = workspace.find_open(path)?;
         let revision = workspace.document(id)?.revision();

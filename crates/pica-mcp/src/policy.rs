@@ -104,6 +104,7 @@ pub(crate) fn apply(
             gate.workspace.create_file(path, content, false)?;
             Ok(ProposalOutcome::Created { path: path.clone() })
         }
+        ProposalAction::Export(action) => crate::tools::apply_export(gate, action),
         ProposalAction::Rename {
             from,
             to,

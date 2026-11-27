@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use pica_export::{
     AstOptions, CancelToken, ExportError, ExportFormat, ExportRequest, PandocDocument, PandocInfo,
-    PandocLocator, PandocVersion, PdfEngine, probe, run_export, to_pandoc,
+    PandocLocator, PandocVersion, PdfEngine, probe, run_export, stage_export, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 use tempfile::TempDir;
@@ -351,6 +351,105 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     assert!(!Path::new("pwned").exists());
     assert!(!out_dir.join("pwned").exists());
     assert!(!tools.path().join("pwned").exists());
+}
+
+#[test]
+fn staged_export_leaves_the_target_untouched_before_publish() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", RECORDER);
+    let doc = document("# 新内容 中文\n");
+    let output = out.path().join("笔记 📄.html");
+    fs::write(&output, "原始内容").unwrap();
+
+    let staged = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+
+    assert_eq!(fs::read_to_string(&output).unwrap(), "原始内容");
+    let names = files_in(out.path());
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with(".pica-") && name.ends_with("笔记 📄.html")),
+        "{names:?}"
+    );
+
+    drop(staged);
+    assert_eq!(fs::read_to_string(&output).unwrap(), "原始内容");
+    assert_eq!(files_in(out.path()), ["笔记 📄.html"]);
+}
+
+#[test]
+fn successful_pandoc_without_an_output_does_not_publish_an_empty_file() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", "cat > /dev/null\nexit 0");
+    let doc = document("# untouched\n");
+    let output = out.path().join("existing.html");
+    fs::write(&output, "previous output").unwrap();
+
+    let error = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+        .expect_err("a missing Pandoc output must fail");
+
+    assert!(matches!(error, ExportError::Io { .. }), "{error:?}");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "previous output");
+    assert_eq!(files_in(out.path()), ["existing.html"]);
+}
+
+#[test]
+fn publish_new_refuses_an_existing_target_without_changing_it() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", RECORDER);
+    let doc = document("replacement\n");
+    let output = out.path().join("现有文档.html");
+    let original = b"original bytes: \x00\xff";
+    fs::write(&output, original).unwrap();
+
+    let staged = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+    let error = staged.publish_new().unwrap_err();
+
+    assert!(
+        matches!(error, ExportError::OutputExists { ref path } if path == &output),
+        "{error:?}"
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+    assert_eq!(files_in(out.path()), ["现有文档.html"]);
+}
+
+#[test]
+fn ordinary_publish_replaces_an_existing_target() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", RECORDER);
+    let doc = document("replacement\n");
+    let output = out.path().join("a.html");
+    fs::write(&output, "previous output").unwrap();
+
+    stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+        .unwrap()
+        .publish()
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&output).unwrap(), doc.to_json());
+    assert_eq!(files_in(out.path()), ["a.html"]);
+}
+
+#[test]
+fn publish_new_creates_a_missing_target() {
+    let tools = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let fake = script(tools.path(), "pandoc", RECORDER);
+    let doc = document("new output\n");
+    let output = out.path().join("新文档.html");
+
+    stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+        .unwrap()
+        .publish_new()
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&output).unwrap(), doc.to_json());
+    assert_eq!(files_in(out.path()), ["新文档.html"]);
 }
 
 #[test]
