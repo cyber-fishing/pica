@@ -9,7 +9,7 @@
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_mcp::{McpServer, PreviewStatus, ServerConfig, WriteMode};
-use pica_ui::{ReviewPanel, WorkbenchView, WorkspaceModel};
+use pica_ui::{ReviewError, ReviewPanel, WorkbenchView, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 use serde_json::{Value, json};
 
@@ -158,16 +158,26 @@ fn review_previews_and_human_acceptance_keep_revision_guards(cx: &mut TestAppCon
         );
     });
 
-    let previews = fx.model.update(cx, |model, _| model.review_previews());
-    assert_eq!(previews.len(), 1);
-    assert_eq!(previews[0].status, PreviewStatus::Ready);
-    assert_eq!(previews[0].hunks[0].before, "hello");
-    assert_eq!(previews[0].hunks[0].after, "你好");
-    let proposal = previews[0].id;
+    let manifests = fx.model.update(cx, |model, _| model.review_manifests());
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].status, PreviewStatus::Ready);
+    assert_eq!(manifests[0].edit_count, 1);
+    let proposal = manifests[0].id;
+    let page = fx
+        .model
+        .update(cx, |model, _| model.review_preview_page(proposal, None));
+    assert_eq!(page.expect("first page").hunks[0].before, "hello");
+    review.read_with(cx, |panel, _| {
+        let page = panel.review_session().page().expect("panel page");
+        assert_eq!(page.hunks[0].before, "hello");
+        assert_eq!(page.hunks[0].after, "你好");
+        assert!(page.next_cursor.is_none());
+        assert!(!panel.accept_disabled());
+    });
     review
         .update(cx, |panel, cx| panel.accept(proposal, cx))
-        .expect("accept");
-    assert!(review.read_with(cx, |panel, _| panel.previews().is_empty()));
+        .expect("accept after the one-page terminal review");
+    assert!(review.read_with(cx, |panel, _| panel.manifests().is_empty()));
     fx.model.read_with(cx, |model, _| {
         assert_eq!(
             model.document(fx.doc).expect("document").text().to_string(),
@@ -184,22 +194,40 @@ fn review_previews_and_human_acceptance_keep_revision_guards(cx: &mut TestAppCon
         "doc_apply_edits",
         json!({"path":"doc.md","expected_revision":revision,"edits":[{"range":{"start":0,"end":0},"replacement":"stale"}]}),
     );
+    let manifests = fx.model.update(cx, |model, _| model.review_manifests());
+    let proposal = manifests[0].id;
+    review.update(cx, |panel, cx| panel.select(proposal, cx));
     insert_user_text(&fx, cx, 0, "user ");
-    let previews = fx.model.update(cx, |model, _| model.review_previews());
-    assert!(matches!(previews[0].status, PreviewStatus::Stale { .. }));
-    assert!(previews[0].hunks[0].before.is_empty());
-    review
-        .update(cx, |panel, cx| panel.accept(previews[0].id, cx))
-        .expect_err("stale proposal must fail");
+    let manifests = fx.model.update(cx, |model, _| model.review_manifests());
+    assert!(matches!(manifests[0].status, PreviewStatus::Stale { .. }));
+    review.read_with(cx, |panel, _| {
+        assert!(panel.accept_disabled());
+        assert!(panel.accept_block_reason().is_some());
+        let hunk = &panel.review_session().page().expect("page").hunks[0];
+        assert!(hunk.before.is_empty(), "the exact edit is an insertion");
+        assert_eq!(hunk.after, "stale");
+        assert!(hunk.before_complete);
+        assert!(hunk.after_complete);
+    });
+    let error = review
+        .update(cx, |panel, cx| panel.accept(proposal, cx))
+        .expect_err("stale proposal must fail before apply");
+    assert_eq!(error, ReviewError::Stale(proposal));
     assert!(review.read_with(cx, |panel, _| panel.error().is_some()));
     assert_eq!(
         fx.model
             .read_with(cx, |model, _| model.server().proposals().count()),
         1
     );
+    fx.model.read_with(cx, |model, _| {
+        assert_eq!(
+            model.document(fx.doc).expect("document").text().to_string(),
+            "user 你好 中文🙂\r\n"
+        );
+    });
     review
-        .update(cx, |panel, cx| panel.reject(previews[0].id, cx))
-        .expect("reject");
+        .update(cx, |panel, cx| panel.reject(proposal, cx))
+        .expect("reject remains available while stale");
     assert_eq!(
         fx.model
             .read_with(cx, |model, _| model.server().proposals().count()),

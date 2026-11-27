@@ -170,7 +170,7 @@ fn review_required_makes_a_proposal_that_a_human_accepts() {
     assert_eq!(f.text("n.md"), doc);
     assert_eq!(f.read("n.md"), doc.as_bytes());
     let id = f.server.proposals().next().unwrap().id;
-    let outcome = f.server.accept_proposal(id).unwrap();
+    let outcome = f.accept(id).unwrap();
     assert!(matches!(outcome, ProposalOutcome::Edited { .. }));
     assert_eq!(f.text("n.md"), "# A\n\nnew\n");
     assert_eq!(f.read("n.md"), b"# A\n\nnew\n");

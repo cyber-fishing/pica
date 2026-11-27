@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::clock;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::{DocGate, missing_document, revision_conflict};
-use crate::proposal::{ProposalAction, ProposalOutcome, RenameUpdateOutcome};
+use crate::proposal::{ProposalAction, ProposalOutcome, ProposalReview, RenameUpdateOutcome};
 use crate::server::WriteMode;
 use crate::tools::ToolContext;
 
@@ -25,7 +25,8 @@ pub(crate) fn submit(
         WriteMode::ReadOnly => Err(write_forbidden().into()),
         WriteMode::ReviewRequired => {
             let action = prepare(&mut ctx.gate)?;
-            let id = ctx.proposals.add(ctx.client, action)?;
+            let review = ProposalReview::capture(&mut ctx.gate, &action)?;
+            let id = ctx.proposals.add(ctx.client, action, review)?;
             Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
         }
         WriteMode::AutoApply => {

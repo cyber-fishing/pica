@@ -323,8 +323,12 @@ fn no_method_or_tool_can_accept_a_proposal() {
         "proposals/list",
         "proposals/accept",
         "proposals/reject",
+        "proposals/preview",
+        "proposals/page",
         "pica/acceptProposal",
+        "pica/previewProposal",
         "tools/accept",
+        "tools/preview",
     ] {
         assert_eq!(
             fixture.rpc(method, json!({ "id": 0 }))["error"]["code"],

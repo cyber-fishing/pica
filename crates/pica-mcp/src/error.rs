@@ -30,6 +30,8 @@ pub enum ErrorCode {
     DiskConflict,
     /// The review queue is full.
     TooManyProposals,
+    /// An exact immutable representation for human review could not be captured.
+    ReviewUnavailable,
     /// The file is read-only.
     ReadOnlyFile,
     /// The server runs in `read_only` mode.
@@ -67,6 +69,7 @@ impl ErrorCode {
             Self::DocumentOpen => "DOCUMENT_OPEN",
             Self::DiskConflict => "DISK_CONFLICT",
             Self::TooManyProposals => "TOO_MANY_PROPOSALS",
+            Self::ReviewUnavailable => "REVIEW_UNAVAILABLE",
             Self::ReadOnlyFile => "READ_ONLY_FILE",
             Self::WriteForbidden => "WRITE_FORBIDDEN",
             Self::InvalidEdit => "INVALID_EDIT",
@@ -252,6 +255,17 @@ pub enum McpError {
     /// No pending proposal has this id.
     #[error("no pending proposal {0:?}")]
     ProposalNotFound(ProposalId),
+    /// The reviewed hash is not the pending proposal's hash. This is checked
+    /// before revision, disk or any other apply gate.
+    #[error("expected_plan_hash does not match pending proposal {0:?}")]
+    PlanHashMismatch(ProposalId),
+    /// A preview cursor is malformed, invalid for its position, or bound to a
+    /// different plan hash.
+    #[error("preview cursor does not match pending proposal {0:?}")]
+    PreviewCursorMismatch(ProposalId),
+    /// The exact immutable review representation is no longer available.
+    #[error("REVIEW_UNAVAILABLE: exact review base for proposal {0:?} is unavailable")]
+    ReviewUnavailable(ProposalId),
     /// Applying the proposal failed; it stays pending.
     #[error(transparent)]
     Apply(#[from] ToolFailure),

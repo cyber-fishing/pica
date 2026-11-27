@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use pica_mcp::{McpServer, ServerConfig, WriteMode};
+use pica_mcp::{McpError, McpServer, ProposalId, ProposalOutcome, ServerConfig, WriteMode};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -123,6 +123,17 @@ impl Fixture {
             reply.content
         );
         reply
+    }
+
+    /// Accepts through the human-only API using the proposal's current manifest hash.
+    pub fn accept(&mut self, id: ProposalId) -> Result<ProposalOutcome, McpError> {
+        let hash = self
+            .server
+            .proposals()
+            .find(|proposal| proposal.id == id)
+            .map(|proposal| proposal.plan_hash().to_owned())
+            .unwrap_or_default();
+        self.server.accept_proposal(id, &hash)
     }
 
     pub fn read(&self, name: &str) -> Vec<u8> {

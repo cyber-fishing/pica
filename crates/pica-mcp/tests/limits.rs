@@ -285,6 +285,6 @@ fn documents_with_pending_proposals_unsaved_edits_panes_or_a_host_owner_survive(
     );
     // The pending proposal still applies.
     let id = f.server.proposals().next().unwrap().id;
-    f.server.accept_proposal(id).unwrap();
+    f.accept(id).unwrap();
     assert_eq!(f.read("a.md"), b"x# a\n");
 }

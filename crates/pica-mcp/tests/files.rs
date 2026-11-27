@@ -276,7 +276,7 @@ fn review_rename_contains_all_edits_and_stale_open_references_conflict_safely() 
             pica_buffer::Timestamp::from_millis(1),
         )
         .unwrap();
-    let error = f.server.accept_proposal(proposal.id).unwrap_err();
+    let error = f.accept(proposal.id).unwrap_err();
     let pica_mcp::McpError::Apply(failure) = error else {
         panic!("expected an apply failure")
     };
@@ -302,7 +302,7 @@ fn accepted_reference_updates_return_new_tokens_and_one_undo_step() {
     );
     assert_eq!(reply["status"], "pending_review");
     let id = f.server.proposals().next().unwrap().id;
-    let outcome = f.server.accept_proposal(id).unwrap();
+    let outcome = f.accept(id).unwrap();
     let pica_mcp::ProposalOutcome::Renamed { updates, .. } = outcome else {
         panic!("expected rename outcome")
     };

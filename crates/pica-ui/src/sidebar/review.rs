@@ -1,12 +1,17 @@
 //! Local human review of Live-Attached Agent proposals.
 
-use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Subscription,
-    Window, div, prelude::*, px,
-};
-use pica_mcp::{McpError, PreviewStatus, ProposalId, ProposalOutcome, ProposalPreview};
+use std::collections::HashMap;
 
-use crate::model::{ModelEvent, WorkspaceModel};
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, Size, Subscription, Window, div, point, prelude::*, px,
+};
+use pica_mcp::{
+    McpError, PreviewHunk, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
+};
+
+use crate::components::{self, Button};
+use crate::model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 use crate::theme::Theme;
 
 /// Events emitted by the review surface.
@@ -18,12 +23,17 @@ pub enum ReviewEvent {
 
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
 
-/// Agent proposal list and bounded before/after preview.
+/// Agent proposal list and one exact, bounded before/after preview page.
 pub struct ReviewPanel {
     model: Entity<WorkspaceModel>,
-    previews: Vec<ProposalPreview>,
+    manifests: Vec<ProposalManifest>,
     selected: Option<ProposalId>,
+    review: ReviewSession,
+    proposal_focus: HashMap<ProposalId, FocusHandle>,
     error: Option<SharedString>,
+    list_scroll: ScrollHandle,
+    manifest_scroll: ScrollHandle,
+    diff_scroll: ScrollHandle,
     _model_events: Subscription,
 }
 
@@ -42,68 +52,245 @@ impl ReviewPanel {
         });
         let mut panel = Self {
             model,
-            previews: Vec::new(),
+            manifests: Vec::new(),
             selected: None,
+            review: ReviewSession::default(),
+            proposal_focus: HashMap::new(),
             error: None,
+            list_scroll: ScrollHandle::new(),
+            manifest_scroll: ScrollHandle::new(),
+            diff_scroll: ScrollHandle::new(),
             _model_events: events,
         };
         panel.refresh(cx);
         panel
     }
 
-    /// Current bounded previews, oldest first.
+    /// Complete lightweight manifests, oldest first. Diff text is not retained here.
     #[must_use]
-    pub fn previews(&self) -> &[ProposalPreview] {
-        &self.previews
+    pub fn manifests(&self) -> &[ProposalManifest] {
+        &self.manifests
     }
 
-    /// The proposal whose diff is expanded.
+    /// The proposal whose exact page is expanded.
     #[must_use]
     pub fn selected(&self) -> Option<ProposalId> {
         self.selected
     }
 
-    /// The latest revision/disk/acceptance error.
+    /// The selected proposal's current page and bounded sequential-review state.
+    #[must_use]
+    pub fn review_session(&self) -> &ReviewSession {
+        &self.review
+    }
+
+    /// The latest revision/disk/review error.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(SharedString::as_ref)
     }
 
-    /// Rebuilds only bounded previews from the shared proposal store.
+    /// The proposal-list scroll handle, independent of the diff viewport.
+    #[must_use]
+    pub fn list_scroll(&self) -> ScrollHandle {
+        self.list_scroll.clone()
+    }
+
+    /// The diff viewport scroll handle, independent of the proposal list.
+    #[must_use]
+    pub fn diff_scroll(&self) -> ScrollHandle {
+        self.diff_scroll.clone()
+    }
+
+    /// Current proposal-list offset. Scrolling it never moves the diff.
+    #[must_use]
+    pub fn list_scroll_offset(&self) -> Point<Pixels> {
+        self.list_scroll.offset()
+    }
+
+    /// Current diff offset. Scrolling it never moves the proposal list.
+    #[must_use]
+    pub fn diff_scroll_offset(&self) -> Point<Pixels> {
+        self.diff_scroll.offset()
+    }
+
+    /// Maximum diff offset, including content below a narrow viewport.
+    #[must_use]
+    pub fn diff_max_offset(&self) -> Size<Pixels> {
+        self.diff_scroll.max_offset().into()
+    }
+
+    /// Whether Accept is disabled for the selected proposal.
+    #[must_use]
+    pub fn accept_disabled(&self) -> bool {
+        self.selected.is_none() || self.accept_block_reason().is_some()
+    }
+
+    /// The visible reason Accept is unavailable, if any.
+    #[must_use]
+    pub fn accept_block_reason(&self) -> Option<SharedString> {
+        let id = self.selected?;
+        let manifest = self.manifests.iter().find(|manifest| manifest.id == id)?;
+        if matches!(manifest.status, PreviewStatus::Stale { .. }) {
+            return Some(crate::i18n::tr("review.stale_reason"));
+        }
+        if !self.review.is_complete_for(id, &manifest.plan_hash) {
+            return Some(crate::i18n::tr("review.incomplete"));
+        }
+        None
+    }
+
+    /// Reloads complete manifests while preserving same-plan page progress.
+    /// Selecting another proposal or observing a new plan hash resets all
+    /// cursors and terminal completion.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.previews = self.model.update(cx, |model, _| model.review_previews());
-        if !self
-            .selected
-            .is_some_and(|selected| self.previews.iter().any(|preview| preview.id == selected))
+        let manifests = self.model.update(cx, |model, _| model.review_manifests());
+        self.proposal_focus
+            .retain(|id, _| manifests.iter().any(|manifest| manifest.id == *id));
+        for id in manifests
+            .iter()
+            .map(|manifest| manifest.id)
+            .filter(|id| !self.proposal_focus.contains_key(id))
+            .collect::<Vec<_>>()
         {
-            self.selected = self.previews.first().map(|preview| preview.id);
+            self.proposal_focus
+                .insert(id, cx.focus_handle().tab_index(0).tab_stop(true));
+        }
+        let selected = self
+            .selected
+            .filter(|selected| manifests.iter().any(|manifest| manifest.id == *selected))
+            .or_else(|| manifests.first().map(|manifest| manifest.id));
+        let manifest = selected.and_then(|id| manifests.iter().find(|manifest| manifest.id == id));
+        let plan_changed = selected != self.selected
+            || manifest.is_some_and(|manifest| {
+                self.review.page().is_none_or(|page| {
+                    page.manifest.id != manifest.id || page.manifest.plan_hash != manifest.plan_hash
+                })
+            });
+        self.manifests = manifests;
+        self.selected = selected;
+        if selected.is_none() {
+            self.review = ReviewSession::default();
+            self.reset_diff_scroll();
+        } else if plan_changed {
+            self.review = ReviewSession::default();
+            self.reset_diff_scroll();
+            self.load_selected(cx);
+        } else if let Some(manifest) = self
+            .manifests
+            .iter()
+            .find(|manifest| Some(manifest.id) == self.selected)
+        {
+            self.review.update_manifest(manifest);
         }
         cx.notify();
     }
 
-    /// Selects a proposal for its detailed before/after view.
+    /// Selects a proposal and starts its exact review at page one.
     pub fn select(&mut self, id: ProposalId, cx: &mut Context<Self>) {
-        if self.previews.iter().any(|preview| preview.id == id) {
-            self.selected = Some(id);
-            self.error = None;
-            cx.notify();
+        let Some(index) = self.manifests.iter().position(|manifest| manifest.id == id) else {
+            return;
+        };
+        self.list_scroll.scroll_to_item(index);
+        if self.selected == Some(id) && self.review.page().is_some() {
+            return;
         }
+        self.selected = Some(id);
+        self.review = ReviewSession::default();
+        self.error = None;
+        self.reset_diff_scroll();
+        self.load_selected(cx);
+        cx.notify();
     }
 
-    /// Accepts through the server's human-only revision and disk gate.
+    /// Loads the next exact page, or revisits the retained forward cursor after
+    /// Previous. No page text other than the new current page is retained.
     ///
     /// # Errors
     ///
-    /// Returns and displays the existing revision/disk/proposal failure.
+    /// Returns and displays a proposal/cursor/exact-base failure without
+    /// advancing the current page or granting completion.
+    pub fn next_page(&mut self, cx: &mut Context<Self>) -> Result<(), McpError> {
+        let Some(id) = self.selected else {
+            return Ok(());
+        };
+        let Some(cursor) = self.review.next_cursor() else {
+            return Ok(());
+        };
+        let result = self
+            .model
+            .update(cx, |model, _| model.review_preview_page(id, Some(&cursor)));
+        match result {
+            Ok(page) => {
+                self.review.advance(page);
+                self.error = None;
+                self.reset_diff_scroll();
+                cx.notify();
+                Ok(())
+            }
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                cx.notify();
+                Err(error)
+            }
+        }
+    }
+
+    /// Loads the preceding exact page through the bounded cursor history.
+    /// Terminal completion for the same plan remains valid after going back.
+    ///
+    /// # Errors
+    ///
+    /// Returns and displays a proposal/cursor/exact-base failure without moving.
+    pub fn previous_page(&mut self, cx: &mut Context<Self>) -> Result<(), McpError> {
+        let Some(id) = self.selected else {
+            return Ok(());
+        };
+        let Some(cursor) = self.review.previous_cursor() else {
+            return Ok(());
+        };
+        let result = self.model.update(cx, |model, _| {
+            model.review_preview_page(id, cursor.as_deref())
+        });
+        match result {
+            Ok(page) => {
+                self.review.go_back(page);
+                self.error = None;
+                self.reset_diff_scroll();
+                cx.notify();
+                Ok(())
+            }
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                cx.notify();
+                Err(error)
+            }
+        }
+    }
+
+    /// Accepts only after this panel sequentially reached the terminal page for
+    /// the selected proposal's current plan hash. Stale and incomplete requests
+    /// are rejected by [`WorkspaceModel::accept_proposal`] before its apply path.
+    ///
+    /// # Errors
+    ///
+    /// Returns and displays the visible review/revision/disk/proposal failure.
     pub fn accept(
         &mut self,
         id: ProposalId,
         cx: &mut Context<Self>,
-    ) -> Result<ProposalOutcome, McpError> {
-        let result = self
-            .model
-            .update(cx, |model, cx| model.accept_proposal(id, cx));
-        self.error = result.as_ref().err().map(|error| error.to_string().into());
+    ) -> Result<ProposalOutcome, ReviewError> {
+        let result =
+            if let Some(manifest) = self.manifests.iter().find(|manifest| manifest.id == id) {
+                let hash = manifest.plan_hash.clone();
+                let review = self.review.clone();
+                self.model.update(cx, |model, cx| {
+                    model.accept_proposal(id, &hash, &review, cx)
+                })
+            } else {
+                Err(McpError::ProposalNotFound(id).into())
+            };
+        self.error = result.as_ref().err().map(review_error_text);
         if result.is_ok() {
             cx.emit(ReviewEvent::Resolved);
         }
@@ -111,7 +298,8 @@ impl ReviewPanel {
         result
     }
 
-    /// Rejects a proposal without changing text or writing a file.
+    /// Rejects a proposal without changing text or writing a file. Reject stays
+    /// available while Accept is incomplete, disabled or stale.
     ///
     /// # Errors
     ///
@@ -122,11 +310,190 @@ impl ReviewPanel {
             .update(cx, |model, cx| model.reject_proposal(id, cx));
         self.error = result.as_ref().err().map(|error| error.to_string().into());
         if result.is_ok() {
+            self.error = None;
             cx.emit(ReviewEvent::Resolved);
         }
         self.refresh(cx);
         result
     }
+
+    fn load_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        match self
+            .model
+            .update(cx, |model, _| model.review_preview_page(id, None))
+        {
+            Ok(page) => self.review.start(page),
+            Err(error) => self.error = Some(error.to_string().into()),
+        }
+    }
+
+    fn reset_diff_scroll(&self) {
+        self.diff_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.manifest_scroll.set_offset(point(px(0.0), px(0.0)));
+    }
+}
+
+fn review_error_text(error: &ReviewError) -> SharedString {
+    match error {
+        ReviewError::ReviewIncomplete(_) => crate::i18n::tr("review.incomplete"),
+        ReviewError::Stale(_) => crate::i18n::tr("review.stale_reason"),
+        ReviewError::Mcp(error) => error.to_string().into(),
+    }
+}
+
+fn status_text(status: &PreviewStatus) -> SharedString {
+    match status {
+        PreviewStatus::Ready => crate::i18n::tr("review.ready"),
+        PreviewStatus::Stale { .. } => crate::i18n::tr("review.stale"),
+        PreviewStatus::FileOperation => crate::i18n::tr("review.file_operation"),
+    }
+}
+
+fn render_hunk(
+    index: usize,
+    hunk: &PreviewHunk,
+    cx: &mut Context<ReviewPanel>,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = Theme::current(cx);
+    let shell = theme.shell;
+    let before_start = hunk.before_offset.get();
+    let before_end = before_start + hunk.before.len();
+    let after_start = hunk.after_offset.get();
+    let after_end = after_start + hunk.after.len();
+    let continued = before_start > 0 || after_start > 0;
+    let mono = gpui::Font {
+        fallbacks: Some(theme.mono_font_fallbacks.clone()),
+        ..gpui::font(theme.mono_font.clone())
+    };
+    let mut row = div()
+        .id(("agent-hunk", index))
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(shell.gap))
+        .py(px(shell.gap))
+        .border_b_1()
+        .border_color(shell.border)
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.text_muted)
+                .child(crate::i18n::text(
+                    "review.edit_at_byte",
+                    &[
+                        ("edit".to_owned(), (hunk.edit_index + 1).to_string()),
+                        ("path".to_owned(), hunk.path.clone()),
+                        ("offset".to_owned(), hunk.start.get().to_string()),
+                    ],
+                    &format!(
+                        "Edit #{} · {} @ byte {}",
+                        hunk.edit_index + 1,
+                        hunk.path,
+                        hunk.start.get()
+                    ),
+                )),
+        )
+        .when(continued, |row| {
+            row.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(theme.text_muted)
+                    .child(crate::i18n::text(
+                        "review.continuation",
+                        &[("edit".to_owned(), (hunk.edit_index + 1).to_string())],
+                        &format!("Continuation of edit #{}", hunk.edit_index + 1),
+                    )),
+            )
+        })
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.text_muted)
+                .child(crate::i18n::text(
+                    "review.original_chunk",
+                    &[
+                        ("start".to_owned(), before_start.to_string()),
+                        ("end".to_owned(), before_end.to_string()),
+                        (
+                            "state".to_owned(),
+                            if hunk.before_complete {
+                                crate::i18n::tr("review.complete").to_string()
+                            } else {
+                                crate::i18n::tr("review.continues").to_string()
+                            },
+                        ),
+                    ],
+                    &format!(
+                        "Original bytes {before_start}..{before_end} · {}",
+                        if hunk.before_complete {
+                            "complete"
+                        } else {
+                            "continues"
+                        }
+                    ),
+                )),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .text_color(theme.text_muted)
+                .child(crate::i18n::text(
+                    "review.replacement_chunk",
+                    &[
+                        ("start".to_owned(), after_start.to_string()),
+                        ("end".to_owned(), after_end.to_string()),
+                        (
+                            "state".to_owned(),
+                            if hunk.after_complete {
+                                crate::i18n::tr("review.complete").to_string()
+                            } else {
+                                crate::i18n::tr("review.continues").to_string()
+                            },
+                        ),
+                    ],
+                    &format!(
+                        "Replacement bytes {after_start}..{after_end} · {}",
+                        if hunk.after_complete {
+                            "complete"
+                        } else {
+                            "continues"
+                        }
+                    ),
+                )),
+        );
+    if !hunk.before.is_empty() {
+        row = row.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .font(mono.clone())
+                .text_color(theme.callout_danger)
+                .child(format!("− {}", hunk.before)),
+        );
+    }
+    row.child(
+        div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .font(mono)
+            .text_color(theme.callout_tip)
+            .child(format!("+ {}", hunk.after)),
+    )
 }
 
 impl Render for ReviewPanel {
@@ -134,161 +501,281 @@ impl Render for ReviewPanel {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let selected = self
-            .previews
-            .iter()
-            .find(|preview| Some(preview.id) == self.selected);
-        let list = div()
-            .flex_none()
-            .max_h(px(180.0))
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(shell.border)
-            .children(self.previews.iter().map(|preview| {
-                let id = preview.id;
-                let active = Some(id) == self.selected;
-                let title = format!("{} · {}", preview.kind, preview.paths.join(", "));
-                div()
-                    .id(("agent-proposal", id.get()))
-                    .w_full()
-                    .px(px(shell.panel_padding))
-                    .py(px(shell.gap))
-                    .cursor(gpui::CursorStyle::PointingHand)
-                    .bg(if active {
-                        shell.row_active
-                    } else {
-                        shell.sidebar_background
-                    })
-                    .hover(|style| style.bg(shell.row_hover))
-                    .child(div().truncate().child(title))
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .text_size(px(shell.ui_font_size - 1.0))
-                            .child(match preview.status {
-                                PreviewStatus::Ready => crate::i18n::tr("review.ready"),
-                                PreviewStatus::Stale { .. } => crate::i18n::tr("review.stale"),
-                                PreviewStatus::FileOperation => {
-                                    crate::i18n::tr("review.file_operation")
-                                }
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
-            }));
-        let details = selected.map(|preview| {
-            let id = preview.id;
-            let stale = matches!(preview.status, PreviewStatus::Stale { .. });
+            .selected
+            .and_then(|id| self.manifests.iter().find(|manifest| manifest.id == id));
+        let accept_reason = self.accept_block_reason();
+        let accept_disabled = self.accept_disabled();
+        let has_previous = self.review.has_previous();
+        let has_next = self.review.has_next();
+        let page_number = self.review.page_number().unwrap_or(1);
+
+        let list = components::test_target(
             div()
-                .flex_1()
-                .min_h_0()
+                .id("agent-proposals")
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.list_scroll)
                 .flex()
                 .flex_col()
-                .child(
-                    div()
+                .children(self.manifests.iter().map(|manifest| {
+                    let id = manifest.id;
+                    let active = Some(id) == self.selected;
+                    let focus = self.proposal_focus[&id].clone();
+                    let row = div()
+                        .id(("agent-proposal", id.get()))
+                        .tab_index(0)
+                        .tab_stop(true)
+                        .w_full()
+                        .min_w_0()
                         .flex_none()
                         .flex()
-                        .flex_row()
-                        .gap(px(shell.gap))
-                        .p(px(shell.panel_padding))
+                        .flex_col()
+                        .gap(px(2.0))
+                        .px(px(shell.panel_padding))
+                        .py(px(shell.gap))
+                        .border_b_1()
+                        .border_color(shell.border)
+                        .cursor(gpui::CursorStyle::PointingHand)
+                        .bg(if active {
+                            shell.row_active
+                        } else {
+                            shell.sidebar_background
+                        })
+                        .hover(|style| style.bg(shell.row_hover))
+                        .child(div().w_full().min_w_0().whitespace_normal().child(
+                            crate::i18n::text(
+                                "review.client_kind",
+                                &[
+                                    ("client".to_owned(), manifest.client.clone()),
+                                    ("kind".to_owned(), manifest.kind.to_owned()),
+                                ],
+                                &format!("{} · {}", manifest.client, manifest.kind),
+                            ),
+                        ))
                         .child(
                             div()
-                                .id("agent-accept")
-                                .px(px(shell.panel_padding))
-                                .py(px(shell.gap))
-                                .rounded(px(theme.corner_radius))
-                                .bg(if stale {
-                                    shell.row_hover
-                                } else {
-                                    theme.callout_tip
-                                })
-                                .cursor(if stale {
-                                    gpui::CursorStyle::Arrow
-                                } else {
-                                    gpui::CursorStyle::PointingHand
-                                })
-                                .text_color(if stale {
-                                    theme.text_muted
-                                } else {
-                                    theme.editor_background
-                                })
-                                .child(crate::i18n::tr("review.accept"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !stale {
-                                        let _ = this.accept(id, cx);
-                                    }
-                                })),
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(manifest.paths.join(", ")),
                         )
                         .child(
                             div()
-                                .id("agent-reject")
-                                .px(px(shell.panel_padding))
-                                .py(px(shell.gap))
-                                .rounded(px(theme.corner_radius))
-                                .bg(shell.row_hover)
-                                .cursor(gpui::CursorStyle::PointingHand)
-                                .child(crate::i18n::tr("review.reject"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.reject(id, cx);
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.text_muted)
+                                .text_size(px(shell.ui_font_size - 1.0))
+                                .child(crate::i18n::text(
+                                    "review.files_edits",
+                                    &[
+                                        ("files".to_owned(), manifest.file_count.to_string()),
+                                        ("edits".to_owned(), manifest.edit_count.to_string()),
+                                    ],
+                                    &format!(
+                                        "{} files · {} edits",
+                                        manifest.file_count, manifest.edit_count
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.text_muted)
+                                .text_size(px(shell.ui_font_size - 1.0))
+                                .child(status_text(&manifest.status)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                if event.keystroke.key == "enter" {
+                                    this.select(id, cx);
+                                }
+                            },
+                        ));
+                    components::focused_test_target(row, &focus)
+                })),
+        );
+
+        let details = selected.map(|manifest| {
+            let id = manifest.id;
+            let expected_hash = manifest.plan_hash.clone();
+            let page = self
+                .review
+                .page()
+                .filter(|page| page.manifest.id == id && page.manifest.plan_hash == expected_hash);
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(components::test_target(
+                    div()
+                        .id("agent-manifest")
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .max_h(px(128.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.manifest_scroll)
+                        .px(px(shell.panel_padding))
+                        .py(px(shell.gap))
+                        .border_b_1()
+                        .border_color(shell.border)
+                        .child(div().w_full().min_w_0().whitespace_normal().child(
+                            crate::i18n::text(
+                                "review.paths",
+                                &[("paths".to_owned(), manifest.paths.join(", "))],
+                                &format!("Paths: {}", manifest.paths.join(", ")),
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.text_muted)
+                                .child(crate::i18n::text(
+                                    "review.plan_hash",
+                                    &[("hash".to_owned(), manifest.plan_hash.clone())],
+                                    &format!("Plan: {}", manifest.plan_hash),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.text_muted)
+                                .child(status_text(&manifest.status)),
+                        ),
+                ))
+                .children(accept_reason.clone().map(|reason| {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .px(px(shell.panel_padding))
+                        .py(px(shell.gap))
+                        .text_color(theme.text_muted)
+                        .child(reason)
+                }))
+                .child(components::test_target(
+                    div()
+                        .id("agent-diff")
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_scroll()
+                        .track_scroll(&self.diff_scroll)
+                        .px(px(shell.panel_padding))
+                        .children(page.into_iter().flat_map(|page| {
+                            page.hunks
+                                .iter()
+                                .enumerate()
+                                .map(|(index, hunk)| {
+                                    components::test_target(render_hunk(index, hunk, cx))
+                                        .into_any_element()
+                                })
+                                .collect::<Vec<_>>()
+                        })),
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(shell.gap))
+                        .px(px(shell.panel_padding))
+                        .py(px(shell.gap))
+                        .border_t_1()
+                        .border_color(shell.border)
+                        .child(
+                            Button::new("agent-previous")
+                                .label(crate::i18n::tr("review.previous"))
+                                .small()
+                                .disabled(!has_previous)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.previous_page(cx);
+                                })),
+                        )
+                        .child(div().text_color(theme.text_muted).child(crate::i18n::text(
+                            "review.page",
+                            &[("page".to_owned(), page_number.to_string())],
+                            &format!("Page {page_number}"),
+                        )))
+                        .child(
+                            Button::new("agent-next")
+                                .label(crate::i18n::tr("review.next"))
+                                .small()
+                                .disabled(!has_next)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.next_page(cx);
                                 })),
                         ),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(shell.gap))
                         .px(px(shell.panel_padding))
-                        .children(preview.hunks.iter().enumerate().map(|(index, hunk)| {
-                            div()
-                                .id(("agent-hunk", index))
-                                .py(px(shell.gap))
-                                .border_b_1()
-                                .border_color(shell.border)
-                                .child(div().text_color(theme.text_muted).child(crate::i18n::text(
-                                    "review.at_byte",
-                                    &[
-                                        ("kind".to_owned(), hunk.path.to_string()),
-                                        ("offset".to_owned(), hunk.start.get().to_string()),
-                                    ],
-                                    &format!("{} @ byte {}", hunk.path, hunk.start.get()),
-                                )))
-                                .when(!hunk.before.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .font(gpui::Font {
-                                                fallbacks: Some(theme.mono_font_fallbacks.clone()),
-                                                ..gpui::font(theme.mono_font.clone())
-                                            })
-                                            .text_color(theme.callout_danger)
-                                            .child(format!("− {}", hunk.before)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .font(gpui::Font {
-                                            fallbacks: Some(theme.mono_font_fallbacks.clone()),
-                                            ..gpui::font(theme.mono_font.clone())
-                                        })
-                                        .text_color(theme.callout_tip)
-                                        .child(format!("+ {}", hunk.after)),
-                                )
-                        })),
+                        .pb(px(shell.panel_padding))
+                        .child(
+                            Button::new("agent-accept")
+                                .label(crate::i18n::tr("review.accept"))
+                                .primary()
+                                .disabled(accept_disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.accept(id, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("agent-reject")
+                                .label(crate::i18n::tr("review.reject"))
+                                .danger()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.reject(id, cx);
+                                })),
+                        ),
                 )
         });
+
         div()
             .size_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(
                 div()
                     .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
                     .p(px(shell.panel_padding))
                     .child(crate::i18n::text(
                         "review.title",
-                        &[("count".to_owned(), self.previews.len().to_string())],
-                        &format!("Agent review · {} pending", self.previews.len()),
+                        &[("count".to_owned(), self.manifests.len().to_string())],
+                        &format!("Agent review · {} pending", self.manifests.len()),
                     )),
             )
-            .when(self.previews.is_empty(), |panel| {
+            .when(self.manifests.is_empty(), |panel| {
                 panel.child(
                     div()
                         .p(px(shell.panel_padding))
@@ -296,11 +783,26 @@ impl Render for ReviewPanel {
                         .child(crate::i18n::tr("review.empty")),
                 )
             })
-            .when(!self.previews.is_empty(), |panel| panel.child(list))
+            .when(!self.manifests.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .h(px(176.0))
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0()
+                        .border_b_1()
+                        .border_color(shell.border)
+                        .child(list),
+                )
+            })
             .children(details)
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
                     .p(px(shell.panel_padding))
                     .bg(shell.notice_background)
                     .text_color(shell.notice_text)

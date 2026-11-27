@@ -135,7 +135,7 @@ fn frontmatter_update_creates_a_block_and_honors_review() {
     assert_eq!(f.read("a.md"), b"# A\nbody\n");
     let proposal = f.server.proposals().next().unwrap().clone();
     assert!(matches!(proposal.action, ProposalAction::Edits { .. }));
-    f.server.accept_proposal(proposal.id).unwrap();
+    f.accept(proposal.id).unwrap();
     let text = f.text("a.md");
     assert!(text.starts_with("---\n"), "{text:?}");
     assert!(text.ends_with("---\n\n# A\nbody\n"), "{text:?}");
