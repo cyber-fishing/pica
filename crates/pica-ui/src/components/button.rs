@@ -10,6 +10,8 @@ use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
+use crate::theme::Theme;
+
 use super::{Icon, Menu};
 
 /// What a button does, which decides how loudly it is drawn.
@@ -209,7 +211,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut button = ComponentButton::new(self.id)
             .disabled(self.disabled)
             .selected(self.selected);
@@ -228,6 +230,12 @@ impl RenderOnce for Button {
             ButtonKind::Danger => button.danger(),
             ButtonKind::Ghost => button.ghost(),
         };
+        if self.disabled {
+            // The library derives disabled labels at 50% opacity. Inactive
+            // controls still carry information, so preserve the readable
+            // token and let the disabled background/cursor convey the state.
+            button = button.text_color(Theme::current(cx).shell.text_muted);
+        }
         if self.size == ControlSize::Small {
             button = button.small();
         }

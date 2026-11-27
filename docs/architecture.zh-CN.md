@@ -334,6 +334,7 @@ pub struct BlockLayoutKey {
 
 - **主题严格拆分为两层**：
   - **`ColorPalette`**：纯颜色与边框色调；切换暗/亮色主题且字号不变时仅递增 `theme_color_rev`（触发 `THEME_COLOR`，不动 `HeightSumTree`）；
+  - **信息文字与装饰分离**：`readable_muted` 只表达仍需阅读的辅助文字，`decorative_faint` 只表达 hairline、引用条、表格线等无独立信息的装饰，禁止用装饰色冒充正文、placeholder、tooltip、搜索详情、设置说明或 disabled 标签。浅色与深色主题的普通尺寸信息文字（含 secondary text）在 paper / raised / sunken 以及 normal / hover / selected / disabled / notice / zebra 的实际 source-over 合成表面上均须达到 WCAG 2.x 4.5:1；测试必须按 sRGB 线性化后的相对亮度计算，不得以 HSL lightness、放大字号或加粗替代。组件库默认的半透明 disabled 文字由 `pica_ui::components` facade 覆盖为全不透明可读 token，交互禁用状态仍由背景、光标和事件处理表达；主文字、accent 与诊断色板须有防漂移回归测试；
   - **`TypographyMetrics`**：字体栈（西文正文 + CJK + 复杂脚本 + Emoji + 等宽代码回退链）、字号、行高、段距、块内 leaf 间距、字距与栏宽约束；变更时递增 `theme_metric_rev`（触发 `THEME_METRIC`），清空旧布局并按各窗格自己的 `ScrollAnchor` 重估高度，不合并或重置窗格选区。
 - **字距进入统一 shaping 结果**：设置中的正文字号（10–32 logical px）、行高倍率（1.2–2.2）、段距与块内 leaf 间距（0–32 logical px）、字距（0–4 logical px）经版本化设置校验并持久化。GPUI 0.2 没有直接的字距参数时，必须在字体回退、复杂脚本 shaping 与 Emoji 处理之后，按 UAX #29 grapheme 边界调整公开 glyph advance，并由调整后的同一 `WrappedLine` 重算软折行；绘制、选区、caret、IME 与 hit-test 全部消费这一份布局，禁止插入伪造空格或只偏移绘制。行内公式在共享原子占位盒内额外预留 `math_inline_padding_x` 的两侧水平间距，公式图片保持原尺寸与 baseline 并居中；块级与行内公式的缓存键包含最终字号，排版变更后异步重渲染并走既有 `ScrollAnchor` 补偿；表格、Source 与图片布局复用相同排版 token 和高度管线。
 - **多显示器 DPI 迁移**：窗口跨 Retina / 普通屏拖动导致 `scale_factor` 变化时，自动命中不同 `scale_factor_bits` 键，确保字形栅格与 SVG 清晰度即时刷新。

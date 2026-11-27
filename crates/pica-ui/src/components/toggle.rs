@@ -2,12 +2,13 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
+use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Styled as _, Window};
 use gpui_kit::component::button::{Button as ComponentButton, ButtonGroup};
 use gpui_kit::component::switch::Switch as ComponentSwitch;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
 use super::ControlSize;
+use crate::theme::Theme;
 
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type ChoiceHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -149,13 +150,20 @@ impl SegmentedControl {
 }
 
 impl RenderOnce for SegmentedControl {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let selected = self.selected;
-        let mut group = ButtonGroup::new(self.id).disabled(self.disabled).children(
+        let disabled = self.disabled;
+        let disabled_text = Theme::current(cx).shell.text_muted;
+        let mut group = ButtonGroup::new(self.id).disabled(disabled).children(
             self.options.into_iter().enumerate().map(|(index, label)| {
-                ComponentButton::new(Self::option_id(index))
+                let mut button = ComponentButton::new(Self::option_id(index))
                     .label(label)
                     .selected(index == selected)
+                    .disabled(disabled);
+                if disabled {
+                    button = button.text_color(disabled_text);
+                }
+                button
             }),
         );
         if self.size == ControlSize::Small {

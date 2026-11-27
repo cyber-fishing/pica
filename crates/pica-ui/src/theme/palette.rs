@@ -17,10 +17,10 @@ pub struct Palette {
     pub paper_sunken: Hsla,
     /// Primary text.
     pub ink: Hsla,
-    /// Secondary text and revealed syntax.
-    pub ink_muted: Hsla,
-    /// Hairlines and bars.
-    pub ink_faint: Hsla,
+    /// Secondary text that must remain readable on every chrome surface.
+    pub readable_muted: Hsla,
+    /// Non-informational hairlines, bars and decorative washes.
+    pub decorative_faint: Hsla,
     /// The accent colour (links, caret, checked boxes).
     pub accent: Hsla,
     /// A translucent accent for selections.
@@ -55,8 +55,8 @@ impl Palette {
             paper_raised: rgb(0xffffff).into(),
             paper_sunken: rgb(0xf0eee8).into(),
             ink: rgb(0x26231f).into(),
-            ink_muted: rgb(0x9a958b).into(),
-            ink_faint: rgb(0xd5d1c7).into(),
+            readable_muted: rgb(0x5b5750).into(),
+            decorative_faint: rgb(0xd5d1c7).into(),
             accent: rgb(0x2f6fd0).into(),
             accent_wash: rgba(0x2f6fd038).into(),
             on_accent: rgb(0xffffff).into(),
@@ -80,8 +80,8 @@ impl Palette {
             paper_raised: rgb(0x2d2b28).into(),
             paper_sunken: rgb(0x262522).into(),
             ink: rgb(0xe6e2d9).into(),
-            ink_muted: rgb(0x7d786f).into(),
-            ink_faint: rgb(0x45423c).into(),
+            readable_muted: rgb(0xc0b9ae).into(),
+            decorative_faint: rgb(0x45423c).into(),
             accent: rgb(0x6aa1f0).into(),
             accent_wash: rgba(0x6aa1f040).into(),
             on_accent: rgb(0x14130f).into(),
