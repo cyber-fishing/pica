@@ -132,12 +132,12 @@ fn file_row(
             Icon::ChevronRight
         };
         icon.element()
-            .size(theme.shell.icon_size)
+            .size(theme.shell.inline_icon_size)
             .color(theme.text_muted)
     });
     let leading = div()
         .flex_none()
-        .w(px(theme.shell.icon_size))
+        .w(px(theme.shell.inline_icon_size))
         .children(disclosure);
     let icon = match (row.entry.kind, row.expanded) {
         (EntryKind::Directory, true) => Icon::FolderOpen,

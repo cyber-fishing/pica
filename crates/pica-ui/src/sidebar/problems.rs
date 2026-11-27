@@ -476,6 +476,7 @@ impl Render for ProblemsPanel {
                     crate::i18n::tr("problems.expand_details")
                 },
             )
+            .inline_icon()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_row(index, cx);
             }));

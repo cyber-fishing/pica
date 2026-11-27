@@ -296,7 +296,8 @@ impl WorkbenchView {
                 _ => bar.item(icon, label),
             };
         }
-        bar.footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
+        bar.footer_item(Icon::TextSearch, crate::i18n::tr("menu.go_to_file"))
+            .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
             .on_select(move |index, window, cx| {
                 let _ = owner.update(cx, |this, cx| match index {
                     0..=4 => {
@@ -308,7 +309,8 @@ impl WorkbenchView {
                             this.show_panel(panel, window, cx);
                         }
                     }
-                    5 => this.open_settings(window, cx),
+                    5 => this.show_quick_open(window, cx),
+                    6 => this.open_settings(window, cx),
                     _ => {}
                 });
             })
