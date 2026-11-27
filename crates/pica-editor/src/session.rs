@@ -53,6 +53,11 @@ pub struct DocumentChange {
     pub new_blocks: Range<usize>,
 }
 
+/// Identifies a selection set that follows the text through every change
+/// (see [`DocumentSession::track`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TrackId(u64);
+
 /// One open document: text, history, syntax tree and its panes.
 #[derive(Debug)]
 pub struct DocumentSession {
@@ -61,6 +66,8 @@ pub struct DocumentSession {
     metadata: BufferMetadata,
     panes: BTreeMap<PaneId, PaneState>,
     next_pane: u64,
+    tracked: BTreeMap<TrackId, SelectionSet>,
+    next_track: u64,
     estimator: HeightEstimator,
 }
 
@@ -75,6 +82,8 @@ impl DocumentSession {
             metadata,
             panes: BTreeMap::new(),
             next_pane: 0,
+            tracked: BTreeMap::new(),
+            next_track: 0,
             estimator: HeightEstimator::default(),
         }
     }
@@ -165,7 +174,32 @@ impl DocumentSession {
         let change = self.commit(None, &transaction, None, Timestamp::from_millis(0))?;
         self.metadata = metadata;
         self.history.mark_saved();
+        // A whole-text replacement leaves nothing meaningful to follow.
+        self.tracked.clear();
         Ok(change)
+    }
+
+    /// Starts following `selections` through every commit (by any pane or
+    /// tool), undo and redo, so asynchronous work can later insert at the
+    /// place the user meant even if the text moved meanwhile. A whole-text
+    /// replacement ([`Self::replace_from_disk`]) drops every tracked set.
+    pub fn track(&mut self, selections: SelectionSet) -> TrackId {
+        let id = TrackId(self.next_track);
+        self.next_track += 1;
+        self.tracked.insert(id, selections);
+        id
+    }
+
+    /// The current position of a tracked selection set, or `None` once it was
+    /// untracked or dropped.
+    #[must_use]
+    pub fn tracked(&self, id: TrackId) -> Option<&SelectionSet> {
+        self.tracked.get(&id)
+    }
+
+    /// Stops following a selection set.
+    pub fn untrack(&mut self, id: TrackId) {
+        self.tracked.remove(&id);
     }
 
     /// Returns `true` when there is something to undo.
@@ -389,6 +423,9 @@ impl DocumentSession {
         self.syntax = reparsed;
         let fresh = self.estimate(new_blocks.clone());
         let text = self.history.text();
+        for selections in self.tracked.values_mut() {
+            *selections = mapping.selections(selections).clip(text);
+        }
         for (id, pane) in &mut self.panes {
             pane.heights
                 .splice(old_blocks.clone(), fresh.iter().copied());

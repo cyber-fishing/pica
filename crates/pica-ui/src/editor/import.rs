@@ -1,24 +1,38 @@
-//! Importing images and inserting references to them: pasted bytes, picked
-//! or dropped files, and the links of other dropped files. The work runs off
-//! the UI thread and ends in one revision-pinned transaction, so one import
-//! is one Undo step.
+//! Importing media (images, audio, video) and inserting references to it:
+//! pasted bytes, picked or dropped files, and the links of other dropped
+//! files. The work runs off the UI thread, reports progress for large files,
+//! can be cancelled, and ends in one revision-pinned transaction, so one
+//! import is one Undo step.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::Context;
-use pica_buffer::{Revision, SelectionSet};
-use pica_editor::commands;
-use pica_workspace::{AssetStore, WorkspacePath};
+use pica_workspace::{AssetError, AssetStore, ImportHooks, WorkspacePath};
 
-use super::EditorView;
+use super::import_job::{ImportCancel, ImportJob};
+use super::{EditorEvent, EditorView};
+use crate::i18n;
 use crate::settings::SettingsManager;
+
+/// How often the UI thread looks at a running import's progress.
+const PROGRESS_POLL: Duration = Duration::from_millis(300);
+/// Files smaller than this finish too quickly to be worth a progress notice.
+const PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The import work: a store (or why there is none), the document and the
+/// cancellation/progress hooks of this job.
+pub(super) type ImportWork = Box<
+    dyn FnOnce(Result<&AssetStore, String>, &WorkspacePath, ImportHooks<'_>) -> ImportBatch + Send,
+>;
 
 /// What an import produced: Markdown to insert and one message per image
 /// that could not be imported. Failures never cancel the Markdown.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct ImportBatch {
-    markdown: String,
-    failures: Vec<String>,
+    pub(super) markdown: String,
+    pub(super) failures: Vec<String>,
 }
 
 impl ImportBatch {
@@ -44,6 +58,7 @@ fn import_batch(
     document: &WorkspacePath,
     sources: &[PathBuf],
     links: Vec<String>,
+    hooks: ImportHooks<'_>,
 ) -> ImportBatch {
     let mut parts = links;
     let mut failures = Vec::new();
@@ -51,16 +66,17 @@ fn import_batch(
         let name = source
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let imported = match &store {
-            Ok(store) => store
-                .import_file(document, source)
-                .map(|asset| asset.markdown)
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.clone()),
+        let store = match &store {
+            Ok(store) => store,
+            Err(error) => {
+                failures.push(format!("Cannot import {name}: {error}"));
+                continue;
+            }
         };
-        match imported {
-            Ok(markdown) => parts.push(markdown),
-            Err(error) => failures.push(format!("Cannot import image {name}: {error}")),
+        match store.import_file_with(document, source, hooks) {
+            Ok(asset) => parts.push(asset.markdown),
+            Err(AssetError::Cancelled) => break,
+            Err(error) => failures.push(format!("Cannot import {name}: {error}")),
         }
     }
     ImportBatch {
@@ -70,14 +86,14 @@ fn import_batch(
 }
 
 impl EditorView {
-    /// Imports image files chosen in a picker or dropped onto the editor. All
+    /// Imports media files (images, audio, video) chosen in a picker or dropped onto the editor. All
     /// files are validated and stored off the UI thread, then their references
     /// are inserted by one revision-pinned transaction and one Undo step.
-    pub fn import_image_files(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn import_media_files(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.import_files(sources, Vec::new(), cx);
     }
 
-    /// Like [`Self::import_image_files`], inserting the ready-made Markdown
+    /// Like [`Self::import_media_files`], inserting the ready-made Markdown
     /// `links` of other dropped files in the same transaction. The links go
     /// in even when an image fails or the asset store is unavailable.
     pub(super) fn import_files(
@@ -90,26 +106,21 @@ impl EditorView {
             return;
         }
         self.spawn_asset_import(
-            move |store, document| import_batch(store, document, &sources, links),
+            Box::new(move |store, document, hooks| {
+                import_batch(store, document, &sources, links, hooks)
+            }),
             cx,
         );
     }
 
-    pub(super) fn spawn_asset_import(
-        &mut self,
-        work: impl FnOnce(Result<&AssetStore, String>, &WorkspacePath) -> ImportBatch + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn spawn_asset_import(&mut self, work: ImportWork, cx: &mut Context<Self>) {
         let selections = self.selections(cx);
         let directory = SettingsManager::global(cx).map_or_else(
             || "assets".to_owned(),
             |manager| manager.read(cx).settings().files.asset_directory.clone(),
         );
-        let (store, path, revision) = {
+        let (store, path) = {
             let model = self.model.read(cx);
-            let Some(document) = model.document(self.doc) else {
-                return;
-            };
             let Some(path) = model.session().document_path(self.doc).cloned() else {
                 return;
             };
@@ -117,77 +128,94 @@ impl EditorView {
                 .session()
                 .asset_store(&directory)
                 .map_err(|error| error.to_string());
-            (store, path, document.revision())
+            (store, path)
         };
+        let doc = self.doc;
+        let Some(track) = self.model.update(cx, |model, _| {
+            model.configure_document(doc, |document| document.track(selections))
+        }) else {
+            return;
+        };
+        let job = Arc::new(ImportJob::default());
+        self.imports.push(job.clone());
+        let worker = job.clone();
+        let task_job = job.clone();
         cx.spawn(async move |this, cx| {
+            let job = task_job;
             let batch = cx
                 .background_executor()
-                .spawn(async move { work(store.as_ref().map_err(Clone::clone), &path) })
+                .spawn(async move {
+                    let progress = |done, total| worker.record(done, total);
+                    let hooks = ImportHooks {
+                        cancel: Some(worker.cancel_flag()),
+                        progress: Some(&progress),
+                    };
+                    work(store.as_ref().map_err(Clone::clone), &path, hooks)
+                })
                 .await;
+            job.finish();
             this.update(cx, |this, cx| {
-                this.finish_import(batch, revision, selections, cx);
+                this.imports.retain(|running| !Arc::ptr_eq(running, &job));
+                let cancelled = job.was_cancelled();
+                this.finish_import(batch, track, cancelled, cx);
             })
             .ok();
         })
         .detach();
+        self.watch_import_progress(job, cx);
     }
 
-    /// Reports every failure, then inserts whatever was imported.
-    fn finish_import(
-        &mut self,
-        batch: ImportBatch,
-        revision: Revision,
-        selections: SelectionSet,
-        cx: &mut Context<Self>,
-    ) {
-        for message in batch.failures {
-            self.fail(message, cx);
-        }
-        if !batch.markdown.is_empty() {
-            self.finish_image_paste(Ok(batch.markdown), revision, selections, cx);
+    /// Cancels every running import of this view. The file being copied is
+    /// discarded; files that were already stored stay, and their embeds are
+    /// still inserted.
+    pub fn cancel_imports(&mut self) {
+        for job in &self.imports {
+            job.cancel();
         }
     }
 
-    pub(super) fn finish_image_paste(
-        &mut self,
-        result: Result<String, pica_workspace::AssetError>,
-        revision: Revision,
-        selections: SelectionSet,
-        cx: &mut Context<Self>,
-    ) {
-        let markdown = match result {
-            Ok(markdown) => markdown,
-            Err(error) => {
-                self.fail(format!("Cannot import image: {error}"), cx);
-                return;
-            }
-        };
-        let transaction = {
-            let Some(document) = self.model.read(cx).document(self.doc) else {
-                return;
-            };
-            if document.revision() != revision {
-                self.fail(
-                    "The image was saved, but the document changed before it could be inserted. Try again.".to_owned(),
-                    cx,
+    /// Tells the user how far a large import is, until it finishes.
+    fn watch_import_progress(&self, job: Arc<ImportJob>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut last_percent = None;
+            while !job.is_finished() {
+                cx.background_executor().timer(PROGRESS_POLL).await;
+                let Some(percent) = job.percent_of_at_least(PROGRESS_MIN_BYTES) else {
+                    continue;
+                };
+                if last_percent == Some(percent) {
+                    continue;
+                }
+                if last_percent.is_none()
+                    && this
+                        .update(cx, |_, cx| {
+                            cx.emit(EditorEvent::ImportStarted {
+                                cancel: ImportCancel::new(job.clone()),
+                            });
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                last_percent = Some(percent);
+                let message = i18n::text(
+                    "editor.importing",
+                    &[("percent".to_owned(), percent.to_string())],
+                    "Importing media…",
                 );
-                return;
+                if this
+                    .update(cx, |_, cx| {
+                        cx.emit(EditorEvent::Notice {
+                            message: message.to_string(),
+                        });
+                    })
+                    .is_err()
+                {
+                    return;
+                }
             }
-            let Some(pane) = document.pane(self.pane) else {
-                return;
-            };
-            commands::paste_at(document, pane, &selections, &markdown)
-        };
-        let Some(transaction) = transaction else {
-            self.fail(
-                "The image could not be inserted at the captured selection.".to_owned(),
-                cx,
-            );
-            return;
-        };
-        if let Err(error) = self.commit_inner(&transaction, Some(revision), cx) {
-            self.fail(format!("Image insertion failed: {error}"), cx);
-        }
+        })
+        .detach();
     }
 }
 
@@ -229,6 +257,7 @@ mod tests {
             &document,
             &[bad, good],
             vec!["[a.pdf](a.pdf)".to_owned()],
+            ImportHooks::default(),
         );
         assert!(
             batch
@@ -247,15 +276,50 @@ mod tests {
     fn links_survive_an_unavailable_asset_store() {
         let (_dir, _session, document) = workspace();
         let links = vec!["[a.pdf](a.pdf)".to_owned()];
-        let batch = import_batch(Err("no store".to_owned()), &document, &[], links.clone());
+        let batch = import_batch(
+            Err("no store".to_owned()),
+            &document,
+            &[],
+            links.clone(),
+            ImportHooks::default(),
+        );
         assert_eq!(batch, ImportBatch::inserted("[a.pdf](a.pdf)".to_owned()));
         let batch = import_batch(
             Err("no store".to_owned()),
             &document,
             &[PathBuf::from("/x/图.png")],
             links,
+            ImportHooks::default(),
         );
         assert_eq!(batch.markdown, "[a.pdf](a.pdf)");
-        assert_eq!(batch.failures, ["Cannot import image 图.png: no store"]);
+        assert_eq!(batch.failures, ["Cannot import 图.png: no store"]);
+    }
+
+    #[test]
+    fn a_cancel_after_a_file_was_stored_still_inserts_that_file() {
+        let (_dir, session, document) = workspace();
+        let sources = tempfile::tempdir().expect("sources");
+        let first = sources.path().join("第一 🙂.png");
+        let second = sources.path().join("第二.png");
+        std::fs::write(&first, png()).expect("first");
+        std::fs::write(&second, png()).expect("second");
+        let store = session.asset_store("assets").expect("store");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        // The user cancels while the second file is being copied: the first
+        // is already stored and keeps its embed, the second is discarded.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let progress = |_: u64, _: u64| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let hooks = ImportHooks {
+            cancel: Some(&cancel),
+            progress: Some(&progress),
+        };
+        let batch = import_batch(Ok(&store), &document, &[first, second], Vec::new(), hooks);
+        assert!(batch.markdown.starts_with("![](assets/pica-"), "{batch:?}");
+        assert_eq!(batch.markdown.matches("![](").count(), 1, "{batch:?}");
+        assert!(batch.failures.is_empty());
     }
 }

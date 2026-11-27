@@ -19,7 +19,7 @@ use gpui::{
 use pica_buffer::{BufferOffset, Selection};
 use pica_editor::ProjectionPolicy;
 use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel, bind_keys};
-use pica_workspace::{DocumentId, StoredAsset, WorkspaceConfig, WorkspaceSession};
+use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 /// Navigation keystrokes differ between macOS and the other platforms (#37).
 const DOC_START: &str = if cfg!(target_os = "macos") {
@@ -626,42 +626,64 @@ fn invalid_clipboard_image_reports_an_error_without_editing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn stale_image_completion_never_overwrites_a_later_edit(cx: &mut TestAppContext) {
+fn an_import_finishing_after_edits_lands_at_the_followed_caret(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "你好🙂\r\n\r\nend");
+    let events = events(&fx, cx);
+    cx.simulate_keystrokes("right right");
+    let track = fx
+        .view
+        .update(cx, |view, cx| view.track_selection_for_test(cx))
+        .expect("tracked");
+    cx.simulate_input("前");
+    assert_eq!(text(&fx, cx), "你好前🙂\r\n\r\nend");
+    fx.view.update(cx, |view, cx| {
+        view.complete_import_for_test("![](assets/a.png)", track, cx);
+    });
+    let result = text(&fx, cx);
+    let embed = result.find("![](assets/a.png)").expect("embed inserted");
+    assert!(embed >= "你好前".len(), "after the typed text: {result:?}");
+    assert!(
+        result.contains("🙂") && result.contains("end"),
+        "{result:?}"
+    );
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, EditorEvent::OperationFailed { .. })),
+        "{:?}",
+        events.borrow()
+    );
+    // One Undo step removes only the embed.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), "你好前🙂\r\n\r\nend");
+}
+
+#[gpui::test]
+fn an_import_whose_document_was_replaced_is_refused_with_a_message(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "before");
     let events = events(&fx, cx);
-    let selections = fx.view.read_with(cx, |view, cx| view.selections(cx));
-    let (revision, path) = fx.model.read_with(cx, |model, _| {
-        let document = model.document(fx.doc).expect("document");
-        (
-            document.revision(),
-            model
-                .session()
-                .document_path(fx.doc)
-                .cloned()
-                .expect("path"),
-        )
+    let track = fx
+        .view
+        .update(cx, |view, cx| view.track_selection_for_test(cx))
+        .expect("tracked");
+    fx.model.update(cx, |model, cx| {
+        model.update_document(fx.doc, cx, |document| {
+            document
+                .replace_from_disk(
+                    pica_buffer::Rope::from("other"),
+                    pica_buffer::BufferMetadata::default(),
+                )
+                .expect("reload");
+        });
     });
-    cx.simulate_input("!");
-    assert_eq!(text(&fx, cx), "!before");
     fx.view.update(cx, |view, cx| {
-        view.complete_image_paste_for_test(
-            Ok(StoredAsset {
-                path,
-                destination: "assets/stale.png".to_owned(),
-                markdown: "![](assets/stale.png)".to_owned(),
-                width: 1,
-                height: 1,
-                reused: false,
-            }),
-            revision,
-            selections,
-            cx,
-        );
+        view.complete_import_for_test("![](assets/a.png)", track, cx);
     });
-    assert_eq!(text(&fx, cx), "!before");
+    assert_eq!(text(&fx, cx), "other");
     assert!(events.borrow().iter().any(|event| matches!(
         event,
-        EditorEvent::OperationFailed { message } if message.contains("document changed")
+        EditorEvent::OperationFailed { message } if message.contains("replaced")
     )));
 }
 

@@ -1,0 +1,309 @@
+//! Rewriting the `Image` nodes of a Pandoc AST to files a writer can use.
+//!
+//! `![alt](target)` is an `Image` node; what its target really is (image,
+//! audio, video, missing, outside the allowed root) is decided here, during
+//! resource materialisation. Two stores put the files somewhere:
+//!
+//! - [`Store::Temporary`]: task-private copies that disappear with the task,
+//!   for single-file output;
+//! - [`Store::Portable`]: content-named files in the output's `assets/`
+//!   directory, for the portable directory strategy (see [`crate::portable`]).
+//!
+//! Nothing here parses Markdown: only the AST is rewritten.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use pica_media::{MAX_IMAGE_BYTES, MediaKind};
+use serde_json::{Map, Value, json};
+
+use crate::ast::image::percent_decode;
+use crate::error::ExportError;
+use crate::media;
+use crate::portable::PortableStore;
+
+pub(crate) const GENERATED_PREFIX: &str = ".pica-generated/";
+
+/// What the target writer does with local files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Embedding {
+    /// Source-oriented output: images keep their original paths and nothing is
+    /// copied; audio and video become links.
+    LinksOnly,
+    /// Compiled output without media elements: images are copied into the
+    /// task directory; audio and video become links.
+    Copies,
+    /// HTML-family output: images are copied, audio and video are copied and
+    /// referenced from `<audio>` / `<video>` elements.
+    Elements,
+}
+
+enum Store {
+    Temporary {
+        asset_root: PathBuf,
+        next: usize,
+        copied: HashMap<PathBuf, String>,
+    },
+    Portable(PortableStore),
+}
+
+pub(crate) struct Materializer {
+    /// The document's directory, canonical: relative targets start here.
+    base: PathBuf,
+    /// Targets must resolve inside this directory, canonical.
+    root: PathBuf,
+    /// The directory holding generated (Mermaid) files.
+    generated: PathBuf,
+    store: Store,
+    embedding: Embedding,
+    /// Local targets that could not be exported, as written.
+    skipped: Vec<String>,
+}
+
+fn canonical_directory(path: &Path, what: &str) -> Result<PathBuf, ExportError> {
+    let real = path
+        .canonicalize()
+        .map_err(|error| ExportError::io(format!("resolving the {what}"), error))?;
+    if !real.is_dir() {
+        return Err(ExportError::invalid_argument(format!(
+            "the {what} is not a directory"
+        )));
+    }
+    Ok(real)
+}
+
+impl Materializer {
+    /// Task-private copies under `asset_root`; targets stay inside
+    /// `document_dir`.
+    pub(crate) fn temporary(
+        document_dir: &Path,
+        asset_root: &Path,
+        embedding: Embedding,
+    ) -> Result<Self, ExportError> {
+        let base = canonical_directory(document_dir, "document directory")?;
+        Ok(Self {
+            root: base.clone(),
+            base,
+            generated: asset_root.to_path_buf(),
+            store: Store::Temporary {
+                asset_root: asset_root.to_path_buf(),
+                next: 0,
+                copied: HashMap::new(),
+            },
+            embedding,
+            skipped: Vec::new(),
+        })
+    }
+
+    /// Content-named files in `store`; targets stay inside `root`, which must
+    /// contain `document_dir`. Audio and video become elements when
+    /// `elements`, links otherwise.
+    pub(crate) fn portable(
+        document_dir: &Path,
+        root: &Path,
+        generated: &Path,
+        store: PortableStore,
+        elements: bool,
+    ) -> Result<Self, ExportError> {
+        let base = canonical_directory(document_dir, "document directory")?;
+        let root = canonical_directory(root, "workspace root")?;
+        if !base.starts_with(&root) {
+            return Err(ExportError::invalid_argument(
+                "the document is not inside the workspace root",
+            ));
+        }
+        Ok(Self {
+            base,
+            root,
+            generated: generated.to_path_buf(),
+            store: Store::Portable(store),
+            embedding: if elements {
+                Embedding::Elements
+            } else {
+                Embedding::Copies
+            },
+            skipped: Vec::new(),
+        })
+    }
+
+    /// Local targets that were left out, as written in the document.
+    pub(crate) fn skipped(&self) -> &[String] {
+        &self.skipped
+    }
+
+    /// How many distinct files the portable store wrote.
+    pub(crate) fn assets_written(&self) -> usize {
+        match &self.store {
+            Store::Portable(store) => store.written(),
+            Store::Temporary { copied, .. } => copied.len(),
+        }
+    }
+
+    /// The canonical file a destination names, when it is a regular file
+    /// inside the root.
+    fn resolve(&self, url: &str) -> Option<PathBuf> {
+        let raw_path = url.split(['?', '#']).next().unwrap_or_default();
+        if raw_path.is_empty() {
+            return None;
+        }
+        let real = self
+            .base
+            .join(percent_decode(raw_path))
+            .canonicalize()
+            .ok()?;
+        (real.starts_with(&self.root) && real.is_file()).then_some(real)
+    }
+
+    /// Puts `real` where the writer can reach it and returns the path to
+    /// write into the output, or `None` when it exceeds its budget.
+    fn place(
+        &mut self,
+        real: PathBuf,
+        kind: Option<MediaKind>,
+        stem: &str,
+    ) -> Result<Option<String>, ExportError> {
+        match &mut self.store {
+            Store::Portable(store) => store.place(&real, kind),
+            Store::Temporary {
+                asset_root,
+                next,
+                copied,
+            } => {
+                if let Some(existing) = copied.get(&real) {
+                    return Ok(Some(existing.clone()));
+                }
+                let metadata = std::fs::metadata(&real)
+                    .map_err(|error| ExportError::io("inspecting a local image", error))?;
+                if metadata.len() > MAX_IMAGE_BYTES {
+                    return Ok(None);
+                }
+                let bytes = std::fs::read(&real)
+                    .map_err(|error| ExportError::io("reading a local image", error))?;
+                if bytes.len() as u64 > MAX_IMAGE_BYTES {
+                    return Ok(None);
+                }
+                let name = format!(
+                    "{GENERATED_PREFIX}{stem}-{next}.{}",
+                    crate::portable::safe_extension(&real)
+                );
+                *next += 1;
+                std::fs::write(asset_root.join(&name), bytes)
+                    .map_err(|error| ExportError::io("materializing a local image", error))?;
+                copied.insert(real, name.clone());
+                Ok(Some(name))
+            }
+        }
+    }
+
+    /// Places a generated file that is not an `Image` target (a stylesheet).
+    pub(crate) fn place_asset(&mut self, real: &Path) -> Result<Option<String>, ExportError> {
+        self.place(real.to_path_buf(), None, "asset")
+    }
+
+    fn is_portable(&self) -> bool {
+        matches!(self.store, Store::Portable(_))
+    }
+}
+
+pub(crate) fn rewrite_images(
+    value: &mut Value,
+    images: &mut Materializer,
+) -> Result<(), ExportError> {
+    match value {
+        Value::Object(map) => {
+            if map.get("t").and_then(Value::as_str) == Some("Image") {
+                *value = lower_image(map, images)?;
+                return Ok(());
+            }
+            for child in map.values_mut() {
+                rewrite_images(child, images)?;
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                rewrite_images(child, images)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The node one `Image` becomes, by what its target really contains.
+fn lower_image(
+    map: &mut Map<String, Value>,
+    images: &mut Materializer,
+) -> Result<Value, ExportError> {
+    let content = map.get("c").cloned().unwrap_or(Value::Null);
+    let url = content[2][0].as_str().unwrap_or_default().to_owned();
+    let title = content[2][1].as_str().unwrap_or_default().to_owned();
+    let unchanged = || json!({"t": "Image", "c": content});
+    let alt = content[1].clone();
+    let span = || json!({"t": "Span", "c": [["", [], []], alt]});
+    if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-")) {
+        let generated = images.generated.join(&url);
+        if generated.is_file() {
+            if !images.is_portable() {
+                return Ok(unchanged());
+            }
+            return Ok(
+                match images.place(generated, Some(MediaKind::Image), "mermaid")? {
+                    Some(placed) => relinked(content, placed),
+                    None => span(),
+                },
+            );
+        }
+    }
+    let real = images.resolve(&url);
+    let kind = real.as_deref().and_then(media::probe_file);
+    if let (Some(real), Some(kind @ (MediaKind::Audio | MediaKind::Video))) = (&real, kind) {
+        let copy = images.embedding == Embedding::Elements || images.is_portable();
+        let placed = if copy {
+            images.place(real.clone(), Some(kind), "media")?
+        } else {
+            None
+        };
+        if images.is_portable() && placed.is_none() {
+            images.skipped.push(url);
+            return Ok(span());
+        }
+        let target = placed.as_deref().filter(|_| images.is_portable());
+        let embedded = placed
+            .as_deref()
+            .filter(|_| images.embedding == Embedding::Elements);
+        return Ok(media::lower(
+            kind,
+            &alt,
+            target.unwrap_or(&url),
+            &title,
+            embedded,
+        ));
+    }
+    if images.embedding == Embedding::LinksOnly {
+        return Ok(unchanged());
+    }
+    // Everything that is not audio or video is copied as it was before: the
+    // sniffer knows few image formats (TIFF, AVIF, HEIC, ICO, ... are not among
+    // them) and pandoc decides what it can place.
+    let Some(real) = real else {
+        if images.is_portable() {
+            images.skipped.push(url);
+        }
+        return Ok(span());
+    };
+    match images.place(real, kind, "image")? {
+        Some(placed) => Ok(relinked(content, placed)),
+        None => {
+            if images.is_portable() {
+                images.skipped.push(url);
+            }
+            Ok(span())
+        }
+    }
+}
+
+/// The image `content` pointing at `target`.
+fn relinked(mut content: Value, target: String) -> Value {
+    content[2][0] = Value::String(target);
+    json!({"t": "Image", "c": content})
+}

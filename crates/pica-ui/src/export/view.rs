@@ -1,8 +1,7 @@
 //! How the export panel looks.
 //!
-//! The panel is a stack of sections. Each is its own function so another
-//! export strategy (the portable directory of #102) is one more section and
-//! one more option, not a rewrite.
+//! The panel is a stack of sections; each is its own function, so one more
+//! strategy or option is one more section.
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -150,7 +149,12 @@ impl ExportPanel {
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| this.choose_output(window, cx))),
             );
-        labelled(shell, i18n::tr("export.output"), row)
+        let label = if self.is_portable() {
+            "export.output_directory"
+        } else {
+            "export.output"
+        };
+        labelled(shell, i18n::tr(label), row)
     }
 
     fn theme_section(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -187,13 +191,29 @@ impl ExportPanel {
                     .into_any_element(),
             );
         }
+        if controls.portable {
+            let this = cx.weak_entity();
+            let mut portable = div().flex().flex_col().gap(px(shell.space_xs)).child(
+                Switch::new("export-portable")
+                    .label(i18n::tr("export.portable"))
+                    .checked(self.is_portable())
+                    .on_change(move |value, _, cx| {
+                        this.update(cx, |this, cx| this.set_portable(value, cx))
+                            .ok();
+                    }),
+            );
+            if self.is_portable() {
+                portable = portable.child(muted(shell, i18n::tr("export.portable_hint")));
+            }
+            sections.push(portable.into_any_element());
+        }
         if controls.embed_resources {
             let this = cx.weak_entity();
             sections.push(
                 Switch::new("export-embed")
                     .label(i18n::tr("export.embed"))
                     .checked(self.options.effective_embed())
-                    .disabled(!self.options.effective_standalone())
+                    .disabled(!self.options.effective_standalone() || self.is_portable())
                     .on_change(move |value, _, cx| {
                         this.update(cx, |this, cx| this.set_embed_resources(value, cx))
                             .ok();
@@ -301,10 +321,11 @@ impl ExportPanel {
                 )
             }
             Run::Succeeded(report) => {
-                let mut column = div().flex().flex_col().gap(px(shell.space_xs)).child(line(
-                    shell.success,
-                    messages::success_message(report.revision.get(), &report.output),
-                ));
+                let mut column = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.space_xs))
+                    .child(line(shell.success, messages::success_message(report)));
                 if let Some(current) = self.current_revision(cx).filter(|c| *c != report.revision) {
                     column = column.child(line(
                         shell.text_muted,

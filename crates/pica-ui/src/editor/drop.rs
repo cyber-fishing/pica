@@ -1,4 +1,4 @@
-//! Files dropped from the desktop. Images go through the asset pipeline;
+//! Files dropped from the desktop. Images, audio and video go through the asset pipeline;
 //! every other file inside the workspace becomes a Markdown link. Both kinds
 //! of one drop are inserted by a single transaction.
 
@@ -10,16 +10,16 @@ use super::{EditorEvent, EditorView};
 use crate::i18n;
 
 impl EditorView {
-    /// Inserts what was dropped at the caret: images are imported, other
+    /// Inserts what was dropped at the caret: media files are imported, other
     /// files inside the workspace are linked relative to this document, and
     /// anything else is reported and skipped.
     pub(crate) fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if self.marked_range(cx).is_some() {
             return;
         }
-        let (images, others): (Vec<_>, Vec<_>) = paths
+        let (media, others): (Vec<_>, Vec<_>) = paths
             .into_iter()
-            .partition(|path| pica_workspace::is_importable_image_path(path));
+            .partition(|path| pica_workspace::is_importable_media_path(path));
         let mut links = Vec::new();
         let mut skipped = Vec::new();
         {
@@ -45,6 +45,6 @@ impl EditorView {
                 message: message.to_string(),
             });
         }
-        self.import_files(images, links, cx);
+        self.import_files(media, links, cx);
     }
 }

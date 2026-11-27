@@ -44,8 +44,8 @@ menu:
     en: "Search in Workspace…"
     zh-CN: "在工作区中搜索…"
   insert_image:
-    en: "Insert Image…"
-    zh-CN: "插入图片…"
+    en: "Insert Image or Media…"
+    zh-CN: "插入图片或音视频…"
   insert_pdf_page_link:
     en: "Insert Link to Current PDF Page"
     zh-CN: "插入当前 PDF 页链接"
@@ -156,8 +156,20 @@ menu:
 
 editor:
   insert_image_prompt:
-    en: "Choose images to import"
-    zh-CN: "选择要导入的图片"
+    en: "Choose images, audio or video to import"
+    zh-CN: "选择要导入的图片、音频或视频"
+  importing:
+    en: "Importing media… %{percent}%"
+    zh-CN: "正在导入媒体… %{percent}%"
+  importing_large:
+    en: "Copying a large file into the workspace in the background. You can keep editing."
+    zh-CN: "正在后台把大文件复制到工作区，可以继续编辑。"
+  cancel_import:
+    en: "Cancel"
+    zh-CN: "取消"
+  import_cancelled:
+    en: "Media import cancelled. Files that were already copied stay in the asset folder."
+    zh-CN: "已取消媒体导入。已复制完成的文件会保留在资源目录中。"
 
 panels:
   files:
@@ -927,11 +939,11 @@ settings:
     en: "Cannot create the live preview: %{error}"
     zh-CN: "无法创建实时预览：%{error}"
   asset_directory:
-    en: "Image asset directory"
-    zh-CN: "图片资源目录"
+    en: "Media asset folder"
+    zh-CN: "媒体资源目录"
   asset_directory_description:
-    en: "Folder, relative to the workspace root, where pasted and imported images are copied, for example assets or 图片/附件. Applies to images added after you save; images already in notes are not moved."
-    zh-CN: "粘贴、导入的图片会复制到这个目录，路径相对于工作区根目录，例如 assets 或 图片/附件。保存后对之后添加的图片生效，已在笔记中的图片不会被移动。"
+    en: "Folder, relative to the workspace root, where pasted, dropped and inserted images, audio and video are copied, for example assets or 媒体/附件. Applies to files added after you save; media already in notes is not moved, and Portable directory exports use their own assets folder."
+    zh-CN: "粘贴、拖入和插入的图片、音频、视频会复制到这个目录，路径相对于工作区根目录，例如 assets 或 媒体/附件。保存后对之后添加的文件生效，已在笔记中的媒体不会被移动；“便携目录”导出使用自己的 assets 文件夹。"
   asset_directory_placeholder:
     en: "assets"
     zh-CN: "assets"
@@ -1291,6 +1303,15 @@ export:
   standalone:
     en: "Complete document (standalone)"
     zh-CN: "完整文档（standalone）"
+  portable:
+    en: "Portable folder (document + media)"
+    zh-CN: "便携文件夹（正文 + 媒体）"
+  portable_hint:
+    en: "Writes a new folder with the document and an assets folder holding the images, audio and video it uses, so the whole folder can be moved or backed up. Nothing is overwritten."
+    zh-CN: "写出一个新文件夹，包含正文和 assets 资源目录（其中是用到的图片、音频和视频），整个文件夹可以移动或备份。不会覆盖任何已有内容。"
+  output_directory:
+    en: "Create folder"
+    zh-CN: "输出文件夹"
   embed:
     en: "Embed images and styles in the file"
     zh-CN: "把图片和样式嵌入文件"
@@ -1354,6 +1375,12 @@ export:
   done:
     en: "Exported revision %{revision} to %{path}"
     zh-CN: "已导出修订 %{revision} 到 %{path}"
+  done_portable:
+    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files)"
+    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）"
+  done_portable_skipped:
+    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files); %{skipped} missing or oversized files were left out and appear as their description text."
+    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）；%{skipped} 个缺失或过大的文件未导出，正文中只保留其说明文字。"
   done_edited_since:
     en: "The document has changed since (now revision %{current}); the file does not include those edits."
     zh-CN: "文档此后已被修改（当前为修订 %{current}），导出的文件不包含这些改动。"
@@ -1372,6 +1399,9 @@ export:
   failed_output_is_directory:
     en: "The output is a folder. Choose a file name."
     zh-CN: "输出位置是文件夹，请选择文件名。"
+  failed_output_occupied:
+    en: "That folder already exists and is not empty. Choose a new folder name; Pica never merges into an existing folder."
+    zh-CN: "该文件夹已存在且不为空。请换一个新的文件夹名；Pica 不会合并到已有文件夹。"
   failed_document_closed:
     en: "The document was closed before the export started."
     zh-CN: "导出开始前文档已被关闭。"

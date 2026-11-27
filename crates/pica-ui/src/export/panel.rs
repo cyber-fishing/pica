@@ -15,7 +15,7 @@ use super::options::{
     ExportOptions, FORMATS, FormatControls, default_output, format_from_value, format_value,
     normalize_output, retarget_output,
 };
-use super::output::{OutputCheck, inspect};
+use super::output::{OutputCheck, inspect, inspect_directory};
 use super::state::{Blocker, Check, ExportState, Failure, Run};
 use super::target::{TargetState, same_target};
 use super::tasks::Latch;
@@ -89,7 +89,7 @@ impl ExportPanel {
         );
         let mut panel = Self {
             environment,
-            output: default_output_for(&target, options.format),
+            output: default_output_for(&target, &options),
             target,
             options,
             state: ExportState::new(),
@@ -115,7 +115,7 @@ impl ExportPanel {
             return;
         }
         self.state.clear_outcome();
-        self.output = default_output_for(&target, self.options.format);
+        self.output = default_output_for(&target, &self.options);
         self.target = target;
         cx.notify();
     }
@@ -143,10 +143,37 @@ impl ExportPanel {
         if format == self.options.format {
             return;
         }
-        self.output = retarget_output(&self.output, self.options.format, format);
+        let was_portable = self.options.effective_portable();
+        let old = self.options.format;
         self.options.format = format;
+        self.output = if self.options.effective_portable() != was_portable {
+            default_output_for(&self.target, &self.options)
+        } else if was_portable {
+            self.output.clone()
+        } else {
+            retarget_output(&self.output, old, format)
+        };
         self.state.clear_outcome();
         cx.notify();
+    }
+
+    /// Chooses between one file and a portable folder with the document and
+    /// its media. The suggested output follows, since a folder and a file are
+    /// named differently.
+    pub fn set_portable(&mut self, portable: bool, cx: &mut Context<Self>) {
+        if self.options.portable == portable {
+            return;
+        }
+        self.options.portable = portable;
+        self.output = default_output_for(&self.target, &self.options);
+        self.state.clear_outcome();
+        cx.notify();
+    }
+
+    /// Whether the next export writes a portable folder.
+    #[must_use]
+    pub fn is_portable(&self) -> bool {
+        self.options.effective_portable()
     }
 
     /// The controls the current format has.
@@ -163,7 +190,11 @@ impl ExportPanel {
 
     /// Sets the output file, giving it the format's extension if it has none.
     pub fn set_output(&mut self, output: &Path, cx: &mut Context<Self>) {
-        self.output = normalize_output(output, self.options.format);
+        self.output = if self.options.effective_portable() {
+            output.to_path_buf()
+        } else {
+            normalize_output(output, self.options.format)
+        };
         self.state.clear_outcome();
         cx.notify();
     }
@@ -269,10 +300,16 @@ impl ExportPanel {
         let Ok(target) = &self.target else {
             return;
         };
-        self.output = normalize_output(&self.output, self.options.format);
-        let rejection = match inspect(&self.output, &target.source) {
+        let check = if self.options.effective_portable() {
+            inspect_directory(&self.output)
+        } else {
+            self.output = normalize_output(&self.output, self.options.format);
+            inspect(&self.output, &target.source)
+        };
+        let rejection = match check {
             OutputCheck::IsSource => Some(Failure::OutputIsSource),
             OutputCheck::IsDirectory => Some(Failure::OutputIsDirectory),
+            OutputCheck::Occupied => Some(Failure::OutputOccupied),
             OutputCheck::Replaces if !confirmed => {
                 self.confirm_replace(window, cx);
                 return;
@@ -340,9 +377,9 @@ impl ExportPanel {
     }
 }
 
-fn default_output_for(target: &TargetState, format: ExportFormat) -> PathBuf {
+fn default_output_for(target: &TargetState, options: &ExportOptions) -> PathBuf {
     match target {
-        Ok(target) => default_output(&target.directory(), &target.stem(), format),
+        Ok(target) => default_output(&target.directory(), &target.stem(), options),
         Err(_) => PathBuf::new(),
     }
 }

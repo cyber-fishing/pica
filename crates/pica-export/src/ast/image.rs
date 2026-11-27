@@ -19,7 +19,7 @@ pub(super) fn is_allowed(destination: &str, policy: ImagePolicy) -> bool {
                 && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
                 && pica_markdown::is_safe_url(destination, false)
         }
-        None => is_contained_path(destination),
+        None => is_relative_path(destination, policy == ImagePolicy::WorkspaceRelative),
     }
 }
 
@@ -33,8 +33,10 @@ fn scheme(destination: &str) -> Option<&str> {
     .then_some(scheme)
 }
 
-/// A relative path that never climbs above its starting directory.
-fn is_contained_path(destination: &str) -> bool {
+/// A relative path. Unless `may_climb`, it never climbs above its starting
+/// directory; with it, `..` is left for the resource resolver to contain
+/// against the workspace root.
+fn is_relative_path(destination: &str, may_climb: bool) -> bool {
     let mut path = destination.to_owned();
     for _ in 0..DECODE_ROUNDS {
         let decoded = percent_decode(&path);
@@ -56,6 +58,7 @@ fn is_contained_path(destination: &str) -> bool {
             "" | "." => {}
             ".." => match depth.checked_sub(1) {
                 Some(up) => depth = up,
+                None if may_climb => {}
                 None => return false,
             },
             _ => depth += 1,

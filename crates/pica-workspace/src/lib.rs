@@ -28,7 +28,10 @@ mod tree;
 mod visibility;
 mod watch;
 
-pub use asset::{AssetError, AssetStore, StoredAsset, is_importable_image_path};
+pub use asset::{
+    AssetError, AssetKind, AssetStore, ImportHooks, MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES,
+    MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, StoredAsset, is_importable_media_path,
+};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};

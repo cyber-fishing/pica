@@ -578,3 +578,95 @@ fn closing_the_panel_stops_the_export_before_pandoc_starts(cx: &mut TestAppConte
     assert_eq!(fx.pandoc.runs(), 0);
     assert!(!default_output(&fx).exists());
 }
+
+#[gpui::test]
+fn a_portable_export_writes_a_folder_with_the_media_it_uses(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    std::fs::create_dir(fx.root.join("资源 🙂")).unwrap();
+    std::fs::write(fx.root.join("资源 🙂/声音.wav"), wav()).unwrap();
+    open_note(&fx, cx);
+    edit(&fx, "\n![声音](资源%20🙂/声音.wav)\n", 1, cx);
+    let panel = open_panel(&fx, cx);
+
+    panel.update(cx, |panel, cx| panel.set_portable(true, cx));
+    let folder = fx.root.join("笔记 📝-portable");
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.output().to_path_buf()),
+        folder
+    );
+    start(&panel, cx);
+    settle(cx);
+    let Run::Succeeded(report) = run_of(&panel, cx) else {
+        panic!("the export should succeed");
+    };
+    assert!(report.portable);
+    assert_eq!(report.assets, 2, "the sound and the theme");
+    assert!(folder.join("笔记 📝.html").is_file());
+    assert_eq!(std::fs::read_dir(folder.join("assets")).unwrap().count(), 2);
+    assert!(
+        std::fs::read_to_string(folder.join("笔记 📝.html"))
+            .unwrap()
+            .contains("assets/pica-")
+    );
+}
+
+#[gpui::test]
+fn a_portable_folder_that_has_content_is_never_merged_into(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    panel.update(cx, |panel, cx| panel.set_portable(true, cx));
+    let folder = fx.root.join("笔记 📝-portable");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("keep.txt"), "mine").unwrap();
+
+    start(&panel, cx);
+    settle(cx);
+    assert!(matches!(
+        run_of(&panel, cx),
+        Run::Failed(Failure::OutputOccupied)
+    ));
+    assert!(
+        !cx.update(has_dialog),
+        "no overwrite prompt: pick a new name"
+    );
+    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("keep.txt")).unwrap(),
+        "mine"
+    );
+}
+
+#[gpui::test]
+fn the_portable_choice_exists_only_for_formats_with_a_folder_form(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    panel.update(cx, |panel, cx| panel.set_portable(true, cx));
+    assert!(panel.read_with(cx, |panel, _| panel.is_portable()));
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Docx, window, cx);
+    });
+    assert!(!panel.read_with(cx, |panel, _| panel.is_portable()));
+    assert!(!panel.read_with(cx, |panel, _| panel.controls().portable));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.output().to_path_buf()),
+        fx.root.join("笔记 📝.docx"),
+        "a single file again"
+    );
+}
+
+/// A silent 8 kHz mono WAV: real bytes, so content probing accepts it.
+fn wav() -> Vec<u8> {
+    let data = vec![0x80_u8; 64];
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16_u32.to_le_bytes());
+    out.extend([1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 1, 0, 8, 0]);
+    out.extend(b"data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}

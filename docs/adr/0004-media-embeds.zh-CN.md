@@ -87,6 +87,20 @@
 - 其余一切（包括探测器不认识的图片格式，如 TIFF、AVIF、HEIC、ICO）按原有图片路径复制，由 pandoc 决定能否放置；导出不据探测结果丢弃图片。
 - 纯 AST（`to_pandoc`）仍不做 I/O，音视频语义只在 `prepare_export` 之后出现；资源导入与便携导出见 Issue #102。
 
+#### 2.7.1 各格式的实际降级矩阵（真实 Pandoc 3.14.0，2026-11-27，macOS）
+
+由 `crates/pica-export/tests/real_pandoc.rs::mixed_media_degradation_matrix_through_real_pandoc`（`#[ignore]`，需 `PANDOC=…`）对同一份“图片 + 音频（WAV）+ 视频（MP4）”文档实测；音视频是最小合法样本，因此只证明导出结构，不证明播放。
+
+| 格式（单文件） | 图片 | 音频 / 视频 |
+| --- | --- | --- |
+| HTML（嵌入资源） | 内嵌 | `<audio controls>` / `<video controls>`，数据已内嵌为 `data:` URI |
+| Markdown | 保留原相对路径 | 降级为指向原路径的链接 `[说明](路径)` |
+| DOCX | 内嵌（`word/media/`） | 外部超链接（`TargetMode="External"`，指向原路径），文件未打包，不可播放 |
+| EPUB | 打包（`EPUB/media/`） | 文件被 Pandoc 打包（WAV 为 `.wav`，MP4 被改名为 `.mpg4`），正文是 `<audio>` / `<video>` 元素；阅读器是否播放取决于阅读器，未验证 |
+| PDF | 未验证：本机没有 PDF 引擎（Typst / XeLaTeX 等均未安装），`real_pdf_engine_accepts_ast_and_mermaid_png` 因此失败 | 按设计降级为链接，未实测 |
+
+便携目录（HTML / Markdown，同一份文档，移动到无原工作区的目录后检查）：HTML 得到 `assets/pica-<hash>.png|wav|mp4` 与带相对 `src` 的 `<audio>` / `<video>`；Markdown 得到指向 `assets/…` 的图片和普通链接；三个资源在移动后的目录里全部可解析，正文不含 `..`。
+
 ## 3. 后果
 
 - 新增两个 crate 需写入 `scripts/check-boundaries.sh` 与架构 crate 清单：`pica-media` 不得依赖 GPUI；`pica-media-avf` 仅在 macOS 目标下编译，不得依赖 GPUI 或 Markdown 解析器。

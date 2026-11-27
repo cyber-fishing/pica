@@ -13,7 +13,7 @@ use std::time::Duration;
 use pica_buffer::{Revision, Rope};
 use pica_export::{
     CancelToken, ExportError, ExportFormat, ExportJob, ExportRequest, ExportStage, ExportTheme,
-    PandocEnvironment, PandocInfo, PandocStatus, PandocVersion, PdfEngine,
+    OutputLayout, PandocEnvironment, PandocInfo, PandocStatus, PandocVersion, PdfEngine,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -170,6 +170,7 @@ fn job(source: &str, format: ExportFormat, output: PathBuf) -> ExportJob {
         embed_resources: false,
         pdf_engine: None,
         output,
+        layout: OutputLayout::SingleFile,
         timeout: TIMEOUT,
     }
 }

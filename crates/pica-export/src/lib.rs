@@ -10,8 +10,10 @@ mod ast;
 mod environment;
 mod error;
 mod job;
+mod materialize;
 mod media;
 mod pandoc;
+mod portable;
 
 pub use assets::{ExportTheme, PreparedExport, prepare_export};
 pub use ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
@@ -24,3 +26,4 @@ pub use pandoc::{
     CancelToken, ExportFormat, ExportRequest, PandocInfo, PandocLocator, PandocVersion, PdfEngine,
     fallback_dirs, probe, run_export,
 };
+pub use portable::{ASSETS_DIRECTORY, OutputLayout, ensure_free, supports_portable_directory};

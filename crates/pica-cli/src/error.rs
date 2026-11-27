@@ -95,6 +95,9 @@ fn describe_export(error: &ExportError) -> String {
             Some(code) => format!("pandoc failed with status {code}: {}", head(stderr)),
             None => format!("pandoc was terminated by a signal: {}", head(stderr)),
         },
+        ExportError::OutputExists { path } => {
+            format!("{} already exists; choose a new name", path.display())
+        }
         ExportError::Io { context, source } => format!("{context}: {source}"),
         ExportError::Mermaid { index, message } => {
             format!(
