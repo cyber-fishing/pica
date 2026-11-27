@@ -31,6 +31,17 @@ struct Fixture {
     exits: Rc<Cell<usize>>,
 }
 
+/// These tests are about unsaved work, so nothing may save it by itself
+/// (autosave has its own tests in `autosave.rs`).
+fn manual_saving_only(cx: &mut gpui::App) {
+    let manager = pica_ui::SettingsManager::ensure(cx);
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+        manager.save(settings, cx).expect("valid settings");
+    });
+}
+
 /// Installs the application the way `launch` does, with `exit` recorded.
 fn install(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
     let exits = Rc::new(Cell::new(0));
@@ -40,6 +51,7 @@ fn install(cx: &mut TestAppContext) -> Rc<Cell<usize>> {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         pica_ui::shell::install_quit(cx, move |_| counter.set(counter.get() + 1));
+        manual_saving_only(cx);
     });
     exits
 }

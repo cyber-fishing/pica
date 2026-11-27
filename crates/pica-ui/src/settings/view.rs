@@ -19,6 +19,8 @@ use crate::components::{
 use crate::i18n;
 use crate::theme::Theme;
 
+mod auto_save;
+
 /// What the settings page asks its workbench to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPanelEvent {
@@ -730,6 +732,7 @@ impl SettingsPanel {
             SettingsSection::Files => {
                 matches(i18n::tr("settings.asset_directory"))
                     || matches(i18n::tr("settings.asset_directory_description"))
+                    || self.auto_save_matches(&query)
             }
             _ => false,
         }
@@ -901,7 +904,7 @@ impl SettingsPanel {
 
     fn files_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
-        choice_row(
+        let asset_directory = choice_row(
             "asset-directory",
             i18n::tr("settings.asset_directory"),
             i18n::tr("settings.asset_directory_description"),
@@ -913,7 +916,14 @@ impl SettingsPanel {
                     field.set_text(value, window, cx);
                 });
             }),
-        )
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.shell.space_md))
+            .children(self.auto_save_rows(cx))
+            .child(asset_directory)
+            .into_any_element()
     }
 
     fn number_row(&self, field: NumericField, cx: &mut Context<Self>) -> AnyElement {

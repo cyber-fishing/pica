@@ -28,6 +28,13 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        // These tests ask about unsaved tabs; autosave has its own tests.
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            manager.save(settings, cx).expect("valid settings");
+        });
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);

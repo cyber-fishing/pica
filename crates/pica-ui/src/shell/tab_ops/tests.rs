@@ -28,6 +28,13 @@ fn fixture(
     cx.update(|cx| {
         Theme::light().install(cx);
         crate::components::init(cx);
+        // These tests ask about unsaved tabs; autosave has its own tests.
+        let manager = crate::settings::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            manager.save(settings, cx).expect("valid settings");
+        });
         crate::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);

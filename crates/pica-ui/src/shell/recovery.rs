@@ -489,6 +489,7 @@ impl WorkbenchView {
             RecoveryError::Corrupt("no workspace is open for recovery".to_owned())
         })?;
         let document = model.update(cx, |model, cx| model.restore_recovery(&store, &draft, cx))?;
+        self.autosave_skip_restored(document);
         self.open_file(&draft.path, None, window, cx)?;
         self.recovery_drafts.remove(index);
         cx.notify();

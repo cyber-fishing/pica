@@ -189,6 +189,7 @@ impl WorkbenchView {
     /// Runs after the active tab may have changed: records the arrival as a
     /// place and lets the file tree follow.
     pub(super) fn on_active_tab_changed(&mut self, cx: &mut Context<Self>) {
+        self.autosave_on_focus_move(cx);
         self.note_location(cx);
         let path = self.current_location(cx).map(|place| place.path);
         if path.is_none() || path == self.nav.followed {

@@ -54,6 +54,13 @@ fn fixture_with_lint_config<'a>(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        // These tests ask about unsaved tabs; autosave has its own tests.
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            manager.save(settings, cx).expect("valid settings");
+        });
         pica_ui::keymap::install(cx);
     });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =

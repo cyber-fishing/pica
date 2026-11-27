@@ -593,19 +593,24 @@ impl WorkbenchView {
             return;
         }
         open.active_pane = pane;
+        self.autosave_before_prompt(&[doc], cx);
         let Some(name) = self.unsaved_name(pane, doc, cx) else {
             self.close_tab_now(doc, window, cx);
             return;
         };
+        self.hold_autosave(&[doc]);
         let answer = super::tab_ops::ask_save_changes(&name, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let choice = SaveChoice::from_answer(answer.await);
-            this.update_in(cx, |this, window, cx| match choice {
-                SaveChoice::Save if this.save(doc, window, cx) => {
-                    this.close_tab_in_pane_now(pane, doc, window, cx)
+            this.update_in(cx, |this, window, cx| {
+                match choice {
+                    SaveChoice::Save if this.save(doc, window, cx) => {
+                        this.close_tab_in_pane_now(pane, doc, window, cx)
+                    }
+                    SaveChoice::Discard => this.close_tab_in_pane_now(pane, doc, window, cx),
+                    SaveChoice::Save | SaveChoice::Cancel => {}
                 }
-                SaveChoice::Discard => this.close_tab_in_pane_now(pane, doc, window, cx),
-                SaveChoice::Save | SaveChoice::Cancel => {}
+                this.release_autosave(&[doc], cx);
             })
             .ok();
         })
@@ -689,6 +694,7 @@ impl WorkbenchView {
                     .all(|(index, other)| index == pane || !other.tabs.contains(*doc))
             })
             .collect();
+        self.autosave_before_prompt(&unique, cx);
         let dirty: Vec<(DocumentId, String)> = self
             .dirty_documents(cx)
             .into_iter()
@@ -704,6 +710,7 @@ impl WorkbenchView {
             .collect::<Vec<_>>()
             .join(", ");
         let documents: Vec<DocumentId> = dirty.into_iter().map(|(doc, _)| doc).collect();
+        self.hold_autosave(&documents);
         let title = crate::i18n::tr("documents.unsaved");
         let save_all = crate::i18n::tr("documents.save_all").to_string();
         let discard = crate::i18n::tr("documents.discard").to_string();
@@ -716,19 +723,22 @@ impl WorkbenchView {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(choice) = answer.await else { return };
-            this.update_in(cx, |this, window, cx| match choice {
-                0 => {
-                    let mut saved = true;
-                    for doc in documents {
-                        saved = this.save(doc, window, cx) && saved;
+            let choice = answer.await.unwrap_or(2);
+            this.update_in(cx, |this, window, cx| {
+                match choice {
+                    0 => {
+                        let mut saved = true;
+                        for doc in &documents {
+                            saved = this.save(*doc, window, cx) && saved;
+                        }
+                        if saved {
+                            this.close_pane_now(pane, window, cx);
+                        }
                     }
-                    if saved {
-                        this.close_pane_now(pane, window, cx);
-                    }
+                    1 => this.close_pane_now(pane, window, cx),
+                    _ => {}
                 }
-                1 => this.close_pane_now(pane, window, cx),
-                _ => {}
+                this.release_autosave(&documents, cx);
             })
             .ok();
         })
@@ -879,11 +889,19 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
         then: Continuation,
     ) {
+        self.autosave_all(cx);
+        self.ask_about_dirty(window, cx, then);
+    }
+
+    /// [`WorkbenchView::guard_dirty`] for callers that already autosaved.
+    fn ask_about_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Continuation) {
         let dirty = self.dirty_documents(cx);
         if dirty.is_empty() {
             then(self, window, cx);
             return;
         }
+        let held: Vec<DocumentId> = dirty.iter().map(|(doc, _)| *doc).collect();
+        self.hold_autosave(&held);
         let names: Vec<String> = dirty.into_iter().map(|(_, name)| name).collect();
         let title = crate::i18n::tr("documents.unsaved");
         let save_all = crate::i18n::tr("documents.save_all").to_string();
@@ -897,14 +915,17 @@ impl WorkbenchView {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(choice) = answer.await else { return };
-            this.update_in(cx, |this, window, cx| match choice {
-                0 if this.save_all(window, cx) => then(this, window, cx),
-                1 => {
-                    this.discard_dirty_recovery(cx);
-                    then(this, window, cx);
+            let choice = answer.await.unwrap_or(2);
+            this.update_in(cx, |this, window, cx| {
+                this.release_autosave(&held, cx);
+                match choice {
+                    0 if this.save_all(window, cx) => then(this, window, cx),
+                    1 => {
+                        this.discard_dirty_recovery(cx);
+                        then(this, window, cx);
+                    }
+                    _ => {}
                 }
-                _ => {}
             })
             .ok();
         })
@@ -944,10 +965,11 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_session(cx);
+        self.autosave_all(cx);
         if self.closing || self.dirty_documents(cx).is_empty() {
             return true;
         }
-        self.guard_dirty(
+        self.ask_about_dirty(
             window,
             cx,
             Box::new(|this, window, _| {

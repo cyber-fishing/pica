@@ -119,6 +119,7 @@ impl WorkbenchView {
                             return Some(None);
                         }
                     };
+                    this.autosave_before_prompt(&[doc], cx);
                     let Some(name) = this.unsaved_name(pane, doc, cx) else {
                         this.close_pane_tab(pane, tab, window, cx);
                         return Some(None);
@@ -126,6 +127,7 @@ impl WorkbenchView {
                     if let Some(open) = this.open.as_mut() {
                         open.active_pane = pane;
                     }
+                    this.hold_autosave(&[doc]);
                     Some(Some((doc, ask_save_changes(&name, window, cx))))
                 }) else {
                     return;
@@ -142,6 +144,7 @@ impl WorkbenchView {
                         let Some(pane) =
                             this.open.as_ref().and_then(|open| open.pane_index(pane_id))
                         else {
+                            this.release_autosave(&[doc], cx);
                             return false;
                         };
                         let go = match choice {
@@ -152,6 +155,7 @@ impl WorkbenchView {
                         if go {
                             this.close_tab_in_pane_now(pane, doc, window, cx);
                         }
+                        this.release_autosave(&[doc], cx);
                         go
                     })
                     .unwrap_or(false);

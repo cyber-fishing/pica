@@ -935,6 +935,30 @@ settings:
   asset_directory_placeholder:
     en: "assets"
     zh-CN: "assets"
+  auto_save:
+    en: "Auto save"
+    zh-CN: "自动保存"
+  auto_save_description:
+    en: "Save edited notes by themselves. A file that changed on disk is never overwritten."
+    zh-CN: "自动保存已编辑的笔记。磁盘上已被外部修改的文件不会被覆盖。"
+  auto_save_off:
+    en: "Off"
+    zh-CN: "关闭"
+  auto_save_after_delay:
+    en: "After a delay"
+    zh-CN: "停止输入后"
+  auto_save_on_focus_change:
+    en: "On focus change"
+    zh-CN: "切换焦点时"
+  auto_save_delay:
+    en: "Auto save delay"
+    zh-CN: "自动保存延迟"
+  auto_save_delay_description:
+    en: "How long a note must be left untouched before it is saved."
+    zh-CN: "笔记停止修改多久后自动保存。"
+  auto_save_seconds:
+    en: "%{seconds} s"
+    zh-CN: "%{seconds} 秒"
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"

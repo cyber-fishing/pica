@@ -239,18 +239,46 @@ empty_section!(
     "editor",
     "Editor behaviour. New fields are validated by this section alone."
 );
+/// Shortest accepted auto-save delay, in milliseconds. It is not shorter than
+/// the undo coalescing window, so a save never splits a typing run's undo step.
+pub const AUTO_SAVE_DELAY_MIN: u32 = 1_000;
+/// Longest accepted auto-save delay, in milliseconds.
+pub const AUTO_SAVE_DELAY_MAX: u32 = 60_000;
+/// The auto-save delay used until the user picks another, in milliseconds.
+pub const AUTO_SAVE_DELAY_DEFAULT: u32 = 1_000;
+
+/// When edited documents are written to their files without a save command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSaveMode {
+    /// Only an explicit save writes a file.
+    Off,
+    /// A document is saved once it has been idle for the configured delay.
+    #[default]
+    AfterDelay,
+    /// Documents are saved when the window, the tab or the pane loses focus.
+    OnFocusChange,
+}
+
 /// File handling and imported-resource behavior.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesSettings {
     /// Workspace-relative directory used for imported images.
     pub asset_directory: String,
+    /// When edited documents are saved without a save command.
+    pub auto_save: AutoSaveMode,
+    /// How long a document must be idle before [`AutoSaveMode::AfterDelay`]
+    /// saves it, in milliseconds (1000–60000).
+    pub auto_save_delay_ms: u32,
 }
 
 impl Default for FilesSettings {
     fn default() -> Self {
         Self {
             asset_directory: "assets".to_owned(),
+            auto_save: AutoSaveMode::default(),
+            auto_save_delay_ms: AUTO_SAVE_DELAY_DEFAULT,
         }
     }
 }
@@ -259,6 +287,12 @@ impl SettingsSectionModel for FilesSettings {
     const KEY: &'static str = "files";
 
     fn validate(&self) -> Result<(), SettingsError> {
+        if !(AUTO_SAVE_DELAY_MIN..=AUTO_SAVE_DELAY_MAX).contains(&self.auto_save_delay_ms) {
+            return Err(SettingsError::InvalidValue {
+                field: "files.auto_save_delay_ms",
+                reason: "auto-save delay must be 1000–60000 milliseconds",
+            });
+        }
         let directory = &self.asset_directory;
         let invalid = |reason| {
             Err(SettingsError::InvalidValue {
@@ -441,6 +475,57 @@ mod tests {
                 "{directory}"
             );
         }
+    }
+
+    #[test]
+    fn auto_save_is_on_after_a_second_by_default() {
+        let files = FilesSettings::default();
+        assert_eq!(files.auto_save, AutoSaveMode::AfterDelay);
+        assert_eq!(files.auto_save_delay_ms, 1_000);
+    }
+
+    #[test]
+    fn auto_save_round_trips_and_old_files_keep_loading() {
+        for (name, mode) in [
+            ("off", AutoSaveMode::Off),
+            ("after_delay", AutoSaveMode::AfterDelay),
+            ("on_focus_change", AutoSaveMode::OnFocusChange),
+        ] {
+            let source = format!("[files]\nauto_save = '{name}'\nauto_save_delay_ms = 2500\n");
+            let settings = Settings::from_toml(&source).expect(name);
+            assert_eq!(settings.files.auto_save, mode);
+            assert_eq!(settings.files.auto_save_delay_ms, 2500);
+            let again = Settings::from_toml(&settings.to_toml().expect("serialize")).expect(name);
+            assert_eq!(again, settings);
+        }
+        let old = Settings::from_toml("[files]\nasset_directory = '图 1'\n").expect("old file");
+        assert_eq!(old.files.asset_directory, "图 1");
+        assert_eq!(old.files.auto_save, AutoSaveMode::AfterDelay);
+        assert_eq!(old.files.auto_save_delay_ms, 1_000);
+    }
+
+    #[test]
+    fn the_auto_save_delay_is_validated() {
+        for delay in [0, 200, 999, 60_001, u32::MAX] {
+            let mut settings = Settings::default();
+            settings.files.auto_save_delay_ms = delay;
+            assert!(
+                matches!(
+                    settings.validate(),
+                    Err(SettingsError::InvalidValue {
+                        field: "files.auto_save_delay_ms",
+                        ..
+                    })
+                ),
+                "{delay}"
+            );
+        }
+        for delay in [1_000, 1_001, 60_000] {
+            let mut settings = Settings::default();
+            settings.files.auto_save_delay_ms = delay;
+            assert!(settings.validate().is_ok(), "{delay}");
+        }
+        assert!(Settings::from_toml("[files]\nauto_save = 'sometimes'\n").is_err());
     }
 
     #[test]
