@@ -342,7 +342,10 @@ impl EditorView {
             };
             target - scroll_top
         };
-        if delta.abs() < 0.5 {
+        if delta == 0.0 || (caret.is_none() && delta.abs() < 0.5) {
+            // Estimate-only approaches keep their small dead zone, but a laid
+            // out caret must be fully visible even when fixed-point block
+            // totals leave a fraction-of-a-pixel overflow.
             return false;
         }
         let (doc, pane, viewport) = (self.doc, self.pane, metrics.viewport);

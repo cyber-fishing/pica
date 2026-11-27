@@ -296,6 +296,7 @@ bitflags! {
    - 未进视口项采用极廉价的宽度感知高度估算（基于 `content_width` 与块类型边距，**绝不调用 `shape_text`**）；进视口布局后回填精确 `Measured` 高度；
    - `scroll_y → 首个可见项` 与文档总高查询均为 **`O(log N)`**；
    - 宽度切换只在树上记录当前 `width_epoch`，`get` / `iter` 读取时把不匹配的旧 `Measured` 派生为 `Stale`，不重写整棵树；显式 `Stale` / `Estimated` 状态保持不变，新测量仍通过 `splice` 以 `O(log N)` 回填。
+   - 高度进入树时在 `Pixels` 边界量化为 **1/256 logical px** 的非负整数定点单位；`HeightSummary`、`YDim`、总高与块顶边只做整数累加，严格满足 `SumTree` 的结合律与分组无关契约。单棵树总高上限为 **2^52 logical px**。`try_from_blocks` / `try_splice` / `try_set_measured` 原子拒绝负数、NaN、Infinity 与总高溢出，失败不修改原树；既有便捷入口对同样的程序员几何错误 panic，合法输入行为不变。`ScrollAnchor` 仅在输入/输出边界转回 `Pixels`，不得重新用浮点累计内部高度。
 2. **锚点补偿（`ScrollAnchor`）**：
    - 维护当前阅读锚点 `ScrollAnchor { buffer_offset, viewport_offset_y }`（视口顶部第一条可见内容距视口顶边的像素偏移）；
    - 当任何位于锚点**上方**的项因首次实测、异步图片/公式到达或宽度变化产生高度差 `Δh` 时，同步修正 `scroll_y += Δh`，确保用户视线聚焦行在屏幕上的像素位置**纹丝不动**。

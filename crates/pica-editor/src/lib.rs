@@ -26,7 +26,10 @@ pub use display_map::{
 };
 pub use find::{FindError, FindOptions, FindState};
 pub use frontmatter::{FrontmatterError, frontmatter_metadata, frontmatter_rewrite};
-pub use height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
+pub use height::{
+    BlockHeight, HEIGHT_RESOLUTION, HeightError, HeightEstimator, HeightState, HeightSumTree,
+    MAX_TOTAL_HEIGHT,
+};
 pub use pane::{PaneId, PaneState};
 pub use pixels::Pixels;
 pub use presentation::{

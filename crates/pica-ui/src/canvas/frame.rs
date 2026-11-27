@@ -67,7 +67,17 @@ pub fn scroll_by(
     delta: f32,
     viewport: f32,
 ) -> ScrollAnchor {
-    let target = anchor.scroll_top(heights).get() + delta;
+    let current = anchor.scroll_top(heights).get();
+    let mut target = current + delta;
+    if target == current {
+        // At large document coordinates a small reveal delta can be lost to
+        // f32 rounding. Preserve its direction with one representable step.
+        if delta > 0.0 {
+            target = current.next_up();
+        } else if delta < 0.0 {
+            target = current.next_down();
+        }
+    }
     let clamped = clamp_scroll(heights, target, viewport);
     ScrollAnchor::from_scroll_top(heights, Pixels::new(clamped))
 }
@@ -171,6 +181,28 @@ mod tests {
         let heights = tree(&[100.0; 5]);
         let anchor = scroll_by(&heights, ScrollAnchor::top(), f32::NAN, 200.0);
         assert_eq!(anchor.scroll_top(&heights).get(), 0.0);
+    }
+
+    #[test]
+    fn small_nonzero_deltas_progress_at_large_coordinates() {
+        let heights = tree(&[100.0; 300]);
+        let current = 17_714.908_f32;
+        let delta = 0.000_366_210_94_f32;
+        assert_eq!(current + delta, current);
+        assert_eq!(current - delta, current);
+        let anchor = ScrollAnchor::from_scroll_top(&heights, Pixels::new(current));
+        assert!(
+            scroll_by(&heights, anchor, delta, 576.0)
+                .scroll_top(&heights)
+                .get()
+                > current
+        );
+        assert!(
+            scroll_by(&heights, anchor, -delta, 576.0)
+                .scroll_top(&heights)
+                .get()
+                < current
+        );
     }
 
     #[test]
