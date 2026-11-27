@@ -10,7 +10,7 @@ use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
 use crate::policy;
-use crate::preview::ProposalPreview;
+use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
 };
@@ -18,7 +18,7 @@ use crate::protocol::{
     self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, PARSE_ERROR, RpcError, SERVER_ERROR,
 };
 use crate::resources::{self, Resource};
-use crate::revision::RevisionLedger;
+use crate::revision::{RevisionLedger, RevisionToken};
 use crate::tools::{self, Tool};
 
 /// Whether and how agent writes take effect (docs §6.1).
@@ -269,40 +269,75 @@ impl McpServer {
         self.proposals.iter()
     }
 
-    /// Bounded previews for the local review surface. Edit previews clone only
-    /// the cheap CoW `Rope` handle and never modify or save the real document.
-    pub fn review_previews(&mut self) -> Vec<ProposalPreview> {
-        let pending: Vec<_> = self.proposals.iter().cloned().collect();
-        pending
-            .iter()
-            .map(|proposal| {
-                if let ProposalAction::Edits { path, .. } = &proposal.action
-                    && let Some(id) = self.workspace.find_open(path)
-                    && let Some(document) = self.workspace.document(id)
-                {
-                    let token = self.ledger.token(id, document.revision());
-                    let text = document.text().clone();
-                    return ProposalPreview::build(proposal, Some((&text, token)));
-                }
-                ProposalPreview::build(proposal, None)
-            })
-            .collect()
+    /// Complete lightweight manifests for the local review surface. No diff
+    /// text or queued proposal is cloned.
+    pub fn review_manifests(&mut self) -> Vec<ProposalManifest> {
+        let mut manifests = Vec::new();
+        for proposal in self.proposals.iter() {
+            let current = Self::review_current(&self.workspace, &mut self.ledger, proposal);
+            manifests.push(ProposalManifest::build(proposal, current));
+        }
+        manifests
     }
 
-    /// Applies a pending proposal exactly as `auto_apply` would. A failure
-    /// before anything changed (for example a revision conflict) leaves it
-    /// pending. Once the commit succeeded the proposal is removed, even when
-    /// saving failed: the outcome then carries `save_error` and the document
-    /// stays dirty in memory.
+    /// Builds one exact page of a selected proposal. Pages contain at most 64
+    /// hunk records and 8 KiB of combined before/after text. Cursors are opaque
+    /// and bound to the proposal's stable plan hash.
     ///
     /// # Errors
     ///
-    /// Returns [`McpError::ProposalNotFound`] or the failure of the operation.
-    pub fn accept_proposal(&mut self, id: ProposalId) -> Result<ProposalOutcome, McpError> {
+    /// Returns [`McpError::ProposalNotFound`], [`McpError::PreviewCursorMismatch`],
+    /// or [`McpError::ReviewUnavailable`] without modifying the proposal or workspace.
+    pub fn review_preview_page(
+        &mut self,
+        id: ProposalId,
+        cursor: Option<&str>,
+    ) -> Result<ProposalPreviewPage, McpError> {
         let proposal = self
             .proposals
             .get(id)
             .ok_or(McpError::ProposalNotFound(id))?;
+        let current = Self::review_current(&self.workspace, &mut self.ledger, proposal);
+        ProposalPreviewPage::build(proposal, current, cursor)
+    }
+
+    fn review_current(
+        workspace: &WorkspaceSession,
+        ledger: &mut RevisionLedger,
+        proposal: &PendingAgentProposal,
+    ) -> Option<RevisionToken> {
+        let ProposalAction::Edits { path, .. } = &proposal.action else {
+            return None;
+        };
+        let id = workspace.find_open(path)?;
+        let revision = workspace.document(id)?.revision();
+        Some(ledger.token(id, revision))
+    }
+
+    /// Applies a pending proposal exactly as `auto_apply` would, after checking
+    /// that `expected_plan_hash` is the hash the human reviewed. A mismatch is
+    /// rejected before the revision/disk/apply gate and changes nothing. A failure
+    /// before anything changed (for example a revision conflict) leaves the
+    /// proposal pending. Once the commit succeeded the proposal is removed, even
+    /// when saving failed: the outcome then carries `save_error` and the document
+    /// stays dirty in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::ProposalNotFound`], [`McpError::PlanHashMismatch`], or
+    /// the failure of the operation.
+    pub fn accept_proposal(
+        &mut self,
+        id: ProposalId,
+        expected_plan_hash: &str,
+    ) -> Result<ProposalOutcome, McpError> {
+        let proposal = self
+            .proposals
+            .get(id)
+            .ok_or(McpError::ProposalNotFound(id))?;
+        if proposal.plan_hash() != expected_plan_hash {
+            return Err(McpError::PlanHashMismatch(id));
+        }
         let mut gate = DocGate {
             workspace: &mut self.workspace,
             ledger: &mut self.ledger,

@@ -214,7 +214,7 @@ fn stale_revisions_and_write_modes_apply() {
     assert_eq!(reply.content["status"], "pending_review");
     assert_eq!(r.text("n.md"), DOC);
     let id = r.server.proposals().next().unwrap().id;
-    r.server.accept_proposal(id).unwrap();
+    r.accept(id).unwrap();
     assert!(!r.text("n.md").contains("| 你好 | x |"));
 
     let mut ro = fixture(WriteMode::ReadOnly, &[("n.md", DOC.as_bytes())]);

@@ -38,7 +38,7 @@ pub use editor::{
     DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, ImportCancel, Motion, bind_keys,
 };
 pub use findbar::{FindBar, FindBarEvent};
-pub use model::{ModelEvent, WorkspaceModel};
+pub use model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 pub use pdf::{PdfEvent, PdfView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{

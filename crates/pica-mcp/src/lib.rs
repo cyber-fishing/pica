@@ -27,7 +27,7 @@ mod views;
 
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use live::{LiveMessage, LiveSearch, RevealRequest};
-pub use preview::{PreviewHunk, PreviewStatus, ProposalPreview};
+pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, RenameUpdateOutcome,
 };

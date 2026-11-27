@@ -165,7 +165,7 @@ fn accepting_applies_exactly_like_auto_apply_and_removes_the_proposal() {
         ids
     );
 
-    let outcome = f.server.accept_proposal(proposal_ids[0]).unwrap();
+    let outcome = f.accept(proposal_ids[0]).unwrap();
     assert!(
         matches!(&outcome, ProposalOutcome::Edited { revision, save_error: None, .. } if *revision > RevisionToken::new(1))
     );
@@ -173,19 +173,19 @@ fn accepting_applies_exactly_like_auto_apply_and_removes_the_proposal() {
     assert_eq!(f.server.proposals().count(), 2);
 
     assert!(matches!(
-        f.server.accept_proposal(proposal_ids[1]).unwrap(),
+        f.accept(proposal_ids[1]).unwrap(),
         ProposalOutcome::Created { .. }
     ));
     assert_eq!(f.read("new.md"), b"hi");
 
     assert!(matches!(
-        f.server.accept_proposal(proposal_ids[2]).unwrap(),
+        f.accept(proposal_ids[2]).unwrap(),
         ProposalOutcome::Renamed { .. }
     ));
     assert_eq!(f.read("b.md"), b"Xbc");
     assert_eq!(f.server.proposals().count(), 0);
     assert_eq!(
-        f.server.accept_proposal(proposal_ids[0]).unwrap_err(),
+        f.accept(proposal_ids[0]).unwrap_err(),
         McpError::ProposalNotFound(proposal_ids[0])
     );
 }
@@ -207,7 +207,7 @@ fn accepting_after_the_document_changed_conflicts_and_keeps_the_proposal() {
         .commit(None, &typing, None, pica_buffer::Timestamp::from_millis(1))
         .unwrap();
 
-    let error = f.server.accept_proposal(id).unwrap_err();
+    let error = f.accept(id).unwrap_err();
     let McpError::Apply(failure) = error else {
         panic!("expected an apply failure")
     };
@@ -317,6 +317,6 @@ fn creating_over_an_open_document_needs_overwrite_and_its_revision() {
         }
     );
     assert_eq!(f.read("a.md"), b"abc");
-    f.server.accept_proposal(proposal.id).unwrap();
+    f.accept(proposal.id).unwrap();
     assert_eq!(f.read("a.md"), b"x");
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use pica_buffer::{Revision, TextEdit, Timestamp, Transaction, TransactionOrigin};
+use pica_buffer::{Revision, Rope, TextEdit, Timestamp, Transaction, TransactionOrigin};
 use pica_editor::SessionError;
 
 use crate::atomic::write_atomic;
@@ -14,7 +14,7 @@ use crate::session::{DocumentId, WorkspaceSession, shown};
 use crate::snapshot::WorkspaceSnapshot;
 
 /// The edits needed in one referencing document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ReferenceUpdate {
     /// Document path before the rename.
     pub path: WorkspacePath,
@@ -25,7 +25,36 @@ pub struct ReferenceUpdate {
     pub(crate) id: Option<DocumentId>,
     pub(crate) original_bytes: Option<Vec<u8>>,
     pub(crate) updated_bytes: Vec<u8>,
+    original_text: Rope,
 }
+
+impl ReferenceUpdate {
+    /// Exact immutable source text captured with the plan, for both open and
+    /// disk-only documents. Cloning the returned rope shares its storage.
+    #[must_use]
+    pub fn original_text(&self) -> &Rope {
+        &self.original_text
+    }
+}
+
+impl PartialEq for ReferenceUpdate {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.edits == other.edits
+            && self.revision == other.revision
+            && self.id == other.id
+            && self.original_bytes == other.original_bytes
+            && self.updated_bytes == other.updated_bytes
+            && self.original_text.len() == other.original_text.len()
+            && self
+                .original_text
+                .chunks()
+                .flat_map(str::bytes)
+                .eq(other.original_text.chunks().flat_map(str::bytes))
+    }
+}
+
+impl Eq for ReferenceUpdate {}
 
 /// A complete, revision-pinned reference-update plan for one rename.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +144,7 @@ impl RenameReferences {
                 id: source.id,
                 original_bytes: source.original_bytes,
                 updated_bytes,
+                original_text: source.text.clone(),
             });
             true
         });

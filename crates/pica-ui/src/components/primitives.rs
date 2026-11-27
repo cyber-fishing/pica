@@ -31,6 +31,15 @@ pub(crate) fn test_target(element: gpui::Stateful<gpui::Div>) -> impl IntoElemen
     element.test_support()
 }
 
+/// Registers a feature-owned focusable `div` and observes that exact focus
+/// binding in UI tests. Observation must wrap the element before `track_focus`.
+pub(crate) fn focused_test_target(
+    element: gpui::Stateful<gpui::Div>,
+    focus: &gpui::FocusHandle,
+) -> gpui::AnyElement {
+    element.test_support().track_focus(focus).into_any_element()
+}
+
 /// The tone of a [`CountBadge`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BadgeTone {

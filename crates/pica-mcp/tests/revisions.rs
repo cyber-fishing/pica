@@ -41,7 +41,7 @@ fn accepting_after_the_file_changed_and_the_host_closed_the_document_conflicts()
         f.server.workspace_mut().close_document(id);
     }
     let pending = f.server.proposals().next().unwrap().id;
-    let McpError::Apply(failure) = f.server.accept_proposal(pending).unwrap_err() else {
+    let McpError::Apply(failure) = f.accept(pending).unwrap_err() else {
         panic!("expected an apply failure")
     };
     assert_eq!(failure.code, ErrorCode::RevisionConflict);
@@ -63,7 +63,7 @@ fn accepting_after_an_outside_change_with_the_document_still_open_conflicts() {
     f.ok("doc_apply_edits", edit_call("a.md", revision, 0, "x"));
     std::fs::write(f.root.join("a.md"), "# Other\n\nlonger content here\n").unwrap();
     let pending = f.server.proposals().next().unwrap().id;
-    let McpError::Apply(failure) = f.server.accept_proposal(pending).unwrap_err() else {
+    let McpError::Apply(failure) = f.accept(pending).unwrap_err() else {
         panic!("expected an apply failure")
     };
     assert_eq!(failure.code, ErrorCode::RevisionConflict);
@@ -109,15 +109,15 @@ fn the_same_scenario_through_the_review_queue() {
         json!({ "from_path": "a.md", "to_path": "b.md" }),
     );
     let ids: Vec<_> = f.server.proposals().map(|p| p.id).collect();
-    f.server.accept_proposal(ids[1]).unwrap(); // the rename
+    f.accept(ids[1]).unwrap(); // the rename
     f.ok(
         "doc_create",
         json!({ "path": "a.md", "content": "# Other\n\nprecious data\n" }),
     );
     let create = f.server.proposals().last().unwrap().id;
-    f.server.accept_proposal(create).unwrap();
+    f.accept(create).unwrap();
 
-    let McpError::Apply(failure) = f.server.accept_proposal(ids[0]).unwrap_err() else {
+    let McpError::Apply(failure) = f.accept(ids[0]).unwrap_err() else {
         panic!("expected an apply failure")
     };
     assert_eq!(failure.code, ErrorCode::RevisionConflict);
@@ -170,7 +170,7 @@ fn a_commit_whose_save_fails_stands_and_the_proposal_is_consumed() {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
     let pending = f.server.proposals().next().unwrap().id;
 
-    let outcome = f.server.accept_proposal(pending).unwrap();
+    let outcome = f.accept(pending).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let ProposalOutcome::Edited {
         revision: after,
@@ -191,7 +191,7 @@ fn a_commit_whose_save_fails_stands_and_the_proposal_is_consumed() {
     );
     assert_eq!(f.revision("a.md"), after.get());
     assert_eq!(
-        f.server.accept_proposal(pending).unwrap_err(),
+        f.accept(pending).unwrap_err(),
         McpError::ProposalNotFound(pending)
     );
 }

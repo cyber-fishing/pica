@@ -52,8 +52,8 @@ pub use icon::{Icon, IconElement};
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
 pub use palette::Palette;
-pub(crate) use primitives::test_target;
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
+pub(crate) use primitives::{focused_test_target, test_target};
 pub use resizable::{
     ResizableGroup, ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
 };

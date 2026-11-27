@@ -484,6 +484,51 @@ review:
   at_byte:
     en: "%{kind} @ byte %{offset}"
     zh-CN: "%{kind} @ 字节 %{offset}"
+  client_kind:
+    en: "%{client} · %{kind}"
+    zh-CN: "%{client} · %{kind}"
+  files_edits:
+    en: "%{files} files · %{edits} edits"
+    zh-CN: "%{files} 个文件 · %{edits} 处编辑"
+  paths:
+    en: "Paths: %{paths}"
+    zh-CN: "路径：%{paths}"
+  plan_hash:
+    en: "Plan: %{hash}"
+    zh-CN: "计划哈希：%{hash}"
+  previous:
+    en: "Previous"
+    zh-CN: "上一页"
+  next:
+    en: "Next"
+    zh-CN: "下一页"
+  page:
+    en: "Page %{page}"
+    zh-CN: "第 %{page} 页"
+  incomplete:
+    en: "Review every page sequentially before accepting."
+    zh-CN: "请按顺序审阅到最后一页后再接受。"
+  stale_reason:
+    en: "This proposal is stale. Recreate it from the current revision before accepting."
+    zh-CN: "此提案已过期。请基于当前修订重新创建后再接受。"
+  edit_at_byte:
+    en: "Edit #%{edit} · %{path} @ byte %{offset}"
+    zh-CN: "编辑 #%{edit} · %{path} @ 字节 %{offset}"
+  continuation:
+    en: "Continuation of edit #%{edit}"
+    zh-CN: "编辑 #%{edit} 的续页"
+  original_chunk:
+    en: "Original bytes %{start}..%{end} · %{state}"
+    zh-CN: "原文字节 %{start}..%{end} · %{state}"
+  replacement_chunk:
+    en: "Replacement bytes %{start}..%{end} · %{state}"
+    zh-CN: "替换文字节 %{start}..%{end} · %{state}"
+  complete:
+    en: "complete"
+    zh-CN: "完整"
+  continues:
+    en: "continues on a following page"
+    zh-CN: "在后续页面继续"
 
 status:
   position:

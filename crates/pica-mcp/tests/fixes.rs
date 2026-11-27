@@ -122,7 +122,7 @@ fn modes_gate_the_quickfix() {
     assert_eq!(reply.content["status"], "pending_review");
     assert_eq!(f.text("n.md"), FENCE_DOC);
     let id = f.server.proposals().next().unwrap().id;
-    f.server.accept_proposal(id).unwrap();
+    f.accept(id).unwrap();
     assert!(diagnostics(&mut f).is_empty());
 
     let mut ro = fixture(WriteMode::ReadOnly, &[("n.md", FENCE_DOC.as_bytes())]);
@@ -202,7 +202,7 @@ fn batch_lint_fixes_support_human_review_and_report_an_empty_fix_set() {
     assert_eq!(f.text("n.md"), "title \n");
     assert_eq!(f.read("n.md"), b"title \n");
     let id = f.server.proposals().next().unwrap().id;
-    f.server.accept_proposal(id).unwrap();
+    f.accept(id).unwrap();
     assert_eq!(f.text("n.md"), "title\n");
     assert_eq!(f.undo("n.md"), "title \n");
 

@@ -134,7 +134,34 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 2. **`review_required`（推荐默认）**：Agent 提交的写入工具生成 **待审提案（`PendingAgentProposal`）**，在编辑器侧栏/行内以轻量 Diff 高亮展示，用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；
 3. **`auto_apply`**：Agent 写入直接作为原子 `Transaction`（标记 `TransactionOrigin::Agent`）生效，界面短暂提示变更行槽并支持一步 `Cmd+Z` 完整撤回整次 Agent 事务。
 
-### 6.2 严格安全护栏
+### 6.2 完整、精确且可分页的本地审阅协议
+
+`review_required` 的提案在提交时同时捕获不可变审阅基线：普通编辑保存廉价 CoW `Rope` 句柄，rename 引用计划为每篇打开或仅磁盘文档保存其原始 `Rope`；仅在 `policy::apply` 时才重新检查真实文档的 revision、磁盘 preimage、沙箱与 rename 前置条件。若提交时无法取得与 edits 精确对应的表示，工具以 `REVIEW_UNAVAILABLE` 失败且不创建提案，绝不退化为空 `before`、截断文本或从当前新文本猜测旧文本。该捕获只发生在 `review_required`；`auto_apply` 与 `read_only` 不执行捕获，也不会被审阅可用性阻塞。
+
+本地人类审阅 API（不是 MCP tool、JSON-RPC method 或 agent 可读的 MCP resource）如下：
+
+```rust
+McpServer::review_manifests(&mut self) -> Vec<ProposalManifest>
+McpServer::review_preview_page(
+    &mut self,
+    id: ProposalId,
+    cursor: Option<&str>,
+) -> Result<ProposalPreviewPage, McpError>
+McpServer::accept_proposal(
+    &mut self,
+    id: ProposalId,
+    expected_plan_hash: &str,
+) -> Result<ProposalOutcome, McpError>
+```
+
+- `ProposalManifest { id, client, kind, paths, file_count, edit_count, plan_hash, status }` 是完整轻量清单。`paths` 排序去重并包含所有受影响路径（rename 同时含 `from`、`to` 与全部引用文档）；`file_count` 按操作前文档身份计数，因此 rename 的 `from`/`to` 是同一个文件，`edit_count` 是逻辑文本替换数（create 计 1，rename 目录项本身不计文本替换）。`plan_hash` 是 64 个字符的小写十六进制 SHA-256，确定性覆盖操作类别、路径、并发基线、全部 edits、精确 before 范围与 replacement；它不依赖 proposal id、当前 revision 或分页位置，所以 stale/current 状态变化不会改变哈希。
+- `ProposalPreviewPage { manifest, hunks, next_cursor }` 只物化所选提案的一页。每页最多 **64 个 `PreviewHunk` 记录**，且所有记录的 `before.len() + after.len()` 总和最多 **8 KiB**（8192 字节，二者共用预算）。单条超长 before/after 会拆成多个 UTF-8 边界安全的 continuation 记录，不添加省略号或截断标记。每条记录带 `edit_index`、原始 `start`、相对 before/replacement 的 `before_offset`/`after_offset` 及 `before_complete`/`after_complete`；按 `edit_index` 和偏移顺序拼接所有页的 `before`、`after` 即得到逐字节精确的原始与替换文本，rename 的打开及仅磁盘引用文档完全相同。
+- `next_cursor` 是不透明字符串，内部绑定该提案的 plan hash 与流式位置。调用方只能原样回传；格式非法、位置无效或用于不同 hash 的提案时返回 `McpError::PreviewCursorMismatch`，不静默跳页。stale 只改变 `manifest.status`，捕获的 before 和 plan hash 保持不变，因此已取得的 cursor 仍可继续精确审阅。
+- Accept 必须回传所审阅 manifest 的 `expected_plan_hash`。服务器在进入 `policy::apply` 之前比较它；不匹配返回专用 `McpError::PlanHashMismatch`，提案与 workspace 均不变，即使提案同时已经 stale 也先报告哈希不匹配。匹配后仍完整保留 `expected_revision`、磁盘对账、沙箱、stale 与 post-commit/save-error 语义。
+
+审阅列表只构造 manifest，不克隆整个队列的 diff；单页除 manifest 与游标外只持有有界 hunk 元数据及最多 8 KiB 文本。普通编辑提案只增加 CoW 基线；rename 复用计划捕获的原始 `Rope` 及既有磁盘 preimage/更新字节。UI 可以逐提案、逐页审阅，不能以“响应太大”为理由隐藏第 65 项或长 replacement 的后续内容。
+
+### 6.3 严格安全护栏
 - **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；
 - **仅限本机单用户传输**：默认仅提供 `stdio`（由宿主进程直接拉起）与当前操作系统用户独占权限的本机 IPC（Unix Socket `0600` / Windows 当前用户 Named Pipe）；**禁止默认监听任何非 loopback 网络端口**；如未来提供本地 HTTP（Streamable HTTP），必须绑定 `127.0.0.1` 并强制每会话随机 Bearer Token；
 - **零隐私外泄**：`pica-mcp` 仅响应用户本地显式配置的 AI 客户端请求，Pica 自身不主动向任何第三方云端上报文档或配置。

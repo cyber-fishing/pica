@@ -1,6 +1,6 @@
 //! Pending agent proposals: write requests held for human review (docs §6.1).
 
-use pica_buffer::TextEdit;
+use pica_buffer::{Rope, TextEdit};
 use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
@@ -79,8 +79,41 @@ impl ProposalAction {
     }
 }
 
+/// Immutable data captured only for a proposal awaiting human review.
+#[derive(Clone, Debug)]
+pub(crate) struct ProposalReview {
+    /// Stable SHA-256 hash of the complete plan and its exact diff base.
+    pub(crate) plan_hash: String,
+    /// Cheap source handle for ordinary edits; rename plans carry their own.
+    pub(crate) base: ReviewBase,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ReviewBase {
+    Edits(Rope),
+    FileOperation,
+}
+
+impl PartialEq for ReviewBase {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Edits(left), Self::Edits(right)) => {
+                left.len() == right.len()
+                    && left
+                        .chunks()
+                        .flat_map(str::bytes)
+                        .eq(right.chunks().flat_map(str::bytes))
+            }
+            (Self::FileOperation, Self::FileOperation) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ReviewBase {}
+
 /// A write request waiting for the user to accept or reject it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PendingAgentProposal {
     /// The proposal's id.
     pub id: ProposalId,
@@ -88,6 +121,27 @@ pub struct PendingAgentProposal {
     pub client: String,
     /// What it would do.
     pub action: ProposalAction,
+    pub(crate) review: ProposalReview,
+}
+
+impl PartialEq for PendingAgentProposal {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.client == other.client
+            && self.action == other.action
+            && self.review.plan_hash == other.review.plan_hash
+            && self.review.base == other.review.base
+    }
+}
+
+impl Eq for PendingAgentProposal {}
+
+impl PendingAgentProposal {
+    /// The stable SHA-256 plan hash that a human acceptance must return.
+    #[must_use]
+    pub fn plan_hash(&self) -> &str {
+        &self.review.plan_hash
+    }
 }
 
 /// What an applied write did.
@@ -215,6 +269,7 @@ impl ProposalStore {
         &mut self,
         client: &str,
         action: ProposalAction,
+        review: ProposalReview,
     ) -> Result<ProposalId, ToolFailure> {
         if self.pending.len() >= self.limit {
             return Err(ToolFailure::new(
@@ -231,6 +286,7 @@ impl ProposalStore {
             id,
             client: client.to_owned(),
             action,
+            review,
         });
         Ok(id)
     }
