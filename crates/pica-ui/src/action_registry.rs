@@ -1,0 +1,742 @@
+//! Closed product-action metadata shared by menus, chrome, key bindings and
+//! the future command palette (ADR 0005).
+//!
+//! The registry does not execute arbitrary strings. Every descriptor constructs
+//! one existing GPUI action, while the owning view keeps the business logic.
+
+use gpui::{Action, App, KeyBinding, MenuItem, SharedString, Window};
+use pica_buffer::Revision;
+use pica_workspace::{DocumentId, WorkspacePath};
+
+use crate::components::Icon;
+use crate::export::Unavailable;
+use crate::i18n;
+use crate::keymap::{ExportDocument, ShortcutPlatform};
+
+/// Stable identifier of the local-document export command.
+pub const EXPORT_DOCUMENT_ID: &str = "document.export";
+
+type ActionFactory = fn() -> Box<dyn Action>;
+type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
+
+/// The platform-specific default chord and the key context that owns it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultBinding {
+    /// macOS chord, where `cmd` is the primary modifier.
+    pub mac: &'static str,
+    /// Linux and Windows chord, where `ctrl` is the primary modifier.
+    pub other: &'static str,
+    /// GPUI key context, or `None` for a workbench-global binding.
+    pub context: Option<&'static str>,
+}
+
+impl DefaultBinding {
+    fn chord(self, platform: ShortcutPlatform) -> &'static str {
+        match platform {
+            ShortcutPlatform::Mac => self.mac,
+            ShortcutPlatform::Other => self.other,
+        }
+    }
+}
+
+/// The document kind a command can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentKind {
+    /// A workspace Markdown resource.
+    Markdown,
+}
+
+/// When a command freezes the revision it operates on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionPolicy {
+    /// Opening or focusing the command UI does not capture text; starting the
+    /// background operation captures the then-current document revision.
+    BackgroundStart,
+}
+
+/// The target contract declared by a registered action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetRequirement {
+    /// Required resource kind.
+    pub document: DocumentKind,
+    /// Revision capture semantics for that resource.
+    pub revision: RevisionPolicy,
+}
+
+/// How an unavailable target is represented by an enabled command surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnavailablePolicy {
+    /// The command remains enabled where explanations are supported, and opens
+    /// its ordinary UI to explain the target instead of performing the task.
+    Explain,
+    /// The command is disabled until a suitable target is active.
+    Disable,
+}
+
+/// A product surface that can present a registered action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionSurface {
+    /// The operating-system or workbench menu, including pane overflow.
+    Menu,
+    /// A directly visible toolbar icon.
+    Toolbar,
+    /// A tab or file-tree context menu.
+    ContextMenu,
+    /// The command palette implemented by #138.
+    CommandPalette,
+}
+
+impl ActionSurface {
+    fn explains_unavailable(self) -> bool {
+        matches!(self, Self::Menu | Self::CommandPalette)
+    }
+}
+
+/// An exact target captured when resolving a command for presentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionTarget {
+    /// An open Markdown document and its revision at resolution time.
+    OpenMarkdown {
+        /// Shared workspace document identity.
+        document: DocumentId,
+        /// Current document revision; the action's policy says when work freezes it.
+        revision: Revision,
+    },
+    /// A Markdown path chosen in the file tree. The ordinary workspace open
+    /// path resolves it to [`ActionTarget::OpenMarkdown`] before dispatch.
+    WorkspaceMarkdown(WorkspacePath),
+    /// A PDF tab.
+    Pdf,
+    /// The settings tab.
+    Settings,
+    /// No open workspace document.
+    NoDocument,
+}
+
+impl ActionTarget {
+    /// The open document identity, if the resource has already been opened.
+    #[must_use]
+    pub fn document(&self) -> Option<DocumentId> {
+        match self {
+            Self::OpenMarkdown { document, .. } => Some(*document),
+            _ => None,
+        }
+    }
+
+    /// The revision captured at resolution time, if the document is open.
+    #[must_use]
+    pub fn revision(&self) -> Option<Revision> {
+        match self {
+            Self::OpenMarkdown { revision, .. } => Some(*revision),
+            _ => None,
+        }
+    }
+
+    fn is_markdown(&self) -> bool {
+        matches!(self, Self::OpenMarkdown { .. } | Self::WorkspaceMarkdown(_))
+    }
+
+    fn unavailable(&self) -> Option<Unavailable> {
+        match self {
+            Self::OpenMarkdown { .. } | Self::WorkspaceMarkdown(_) => None,
+            Self::Pdf => Some(Unavailable::Pdf),
+            Self::Settings => Some(Unavailable::Settings),
+            Self::NoDocument => Some(Unavailable::NoDocument),
+        }
+    }
+}
+
+/// Immutable metadata for one compiled-in product action.
+#[derive(Clone, Copy)]
+pub struct ActionDescriptor {
+    id: &'static str,
+    title_key: &'static str,
+    accessibility_key: &'static str,
+    icon: Icon,
+    default_binding: Option<DefaultBinding>,
+    target: TargetRequirement,
+    unavailable: UnavailablePolicy,
+    menu: bool,
+    command_palette: bool,
+    rebindable: bool,
+    action: ActionFactory,
+    binding: Option<BindingFactory>,
+}
+
+impl ActionDescriptor {
+    /// Stable ID persisted by future user-keymap configuration.
+    #[must_use]
+    pub fn id(&self) -> &'static str {
+        self.id
+    }
+
+    /// Localized title shared by menus, buttons and the command palette.
+    #[must_use]
+    pub fn title(&self) -> SharedString {
+        i18n::tr(self.title_key)
+    }
+
+    /// Localized accessible name for an icon-only presentation.
+    #[must_use]
+    pub fn accessibility_name(&self) -> SharedString {
+        i18n::tr(self.accessibility_key)
+    }
+
+    /// Chrome glyph supplied by the component facade.
+    #[must_use]
+    pub fn icon(&self) -> Icon {
+        self.icon
+    }
+
+    /// Default binding metadata, if this action has a default chord.
+    #[must_use]
+    pub fn default_binding(&self) -> Option<DefaultBinding> {
+        self.default_binding
+    }
+
+    /// Required target and revision semantics.
+    #[must_use]
+    pub fn target_requirement(&self) -> TargetRequirement {
+        self.target
+    }
+
+    /// Whether users may replace the default chord in #139.
+    #[must_use]
+    pub fn rebindable(&self) -> bool {
+        self.rebindable
+    }
+
+    /// Whether this action may appear on `surface`.
+    #[must_use]
+    pub fn allows(&self, surface: ActionSurface) -> bool {
+        match surface {
+            ActionSurface::Menu => self.menu,
+            ActionSurface::CommandPalette => self.command_palette,
+            ActionSurface::Toolbar | ActionSurface::ContextMenu => true,
+        }
+    }
+
+    fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
+        let metadata = self.default_binding?;
+        let factory = self.binding?;
+        Some(factory(metadata.chord(platform), metadata.context))
+    }
+}
+
+/// One action resolved against an exact target and presentation surface.
+#[derive(Clone)]
+pub struct ResolvedAction<'a> {
+    descriptor: &'a ActionDescriptor,
+    target: ActionTarget,
+    visible: bool,
+    enabled: bool,
+    unavailable: Option<Unavailable>,
+}
+
+impl ResolvedAction<'_> {
+    /// The immutable registered metadata.
+    #[must_use]
+    pub fn descriptor(&self) -> &ActionDescriptor {
+        self.descriptor
+    }
+
+    /// The exact resolved target, including an open document's revision.
+    #[must_use]
+    pub fn target(&self) -> &ActionTarget {
+        &self.target
+    }
+
+    /// Whether this surface should show the action for this target.
+    #[must_use]
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Whether dispatch is enabled. Export remains enabled on explanatory
+    /// surfaces so the existing panel can describe PDF/Settings/NoDocument.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Why the target is not directly operable.
+    #[must_use]
+    pub fn unavailable(&self) -> Option<Unavailable> {
+        self.unavailable
+    }
+
+    /// Localized title from the shared descriptor.
+    #[must_use]
+    pub fn title(&self) -> SharedString {
+        self.descriptor.title()
+    }
+
+    /// Localized accessible name from the shared descriptor.
+    #[must_use]
+    pub fn accessibility_name(&self) -> SharedString {
+        self.descriptor.accessibility_name()
+    }
+
+    /// Shared component-facade icon.
+    #[must_use]
+    pub fn icon(&self) -> Icon {
+        self.descriptor.icon()
+    }
+
+    /// Builds a native menu item with the resolved title and enabled state.
+    #[must_use]
+    pub fn menu_item(&self) -> Option<MenuItem> {
+        self.visible.then(|| MenuItem::Action {
+            name: self.title(),
+            action: (self.descriptor.action)(),
+            os_action: None,
+            checked: false,
+            disabled: !self.enabled,
+        })
+    }
+
+    /// Dispatches the one existing GPUI action. Disabled commands are inert.
+    pub fn execute(&self, window: &mut Window, cx: &mut App) {
+        if self.enabled {
+            window.dispatch_action((self.descriptor.action)(), cx);
+        }
+    }
+}
+
+/// A closed collection of product descriptors. Construction is infallible so
+/// static production lookup cannot panic; [`ActionRegistry::validate`] is the
+/// mechanical gate used by tests and future dynamic registration changes.
+pub struct ActionRegistry {
+    descriptors: &'static [ActionDescriptor],
+}
+
+impl ActionRegistry {
+    /// Wraps a static descriptor collection.
+    #[must_use]
+    pub const fn new(descriptors: &'static [ActionDescriptor]) -> Self {
+        Self { descriptors }
+    }
+
+    /// Every descriptor in registration order.
+    #[must_use]
+    pub fn descriptors(&self) -> &'static [ActionDescriptor] {
+        self.descriptors
+    }
+
+    /// Finds a descriptor by its stable ID.
+    #[must_use]
+    pub fn descriptor(&self, id: &str) -> Option<&'static ActionDescriptor> {
+        self.descriptors.iter().find(|action| action.id == id)
+    }
+
+    /// Resolves shared metadata and target-dependent presentation.
+    #[must_use]
+    pub fn resolve<'a>(
+        &'a self,
+        id: &str,
+        surface: ActionSurface,
+        target: &ActionTarget,
+    ) -> Option<ResolvedAction<'a>> {
+        let descriptor = self.descriptor(id)?;
+        if !descriptor.allows(surface) {
+            return None;
+        }
+        let available = match descriptor.target.document {
+            DocumentKind::Markdown => target.is_markdown(),
+        };
+        let unavailable = target.unavailable();
+        Some(ResolvedAction {
+            descriptor,
+            target: target.clone(),
+            visible: available || surface.explains_unavailable(),
+            enabled: available || descriptor.unavailable == UnavailablePolicy::Explain,
+            unavailable,
+        })
+    }
+
+    /// Visible actions available to a surface, in stable registration order.
+    #[must_use]
+    pub fn visible_actions(
+        &self,
+        surface: ActionSurface,
+        target: &ActionTarget,
+    ) -> Vec<ResolvedAction<'_>> {
+        self.descriptors
+            .iter()
+            .filter_map(|action| self.resolve(action.id, surface, target))
+            .filter(|action| action.visible)
+            .collect()
+    }
+
+    /// A native application-menu item generated from registry metadata.
+    #[must_use]
+    pub fn menu_item(&self, id: &str) -> Option<MenuItem> {
+        self.resolve(id, ActionSurface::Menu, &ActionTarget::NoDocument)?
+            .menu_item()
+    }
+
+    /// Default key bindings owned by the registry.
+    #[must_use]
+    pub fn key_bindings(&self, platform: ShortcutPlatform) -> Vec<KeyBinding> {
+        self.descriptors
+            .iter()
+            .filter_map(|action| action.key_binding(platform))
+            .collect()
+    }
+
+    /// Checks duplicate IDs and default-chord/context conflicts on both
+    /// platforms. A global chord conflicts with every other claim; two
+    /// disjoint non-global contexts may intentionally reuse one chord.
+    pub fn validate(&self) -> Result<(), Vec<RegistryError>> {
+        let mut errors = Vec::new();
+        for (index, action) in self.descriptors.iter().enumerate() {
+            if action.id.is_empty()
+                || action.title_key.is_empty()
+                || action.accessibility_key.is_empty()
+                || action.default_binding.is_some() != action.binding.is_some()
+            {
+                errors.push(RegistryError::InvalidMetadata { id: action.id });
+            }
+            for other in &self.descriptors[index + 1..] {
+                if action.id == other.id {
+                    errors.push(RegistryError::DuplicateId { id: action.id });
+                }
+                for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
+                    let (Some(left), Some(right)) = (action.default_binding, other.default_binding)
+                    else {
+                        continue;
+                    };
+                    if left.chord(platform) == right.chord(platform)
+                        && contexts_conflict(left.context, right.context)
+                    {
+                        errors.push(RegistryError::ConflictingBinding {
+                            first: action.id,
+                            second: other.id,
+                            chord: left.chord(platform),
+                            platform,
+                            first_context: left.context,
+                            second_context: right.context,
+                        });
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+fn contexts_conflict(left: Option<&str>, right: Option<&str>) -> bool {
+    left.is_none() || right.is_none() || left == right
+}
+
+/// Mechanical registry validation failures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryError {
+    /// An ID or required localization key is empty, or default-binding
+    /// metadata and its concrete GPUI binding factory disagree.
+    InvalidMetadata {
+        /// Offending action ID.
+        id: &'static str,
+    },
+    /// Two descriptors claim one stable ID.
+    DuplicateId {
+        /// Duplicated ID.
+        id: &'static str,
+    },
+    /// Two descriptors claim an ambiguous chord/context combination.
+    ConflictingBinding {
+        /// First registered action.
+        first: &'static str,
+        /// Conflicting action.
+        second: &'static str,
+        /// Platform-specific chord.
+        chord: &'static str,
+        /// Platform on which the conflict occurs.
+        platform: ShortcutPlatform,
+        /// First action's key context.
+        first_context: Option<&'static str>,
+        /// Second action's key context.
+        second_context: Option<&'static str>,
+    },
+}
+
+fn export_action() -> Box<dyn Action> {
+    Box::new(ExportDocument)
+}
+
+fn export_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, ExportDocument, context)
+}
+
+const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
+    id: EXPORT_DOCUMENT_ID,
+    title_key: "menu.export",
+    accessibility_key: "shell.export_current",
+    icon: Icon::Export,
+    default_binding: Some(DefaultBinding {
+        mac: "cmd-shift-e",
+        other: "ctrl-shift-e",
+        context: None,
+    }),
+    target: TargetRequirement {
+        document: DocumentKind::Markdown,
+        revision: RevisionPolicy::BackgroundStart,
+    },
+    unavailable: UnavailablePolicy::Explain,
+    menu: true,
+    command_palette: true,
+    rebindable: true,
+    action: export_action,
+    binding: Some(export_binding),
+};
+
+static ACTIONS: [ActionDescriptor; 1] = [EXPORT_DOCUMENT];
+static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
+
+/// The process-wide closed product registry.
+#[must_use]
+pub fn registry() -> &'static ActionRegistry {
+    &REGISTRY
+}
+
+#[cfg(test)]
+mod tests {
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+
+    use super::*;
+
+    const fn descriptor(id: &'static str, binding: Option<DefaultBinding>) -> ActionDescriptor {
+        let binding_factory = match binding {
+            Some(_) => Some(export_binding as BindingFactory),
+            None => None,
+        };
+        ActionDescriptor {
+            id,
+            default_binding: binding,
+            binding: binding_factory,
+            ..EXPORT_DOCUMENT
+        }
+    }
+
+    static DUPLICATE_IDS: [ActionDescriptor; 2] = [
+        descriptor("document.test", None),
+        descriptor("document.test", None),
+    ];
+    static GLOBAL_CONTEXT_CONFLICT: [ActionDescriptor; 2] = [
+        descriptor(
+            "document.first",
+            Some(DefaultBinding {
+                mac: "cmd-alt-e",
+                other: "ctrl-alt-e",
+                context: None,
+            }),
+        ),
+        descriptor(
+            "document.second",
+            Some(DefaultBinding {
+                mac: "cmd-alt-e",
+                other: "ctrl-alt-e",
+                context: Some("Editor"),
+            }),
+        ),
+    ];
+    static DISABLED: [ActionDescriptor; 1] = [ActionDescriptor {
+        unavailable: UnavailablePolicy::Disable,
+        ..EXPORT_DOCUMENT
+    }];
+    static MISSING_BINDING_FACTORY: [ActionDescriptor; 1] = [ActionDescriptor {
+        binding: None,
+        ..EXPORT_DOCUMENT
+    }];
+    static UNEXPECTED_BINDING_FACTORY: [ActionDescriptor; 1] = [ActionDescriptor {
+        default_binding: None,
+        ..EXPORT_DOCUMENT
+    }];
+    static DISJOINT_CONTEXTS: [ActionDescriptor; 2] = [
+        descriptor(
+            "document.first",
+            Some(DefaultBinding {
+                mac: "cmd-alt-e",
+                other: "ctrl-alt-e",
+                context: Some("Editor"),
+            }),
+        ),
+        descriptor(
+            "document.second",
+            Some(DefaultBinding {
+                mac: "cmd-alt-e",
+                other: "ctrl-alt-e",
+                context: Some("Pdf"),
+            }),
+        ),
+    ];
+
+    fn open_target() -> (tempfile::TempDir, ActionTarget) {
+        let directory = tempfile::tempdir().expect("workspace");
+        std::fs::write(directory.path().join("note.md"), "# Note\n").expect("note");
+        let mut session = WorkspaceSession::open(directory.path(), WorkspaceConfig::default())
+            .expect("open workspace");
+        let path = session.resolve("note.md").expect("resolve note");
+        let document = session.open_document(&path).expect("open note");
+        let revision = session.document(document).expect("document").revision();
+        (directory, ActionTarget::OpenMarkdown { document, revision })
+    }
+
+    #[test]
+    fn the_registered_export_metadata_is_complete_and_valid() {
+        assert_eq!(registry().validate(), Ok(()));
+        let action = registry().descriptor(EXPORT_DOCUMENT_ID).expect("export");
+        assert_eq!(action.id(), "document.export");
+        assert_eq!(action.title(), "Export…");
+        assert_eq!(action.accessibility_name(), "Export current document");
+        assert_eq!(action.icon(), Icon::Export);
+        assert!(action.allows(ActionSurface::Menu));
+        assert!(action.allows(ActionSurface::CommandPalette));
+        assert!(action.rebindable());
+        assert_eq!(action.target_requirement().document, DocumentKind::Markdown);
+        assert_eq!(
+            action.target_requirement().revision,
+            RevisionPolicy::BackgroundStart
+        );
+        assert!(registry().descriptor("unknown.action").is_none());
+    }
+
+    #[test]
+    fn menus_toolbar_and_palette_share_title_state_target_and_action() {
+        let (_directory, target) = open_target();
+        let menu = registry()
+            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &target)
+            .expect("menu export");
+        let toolbar = registry()
+            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Toolbar, &target)
+            .expect("toolbar export");
+        let palette = registry().visible_actions(ActionSurface::CommandPalette, &target);
+        assert_eq!(palette.len(), 1);
+        let palette = &palette[0];
+        for action in [&menu, &toolbar, palette] {
+            assert_eq!(action.title(), "Export…");
+            assert_eq!(action.accessibility_name(), "Export current document");
+            assert_eq!(action.icon(), Icon::Export);
+            assert!(action.visible());
+            assert!(action.enabled());
+            assert_eq!(action.target(), &target);
+            assert_eq!(action.unavailable(), None);
+            assert_eq!((action.descriptor.action)().name(), ExportDocument.name());
+        }
+        assert_eq!(target.document(), menu.target().document());
+        assert!(target.revision().is_some());
+        match menu.menu_item().expect("native export menu item") {
+            MenuItem::Action {
+                name,
+                action,
+                disabled,
+                ..
+            } => {
+                assert_eq!(name, "Export…");
+                assert!(!disabled);
+                assert_eq!(action.name(), ExportDocument.name());
+            }
+            _ => panic!("export registry produced a non-action menu item"),
+        }
+        for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
+            let bindings = registry().key_bindings(platform);
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].action().name(), ExportDocument.name());
+        }
+    }
+
+    #[test]
+    fn unavailable_targets_hide_compact_entries_but_keep_explanatory_surfaces() {
+        for (target, reason) in [
+            (ActionTarget::Pdf, Unavailable::Pdf),
+            (ActionTarget::Settings, Unavailable::Settings),
+            (ActionTarget::NoDocument, Unavailable::NoDocument),
+        ] {
+            for surface in [ActionSurface::Toolbar, ActionSurface::ContextMenu] {
+                let action = registry()
+                    .resolve(EXPORT_DOCUMENT_ID, surface, &target)
+                    .expect("registered export");
+                assert!(!action.visible());
+                assert!(action.enabled());
+                assert_eq!(action.unavailable(), Some(reason));
+            }
+            for surface in [ActionSurface::Menu, ActionSurface::CommandPalette] {
+                let action = registry()
+                    .resolve(EXPORT_DOCUMENT_ID, surface, &target)
+                    .expect("registered export");
+                assert!(action.visible());
+                assert!(action.enabled());
+                assert_eq!(action.unavailable(), Some(reason));
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_policy_retains_menu_reason_without_allowing_dispatch() {
+        let registry = ActionRegistry::new(&DISABLED);
+        let menu = registry
+            .resolve(
+                EXPORT_DOCUMENT_ID,
+                ActionSurface::Menu,
+                &ActionTarget::NoDocument,
+            )
+            .expect("disabled menu export");
+        assert!(menu.visible());
+        assert!(!menu.enabled());
+        assert_eq!(menu.unavailable(), Some(Unavailable::NoDocument));
+        assert!(matches!(
+            menu.menu_item(),
+            Some(MenuItem::Action { disabled: true, .. })
+        ));
+        let toolbar = registry
+            .resolve(
+                EXPORT_DOCUMENT_ID,
+                ActionSurface::Toolbar,
+                &ActionTarget::NoDocument,
+            )
+            .expect("disabled toolbar export");
+        assert!(!toolbar.visible());
+        assert!(!toolbar.enabled());
+    }
+
+    #[test]
+    fn binding_metadata_and_factory_must_agree() {
+        for descriptors in [&MISSING_BINDING_FACTORY, &UNEXPECTED_BINDING_FACTORY] {
+            assert_eq!(
+                ActionRegistry::new(descriptors).validate(),
+                Err(vec![RegistryError::InvalidMetadata {
+                    id: EXPORT_DOCUMENT_ID,
+                }])
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_and_global_context_chords_are_rejected() {
+        assert!(matches!(
+            ActionRegistry::new(&DUPLICATE_IDS).validate(),
+            Err(errors) if errors.contains(&RegistryError::DuplicateId { id: "document.test" })
+        ));
+        let errors = ActionRegistry::new(&GLOBAL_CONTEXT_CONFLICT)
+            .validate()
+            .expect_err("global and Editor chords conflict");
+        assert_eq!(errors.len(), 2, "one conflict on each platform: {errors:?}");
+        assert!(errors.iter().all(|error| matches!(
+            error,
+            RegistryError::ConflictingBinding {
+                first_context: None,
+                second_context: Some("Editor"),
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn disjoint_non_global_contexts_may_share_a_chord() {
+        assert_eq!(ActionRegistry::new(&DISJOINT_CONTEXTS).validate(), Ok(()));
+    }
+}

@@ -12,6 +12,7 @@
 // `crate::_rust_i18n_t`, so the invocation lives at the crate root.
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub mod action_registry;
 pub mod canvas;
 mod clipboard;
 pub mod components;

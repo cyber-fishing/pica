@@ -3,7 +3,8 @@
 use gpui::{App, WeakEntity, Window};
 
 use super::{PaneTab, WorkbenchView};
-use crate::components::{Icon, Menu};
+use crate::action_registry::{self, ActionSurface, EXPORT_DOCUMENT_ID};
+use crate::components::Menu;
 
 /// Builds the tab's context menu each time it opens, so its enabled entries
 /// reflect the strip as it is then.
@@ -28,6 +29,17 @@ pub(super) fn tab_context_menu(
                 )
             })
             .unwrap_or_default();
+        let export = owner
+            .read_with(cx, |this, cx| this.action_target_for_tab(Some(tab), cx))
+            .ok()
+            .and_then(|target| {
+                action_registry::registry().resolve(
+                    EXPORT_DOCUMENT_ID,
+                    ActionSurface::ContextMenu,
+                    &target,
+                )
+            })
+            .filter(|action| action.visible());
         let mut menu = Menu::new().item(crate::i18n::tr("tabs.close"), {
             let owner = owner.clone();
             move |window, cx| {
@@ -77,17 +89,18 @@ pub(super) fn tab_context_menu(
                     },
                 );
         }
-        if matches!(tab, PaneTab::Document(_)) {
-            let export_owner = owner.clone();
-            menu = menu.separator().item_with_icon(
-                Icon::Export,
-                crate::i18n::tr("menu.export"),
-                move |window, cx| {
+        if let Some(action) = export {
+            menu = menu.separator();
+            if action.enabled() {
+                let export_owner = owner.clone();
+                menu = menu.item_with_icon(action.icon(), action.title(), move |window, cx| {
                     let _ = export_owner.update(cx, |this, cx| {
-                        this.export_pane_tab(pane, tab, window, cx);
+                        this.export_pane_tab(pane, tab, ActionSurface::ContextMenu, window, cx);
                     });
-                },
-            );
+                });
+            } else {
+                menu = menu.disabled_item(action.title());
+            }
         }
         menu
     }

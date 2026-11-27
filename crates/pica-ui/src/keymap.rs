@@ -166,7 +166,8 @@ pub fn bindings() -> Vec<KeyBinding> {
 pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mac = platform == ShortcutPlatform::Mac;
     let p = move |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
-    let mut bindings = vec![
+    let mut bindings = crate::action_registry::registry().key_bindings(platform);
+    bindings.extend([
         KeyBinding::new(p("cmd-o", "ctrl-o"), OpenFolder, None),
         KeyBinding::new(p("cmd-shift-o", "ctrl-shift-o"), OpenFile, None),
         KeyBinding::new(p("cmd-n", "ctrl-n"), NewFile, None),
@@ -178,9 +179,6 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseSettings, Some("PicaSettings")),
         KeyBinding::new(p("cmd-s", "ctrl-s"), Save, None),
         KeyBinding::new(p("cmd-shift-s", "ctrl-shift-s"), SaveAs, None),
-        // Cmd/Ctrl+E is the editor's inline-code command. Keep that deeper
-        // binding unambiguous and use Shift+E for the global export command.
-        KeyBinding::new(p("cmd-shift-e", "ctrl-shift-e"), ExportDocument, None),
         KeyBinding::new(p("cmd-w", "ctrl-w"), CloseTab, None),
         KeyBinding::new(p("cmd-\\", "ctrl-\\"), SplitRight, None),
         KeyBinding::new(p("cmd-shift-w", "ctrl-shift-w"), ClosePane, None),
@@ -204,7 +202,7 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-shift-t", "ctrl-shift-t"), ReopenClosedTab, None),
         KeyBinding::new(p("cmd-9", "ctrl-9"), ActivateLastTab, None),
         KeyBinding::new(p("cmd-q", "ctrl-q"), Quit, None),
-    ];
+    ]);
     let tab_keys: [&'static str; 8] = if mac {
         [
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8",
@@ -281,29 +279,34 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
         recent_items.push(MenuItem::separator());
     }
     recent_items.push(MenuItem::action(tr("menu.clear_recents"), ClearRecents));
+    let mut items = vec![
+        MenuItem::action(tr("menu.new_file"), NewFile),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.go_to_file"), GoToFile),
+        MenuItem::action(tr("menu.open_file"), OpenFile),
+        MenuItem::action(tr("menu.open_folder"), OpenFolder),
+        MenuItem::submenu(Menu {
+            name: tr("menu.open_recent"),
+            disabled: false,
+            items: recent_items,
+        }),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.save"), Save),
+        MenuItem::action(tr("menu.save_as"), SaveAs),
+        MenuItem::action(tr("menu.rename_entry"), RenameEntry),
+    ];
+    items.extend(
+        crate::action_registry::registry().menu_item(crate::action_registry::EXPORT_DOCUMENT_ID),
+    );
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.close_tab"), CloseTab),
+        MenuItem::action(tr("menu.reopen_closed_tab"), ReopenClosedTab),
+    ]);
     Menu {
         name: tr("menu.file"),
         disabled: false,
-        items: vec![
-            MenuItem::action(tr("menu.new_file"), NewFile),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.go_to_file"), GoToFile),
-            MenuItem::action(tr("menu.open_file"), OpenFile),
-            MenuItem::action(tr("menu.open_folder"), OpenFolder),
-            MenuItem::submenu(Menu {
-                name: tr("menu.open_recent"),
-                disabled: false,
-                items: recent_items,
-            }),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.save"), Save),
-            MenuItem::action(tr("menu.save_as"), SaveAs),
-            MenuItem::action(tr("menu.rename_entry"), RenameEntry),
-            MenuItem::action(tr("menu.export"), ExportDocument),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.close_tab"), CloseTab),
-            MenuItem::action(tr("menu.reopen_closed_tab"), ReopenClosedTab),
-        ],
+        items,
     }
 }
 
