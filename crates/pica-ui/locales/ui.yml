@@ -576,6 +576,12 @@ shell:
   load_disk:
     en: "Load Disk"
     zh-CN: "加载磁盘版本"
+  load_disk_title:
+    en: "Load the disk version of %{name}?"
+    zh-CN: "加载 %{name} 的磁盘版本？"
+  load_disk_confirm:
+    en: "Replace the unsaved edits in every pane? A restorable recovery copy of the current edits will be kept. Save As is the non-destructive alternative."
+    zh-CN: "要替换所有窗格中未保存的编辑吗？当前编辑会保留为可恢复的崩溃草稿。另存为是非破坏性替代方案。"
   load_disk_failed:
     en: "Cannot load the disk version: %{error}"
     zh-CN: "无法加载磁盘版本：%{error}"
@@ -702,8 +708,11 @@ disk:
     en: "%{name}: cannot compare with the disk: %{error}"
     zh-CN: "%{name}：无法与磁盘比较：%{error}"
   loaded_disk:
-    en: "Loaded the disk version; the previous unsaved edits were discarded."
-    zh-CN: "已加载磁盘版本；之前未保存的编辑已丢弃。"
+    en: "Loaded the disk version."
+    zh-CN: "已加载磁盘版本。"
+  loaded_disk_preserved:
+    en: "Loaded the disk version; the previous unsaved edits were kept as a recovery draft."
+    zh-CN: "已加载磁盘版本；之前未保存的编辑已保留为恢复草稿。"
   saved_as:
     en: "Saved as %{target}."
     zh-CN: "已另存为 %{target}。"
@@ -736,6 +745,18 @@ recovery:
   cannot_discard:
     en: "Cannot discard draft: %{error}"
     zh-CN: "无法放弃草稿：%{error}"
+  discard_title:
+    en: "Discard recovery draft?"
+    zh-CN: "放弃恢复草稿？"
+  discard_confirm:
+    en: "Permanently delete the recovery draft for %{path}? This cannot be undone."
+    zh-CN: "永久删除 %{path} 的恢复草稿？此操作无法撤销。"
+  draft_metadata:
+    en: "Captured (Unix ms) %{updated} · base %{base_bytes} bytes (%{checksum}) · draft %{bytes} bytes"
+    zh-CN: "捕获时间（Unix 毫秒）%{updated} · 基础版本 %{base_bytes} 字节（%{checksum}）· 草稿 %{bytes} 字节"
+  empty_preview:
+    en: "(empty draft)"
+    zh-CN: "（空草稿）"
 
 links:
   no_heading:

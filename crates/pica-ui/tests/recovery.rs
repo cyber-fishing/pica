@@ -7,10 +7,12 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, TestAppContext};
+use gpui::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::TestWindowExt as _;
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_ui::WorkbenchView;
-use pica_workspace::RecoveryStore;
+use pica_ui::components::{CANCEL_BUTTON, CONFIRM_BUTTON};
+use pica_workspace::{DocumentId, RecoveryDraft, RecoveryStore, WorkspaceConfig, WorkspaceSession};
 
 #[gpui::test]
 fn crash_draft_restores_dirty_text_and_is_cleared_only_after_save(cx: &mut TestAppContext) {
@@ -522,4 +524,496 @@ fn save_as_removes_the_drafts_of_both_the_source_and_the_target(cx: &mut TestApp
     view.read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
         .expect("flush");
     assert_eq!(stored_paths(&store), ["目标.md"]);
+}
+
+fn document_text(
+    view: &gpui::Entity<WorkbenchView>,
+    cx: &mut VisualTestContext,
+    document: DocumentId,
+) -> String {
+    view.read_with(cx, |view, _| view.model().cloned())
+        .expect("model")
+        .read_with(cx, |model, _| {
+            let document = model.document(document).expect("document");
+            document
+                .text()
+                .slice(BufferOffset::ZERO..document.text().end())
+                .into_owned()
+        })
+}
+
+struct Conflict {
+    _directory: tempfile::TempDir,
+    workspace: std::path::PathBuf,
+    store: RecoveryStore,
+    view: gpui::Entity<WorkbenchView>,
+    document: DocumentId,
+    local: String,
+}
+
+fn conflicting<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    original: &[u8],
+) -> (Conflict, &'a mut VisualTestContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    std::fs::write(workspace.join(NAME), original).expect("document");
+    let store = RecoveryStore::new(directory.path().join("recovery"));
+    seed_drafts(&workspace, &store, &[(NAME, "旧崩溃草稿🚀\r\n")]);
+    let (view, cx) = recovering(cx, &store, &workspace);
+    let document = edit_and_draft(&view, cx, NAME, "本地未保存🙂\r\n");
+    let local = document_text(&view, cx, document);
+    (
+        Conflict {
+            _directory: directory,
+            workspace,
+            store,
+            view,
+            document,
+            local,
+        },
+        cx,
+    )
+}
+
+fn external_conflict(fx: &Conflict, cx: &mut VisualTestContext, contents: &str) {
+    std::fs::write(fx.workspace.join(NAME), contents).expect("external edit");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.refresh_from_disk(window, cx);
+    });
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.has_disk_conflict(fx.document))
+    );
+}
+
+fn load_disk_button(document: DocumentId) -> gpui::SharedString {
+    format!("load-disk-{document:?}").into()
+}
+
+fn dialog_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(pica_ui::components::has_dialog)
+}
+
+fn seed_drafts(workspace: &std::path::Path, store: &RecoveryStore, entries: &[(&str, &str)]) {
+    let mut session = WorkspaceSession::open(workspace, WorkspaceConfig::default()).expect("open");
+    for (index, (name, edit)) in entries.iter().enumerate() {
+        let path = session.resolve(name).expect("resolve");
+        let document = session.open_document(&path).expect("open document");
+        let session_document = session.document_mut(document).expect("document");
+        let end = session_document.text().end();
+        session_document
+            .commit(
+                None,
+                &Transaction::new(vec![TextEdit::insert(end, *edit)]),
+                None,
+                Timestamp::from_millis(index as u64 + 1),
+            )
+            .expect("edit");
+        let draft = RecoveryDraft::capture(&session, document, index as u64 + 1)
+            .expect("capture")
+            .expect("dirty");
+        store.save(&draft).expect("save draft");
+    }
+}
+
+struct Offered {
+    _directory: tempfile::TempDir,
+    store: RecoveryStore,
+    view: gpui::Entity<WorkbenchView>,
+}
+
+fn offered<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    name: &str,
+    original: &str,
+    edit: &str,
+) -> (Offered, &'a mut VisualTestContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let file = workspace.join(name);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("parent directories");
+    std::fs::write(file, original).expect("document");
+    let store = RecoveryStore::new(directory.path().join("recovery"));
+    seed_drafts(&workspace, &store, &[(name, edit)]);
+    let (view, cx) = recovering(cx, &store, &workspace);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.recovery_drafts().len()),
+        1
+    );
+    (
+        Offered {
+            _directory: directory,
+            store,
+            view,
+        },
+        cx,
+    )
+}
+
+#[gpui::test]
+fn load_disk_cancel_preserves_buffer_undo_panes_and_the_stored_draft(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, "\u{feff}# 原文\r\n".as_bytes());
+    fx.view.update_in(cx, |view, window, cx| {
+        view.split_right(window, cx);
+    });
+    let editors = (
+        fx.view
+            .read_with(cx, |view, _| view.editor_in_pane(0, fx.document).cloned())
+            .expect("left editor"),
+        fx.view
+            .read_with(cx, |view, _| view.editor_in_pane(1, fx.document).cloned())
+            .expect("right editor"),
+    );
+    external_conflict(&fx, cx, "外部磁盘🙂\r\n");
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    let before = model.read_with(cx, |model, _| {
+        let document = model.document(fx.document).expect("document");
+        (
+            document.revision(),
+            document.saved_revision(),
+            document.can_undo(),
+            document.can_redo(),
+        )
+    });
+    let drafts_before = fx.store.scan().expect("drafts").drafts;
+    let offered_before = fx
+        .view
+        .read_with(cx, |view, _| view.recovery_drafts().to_vec());
+
+    cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    assert!(dialog_open(cx));
+    assert_eq!(
+        cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
+        Some(true)
+    );
+    cx.update(|window, cx| window.click(CANCEL_BUTTON, cx));
+    assert!(!dialog_open(cx));
+
+    assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
+    assert_eq!(
+        model.read_with(cx, |model, _| {
+            let document = model.document(fx.document).expect("document");
+            (
+                document.revision(),
+                document.saved_revision(),
+                document.can_undo(),
+                document.can_redo(),
+            )
+        }),
+        before
+    );
+    assert!(model.read_with(cx, |model, _| {
+        model.document(fx.document).is_some_and(|d| d.is_dirty())
+    }));
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| {
+            (
+                view.editor_in_pane(0, fx.document).cloned(),
+                view.editor_in_pane(1, fx.document).cloned(),
+            )
+        }),
+        (Some(editors.0), Some(editors.1))
+    );
+    assert_eq!(fx.store.scan().expect("drafts").drafts, drafts_before);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().to_vec()),
+        offered_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk"),
+        "外部磁盘🙂\r\n"
+    );
+}
+
+#[gpui::test]
+fn load_disk_rejects_a_same_length_external_change_during_confirmation(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, ORIGINAL.as_bytes());
+    let approved = "外部🙂\r\n";
+    let changed = "外部🙃\r\n";
+    assert_eq!(approved.len(), changed.len());
+    external_conflict(&fx, cx, approved);
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    let before = model.read_with(cx, |model, _| {
+        let document = model.document(fx.document).expect("document");
+        (document.revision(), document.saved_revision())
+    });
+    let drafts_before = fx.store.scan().expect("drafts").drafts;
+    let offered_before = fx
+        .view
+        .read_with(cx, |view, _| view.recovery_drafts().to_vec());
+
+    cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    assert!(dialog_open(cx));
+    std::fs::write(fx.workspace.join(NAME), changed).expect("second external edit");
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+
+    assert!(!dialog_open(cx));
+    assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
+    assert_eq!(
+        model.read_with(cx, |model, _| {
+            let document = model.document(fx.document).expect("document");
+            (document.revision(), document.saved_revision())
+        }),
+        before
+    );
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.has_disk_conflict(fx.document))
+    );
+    assert_eq!(fx.store.scan().expect("drafts").drafts, drafts_before);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().to_vec()),
+        offered_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk"),
+        changed
+    );
+}
+
+#[gpui::test]
+fn confirmed_load_disk_preserves_a_rebased_restorable_local_copy(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, "\u{feff}# 原文\r\n".as_bytes());
+    fx.view.update_in(cx, |view, window, cx| {
+        view.split_right(window, cx);
+    });
+    let external = "外部磁盘🙂\r\n新基础\r\n";
+    external_conflict(&fx, cx, external);
+    assert!(fx.view.read_with(cx, |view, _| {
+        view.recovery_drafts().len() == 1 && view.recovery_drafts()[0].content != fx.local
+    }));
+
+    cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    cx.run_until_parked();
+    fx.view
+        .read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush preserved draft");
+
+    assert_eq!(document_text(&fx.view, cx, fx.document), external);
+    assert!(!dialog_open(cx));
+    assert!(
+        !fx.view
+            .read_with(cx, |view, _| view.has_disk_conflict(fx.document))
+    );
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().cloned())
+        .expect("model");
+    assert!(model.read_with(cx, |model, _| {
+        model.document(fx.document).is_some_and(|document| {
+            !document.is_dirty() && !document.metadata().has_bom && document.can_undo()
+        })
+    }));
+    assert!(fx.view.read_with(cx, |view, _| {
+        view.editor_in_pane(0, fx.document).is_some()
+            && view.editor_in_pane(1, fx.document).is_some()
+    }));
+    assert_eq!(fx.view.read_with(cx, |view, _| view.pane_count()), 2);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().len()),
+        1
+    );
+    let offered = fx
+        .view
+        .read_with(cx, |view, _| view.recovery_drafts()[0].clone());
+    assert_eq!(offered.content, fx.local);
+    assert!(offered.base.same_content(external.as_bytes()));
+    assert!(!offered.has_bom, "the copy follows the new disk BOM");
+    let stored = fx.store.scan().expect("stored").drafts;
+    assert_eq!(stored.len(), 1, "the identity is upserted, not duplicated");
+    assert_eq!(stored[0], offered);
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk"),
+        external
+    );
+
+    cx.update(|window, cx| window.click(("restore-recovery", 0usize), cx));
+    assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(fx.document)
+    );
+    assert_eq!(fx.view.read_with(cx, |view, _| view.pane_count()), 2);
+    assert!(model.read_with(cx, |model, _| {
+        model
+            .document(fx.document)
+            .is_some_and(|document| document.is_dirty() && document.can_undo())
+    }));
+    model.update(cx, |model, cx| {
+        model
+            .update_document(fx.document, cx, |document| {
+                document.undo(None).expect("undo restore");
+            })
+            .expect("document");
+    });
+    assert_eq!(document_text(&fx.view, cx, fx.document), external);
+    assert_eq!(
+        fx.store.scan().expect("retained until save").drafts.len(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk after restore"),
+        external
+    );
+}
+
+#[gpui::test]
+fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut TestAppContext) {
+    let name = "目录/很长的恢复草稿路径-中文🙂🚀.md";
+    let (fx, cx) = offered(cx, name, "# 基础\r\n", "第一行🙂\r\n第二行🚀\r\n第三行");
+    cx.simulate_resize(size(px(520.0), px(700.0)));
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(
+        cx.update(|window, _| window
+            .find(("recovery-path", 0usize))
+            .label()
+            .map(str::to_owned)),
+        Some(name.to_owned()),
+        "the full long path remains accessible despite visual truncation"
+    );
+    let bounds = cx.update(|window, _| window.find("recovery-drafts").bounds());
+    assert!(bounds.origin.x >= px(0.0));
+    assert!(bounds.origin.x + bounds.size.width <= px(520.0));
+
+    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    assert!(dialog_open(cx));
+    assert_eq!(
+        cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
+        Some(true)
+    );
+    cx.update(|window, cx| window.click(CANCEL_BUTTON, cx));
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().len()),
+        1
+    );
+    assert_eq!(fx.store.scan().expect("scan").drafts.len(), 1);
+
+    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().is_empty())
+    );
+    assert!(fx.store.scan().expect("scan").drafts.is_empty());
+}
+
+#[gpui::test]
+fn failed_confirmed_recovery_discard_keeps_the_offered_entry(cx: &mut TestAppContext) {
+    let (fx, cx) = offered(cx, "笔记.md", "base\r\n", "未保存🙂\r\n");
+    let recovery = fx._directory.path().join("recovery");
+    let draft_file = std::fs::read_dir(&recovery)
+        .expect("recovery directory")
+        .map(|entry| entry.expect("recovery entry").path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .expect("stored draft");
+    let backup = recovery.join("original-draft.backup");
+    std::fs::rename(&draft_file, &backup).expect("preserve original bytes");
+    std::fs::create_dir(&draft_file).expect("replace draft path with a directory");
+    std::fs::write(draft_file.join("child"), "not a draft").expect("directory contents");
+
+    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+
+    assert!(draft_file.is_dir(), "remove_file cannot remove a directory");
+    assert!(backup.exists(), "the original draft bytes are untouched");
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.recovery_drafts().len()),
+        1,
+        "a failed deletion keeps the offered entry"
+    );
+}
+
+#[gpui::test]
+fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let entries: Vec<(String, String)> = (0..10)
+        .map(|index| {
+            (
+                format!("恢复-{index:02}-中文🙂.md"),
+                format!("未保存-{index}🙂\r\n第二行\r\n第三行"),
+            )
+        })
+        .collect();
+    for (name, _) in &entries {
+        std::fs::write(workspace.join(name), format!("# 基础\r\n{name}\r\n")).expect("document");
+    }
+    let borrowed: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(name, edit)| (name.as_str(), edit.as_str()))
+        .collect();
+    let store = RecoveryStore::new(directory.path().join("recovery"));
+    seed_drafts(&workspace, &store, &borrowed);
+    let (view, cx) = recovering(cx, &store, &workspace);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.recovery_drafts().len()),
+        10
+    );
+    cx.simulate_resize(size(px(640.0), px(700.0)));
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(
+        cx.update(|window, _| window.find(("restore-recovery", 9usize)).role()),
+        Some(gpui::Role::Button),
+        "the tenth Restore exists beyond the old eight-row cutoff"
+    );
+
+    let target = ("restore-recovery", 9usize);
+    let mut reached = false;
+    for _ in 0..256 {
+        reached = cx.update(|window, cx| {
+            if window.find(target).focused() == Some(true) {
+                true
+            } else {
+                window.press("tab", cx);
+                false
+            }
+        });
+        if reached {
+            break;
+        }
+    }
+    assert!(
+        reached,
+        "Tab can focus the tenth draft's shared Restore button"
+    );
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.recovery_drafts().len()),
+        9
+    );
+    let active_name = view.read_with(cx, |view, cx| {
+        view.model().and_then(|model| {
+            let model = model.read(cx);
+            let active = view.active_document()?;
+            model
+                .session()
+                .document_path(active)
+                .map(|path| path.as_str().to_owned())
+        })
+    });
+    assert_eq!(active_name.as_deref(), Some(entries[9].0.as_str()));
+    assert!(view.read_with(cx, |view, cx| {
+        view.model().is_some_and(|model| {
+            model
+                .read(cx)
+                .document(view.active_document().expect("active"))
+                .is_some_and(|document| document.is_dirty())
+        })
+    }));
 }

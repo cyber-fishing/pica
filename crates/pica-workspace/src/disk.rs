@@ -287,6 +287,19 @@ impl WorkspaceSession {
         }
     }
 
+    /// Captures the current disk content as a recovery base for a later
+    /// confirmation. The live path is re-validated and read as a regular file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::UnknownDocument`], [`WorkspaceError::NotFound`],
+    /// [`WorkspaceError::OutsideWorkspace`], [`WorkspaceError::NotAFile`] or
+    /// [`WorkspaceError::Io`]. The document session is never changed.
+    pub fn disk_base(&self, id: DocumentId) -> Result<RecoveryBase, WorkspaceError> {
+        let (_, bytes, metadata) = self.read_disk(id)?;
+        Ok(RecoveryBase::of(&bytes, Some(&metadata)))
+    }
+
     /// Explicitly loads the current disk bytes after the user chooses to discard
     /// a dirty in-memory version. This never writes and returns the same id.
     /// All panes remain attached and receive the replacement transaction.
@@ -306,13 +319,40 @@ impl WorkspaceSession {
         &mut self,
         id: DocumentId,
     ) -> Result<DocumentId, WorkspaceError> {
-        let open = self
-            .registry
-            .get(id)
-            .ok_or(WorkspaceError::UnknownDocument(id))?;
-        let (path, canonical) = (open.path.clone(), open.canonical.clone());
-        let target = sandbox::save_target(&self.root, &canonical)?;
-        let (bytes, metadata) = read_regular(&target, &shown(&path))?;
+        self.reload_document_from_disk_inner(id, None)
+    }
+
+    /// Loads disk only if its content still matches `expected`, a base captured
+    /// with [`WorkspaceSession::disk_base`] before a confirmation was shown.
+    /// The comparison, UTF-8 decoding and replacement all use the same read
+    /// buffer, so a same-length external edit cannot slip through the check.
+    ///
+    /// On success this behaves exactly like
+    /// [`WorkspaceSession::reload_document_from_disk`]. On a content mismatch,
+    /// the existing session and its undo history remain untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::DiskChanged`] when the content differs from
+    /// `expected`, or the same errors as
+    /// [`WorkspaceSession::reload_document_from_disk`].
+    pub fn reload_document_from_disk_if_matches(
+        &mut self,
+        id: DocumentId,
+        expected: RecoveryBase,
+    ) -> Result<DocumentId, WorkspaceError> {
+        self.reload_document_from_disk_inner(id, Some(expected))
+    }
+
+    fn reload_document_from_disk_inner(
+        &mut self,
+        id: DocumentId,
+        expected: Option<RecoveryBase>,
+    ) -> Result<DocumentId, WorkspaceError> {
+        let (path, bytes, metadata) = self.read_disk(id)?;
+        if expected.is_some_and(|expected| !expected.same_content(&bytes)) {
+            return Err(WorkspaceError::DiskChanged { path: shown(&path) });
+        }
         let (text, buffer_metadata) =
             BufferMetadata::decode(&bytes).map_err(|source| WorkspaceError::Decode {
                 path: shown(&path),
@@ -333,6 +373,20 @@ impl WorkspaceSession {
         open.fingerprint = fingerprint;
         self.registry.refresh_file_id(id, identity);
         Ok(id)
+    }
+
+    fn read_disk(
+        &self,
+        id: DocumentId,
+    ) -> Result<(crate::WorkspacePath, Vec<u8>, Metadata), WorkspaceError> {
+        let open = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        let path = open.path.clone();
+        let target = sandbox::save_target(&self.root, &open.canonical)?;
+        let (bytes, metadata) = read_regular(&target, &shown(&path))?;
+        Ok((path, bytes, metadata))
     }
 
     /// Compares the file of document `id` with its fingerprint.

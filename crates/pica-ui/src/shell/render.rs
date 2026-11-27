@@ -1,14 +1,15 @@
 //! Painting of the workbench and the wiring of its actions.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
 use crate::components::{
     ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, h_resizable, resizable_panel,
+    test_target, tooltip,
 };
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
@@ -329,55 +330,43 @@ impl WorkbenchView {
                 .children(conflicts.into_iter().map(|(doc, name)| {
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(shell.gap))
-                        .child(div().flex_1().child(crate::i18n::text(
+                        .child(div().flex_1().min_w(px(180.0)).child(crate::i18n::text(
                             "shell.disk_conflict",
                             &[("name".to_owned(), name.clone())],
                             &format!("{name} changed on disk. Your unsaved edits were kept."),
                         )))
                         .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("load-disk-{doc:?}")))
-                                .px(px(shell.panel_padding))
-                                .rounded(px(theme.corner_radius))
-                                .cursor(CursorStyle::PointingHand)
-                                .bg(shell.row_active)
-                                .child(crate::i18n::tr("shell.load_disk"))
+                            Button::new(gpui::SharedString::from(format!("load-disk-{doc:?}")))
+                                .label(crate::i18n::tr("shell.load_disk"))
+                                .small()
+                                .danger()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Err(error) = this.load_disk_version(doc, window, cx) {
-                                        this.report(
-                                            crate::i18n::text(
-                                                "shell.load_disk_failed",
-                                                &[("error".to_owned(), error.to_string())],
-                                                &format!("Cannot load disk version: {error}"),
-                                            ),
-                                            cx,
-                                        );
-                                    }
+                                    this.confirm_load_disk(doc, window, cx);
                                 })),
                         )
                         .child(
-                            div()
-                                .id(gpui::SharedString::from(format!("keep-editing-{doc:?}")))
-                                .px(px(shell.panel_padding))
-                                .cursor(CursorStyle::PointingHand)
-                                .child(crate::i18n::tr("shell.keep_editing"))
+                            Button::new(gpui::SharedString::from(format!("keep-editing-{doc:?}")))
+                                .label(crate::i18n::tr("shell.keep_editing"))
+                                .small()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.keep_editing(doc, cx);
                                 })),
                         )
                         .child(
-                            div()
-                                .id(gpui::SharedString::from(format!(
-                                    "save-conflict-as-{doc:?}"
-                                )))
-                                .px(px(shell.panel_padding))
-                                .cursor(CursorStyle::PointingHand)
-                                .child(crate::i18n::tr("shell.save_as"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            Button::new(gpui::SharedString::from(format!(
+                                "save-conflict-as-{doc:?}"
+                            )))
+                            .label(crate::i18n::tr("shell.save_as"))
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.save_as(doc, window, cx);
-                                })),
+                                },
+                            )),
                         )
                 }))
                 .into_any_element(),
@@ -400,61 +389,117 @@ impl WorkbenchView {
                 .bg(shell.notice_background)
                 .text_size(px(shell.ui_font_size))
                 .child(crate::i18n::tr("shell.recovery_notice"))
-                .children(
-                    self.recovery_drafts
-                        .iter()
-                        .take(8)
-                        .enumerate()
-                        .map(|(index, draft)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(shell.gap))
-                                .child(div().flex_1().child(draft.path.to_string()))
-                                .child(
-                                    div()
-                                        .id(("restore-recovery", index))
-                                        .px(px(shell.panel_padding))
-                                        .rounded(px(theme.corner_radius))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .bg(shell.row_active)
-                                        .child(crate::i18n::tr("shell.restore"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if let Err(error) =
-                                                this.restore_recovery(index, window, cx)
-                                            {
-                                                this.report(
-                                                    crate::i18n::text(
-                                                        "recovery.cannot_restore",
-                                                        &[("error".to_owned(), error.to_string())],
-                                                        &format!("Cannot restore draft: {error}"),
-                                                    ),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id(("discard-recovery", index))
-                                        .px(px(shell.panel_padding))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .child(crate::i18n::tr("shell.discard"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Err(error) = this.discard_recovery(index, cx) {
-                                                this.report(
-                                                    crate::i18n::text(
-                                                        "recovery.cannot_discard",
-                                                        &[("error".to_owned(), error.to_string())],
-                                                        &format!("Cannot discard draft: {error}"),
-                                                    ),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                        }),
-                )
+                .child(test_target(
+                    div()
+                        .id("recovery-drafts")
+                        .max_h(px(shell.row_height * 8.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.recovery_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.gap))
+                        .children(self.recovery_drafts.iter().enumerate().map(
+                            |(index, draft)| {
+                                let path = draft.path.to_string();
+                                let metadata = crate::i18n::text(
+                                    "recovery.draft_metadata",
+                                    &[
+                                        ("updated".to_owned(), draft.updated_at_ms.to_string()),
+                                        ("base_bytes".to_owned(), draft.base.len.to_string()),
+                                        ("checksum".to_owned(), format!("{:016x}", draft.base.checksum)),
+                                        ("bytes".to_owned(), draft.content.len().to_string()),
+                                    ],
+                                    "Captured (Unix ms) {updated} · base {base_bytes} bytes \
+                                     ({checksum}) · draft {bytes} bytes",
+                                );
+                                let preview = recovery_preview(&draft.content);
+                                let preview = if preview.is_empty() {
+                                    crate::i18n::tr("recovery.empty_preview")
+                                } else {
+                                    preview.into()
+                                };
+                                div()
+                                    .id(("recovery-entry", index))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(shell.space_xs))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(shell.gap))
+                                            .child(test_target(
+                                                div()
+                                                    .id(("recovery-path", index))
+                                                    .flex_1()
+                                                    .min_w(px(160.0))
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .aria_label(path.clone())
+                                                    .tooltip(tooltip(path.clone()))
+                                                    .child(path),
+                                            ))
+                                            .child(
+                                                Button::new(("restore-recovery", index))
+                                                    .label(crate::i18n::tr("shell.restore"))
+                                                    .small()
+                                                    .primary()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            if let Err(error) = this
+                                                                .restore_recovery(index, window, cx)
+                                                            {
+                                                                this.report(
+                                                                    crate::i18n::text(
+                                                                        "recovery.cannot_restore",
+                                                                        &[(
+                                                                            "error".to_owned(),
+                                                                            error.to_string(),
+                                                                        )],
+                                                                        &format!(
+                                                                            "Cannot restore draft: {error}"
+                                                                        ),
+                                                                    ),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new(("discard-recovery", index))
+                                                    .label(crate::i18n::tr("shell.discard"))
+                                                    .small()
+                                                    .danger()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.confirm_discard_recovery(
+                                                                index, window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(shell.ui_font_size_small))
+                                            .text_color(theme.text_muted)
+                                            .child(metadata),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(shell.ui_font_size_small))
+                                            .text_color(theme.text_muted)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(preview),
+                                    )
+                            },
+                        )),
+                ))
                 .into_any_element(),
         )
     }
@@ -569,6 +614,30 @@ impl WorkbenchView {
     }
 }
 
+/// A compact, UTF-8-safe recovery excerpt: at most two logical lines and 120
+/// Unicode scalar values, never a byte slice through CJK or emoji.
+fn recovery_preview(content: &str) -> String {
+    const MAX_LINES: usize = 2;
+    const MAX_CHARS: usize = 120;
+
+    let mut lines = content.lines();
+    let mut preview = lines
+        .by_ref()
+        .take(MAX_LINES)
+        .collect::<Vec<_>>()
+        .join(" ↵ ");
+    if lines.next().is_some() {
+        preview.push_str(" ↵ …");
+    }
+    let mut chars = preview.chars();
+    let mut truncated: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        truncated.pop();
+        truncated.push('…');
+    }
+    truncated
+}
+
 fn activity_label(panel: SidebarPanel) -> gpui::SharedString {
     crate::i18n::tr(match panel {
         SidebarPanel::Files => "activity.files",
@@ -589,4 +658,19 @@ fn empty_pane(theme: &Theme) -> AnyElement {
         .text_size(px(theme.shell.ui_font_size))
         .child(crate::i18n::tr("files.open_file"))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod recovery_preview_tests {
+    #[test]
+    fn excerpts_stop_at_crlf_lines_and_unicode_boundaries() {
+        assert_eq!(
+            super::recovery_preview("第一行🙂\r\n第二行🚀\r\n第三行"),
+            "第一行🙂 ↵ 第二行🚀 ↵ …"
+        );
+        let preview = super::recovery_preview(&"界🙂".repeat(100));
+        assert_eq!(preview.chars().count(), 120);
+        assert!(preview.ends_with('…'));
+        assert!(preview.is_char_boundary(preview.len()));
+    }
 }

@@ -321,6 +321,7 @@ pub struct WorkbenchView {
     pub(crate) recovery_writer: Option<recovery::RecoveryWriter>,
     pub(crate) session: session_restore::SessionPersistence,
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
+    pub(crate) recovery_scroll: ScrollHandle,
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     pub(crate) autosave: autosave::AutoSave,
@@ -410,6 +411,7 @@ impl WorkbenchView {
             recovery_writer: None,
             session: session_restore::SessionPersistence::default(),
             recovery_drafts: Vec::new(),
+            recovery_scroll: ScrollHandle::new(),
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
@@ -544,6 +546,7 @@ impl WorkbenchView {
         self.error = None;
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
+        self.recovery_scroll = ScrollHandle::new();
         self.recovery_states.clear();
         self.autosave.reset();
         window.focus(&self.focus_handle, cx);

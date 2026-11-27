@@ -5,7 +5,9 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Window};
-use pica_workspace::{DocumentId, RecoveryDraft, RecoveryError, RecoveryStore};
+use pica_workspace::{
+    DocumentId, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryStore, WorkspacePath,
+};
 
 use super::WorkbenchView;
 
@@ -209,6 +211,72 @@ impl WorkbenchView {
     #[must_use]
     pub fn recovery_drafts(&self) -> &[RecoveryDraft] {
         &self.recovery_drafts
+    }
+
+    /// Keeps the dirty text replaced by an explicit disk reload. Rebinding the
+    /// base and BOM makes that exact local text restorable against the newly
+    /// loaded file. The newer generation also cancels the clean reload's normal
+    /// recovery write, which would otherwise remove this preserved copy.
+    pub(crate) fn preserve_rebased_recovery(
+        &mut self,
+        document: DocumentId,
+        mut draft: RecoveryDraft,
+        base: RecoveryBase,
+        has_bom: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(store) = self.recovery.clone() else {
+            return false;
+        };
+        draft.base = base;
+        draft.has_bom = has_bom;
+        draft.updated_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| {
+                u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+            });
+        let root = draft.workspace.clone();
+        let path = draft.path.clone();
+        let state = self.recovery_state(document);
+        let generation = state.latest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let write = Write {
+            store,
+            state: Some(state),
+            generation,
+            root: root.clone(),
+            path: path.clone(),
+            draft: Some(draft.clone()),
+        };
+        if let Some(writer) = &self.recovery_writer
+            && let Err(error) = writer.send(RecoveryCommand::Write(Box::new(write)))
+        {
+            // The previous stored draft was never cleared. Keep the in-memory
+            // copy offered as well, and report persistence separately from the
+            // already-successful document reload.
+            self.report(
+                crate::i18n::text(
+                    "recovery.draft_not_queued",
+                    &[("error".to_owned(), error.to_string())],
+                    &format!("Crash draft not queued: {error}"),
+                ),
+                cx,
+            );
+        }
+        if let Some(existing) = self
+            .recovery_drafts
+            .iter_mut()
+            .find(|existing| existing.workspace == root && existing.path == path)
+        {
+            *existing = draft;
+        } else {
+            self.recovery_drafts.push(draft);
+        }
+        self.recovery_drafts.sort_by(|left, right| {
+            (left.updated_at_ms, left.path.as_str())
+                .cmp(&(right.updated_at_ms, right.path.as_str()))
+        });
+        cx.notify();
+        true
     }
 
     pub(crate) fn schedule_recovery(&mut self, document: DocumentId, cx: &mut Context<Self>) {
@@ -496,8 +564,60 @@ impl WorkbenchView {
         Ok(document)
     }
 
-    /// Explicitly abandons one offered draft. This is the only recovery UI
-    /// action that deletes a draft before its document has been saved.
+    /// Asks before permanently deleting a draft. The callback resolves the
+    /// captured identity again instead of trusting a row index that may have
+    /// moved while the dialog was open.
+    pub fn confirm_discard_recovery(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.recovery_drafts.get(index).cloned() else {
+            return;
+        };
+        let workspace = draft.workspace.clone();
+        let path: WorkspacePath = draft.path.clone();
+        let this = cx.weak_entity();
+        crate::components::ConfirmDialog::new(
+            crate::i18n::tr("recovery.discard_title"),
+            crate::i18n::text(
+                "recovery.discard_confirm",
+                &[("path".to_owned(), path.to_string())],
+                &format!(
+                    "Permanently delete the recovery draft for {path}? This cannot be undone."
+                ),
+            ),
+        )
+        .confirm_label(crate::i18n::tr("shell.discard"))
+        .danger()
+        .open(window, cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                let index = this
+                    .recovery_drafts
+                    .iter()
+                    .position(|draft| draft.workspace == workspace && draft.path == path);
+                let Some(index) = index else {
+                    return;
+                };
+                if let Err(error) = this.discard_recovery(index, cx) {
+                    this.report(
+                        crate::i18n::text(
+                            "recovery.cannot_discard",
+                            &[("error".to_owned(), error.to_string())],
+                            &format!("Cannot discard draft: {error}"),
+                        ),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    /// Synchronously abandons one offered draft for tests and internal callers.
+    /// The recovery banner uses [`Self::confirm_discard_recovery`].
     ///
     /// # Errors
     ///

@@ -8,8 +8,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Entity, Focusable as _, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    App, AppContext as _, Entity, FocusHandle, Focusable as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -17,6 +17,9 @@ use gpui_kit::component::{Disableable as _, WindowExt as _};
 
 use super::{TextInput, TextInputEvent, UiStrings};
 use crate::theme::Theme;
+
+/// The element id of a dialog's cancel button.
+pub const CANCEL_BUTTON: &str = "close";
 
 /// The element id of a dialog's confirm button.
 pub const CONFIRM_BUTTON: &str = "pica-dialog-confirm";
@@ -82,9 +85,19 @@ impl ConfirmDialog {
         let cancel = self.cancel_label.unwrap_or(strings.cancel);
         let (title, message, danger) = (self.title, self.message, self.danger);
         let on_confirm = Rc::new(on_confirm);
-        window.open_dialog(cx, move |dialog, _, cx| {
+        let first_render = Rc::new(Cell::new(true));
+        let cancel_focus = danger.then(|| cx.focus_handle());
+        let explicit_confirm = danger.then(|| Rc::new(Cell::new(false)));
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first_render.replace(false)
+                && let Some(focus) = &cancel_focus
+            {
+                window.focus(focus, cx);
+            }
             let shell = Theme::current(cx).shell;
             let on_confirm = Rc::clone(&on_confirm);
+            let cancel_focus_for_ok = cancel_focus.clone();
+            let explicit_confirm_for_ok = explicit_confirm.clone();
             dialog
                 .title(title.clone())
                 .w(px(shell.dialog_width))
@@ -96,10 +109,29 @@ impl ConfirmDialog {
                         .child(message.clone()),
                 )
                 .on_ok(move |_, window, cx| {
+                    // Pointer activation deliberately leaves Cancel focused, so
+                    // only the confirm button's own click may override the
+                    // danger dialog's safe Enter behavior.
+                    let explicit_confirm = explicit_confirm_for_ok
+                        .as_ref()
+                        .is_some_and(|clicked| clicked.get());
+                    let cancel_focused = cancel_focus_for_ok
+                        .as_ref()
+                        .is_some_and(|focus| focus.is_focused(window));
+                    if cancel_focused && !explicit_confirm {
+                        return true;
+                    }
                     on_confirm(window, cx);
                     true
                 })
-                .footer(footer(cancel.clone(), confirm.clone(), danger, false))
+                .footer(footer(
+                    cancel.clone(),
+                    confirm.clone(),
+                    danger,
+                    false,
+                    cancel_focus.clone(),
+                    explicit_confirm.clone(),
+                ))
         });
     }
 }
@@ -391,6 +423,8 @@ impl PromptDialog {
                     confirm.clone(),
                     false,
                     confirm_disabled,
+                    None,
+                    None,
                 ))
         });
         input
@@ -403,17 +437,31 @@ fn footer(
     confirm: SharedString,
     danger: bool,
     confirm_disabled: bool,
+    cancel_focus: Option<FocusHandle>,
+    explicit_confirm: Option<Rc<Cell<bool>>>,
 ) -> DialogFooter {
     let confirm_button = ComponentButton::new(CONFIRM_BUTTON)
         .label(confirm)
         .disabled(confirm_disabled);
+    let confirm_button = if let Some(clicked) = explicit_confirm {
+        confirm_button.on_click(move |_, _, _| clicked.set(true))
+    } else {
+        confirm_button
+    };
     let confirm_button = if danger {
         confirm_button.danger()
     } else {
         confirm_button.primary()
     };
     DialogFooter::new()
-        .child(DialogClose::new().trigger(move |button| button.label(cancel)))
+        .child(DialogClose::new().trigger(move |button| {
+            let button = button.label(cancel);
+            if let Some(focus) = cancel_focus {
+                button.track_focus(&focus)
+            } else {
+                button
+            }
+        }))
         .child(DialogAction::new().child(confirm_button))
 }
 

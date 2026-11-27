@@ -183,6 +183,76 @@ fn explicit_disk_reload_discards_dirty_memory_without_writing() {
     assert_ne!(edited, fs::read(ws.root().join("x.md")).unwrap());
 }
 
+#[test]
+fn guarded_disk_reload_is_one_undoable_transaction_on_the_same_session() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    let pane = ws.document_mut(id).unwrap().attach_pane();
+    edit_line_two(&mut ws, id);
+    let edited = ws.document(id).unwrap().text().to_string();
+    let external = "external\r\n中文🙂\r\n";
+    write(ws.root(), "x.md", external);
+    let expected = ws.disk_base(id).unwrap();
+    assert!(expected.same_content(external.as_bytes()));
+
+    let fresh = ws
+        .reload_document_from_disk_if_matches(id, expected)
+        .unwrap();
+    assert_eq!(fresh, id);
+    assert_eq!(ws.document(id).unwrap().text().to_string(), external);
+    assert!(!ws.document(id).unwrap().is_dirty());
+    assert!(ws.document(id).unwrap().pane(pane).is_some());
+    let reloaded_revision = ws.document(id).unwrap().revision();
+    assert_eq!(ws.document(id).unwrap().saved_revision(), reloaded_revision);
+    assert_eq!(
+        fs::read(ws.root().join("x.md")).unwrap(),
+        external.as_bytes(),
+        "reload never writes"
+    );
+
+    ws.document_mut(id).unwrap().undo(None).unwrap();
+    assert_eq!(ws.document(id).unwrap().text().to_string(), edited);
+    assert!(ws.document(id).unwrap().is_dirty());
+    assert_eq!(ws.document(id).unwrap().saved_revision(), reloaded_revision);
+    assert!(ws.document(id).unwrap().pane(pane).is_some());
+}
+
+#[test]
+fn guarded_disk_reload_rejects_same_length_changes_during_confirmation() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    edit_line_two(&mut ws, id);
+    let edited = ws.document(id).unwrap().text().to_string();
+    let revision = ws.document(id).unwrap().revision();
+    let saved_revision = ws.document(id).unwrap().saved_revision();
+    let confirmed = "external\r\n中文🙂\r\n";
+    let changed = "external\r\n中文🙃\r\n";
+    assert_eq!(confirmed.len(), changed.len(), "same-length external edit");
+    write(ws.root(), "x.md", confirmed);
+    let expected = ws.disk_base(id).unwrap();
+
+    write(ws.root(), "x.md", changed);
+    assert!(!expected.same_content(changed.as_bytes()));
+    assert!(matches!(
+        ws.reload_document_from_disk_if_matches(id, expected),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+
+    let document = ws.document(id).unwrap();
+    assert_eq!(document.text().to_string(), edited);
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.saved_revision(), saved_revision);
+    assert!(document.is_dirty());
+    assert_eq!(ws.document_path(id).unwrap().as_str(), "x.md");
+    assert_eq!(
+        fs::read(ws.root().join("x.md")).unwrap(),
+        changed.as_bytes(),
+        "a rejected reload never writes"
+    );
+}
+
 /// Opens `x.md` (CRLF, CJK, emoji), leaves an unsaved edit and returns the
 /// edited text.
 #[cfg(unix)]
