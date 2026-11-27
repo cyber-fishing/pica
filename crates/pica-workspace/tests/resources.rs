@@ -7,11 +7,14 @@ use std::path::Path;
 use pica_markdown::DiagnosticCode;
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
+/// The signature of a PNG: enough for content probing to call it an image.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 fn open(root: &Path, source: &str) -> (WorkspaceSession, pica_workspace::DocumentId) {
     std::fs::create_dir_all(root.join("docs/assets")).unwrap();
     std::fs::write(root.join("docs/note.md"), source).unwrap();
-    std::fs::write(root.join("docs/assets/存在🙂.png"), b"image").unwrap();
-    std::fs::write(root.join("docs/assets/a b.png"), b"image").unwrap();
+    std::fs::write(root.join("docs/assets/存在🙂.png"), PNG).unwrap();
+    std::fs::write(root.join("docs/assets/a b.png"), PNG).unwrap();
     std::fs::write(root.join("index.md"), b"index").unwrap();
     let mut workspace = WorkspaceSession::open(root, WorkspaceConfig::default()).unwrap();
     let id = workspace

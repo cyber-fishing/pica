@@ -41,7 +41,13 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         // Prompts are answered by their English labels: "follow the system"
         // must not depend on this machine's language.
         pica_ui::i18n::assume_system_languages(&["en"], cx);
-        SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        let manager = SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        // These tests ask about unsaved tabs; autosave has its own tests.
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            manager.save(settings, cx).expect("valid settings");
+        });
     });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
         std::rc::Rc::default();

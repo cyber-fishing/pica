@@ -28,6 +28,9 @@ menu:
   save_as:
     en: "Save As…"
     zh-CN: "另存为…"
+  export:
+    en: "Export…"
+    zh-CN: "导出…"
   rename_entry:
     en: "Rename File or Folder…"
     zh-CN: "重命名文件或文件夹…"
@@ -810,8 +813,8 @@ settings:
     en: "Paragraph spacing"
     zh-CN: "段落间距"
   leaf_spacing:
-    en: "Leaf spacing"
-    zh-CN: "行内间距"
+    en: "Wrapped-line spacing"
+    zh-CN: "块内换行间距"
   letter_spacing:
     en: "Letter spacing"
     zh-CN: "字间距"
@@ -870,14 +873,14 @@ settings:
     en: "Editor"
     zh-CN: "编辑器"
   section_editor_description:
-    en: "Editing behavior and projection preferences."
-    zh-CN: "编辑行为与投影显示选项。"
+    en: "Editing behavior preferences."
+    zh-CN: "编辑行为相关的偏好设置。"
   section_files:
     en: "Files"
     zh-CN: "文件"
   section_files_description:
-    en: "Saving and workspace file handling."
-    zh-CN: "保存与工作区文件处理。"
+    en: "Auto save and the folder for pasted and imported images."
+    zh-CN: "自动保存，以及粘贴、导入图片的存放位置。"
   section_agent:
     en: "Agent"
     zh-CN: "Agent"
@@ -897,11 +900,11 @@ settings:
     en: "About this Markdown workbench."
     zh-CN: "关于这个 Markdown 工作台。"
   language_description:
-    en: "Choose the language used by window controls."
-    zh-CN: "选择窗口控件使用的语言。"
+    en: "Language of menus, dialogs and window controls. Applies to every window when you save."
+    zh-CN: "菜单、对话框和窗口控件使用的语言。保存后对所有窗口生效。"
   theme_description:
-    en: "Preview light or dark colors before saving."
-    zh-CN: "保存前预览浅色或深色配色。"
+    en: "Light, dark or follow the system. Previewed in every window right away; Save keeps it, Cancel restores the saved theme."
+    zh-CN: "浅色、深色或跟随系统。会立即在所有窗口预览；保存后保留，取消则恢复已保存的主题。"
   body_font_size_description:
     en: "Set the body text size without changing window controls."
     zh-CN: "调整正文字号，不改变窗口控件字号。"
@@ -912,8 +915,8 @@ settings:
     en: "Add vertical space between top-level paragraphs and blocks."
     zh-CN: "调整顶层段落与块之间的垂直间距。"
   leaf_spacing_description:
-    en: "Adjust spacing between wrapped lines inside one block."
-    zh-CN: "调整同一块内换行之间的间距。"
+    en: "Extra space between the wrapped lines of one paragraph or block. Previewed live; kept when you Save."
+    zh-CN: "同一段落或块内换行之间的间距。实时预览，保存后保留。"
   letter_spacing_description:
     en: "Add space between graphemes, including CJK and emoji."
     zh-CN: "调整字素之间的距离，包括中文和 emoji。"
@@ -923,18 +926,111 @@ settings:
   preview_unavailable:
     en: "Cannot create the live preview: %{error}"
     zh-CN: "无法创建实时预览：%{error}"
-  no_settings:
-    en: "No options in this section yet. Its independent settings table is ready for future preferences."
-    zh-CN: "此分类暂时没有选项，独立设置表已为后续选项预留。"
   asset_directory:
     en: "Image asset directory"
     zh-CN: "图片资源目录"
   asset_directory_description:
-    en: "Workspace-relative folder for pasted and imported images, for example assets or 图片/附件."
-    zh-CN: "粘贴或导入图片时使用的工作区相对目录，例如 assets 或 图片/附件。"
+    en: "Folder, relative to the workspace root, where pasted and imported images are copied, for example assets or 图片/附件. Applies to images added after you save; images already in notes are not moved."
+    zh-CN: "粘贴、导入的图片会复制到这个目录，路径相对于工作区根目录，例如 assets 或 图片/附件。保存后对之后添加的图片生效，已在笔记中的图片不会被移动。"
   asset_directory_placeholder:
     en: "assets"
     zh-CN: "assets"
+  auto_save:
+    en: "Auto save"
+    zh-CN: "自动保存"
+  auto_save_description:
+    en: "Save edited notes by themselves. A file that changed on disk is never overwritten. Applies to every open note once saved."
+    zh-CN: "自动保存已编辑的笔记。磁盘上已被外部修改的文件不会被覆盖。保存设置后对所有已打开的笔记生效。"
+  auto_save_off:
+    en: "Off"
+    zh-CN: "关闭"
+  auto_save_after_delay:
+    en: "After delay"
+    zh-CN: "停顿后"
+  auto_save_on_focus_change:
+    en: "On focus change"
+    zh-CN: "切换焦点时"
+  auto_save_delay:
+    en: "Auto save delay"
+    zh-CN: "自动保存延迟"
+  auto_save_delay_description:
+    en: "How long a note must be left untouched before it is saved."
+    zh-CN: "笔记停止修改多久后自动保存。"
+  auto_save_seconds:
+    en: "%{seconds} s"
+    zh-CN: "%{seconds} 秒"
+  state_general:
+    en: "Available now: interface language."
+    zh-CN: "当前可设置：界面语言。"
+  state_appearance:
+    en: "Available now: light, dark or follow the system."
+    zh-CN: "当前可设置：浅色、深色或跟随系统。"
+  state_typography:
+    en: "Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."
+    zh-CN: "当前可设置：正文字号、行高、段落间距、块内换行间距和字间距。"
+  state_editor:
+    en: "Preferences not implemented yet. The editor itself works."
+    zh-CN: "偏好设置尚未实装。编辑器本身可以正常使用。"
+  state_files:
+    en: "Available now: auto save and the image folder. Not configurable yet: file ignore rules."
+    zh-CN: "当前可设置：自动保存和图片目录。尚不可设置：文件忽略规则。"
+  state_agent:
+    en: "Preferences not implemented yet. Agent review itself works."
+    zh-CN: "偏好设置尚未实装。Agent 审阅功能本身可以正常使用。"
+  state_mcp:
+    en: "Preferences not implemented yet. The built-in MCP server itself works."
+    zh-CN: "偏好设置尚未实装。内置 MCP 服务器本身可以正常使用。"
+  scope_general:
+    en: "Applies when you press Save, in every open window. Cancel discards the change."
+    zh-CN: "点击保存后在所有已打开的窗口生效；取消会放弃修改。"
+  scope_appearance:
+    en: "Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc restores the saved theme."
+    zh-CN: "立即在所有窗口预览。保存后下次启动仍然保留；取消或按 Esc 会恢复已保存的主题。"
+  scope_typography:
+    en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls it back. Zoom shortcuts change the body font size and save it immediately."
+    zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 回滚。缩放快捷键会直接修改并保存正文字号。"
+  scope_files:
+    en: "Applies when you press Save. The image folder is relative to the workspace root and only affects images added afterwards."
+    zh-CN: "点击保存后生效。图片目录相对于工作区根目录，只影响之后添加的图片。"
+  planned_title:
+    en: "Preferences planned, not available yet"
+    zh-CN: "计划中的偏好设置，尚不可用"
+  planned_editor_code:
+    en: "Code block syntax highlighting in Live mode (issue #98)"
+    zh-CN: "Live 模式代码块语法高亮（issue #98）"
+  planned_editor_format:
+    en: "Format Document rules (issue #100)"
+    zh-CN: "格式化文档规则（issue #100）"
+  planned_agent_mode:
+    en: "Default permission mode: read only, review required or auto apply (issue #78)"
+    zh-CN: "默认权限模式：只读、需审阅或自动应用（issue #78）"
+  planned_agent_feedback:
+    en: "Live editing marks and collaboration feedback (issue #78)"
+    zh-CN: "实时编辑标注与协作反馈（issue #78）"
+  planned_mcp_client:
+    en: "MCP client configuration and server status (issue #78)"
+    zh-CN: "MCP 客户端配置与服务器状态（issue #78）"
+  planned_mcp_approval:
+    en: "Multi-role approval flow (issue #79)"
+    zh-CN: "多角色审批流程（issue #79）"
+  no_results:
+    en: "No settings match \"%{query}\"."
+    zh-CN: "没有匹配“%{query}”的设置。"
+  clear_search:
+    en: "Clear search"
+    zh-CN: "清除搜索"
+  about_version:
+    en: "Version"
+    zh-CN: "版本"
+  about_platform:
+    en: "Platform"
+    zh-CN: "平台"
+  about_status:
+    en: "Export works from the desktop Export panel, the CLI and MCP (Pandoc must be installed). The status page lists what is done, partial, missing and only proposed."
+    zh-CN: "可从桌面 Export 面板、CLI 和 MCP 导出（需已安装 Pandoc）。状态页列出了已实装、部分实装、未实装和仅为提案的能力。"
+  about_status_page:
+    en: "Open the feature status page"
+    zh-CN: "打开能力状态页"
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
@@ -1026,6 +1122,9 @@ diagnostics:
     unresolvable:
       en: "Local target is outside the workspace or unresolvable: %{target}"
       zh-CN: "本地目标在工作区之外或无法解析：%{target}"
+    media_mismatch:
+      en: "Embedded file is not a recognised image, audio or video: %{target}"
+      zh-CN: "嵌入的文件不是可识别的图片、音频或视频：%{target}"
   VMD204:
     forbidden_tag:
       en: "HTML `%{name}` is not allowed"
@@ -1130,3 +1229,213 @@ pdf_find:
   searching:
     en: "Searching %{done} / %{pages}"
     zh-CN: "正在搜索 %{done} / %{pages}"
+
+export:
+  title:
+    en: "Export"
+    zh-CN: "导出"
+  close:
+    en: "Close the export panel"
+    zh-CN: "关闭导出面板"
+  format:
+    en: "Format"
+    zh-CN: "格式"
+  format_html:
+    en: "HTML"
+    zh-CN: "HTML"
+  format_pdf:
+    en: "PDF"
+    zh-CN: "PDF"
+  format_docx:
+    en: "Word (.docx)"
+    zh-CN: "Word (.docx)"
+  format_epub:
+    en: "EPUB"
+    zh-CN: "EPUB"
+  format_odt:
+    en: "OpenDocument (.odt)"
+    zh-CN: "OpenDocument (.odt)"
+  format_rtf:
+    en: "RTF"
+    zh-CN: "RTF"
+  format_latex:
+    en: "LaTeX"
+    zh-CN: "LaTeX"
+  format_typst:
+    en: "Typst"
+    zh-CN: "Typst"
+  format_pptx:
+    en: "PowerPoint (.pptx)"
+    zh-CN: "PowerPoint (.pptx)"
+  format_plain:
+    en: "Plain text"
+    zh-CN: "纯文本"
+  format_markdown:
+    en: "Markdown"
+    zh-CN: "Markdown"
+  output:
+    en: "Save as"
+    zh-CN: "保存位置"
+  choose:
+    en: "Choose…"
+    zh-CN: "选择…"
+  theme:
+    en: "Theme"
+    zh-CN: "主题"
+  theme_light:
+    en: "Light"
+    zh-CN: "浅色"
+  theme_dark:
+    en: "Dark"
+    zh-CN: "深色"
+  standalone:
+    en: "Complete document (standalone)"
+    zh-CN: "完整文档（standalone）"
+  embed:
+    en: "Embed images and styles in the file"
+    zh-CN: "把图片和样式嵌入文件"
+  pdf_engine:
+    en: "PDF engine"
+    zh-CN: "PDF 引擎"
+  pdf_engine_found:
+    en: "PDF engine found: %{engines}"
+    zh-CN: "已找到 PDF 引擎：%{engines}"
+  pdf_engine_missing:
+    en: "No PDF engine found. Install Typst, XeLaTeX, LuaLaTeX or WeasyPrint, then check again."
+    zh-CN: "未找到 PDF 引擎。请安装 Typst、XeLaTeX、LuaLaTeX 或 WeasyPrint，然后重新检查。"
+  status_checking:
+    en: "Checking for Pandoc…"
+    zh-CN: "正在检查 Pandoc…"
+  status_available:
+    en: "Pandoc %{version} at %{path}"
+    zh-CN: "Pandoc %{version}，位于 %{path}"
+  status_not_found:
+    en: "Pandoc is not installed."
+    zh-CN: "未安装 Pandoc。"
+  status_outdated:
+    en: "Pandoc is too old (%{found}); Pica needs 3.0 or newer."
+    zh-CN: "Pandoc 版本过旧（%{found}），Pica 需要 3.0 或更新版本。"
+  status_timed_out:
+    en: "Pandoc did not answer in time."
+    zh-CN: "Pandoc 没有及时响应。"
+  status_failed:
+    en: "Pandoc could not be started: %{message}"
+    zh-CN: "无法启动 Pandoc：%{message}"
+  recheck:
+    en: "Check again"
+    zh-CN: "重新检查"
+  install_hint:
+    en: "Install Pandoc 3 or newer from the official page, then check again. Pica never downloads or runs installers for you."
+    zh-CN: "请从官方页面安装 Pandoc 3 或更新版本，然后重新检查。Pica 不会自动下载或运行安装程序。"
+  install_link:
+    en: "Open installation page"
+    zh-CN: "打开安装说明页面"
+  export:
+    en: "Export"
+    zh-CN: "导出"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  progress_preparing:
+    en: "Exporting %{name}: preparing revision %{revision}…"
+    zh-CN: "正在导出 %{name}：准备修订 %{revision}…"
+  progress_converting:
+    en: "Exporting %{name}: converting revision %{revision} with Pandoc…"
+    zh-CN: "正在导出 %{name}：用 Pandoc 转换修订 %{revision}…"
+  unavailable_no_document:
+    en: "Open a Markdown document to export it."
+    zh-CN: "请先打开一个 Markdown 文档再导出。"
+  unavailable_pdf:
+    en: "A PDF tab cannot be exported. Switch to a Markdown document."
+    zh-CN: "PDF 标签无法导出，请切换到 Markdown 文档。"
+  unavailable_settings:
+    en: "The settings page cannot be exported. Switch to a Markdown document."
+    zh-CN: "设置页无法导出，请切换到 Markdown 文档。"
+  done:
+    en: "Exported revision %{revision} to %{path}"
+    zh-CN: "已导出修订 %{revision} 到 %{path}"
+  done_edited_since:
+    en: "The document has changed since (now revision %{current}); the file does not include those edits."
+    zh-CN: "文档此后已被修改（当前为修订 %{current}），导出的文件不包含这些改动。"
+  reveal:
+    en: "Reveal in file manager"
+    zh-CN: "在文件管理器中显示"
+  failed_cancelled:
+    en: "Export cancelled."
+    zh-CN: "导出已取消。"
+  failed_timeout:
+    en: "Pandoc took too long and was stopped."
+    zh-CN: "Pandoc 耗时过长，已被终止。"
+  failed_output_is_source:
+    en: "The output cannot be the source document itself."
+    zh-CN: "输出不能是源文档本身。"
+  failed_output_is_directory:
+    en: "The output is a folder. Choose a file name."
+    zh-CN: "输出位置是文件夹，请选择文件名。"
+  failed_document_closed:
+    en: "The document was closed before the export started."
+    zh-CN: "导出开始前文档已被关闭。"
+  failed_mermaid:
+    en: "Mermaid diagram %{index} could not be rendered: %{message}"
+    zh-CN: "无法渲染第 %{index} 个 Mermaid 图：%{message}"
+  failed_pandoc:
+    en: "Pandoc failed (status %{status}): %{stderr}"
+    zh-CN: "Pandoc 失败（状态 %{status}）：%{stderr}"
+  failed_other:
+    en: "The export failed: %{message}"
+    zh-CN: "导出失败：%{message}"
+  overwrite_title:
+    en: "Replace existing file?"
+    zh-CN: "替换已有文件？"
+  overwrite_message:
+    en: "\"%{name}\" already exists. Exporting replaces it."
+    zh-CN: "“%{name}”已存在，导出将替换它。"
+  overwrite_confirm:
+    en: "Replace"
+    zh-CN: "替换"
+media:
+  play:
+    en: "Play"
+    zh-CN: "播放"
+  pause:
+    en: "Pause"
+    zh-CN: "暂停"
+  progress:
+    en: "Playback position"
+    zh-CN: "播放进度"
+  volume:
+    en: "Volume"
+    zh-CN: "音量"
+  mute:
+    en: "Mute"
+    zh-CN: "静音"
+  unmute:
+    en: "Unmute"
+    zh-CN: "取消静音"
+  player_audio:
+    en: "Audio player: %{name}"
+    zh-CN: "音频播放器：%{name}"
+  player_video:
+    en: "Video player: %{name}"
+    zh-CN: "视频播放器：%{name}"
+  loading:
+    en: "Loading…"
+    zh-CN: "正在加载…"
+  missing:
+    en: "File not found"
+    zh-CN: "找不到文件"
+  unsafe:
+    en: "File is outside the workspace or not listed"
+    zh-CN: "文件在工作区之外或未被列出"
+  unrecognised:
+    en: "Not a recognised audio or video file"
+    zh-CN: "不是可识别的音频或视频文件"
+  unsupported:
+    en: "This system cannot play this file"
+    zh-CN: "此系统无法播放该文件"
+  platform:
+    en: "Playback is not supported on this platform yet"
+    zh-CN: "此平台暂不支持播放"
+  corrupt:
+    en: "The file is damaged or cannot be opened"
+    zh-CN: "文件已损坏或无法打开"

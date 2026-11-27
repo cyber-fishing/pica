@@ -198,6 +198,7 @@ mod tests {
                     .map,
                     math: Vec::new(),
                     media: Vec::new(),
+                    players: Vec::new(),
                     mermaid: Vec::new(),
                     grid: None,
                     table: None,

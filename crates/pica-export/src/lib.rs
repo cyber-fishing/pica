@@ -7,13 +7,20 @@
 
 mod assets;
 mod ast;
+mod environment;
 mod error;
+mod job;
+mod media;
 mod pandoc;
 
 pub use assets::{ExportTheme, PreparedExport, prepare_export};
 pub use ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
+pub use environment::{
+    PANDOC_INSTALL_URL, PandocEnvironment, PandocReady, PandocStatus, SystemEnvironment,
+};
 pub use error::ExportError;
+pub use job::{ExportJob, ExportReport, ExportStage};
 pub use pandoc::{
     CancelToken, ExportFormat, ExportRequest, PandocInfo, PandocLocator, PandocVersion, PdfEngine,
-    probe, run_export,
+    fallback_dirs, probe, run_export,
 };

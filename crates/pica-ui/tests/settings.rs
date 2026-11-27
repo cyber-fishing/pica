@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::component::Theme as ComponentTheme;
 use gpui_kit::test::TestWindowExt as _;
-use pica_settings::{Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
+use pica_settings::{AutoSaveMode, Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
 use pica_ui::keymap::{OpenSettings, ToggleTheme};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
 
@@ -263,6 +263,43 @@ fn image_asset_directory_is_editable_validated_and_persisted(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn auto_save_is_on_by_default_and_its_choices_are_saved(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    let files =
+        |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.draft().files.clone());
+    assert_eq!(files(cx).auto_save, AutoSaveMode::AfterDelay);
+    assert_eq!(files(cx).auto_save_delay_ms, 1_000);
+
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Files, cx);
+    });
+    for mode in [
+        AutoSaveMode::AfterDelay,
+        AutoSaveMode::Off,
+        AutoSaveMode::OnFocusChange,
+    ] {
+        panel.update(cx, |panel, cx| panel.set_auto_save(mode, cx));
+        cx.update(|window, cx| window.render_frame(cx));
+    }
+    panel.update(cx, |panel, cx| panel.set_auto_save_delay(5_000, cx));
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    let saved = SettingsStore::load(&path).settings().files.clone();
+    assert_eq!(saved.auto_save, AutoSaveMode::OnFocusChange);
+    assert_eq!(saved.auto_save_delay_ms, 5_000);
+
+    panel.update(cx, |panel, cx| panel.set_auto_save_delay(10, cx));
+    assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
+    assert!(
+        panel
+            .read_with(cx, |panel, _| panel.error().map(str::to_owned))
+            .is_some_and(|error| error.contains("files.auto_save_delay_ms"))
+    );
+}
+
+#[gpui::test]
 fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("settings.toml");
@@ -442,7 +479,7 @@ fn settings_search_filters_names_and_descriptions(cx: &mut TestAppContext) {
     );
 
     panel.update(cx, |panel, cx| {
-        panel.set_query("language used".to_owned(), cx);
+        panel.set_query("language of menus".to_owned(), cx);
     });
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections()),

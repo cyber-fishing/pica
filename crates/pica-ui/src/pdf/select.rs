@@ -125,6 +125,7 @@ impl PdfView {
             self.extend_selection(local, cx);
             return;
         }
+        self.track_link_hover(local, hovered, cx);
         let over = hovered
             && self.bars().hit(local).is_none()
             && self

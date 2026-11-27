@@ -3,10 +3,12 @@
 
 mod app_actions;
 mod app_state;
+mod autosave;
 mod closed_tabs;
 mod disk;
 mod documents;
 mod events;
+mod export_host;
 mod frame;
 mod history;
 mod launch;
@@ -321,8 +323,11 @@ pub struct WorkbenchView {
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
+    pub(crate) autosave: autosave::AutoSave,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
+    /// The export panel while it is showing.
+    pub(crate) export: export_host::ExportHost,
     /// Back/forward places and the recently closed tabs.
     nav: navigation::Navigation,
     _activation: Subscription,
@@ -347,6 +352,8 @@ impl WorkbenchView {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_from_disk(window, cx);
+            } else {
+                this.autosave_on_deactivation(cx);
             }
         });
         let focus_handle = cx.focus_handle();
@@ -373,10 +380,14 @@ impl WorkbenchView {
         let layout_events = cx.subscribe_in(
             &settings_manager,
             window,
-            |this, _, event: &SettingsEvent, window, cx| {
-                if let SettingsEvent::LayoutChanged(change) = event {
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::LayoutChanged(change) => {
                     this.apply_layout(change.current.layout, window, cx);
                 }
+                SettingsEvent::Changed(change) => {
+                    this.autosave_enabled(change.previous.files.auto_save, cx);
+                }
+                _ => {}
             },
         );
         // Focus left on an element that is no longer drawn (a sidebar panel
@@ -401,7 +412,9 @@ impl WorkbenchView {
             recovery_drafts: Vec::new(),
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
+            autosave: autosave::AutoSave::default(),
             quick_open: quick_open::QuickOpenHost::default(),
+            export: export_host::ExportHost::default(),
             nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,
@@ -448,7 +461,10 @@ impl WorkbenchView {
             vec![
                 cx.observe(&model, |_, _, cx| cx.notify()),
                 cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
-                    ModelEvent::DocumentChanged(id) => this.schedule_recovery(*id, cx),
+                    ModelEvent::DocumentChanged(id) => {
+                        this.schedule_recovery(*id, cx);
+                        this.schedule_autosave(*id, cx);
+                    }
                     ModelEvent::ReviewChanged => {
                         if let Some(open) = &mut this.open
                             && open.model.read(cx).server().proposals().next().is_some()
@@ -529,6 +545,7 @@ impl WorkbenchView {
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_states.clear();
+        self.autosave.reset();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
         self.restore_session(window, cx);

@@ -13,7 +13,8 @@ mod zoom;
 
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use model::{
-    AgentSettings, AppearanceSettings, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
+    AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
+    AppearanceSettings, AutoSaveMode, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
     FONT_SIZE_MIN, FilesSettings, GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
     LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
     LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION,

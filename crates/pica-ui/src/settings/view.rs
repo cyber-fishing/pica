@@ -19,6 +19,15 @@ use crate::components::{
 use crate::i18n;
 use crate::theme::Theme;
 
+mod about;
+mod auto_save;
+mod guidance;
+mod states;
+
+use states::guidance_lines;
+
+pub use guidance::{BuildInfo, STATUS_PAGE_URL};
+
 /// What the settings page asks its workbench to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPanelEvent {
@@ -712,7 +721,7 @@ impl SettingsPanel {
             return true;
         }
         let matches = |text: SharedString| text.to_lowercase().contains(&query);
-        if matches(section.title()) || matches(section.description()) {
+        if self.section_text_matches(section, &query) {
             return true;
         }
         match section {
@@ -730,22 +739,28 @@ impl SettingsPanel {
             SettingsSection::Files => {
                 matches(i18n::tr("settings.asset_directory"))
                     || matches(i18n::tr("settings.asset_directory_description"))
+                    || self.auto_save_matches(&query)
             }
-            _ => false,
+            SettingsSection::Editor
+            | SettingsSection::Agent
+            | SettingsSection::Mcp
+            | SettingsSection::About => false,
         }
+    }
+
+    /// Whether the category's own name, description, status or planned-option
+    /// text matches `query` (lower case); such a match lists all its rows.
+    fn section_text_matches(&self, section: SettingsSection, query: &str) -> bool {
+        [section.title(), section.description()]
+            .into_iter()
+            .chain(section.guidance_texts())
+            .any(|text| text.to_lowercase().contains(query))
     }
 
     fn number_matches(&self, field: NumericField) -> bool {
         let query = self.query.trim().to_lowercase();
         query.is_empty()
-            || SettingsSection::Typography
-                .title()
-                .to_lowercase()
-                .contains(&query)
-            || SettingsSection::Typography
-                .description()
-                .to_lowercase()
-                .contains(&query)
+            || self.section_text_matches(SettingsSection::Typography, &query)
             || field.label().to_lowercase().contains(&query)
             || field.description().to_lowercase().contains(&query)
     }
@@ -901,7 +916,7 @@ impl SettingsPanel {
 
     fn files_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
-        choice_row(
+        let asset_directory = choice_row(
             "asset-directory",
             i18n::tr("settings.asset_directory"),
             i18n::tr("settings.asset_directory_description"),
@@ -913,7 +928,14 @@ impl SettingsPanel {
                     field.set_text(value, window, cx);
                 });
             }),
-        )
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.shell.space_md))
+            .children(self.auto_save_rows(cx))
+            .child(asset_directory)
+            .into_any_element()
     }
 
     fn number_row(&self, field: NumericField, cx: &mut Context<Self>) -> AnyElement {
@@ -1040,20 +1062,20 @@ impl Render for SettingsPanel {
             .notice()
             .map(|notice| notice.message.clone());
         let section = self.section;
-        let content = match section {
-            SettingsSection::General => self.general_section(cx),
-            SettingsSection::Appearance => self.appearance_section(cx),
-            SettingsSection::Typography => self.typography_section(cx),
-            SettingsSection::Files => self.files_section(cx),
-            SettingsSection::About => div()
-                .text_color(shell.text_muted)
-                .child(i18n::tr("settings.about"))
-                .into_any_element(),
-            _ => div()
-                .text_color(shell.text_muted)
-                .text_size(px(shell.ui_font_size))
-                .child(i18n::tr("settings.no_settings"))
-                .into_any_element(),
+        let no_results = self.visible_sections().is_empty();
+        let content = if no_results {
+            self.no_results(cx)
+        } else {
+            match section {
+                SettingsSection::General => self.general_section(cx),
+                SettingsSection::Appearance => self.appearance_section(cx),
+                SettingsSection::Typography => self.typography_section(cx),
+                SettingsSection::Files => self.files_section(cx),
+                SettingsSection::About => self.about_section(cx),
+                SettingsSection::Editor | SettingsSection::Agent | SettingsSection::Mcp => {
+                    self.planned_section(section, cx)
+                }
+            }
         };
         div()
             .key_context("PicaSettings")
@@ -1103,7 +1125,7 @@ impl Render for SettingsPanel {
                             .flex()
                             .flex_col()
                             .gap(px(shell.space_md))
-                            .child(
+                            .children((!no_results).then(|| {
                                 div()
                                     .flex()
                                     .flex_col()
@@ -1119,8 +1141,9 @@ impl Render for SettingsPanel {
                                             .text_size(px(shell.ui_font_size_small))
                                             .text_color(shell.text_muted)
                                             .child(section.description()),
-                                    ),
-                            )
+                                    )
+                                    .children(guidance_lines(section, &shell))
+                            }))
                             .children(notice.map(|notice| {
                                 div()
                                     .text_size(px(shell.ui_font_size_small))

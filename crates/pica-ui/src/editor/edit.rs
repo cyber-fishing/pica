@@ -76,6 +76,7 @@ impl EditorView {
     /// The bookkeeping shared by every text change made through this view.
     pub(crate) fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.goal_x = None;
+        self.players.focus(None);
         self.reset_blink();
         let head = self.selections(cx).primary().head;
         self.reveal(head, cx);

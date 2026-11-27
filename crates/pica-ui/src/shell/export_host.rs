@@ -1,0 +1,142 @@
+//! The workbench side of the export panel: opening it for the active tab,
+//! keeping its target in step with the tabs and handing focus back on close.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use pica_export::{PandocEnvironment, SystemEnvironment};
+
+use super::{PaneTab, WorkbenchView};
+use crate::export::{ExportEvent, ExportPanel, ExportTarget, TargetState, Unavailable};
+
+/// How long quitting waits for an export's pandoc process to stop.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+
+/// The panel while it is open, and where focus returns when it closes.
+struct Showing {
+    view: Entity<ExportPanel>,
+    previous_focus: Option<FocusHandle>,
+    _events: Subscription,
+}
+
+/// Export state of one workbench: the machine it exports on and the panel.
+pub(crate) struct ExportHost {
+    environment: Arc<dyn PandocEnvironment>,
+    showing: Option<Showing>,
+}
+
+impl Default for ExportHost {
+    fn default() -> Self {
+        Self {
+            environment: Arc::new(SystemEnvironment::default()),
+            showing: None,
+        }
+    }
+}
+
+impl ExportHost {
+    /// The panel's view while it shows.
+    pub(crate) fn view(&self) -> Option<&Entity<ExportPanel>> {
+        self.showing.as_ref().map(|showing| &showing.view)
+    }
+}
+
+impl WorkbenchView {
+    /// The export panel while it is showing.
+    #[must_use]
+    pub fn export_panel(&self) -> Option<&Entity<ExportPanel>> {
+        self.export.view()
+    }
+
+    /// Replaces the machine exports run on (pandoc lookup and processes).
+    /// Takes effect the next time the panel opens.
+    pub fn set_export_environment(&mut self, environment: Arc<dyn PandocEnvironment>) {
+        self.export.environment = environment;
+    }
+
+    /// Opens the export panel for the active tab, or focuses it when it is
+    /// already open. A tab that cannot be exported still opens it, with the
+    /// reason.
+    pub fn show_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(showing) = &self.export.showing {
+            let handle = showing.view.focus_handle(cx);
+            window.focus(&handle, cx);
+            return;
+        }
+        let target = self.export_target(cx);
+        let environment = self.export.environment.clone();
+        let previous_focus = window.focused(cx);
+        let view = cx.new(|cx| ExportPanel::new(environment, target, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, ExportEvent::Close, window, cx| {
+            this.close_export(window, cx)
+        });
+        let handle = view.focus_handle(cx);
+        window.focus(&handle, cx);
+        self.export.showing = Some(Showing {
+            view,
+            previous_focus,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Closes the panel, which stops a running export, and gives focus back.
+    pub(crate) fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.export.showing.take() else {
+            return;
+        };
+        state.view.update(cx, |panel, _| panel.cancel_export());
+        match state.previous_focus {
+            Some(handle) => window.focus(&handle, cx),
+            None => self.restore_focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Cancels the running export, if any, and waits briefly until pandoc has
+    /// stopped and its temporary file is gone. For quitting.
+    pub(crate) fn stop_exports(&mut self, cx: &mut Context<Self>) {
+        if let Some(showing) = &self.export.showing {
+            showing
+                .view
+                .update(cx, |panel, _| panel.cancel_and_wait(QUIT_WAIT));
+        }
+    }
+
+    /// What an export would read right now: the active Markdown document, or
+    /// why there is none.
+    fn export_target(&self, cx: &gpui::App) -> TargetState {
+        let Some(open) = &self.open else {
+            return Err(if self.settings_standalone {
+                Unavailable::Settings
+            } else {
+                Unavailable::NoDocument
+            });
+        };
+        match open.active().all_tabs.active() {
+            Some(PaneTab::Document(doc)) => {
+                let model = open.model.clone();
+                let path = model.read(cx).session().document_path(doc).cloned();
+                let Some(path) = path else {
+                    return Err(Unavailable::NoDocument);
+                };
+                let source = model.read(cx).session().absolute(&path);
+                Ok(ExportTarget { model, doc, source })
+            }
+            Some(PaneTab::Pdf(_)) => Err(Unavailable::Pdf),
+            Some(PaneTab::Settings) => Err(Unavailable::Settings),
+            None => Err(Unavailable::NoDocument),
+        }
+    }
+
+    /// Points an open panel at the active tab. Called on every render; a
+    /// panel whose target did not change does nothing.
+    pub(super) fn sync_export_target(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.export.view().cloned() else {
+            return;
+        };
+        let target = self.export_target(cx);
+        view.update(cx, |panel, cx| panel.set_target(target, cx));
+    }
+}

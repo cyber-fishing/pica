@@ -15,7 +15,7 @@ use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
 use crate::canvas::layout::{
     BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep, MermaidBox,
-    MermaidDep,
+    MermaidDep, PlayerBox,
 };
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
@@ -468,6 +468,7 @@ fn layout_leaf(
         _ => {}
     }
     let mut media_images = Vec::new();
+    let mut players = Vec::new();
     let media_placeholder = matches!(media_block, Some(MediaBlock::Placeholder));
     match media_block {
         Some(MediaBlock::Rendered(image)) => {
@@ -482,6 +483,18 @@ fn layout_leaf(
             });
         }
         Some(MediaBlock::Placeholder) => height = theme.base_font_size * 10.0,
+        Some(MediaBlock::Player { key, view }) => {
+            let (w, h) = crate::media::player_size(&view, room.max(MIN_TEXT_WIDTH));
+            height = h;
+            players.push(PlayerBox {
+                key,
+                kind: view.kind,
+                x: centred(w),
+                y: top,
+                w,
+                h,
+            });
+        }
         None => {}
     }
     let markers_folded = live
@@ -590,6 +603,7 @@ fn layout_leaf(
         map: shaped.map,
         math,
         media: media_images,
+        players,
         mermaid: mermaid_images,
         grid,
         table,

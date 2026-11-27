@@ -230,3 +230,18 @@ fn non_utf8_names_are_skipped() {
     assert_eq!(names(&ws, None), ["ok.md"]);
     assert_eq!(ws.markdown_files().unwrap().len(), 1);
 }
+
+/// `pica-export` stages its output next to the final file as
+/// `.pica-<pid>-<n>.<name>` and renames it into place. While it exists it is a
+/// dot-file, so the tree, quick open and search never show or open it.
+#[test]
+fn export_staging_files_are_hidden_from_the_tree_and_listing() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "笔记.md", "x");
+    write(ws.root(), ".pica-4242-0.笔记.export.md", "half written");
+    write(ws.root(), ".pica-4242-1.笔记.html", "half written");
+
+    assert_eq!(names(&ws, None), ["笔记.md"]);
+    let staged = path(&ws, ".pica-4242-0.笔记.export.md");
+    assert!(!ws.is_listed(&staged).unwrap());
+}

@@ -14,7 +14,11 @@ pub(super) struct PagePoint {
 }
 
 /// Logical pixels per PDF point of one page.
-fn page_scale(layout: &ContinuousLayout, pages: &[PageInfo], index: usize) -> Option<f32> {
+pub(super) fn page_scale(
+    layout: &ContinuousLayout,
+    pages: &[PageInfo],
+    index: usize,
+) -> Option<f32> {
     let width = pages.get(index)?.width;
     Some(layout.pages.get(index)?.width / width.max(0.0001))
 }

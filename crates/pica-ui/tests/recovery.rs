@@ -134,6 +134,7 @@ fn drafted(cx: &mut TestAppContext) -> (Drafted, &mut gpui::VisualTestContext) {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         pica_ui::shell::install_quit(cx, |_| {});
+        manual_saving_only(cx);
     });
     let (view, cx) = cx.add_window_view(WorkbenchView::new);
     let root = workspace.clone();
@@ -244,9 +245,9 @@ fn discarding_on_window_close_removes_the_crash_draft(cx: &mut TestAppContext) {
     let (fx, cx) = drafted(cx);
     assert!(!cx.simulate_close(), "the window waits for the answer");
     cx.simulate_prompt_answer("Discard");
-    cx.run_until_parked();
-    // The window is gone, so the writer is reached through the store alone;
-    // dropping the workbench drained every accepted command.
+    // The discard is queued on the pica-recovery OS thread, which
+    // `run_until_parked` does not wait for; flushing does.
+    flush(&fx, cx).expect("flush cleanup");
     assert_eq!(drafts(&fx), 0);
 }
 
@@ -289,13 +290,27 @@ fn a_failed_draft_cleanup_is_reported_not_hidden(cx: &mut TestAppContext) {
     assert!(result.is_err(), "the failed cleanup is reported");
 }
 
+/// These tests are about unsaved work, so nothing may save it by itself
+/// (autosave has its own tests in `autosave.rs`).
+fn manual_saving_only(cx: &mut gpui::App) {
+    let manager = pica_ui::SettingsManager::ensure(cx);
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+        manager.save(settings, cx).expect("valid settings");
+    });
+}
+
 /// A workbench with recovery on `store`, `workspace` open.
 fn recovering<'a>(
     cx: &'a mut gpui::TestAppContext,
     store: &RecoveryStore,
     workspace: &std::path::Path,
 ) -> (gpui::Entity<WorkbenchView>, &'a mut gpui::VisualTestContext) {
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        manual_saving_only(cx);
+    });
     let slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<WorkbenchView>>>> =
         std::rc::Rc::default();
     let out = std::rc::Rc::clone(&slot);

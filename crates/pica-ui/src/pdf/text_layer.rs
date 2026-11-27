@@ -1,4 +1,4 @@
-//! Lazy loading of page text for the visible pages and the highlight
+//! Lazy loading of page text and links for the visible pages and the highlight
 //! rectangles (selection and search matches) painted over a page.
 
 use gpui::{App, Bounds, Entity, Pixels, point, px, size};
@@ -32,8 +32,8 @@ impl HighlightKind {
 }
 
 impl PdfView {
-    /// Starts background extraction for visible pages whose text is not
-    /// cached yet; each completion repaints the view. A page that scrolled
+    /// Starts background extraction for visible pages whose text or links are
+    /// not cached yet; each completion repaints the view. A page that scrolled
     /// out of view drops its pending task, which cancels it, so fast
     /// scrolling never queues work for pages nobody sees.
     pub(super) fn load_visible_text(&mut self, view: &Entity<Self>, cx: &mut App) {
@@ -47,7 +47,8 @@ impl PdfView {
         self.text_requested
             .retain(|index, _| visible.contains(index));
         for index in visible {
-            if document.cached_page_text(index).is_some()
+            if (document.cached_page_text(index).is_some()
+                && document.cached_page_links(index).is_some())
                 || self.text_requested.contains_key(&index)
             {
                 continue;
@@ -57,7 +58,11 @@ impl PdfView {
             let task = cx.spawn(async move |cx| {
                 let outcome = cx
                     .background_executor()
-                    .spawn(async move { document.page_text(index) })
+                    .spawn(async move {
+                        // Links are cheap and decide the cursor, so they go first.
+                        let links = document.page_links(index);
+                        document.page_text(index).and(links.map(|_| ()))
+                    })
                     .await;
                 weak.update(cx, |view, cx| {
                     view.text_requested.remove(&index);

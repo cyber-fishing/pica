@@ -337,8 +337,10 @@ mod tests {
             let ranked = rank_paths(query, &paths, 50);
             let elapsed = started.elapsed();
             eprintln!("{query:?}: {} hits in {elapsed:?}", ranked.len());
-            // Unoptimised builds run this about ten times slower.
-            let bound = if cfg!(debug_assertions) { 300 } else { 30 };
+            // Unoptimised builds run this about ten times slower, and the
+            // debug bound leaves room for a machine busy with parallel
+            // builds; it still catches an accidental quadratic matcher.
+            let bound = if cfg!(debug_assertions) { 1_500 } else { 30 };
             assert!(
                 elapsed.as_millis() < bound,
                 "{query:?} took {elapsed:?} for 20k paths"

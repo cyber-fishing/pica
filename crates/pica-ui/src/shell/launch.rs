@@ -182,6 +182,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let sink = Rc::clone(&failure);
     components::application().run(move |cx: &mut App| {
         components::init(cx);
+        crate::media::install_default_backend(cx);
         let state = AppState::load(&state_path);
         let (target, restored_from) = match target {
             Some(target) => (Some(target), None),
@@ -199,6 +200,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         super::install_quit(cx, |cx| cx.quit());
         cx.on_app_quit(|cx| {
             app_state::persist(cx);
+            super::quit::stop_exports(cx);
             async {}
         })
         .detach();

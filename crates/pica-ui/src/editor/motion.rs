@@ -114,6 +114,19 @@ impl EditorView {
         if self.marked_range(cx).is_some() {
             return;
         }
+        let player_key = match motion {
+            Motion::Left => Some("left"),
+            Motion::Right => Some("right"),
+            Motion::Up => Some("up"),
+            Motion::Down => Some("down"),
+            _ => None,
+        };
+        // A focused player takes the arrows (seek, volume) from the caret.
+        if let Some(key) = player_key
+            && self.player_motion(key, extend, cx)
+        {
+            return;
+        }
         self.sync_map(cx);
         let selections = self.selections(cx);
         if !extend

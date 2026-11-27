@@ -17,7 +17,13 @@ use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
+mod links;
 mod text;
+
+pub use links::{
+    LinkTarget, MAX_ANNOTATIONS_PER_PAGE, MAX_LINKS_PER_PAGE, MAX_NAME_TREE_DEPTH,
+    MAX_NAME_TREE_VISITS, MAX_NAME_VISITS_PER_PAGE, MAX_URI_BYTES, PdfLink,
+};
 
 pub use text::{
     Frame, MAX_CHARS_PER_GLYPH, MAX_CHARS_PER_PAGE, MAX_CONTENT_BYTES, MAX_GLYPHS_PER_PAGE,
@@ -88,6 +94,9 @@ pub struct PdfDocument {
     pages: Arc<[PageInfo]>,
     version: Option<FileVersion>,
     text_cache: text::TextCache,
+    page_ids: links::PageIds,
+    link_cache: links::LinkCache,
+    name_cache: links::NameCache,
 }
 
 impl fmt::Debug for PdfDocument {
@@ -233,11 +242,15 @@ fn parse_with_version(
     if pages.is_empty() {
         return Err(PdfError::Empty);
     }
+    let page_ids = links::page_ids(&pdf);
     Ok(PdfDocument {
         pdf: Arc::new(pdf),
         pages: pages.into(),
         version,
         text_cache: text::TextCache::new(),
+        page_ids,
+        link_cache: links::LinkCache::default(),
+        name_cache: links::NameCache::default(),
     })
 }
 

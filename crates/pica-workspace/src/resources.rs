@@ -16,8 +16,9 @@ use pica_markdown::{
 
 use crate::embedded;
 
+use crate::media::{MediaProbeError, MediaProber};
 use crate::path::WorkspacePath;
-use crate::session::{DocumentId, WorkspaceSession};
+use crate::session::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
@@ -31,6 +32,8 @@ pub(crate) struct Target {
     /// The destination contents, excluding optional `<...>` wrappers.
     pub(crate) edit_span: Range<BufferOffset>,
     pub(crate) owning: Range<BufferOffset>,
+    /// The target of an `![]()` embed, whose content must be media.
+    pub(crate) embed: bool,
 }
 
 impl Target {
@@ -54,6 +57,7 @@ pub(crate) enum TargetPathError {
 #[derive(Clone, Debug)]
 pub struct AnalysisSnapshot {
     root: PathBuf,
+    config: WorkspaceConfig,
     document: WorkspacePath,
     revision: Revision,
     text: Rope,
@@ -87,7 +91,9 @@ impl AnalysisSnapshot {
             .chain(
                 targets(&self.syntax, &self.text)
                     .iter()
-                    .filter_map(|target| check_target(&self.root, &self.document, target)),
+                    .filter_map(|target| {
+                        check_target(&self.root, &self.config, &self.document, target)
+                    }),
             )
             .collect();
         AsyncDiagnostics {
@@ -104,6 +110,7 @@ impl WorkspaceSession {
         let document = self.document(id)?;
         Some(AnalysisSnapshot {
             root: self.root.clone(),
+            config: *self.config(),
             document: self.document_path(id)?.clone(),
             revision: document.revision(),
             text: document.text().clone(),
@@ -156,7 +163,7 @@ pub(crate) fn collect_targets(
                         .strip_prefix('<')
                         .and_then(|inner| inner.strip_suffix('>'))
                         .unwrap_or(&raw);
-                    push_target(out, source, &destination, unescape(decoded));
+                    push_target(out, source, &destination, unescape(decoded), false);
                 }
             }
             _ => stack.extend(node.child_nodes()),
@@ -179,7 +186,13 @@ fn collect_inline_targets(
                 link_target(source, tree, &node),
             )
         {
-            push_target(out, source, &destination, target.destination);
+            push_target(
+                out,
+                source,
+                &destination,
+                target.destination,
+                node.kind() == SyntaxKind::Image,
+            );
         }
         // Destinations and titles are atomic; descending into them cannot
         // reveal another link. LinkText and emphasis can.
@@ -196,6 +209,7 @@ fn push_target(
     source: &(impl TextSource + ?Sized),
     destination: &RedNode,
     decoded: String,
+    embed: bool,
 ) {
     if is_local(&decoded) {
         let span = destination.range();
@@ -217,6 +231,7 @@ fn push_target(
             span,
             edit_span,
             owning: owning(destination),
+            embed,
         });
     }
 }
@@ -327,7 +342,12 @@ pub(crate) fn resolve_target(
     Ok((!parts.is_empty()).then(|| WorkspacePath::from_normalized(parts.join("/"))))
 }
 
-fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Option<Diagnostic> {
+fn check_target(
+    root: &Path,
+    config: &WorkspaceConfig,
+    document: &WorkspacePath,
+    target: &Target,
+) -> Option<Diagnostic> {
     let path = match resolve_target(document, target) {
         Ok(Some(path)) => path,
         Ok(None) => return None,
@@ -350,7 +370,10 @@ fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Optio
         }
     };
     match crate::sandbox::check_real(root, &path, Path::new(path.as_str())) {
-        Ok(real) => match std::fs::metadata(real) {
+        Ok(real) => match std::fs::metadata(&real) {
+            Ok(metadata) if target.embed && metadata.is_file() => {
+                check_embed(root, config, &path, target)
+            }
             Ok(_) => None,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Some(resource_diagnostic(
@@ -373,6 +396,29 @@ fn check_target(root: &Path, document: &WorkspacePath, target: &Target) -> Optio
                 target.destination
             ),
         )),
+    }
+}
+
+/// An embed whose existing target is not an image, audio or video is the one
+/// `media_mismatch` diagnostic of that target (ADR 0004 §2.3). Files that are
+/// hidden, unreadable or recognised stay quiet: the island shows its own state.
+fn check_embed(
+    root: &Path,
+    config: &WorkspaceConfig,
+    path: &WorkspacePath,
+    target: &Target,
+) -> Option<Diagnostic> {
+    let prober = MediaProber::new(root.to_path_buf(), *config);
+    match prober.probe(path) {
+        Err(MediaProbeError::Unrecognised) => Some(resource_diagnostic(
+            target,
+            "media_mismatch",
+            format!(
+                "Embedded file is not a recognised image, audio or video: {}",
+                target.destination
+            ),
+        )),
+        _ => None,
     }
 }
 

@@ -32,6 +32,17 @@ fn drive_until(cx: &mut VisualTestContext, mut done: impl FnMut() -> bool, descr
     panic!("timed out waiting for {description}");
 }
 
+/// These tests are about the live buffer the test edits, which must stay out of the file, so nothing may save it by itself
+/// (autosave has its own tests in `autosave.rs`).
+fn manual_saving_only(cx: &mut gpui::App) {
+    let manager = pica_ui::SettingsManager::ensure(cx);
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+        manager.save(settings, cx).expect("valid settings");
+    });
+}
+
 fn remote_code(error: IpcError) -> String {
     match error {
         IpcError::Remote { code, .. } => code,
@@ -59,6 +70,7 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        manual_saving_only(cx);
     });
     let (window, cx) = cx.add_window_view(WorkbenchView::new);
     window.update_in(cx, |view, window, cx| {

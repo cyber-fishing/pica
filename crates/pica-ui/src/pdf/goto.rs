@@ -1,8 +1,9 @@
 //! The "go to page" prompt opened from the status bar.
 
-use gpui::{App, Entity, SharedString, Window};
+use gpui::{App, Context, Entity, SharedString, Window};
 
-use super::PdfView;
+use super::hit;
+use super::{PdfEvent, PdfView};
 use crate::components::PromptDialog;
 use crate::i18n;
 
@@ -20,6 +21,53 @@ fn invalid(count: usize) -> SharedString {
         &[("count".to_owned(), count.to_string())],
         &format!("Enter a page from 1 to {count}"),
     )
+}
+
+impl PdfView {
+    /// Scrolls a one-based page number to the viewport top. Numbers beyond the
+    /// final page clamp to it; page zero is ignored.
+    pub fn show_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.show_page_at(page, None, cx);
+    }
+
+    /// Scrolls to `offset` page points below the top of a one-based page
+    /// (the top itself when `None`), clamping the page like [`Self::show_page`].
+    pub(super) fn show_page_at(
+        &mut self,
+        page: usize,
+        offset: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        if page == 0 {
+            return;
+        }
+        let requested = page - 1;
+        let index = self
+            .page_count()
+            .map_or(requested, |count| requested.min(count - 1));
+        self.requested_page = Some(index);
+        self.requested_offset = offset
+            .filter(|offset| offset.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0);
+        if self.page_count().is_some() {
+            self.current_page = index;
+            self.scroll_top = self.clamp_scroll(self.page_offset_top(index));
+        }
+        cx.emit(PdfEvent::Changed);
+        cx.notify();
+    }
+
+    /// The scroll offset that puts the requested spot of `page` at the top.
+    pub(super) fn page_offset_top(&self, page: usize) -> f32 {
+        let top = self.layout.page_top(page).unwrap_or(0.0);
+        // Pages share a width but not a size, so the page's own scale applies.
+        let scale = self
+            .document
+            .as_ref()
+            .and_then(|document| hit::page_scale(&self.layout, document.pages(), page));
+        top + self.requested_offset * scale.unwrap_or(1.0)
+    }
 }
 
 /// Asks for a page of `pdf` and scrolls there. Does nothing before the

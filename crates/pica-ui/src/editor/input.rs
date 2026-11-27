@@ -54,8 +54,12 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_focused = self.focus_handle.is_focused(window);
         window.focus(&self.focus_handle, cx);
         if self.begin_scrollbar_drag(event, cx) {
+            return;
+        }
+        if self.player_mouse_down(event, was_focused, cx) {
             return;
         }
         if self.marked_range(cx).is_some() {
@@ -215,6 +219,9 @@ impl EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.player_drag_move(event, cx) {
+            return;
+        }
         let hovered = self
             .scrollbar()
             .is_some_and(|scrollbar| scrollbar.track.contains(&event.position));
@@ -317,6 +324,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.autoscroll = None;
+        self.player_drag_end(cx);
         self.scrollbar_hovered = self
             .scrollbar()
             .is_some_and(|scrollbar| scrollbar.track.contains(&event.position));

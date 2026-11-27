@@ -121,6 +121,8 @@ pub struct PreparedFrame {
     pub carets: Vec<Rect>,
     /// Vertical scrollbar, absent when the document fits in its viewport.
     pub scrollbar: Option<ScrollbarGeometry>,
+    /// The audio and video players in view.
+    pub(crate) players: Vec<crate::media::PlayerPaint>,
 }
 
 /// The single element that paints a document body.
@@ -210,6 +212,24 @@ impl Element for EditorCanvasElement {
         });
         let caret_visible = self.view.read(cx).caret_visible() && focused;
         let scrollbar_active = self.view.read(cx).scrollbar_active();
-        paint_frame(frame, &theme, caret_visible, scrollbar_active, window, cx);
+        // Newest video frames, taken now so a frame delivered since prepaint
+        // is still shown; they never leave this thread.
+        let frames: Vec<_> = {
+            let view = self.view.read(cx);
+            frame
+                .players
+                .iter()
+                .map(|player| view.players.frame(&player.key))
+                .collect()
+        };
+        paint_frame(
+            frame,
+            &theme,
+            caret_visible,
+            scrollbar_active,
+            &frames,
+            window,
+            cx,
+        );
     }
 }

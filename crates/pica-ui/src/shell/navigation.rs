@@ -189,6 +189,7 @@ impl WorkbenchView {
     /// Runs after the active tab may have changed: records the arrival as a
     /// place and lets the file tree follow.
     pub(super) fn on_active_tab_changed(&mut self, cx: &mut Context<Self>) {
+        self.autosave_on_focus_move(cx);
         self.note_location(cx);
         let path = self.current_location(cx).map(|place| place.path);
         if path.is_none() || path == self.nav.followed {
@@ -260,6 +261,29 @@ impl WorkbenchView {
         let Some(now) = self.current_location(cx) else {
             return;
         };
+        self.nav.history.visit(now);
+    }
+
+    /// Records an internal PDF link as a jump: the page left is stored as the
+    /// place to go back to, the page arrived at becomes the current place.
+    pub(super) fn note_pdf_jump(&mut self, pdf: &Entity<PdfView>, from: usize, cx: &gpui::App) {
+        if self.nav.replaying || self.active_pdf() != Some(pdf) {
+            return;
+        }
+        let Some(now) = self.pdf_location(pdf, cx) else {
+            return;
+        };
+        if self
+            .nav
+            .history
+            .current()
+            .is_some_and(|place| place.path == now.path)
+        {
+            self.nav.history.update_current(Location {
+                path: now.path.clone(),
+                spot: Spot::Page(from),
+            });
+        }
         self.nav.history.visit(now);
     }
 

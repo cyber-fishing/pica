@@ -23,6 +23,7 @@ impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll_recovery_errors(cx);
         self.clear_stale_drop_hint(cx);
+        self.sync_export_target(cx);
         let theme = Theme::current(cx);
         window.set_window_title(&self.title(cx));
         let body = if self.settings_standalone && self.open.is_none() {
@@ -103,6 +104,7 @@ impl Render for WorkbenchView {
         .text_size(px(theme.shell.ui_font_size_inherited))
         .child(body)
         .children(self.quick_open.view().cloned())
+        .children(self.export.view().cloned())
     }
 }
 

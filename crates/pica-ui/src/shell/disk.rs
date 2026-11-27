@@ -18,7 +18,7 @@ pub(crate) struct DiskConflict {
 }
 
 /// The notice shown when a document could not be saved.
-fn save_notice(error: &WorkspaceError) -> String {
+pub(super) fn save_notice(error: &WorkspaceError) -> String {
     let detail = error.to_string();
     let key = if matches!(error, WorkspaceError::DiskChanged { .. }) {
         "disk.not_saved_untouched"
@@ -35,7 +35,7 @@ fn save_notice(error: &WorkspaceError) -> String {
 
 /// What comparing one open document with its file found.
 #[derive(Debug)]
-enum Reconciled {
+pub(super) enum Reconciled {
     /// Nothing to do: the file is as the document left it.
     Unchanged,
     /// The file changed and the clean document was reloaded in place.
@@ -141,7 +141,7 @@ impl WorkbenchView {
         }
     }
 
-    fn file_name(&self, doc: DocumentId, cx: &gpui::App) -> String {
+    pub(super) fn file_name(&self, doc: DocumentId, cx: &gpui::App) -> String {
         self.open
             .as_ref()
             .and_then(|open| open.model.read(cx).session().document_path(doc))
@@ -149,7 +149,12 @@ impl WorkbenchView {
             .unwrap_or_default()
     }
 
-    fn mark_conflict(&mut self, doc: DocumentId, name: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn mark_conflict(
+        &mut self,
+        doc: DocumentId,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let key = self
             .open
             .as_ref()
@@ -192,7 +197,7 @@ impl WorkbenchView {
     /// Passes one document through `reconcile_with_disk`. A clean reload keeps
     /// the editor and every other pane attached to the same session; the model
     /// event makes them consume the transaction's updated text and anchors.
-    fn reconcile(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> Reconciled {
+    pub(super) fn reconcile(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> Reconciled {
         let Some(open) = self.open.as_ref() else {
             return Reconciled::Unchanged;
         };
@@ -230,10 +235,33 @@ impl WorkbenchView {
             }
             Reconciled::Unchanged | Reconciled::Failed(_) => {}
         }
+        match self.write_document(doc, cx) {
+            Ok(()) => {
+                if let Some(open) = self.open.as_ref() {
+                    open.status
+                        .clone()
+                        .update(cx, |status, cx| status.clear_notice(cx));
+                }
+                true
+            }
+            Err(error) => {
+                self.report(save_notice(&error), cx);
+                false
+            }
+        }
+    }
+
+    /// Writes one document through the session's atomic save and drops what
+    /// the saved bytes made obsolete (the conflict mark, the crash draft).
+    /// Quiet: reporting is the caller's decision.
+    pub(super) fn write_document(
+        &mut self,
+        doc: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WorkspaceError> {
         let Some(open) = self.open.as_ref() else {
-            return false;
+            return Err(WorkspaceError::UnknownDocument(doc));
         };
-        let status = open.status.clone();
         let identity = open
             .model
             .read(cx)
@@ -245,25 +273,19 @@ impl WorkbenchView {
                     path.clone(),
                 )
             });
-        let result = open.model.update(cx, |model, cx| {
+        let result = open.model.clone().update(cx, |model, cx| {
             let result = model.session_mut().save_document(doc);
             cx.notify();
             result
         });
-        match result {
-            Ok(()) => {
-                self.disk_conflicts.remove(&doc);
-                if let Some((root, path)) = identity {
-                    self.clear_recovery_path(doc, root, path, cx);
-                }
-                status.update(cx, |status, cx| status.clear_notice(cx));
-                true
-            }
-            Err(error) => {
-                self.report(save_notice(&error), cx);
-                false
+        if result.is_ok() {
+            self.disk_conflicts.remove(&doc);
+            self.autosave.saved(doc);
+            if let Some((root, path)) = identity {
+                self.clear_recovery_path(doc, root, path, cx);
             }
         }
+        result
     }
 
     /// Keeps the current buffer and acknowledges this exact disk version. A
@@ -444,7 +466,7 @@ impl WorkbenchView {
 }
 
 /// The notice for a document with unsaved edits whose file changed.
-fn conflict_notice(name: &str) -> String {
+pub(super) fn conflict_notice(name: &str) -> String {
     format!(
         "{name} changed on disk while you have unsaved edits. Not saved: the file on disk and \
          your edits are both kept."

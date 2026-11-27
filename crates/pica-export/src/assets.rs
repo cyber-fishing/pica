@@ -15,6 +15,7 @@ use mermaid_rs_renderer::{
 use pica_buffer::TextSource;
 use pica_markdown::cst::{child_of_kind, code_block_text, text_without_prefixes};
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, unescape};
+use pica_media::MediaKind;
 use resvg::{tiny_skia, usvg};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -22,6 +23,7 @@ use tempfile::TempDir;
 use crate::ast::image::percent_decode;
 use crate::ast::{AstOptions, MermaidPolicy, PandocDocument, to_pandoc};
 use crate::error::ExportError;
+use crate::media;
 use crate::pandoc::ExportFormat;
 
 const GENERATED_PREFIX: &str = ".pica-generated/";
@@ -153,10 +155,18 @@ pub fn prepare_export(
         mermaid_policy,
         theme.mermaid(),
     )?;
-    if !source_output {
-        let mut images = ImageMaterializer::new(document_dir, temporary.path())?;
-        rewrite_images(document.as_value_mut(), &mut images)?;
-    }
+    let mut images = ImageMaterializer::new(
+        document_dir,
+        temporary.path(),
+        if source_output {
+            Embedding::LinksOnly
+        } else if matches!(format, ExportFormat::Html | ExportFormat::Epub) {
+            Embedding::Elements
+        } else {
+            Embedding::Copies
+        },
+    )?;
+    rewrite_images(document.as_value_mut(), &mut images)?;
 
     let mut stylesheets = Vec::new();
     if format == ExportFormat::Html {
@@ -269,15 +279,34 @@ fn is_mermaid(source: &(impl TextSource + ?Sized), block: &RedNode) -> bool {
     })
 }
 
+/// What the target writer does with local files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Embedding {
+    /// Source-oriented output: images keep their original paths and nothing is
+    /// copied; audio and video become links.
+    LinksOnly,
+    /// Compiled output without media elements: images are copied into the
+    /// task directory; audio and video become links.
+    Copies,
+    /// HTML-family output: images are copied, audio and video are copied and
+    /// referenced from `<audio>` / `<video>` elements.
+    Elements,
+}
+
 struct ImageMaterializer {
     document_root: PathBuf,
     asset_root: PathBuf,
     next: usize,
     copied: HashMap<PathBuf, String>,
+    embedding: Embedding,
 }
 
 impl ImageMaterializer {
-    fn new(document_dir: &Path, asset_root: &Path) -> Result<Self, ExportError> {
+    fn new(
+        document_dir: &Path,
+        asset_root: &Path,
+        embedding: Embedding,
+    ) -> Result<Self, ExportError> {
         let document_root = document_dir
             .canonicalize()
             .map_err(|error| ExportError::io("resolving the document directory", error))?;
@@ -291,22 +320,28 @@ impl ImageMaterializer {
             asset_root: asset_root.to_path_buf(),
             next: 0,
             copied: HashMap::new(),
+            embedding,
         })
     }
 
-    fn materialize(&mut self, url: &str) -> Result<Option<String>, ExportError> {
+    /// The canonical file a destination names, when it is a regular file
+    /// inside the document directory.
+    fn resolve(&self, url: &str) -> Option<PathBuf> {
         let raw_path = url.split(['?', '#']).next().unwrap_or_default();
         if raw_path.is_empty() {
-            return Ok(None);
+            return None;
         }
-        let decoded = percent_decode(raw_path);
-        let candidate = self.document_root.join(decoded);
-        let Ok(real) = candidate.canonicalize() else {
-            return Ok(None);
-        };
-        if !real.starts_with(&self.document_root) || !real.is_file() {
-            return Ok(None);
-        }
+        let real = self
+            .document_root
+            .join(percent_decode(raw_path))
+            .canonicalize()
+            .ok()?;
+        (real.starts_with(&self.document_root) && real.is_file()).then_some(real)
+    }
+
+    /// Copies `real` into the task directory under a generated name, or
+    /// `None` when it exceeds the size cap.
+    fn copy(&mut self, real: PathBuf, stem: &str) -> Result<Option<String>, ExportError> {
         if let Some(existing) = self.copied.get(&real) {
             return Ok(Some(existing.clone()));
         }
@@ -329,7 +364,7 @@ impl ImageMaterializer {
                     && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
             })
             .unwrap_or("bin");
-        let name = format!("{GENERATED_PREFIX}image-{}.{extension}", self.next);
+        let name = format!("{GENERATED_PREFIX}{stem}-{}.{extension}", self.next);
         self.next += 1;
         std::fs::write(self.asset_root.join(&name), bytes)
             .map_err(|error| ExportError::io("materializing a local image", error))?;
@@ -342,37 +377,7 @@ fn rewrite_images(value: &mut Value, images: &mut ImageMaterializer) -> Result<(
     match value {
         Value::Object(map) => {
             if map.get("t").and_then(Value::as_str) == Some("Image") {
-                let url = map
-                    .get("c")
-                    .and_then(|content| content.get(2))
-                    .and_then(|target| target.get(0))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-"))
-                    && images.asset_root.join(&url).is_file()
-                {
-                    return Ok(());
-                }
-                if let Some(generated) = images.materialize(&url)? {
-                    if let Some(target) = map
-                        .get_mut("c")
-                        .and_then(|content| content.get_mut(2))
-                        .and_then(|target| target.get_mut(0))
-                    {
-                        *target = Value::String(generated);
-                    }
-                } else {
-                    let alt = map
-                        .get("c")
-                        .and_then(|content| content.get(1))
-                        .cloned()
-                        .unwrap_or_else(|| Value::Array(Vec::new()));
-                    *value = serde_json::json!({
-                        "t": "Span",
-                        "c": [["", [], []], alt],
-                    });
-                }
+                *value = lower_image(map, images)?;
                 return Ok(());
             }
             for child in map.values_mut() {
@@ -387,6 +392,51 @@ fn rewrite_images(value: &mut Value, images: &mut ImageMaterializer) -> Result<(
         _ => {}
     }
     Ok(())
+}
+
+/// The node one `Image` becomes, by what its target really contains.
+fn lower_image(
+    map: &mut serde_json::Map<String, Value>,
+    images: &mut ImageMaterializer,
+) -> Result<Value, ExportError> {
+    let content = map.get("c").cloned().unwrap_or(Value::Null);
+    let url = content[2][0].as_str().unwrap_or_default().to_owned();
+    let title = content[2][1].as_str().unwrap_or_default().to_owned();
+    let unchanged = || serde_json::json!({"t": "Image", "c": content});
+    if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-"))
+        && images.asset_root.join(&url).is_file()
+    {
+        return Ok(unchanged());
+    }
+    let alt = content[1].clone();
+    let span = || serde_json::json!({"t": "Span", "c": [["", [], []], alt]});
+    let real = images.resolve(&url);
+    let kind = real.as_deref().and_then(media::probe_file);
+    if let (Some(real), Some(kind @ (MediaKind::Audio | MediaKind::Video))) = (&real, kind) {
+        let embedded = if images.embedding == Embedding::Elements {
+            images.copy(real.clone(), "media")?
+        } else {
+            None
+        };
+        return Ok(media::lower(kind, &alt, &url, &title, embedded.as_deref()));
+    }
+    if images.embedding == Embedding::LinksOnly {
+        return Ok(unchanged());
+    }
+    // Everything that is not audio or video is copied as it was before: the
+    // sniffer knows few image formats (TIFF, AVIF, HEIC, ICO, ... are not among
+    // them) and pandoc decides what it can place.
+    let Some(real) = real else {
+        return Ok(span());
+    };
+    match images.copy(real, "image")? {
+        Some(generated) => {
+            let mut node = content;
+            node[2][0] = Value::String(generated);
+            Ok(serde_json::json!({"t": "Image", "c": node}))
+        }
+        None => Ok(span()),
+    }
 }
 
 const LIGHT_CSS: &str = r#":root{color-scheme:light}html{background:#fbfaf7;color:#26231f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#2f6fd0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#f0eee8}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #d5d1c7;margin-left:0;padding-left:16px;color:#625e56}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d1c7;padding:6px 10px}th{background:#f0eee8}.callout{border-left:4px solid #2f6fd0;background:#f0eee8;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#2e8b57}.callout-warning,.callout-caution{border-color:#c98a12}.callout-danger,.callout-error{border-color:#c8453b}img,svg{max-width:100%;height:auto}"#;

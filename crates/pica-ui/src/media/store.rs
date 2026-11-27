@@ -4,13 +4,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use gpui::RenderImage;
 use image::{Frame, ImageFormat, ImageReader, Limits, Rgba};
+use pica_media::{MediaKind, probe_reader};
 
 pub(crate) use crate::math::Slot;
 
@@ -45,6 +46,16 @@ impl MediaKey {
             root: root.to_path_buf(),
             path,
         }
+    }
+
+    /// The canonical workspace root.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The lexically resolved candidate path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -128,10 +139,17 @@ pub enum MediaError {
     /// A zero-sized image has no useful layout.
     #[error("image has zero width or height")]
     Empty,
+    /// The content is audio or video, which the player island presents
+    /// instead of an image (ADR 0004).
+    #[error("content is {0:?}, not an image")]
+    Playable(MediaKind),
 }
 
 struct Entry {
     slot: Slot<Arc<MediaImage>>,
+    /// Set when the file's content is audio or video, so the layout shows a
+    /// player instead of an image.
+    playable: Option<MediaKind>,
     /// The file version `slot` was produced from; `None` when the load has
     /// not finished yet. A lookup whose stat disagrees reloads (#57).
     fingerprint: Option<Option<Fingerprint>>,
@@ -190,6 +208,7 @@ impl MediaStore {
             key.clone(),
             Entry {
                 slot: Slot::Pending,
+                playable: None,
                 fingerprint: None,
                 used,
             },
@@ -197,6 +216,12 @@ impl MediaStore {
         drop(entries);
         self.requests.borrow_mut().push(key.clone());
         Slot::Pending
+    }
+
+    /// The kind of audio or video the file at `key` was found to be, once its
+    /// load has finished.
+    pub(crate) fn playable(&self, key: &MediaKey) -> Option<MediaKind> {
+        self.entries.borrow().get(key)?.playable
     }
 
     /// Takes the loads requested since the last call.
@@ -214,6 +239,10 @@ impl MediaStore {
     pub(crate) fn complete(&self, key: MediaKey, outcome: Result<MediaImage, MediaError>) {
         self.clock.set(self.clock.get() + 1);
         let fingerprint = Fingerprint::of(&key.path);
+        let playable = match &outcome {
+            Err(MediaError::Playable(kind)) => Some(*kind),
+            _ => None,
+        };
         let slot = match outcome {
             Ok(image) => Slot::Ready(Arc::new(image)),
             Err(error) => Slot::Failed(Arc::from(error.to_string())),
@@ -222,6 +251,7 @@ impl MediaStore {
             key,
             Entry {
                 slot,
+                playable,
                 fingerprint: Some(fingerprint),
                 used: self.clock.get(),
             },
@@ -287,6 +317,16 @@ pub fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
     if !metadata.is_file() {
         return Err(MediaError::Io("not a regular file".into()));
     }
+    // Content, not the extension, decides what an embed is: audio and video
+    // are left to the player island and never read whole.
+    if let Some(probe) =
+        probe_reader(&mut file).map_err(|error| MediaError::Io(error.to_string()))?
+        && matches!(probe.kind, MediaKind::Audio | MediaKind::Video)
+    {
+        return Err(MediaError::Playable(probe.kind));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| MediaError::Io(error.to_string()))?;
     if metadata.len() > MAX_FILE_BYTES {
         return Err(MediaError::FileTooLarge);
     }

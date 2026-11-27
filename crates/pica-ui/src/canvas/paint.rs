@@ -29,6 +29,7 @@ pub fn paint_frame(
     theme: &Theme,
     caret_visible: bool,
     scrollbar_active: bool,
+    frames: &[Option<pica_media::VideoFrame>],
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -50,6 +51,9 @@ pub fn paint_frame(
             for leaf in &block.layout.leaves {
                 paint_leaf_text(frame, block, leaf, window, cx);
             }
+        }
+        for (player, video) in frame.players.iter().zip(frames) {
+            crate::media::paint_player(player, video.as_ref(), origin, theme, window, cx);
         }
         for diagnostic in &frame.diagnostics {
             let color = match diagnostic.severity {

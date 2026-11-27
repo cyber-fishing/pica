@@ -156,6 +156,7 @@ impl EditorView {
         self.cache.end_frame();
         self.spawn_math(cx);
         self.spawn_media(cx);
+        self.spawn_players(cx);
         self.spawn_mermaid(cx);
         self.spawn_highlighting(cx);
         if dirty.contains(DirtyFlags::DIAGNOSTICS) {
@@ -269,6 +270,7 @@ impl EditorView {
                 },
                 media: MediaContext {
                     store: &self.media,
+                    players: &self.players,
                     reveal: &reveal,
                     root,
                     document: document_path.as_str(),
@@ -512,6 +514,7 @@ impl EditorView {
                 },
                 media: MediaContext {
                     store: &self.media,
+                    players: &self.players,
                     reveal: &reveal,
                     root,
                     document: document_path.as_str(),
@@ -635,6 +638,7 @@ impl EditorView {
                 metrics.viewport,
             )
         });
+        let players = self.player_paints(&blocks, metrics.content_left, metrics.padding_top);
         PreparedFrame {
             bounds,
             content_left: metrics.content_left,
@@ -653,6 +657,7 @@ impl EditorView {
             marked: shift(marked),
             carets: shift(carets),
             scrollbar,
+            players,
         }
     }
 }

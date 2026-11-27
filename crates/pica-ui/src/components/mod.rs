@@ -59,7 +59,7 @@ pub use select::{Select, SelectEvent};
 pub use slider::{Slider, SliderEvent};
 pub use strings::UiStrings;
 pub use theme::sync_theme;
-pub use toast::{ToastKind, clear_toasts, toast, toast_count};
+pub use toast::{ToastKind, clear_toasts, toast, toast_count, toast_with_action};
 pub use toggle::{SegmentedControl, Switch};
 pub use tooltip::tooltip;
 

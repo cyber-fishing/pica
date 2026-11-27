@@ -284,3 +284,37 @@ fn real_pdf_engine_accepts_ast_and_mermaid_png() {
         bytes.len()
     );
 }
+
+#[test]
+#[ignore = "requires pandoc 3.x on PATH"]
+fn export_job_through_the_system_environment() {
+    use pica_buffer::{Revision, Rope};
+    use pica_export::{CancelToken, ExportJob, PandocStatus, SystemEnvironment};
+
+    let environment = SystemEnvironment::default();
+    let status = PandocStatus::check(&environment, Duration::from_secs(10));
+    let ready = status.ready().expect("pandoc 3.x is installed");
+
+    let markdown = "# 标题 😀\n\n正文\n";
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("笔记 📝.html");
+    let job = ExportJob {
+        tree: SyntaxTree::parse(markdown, DialectFlags::pica()),
+        source: Rope::from(markdown),
+        revision: Revision::new(3),
+        document_dir: dir.path().to_path_buf(),
+        format: ExportFormat::Html,
+        theme: ExportTheme::Dark,
+        standalone: true,
+        embed_resources: true,
+        pdf_engine: None,
+        output: output.clone(),
+        timeout: Duration::from_secs(60),
+    };
+    let report = job
+        .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+        .unwrap();
+
+    assert_eq!(report.revision, Revision::new(3));
+    assert!(std::fs::read_to_string(&output).unwrap().contains("标题"));
+}

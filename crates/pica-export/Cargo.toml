@@ -11,6 +11,7 @@ repository.workspace = true
 mermaid-rs-renderer.workspace = true
 pica-buffer.workspace = true
 pica-markdown.workspace = true
+pica-media.workspace = true
 resvg = { workspace = true, features = ["text", "system-fonts"] }
 serde_json.workspace = true
 tempfile.workspace = true
