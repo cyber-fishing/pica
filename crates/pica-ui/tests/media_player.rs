@@ -15,6 +15,7 @@ use gpui::{
     VisualTestContext, Window, point, px, size,
 };
 use pica_buffer::{BufferOffset, Selection, SelectionSet, TextSource};
+use pica_editor::ProjectionPolicy;
 use pica_media::OpenError;
 use pica_media::fake::FakeBackend;
 use pica_ui::{EditorView, Theme, WorkspaceModel};
@@ -64,6 +65,16 @@ fn fixture_sized<'a>(
     files: &[(&str, Vec<u8>)],
     height: f32,
 ) -> (Fixture, &'a mut VisualTestContext) {
+    fixture_sized_configured(cx, markdown, files, height, |_| {})
+}
+
+fn fixture_sized_configured<'a>(
+    cx: &'a mut TestAppContext,
+    markdown: &str,
+    files: &[(&str, Vec<u8>)],
+    height: f32,
+    configure: impl FnOnce(&FakeBackend),
+) -> (Fixture, &'a mut VisualTestContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("doc.md"), markdown).expect("write sample");
     for (name, bytes) in files {
@@ -76,10 +87,12 @@ fn fixture_sized<'a>(
     let path = session.resolve("doc.md").expect("resolve");
     let doc: DocumentId = session.open_document(&path).expect("open");
     let backend = FakeBackend::new();
+    configure(&backend);
     let installed = backend.clone();
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::keymap::install(cx);
         pica_ui::media::install_backend(Rc::new(installed), cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
@@ -170,6 +183,99 @@ fn keyboard_seeks_and_editing_above_keeps_the_same_playing_player(cx: &mut TestA
 }
 
 #[gpui::test]
+fn f6_and_space_operate_visible_players_without_a_mouse(cx: &mut TestAppContext) {
+    let markdown = "![a](a.wav)\n\n![b](b.wav)\n\ntail\n";
+    let (fx, cx) = fixture(cx, markdown, &[("a.wav", wav()), ("b.wav", wav())]);
+    fx.view.update(cx, |view, cx| {
+        view.set_selections(SelectionSet::caret(BufferOffset::new(markdown.len())), cx);
+    });
+    cx.run_until_parked();
+    let focus = fx.view.read_with(cx, |view, _| view.focus().clone());
+    assert_eq!(fx.backend.opened().len(), 2);
+    assert_eq!(visible(&fx, cx), 2);
+    let opened = fx.backend.opened();
+    let a = opened
+        .iter()
+        .position(|path| path.file_name().is_some_and(|name| name == "a.wav"))
+        .expect("a.wav opened");
+    let b = 1 - a;
+    cx.update(|window, cx| window.focus(&focus, cx));
+
+    cx.simulate_keystrokes("f6");
+    cx.simulate_keystrokes("space");
+    assert!(fx.backend.is_playing(a), "F6 then Space plays the first");
+    assert!(!fx.backend.is_playing(b));
+
+    cx.simulate_keystrokes("right");
+    assert_eq!(fx.backend.position(a), Some(Duration::from_secs(5)));
+    cx.simulate_keystrokes("m");
+    assert_eq!(fx.backend.commands(a).last(), Some(&"mute"));
+
+    cx.simulate_keystrokes("f6");
+    cx.simulate_keystrokes("space");
+    assert!(fx.backend.is_playing(b), "the next F6 focuses the second");
+    cx.simulate_keystrokes("shift-f6");
+    cx.simulate_keystrokes("space");
+    assert!(!fx.backend.is_playing(a), "Shift+F6 returns to the first");
+    assert!(fx.backend.is_playing(b), "the other player is independent");
+}
+
+#[gpui::test]
+fn an_ordinary_media_link_never_opens_a_player(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "[录音](a.wav)\n", &[("a.wav", wav())]);
+    assert!(fx.backend.opened().is_empty());
+    assert_eq!(visible(&fx, cx), 0);
+}
+
+#[gpui::test]
+fn projection_theme_and_scrolling_do_not_reset_playback(cx: &mut TestAppContext) {
+    let mut markdown = "intro\n\n![a](a.wav)\n\n".to_owned();
+    markdown.extend((0..200).map(|index| format!("Paragraph {index} 中文🙂\n\n")));
+    let (fx, cx) = fixture_sized(cx, &markdown, &[("a.wav", wav())], 300.0);
+    let play = centre_of_play_button(&fx, cx);
+    cx.simulate_click(play, Modifiers::none());
+    assert!(fx.backend.is_playing(0));
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(visible(&fx, cx), 0, "Source shows the Markdown");
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(visible(&fx, cx), 1);
+    assert_eq!(fx.backend.opened().len(), 1, "Live did not reopen the file");
+    assert!(fx.backend.is_playing(0));
+
+    cx.update(|_, cx| Theme::dark().install(cx));
+    fx.view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(fx.backend.opened().len(), 1, "theme kept the same player");
+    assert!(fx.backend.is_playing(0));
+
+    fx.view.update(cx, |view, cx| {
+        view.reveal(BufferOffset::new(markdown.len()), cx)
+    });
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |view, _| view.stats().scroll_top) > 0.0);
+    assert_eq!(visible(&fx, cx), 0, "the island is off screen");
+    assert_eq!(fx.backend.opened().len(), 1, "scrolling did not release it");
+    assert!(
+        fx.backend.is_playing(0),
+        "off-screen playback was not reset"
+    );
+
+    fx.view
+        .update(cx, |view, cx| view.reveal(BufferOffset::ZERO, cx));
+    cx.run_until_parked();
+    assert_eq!(visible(&fx, cx), 1);
+    assert_eq!(fx.backend.opened().len(), 1);
+    assert!(fx.backend.is_playing(0));
+}
+
+#[gpui::test]
 fn retargeting_or_deleting_the_embed_releases_its_player(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(
         cx,
@@ -218,6 +324,97 @@ fn a_mismatched_extension_stays_a_plain_link_and_opens_nothing(cx: &mut TestAppC
     assert!(
         fx.view
             .read_with(cx, |v, _| v.visible_players_for_test().is_empty())
+    );
+}
+
+#[gpui::test]
+fn unsafe_media_keeps_its_static_fallback_in_live_and_source(cx: &mut TestAppContext) {
+    let markdown = "intro\n\n![secret](../secret.wav)\n\ntail\n";
+    let (fx, cx) = fixture(cx, markdown, &[]);
+    assert!(fx.backend.opened().is_empty());
+    assert_eq!(visible(&fx, cx), 0);
+    assert_eq!(document_text(&fx, cx), markdown);
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(document_text(&fx, cx), markdown);
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(visible(&fx, cx), 0);
+    assert!(fx.backend.opened().is_empty());
+}
+
+#[gpui::test]
+fn unsupported_and_corrupt_states_survive_projection_and_theme_changes(cx: &mut TestAppContext) {
+    for (error, status) in [
+        (
+            OpenError::Unsupported("no codec".into()),
+            "media.unsupported",
+        ),
+        (OpenError::Corrupt("bad stream".into()), "media.corrupt"),
+    ] {
+        let files = [("a.wav", wav()), ("b.wav", wav())];
+        let (fx, cx) = fixture(cx, "![a](a.wav)\n\ntail\n", &files);
+        assert_eq!(fx.backend.opened().len(), 1, "the good player opened");
+        fx.backend.fail_next_open(error);
+        fx.view.update(cx, |view, cx| {
+            view.set_selections(SelectionSet::caret(BufferOffset::new(13)), cx);
+            view.insert_text("![b](b.wav)\n\n", cx);
+        });
+        for _ in 0..5 {
+            cx.run_until_parked();
+        }
+        let status_keys =
+            |view: &EditorView, _: &gpui::App| view.displayed_player_statuses_for_test();
+        let expected = vec![None, Some(status)];
+        assert_eq!(visible(&fx, cx), 2);
+        assert_eq!(fx.view.read_with(cx, status_keys), expected);
+        assert_eq!(fx.backend.opened().len(), 1, "failure was not retried");
+        assert_eq!(
+            fx.view
+                .read_with(cx, |view, _| view.open_players_for_test()),
+            1
+        );
+
+        fx.view.update(cx, |view, cx| {
+            view.set_projection(ProjectionPolicy::RawSource, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(visible(&fx, cx), 0);
+        fx.view.update(cx, |view, cx| {
+            view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(fx.view.read_with(cx, status_keys), expected);
+
+        cx.update(|_, cx| Theme::dark().install(cx));
+        fx.view.update(cx, |_, cx| cx.notify());
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+        assert_eq!(fx.view.read_with(cx, status_keys), expected);
+        assert_eq!(fx.backend.opened().len(), 1, "failure was not retried");
+    }
+}
+
+#[gpui::test]
+fn an_initial_backend_failure_still_has_a_stable_placeholder(cx: &mut TestAppContext) {
+    let markdown = "intro\n\n![a](a.wav)\n\ntail\n";
+    let (fx, cx) = fixture_sized_configured(cx, markdown, &[("a.wav", wav())], 600.0, |backend| {
+        backend.fail_next_open(OpenError::Unsupported("no codec".into()))
+    });
+    for _ in 0..5 {
+        cx.run_until_parked();
+    }
+    assert_eq!(visible(&fx, cx), 1);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.displayed_player_statuses_for_test()),
+        [Some("media.unsupported")]
     );
 }
 

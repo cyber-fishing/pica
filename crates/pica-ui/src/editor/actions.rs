@@ -64,7 +64,9 @@ mod defs {
             Copy,
             Cut,
             Paste,
-            InsertImage
+            InsertImage,
+            FocusNextPlayer,
+            FocusPreviousPlayer
         ]
     );
 }
@@ -107,6 +109,8 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("enter", Enter, ctx),
         KeyBinding::new("tab", Indent, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
+        KeyBinding::new("f6", FocusNextPlayer, ctx),
+        KeyBinding::new("shift-f6", FocusPreviousPlayer, ctx),
         KeyBinding::new(p("cmd-b", "ctrl-b"), ToggleBold, ctx),
         KeyBinding::new(p("cmd-i", "ctrl-i"), ToggleItalic, ctx),
         KeyBinding::new(p("cmd-e", "ctrl-e"), ToggleCode, ctx),
@@ -207,5 +211,11 @@ pub(crate) fn register(mut el: Div, cx: &mut Context<EditorView>) -> Div {
         Paste => |view, cx| view.paste(cx);
     }
     el = on::<InsertImage>(el, cx, |view, window, cx| view.choose_media(window, cx));
+    el = on::<FocusNextPlayer>(el, cx, |view, _, cx| {
+        view.focus_adjacent_player(false, cx);
+    });
+    el = on::<FocusPreviousPlayer>(el, cx, |view, _, cx| {
+        view.focus_adjacent_player(true, cx);
+    });
     el
 }

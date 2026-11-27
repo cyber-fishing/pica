@@ -487,7 +487,15 @@ impl PlayerStore {
         }
     }
 
-    fn apply_slider(&self, key: &MediaKey, slider: Slider, fraction: f32, exact: bool) {
+    /// Applies an absolute value delivered by an accessibility slider action.
+    pub(crate) fn set_slider_value(&self, key: &MediaKey, slider: Slider, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        self.apply_slider(key, slider, value.clamp(0.0, 1.0) as f32, true)
+    }
+
+    fn apply_slider(&self, key: &MediaKey, slider: Slider, fraction: f32, exact: bool) -> bool {
         self.settle.set(SETTLE_POLLS);
         self.with_live(key, |live| {
             match slider {
@@ -505,7 +513,7 @@ impl PlayerStore {
                 }
             }
             live.snapshot = live.player.snapshot();
-        });
+        })
     }
 
     fn with_live(&self, key: &MediaKey, act: impl FnOnce(&mut Live)) -> bool {
@@ -603,5 +611,63 @@ fn slider_fraction(slider: Slider, snapshot: &PlayerSnapshot) -> f32 {
                 snapshot.volume
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use pica_media::{Container, MediaProbe, fake::FakeBackend};
+
+    use super::*;
+
+    #[test]
+    fn accessibility_sliders_validate_clamp_and_apply_exact_values() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let path = dir.path().join("a.wav");
+        std::fs::write(&path, b"audio").expect("media");
+        let key = MediaKey::new(dir.path(), path.clone());
+        let backend = FakeBackend::new();
+        let store = PlayerStore::new(Rc::new(backend.clone()));
+        store.lookup(&key, MediaKind::Audio);
+        store.finish(
+            &key,
+            Ok(ResolvedMedia {
+                real: path,
+                probe: MediaProbe {
+                    kind: MediaKind::Audio,
+                    container: Container::Wav,
+                    codecs: Vec::new(),
+                },
+            }),
+        );
+
+        assert!(store.set_slider_value(&key, Slider::Progress, 0.25));
+        assert_eq!(backend.position(0), Some(Duration::from_secs(15)));
+        assert_eq!(backend.commands(0), ["seek_exact"]);
+
+        assert!(!store.set_slider_value(&key, Slider::Progress, f64::NAN));
+        assert!(!store.set_slider_value(&key, Slider::Volume, f64::INFINITY));
+        assert_eq!(
+            backend.commands(0),
+            ["seek_exact"],
+            "invalid input is inert"
+        );
+
+        store.command(&key, Command::ToggleMute);
+        assert!(store.set_slider_value(&key, Slider::Volume, 2.0));
+        let Some(PlayerView {
+            state: ViewState::Ready(snapshot),
+            ..
+        }) = store.view(&key)
+        else {
+            panic!("player stays ready");
+        };
+        assert_eq!(snapshot.volume, 1.0, "volume is clamped");
+        assert!(!snapshot.muted, "setting volume unmutes");
+
+        let missing = MediaKey::new(dir.path(), dir.path().join("missing.wav"));
+        assert!(!store.set_slider_value(&missing, Slider::Progress, 0.5));
     }
 }

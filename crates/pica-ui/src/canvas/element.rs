@@ -128,13 +128,19 @@ pub struct PreparedFrame {
 /// The single element that paints a document body.
 pub struct EditorCanvasElement {
     view: Entity<EditorView>,
+    scale_factor: f32,
+    accessibility_nodes: Vec<crate::media::AccessibleNode>,
 }
 
 impl EditorCanvasElement {
     /// Creates the canvas of `view`.
     #[must_use]
     pub fn new(view: Entity<EditorView>) -> Self {
-        Self { view }
+        Self {
+            view,
+            scale_factor: 1.0,
+            accessibility_nodes: Vec::new(),
+        }
     }
 }
 
@@ -143,7 +149,11 @@ impl Element for EditorCanvasElement {
     type PrepaintState = Arc<PreparedFrame>;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some(("editor-canvas", self.view.entity_id()).into())
+    }
+
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        Some(gpui::Role::Document)
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -172,8 +182,22 @@ impl Element for EditorCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        self.scale_factor = window.scale_factor();
         self.view
             .update(cx, |view, cx| view.prepare(bounds, window, cx))
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        frame: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.accessibility_nodes = crate::media::write_player_accessibility(
+            &frame.players,
+            frame.bounds.origin,
+            self.scale_factor,
+            builder,
+        );
     }
 
     fn paint(
@@ -186,6 +210,11 @@ impl Element for EditorCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        crate::media::register_player_accessibility_actions(
+            &self.view,
+            std::mem::take(&mut self.accessibility_nodes),
+            window,
+        );
         let theme = Theme::current(cx);
         let focus = self.view.read(cx).focus().clone();
         let focused = focus.is_focused(window);
