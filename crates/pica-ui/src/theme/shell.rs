@@ -111,10 +111,18 @@ pub struct ShellTheme {
     pub dialog_width: f32,
     /// Width of the activity bar at the window's left edge.
     pub activity_bar_width: f32,
-    /// Size of an activity bar icon.
+    /// Glyph size for file-tree, tab and other dense inline icons.
+    pub inline_icon_size: f32,
+    /// Glyph size for primary toolbar actions.
+    pub toolbar_icon_size: f32,
+    /// Glyph size for Activity bar destinations.
     pub activity_icon_size: f32,
-    /// Size of an icon in a list row or header.
-    pub icon_size: f32,
+    /// Click target for dense inline controls, which preserve 24px rows.
+    pub inline_hit_target: f32,
+    /// Minimum click target for ordinary toolbar actions.
+    pub toolbar_hit_target: f32,
+    /// Click target for Activity bar destinations.
+    pub activity_hit_target: f32,
     /// Height of a count badge.
     pub badge_height: f32,
 }
@@ -171,8 +179,12 @@ impl ShellTheme {
             focus_ring_width: 2.0,
             dialog_width: 420.0,
             activity_bar_width: 44.0,
-            activity_icon_size: 18.0,
-            icon_size: 14.0,
+            inline_icon_size: 14.0,
+            toolbar_icon_size: 18.0,
+            activity_icon_size: 20.0,
+            inline_hit_target: 24.0,
+            toolbar_hit_target: 32.0,
+            activity_hit_target: 36.0,
             badge_height: 16.0,
         }
     }
@@ -213,6 +225,17 @@ mod tests {
                 shell.ui_font_size_small < shell.ui_font_size
                     && shell.ui_font_size < shell.ui_font_size_title
             );
+            assert!(
+                shell.inline_icon_size < shell.toolbar_icon_size
+                    && shell.toolbar_icon_size < shell.activity_icon_size
+            );
+            assert!(
+                shell.inline_hit_target < shell.toolbar_hit_target
+                    && shell.toolbar_hit_target < shell.activity_hit_target
+            );
+            assert!(shell.inline_hit_target >= shell.row_height);
+            assert!(shell.toolbar_hit_target >= 32.0);
+            assert!(shell.activity_hit_target <= shell.activity_bar_width);
             assert_eq!(shell.elevation().len(), 1);
         }
     }

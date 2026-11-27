@@ -167,6 +167,133 @@ mod rendering {
         }
     }
 
+    /// The production navigation hierarchy plus dense and inert control states.
+    struct IconTargetsView;
+
+    impl Render for IconTargetsView {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let theme = Theme::current(cx);
+            let shell = theme.shell;
+            let activity = components::ActivityBar::new("icon-targets-activity")
+                .item(components::Icon::Files, pica_ui::i18n::tr("panels.files"))
+                .item(
+                    components::Icon::Outline,
+                    pica_ui::i18n::tr("panels.outline"),
+                )
+                .item(components::Icon::Search, pica_ui::i18n::tr("panels.search"))
+                .item_with_badge(
+                    components::Icon::Bot,
+                    pica_ui::i18n::tr("panels.review"),
+                    components::CountBadge::new(2),
+                )
+                .item(
+                    components::Icon::Error,
+                    pica_ui::i18n::tr("panels.problems"),
+                )
+                .footer_item(
+                    components::Icon::TextSearch,
+                    pica_ui::i18n::tr("menu.go_to_file"),
+                )
+                .footer_item(
+                    components::Icon::Settings,
+                    pica_ui::i18n::tr("shell.settings_tooltip"),
+                )
+                .active(Some(0));
+            div()
+                .size_full()
+                .flex()
+                .bg(theme.editor_background)
+                .text_color(shell.text)
+                .child(activity)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.space_md))
+                        .p(px(shell.space_lg))
+                        .child(
+                            components::SectionHeader::new(pica_ui::i18n::tr("panels.files"))
+                                .count(components::CountBadge::new(2))
+                                .action(
+                                    components::icon_button(
+                                        "icon-targets-refresh",
+                                        components::Icon::Refresh,
+                                        pica_ui::i18n::tr("files.refresh"),
+                                    )
+                                    .loading(true),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(shell.gap))
+                                .child(components::icon_button(
+                                    "icon-targets-search",
+                                    components::Icon::Search,
+                                    pica_ui::i18n::tr("panels.search"),
+                                ))
+                                .child(components::icon_button(
+                                    "icon-targets-quick-open",
+                                    components::Icon::TextSearch,
+                                    pica_ui::i18n::tr("menu.go_to_file"),
+                                ))
+                                .child(
+                                    components::icon_button(
+                                        "icon-targets-disabled",
+                                        components::Icon::Close,
+                                        pica_ui::i18n::tr("shell.close_tab"),
+                                    )
+                                    .disabled(true),
+                                )
+                                .child(
+                                    components::icon_button(
+                                        "icon-targets-inline",
+                                        components::Icon::Plus,
+                                        pica_ui::i18n::tr("files.new_file"),
+                                    )
+                                    .inline_icon(),
+                                ),
+                        )
+                        .child(
+                            div().flex().child(
+                                components::Button::new("icon-targets-long-label")
+                                    .icon(components::Icon::ExternalLink)
+                                    .label(
+                                        "非常长的中文文件名-long-search-result🙂.md — settings and export",
+                                    )
+                                    .ghost()
+                                    .small()
+                                    .flex_fill(),
+                            ),
+                        )
+                        .child(
+                            components::ListRow::new(
+                                "icon-targets-file-row",
+                                "非常长的中文文件名-long-search-result🙂.md",
+                            )
+                            .icon(components::Icon::FileText)
+                            .detail("12")
+                            .tooltip("目录🚀/非常长的中文路径/search-result🙂.md"),
+                        )
+                        .child(
+                            components::ListRow::new(
+                                "icon-targets-folder-row",
+                                pica_ui::i18n::tr("panels.files"),
+                            )
+                            .icon(components::Icon::FolderOpen)
+                            .active(true),
+                        ),
+                )
+        }
+    }
+
     pub fn run() {
         let screenshot_directory = std::env::var_os("PICA_SCREENSHOT_DIR").map(PathBuf::from);
         if let Some(directory) = &screenshot_directory {
@@ -307,11 +434,24 @@ mod rendering {
                     screenshot_directory.as_deref(),
                     &filename,
                 );
+                for scale in [1.0, 2.0] {
+                    let scale_name = if scale == 1.0 { "1x" } else { "2x" };
+                    let filename =
+                        format!("icon-targets-{theme_name}-{language_name}-{scale_name}.png");
+                    capture_icon_targets(
+                        &mut cx,
+                        locale,
+                        dark,
+                        scale,
+                        screenshot_directory.as_deref(),
+                        &filename,
+                    );
+                }
             }
         }
 
         println!(
-            "rendering: light/dark workbench and English/zh-CN recovery/notification/accessibility safeguards rendered"
+            "rendering: light/dark workbench and English/zh-CN recovery/notification/accessibility/icon-target safeguards rendered"
         );
     }
 
@@ -358,6 +498,139 @@ mod rendering {
             })
         })
         .expect("narrow headless workbench")
+    }
+
+    fn capture_icon_targets(
+        cx: &mut HeadlessAppContext,
+        locale: &'static str,
+        dark: bool,
+        scale: f32,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        const WIDTH: f32 = 520.0;
+        const HEIGHT: f32 = 520.0;
+        cx.update(|cx| {
+            set_locale(locale, cx);
+            if dark {
+                ThemeChoice::Dark.install(cx);
+            } else {
+                ThemeChoice::Light.install(cx);
+            }
+        });
+        let (window, _) = cx
+            .update(|cx| {
+                components::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Default::default(),
+                            size: size(px(WIDTH), px(HEIGHT)),
+                        })),
+                        focus: false,
+                        show: false,
+                        ..WindowOptions::default()
+                    },
+                    cx,
+                    |_, cx| cx.new(|_| IconTargetsView),
+                )
+            })
+            .expect("headless icon target window");
+        cx.simulate_window_scale_factor_change(window, scale);
+        render_frames(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            let mut focused = false;
+            for _ in 0..12 {
+                window.press("tab", cx);
+                focused = window.find("icon-targets-search").focused() == Some(true);
+                if focused {
+                    break;
+                }
+            }
+            assert!(
+                focused,
+                "{locale} {dark}: keyboard focuses the search action"
+            );
+            window.hover("icon-targets-quick-open", cx);
+        })
+        .expect("focus and hover icon actions");
+        cx.advance_clock(std::time::Duration::from_millis(800));
+        cx.run_until_parked();
+        render_frames(cx, window);
+        let regions = cx
+            .update_window(window, |_, window, cx| {
+                let shell = Theme::current(cx).shell;
+                let mut regions = Vec::new();
+                for (selector, target) in [
+                    ("icon-targets-refresh", shell.toolbar_hit_target),
+                    ("icon-targets-search", shell.toolbar_hit_target),
+                    ("icon-targets-quick-open", shell.toolbar_hit_target),
+                    ("icon-targets-disabled", shell.toolbar_hit_target),
+                    ("icon-targets-inline", shell.inline_hit_target),
+                ] {
+                    let element = window.find(selector);
+                    assert!(element.visible(), "{locale} {dark}: {selector} is visible");
+                    assert_eq!(element.bounds().size, size(px(target), px(target)));
+                    assert_inside_window(selector, element.bounds(), WIDTH, HEIGHT);
+                    regions.push((selector, element.bounds()));
+                }
+                for index in [0, 5, 6] {
+                    let element = window.find(components::ActivityBar::item_id(index));
+                    assert_eq!(
+                        element.bounds().size,
+                        size(px(shell.activity_hit_target), px(shell.activity_hit_target))
+                    );
+                    assert_inside_window("activity target", element.bounds(), WIDTH, HEIGHT);
+                    regions.push(("activity target", element.bounds()));
+                }
+                let file_row = window.find("icon-targets-file-row");
+                assert_eq!(file_row.bounds().size.height, px(shell.row_height));
+                assert_inside_window("file row", file_row.bounds(), WIDTH, HEIGHT);
+                regions.push(("file row", file_row.bounds()));
+                let long_label = window.find("icon-targets-long-label");
+                assert_inside_window("long label", long_label.bounds(), WIDTH, HEIGHT);
+                regions.push(("long label", long_label.bounds()));
+                let search = window.find("icon-targets-search").bounds();
+                let quick = window.find("icon-targets-quick-open").bounds();
+                assert!(search.origin.x + search.size.width <= quick.origin.x);
+
+                let tooltip_background: gpui::Background =
+                    gpui_kit::component::Theme::global(cx).popover.into();
+                let tooltip_bounds = window
+                    .painted_quads()
+                    .iter()
+                    .find(|quad| {
+                        quad.background == tooltip_background
+                            && quad.bounds.size.width.as_f32() / scale > 80.0
+                    })
+                    .map(|quad| Bounds {
+                        origin: point(
+                            px(quad.bounds.origin.x.as_f32() / scale),
+                            px(quad.bounds.origin.y.as_f32() / scale),
+                        ),
+                        size: size(
+                            px(quad.bounds.size.width.as_f32() / scale),
+                            px(quad.bounds.size.height.as_f32() / scale),
+                        ),
+                    })
+                    .expect("the hovered Quick Open tooltip");
+                assert_inside_window("tooltip", tooltip_bounds, WIDTH, HEIGHT);
+                regions.push(("tooltip", tooltip_bounds));
+                regions
+            })
+            .expect("inspect icon target states");
+        let image = cx.capture_screenshot(window).expect("capture icon targets");
+        assert_rendered(filename, &image, WIDTH as u32, HEIGHT as u32);
+        for (label, bounds) in regions {
+            let minimum_colours = if label == "icon-targets-disabled" {
+                // A one-stroke Close glyph needs only proof of non-empty
+                // antialiased pixels, not the colour diversity of wrapped text.
+                2
+            } else {
+                5
+            };
+            assert_region_has_minimum_detail(label, &image, bounds, WIDTH, minimum_colours);
+        }
+        save(screenshot_directory, filename, &image);
     }
 
     fn capture_accessibility(
@@ -987,6 +1260,16 @@ mod rendering {
         bounds: Bounds<Pixels>,
         logical_width: f32,
     ) {
+        assert_region_has_minimum_detail(label, image, bounds, logical_width, 5);
+    }
+
+    fn assert_region_has_minimum_detail(
+        label: &str,
+        image: &RgbaImage,
+        bounds: Bounds<Pixels>,
+        logical_width: f32,
+        minimum_colours: usize,
+    ) {
         let (xs, ys) = device_region_in_window(image, bounds, logical_width);
         let colours: HashSet<_> = ys
             .flat_map(|y| xs.clone().map(move |x| (x, y)))
@@ -996,8 +1279,8 @@ mod rendering {
             })
             .collect();
         assert!(
-            colours.len() > 4,
-            "{label}: expected text/control detail, found {} colours",
+            colours.len() >= minimum_colours,
+            "{label}: expected at least {minimum_colours} text/control colours, found {}",
             colours.len()
         );
     }

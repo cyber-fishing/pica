@@ -207,6 +207,7 @@ impl WorkbenchView {
             )
             .child(drop_marker(drop_group, theme))
             .child(self.tab_label(entry, index, pane_index, theme, cx))
+            .when(entry.dirty, |this| this.child(dirty_dot(theme)))
             .child(self.close_button(entry, index, pane_index, theme, cx))
             .when(is_active, |this| {
                 this.child(
@@ -263,57 +264,22 @@ impl WorkbenchView {
         entry: &TabEntry,
         index: usize,
         pane_index: usize,
-        theme: &Theme,
+        _theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let shell = theme.shell;
         let tab = entry.tab;
-        let dirty = entry.dirty;
-        let group = SharedString::from(format!("tab-hover-{pane_index}-{index}"));
-        let close_group = group.clone();
-        let dot_group = group.clone();
-        test_target(
-            div()
-                .id((
-                    gpui::ElementId::from(("tab-close", pane_index)),
-                    index.to_string(),
-                ))
-                .group(group)
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(px(shell.row_height - shell.gap))
-                .rounded(px(theme.corner_radius))
-                .cursor(CursorStyle::PointingHand)
-                .aria_label(crate::i18n::tr("shell.close_tab"))
-                .hover(|style| style.bg(shell.row_hover))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(dirty, |this| this.invisible())
-                        .group_hover(close_group, |this| this.visible())
-                        .child(Icon::Close.element().size(shell.icon_size - 2.0)),
-                )
-                .when(dirty, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .group_hover(dot_group, |this| this.invisible())
-                            .child(dirty_dot(theme)),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_pane_tab(pane_index, tab, window, cx);
-                })),
+        icon_button(
+            (
+                gpui::ElementId::from(("tab-close", pane_index)),
+                index.to_string(),
+            ),
+            Icon::Close,
+            crate::i18n::tr("shell.close_tab"),
         )
+        .inline_icon()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.close_pane_tab(pane_index, tab, window, cx);
+        }))
     }
 
     /// The empty strip after the last tab; dropping a tab here moves it last.

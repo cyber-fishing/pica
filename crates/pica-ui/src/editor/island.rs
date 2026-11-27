@@ -46,25 +46,28 @@ impl EditorView {
         let shell = Theme::current(cx).shell;
 
         let insert_row = icon_button("table-insert-row", Icon::Plus, tr("table.insert_row"))
+            .inline_icon()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_table_op(TableOp::InsertRow { at: row + 1 }, cx);
             }));
         let delete_row = icon_button("table-delete-row", Icon::Minus, tr("table.delete_row"))
+            .inline_icon()
             .disabled(row == 0)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.apply_table_op(TableOp::DeleteRow { row }, cx);
             }));
         let insert_column =
-            icon_button("table-insert-column", Icon::Plus, tr("table.insert_column")).on_click(
-                cx.listener(move |this, _, _, cx| {
+            icon_button("table-insert-column", Icon::Plus, tr("table.insert_column"))
+                .inline_icon()
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = this.apply_table_op(TableOp::InsertColumn { at: column + 1 }, cx);
-                }),
-            );
+                }));
         let delete_column = icon_button(
             "table-delete-column",
             Icon::Minus,
             tr("table.delete_column"),
         )
+        .inline_icon()
         .disabled(columns <= 1)
         .on_click(cx.listener(move |this, _, _, cx| {
             let _ = this.apply_table_op(TableOp::DeleteColumn { column }, cx);

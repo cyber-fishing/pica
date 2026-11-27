@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-28，本轮合并（fix/readable-muted-contrast）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-28，本轮合并（fix/icon-hit-target-hierarchy）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |
-| 快速打开（cmd-p）、标签页数字键切换 | 已实装 | `01c8bc8` |
+| 快速打开（cmd-p）、Activity bar 入口、标签页数字键切换 | 已实装 | `01c8bc8`、#136；Quick Open 也可从 Activity footer 打开 |
 | 前进/后退历史、重新打开已关闭标签、文件树跟随当前文件 | 已实装 | `cb40a2b` |
 | 完整菜单栏、编辑器缩放、最近文件 | 已实装 | `8228f85` |
 | 文件树拖放、键盘导航与 Finder 文件导入（拖入编辑器为插入链接 / 导入图片） | 已实装 | `b4f70fe`、`62c499e` |
@@ -70,6 +70,7 @@
 | General：界面语言 | 已实装 | 点击保存后对所有窗口生效 |
 | Appearance：浅色 / 深色 / 跟随系统 | 已实装 | 草稿即时预览，保存后保留，取消回滚 |
 | 主题辅助文字可访问对比度 | 已实装 | #126；普通尺寸的信息性辅助文字在 Light / Dark 的 paper、raised、sunken 及 hover、selected、disabled 等合成表面上达到 WCAG 4.5:1；placeholder、tooltip、搜索详情、设置说明与 disabled 标签使用可读 token，装饰线使用独立 token，并有中英文真实离屏渲染回归测试 |
+| 图标尺寸与点击热区层级 | 已实装 | #136；inline 为 14px glyph / 24px target，普通工具栏为 18 / 32，Activity 为 20 / 36；文件树仍保持 24px 行高，Activity 栏保持 44px 宽。图标按钮具备 tooltip、可访问名称、键盘焦点环和稳定的 disabled/loading 热区，并覆盖 1× / 1.25× / 2× DPI、中英文、深浅色、长标签与窄窗口渲染 |
 | Typography：字号、行高、段落间距、块内换行间距、字间距 | 已实装 | 同上；缩放快捷键直接修改并保存正文字号 |
 | 多窗口设置草稿、冲突提示与预览所有权 | 已实装 | #123；各窗口独立合并非冲突的已提交字段，同字段冲突保留本地未保存值并显示提示；Cancel / Esc 仅回滚本窗口拥有的预览 |
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |

@@ -523,6 +523,7 @@ impl Render for StatusBar {
                     Icon::Sidebar,
                     crate::i18n::tr("status.toggle_sidebar"),
                 )
+                .inline_icon()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ToggleSidebar))),
             )
             .child(test_target(
@@ -632,6 +633,7 @@ impl Render for StatusBar {
                         crate::i18n::tr("status.projection_live")
                     },
                 )
+                .inline_icon()
                 .selected(source)
                 .toggled(source)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_projection(cx))),

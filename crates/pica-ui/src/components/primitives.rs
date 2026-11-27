@@ -264,7 +264,7 @@ impl RenderOnce for ListRow {
                 .map(|level| {
                     let x = shell.panel_padding
                         + shell.indent_step * level as f32
-                        + shell.icon_size / 2.0;
+                        + shell.inline_icon_size / 2.0;
                     div()
                         .absolute()
                         .left(px(x))
@@ -306,7 +306,7 @@ impl RenderOnce for ListRow {
                     .when_some(self.icon, |this, icon| {
                         this.child(
                             icon.element()
-                                .size(shell.icon_size)
+                                .size(shell.inline_icon_size)
                                 .color(self.icon_color.unwrap_or(shell.text_muted)),
                         )
                     })
@@ -422,7 +422,7 @@ impl EmptyState {
 impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
-        let media_size = shell.icon_size * 2.5;
+        let media_size = shell.inline_icon_size * 2.5;
         let mut header = EmptyHeader::new()
             .max_w(px(shell.sidebar_width))
             .gap(px(shell.space_sm))
@@ -435,7 +435,7 @@ impl RenderOnce for EmptyState {
                     .child(
                         self.icon
                             .element()
-                            .size(shell.icon_size * 1.25)
+                            .size(shell.inline_icon_size * 1.25)
                             .color(shell.text_muted),
                     ),
             )
@@ -563,6 +563,7 @@ impl RenderOnce for ActivityBar {
             let active = self.active == Some(index);
             let handler = self.on_select.clone();
             let control = super::icon_button(Self::item_id(index), item.icon, item.label)
+                .activity_icon()
                 .selected(active)
                 .toggled(active);
             let control = if let Some(handler) = handler {
@@ -575,7 +576,7 @@ impl RenderOnce for ActivityBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(shell.activity_bar_width - shell.space_sm))
+                .size(px(shell.activity_hit_target))
                 .child(control)
                 .when(active, |this| {
                     this.child(

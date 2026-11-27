@@ -74,7 +74,7 @@ impl Render for DragPreview {
             .child(
                 self.icon
                     .element()
-                    .size(shell.icon_size)
+                    .size(shell.inline_icon_size)
                     .color(shell.text_muted),
             )
             .child(self.name.clone())

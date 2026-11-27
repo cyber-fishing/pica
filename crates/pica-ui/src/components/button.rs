@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce, SharedString, Styled as _,
-    Window,
+    Window, px,
 };
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -38,6 +38,16 @@ pub enum ControlSize {
     Medium,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconButtonRole {
+    Inline,
+    Toolbar,
+    Activity,
+}
+
+/// The dependency derives an icon glyph as three quarters of its control size.
+const LIBRARY_ICON_TO_CONTROL_RATIO: f32 = 0.75;
+
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuHandler = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 
@@ -50,7 +60,9 @@ pub struct Button {
     icon: Option<Icon>,
     kind: ButtonKind,
     size: ControlSize,
+    icon_role: Option<IconButtonRole>,
     disabled: bool,
+    loading: bool,
     selected: bool,
     toggled: Option<bool>,
     tooltip: Option<SharedString>,
@@ -71,7 +83,9 @@ impl Button {
             icon: None,
             kind: ButtonKind::default(),
             size: ControlSize::default(),
+            icon_role: None,
             disabled: false,
+            loading: false,
             selected: false,
             toggled: None,
             tooltip: None,
@@ -135,10 +149,37 @@ impl Button {
         self.size(ControlSize::Small)
     }
 
+    /// Uses the dense 14px glyph / 24px target tier for an inline icon action.
+    /// This preserves file-tree rows and small floating islands.
+    #[must_use]
+    pub fn inline_icon(mut self) -> Self {
+        self.icon_role = Some(IconButtonRole::Inline);
+        self
+    }
+
+    /// Uses the 20px glyph / 36px target tier for an Activity bar action.
+    #[must_use]
+    pub fn activity_icon(mut self) -> Self {
+        self.icon_role = Some(IconButtonRole::Activity);
+        self
+    }
+
+    fn toolbar_icon(mut self) -> Self {
+        self.icon_role = Some(IconButtonRole::Toolbar);
+        self
+    }
+
     /// Greys the button out and ignores clicks.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Shows a spinner and makes the button inert while work is running.
+    #[must_use]
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
         self
     }
 
@@ -212,8 +253,10 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shell = Theme::current(cx).shell;
         let mut button = ComponentButton::new(self.id)
             .disabled(self.disabled)
+            .loading(self.loading)
             .selected(self.selected);
         if self.flex_fill {
             button = button.flex_1().min_w_0();
@@ -234,9 +277,21 @@ impl RenderOnce for Button {
             // The library derives disabled labels at 50% opacity. Inactive
             // controls still carry information, so preserve the readable
             // token and let the disabled background/cursor convey the state.
-            button = button.text_color(Theme::current(cx).shell.text_muted);
+            button = button.text_color(shell.text_muted);
         }
-        if self.size == ControlSize::Small {
+        if let Some(role) = self.icon_role {
+            let (glyph_size, hit_target) = match role {
+                IconButtonRole::Inline => (shell.inline_icon_size, shell.inline_hit_target),
+                IconButtonRole::Toolbar => (shell.toolbar_icon_size, shell.toolbar_hit_target),
+                IconButtonRole::Activity => (shell.activity_icon_size, shell.activity_hit_target),
+            };
+            // `with_size` controls the dependency's glyph (75% of this value).
+            // The styled outer size independently sets the actual pointer and
+            // keyboard target, so increasing the hit area never enlarges the SVG.
+            button = button
+                .with_size(px(glyph_size / LIBRARY_ICON_TO_CONTROL_RATIO))
+                .size(px(hit_target));
+        } else if self.size == ControlSize::Small {
             button = button.small();
         }
         if let Some(icon) = self.icon {
@@ -295,5 +350,10 @@ pub fn icon_button(
     icon: Icon,
     tooltip: impl Into<SharedString>,
 ) -> Button {
-    Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
+    Button::new(id)
+        .icon(icon)
+        .ghost()
+        .small()
+        .tooltip(tooltip)
+        .toolbar_icon()
 }
