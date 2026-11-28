@@ -338,6 +338,7 @@ fn the_settings_page_has_no_export_category_and_no_path_controls(cx: &mut TestAp
             "Typography",
             "Editor",
             "Files",
+            "Keybindings",
             "Agent",
             "Mcp",
             "About"
