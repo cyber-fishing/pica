@@ -28,6 +28,8 @@ struct Fake {
     engines: Vec<PdfEngine>,
     fail_run: Mutex<Option<ExportError>>,
     ran: Mutex<Vec<String>>,
+    /// The pandoc timeout of every `run`.
+    timeouts: Mutex<Vec<Duration>>,
     /// Makes `run` wait, like a long conversion, until it is cancelled.
     hold: std::sync::atomic::AtomicBool,
     converting: std::sync::atomic::AtomicBool,
@@ -41,6 +43,7 @@ impl Fake {
             engines: Vec::new(),
             fail_run: Mutex::new(None),
             ran: Mutex::new(Vec::new()),
+            timeouts: Mutex::new(Vec::new()),
             hold: std::sync::atomic::AtomicBool::new(false),
             converting: std::sync::atomic::AtomicBool::new(false),
         }
@@ -72,6 +75,7 @@ impl PandocEnvironment for Fake {
     }
 
     fn run(&self, _: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+        self.timeouts.lock().unwrap().push(request.timeout);
         if self.hold.load(Ordering::SeqCst) {
             self.converting.store(true, Ordering::SeqCst);
             let cancel = request.cancel.expect("the job passes its cancel token");
@@ -303,4 +307,78 @@ fn cancelling_during_conversion_stops_the_job_and_writes_nothing() {
     assert!(matches!(result.0, Err(ExportError::Cancelled)));
     assert_eq!(result.1, [ExportStage::Preparing, ExportStage::Converting]);
     assert!(!output.exists());
+}
+
+fn many_diagrams(count: usize) -> String {
+    "```mermaid\nflowchart LR\n  A --> B --> C\n```\n\n".repeat(count)
+}
+
+#[test]
+fn a_spent_deadline_stops_the_job_before_it_prepares_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out.html");
+    let mut captured = job(&many_diagrams(3), ExportFormat::Html, output.clone());
+    captured.timeout = Duration::ZERO;
+    let fake = Fake::with_pandoc(3);
+
+    let (result, stages) = run(&fake, &captured, &CancelToken::new());
+
+    assert!(matches!(result, Err(ExportError::Timeout)));
+    assert_eq!(stages, [ExportStage::Preparing]);
+    assert!(fake.ran.lock().unwrap().is_empty());
+    assert!(!output.exists());
+}
+
+#[test]
+fn the_deadline_covers_preparation_of_many_diagrams() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out.docx");
+    let mut captured = job(&many_diagrams(400), ExportFormat::Docx, output.clone());
+    captured.timeout = Duration::from_millis(50);
+    let fake = Fake::with_pandoc(3);
+    let started = std::time::Instant::now();
+
+    let (result, stages) = run(&fake, &captured, &CancelToken::new());
+
+    assert!(matches!(result, Err(ExportError::Timeout)));
+    assert_eq!(stages, [ExportStage::Preparing]);
+    // Generous: rendering all 400 diagrams takes far longer than this.
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(fake.ran.lock().unwrap().is_empty());
+    assert!(!output.exists());
+}
+
+#[test]
+fn cancelling_during_preparation_stops_before_pandoc() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("out.docx");
+    let captured = job(&many_diagrams(50), ExportFormat::Docx, output.clone());
+    let fake = Fake::with_pandoc(3);
+    let cancel = CancelToken::new();
+    let mut stages = Vec::new();
+
+    let result = captured.run(&fake, &info(3), &cancel, &mut |stage| {
+        stages.push(stage);
+        cancel.cancel();
+    });
+
+    assert!(matches!(result, Err(ExportError::Cancelled)));
+    assert_eq!(stages, [ExportStage::Preparing]);
+    assert!(fake.ran.lock().unwrap().is_empty());
+    assert!(!output.exists());
+}
+
+#[test]
+fn pandoc_only_gets_the_time_preparation_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut captured = job("x\n", ExportFormat::Html, dir.path().join("out.html"));
+    captured.timeout = Duration::from_secs(30);
+    let fake = Fake::with_pandoc(3);
+
+    run(&fake, &captured, &CancelToken::new()).0.unwrap();
+
+    let timeouts = fake.timeouts.lock().unwrap();
+    assert_eq!(timeouts.len(), 1);
+    assert!(timeouts[0] <= Duration::from_secs(30));
+    assert!(timeouts[0] > Duration::from_secs(1));
 }

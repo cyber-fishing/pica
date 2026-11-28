@@ -18,6 +18,7 @@ use pica_media::{MAX_IMAGE_BYTES, MediaKind};
 use serde_json::{Map, Value, json};
 
 use crate::ast::image::percent_decode;
+use crate::budget::Budget;
 use crate::error::ExportError;
 use crate::media;
 use crate::portable::PortableStore;
@@ -58,6 +59,8 @@ pub(crate) struct Materializer {
     embedding: Embedding,
     /// Local targets that could not be exported, as written.
     skipped: Vec<String>,
+    /// Polled before every image.
+    budget: Budget,
 }
 
 fn canonical_directory(path: &Path, what: &str) -> Result<PathBuf, ExportError> {
@@ -79,6 +82,7 @@ impl Materializer {
         document_dir: &Path,
         asset_root: &Path,
         embedding: Embedding,
+        budget: Budget,
     ) -> Result<Self, ExportError> {
         let base = canonical_directory(document_dir, "document directory")?;
         Ok(Self {
@@ -92,6 +96,7 @@ impl Materializer {
             },
             embedding,
             skipped: Vec::new(),
+            budget,
         })
     }
 
@@ -104,6 +109,7 @@ impl Materializer {
         generated: &Path,
         store: PortableStore,
         elements: bool,
+        budget: Budget,
     ) -> Result<Self, ExportError> {
         let base = canonical_directory(document_dir, "document directory")?;
         let root = canonical_directory(root, "workspace root")?;
@@ -123,6 +129,7 @@ impl Materializer {
                 Embedding::Copies
             },
             skipped: Vec::new(),
+            budget,
         })
     }
 
@@ -234,6 +241,7 @@ fn lower_image(
     map: &mut Map<String, Value>,
     images: &mut Materializer,
 ) -> Result<Value, ExportError> {
+    images.budget.check()?;
     let content = map.get("c").cloned().unwrap_or(Value::Null);
     let url = content[2][0].as_str().unwrap_or_default().to_owned();
     let title = content[2][1].as_str().unwrap_or_default().to_owned();

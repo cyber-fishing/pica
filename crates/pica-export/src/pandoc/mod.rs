@@ -3,6 +3,7 @@
 //! Pandoc only ever receives the JSON AST (`--from=json`); it never parses
 //! Markdown. It is started from an argument array, never through a shell.
 
+mod feed;
 mod format;
 mod locate;
 mod probe;

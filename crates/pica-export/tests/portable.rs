@@ -151,7 +151,7 @@ impl Workspace {
                 file_name: format!("笔记.{}", extension(format)),
                 resource_root: self.root(),
             },
-            timeout: Duration::from_secs(1),
+            timeout: Duration::from_secs(60),
         }
     }
 }
