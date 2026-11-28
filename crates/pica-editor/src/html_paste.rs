@@ -4,8 +4,8 @@
 //! The resulting text is subsequently parsed by the one `pica-markdown` CST.
 //! Active elements, event attributes, styles and unsafe URLs are discarded.
 
-use html5ever_clipboard::parse_document;
-use html5ever_clipboard::tendril::TendrilSink as _;
+use html5ever::parse_document;
+use html5ever::tendril::TendrilSink as _;
 use markup5ever_rcdom::{Handle, NodeData};
 use pica_markdown::is_safe_url;
 
@@ -100,7 +100,7 @@ fn attribute(node: &Handle, wanted: &str) -> Option<String> {
     attrs
         .borrow()
         .iter()
-        .find(|attribute| attribute.name.local.as_ref() == wanted)
+        .find(|attribute| (attribute.name.local.as_ref() as &str) == wanted)
         .map(|attribute| attribute.value.to_string())
 }
 

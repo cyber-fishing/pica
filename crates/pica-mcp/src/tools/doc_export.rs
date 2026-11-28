@@ -422,7 +422,11 @@ fn fingerprint_file(path: &Path) -> Result<String, ToolFailure> {
         }
         hash.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 fn already_exists(current_fingerprint: &str) -> ToolFailure {

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pica
+Comment=Lightweight AI-native Markdown notes workbench
+Exec=pica-desktop %F
+Icon=pica
+Terminal=false
+Categories=Office;TextEditor;
+MimeType=text/markdown;text/x-markdown;

@@ -506,6 +506,7 @@ impl WorkbenchView {
                     FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
                     FilesEvent::ExportSite => this.export_site(window, cx),
+                    FilesEvent::GitIgnoreVisibilityChanged(_) => this.schedule_session_save(cx),
                     FilesEvent::Renamed { from, to } => {
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);

@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
 };
 use pica_settings::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
@@ -338,6 +338,8 @@ pub struct SettingsPanel {
     preview_error: Option<SharedString>,
     error: Option<SharedString>,
     status: Option<SharedString>,
+    update: about::UpdateState,
+    update_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -468,6 +470,8 @@ impl SettingsPanel {
             preview_error,
             error: None,
             status: None,
+            update: about::UpdateState::Idle,
+            update_task: None,
             _subscriptions: subscriptions,
         };
         let settings = panel.base.clone();

@@ -30,6 +30,10 @@ pub enum Icon {
     Copy,
     /// A magnifier: search.
     Search,
+    /// An eye: show concealed entries.
+    Eye,
+    /// A crossed-out eye: hide concealed entries.
+    EyeOff,
     /// `.*`: regular-expression matching.
     Regex,
     /// Upper- and lowercase letters: case-sensitive matching.
@@ -114,6 +118,8 @@ impl Icon {
         Self::Trash,
         Self::Copy,
         Self::Search,
+        Self::Eye,
+        Self::EyeOff,
         Self::Regex,
         Self::CaseSensitive,
         Self::WholeWord,
@@ -163,6 +169,8 @@ impl Icon {
             Self::Trash => IconName::Trash,
             Self::Copy => IconName::Copy,
             Self::Search => IconName::Search,
+            Self::Eye => IconName::Eye,
+            Self::EyeOff => IconName::EyeOff,
             Self::Regex => IconName::Regex,
             Self::CaseSensitive => IconName::CaseSensitive,
             Self::WholeWord => IconName::WholeWord,

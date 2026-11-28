@@ -46,10 +46,16 @@ impl GitConfig {
     /// `git` from `PATH` with the filtered process environment.
     #[must_use]
     pub fn system() -> Self {
-        Self::new("git", GitEnv::from_process())
+        Self {
+            program: PathBuf::from("git"),
+            env: GitEnv::from_process(),
+            timeouts: Timeouts::default(),
+        }
     }
 
-    /// A specific program and environment, e.g. an isolated one for tests.
+    /// Runs `program` with `env` in place of the system `git`. Test support
+    /// only: a product build always runs the `git` on `PATH`.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn new(program: impl Into<PathBuf>, env: GitEnv) -> Self {
         Self {

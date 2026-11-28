@@ -85,6 +85,9 @@ pub struct SessionState {
     pub panes: Vec<PaneSession>,
     /// The index of the active pane.
     pub active_pane: usize,
+    /// Whether the interactive Files tree shows Git-ignored entries. This is a
+    /// display preference only, not a workspace access or indexing setting.
+    pub show_gitignored: bool,
 }
 
 impl Default for SessionState {
@@ -93,6 +96,7 @@ impl Default for SessionState {
             version: SESSION_VERSION,
             panes: Vec::new(),
             active_pane: 0,
+            show_gitignored: false,
         }
     }
 }
@@ -163,7 +167,7 @@ mod tests {
                 scroll_y: -3.5,
             }),
         };
-        SessionState::new(
+        let mut session = SessionState::new(
             vec![
                 PaneSession {
                     tabs: vec![text("笔记/日记 🙂.md", 9), text("b.md", 0)],
@@ -190,7 +194,9 @@ mod tests {
                 },
             ],
             1,
-        )
+        );
+        session.show_gitignored = true;
+        session
     }
 
     #[test]
@@ -211,6 +217,16 @@ mod tests {
         assert_eq!(SessionState::load(&path), SessionState::default());
         std::fs::write(&path, "version = 0\n").expect("write");
         assert_eq!(SessionState::load(&path), SessionState::default());
+    }
+
+    #[test]
+    fn an_old_session_without_the_files_preference_hides_ignored_entries() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("session.toml");
+        std::fs::write(&path, "version = 1\npanes = []\nactive_pane = 0\n").expect("write");
+        let session = SessionState::load(&path);
+        assert!(session.panes.is_empty());
+        assert!(!session.show_gitignored);
     }
 
     #[test]

@@ -27,7 +27,7 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 - 同一文件被多个窗口、分屏窗格、侧边栏点击或 MCP 请求访问时，永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
 
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
-- **懒加载文件树**：遵循 `.gitignore`（可配置是否显示隐藏文件），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹；删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；
+- **懒加载文件树**：默认遵循 `.gitignore`（hidden 与 Git ignored 是独立规则），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹。Files 工具栏提供按工作区持久化的“显示被 Git 忽略的文件”眼睛开关；它只传入交互式目录列举策略，不修改 `.gitignore` / `.git/info/exclude`，不改变全局 `WorkspaceConfig` 或 `is_listed` 访问闸门，也不扩大 Quick Open、搜索、索引、MCP、普通链接、导出与媒体资源范围。开启后仍只读取根及已展开目录，`.git` 永远不可见，关闭显示不关闭已打开文档。删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；
 - **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
 - **全局跨文件搜索（`Cmd+Shift+F`）**：`WorkspaceSession::snapshot()` 只克隆 root/config 和打开文档的不可变 `Rope` / `SyntaxTree` / revision；`WorkspaceSnapshot` 在后台逐文件扫描（普通文本 / 大小写 / 整词 / 正则），返回精确 `(path, BufferOffset, line, preview)`。已打开文档优先使用内存，未打开文档在后台读取磁盘；同一 canonical path / inode 只扫描一次。UI 以单调 generation 丢弃旧 query 的完成结果，并在打开文档 revision 变化后自动重跑，避免发布旧 `BufferOffset`；
 - **知识库轻量索引（`WorkspaceIndex`）**：由同一后台快照逐文件构建，打开文档复用增量 CST，未打开文档通过 `pica-markdown` 全量解析，不打开 UI 文档：
@@ -106,7 +106,7 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 
 **`revision` 是不透明的服务器级令牌**：会话内部的 `Revision` 是“每次打开从 0 计数”的数字，文件改名后重建、关闭再打开、外部修改后重载都会复用数字，因此协议中出现的每个 `revision`（工具结果、资源、提案）与每个 `expected_revision` 都是服务器全局严格递增的令牌（从 1 起；同一文档同一版本取同一令牌，`DocumentId` 永不复用，故重开/重载/重建的文档必得新令牌）。客户端只能原样回传，不得做算术假设。
 
-**文档闸门**：所有 `doc_*` 工具与 `pica://doc/...` 资源走同一入口——路径必须是 Markdown 文件（否则 `INVALID_PATH`），且必须是文件树会列出的文件（隐藏项、`.gitignore` 忽略项与 `.git/` 一律按“不存在”处理，返回 `NOT_FOUND`，不泄露其存在）；`doc_create` / `doc_rename` 的目标同样必须是 Markdown 且被列出；`workspace_search` 只搜索被列出的文件。
+**文档闸门**：所有 `doc_*` 工具与 `pica://doc/...` 资源走同一入口——路径必须是 Markdown 文件（否则 `INVALID_PATH`），且必须是默认工作区文档清单会列出的文件（隐藏项、`.gitignore` 忽略项与 `.git/` 一律按“不存在”处理，返回 `NOT_FOUND`，不泄露其存在）；Files 面板的 ignored 可见性开关只是交互式展示选项，不改变这里的 listed-document 语义。`doc_create` / `doc_rename` 的目标同样必须是 Markdown 且被列出；`workspace_search` 只搜索被列出的文件。
 
 **磁盘对账**：文档在加载与每次保存后记录磁盘指纹（长度、修改时间、字节哈希）。每次经闸门访问先对账：文件被外部改动且文档干净、无窗格 → 重新加载（新 `DocumentId`、新令牌）；文档有未保存改动或挂有窗格 → 返回 `DISK_CONFLICT`，由用户在编辑器中处理；保存前再次对账，文件已变或已消失则拒绝写入（`DiskChanged`），绝不覆盖他人的改动。
 

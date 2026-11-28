@@ -428,6 +428,59 @@ fn a_tampered_session_cannot_open_files_outside_the_workspace(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn gitignore_visibility_is_saved_without_tabs_and_scoped_to_the_workspace(cx: &mut TestAppContext) {
+    let workspace = Workspace::new();
+    std::fs::write(workspace.folder.path().join(".gitignore"), "ignored/\r\n").expect("ignore");
+    std::fs::create_dir(workspace.folder.path().join("ignored")).expect("ignored dir");
+    std::fs::write(
+        workspace.folder.path().join("ignored/笔记 🙂.md"),
+        "笔记\r\n",
+    )
+    .expect("ignored note");
+    let (view, visual) = launch(&workspace, cx);
+    let files = view
+        .read_with(visual, |view, _| view.files().cloned())
+        .expect("files");
+    files.update(visual, |files, cx| files.toggle_gitignore_visibility(cx));
+    assert!(files.read_with(visual, |files, _| files.show_gitignored()));
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    visual.run_until_parked();
+    let saved = pica_settings::SessionState::load(&workspace.session_file());
+    assert!(saved.show_gitignored);
+    assert!(saved.panes.is_empty());
+    drop(view);
+
+    // No restored tabs: the Files preference must still be applied before the
+    // empty-pane early return.
+    let (view, visual) = launch(&workspace, cx);
+    let files = view
+        .read_with(visual, |view, _| view.files().cloned())
+        .expect("files");
+    assert!(files.read_with(visual, |files, _| files.show_gitignored()));
+    assert!(files.read_with(visual, |files, _| {
+        files.rows().iter().any(|row| row.entry.name == "ignored")
+    }));
+    assert!(view.read_with(visual, |view, _| view.tabs().is_empty()));
+
+    let other = Workspace::new();
+    let other_root = other.root();
+    view.update_in(visual, |view, window, cx| {
+        view.open_folder(&other_root, window, cx)
+            .expect("other workspace");
+    });
+    visual.run_until_parked();
+    let other_files = view
+        .read_with(visual, |view, _| view.files().cloned())
+        .expect("other files");
+    assert!(!other_files.read_with(visual, |files, _| files.show_gitignored()));
+    save(&view, visual);
+    assert!(!pica_settings::SessionState::load(&other.session_file()).show_gitignored);
+    assert!(pica_settings::SessionState::load(&workspace.session_file()).show_gitignored);
+}
+
+#[gpui::test]
 fn a_huge_session_reopens_only_the_cap_around_the_active_tab(cx: &mut TestAppContext) {
     let workspace = Workspace::new();
     let files: Vec<String> = (0..40).map(|n| format!("n{n:02}.md")).collect();

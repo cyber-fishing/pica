@@ -1,5 +1,6 @@
-//! The visibility rules of the file tree: the one place that decides whether
-//! an entry is listed.
+//! The workspace visibility rules: the one place that decides whether an entry
+//! is listed. Interactive directory listings may additionally reveal ignored
+//! entries without changing the default document set.
 //!
 //! The tree walker, directory listings and [`crate::WorkspaceSession::is_listed`]
 //! all ask [`Visibility::admits`], so they cannot disagree. The rules mirror
@@ -33,6 +34,7 @@ pub(crate) struct Visibility {
     root: PathBuf,
     show_hidden: bool,
     respect_gitignore: bool,
+    show_gitignored: bool,
     rules: Mutex<HashMap<PathBuf, Arc<DirRules>>>,
 }
 
@@ -43,8 +45,17 @@ impl Visibility {
             root: root.to_path_buf(),
             show_hidden: config.show_hidden,
             respect_gitignore: config.respect_gitignore,
+            show_gitignored: false,
             rules: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Allows ignored entries in the interactive tree without disabling the
+    /// hidden-file rules or changing the access-oriented [`Visibility`]
+    /// instances used elsewhere. Explicit ignore negations keep their meaning.
+    pub(crate) fn with_gitignored(mut self, show: bool) -> Self {
+        self.show_gitignored = show;
+        self
     }
 
     /// Whether the entry at `path` (an absolute path inside the root) is
@@ -59,7 +70,8 @@ impl Visibility {
         }
         if self.respect_gitignore {
             match self.verdict(path, is_dir) {
-                Match::Ignore(()) => return false,
+                Match::Ignore(()) if !self.show_gitignored => return false,
+                Match::Ignore(()) => {}
                 Match::Whitelist(()) => return true,
                 Match::None => {}
             }

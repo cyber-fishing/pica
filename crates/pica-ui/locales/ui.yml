@@ -227,6 +227,12 @@ files:
   refresh:
     en: "Refresh"
     zh-CN: "刷新"
+  show_gitignored:
+    en: "Show Git-Ignored Files (Files Tree Only)"
+    zh-CN: "显示 Git 忽略的文件（仅文件树）"
+  hide_gitignored:
+    en: "Hide Git-Ignored Files (Files Tree Only)"
+    zh-CN: "隐藏 Git 忽略的文件（仅文件树）"
   markdown_file:
     en: "Markdown file"
     zh-CN: "Markdown 文件"
@@ -1056,8 +1062,8 @@ settings:
     en: "About"
     zh-CN: "关于"
   section_about_description:
-    en: "About this Markdown workbench."
-    zh-CN: "关于这个 Markdown 工作台。"
+    en: "About this Markdown workbench and user-triggered update checks."
+    zh-CN: "关于这个 Markdown 工作台与手动触发的更新检查。"
   language_description:
     en: "Language of menus, dialogs and window controls. Applies to every window when you save."
     zh-CN: "菜单、对话框和窗口控件使用的语言。保存后对所有窗口生效。"
@@ -1193,6 +1199,27 @@ settings:
   about_status_page:
     en: "Open the feature status page"
     zh-CN: "打开能力状态页"
+  about_check_updates:
+    en: "Check for updates"
+    zh-CN: "检查更新"
+  about_update_idle:
+    en: "Checks GitHub only when you ask. Nothing is downloaded or installed."
+    zh-CN: "仅在你点击时检查 GitHub，不下载或安装任何内容。"
+  about_update_checking:
+    en: "Checking for a stable release…"
+    zh-CN: "正在检查稳定版本…"
+  about_update_available:
+    en: "Pica %{version} is available."
+    zh-CN: "Pica %{version} 已发布。"
+  about_update_current:
+    en: "You are using the latest stable version."
+    zh-CN: "当前已是最新稳定版本。"
+  about_update_unavailable:
+    en: "Updates cannot be checked right now. Editing is unaffected; try again later."
+    zh-CN: "暂时无法检查更新。编辑不受影响，请稍后重试。"
+  about_open_release:
+    en: "Open the release page"
+    zh-CN: "打开发布页"
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
@@ -1339,21 +1366,45 @@ fixes:
     en: "Escape the unmatched inline delimiter"
     zh-CN: "转义不匹配的行内分隔符"
 table:
+  rows:
+    en: "Rows"
+    zh-CN: "行"
+  columns:
+    en: "Columns"
+    zh-CN: "列"
+  actions:
+    en: "Table Actions"
+    zh-CN: "表格操作"
+  current_scope:
+    en: "Actions apply to the current row and column"
+    zh-CN: "操作作用于当前行和当前列"
   insert_row:
     en: "Insert Row Below"
     zh-CN: "在下方插入行"
   delete_row:
-    en: "Delete Row"
-    zh-CN: "删除行"
+    en: "Delete Current Row"
+    zh-CN: "删除当前行"
+  delete_row_header_disabled:
+    en: "Delete Current Row (the header cannot be deleted)"
+    zh-CN: "删除当前行（不能删除表头）"
   insert_column:
     en: "Insert Column Right"
     zh-CN: "在右侧插入列"
   delete_column:
-    en: "Delete Column"
-    zh-CN: "删除列"
+    en: "Delete Current Column"
+    zh-CN: "删除当前列"
+  delete_column_last_disabled:
+    en: "Delete Current Column (the table must keep one column)"
+    zh-CN: "删除当前列（表格至少保留一列）"
   alignment:
     en: "Column Alignment"
     zh-CN: "列对齐方式"
+  alignment_current:
+    en: "Change Current Column Alignment"
+    zh-CN: "更改当前列的对齐方式"
+  alignment_accessibility:
+    en: "Current column alignment: %{alignment}"
+    zh-CN: "当前列对齐方式：%{alignment}"
   align_default:
     en: "Default"
     zh-CN: "默认对齐"

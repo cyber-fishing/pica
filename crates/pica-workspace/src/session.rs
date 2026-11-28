@@ -190,6 +190,32 @@ impl WorkspaceSession {
     /// Returns [`WorkspaceError::NotFound`] or [`WorkspaceError::NotAFile`] when
     /// `dir` is missing or not a directory.
     pub fn list_dir(&self, dir: Option<&WorkspacePath>) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        self.list_dir_impl(dir, false)
+    }
+
+    /// Lists the immediate children for the interactive Files tree. When
+    /// `show_gitignored` is true, ignored non-hidden entries may be displayed
+    /// without changing [`WorkspaceSession::is_listed`], the document gate used
+    /// by search, links, resources and MCP. `.git` and the configured hidden
+    /// rules still apply, and only this directory is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::NotFound`] or [`WorkspaceError::NotAFile`] when
+    /// `dir` is missing or not a directory.
+    pub fn list_dir_for_tree(
+        &self,
+        dir: Option<&WorkspacePath>,
+        show_gitignored: bool,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        self.list_dir_impl(dir, show_gitignored)
+    }
+
+    fn list_dir_impl(
+        &self,
+        dir: Option<&WorkspacePath>,
+        show_gitignored: bool,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
         let real = match dir {
             None => self.root.clone(),
             Some(dir) => {
@@ -200,7 +226,13 @@ impl WorkspaceSession {
                 real
             }
         };
-        Ok(tree::list_dir(&self.root, &self.config, dir, &real))
+        Ok(tree::list_dir(
+            &self.root,
+            &self.config,
+            dir,
+            &real,
+            show_gitignored,
+        ))
     }
 
     /// Every Markdown file in the workspace, sorted by path.
@@ -232,9 +264,9 @@ impl WorkspaceSession {
         }
     }
 
-    /// Whether `path` would appear in the file tree under this workspace's
-    /// configuration: the path and every directory above it must pass the
-    /// rules `list_dir` and `markdown_files` apply (hidden entries,
+    /// Whether `path` belongs to the default listed-document set under this
+    /// workspace's configuration: the path and every directory above it must
+    /// pass the rules `list_dir` and `markdown_files` apply (hidden entries,
     /// `.gitignore` files at any depth with `!negation`, `.git/info/exclude`,
     /// `.git` itself). A path that does not exist yet is judged by the rules
     /// alone; an existing entry must also be one the tree shows (not a link

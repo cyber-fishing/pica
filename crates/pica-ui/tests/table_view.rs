@@ -644,3 +644,110 @@ fn the_alignment_menu_rewrites_the_delimiter_row(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(table_info(&fx, cx).2[0], pica_editor::ColumnAlignment::None);
 }
+
+#[gpui::test]
+fn the_toolbar_names_its_row_column_and_alignment_scopes(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| a") + 3);
+    settle(cx);
+
+    let labels = cx.update(|window, _| {
+        [
+            window.find("table-row-label").label().map(str::to_owned),
+            window.find("table-column-label").label().map(str::to_owned),
+            window
+                .find("table-alignment-label")
+                .label()
+                .map(str::to_owned),
+            window.find("table-insert-row").label().map(str::to_owned),
+            window.find("table-delete-row").label().map(str::to_owned),
+            window
+                .find("table-insert-column")
+                .label()
+                .map(str::to_owned),
+            window
+                .find("table-delete-column")
+                .label()
+                .map(str::to_owned),
+            window.find("table-align").label().map(str::to_owned),
+        ]
+    });
+    assert_eq!(
+        labels,
+        [
+            Some("Rows".to_owned()),
+            Some("Columns".to_owned()),
+            Some("Column Alignment".to_owned()),
+            Some("Insert Row Below".to_owned()),
+            Some("Delete Current Row (the header cannot be deleted)".to_owned()),
+            Some("Insert Column Right".to_owned()),
+            Some("Delete Current Column".to_owned()),
+            Some("Current column alignment: Default".to_owned()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn deleting_the_only_column_explains_why_it_is_disabled(cx: &mut TestAppContext) {
+    let sample = "| 表头🙂 |\r\n| --- |\r\n| 值 |\r\n";
+    let (fx, cx) = fixture(cx, sample);
+    let caret = sample.find("值").expect("cell") + "值".len();
+    caret_at(&fx, cx, caret);
+    settle(cx);
+
+    let label = cx.update(|window, _| {
+        window
+            .find("table-delete-column")
+            .label()
+            .map(str::to_owned)
+    });
+    assert_eq!(
+        label,
+        Some("Delete Current Column (the table must keep one column)".to_owned())
+    );
+}
+
+#[gpui::test]
+fn a_narrow_table_uses_full_menu_actions_and_preserves_crlf_on_undo(cx: &mut TestAppContext) {
+    let sample = "| 表头🙂 | 第二列 |\r\n| --- | --- |\r\n| 值 | 尾 |\r\n";
+    let (fx, cx) = fixture(cx, sample);
+    let caret = sample.find("值").expect("cell") + "值".len();
+    caret_at(&fx, cx, caret);
+    cx.simulate_resize(size(px(420.0), px(600.0)));
+    settle(cx);
+
+    let (compact, direct_buttons) = cx.update(|window, _| {
+        (
+            window.find("table-actions").label().map(str::to_owned),
+            window.find_all("table-insert-row").len(),
+        )
+    });
+    assert_eq!(compact, Some("Table Actions".to_owned()));
+    assert_eq!(direct_buttons, 0, "the narrow toolbar does not clip icons");
+
+    cx.update(|window, cx| window.click("table-actions", cx));
+    settle(cx);
+    let insert = cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui::Role::MenuItem)
+            .into_iter()
+            .find(|item| item.label() == Some("Insert Row Below"))
+            .expect("full insert-row action")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(insert, Modifiers::default());
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 2);
+
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_info(&fx, cx).0, 1);
+    let restored = fx.model.read_with(cx, |model, _| {
+        model
+            .document(fx.doc)
+            .map(|document| document.text().to_string())
+            .expect("document")
+    });
+    assert_eq!(restored, sample, "Undo restores every CRLF and CJK byte");
+}
