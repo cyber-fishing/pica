@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use pica_markdown::rewrite_html_images;
 use pica_media::{MAX_IMAGE_BYTES, MediaKind};
 use serde_json::{Map, Value, json};
 
@@ -207,6 +208,24 @@ impl Materializer {
         self.place(real.to_path_buf(), None, "asset")
     }
 
+    /// The staged path of the image an HTML `src` names, or `None` when it is
+    /// not a regular, non-audio/video file inside the root.
+    fn stage_html_image(&mut self, url: &str) -> Result<Option<String>, ExportError> {
+        self.budget.check()?;
+        let Some(real) = self.resolve(url.trim()) else {
+            return Ok(None);
+        };
+        let kind = media::probe_file(&real);
+        if matches!(kind, Some(MediaKind::Audio | MediaKind::Video)) {
+            return Ok(None);
+        }
+        let placed = self.place(real, kind, "image")?;
+        if placed.is_none() && self.is_portable() {
+            self.skipped.push(url.to_owned());
+        }
+        Ok(placed)
+    }
+
     fn is_portable(&self) -> bool {
         matches!(self.store, Store::Portable(_))
     }
@@ -218,9 +237,15 @@ pub(crate) fn rewrite_images(
 ) -> Result<(), ExportError> {
     match value {
         Value::Object(map) => {
-            if map.get("t").and_then(Value::as_str) == Some("Image") {
-                *value = lower_image(map, images)?;
-                return Ok(());
+            match map.get("t").and_then(Value::as_str) {
+                Some("Image") => {
+                    *value = lower_image(map, images)?;
+                    return Ok(());
+                }
+                Some("RawBlock" | "RawInline") => {
+                    return lower_raw_html(&mut map["c"], images);
+                }
+                _ => {}
             }
             for child in map.values_mut() {
                 rewrite_images(child, images)?;
@@ -233,6 +258,36 @@ pub(crate) fn rewrite_images(
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// Re-points the `<img>` elements of a raw HTML node at staged copies.
+///
+/// Sanitised raw HTML may still name a remote URL or any readable path, and an
+/// embedding writer would fetch or inline it. Each `src` goes through the same
+/// containment and copy as a Markdown image; one that does not resolve to a
+/// regular image file inside the root (remote, absolute, `..`, `file:`,
+/// missing, oversize) becomes its `alt` text, and `srcset` is dropped. Source
+/// output keeps the HTML as written: nothing reads it there.
+fn lower_raw_html(content: &mut Value, images: &mut Materializer) -> Result<(), ExportError> {
+    if images.embedding == Embedding::LinksOnly || content[0].as_str() != Some("html") {
+        return Ok(());
+    }
+    let Some(html) = content[1].as_str() else {
+        return Ok(());
+    };
+    let mut failure = None;
+    let rewritten = rewrite_html_images(html, |url| match images.stage_html_image(url) {
+        Ok(staged) => staged,
+        Err(error) => {
+            failure.get_or_insert(error);
+            None
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    content[1] = Value::String(rewritten);
     Ok(())
 }
 

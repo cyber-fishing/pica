@@ -231,39 +231,38 @@ fn run_pandoc(
     )
 }
 
-/// The largest Typst source scanned for package imports.
-const MAX_TYPST_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Refuses a Typst source that imports or includes a package (`"@preview/…"`).
-/// A raw `{=typst}` block can inject one, and packages are never fetched or
-/// installed; the dead proxy in the child's environment is a second barrier.
-fn refuse_package_imports(source: &Path) -> Result<(), ExportError> {
-    let io = |error| ExportError::io("checking the Typst source", error);
-    let length = std::fs::metadata(source).map_err(io)?.len();
-    if length > MAX_TYPST_SOURCE_BYTES {
+/// Refuses a document that carries a raw Typst element.
+///
+/// Pica's converter never emits one. A hand-built AST could, and Typst would
+/// then run its source, including `#import "@preview/…"`. Code that merely
+/// shows Typst is an ordinary `CodeBlock` and is not affected. The dead proxy
+/// and the empty package directories in the child's environment remain the
+/// barrier against any package download.
+fn refuse_raw_typst(node: &serde_json::Value) -> Result<(), ExportError> {
+    if has_raw_typst(node) {
         return Err(ExportError::invalid_argument(
-            "the Typst source is too large to check",
+            "the document contains a raw Typst element, which is never compiled",
         ));
-    }
-    let text = String::from_utf8_lossy(&std::fs::read(source).map_err(io)?).into_owned();
-    if imports_a_package(&text) {
-        return Err(ExportError::Failed {
-            tool: "typst",
-            status: None,
-            stderr: "the document imports a Typst package (\"@…\"); packages are never \
-                     downloaded or installed, so the PDF was not produced"
-                .to_owned(),
-        });
     }
     Ok(())
 }
 
-/// Whether `text` has an `import "@…"` or `include "@…"`.
-fn imports_a_package(text: &str) -> bool {
-    text.match_indices("\"@").any(|(at, _)| {
-        let before = text.get(..at).unwrap_or_default().trim_end();
-        before.ends_with("import") || before.ends_with("include")
-    })
+fn has_raw_typst(node: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match node {
+        Value::Object(map) => {
+            let raw = matches!(
+                map.get("t").and_then(Value::as_str),
+                Some("RawBlock" | "RawInline")
+            );
+            (raw && map["c"][0]
+                .as_str()
+                .is_some_and(|format| format.eq_ignore_ascii_case("typst")))
+                || map.values().any(has_raw_typst)
+        }
+        Value::Array(items) => items.iter().any(has_raw_typst),
+        _ => false,
+    }
 }
 
 /// PDF in two stages: Pandoc writes Typst source into the compile root, then
@@ -278,8 +277,8 @@ fn run_pdf(
     let empty_root = world.empty_root();
     let root = request.staging_root.unwrap_or(&empty_root);
     let input = root.join(TYPST_SOURCE);
+    refuse_raw_typst(request.document.as_value())?;
     run_pandoc(runtime, world, request, &input, started)?;
-    refuse_package_imports(&input)?;
     let args = typst_args(
         runtime,
         &TypstPaths {
@@ -365,24 +364,24 @@ pub fn run_export(runtime: &ReadyRuntime, request: &ExportRequest<'_>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::imports_a_package;
+    use serde_json::json;
+
+    use super::{has_raw_typst, refuse_raw_typst};
 
     #[test]
-    fn package_imports_are_found_and_plain_text_is_not() {
-        for bad in [
-            "#import \"@preview/cetz:0.3.0\": canvas",
-            "#include   \"@local/x:1.0.0\"",
-            "#let x = 1\n#import\n\"@preview/a:1\"",
-        ] {
-            assert!(imports_a_package(bad), "{bad}");
-        }
-        for fine in [
-            "he said \"@mention\" loudly",
-            "#import \"lib.typ\": x",
-            "\\#import \"a.typ\"",
-            "email: \"@\"",
-        ] {
-            assert!(!imports_a_package(fine), "{fine}");
-        }
+    fn only_raw_typst_elements_are_found() {
+        let raw = json!({"blocks": [{"t": "Para", "c": [
+            {"t": "RawInline", "c": ["Typst", "#import \"@preview/a:1\""]}
+        ]}]});
+        assert!(has_raw_typst(&raw));
+        assert!(refuse_raw_typst(&raw).is_err());
+        let block = json!([{"t": "RawBlock", "c": ["typst", "#x"]}]);
+        assert!(has_raw_typst(&block));
+        let shown = json!([
+            {"t": "CodeBlock", "c": [["", ["typst"], []], "#import \"@preview/cetz:0.3.0\""]},
+            {"t": "RawBlock", "c": ["html", "<p>typst</p>"]}
+        ]);
+        assert!(!has_raw_typst(&shown));
+        assert!(refuse_raw_typst(&shown).is_ok());
     }
 }

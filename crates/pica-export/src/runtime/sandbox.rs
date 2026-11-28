@@ -94,11 +94,12 @@ impl PrivateWorld {
         if typst {
             point(&["TYPST_PACKAGE_PATH"], self.package_dir());
             point(&["TYPST_PACKAGE_CACHE_PATH"], self.package_cache_dir());
-            // Empty package directories alone do not stop Typst from
-            // downloading `@preview` packages; a dead proxy does.
-            for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
-                vars.push((name.into(), DEAD_PROXY.into()));
-            }
+        }
+        // Empty package directories alone do not stop Typst from downloading
+        // `@preview` packages, and Pandoc fetches remote resources it is
+        // handed; a dead proxy stops every child from reaching the network.
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            vars.push((name.into(), DEAD_PROXY.into()));
         }
         vars.push(("PATH".into(), tool_dir.as_os_str().to_owned()));
         vars.push(("LANG".into(), "en_US.UTF-8".into()));
@@ -146,11 +147,15 @@ mod tests {
         for inherited in ["PANDOC", "TYPST_FONT_PATHS", "TYPST_ROOT"] {
             assert!(get(inherited).is_none());
         }
-        assert!(
-            world
-                .environment(Path::new("/b"), false)
-                .iter()
-                .all(|(key, _)| key != "TYPST_PACKAGE_PATH")
-        );
+        let plain = world.environment(Path::new("/b"), false);
+        assert!(plain.iter().all(|(key, _)| key != "TYPST_PACKAGE_PATH"));
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            assert!(
+                plain
+                    .iter()
+                    .any(|(key, value)| key == name && value == DEAD_PROXY),
+                "{name} missing for a non-Typst child"
+            );
+        }
     }
 }

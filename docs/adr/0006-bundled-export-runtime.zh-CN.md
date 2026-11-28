@@ -46,7 +46,9 @@ Rope → pica-markdown CST → Pandoc JSON AST
 ```
 
 - 两个子进程都用参数数组、`env_clear` 加最小白名单（私有 `HOME`/`XDG_*`/`TMPDIR`、仅含 `bin/` 的 `PATH`），工作目录是空的私有目录，用户模板、字体、filters、packages 无从读取。
-- Typst 另设 `TYPST_PACKAGE_PATH` / `TYPST_PACKAGE_CACHE_PATH`（空目录）与 `--package-path` / `--package-cache-path`，并把 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 指向无人监听的 `127.0.0.1:9`（空目录本身挡不住 `@preview` 下载）；Pandoc 产出的 `.typ` 若含 `import "@…"` / `include "@…"`（如原始 `{=typst}` 块）则拒绝导出。已知取舍：文档里以代码块展示这类语句也会被拒绝。
+- `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 对**每个**子进程（Pandoc 与 Typst）都指向无人监听的 `127.0.0.1:9`：Pandoc 在 `--embed-resources` 下会下载远程图片，空目录也挡不住 Typst 的 `@preview` 下载。Typst 另设 `TYPST_PACKAGE_PATH` / `TYPST_PACKAGE_CACHE_PATH`（空目录）与 `--package-path` / `--package-cache-path`。
+- 发给 Pandoc 的 AST 若含格式为 `typst` 的 `RawBlock` / `RawInline` 则拒绝 PDF 导出（Pica 的 AST 从不产生它们）；不再扫描 `.typ` 文本，所以笔记里以代码块展示 `#import "@preview/…"` 可以正常导出。
+- 经净化的原始 HTML 仍可带 `<img src>`；Pandoc 嵌入资源时会据此下载或内联任意可读文件。因此 `prepare_export`（及便携导出）对原始 HTML 的每个 `<img src>` 走与 Markdown 图片相同的工作区沙箱与暂存拷贝（`pica_markdown::rewrite_html_images`）：解析不到沙箱内常规文件的（远程、绝对路径、`..`、`file:`）整个标签换成 `alt` 文本，`srcset` 一律删除。源码类输出（Markdown/LaTeX/Typst/纯文本）保持原样，因为无人读取。实时编辑器的 HTML 安全策略不变。
 - 暂存根即 `prepare_export` 的私有资源目录（经既有 workspace 沙箱复制的图片与 Mermaid PNG），Typst 只能读其中的文件。
 - 两阶段共享同一个整体截止时间与取消令牌（#128），输出先写同目录临时文件再原子发布。
 - 随包字体只有 Noto Sans SC；Typst 自带 DejaVu Sans Mono 与 New Computer Modern Math。**没有 emoji 字体**：emoji 在 PDF 中显示为空框且 Typst 不报警，因此导出面板在选择 PDF 且文档含 emoji 时显示警告。

@@ -138,3 +138,55 @@ fn source_formats_never_reference_temporary_assets() {
         assert!(prepared.stylesheets().is_empty(), "{format:?}");
     }
 }
+
+#[test]
+fn raw_html_images_are_staged_like_markdown_images_and_everything_else_is_dropped() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.png"), PNG).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("图片")).unwrap();
+    std::fs::write(root.path().join("图片/封面 🙂.png"), PNG).unwrap();
+    let absolute = outside.path().join("secret.png");
+    let markdown = format!(
+        "<img src=\"图片/封面 🙂.png\" alt=\"ok\">\n\n\
+         <img src=\"{}\" alt=\"ABS\">\n\n\
+         <img src=\"../secret.png\" alt=\"UP\">\n\n\
+         <img src=\"file:///etc/passwd\" alt=\"FILE\">\n\n\
+         <img src=\"https://127.0.0.1/p.png\" srcset=\"http://127.0.0.1/q.png 2x\" alt=\"REMOTE\">\n\n\
+         text <img src=\"http://127.0.0.1/inline.png\" alt=\"INLINE\"> end\n",
+        absolute.display()
+    );
+    let tree = SyntaxTree::parse(&markdown, DialectFlags::pica());
+    for format in [ExportFormat::Html, ExportFormat::Epub, ExportFormat::Docx] {
+        let prepared = prepare_export(
+            &tree,
+            markdown.as_str(),
+            root.path(),
+            format,
+            ExportTheme::Light,
+        )
+        .unwrap();
+        let ast = prepared.document().to_json();
+        for forbidden in [
+            "127.0.0.1",
+            "secret",
+            "passwd",
+            "srcset",
+            root.path().to_str().unwrap(),
+        ] {
+            assert!(!ast.contains(forbidden), "{format:?} {forbidden}: {ast}");
+        }
+        for alt in ["ABS", "UP", "FILE", "REMOTE", "INLINE"] {
+            assert!(
+                ast.contains(alt),
+                "{format:?} keeps the alt text {alt}: {ast}"
+            );
+        }
+        assert!(
+            ast.contains(".pica-generated/image-0.png"),
+            "{format:?}: {ast}"
+        );
+        let assets = prepared.resource_paths()[0].join(".pica-generated/image-0.png");
+        assert_eq!(std::fs::read(assets).unwrap(), PNG);
+    }
+}

@@ -673,10 +673,11 @@ fn both_children_get_an_empty_private_environment() {
         );
         assert_eq!(get("TYPST_PACKAGE_PATH").is_some(), typst, "{name}");
         assert_eq!(get("TYPST_PACKAGE_CACHE_PATH").is_some(), typst, "{name}");
-        assert_eq!(get("HTTPS_PROXY").is_some(), typst, "{name}");
+        // Every child, Pandoc included, gets the dead proxy.
+        for proxy in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            assert_eq!(get(proxy).unwrap(), "http://127.0.0.1:9", "{name}");
+        }
         if typst {
-            assert_eq!(get("HTTPS_PROXY").unwrap(), "http://127.0.0.1:9");
-            assert_eq!(get("ALL_PROXY").unwrap(), "http://127.0.0.1:9");
             let packages = get("TYPST_PACKAGE_PATH").unwrap();
             let cache = get("TYPST_PACKAGE_CACHE_PATH").unwrap();
             assert_ne!(packages, cache);
@@ -767,27 +768,42 @@ fn a_tool_that_vanished_after_verification_is_a_runtime_error() {
 }
 
 #[test]
-fn a_typst_package_import_is_refused_before_typst_runs() {
+fn typst_shown_in_a_code_block_is_not_a_package_import() {
     let fake = FakeRuntime::new(
         r#"out=""
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
 cat > /dev/null
-printf '#import "@preview/cetz:0.3.0": canvas\n' > "$out""#,
+printf '```\n#import "@preview/cetz:0.3.0": canvas\n```\n' > "$out""#,
         TYPST_RECORDER,
     )
     .unwrap();
     let tools = fake.bin();
     let ready = fake.ready().unwrap();
     let out = TempDir::new().unwrap();
-    let doc = document("x\n");
+    let doc = document("```typst\n#import \"@preview/cetz:0.3.0\": canvas\n```\n");
+    let json = doc.to_json();
+    assert!(
+        json.contains("CodeBlock") && !json.contains("\"RawBlock\""),
+        "{json}"
+    );
     let output = out.path().join("a.pdf");
-    match run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)) {
-        Err(ExportError::Failed { tool, stderr, .. }) => {
-            assert_eq!(tool, "typst");
-            assert!(stderr.contains("package"), "{stderr}");
-        }
-        other => panic!("{other:?}"),
+    run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)).unwrap();
+    assert!(tools.join("typst-args.txt").exists());
+    assert!(output.exists());
+}
+
+#[test]
+fn the_converter_never_emits_raw_typst() {
+    for markdown in [
+        "```{=typst}\n#import \"@preview/a:1\"\n```\n",
+        "`#import \"@preview/a:1\"`{=typst}\n",
+    ] {
+        assert!(
+            !document(markdown)
+                .to_json()
+                .to_lowercase()
+                .contains("[\"typst\","),
+            "{markdown}"
+        );
     }
-    assert!(!tools.join("typst-args.txt").exists());
-    assert!(files_in(out.path()).is_empty());
 }
