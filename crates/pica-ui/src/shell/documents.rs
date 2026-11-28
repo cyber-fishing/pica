@@ -446,6 +446,27 @@ impl WorkbenchView {
         }
     }
 
+    /// Activates a pane after a content click, preserving the focus granted by
+    /// the clicked control. Editors and PDFs focus themselves on mouse down.
+    pub(super) fn activate_pane_from_content(
+        &mut self,
+        pane: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if pane >= open.panes.len() {
+            return;
+        }
+        open.active_pane = pane;
+        self.retarget_panels(cx);
+        if self.active_editor().is_none() && self.active_pdf().is_none() && !self.settings_open() {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
     /// Activates the settings tab in one pane, opening it there when needed.
     pub(crate) fn activate_settings_in_pane(
         &mut self,
