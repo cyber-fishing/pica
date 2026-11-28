@@ -5919,7 +5919,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "temp-env",
  "tempfile",
  "thiserror 2.0.21",
@@ -5972,7 +5972,7 @@ dependencies = [
  "pica-workspace",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -5983,7 +5983,7 @@ version = "0.1.0"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -6091,7 +6091,7 @@ dependencies = [
  "ratex-parser",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "temp-env",
  "tempfile",
  "thiserror 2.0.21",
