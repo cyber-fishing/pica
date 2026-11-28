@@ -34,6 +34,8 @@ mod theme;
 mod toast;
 mod toggle;
 mod tooltip;
+#[cfg(not(target_os = "macos"))]
+mod window_menu;
 
 use gpui::{AnyWindowHandle, App, Entity, Render, Result, Window, WindowOptions};
 
@@ -79,9 +81,21 @@ pub fn application() -> gpui::Application {
 /// Pica theme (or the light theme). Call once, before opening windows.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    #[cfg(not(target_os = "macos"))]
+    window_menu::init(cx);
     UiStrings::install_default(cx);
     sync_theme(&crate::Theme::current(cx), cx);
 }
+
+/// Reloads in-window menus after the shared application menu data changes.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn reload_window_menus(cx: &mut App) {
+    window_menu::reload(cx);
+}
+
+/// Native menus already reflect application menu changes on macOS.
+#[cfg(target_os = "macos")]
+pub(crate) fn reload_window_menus(_: &mut App) {}
 
 /// Opens a window whose root is a [`WindowRoot`] around the view `build`
 /// returns, and gives back the view.

@@ -34,7 +34,7 @@
 ## 兼容迁移顺序
 
 1. #137：迁移 `document.export` 的默认键位、File 菜单、pane 直接图标与溢出菜单、tab/file-tree 右键和统一分发；命令面板只消费 resolver 元数据，不提前实现 #138 UI。
-2. #125：系统菜单构建器读取注册元数据，补齐非 macOS 窗口内菜单。
+2. #125：系统菜单构建器读取注册元数据；非 macOS 的 `WindowRoot` 通过组件 facade 的 Root 插件渲染同一 GPUI 菜单数据，Recents/语言切换同步刷新并恢复原焦点。Insert Media 继续使用既有 `InsertImage` action 与 `PicaEditor` 深层键位，待 #138 再登记更多动作。
 3. #138：命令面板枚举同一 registry，自动获得 Export；逐步登记 Save、Go To File、Insert Image or Media 等既有产品动作。
 4. #139：用户改键只覆盖允许改键的注册项，运行冲突检查和持久化，不改变 IME 或深层 context 规则。
 

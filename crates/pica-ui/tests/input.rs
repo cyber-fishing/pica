@@ -588,12 +588,12 @@ fn editor_drop_links_workspace_files_and_imports_images_in_one_undo_step(cx: &mu
 }
 
 #[gpui::test]
-fn insert_image_action_uses_the_native_file_picker(cx: &mut TestAppContext) {
+fn insert_media_shortcut_uses_the_native_file_picker(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "");
     let sources = tempfile::tempdir().expect("sources");
     let source = sources.path().join("picked.png");
     std::fs::write(&source, png(12, 8)).expect("source PNG");
-    cx.dispatch_action(pica_ui::editor::InsertImage);
+    cx.simulate_keystrokes("secondary-shift-i");
     cx.simulate_path_prompt_response(move |options| {
         assert!(options.files);
         assert!(!options.directories);
@@ -606,6 +606,22 @@ fn insert_image_action_uses_the_native_file_picker(cx: &mut TestAppContext) {
     assert!(inserted.ends_with(".png)"), "{inserted}");
     cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&fx, cx), "");
+}
+
+#[gpui::test]
+fn insert_media_shortcut_is_inert_during_ime_composition(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, "");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+    });
+    cx.simulate_keystrokes("secondary-shift-i");
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(
+        fx.view
+            .update_in(cx, |view, window, cx| view.marked_text_range(window, cx)),
+        Some(0..2)
+    );
+    assert_eq!(text(&fx, cx), "ni");
 }
 
 #[gpui::test]
