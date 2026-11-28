@@ -32,6 +32,9 @@ pub enum FilesEvent {
     ExportFile(WorkspacePath),
     /// Export the whole workspace as a static website (context menu).
     ExportSite,
+    /// The interactive tree's Git-ignore display preference changed. This
+    /// never changes the default document list or workspace access gates.
+    GitIgnoreVisibilityChanged(bool),
     /// A file or directory was renamed; open documents inside it now go by
     /// paths under `to`.
     Renamed {
@@ -158,6 +161,36 @@ impl FilesPanel {
     #[must_use]
     pub fn is_expanded(&self, directory: &WorkspacePath) -> bool {
         self.tree.is_expanded(directory)
+    }
+
+    /// Whether the Files tree displays Git-ignored entries. This affects only
+    /// interactive directory listings, not search, indexing, links or MCP.
+    #[must_use]
+    pub fn show_gitignored(&self) -> bool {
+        self.tree.show_gitignored()
+    }
+
+    /// Restores the display preference without announcing a user change.
+    pub(crate) fn restore_gitignore_visibility(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self
+            .tree
+            .set_show_gitignored(show, self.model.read(cx).session())
+        {
+            cx.notify();
+        }
+    }
+
+    /// Toggles Git-ignored entries in the Files tree and asks the workbench to
+    /// persist the preference for this workspace.
+    pub fn toggle_gitignore_visibility(&mut self, cx: &mut Context<Self>) {
+        let show = !self.tree.show_gitignored();
+        if self
+            .tree
+            .set_show_gitignored(show, self.model.read(cx).session())
+        {
+            cx.emit(FilesEvent::GitIgnoreVisibilityChanged(show));
+            cx.notify();
+        }
     }
 
     /// Highlights the file of `doc` and selects it for the rename action.
