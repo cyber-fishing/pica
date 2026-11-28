@@ -21,6 +21,8 @@ mod safety;
 mod stage;
 mod status;
 mod sync;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub use cancel::CancelToken;
 pub use diff::{DIFF_LIMIT, DiffLine, DiffSide, DiffText};

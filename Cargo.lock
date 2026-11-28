@@ -5931,6 +5931,7 @@ dependencies = [
 name = "pica-git"
 version = "0.1.0"
 dependencies = [
+ "pica-git",
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
@@ -6055,6 +6056,7 @@ dependencies = [
  "pica-pdf",
  "pica-release",
  "pica-settings",
+ "pica-ui",
  "pica-workspace",
  "ratex-layout",
  "ratex-parser",

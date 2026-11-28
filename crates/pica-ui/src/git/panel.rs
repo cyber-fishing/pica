@@ -143,7 +143,9 @@ impl GitPanel {
         }
     }
 
-    /// Replaces how git is run (the program and its environment).
+    /// Replaces how git is run (the program and its environment). Test support
+    /// only: tests use it to run git through the push shim.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_config(&mut self, config: GitConfig) {
         self.config = config;
     }
