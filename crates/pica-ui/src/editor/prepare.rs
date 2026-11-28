@@ -14,9 +14,9 @@ use pica_markdown::SyntaxTree;
 
 use super::{EditorView, LayoutSignature, estimator_of};
 use crate::canvas::{
-    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, LayoutKey, Mode,
-    PlacedBlock, PreparedFrame, Rect, ScrollbarGeometry, caret_rect, clamp_anchor, compute,
-    layout_block, scroll_by,
+    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, LayoutKey,
+    LazyHeights, LazySource, Mode, PlacedBlock, PreparedFrame, Rect, Request, ScrollbarGeometry,
+    Viewing, caret_rect, clamp_anchor, compute, layout_block, layout_cached, scroll_by,
 };
 use crate::editor::DirtyFlags;
 use crate::highlight::code_body_range;
@@ -52,6 +52,9 @@ pub struct FrameStats {
     pub cache_hits: u64,
     /// Visible blocks.
     pub visible_blocks: usize,
+    /// Leaves of the visible blocks that were shaped; a huge block laid out
+    /// by window shapes only the groups of leaves near the view.
+    pub shaped_leaves: usize,
     /// Visible wavy diagnostic segments.
     pub diagnostic_underlines: usize,
     /// The scroll position of the frame.
@@ -130,6 +133,7 @@ impl EditorView {
             self.stats = FrameStats {
                 reused: true,
                 visible_blocks: previous.blocks.len(),
+                shaped_leaves: previous.shaped_leaves,
                 diagnostic_underlines: previous.diagnostics.len(),
                 scroll_top: previous.scroll_top,
                 elapsed: started.elapsed(),
@@ -144,6 +148,7 @@ impl EditorView {
         }
         let before = self.cache.stats();
         self.cache.begin_frame();
+        self.lazy.begin_frame();
         let mut resolved = self.resolve_blocks(&theme, &metrics, window, cx);
         if let Some(offset) = self.pending_reveal.take() {
             for _ in 0..REVEAL_PASSES {
@@ -155,6 +160,7 @@ impl EditorView {
         }
         let (blocks, scroll_top) = resolved;
         self.cache.end_frame();
+        self.lazy.end_frame();
         self.spawn_math(cx);
         self.spawn_media(cx);
         self.spawn_players(cx);
@@ -173,6 +179,7 @@ impl EditorView {
             layouts: after.misses - before.misses,
             cache_hits: after.hits - before.hits,
             visible_blocks: frame.blocks.len(),
+            shaped_leaves: frame.shaped_leaves,
             diagnostic_underlines: frame.diagnostics.len(),
             scroll_top: frame.scroll_top,
             reused: false,
@@ -294,7 +301,13 @@ impl EditorView {
             document_path: Arc::from(document_path.as_str()),
         };
         let last = index + 1 == document.syntax().top_level_count();
-        layout_visible(&mut self.cache, &source, index, last)
+        layout_visible(
+            (&mut self.cache, &mut self.lazy),
+            &source,
+            (index, last),
+            &Viewing::Eager,
+        )
+        .map(|(origin, layout, _)| (origin, layout))
     }
 
     /// Moves the scroll anchor towards showing the caret at `offset`; `true`
@@ -543,13 +556,23 @@ impl EditorView {
         let block_count = document.syntax().top_level_count();
         let mut blocks = Vec::with_capacity(frame.blocks.len());
         let mut updates = Vec::new();
+        let mut drift = 0.0;
         for visible in &frame.blocks {
             let last = visible.index + 1 == block_count;
-            let Some((origin, layout)) =
-                layout_visible(&mut self.cache, &source, visible.index, last)
-            else {
+            let view = -visible.top..metrics.viewport - visible.top;
+            let Some((origin, layout, moved)) = layout_visible(
+                (&mut self.cache, &mut self.lazy),
+                &source,
+                (visible.index, last),
+                &Viewing::Window(view),
+            ) else {
                 continue;
             };
+            if blocks.is_empty() {
+                // Only the block at the top of the viewport can move content
+                // that is on screen by laying out what lies above it.
+                drift = moved;
+            }
             let stale = pane.heights().get(visible.index).is_none_or(|block| {
                 block.state != HeightState::Measured
                     || block.width_epoch != epoch
@@ -565,11 +588,17 @@ impl EditorView {
                 layout,
             });
         }
+        // Keep what is on screen where it is while groups above the view of
+        // a huge block turn from estimates into measurements.
+        let settled = ScrollAnchor {
+            viewport_offset_y: pica_editor::Pixels::new(clamped.viewport_offset_y.get() - drift),
+            ..clamped
+        };
         Pass {
             blocks,
             scroll_top: frame.scroll_top,
             updates,
-            clamped: (clamped != anchor).then_some(clamped),
+            clamped: (settled != anchor).then_some(settled),
         }
     }
 
@@ -643,6 +672,11 @@ impl EditorView {
             )
         });
         let players = self.player_paints(&blocks, metrics.content_left, metrics.padding_top);
+        let shaped_leaves = blocks
+            .iter()
+            .flat_map(|block| &block.layout.leaves)
+            .filter(|leaf| !leaf.rows.is_empty() || leaf.grid.is_some())
+            .count();
         PreparedFrame {
             bounds,
             content_left: metrics.content_left,
@@ -650,6 +684,7 @@ impl EditorView {
             padding_top: metrics.padding_top,
             scroll_top,
             blocks,
+            shaped_leaves,
             selections: shift(selections),
             diagnostics: diagnostics
                 .into_iter()
@@ -667,13 +702,14 @@ impl EditorView {
 }
 
 /// Lays out (or fetches from the cache) top-level block `index`; returns where
-/// it starts in the buffer and its layout.
+/// it starts in the buffer, its layout and how far the content above the view
+/// moved when a huge block was laid out by window.
 fn layout_visible(
-    cache: &mut BlockLayoutCache<BlockLayout>,
+    (cache, lazy): (&mut BlockLayoutCache<BlockLayout>, &mut LazyHeights),
     source: &LayoutSource<'_>,
-    index: usize,
-    last: bool,
-) -> Option<(BufferOffset, Arc<BlockLayout>)> {
+    (index, last): (usize, bool),
+    viewing: &Viewing,
+) -> Option<(BufferOffset, Arc<BlockLayout>, f32)> {
     let node = source.syntax.top_level_block(index)?;
     let range = node.range();
     let key = LayoutKey {
@@ -687,7 +723,7 @@ fn layout_visible(
     let reveal = source.build.math.reveal;
     let code_body = code_body_range(&node);
     let current = |layout: &BlockLayout| layout.is_current(range.start, reveal, source.scale_bits);
-    let layout = cache.get_or_insert_checked(key, current, || {
+    let eager = || {
         present_block(source.text, source.syntax, source.map, index)
             .map(|presentation| {
                 layout_block(
@@ -696,12 +732,31 @@ fn layout_visible(
                     range.start,
                     &presentation,
                     last,
-                    code_body,
+                    code_body.clone(),
                 )
             })
             .unwrap_or_else(|| empty_layout(&range))
-    });
-    Some((range.start, layout))
+    };
+    let (layout, drift) = layout_cached(
+        cache,
+        lazy,
+        Request {
+            source: LazySource {
+                build: &source.build,
+                text: source.text,
+                map: source.map,
+                index,
+                origin: range.start,
+                at_document_end: last,
+                reveal,
+            },
+            key,
+            viewing,
+            is_current: &current,
+            eager: &eager,
+        },
+    );
+    Some((range.start, layout, drift))
 }
 
 fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {

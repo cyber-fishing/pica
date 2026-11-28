@@ -111,6 +111,9 @@ pub struct PreparedFrame {
     pub scroll_top: f32,
     /// The visible blocks.
     pub blocks: Vec<PlacedBlock>,
+    /// How many leaves of the visible blocks are shaped (the rest are
+    /// placeholders of a huge block laid out by window).
+    pub shaped_leaves: usize,
     /// Selection rectangles.
     pub selections: Vec<Rect>,
     /// Wavy source underlines for visible diagnostics.

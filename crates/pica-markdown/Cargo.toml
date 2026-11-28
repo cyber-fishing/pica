@@ -25,3 +25,7 @@ serde_json.workspace = true
 [[bench]]
 name = "markdown"
 harness = false
+
+[[bench]]
+name = "rope_read"
+harness = false

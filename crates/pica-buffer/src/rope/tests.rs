@@ -413,3 +413,82 @@ fn lone_carriage_return_is_not_a_row_break() {
     assert_eq!(rope.offset_to_point(offset(4)), Point::new(0, 4));
     assert_eq!(rope.point_to_offset(Point::new(0, 4)), offset(3));
 }
+
+/// Text that spans many tiny chunks and puts CRLF, CJK, emoji and combining
+/// marks across chunk boundaries.
+fn boundary_text() -> String {
+    "a\r\nb你好🙂e\u{301}\r\n🇨🇳 한글 x\r"
+        .repeat(6)
+        .replace('x', "👨\u{200d}👩\u{200d}👧")
+}
+
+/// What a clipped, clamped slice of `text` is: the ends move left to a
+/// character boundary.
+fn clipped(text: &str, range: Range<usize>) -> &str {
+    let boundary = |mut at: usize| {
+        at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let start = boundary(range.start);
+    let end = boundary(range.end).max(start);
+    &text[start..end]
+}
+
+#[test]
+fn slice_equals_the_string_for_every_range_across_chunks() {
+    let text = boundary_text();
+    let rope = Rope::from(text.as_str());
+    let reader = rope.reader();
+    assert!(rope.chunks().count() > 4, "the text spans several chunks");
+    for start in 0..=text.len() + 1 {
+        for end in start..=(start + MAX_CHUNK * 2 + 3).min(text.len() + 2) {
+            let range = offset(start)..offset(end);
+            let want = clipped(&text, start..end);
+            assert_eq!(rope.slice(range.clone()), want, "rope {start}..{end}");
+            assert_eq!(reader.slice(range), want, "reader {start}..{end}");
+        }
+    }
+}
+
+#[test]
+fn slice_inside_one_chunk_borrows_and_across_chunks_owns() {
+    let text = boundary_text();
+    let rope = Rope::from(text.as_str());
+    let chunk = rope.chunks().next().unwrap().len();
+    assert!(matches!(
+        rope.slice(offset(0)..offset(chunk)),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        rope.slice(offset(chunk - 1)..offset(chunk + 1)),
+        Cow::Owned(_)
+    ));
+    assert!(matches!(
+        rope.reader().slice(offset(0)..offset(chunk)),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
+fn reader_chunks_match_the_rope_in_any_read_order() {
+    let text = boundary_text();
+    let rope = Rope::from(text.as_str());
+    let reader = rope.reader();
+    let boundaries: Vec<usize> = (0..=text.len())
+        .filter(|at| text.is_char_boundary(*at))
+        .collect();
+    let forward = boundaries.iter();
+    let backward = boundaries.iter().rev();
+    for at in forward.chain(backward) {
+        assert_eq!(
+            reader.chunk_at(offset(*at)),
+            TextSource::chunk_at(&rope, offset(*at)),
+            "chunk at {at}"
+        );
+    }
+    assert_eq!(reader.chunk_at(offset(text.len() + 5)), "");
+    assert_eq!(reader.len(), text.len());
+}

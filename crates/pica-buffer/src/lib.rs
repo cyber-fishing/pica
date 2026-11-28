@@ -38,7 +38,7 @@ pub use edit::{InputEdit, TextEdit};
 pub use error::{DecodeError, EditError, RangeError, TransactionError};
 pub use history::{HistoryChange, HistoryConfig, Revision, Snapshot, Timestamp, UndoHistory};
 pub use metadata::{BufferMetadata, LineEnding};
-pub use rope::{Chunks, Rope, TextSummary};
+pub use rope::{Chunks, Rope, RopeReader, TextSummary};
 pub use selection::{Selection, SelectionSet};
 pub use text_source::TextSource;
 pub use transaction::{Transaction, TransactionOrigin, UndoPolicy};

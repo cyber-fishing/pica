@@ -129,6 +129,8 @@ pub struct EditorView {
     inactive_map: Option<DisplayMapSnapshot>,
     inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
+    /// Measured extents of the huge blocks the cache holds windowed layouts of.
+    pub(crate) lazy: crate::canvas::LazyHeights,
     pub(crate) math: MathStore,
     pub(crate) mermaid: MermaidStore,
     /// Test seam: keep async work queued instead of spawning it, so a test
@@ -291,6 +293,7 @@ impl EditorView {
             hold_mermaid_for_test: false,
             hold_highlight_for_test: false,
             cache: BlockLayoutCache::new(),
+            lazy: crate::canvas::LazyHeights::default(),
             math: MathStore::new(),
             mermaid: MermaidStore::new(),
             highlighting: HighlightStore::new(),

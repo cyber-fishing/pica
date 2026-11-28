@@ -12,12 +12,17 @@ mod grid_build;
 mod grid_paint;
 mod hit_test;
 mod layout;
+mod lazy;
+mod lazy_plan;
+#[cfg(test)]
+mod lazy_tests;
 mod lines;
 mod paint;
 mod shape;
 mod style;
 mod textmap;
 mod tracking;
+mod translate;
 
 pub use cache::{BlockLayoutCache, CacheStats, LayoutKey};
 pub use element::{EditorCanvasElement, ScrollbarGeometry};
@@ -28,6 +33,7 @@ pub use frame::{Frame, VisibleBlock};
 pub use geometry::Rect;
 pub use grid::{Grid, GridCell, TableDep};
 pub use layout::BlockLayout;
+pub use lazy::LazyHeights;
 pub use style::Mode;
 pub use textmap::{BlockOffset, ShapedIndex};
 
@@ -38,4 +44,5 @@ pub(crate) use hit_test::{
     caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
 };
 pub(crate) use layout::{MathDep, MediaDep, MermaidDep};
+pub(crate) use lazy::{LazySource, Request, Viewing, layout_cached};
 pub(crate) use textmap::LeafText;

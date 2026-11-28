@@ -14,6 +14,7 @@
 
 mod chunks;
 mod convert;
+mod reader;
 mod segment;
 mod summary;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use std::fmt;
 use std::ops::Range;
 
 pub use chunks::Chunks;
+pub use reader::RopeReader;
 pub use summary::TextSummary;
 use summary::{Chunk, chunk_text};
 
@@ -186,6 +188,13 @@ impl Rope {
         result
     }
 
+    /// Returns a [`TextSource`] over the text that caches the chunk it read
+    /// last; prefer it for sequential readers such as parsing.
+    #[must_use]
+    pub fn reader(&self) -> RopeReader<'_> {
+        RopeReader::new(self)
+    }
+
     /// Iterates over all chunks in order.
     #[must_use]
     pub fn chunks(&self) -> Chunks<'_> {
@@ -328,19 +337,26 @@ impl TextSource for Rope {
     }
 
     fn slice(&self, range: Range<BufferOffset>) -> Cow<'_, str> {
-        let mut chunks = self.chunks_in_range(range);
+        // One descent finds the chunk and most ranges end inside it; a range
+        // with an end off a character boundary falls through to the clipping
+        // path below.
+        let end = range.end.max(range.start);
+        if let Some((chunk_start, chunk)) = self.chunk_at_offset(range.start, Bias::Right)
+            && let Some(inside) =
+                chunk.get(range.start.bytes_since(chunk_start)..end.bytes_since(chunk_start))
+        {
+            return Cow::Borrowed(inside);
+        }
+        let start = self.clip_offset(range.start, Bias::Left);
+        let end = self.clip_offset(end, Bias::Left).max(start);
+        let mut chunks = self.chunks_in_range(start..end);
         let Some(first) = chunks.next() else {
             return Cow::Borrowed("");
         };
-        match chunks.next() {
-            None => Cow::Borrowed(first),
-            Some(second) => {
-                let mut text = String::from(first);
-                text.push_str(second);
-                text.extend(chunks);
-                Cow::Owned(text)
-            }
-        }
+        let mut text = String::with_capacity(BufferOffset::range_len(&(start..end)));
+        text.push_str(first);
+        text.extend(chunks);
+        Cow::Owned(text)
     }
 }
 
