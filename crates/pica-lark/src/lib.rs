@@ -1,0 +1,37 @@
+//! Headless synchronization between Pica buffers and Feishu Drive native
+//! Markdown files through the official `lark-cli`.
+//!
+//! The CLI adapter owns transport only. Verified remote snapshots, explicit
+//! three-way plans and one-transaction `DocumentSession` commits are separate
+//! layers. No module in this crate may depend on GPUI, parse Markdown, write a
+//! workspace file, or handle CLI credentials. See `docs/lark-sync.zh-CN.md`.
+
+mod cli;
+mod env;
+mod error;
+mod gate;
+mod merge;
+mod plan;
+mod process;
+mod remote;
+mod session;
+mod store;
+mod types;
+
+pub use cli::{CliTimeouts, FeishuMarkdownCli, MINIMUM_CLI_VERSION};
+pub use env::LarkEnv;
+pub use error::{LarkError, StoreError};
+pub use gate::{SyncGate, SyncPermit};
+pub use merge::{ChangeHunk, MergeConflict, MergeOutcome, SyncDecision, decide, three_way_merge};
+pub use plan::{CreatePlan, LocalSnapshot, PullKind, PullPlan, PushPlan, SyncPlan, plan_sync};
+pub use process::CancelToken;
+pub use remote::{
+    CreateReceipt, FetchPayload, LarkTransport, RemoteSnapshot, VersionEntry, VersionHistoryPage,
+    WriteReceipt, snapshot_with_retries, version_history,
+};
+pub use session::{AppliedPull, apply_pull};
+pub use store::{RecoveryReason, RecoveryRecord, SyncRecord, SyncStore};
+pub use types::{
+    AccountId, BaseSnapshot, ContentHash, FileToken, LinkId, MAX_CONTENT_BYTES, RemoteKind,
+    RemoteVersion,
+};

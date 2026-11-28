@@ -50,7 +50,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 5. **正文直绘与精确脏位**：正文视口通过单一 `EditorCanvasElement` 绕过 Taffy 直绘，配合 `DirtyFlags`、`BlockLayoutCache`、`HeightSumTree` + `ScrollAnchor` 补偿与全异步子渲染，确保 120fps 与零跳屏。
 6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。
 7. **AI 原生与安全受控**：内置 `pica-mcp` 支持 Live-Attached 与 Headless 双模式，所有写工具强制 `expected_revision` 乐观锁、工作区路径沙箱与 `read_only` / `review_required` / `auto_apply` 三级权限。
-8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-git`、`pica-mcp`、`pica-settings`、`pica-pdf`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。PDF 是工作区只读资源，不进入 `Rope` 或 `DocumentRegistry`（见 ADR 0003）。
+8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-git`、`pica-lark`、`pica-mcp`、`pica-settings`、`pica-pdf`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。PDF 是工作区只读资源，不进入 `Rope` 或 `DocumentRegistry`（见 ADR 0003）。
 
 ## 阅读顺序
 
@@ -74,7 +74,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    记录共享 session/独立 PaneState、投影缓存、诊断波浪线、可见块/可见行虚拟化、超长行防护和 100k 行实测；首屏 `<100 ms` 仍未达到。
 10. [Pica 能力状态](feature-status.zh-CN.md)
    面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
-11. [协作与开发指南](../CONTRIBUTING.md)
+11. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md)
+   定义无 GPUI 的 `pica-lark`、官方 CLI 安全适配、可验证远端版本快照、Base/Local/Remote 三方合并、私有 Base/恢复存储与单事务 Rope 集成；当前是核心垂直切片，桌面 UI 和真实账户验收尚未完成（#183）。
+12. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）

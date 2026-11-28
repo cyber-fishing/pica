@@ -5947,6 +5947,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pica-lark"
+version = "0.1.0"
+dependencies = [
+ "pica-buffer",
+ "pica-editor",
+ "pica-markdown",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pica-markdown"
 version = "0.1.0"
 dependencies = [

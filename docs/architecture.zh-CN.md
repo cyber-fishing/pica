@@ -85,6 +85,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
 | `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
 | `ExportPipeline` | `pica-export` | CST → Pandoc JSON AST → `pandoc --from=json` 统一导出管线 | 单次导出任务 | 反向修改编辑器状态 |
+| `MarkdownSyncSession` | `pica-lark` | 飞书原生 `.md` CLI 适配、可验证远端快照、Base/Local/Remote 计划、私有 Base 与恢复记录 | 显式同步任务与持续链接 | 新 ExportFormat、实时自动上传、绕过 Transaction 改写、MCP 自动同步 |
 
 ### 3.1 持久状态、多窗格同步与瞬态严格分离
 
@@ -505,6 +506,7 @@ pica/
 │   ├── pica-editor             # DocumentSession, PaneState, 多窗格同步, Commands, DisplayMap, HeightSumTree, FindState
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
+│   ├── pica-lark               # 飞书原生 .md CLI、安全远端快照、三方合并、私有 Base 与 Rope 同步计划（无 GPUI）
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
 │   ├── pica-ipc                # 有界版本化帧、本机单用户 Single-Instance 传输与次实例打开请求（无 GPUI）
 │   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
@@ -519,7 +521,7 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-pdf`、`pica-media`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-lark`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-pdf`、`pica-media`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
 - `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
 - Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
 - 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
