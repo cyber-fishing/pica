@@ -16,6 +16,7 @@ pica-markdown = { path = "crates/pica-markdown" }
 pica-editor = { path = "crates/pica-editor" }
 pica-workspace = { path = "crates/pica-workspace" }
 pica-export = { path = "crates/pica-export" }
+pica-git = { path = "crates/pica-git" }
 pica-mcp = { path = "crates/pica-mcp" }
 pica-ipc = { path = "crates/pica-ipc" }
 pica-settings = { path = "crates/pica-settings" }

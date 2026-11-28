@@ -5924,6 +5924,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pica-git"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pica-ipc"
 version = "0.1.0"
 dependencies = [
@@ -6022,6 +6031,7 @@ dependencies = [
  "pica-buffer",
  "pica-editor",
  "pica-export",
+ "pica-git",
  "pica-ipc",
  "pica-markdown",
  "pica-mcp",

@@ -1,4 +1,4 @@
-//! The sidebar panels: Files, Outline, Search and Problems.
+//! The sidebar panels: Files, Outline, Search, Review, Problems and Git.
 
 use gpui::SharedString;
 
@@ -30,16 +30,19 @@ pub enum SidebarPanel {
     Review,
     /// Diagnostics and QuickFixes for the active document.
     Problems,
+    /// The workspace's Git repository.
+    Git,
 }
 
 impl SidebarPanel {
     /// The panels in switcher order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Files,
         Self::Outline,
         Self::Search,
         Self::Review,
         Self::Problems,
+        Self::Git,
     ];
 
     /// The switcher label in the current interface language.
@@ -51,6 +54,7 @@ impl SidebarPanel {
             Self::Search => "panels.search",
             Self::Review => "panels.agent",
             Self::Problems => "panels.problems",
+            Self::Git => "git.panel",
         };
         crate::i18n::tr(key)
     }

@@ -26,6 +26,7 @@ futures.workspace = true
 pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-export.workspace = true
+pica-git.workspace = true
 pica-ipc.workspace = true
 pica-markdown.workspace = true
 pica-mcp.workspace = true

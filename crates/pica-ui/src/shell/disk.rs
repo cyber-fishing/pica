@@ -91,6 +91,7 @@ impl WorkbenchView {
             return;
         };
         let files = open.files.clone();
+        open.git.update(cx, |git, cx| git.refresh(cx));
         let pdfs: Vec<_> = open
             .panes
             .iter()

@@ -20,6 +20,7 @@ pub mod components;
 pub mod editor;
 pub mod export;
 pub mod findbar;
+pub mod git;
 pub mod highlight;
 pub mod i18n;
 pub mod keybindings;
@@ -42,6 +43,7 @@ pub use editor::{
     DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, ImportCancel, Motion, bind_keys,
 };
 pub use findbar::{FindBar, FindBarEvent};
+pub use git::{GitAction, GitEvent, GitPanel};
 pub use model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 pub use pdf::{PdfEvent, PdfView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};

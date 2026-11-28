@@ -11,6 +11,7 @@ mod documents;
 mod events;
 mod export_host;
 mod frame;
+mod git_host;
 mod history;
 mod launch;
 mod links;
@@ -56,6 +57,7 @@ use pica_workspace::{
 use crate::components::ResizableState;
 use crate::editor::{EditorError, EditorView};
 use crate::findbar::{FindBar, FindBarEvent};
+use crate::git::{GitEvent, GitPanel};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::PdfView;
 use crate::settings::{SettingsEvent, SettingsManager, SettingsPanel, SettingsPanelEvent};
@@ -238,6 +240,7 @@ pub(crate) struct Open {
     pub(crate) outline: Entity<OutlinePanel>,
     pub(crate) problems: Entity<ProblemsPanel>,
     pub(crate) review: Entity<ReviewPanel>,
+    pub(crate) git: Entity<GitPanel>,
     pub(crate) search: Entity<SearchPanel>,
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
@@ -473,6 +476,7 @@ impl WorkbenchView {
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
         let review = cx.new(|cx| ReviewPanel::new(model.clone(), cx));
+        let git = cx.new(|cx| GitPanel::new(model.clone(), window, cx));
         let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
@@ -530,6 +534,9 @@ impl WorkbenchView {
                     this.open_or_report(path, range.clone(), window, cx);
                 },
             ),
+            cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| {
+                this.on_git_event(event, window, cx);
+            }),
             cx.subscribe_in(&find, window, |this, _, _: &FindBarEvent, window, cx| {
                 this.hide_find(window, cx);
             }),
@@ -557,6 +564,7 @@ impl WorkbenchView {
             outline,
             problems,
             review,
+            git,
             search,
             find,
             find_visible: false,
@@ -911,6 +919,12 @@ impl WorkbenchView {
     #[must_use]
     pub fn problems(&self) -> Option<&Entity<ProblemsPanel>> {
         self.open.as_ref().map(|open| &open.problems)
+    }
+
+    /// The Git panel.
+    #[must_use]
+    pub fn git(&self) -> Option<&Entity<GitPanel>> {
+        self.open.as_ref().map(|open| &open.git)
     }
 
     /// The Search panel.

@@ -1,0 +1,437 @@
+//! Running the system `git`: an argument array (no shell), a cleared and
+//! allow-listed environment, a deadline, cancellation and bounded output.
+
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::cancel::CancelToken;
+use crate::env::GitEnv;
+use crate::error::GitError;
+
+/// How long a process may run, by what it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Local reads: status, diff, rev-parse.
+    pub read: Duration,
+    /// Local writes: add, commit, resolve.
+    pub write: Duration,
+    /// Anything that talks to a remote: fetch, push.
+    pub network: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            read: Duration::from_secs(30),
+            write: Duration::from_secs(60),
+            network: Duration::from_secs(120),
+        }
+    }
+}
+
+/// How to run git: which program, with which environment and budgets.
+#[derive(Clone, Debug)]
+pub struct GitConfig {
+    pub(crate) program: PathBuf,
+    pub(crate) env: GitEnv,
+    pub(crate) timeouts: Timeouts,
+}
+
+impl GitConfig {
+    /// `git` from `PATH` with the filtered process environment.
+    #[must_use]
+    pub fn system() -> Self {
+        Self::new("git", GitEnv::from_process())
+    }
+
+    /// A specific program and environment, e.g. an isolated one for tests.
+    #[must_use]
+    pub fn new(program: impl Into<PathBuf>, env: GitEnv) -> Self {
+        Self {
+            program: program.into(),
+            env,
+            timeouts: Timeouts::default(),
+        }
+    }
+
+    /// Replaces the per-kind time budgets.
+    #[must_use]
+    pub fn with_timeouts(mut self, timeouts: Timeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+}
+
+/// What a command does, which decides its budget and locking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Read,
+    Write,
+    Network,
+}
+
+/// One invocation.
+pub(crate) struct Call<'a> {
+    pub(crate) cwd: &'a Path,
+    pub(crate) args: Vec<OsString>,
+    pub(crate) kind: Kind,
+    /// Stdout beyond this many bytes is dropped and reported as truncated.
+    pub(crate) stdout_limit: usize,
+}
+
+impl<'a> Call<'a> {
+    pub(crate) fn new<I, S>(cwd: &'a Path, kind: Kind, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        Self {
+            cwd,
+            args: args.into_iter().map(Into::into).collect(),
+            kind,
+            stdout_limit: 4 * 1024 * 1024,
+        }
+    }
+
+    pub(crate) fn limit(mut self, bytes: usize) -> Self {
+        self.stdout_limit = bytes;
+        self
+    }
+}
+
+/// What a finished process printed.
+#[derive(Debug)]
+pub(crate) struct Output {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+    pub(crate) truncated: bool,
+}
+
+impl Output {
+    pub(crate) fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+}
+
+const STDERR_LIMIT: usize = 64 * 1024;
+
+/// A hooks directory that holds no hooks.
+#[cfg(unix)]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+#[cfg(not(unix))]
+const NO_HOOKS: &str = "core.hooksPath=NUL";
+
+/// Applied to every call: no fsmonitor program and no hook from repository
+/// config, no signing program, no `ext::` transports, literal pathspecs so
+/// `*`, `?` and `[` in file names mean themselves. Other repository-local
+/// settings that name a program are refused outright (see `safety`).
+const GLOBAL_ARGS: &[&str] = &[
+    "--literal-pathspecs",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    NO_HOOKS,
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "protocol.ext.allow=never",
+];
+
+impl GitConfig {
+    /// Runs `call` to completion, killing the whole process group on timeout
+    /// or cancellation.
+    pub(crate) fn run(&self, call: &Call<'_>, cancel: &CancelToken) -> Result<Output, GitError> {
+        if cancel.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        let budget = match call.kind {
+            Kind::Read => self.timeouts.read,
+            Kind::Write => self.timeouts.write,
+            Kind::Network => self.timeouts.network,
+        };
+        let mut command = Command::new(&self.program);
+        if call.kind == Kind::Read {
+            command.arg("--no-optional-locks");
+        }
+        command
+            .args(GLOBAL_ARGS)
+            .args(&call.args)
+            .current_dir(call.cwd)
+            .env_clear()
+            .envs(self.env.iter())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|error| {
+            // A missing working directory also reads as "not found".
+            if error.kind() == std::io::ErrorKind::NotFound && call.cwd.is_dir() {
+                GitError::GitNotFound
+            } else {
+                GitError::Io(error)
+            }
+        })?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| drain(pipe, call.stdout_limit));
+        let stderr = child.stderr.take().map(|pipe| drain(pipe, STDERR_LIMIT));
+        let deadline = Instant::now() + budget;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if cancel.is_cancelled() {
+                kill(&mut child);
+                return Err(GitError::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                kill(&mut child);
+                return Err(GitError::Timeout(budget));
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let (stdout, truncated) = collect(stdout);
+        let (stderr, _) = collect(stderr);
+        Ok(Output {
+            code: status.code(),
+            stdout,
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            truncated,
+        })
+    }
+
+    /// Runs `call` and turns a non-zero exit into a classified error.
+    pub(crate) fn run_ok(
+        &self,
+        label: &str,
+        call: &Call<'_>,
+        cancel: &CancelToken,
+    ) -> Result<Output, GitError> {
+        let output = self.run(call, cancel)?;
+        if output.success() {
+            Ok(output)
+        } else {
+            Err(GitError::from_failure(label, output.code, &output.stderr))
+        }
+    }
+}
+
+type Drained = mpsc::Receiver<(Vec<u8>, bool)>;
+
+/// Reads `pipe` to its end on a thread, keeping the first `limit` bytes.
+/// Reading on until EOF keeps the child from blocking on a full pipe.
+fn drain(mut pipe: impl Read + Send + 'static, limit: usize) -> Drained {
+    let (sender, receiver) = mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("pica-git-drain".into())
+        .spawn(move || {
+            let mut kept = Vec::new();
+            let mut truncated = false;
+            let mut chunk = [0_u8; 16 * 1024];
+            while let Ok(read) = pipe.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                let room = limit.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..read.min(room)]);
+                truncated |= read > room;
+            }
+            // The receiver is gone when the call was abandoned.
+            sender.send((kept, truncated)).ok();
+        });
+    if spawned.is_err() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send((Vec::new(), false)).ok();
+        return receiver;
+    }
+    receiver
+}
+
+/// How long to wait for a pipe to close after the process ended. A leftover
+/// grandchild (an ssh control master) may hold it open; its output is lost.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
+
+fn collect(drained: Option<Drained>) -> (Vec<u8>, bool) {
+    drained
+        .and_then(|receiver| receiver.recv_timeout(PIPE_GRACE).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn kill(child: &mut Child) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    match group {
+        Some(group) => {
+            kill_process_group(group, Signal::KILL).ok();
+        }
+        None => {
+            child.kill().ok();
+        }
+    }
+    child.wait().ok();
+}
+
+#[cfg(not(unix))]
+fn kill(child: &mut Child) {
+    child.kill().ok();
+    child.wait().ok();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A stand-in `git`: a script that runs `body`.
+    fn fake_git(dir: &Path, body: &str) -> std::io::Result<GitConfig> {
+        let path = dir.join("fake-git");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        let env = GitEnv::from_vars([("PATH".into(), "/usr/bin:/bin".into())]);
+        Ok(GitConfig::new(path, env))
+    }
+
+    fn call(dir: &Path, kind: Kind) -> Call<'_> {
+        Call::new(dir, kind, ["status"])
+    }
+
+    #[test]
+    fn a_missing_program_is_reported_as_such() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = GitConfig::new(dir.path().join("nope"), GitEnv::from_vars([]));
+        let error = config.run(&call(dir.path(), Kind::Read), &CancelToken::new());
+        assert!(matches!(error, Err(GitError::GitNotFound)), "{error:?}");
+    }
+
+    #[test]
+    fn the_child_sees_only_the_allow_listed_environment() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = fake_git(dir.path(), "/usr/bin/env").expect("fake git");
+        let output = config
+            .run(&call(dir.path(), Kind::Write), &CancelToken::new())
+            .expect("run");
+        let text = output.text();
+        assert!(text.contains("PATH=/usr/bin:/bin"));
+        assert!(text.contains("GIT_TERMINAL_PROMPT=0"));
+        for line in text.lines() {
+            let name = line.split('=').next().unwrap_or_default();
+            assert!(
+                [
+                    "PATH",
+                    "GIT_SSH_COMMAND",
+                    "LC_ALL",
+                    "GIT_TERMINAL_PROMPT",
+                    "GCM_INTERACTIVE",
+                    "GIT_PAGER",
+                    "PWD",
+                    "SHLVL",
+                    "_",
+                ]
+                .contains(&name),
+                "unexpected variable {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn arguments_reach_the_program_unmangled_by_any_shell() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config =
+            fake_git(dir.path(), r#"for a in "$@"; do echo "[$a]"; done"#).expect("fake git");
+        let tricky = "note; rm -rf $HOME `x` 中文 🙂 *";
+        let output = config
+            .run(
+                &Call::new(dir.path(), Kind::Write, ["commit", "-m", tricky]),
+                &CancelToken::new(),
+            )
+            .expect("run");
+        assert!(output.text().contains(&format!("[{tricky}]")));
+    }
+
+    #[test]
+    fn a_hung_process_is_killed_at_the_deadline() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = fake_git(dir.path(), "sleep 30")
+            .expect("fake git")
+            .with_timeouts(Timeouts {
+                read: Duration::from_millis(150),
+                ..Timeouts::default()
+            });
+        let started = Instant::now();
+        let error = config.run(&call(dir.path(), Kind::Read), &CancelToken::new());
+        assert!(matches!(error, Err(GitError::Timeout(_))), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn cancelling_kills_the_process_and_its_children() {
+        let dir = tempfile::tempdir().expect("dir");
+        let marker = dir.path().join("child-survived");
+        let config = fake_git(
+            dir.path(),
+            &format!("(sleep 2; touch '{}') &\nsleep 30", marker.display()),
+        )
+        .expect("fake git");
+        let cancel = CancelToken::new();
+        let remote = cancel.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            remote.cancel();
+        });
+        let error = config.run(&call(dir.path(), Kind::Network), &cancel);
+        canceller.join().expect("join");
+        assert!(matches!(error, Err(GitError::Cancelled)), "{error:?}");
+        thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "a child of git survived the cancel");
+    }
+
+    #[test]
+    fn output_beyond_the_limit_is_dropped_and_flagged() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config =
+            fake_git(dir.path(), "head -c 100000 /dev/zero | tr '\\0' x").expect("fake git");
+        let output = config
+            .run(
+                &call(dir.path(), Kind::Read).limit(1000),
+                &CancelToken::new(),
+            )
+            .expect("run");
+        assert_eq!(output.stdout.len(), 1000);
+        assert!(output.truncated);
+    }
+
+    #[test]
+    fn a_failing_exit_becomes_a_classified_error() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = fake_git(
+            dir.path(),
+            "echo 'git@host: Permission denied (publickey).' >&2; exit 128",
+        )
+        .expect("fake git");
+        let error = config.run_ok(
+            "push",
+            &call(dir.path(), Kind::Network),
+            &CancelToken::new(),
+        );
+        assert!(
+            matches!(error, Err(GitError::AuthenticationNeeded { .. })),
+            "{error:?}"
+        );
+    }
+}

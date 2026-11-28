@@ -288,6 +288,7 @@ impl WorkbenchView {
                 SidebarPanel::Search => Icon::Search,
                 SidebarPanel::Review => Icon::Bot,
                 SidebarPanel::Problems => Icon::Error,
+                SidebarPanel::Git => Icon::GitBranch,
             };
             let label = activity_label(panel);
             bar = match panel {
@@ -305,8 +306,9 @@ impl WorkbenchView {
         bar.footer_item(Icon::TextSearch, crate::i18n::tr("menu.go_to_file"))
             .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
             .on_select(move |index, window, cx| {
+                let panels = SidebarPanel::ALL.len();
                 let _ = owner.update(cx, |this, cx| match index {
-                    0..=4 => {
+                    index if index < panels => {
                         let panel = SidebarPanel::ALL[index];
                         let current = this.open.as_ref().is_some_and(|open| open.panel == panel);
                         if current && !this.layout.sidebar_collapsed {
@@ -315,8 +317,8 @@ impl WorkbenchView {
                             this.show_panel(panel, window, cx);
                         }
                     }
-                    5 => this.show_quick_open(window, cx),
-                    6 => this.open_settings(window, cx),
+                    index if index == panels => this.show_quick_open(window, cx),
+                    index if index == panels + 1 => this.open_settings(window, cx),
                     _ => {}
                 });
             })
@@ -531,6 +533,7 @@ impl WorkbenchView {
             SidebarPanel::Search => open.search.clone().into_any_element(),
             SidebarPanel::Review => open.review.clone().into_any_element(),
             SidebarPanel::Problems => open.problems.clone().into_any_element(),
+            SidebarPanel::Git => open.git.clone().into_any_element(),
         };
         div()
             .w_full()
@@ -666,6 +669,7 @@ fn activity_label(panel: SidebarPanel) -> gpui::SharedString {
         SidebarPanel::Search => "activity.search",
         SidebarPanel::Review => "activity.agent",
         SidebarPanel::Problems => "activity.problems",
+        SidebarPanel::Git => "git.activity",
     })
 }
 
