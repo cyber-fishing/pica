@@ -1,0 +1,161 @@
+//! GitHub Pages: whether a repository publishes a site, and turning it on for a
+//! branch. Pages can only be built from a branch that already exists on GitHub,
+//! so the caller pushes first.
+
+use serde::{Deserialize, Serialize};
+
+use crate::client::Client;
+use crate::error::{GitHubError, protocol};
+use crate::reply::Reply;
+use crate::repos::valid_name;
+use crate::session::Session;
+
+/// The longest branch name Pica sends to GitHub, in bytes.
+const BRANCH_MAX: usize = 255;
+
+/// Where a Pages site is built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagesSource {
+    /// The branch, such as `gh-pages`.
+    pub branch: String,
+    /// The folder of the branch: `/` or `/docs`.
+    pub path: String,
+}
+
+/// A repository's Pages site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pages {
+    /// The address the site is served from.
+    pub html_url: String,
+    /// What the site is built from. Empty when a workflow builds it.
+    pub source: PagesSource,
+}
+
+/// The Pages answer.
+#[derive(Deserialize)]
+struct PagesBody {
+    html_url: Option<String>,
+    source: Option<SourceBody>,
+}
+
+#[derive(Deserialize)]
+struct SourceBody {
+    branch: Option<String>,
+    path: Option<String>,
+}
+
+/// The body of `POST .../pages`.
+#[derive(Serialize)]
+struct EnableBody<'a> {
+    source: SourceRef<'a>,
+}
+
+#[derive(Serialize)]
+struct SourceRef<'a> {
+    branch: &'a str,
+    path: &'a str,
+}
+
+impl Client {
+    /// The Pages site of `owner/name`, or `Ok(None)` when Pages is off.
+    ///
+    /// # Errors
+    ///
+    /// The transport errors, [`GitHubError::NeedsSignIn`] and
+    /// [`GitHubError::Protocol`] for an answer Pica cannot read.
+    pub fn pages(
+        &self,
+        session: &mut Session,
+        owner: &str,
+        name: &str,
+    ) -> Result<Option<Pages>, GitHubError> {
+        if !valid_name(owner) || !valid_name(name) {
+            return Ok(None);
+        }
+        let path = format!("/repos/{owner}/{name}/pages");
+        self.with_session(session, |client, token| {
+            let reply = client.api_get(&path, token)?;
+            if reply.status == 404 {
+                return Ok(None);
+            }
+            if !reply.is_success() {
+                return Err(reply.failure());
+            }
+            parse_pages(&reply, owner, name).map(Some)
+        })
+    }
+
+    /// Turns Pages on for `owner/name`, built from `source`.
+    ///
+    /// # Errors
+    ///
+    /// [`GitHubError::NotFound`] for an unknown repository (checked before any
+    /// request), [`GitHubError::Protocol`] for a source Pica does not offer, and
+    /// the errors of the REST call.
+    pub fn enable_pages(
+        &self,
+        session: &mut Session,
+        owner: &str,
+        name: &str,
+        source: &PagesSource,
+    ) -> Result<Pages, GitHubError> {
+        if !valid_name(owner) || !valid_name(name) {
+            return Err(GitHubError::NotFound);
+        }
+        if !valid_source(source) {
+            return Err(protocol(
+                "Pages needs a branch name and the folder / or /docs",
+            ));
+        }
+        let body = serde_json::to_string(&EnableBody {
+            source: SourceRef {
+                branch: &source.branch,
+                path: &source.path,
+            },
+        })
+        .map_err(|_| protocol("the Pages request cannot be encoded"))?;
+        let path = format!("/repos/{owner}/{name}/pages");
+        self.with_session(session, |client, token| {
+            let reply = client.api_post(&path, token, &body)?;
+            if !reply.is_success() {
+                return Err(reply.failure());
+            }
+            parse_pages(&reply, owner, name)
+        })
+    }
+}
+
+/// Whether `source` names a branch and a folder that Pica offers.
+fn valid_source(source: &PagesSource) -> bool {
+    !source.branch.is_empty()
+        && source.branch.len() <= BRANCH_MAX
+        && !source.branch.starts_with('-')
+        && !source.branch.chars().any(char::is_control)
+        && matches!(source.path.as_str(), "/" | "/docs")
+}
+
+/// The site in a successful answer. When GitHub leaves out the address, the
+/// usual project-site address is used.
+fn parse_pages(reply: &Reply, owner: &str, name: &str) -> Result<Pages, GitHubError> {
+    let body: PagesBody = reply.json()?;
+    let html_url = body
+        .html_url
+        .unwrap_or_else(|| format!("https://{}.github.io/{name}/", owner.to_ascii_lowercase()));
+    if !html_url.starts_with("https://") {
+        return Err(protocol("the Pages address is not https"));
+    }
+    let source = match body.source {
+        Some(source) => PagesSource {
+            branch: source.branch.unwrap_or_default(),
+            path: source.path.unwrap_or_default(),
+        },
+        None => PagesSource {
+            branch: String::new(),
+            path: String::new(),
+        },
+    };
+    Ok(Pages { html_url, source })
+}
+
+#[cfg(test)]
+mod tests;

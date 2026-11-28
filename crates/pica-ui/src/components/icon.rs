@@ -102,6 +102,10 @@ pub enum Icon {
     GitBranch,
     /// A list folding into its parent: collapse all tree rows.
     ListCollapse,
+    /// The GitHub mark: the GitHub account.
+    GitHub,
+    /// An arrow leaving a door: sign out.
+    SignOut,
 }
 
 impl Icon {
@@ -154,6 +158,8 @@ impl Icon {
         Self::PanelLeftOpen,
         Self::ListCollapse,
         Self::GitBranch,
+        Self::GitHub,
+        Self::SignOut,
     ];
 
     pub(super) fn name(self) -> IconName {
@@ -205,6 +211,8 @@ impl Icon {
             Self::PanelLeftOpen => IconName::PanelLeftOpen,
             Self::ListCollapse => IconName::ListCollapse,
             Self::GitBranch => IconName::GitBranch,
+            Self::GitHub => IconName::Github,
+            Self::SignOut => IconName::LogOut,
         }
     }
 

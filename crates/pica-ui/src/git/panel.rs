@@ -11,6 +11,7 @@ use pica_git::{
 use super::diff::DiffView;
 use super::view_model::{self, FileRow, Section};
 use crate::components::{TextInput, TextInputEvent};
+use crate::github;
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 use crate::sidebar::visibility::PanelGate;
@@ -62,6 +63,8 @@ pub(crate) enum Load {
 pub(crate) struct Notice {
     pub(crate) text: SharedString,
     pub(crate) error: bool,
+    /// Whether the line offers a button that opens the GitHub sign-in.
+    pub(crate) offers_sign_in: bool,
 }
 
 /// What a background refresh brings back.
@@ -326,13 +329,15 @@ impl GitPanel {
     }
 
     fn report(&mut self, error: &GitError, cx: &mut Context<Self>) {
+        let cancelled = matches!(error, GitError::Cancelled);
         self.notice = Some(Notice {
-            text: if matches!(error, GitError::Cancelled) {
+            text: if cancelled {
                 i18n::tr("git.cancelled")
             } else {
                 view_model::describe(error)
             },
-            error: !matches!(error, GitError::Cancelled),
+            error: !cancelled,
+            offers_sign_in: offers_sign_in(error, github::is_signed_in(cx)),
         });
         cx.notify();
     }
@@ -341,6 +346,7 @@ impl GitPanel {
         self.notice = Some(Notice {
             text: i18n::text(key, args, key),
             error: false,
+            offers_sign_in: false,
         });
         cx.notify();
     }
@@ -521,6 +527,7 @@ impl GitPanel {
         self.notice = Some(Notice {
             text: i18n::tr("git.save_failed"),
             error: true,
+            offers_sign_in: false,
         });
         cx.notify();
     }
@@ -540,8 +547,9 @@ impl GitPanel {
     }
 
     fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auth = github::git_auth(cx);
         self.run(
-            |repo, cancel| repo.pull(cancel),
+            move |repo, cancel| repo.pull(cancel, auth.as_ref()),
             |this, outcome, _, cx| match outcome {
                 PullOutcome::UpToDate => this.say("git.up_to_date", &[], cx),
                 PullOutcome::FastForwarded { commits, changed } => {
@@ -559,6 +567,17 @@ impl GitPanel {
             window,
             cx,
         );
+    }
+
+    /// Starts "Create repository on GitHub…" for the workspace. The dialog names
+    /// the repository, and the panel refreshes once it is linked as `origin`.
+    pub fn create_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        let folder = github::folder_name(&root);
+        let panel = cx.entity();
+        github::create_repo::open(window, cx, root, &folder, move |_, cx| {
+            panel.update(cx, |panel, cx| panel.refresh(cx));
+        });
     }
 
     /// Works out what a push would do and asks the user to confirm it.
@@ -586,8 +605,9 @@ impl GitPanel {
         let Some(plan) = self.pending_push.take() else {
             return;
         };
+        let auth = github::git_auth(cx);
         self.run(
-            move |repo, cancel| repo.push(&plan, cancel).map(|()| plan),
+            move |repo, cancel| repo.push(&plan, cancel, auth.as_ref()).map(|()| plan),
             |this, plan, _, cx| {
                 this.say(
                     "git.pushed",
@@ -607,6 +627,12 @@ impl GitPanel {
 
 fn same_row(a: &FileRow, b: &FileRow) -> bool {
     a.path == b.path && a.section == b.section
+}
+
+/// Whether a failure offers the GitHub sign-in: git asked for credentials that
+/// nobody can supply while the account is signed out.
+fn offers_sign_in(error: &GitError, signed_in: bool) -> bool {
+    matches!(error, GitError::AuthenticationNeeded { .. }) && !signed_in
 }
 
 /// Discovers the repository, reads its status and, for a selected row, its
@@ -639,4 +665,20 @@ fn read_repository(
         found: Some((repo, status)),
         diff,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_credential_prompt_offers_sign_in_only_while_signed_out() {
+        let prompt = GitError::AuthenticationNeeded {
+            detail: "could not read Username".to_owned(),
+        };
+        assert!(offers_sign_in(&prompt, false));
+        assert!(!offers_sign_in(&prompt, true));
+        let other = GitError::NoUpstream;
+        assert!(!offers_sign_in(&other, false));
+    }
 }

@@ -17,6 +17,7 @@ pica-editor = { path = "crates/pica-editor" }
 pica-workspace = { path = "crates/pica-workspace" }
 pica-export = { path = "crates/pica-export" }
 pica-git = { path = "crates/pica-git" }
+pica-github = { path = "crates/pica-github" }
 pica-mcp = { path = "crates/pica-mcp" }
 pica-ipc = { path = "crates/pica-ipc" }
 pica-settings = { path = "crates/pica-settings" }
@@ -37,6 +38,10 @@ clap = { version = "4", features = ["derive"] }
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
 criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
+# GitHub account (pica-github): the OS credential store and blocking HTTPS with
+# rustls only. Cookies, redirects and gzip are off; see docs/adr/0008.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+secrecy = "0.10"
 markup5ever_rcdom = "0.40"
 futures = "0.3"
 ignore = "0.4"

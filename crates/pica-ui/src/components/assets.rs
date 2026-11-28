@@ -22,7 +22,9 @@ gpui_kit::assets::icon_assets!(
         WholeWord,
         ReplaceAll,
         ListCollapse,
-        GitBranch
+        GitBranch,
+        Github,
+        LogOut
     ]
 );
 

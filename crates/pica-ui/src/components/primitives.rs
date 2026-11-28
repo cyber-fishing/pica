@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px,
 };
@@ -20,7 +20,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tag::Tag;
 
 use super::{Icon, tooltip};
-use crate::theme::Theme;
+use crate::theme::{ShellTheme, Theme};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -489,6 +489,7 @@ pub struct ActivityBar {
     id: ElementId,
     items: Vec<ActivityItem>,
     footer: Vec<ActivityItem>,
+    controls: Vec<AnyElement>,
     active: Option<usize>,
     on_select: Option<SelectHandler>,
 }
@@ -501,6 +502,7 @@ impl ActivityBar {
             id: id.into(),
             items: Vec::new(),
             footer: Vec::new(),
+            controls: Vec::new(),
             active: None,
             on_select: None,
         }
@@ -551,6 +553,14 @@ impl ActivityBar {
         self
     }
 
+    /// Appends custom controls below the footer items, such as the account
+    /// button. Each one takes an activity slot and handles its own clicks.
+    #[must_use]
+    pub fn footer_controls(mut self, controls: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.controls.extend(controls);
+        self
+    }
+
     /// Draws the item at `index` as the active one.
     #[must_use]
     pub fn active(mut self, index: Option<usize>) -> Self {
@@ -582,12 +592,7 @@ impl RenderOnce for ActivityBar {
             } else {
                 control
             };
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(shell.activity_hit_target))
+            activity_slot(&shell)
                 .child(control)
                 .when(active, |this| {
                     this.child(
@@ -613,6 +618,11 @@ impl RenderOnce for ActivityBar {
         for (offset, item) in self.footer.into_iter().enumerate() {
             bottom.push(button(top_count + offset, item));
         }
+        let controls: Vec<_> = self
+            .controls
+            .into_iter()
+            .map(|control| activity_slot(&shell).child(control))
+            .collect();
         div()
             .id(self.id)
             .flex()
@@ -629,7 +639,18 @@ impl RenderOnce for ActivityBar {
             .children(top)
             .child(div().flex_1())
             .children(bottom)
+            .children(controls)
     }
+}
+
+/// One activity-bar hit target: a square slot that centres its control.
+fn activity_slot(shell: &ShellTheme) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(shell.activity_hit_target))
 }
 
 #[cfg(test)]

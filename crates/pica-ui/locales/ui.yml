@@ -2047,6 +2047,10 @@ git:
     en: "Git failed: %{detail}"
     zh-CN: "Git 出错：%{detail}"
 
+  no_remote_offer:
+    en: "This repository has no GitHub remote yet."
+    zh-CN: "此仓库还没有 GitHub 远端。"
+
 # Static site export (#140): the Files context menu entry and its results.
 site_export:
   choose_folder:
@@ -2106,3 +2110,191 @@ site_export:
   issue_skipped:
     en: "left out (not published)"
     zh-CN: "已略过（不会发布）"
+
+github:
+  sign_in:
+    en: "Sign in with GitHub"
+    zh-CN: "用 GitHub 登录"
+  sign_out:
+    en: "Sign out of GitHub"
+    zh-CN: "退出 GitHub 登录"
+  menu_sign_out:
+    en: "Sign out"
+    zh-CN: "退出登录"
+  manage_access:
+    en: "Manage access on GitHub…"
+    zh-CN: "在 GitHub 上管理授权…"
+  signed_in_as:
+    en: "GitHub: %{login}"
+    zh-CN: "GitHub：%{login}"
+  already_signed_in:
+    en: "Already signed in as %{login}."
+    zh-CN: "已登录为 %{login}。"
+  not_signed_in:
+    en: "You are not signed in to GitHub."
+    zh-CN: "您尚未登录 GitHub。"
+  signed_in_toast:
+    en: "Signed in as %{login}"
+    zh-CN: "已登录为 %{login}"
+  signed_out_toast:
+    en: "Signed out of GitHub"
+    zh-CN: "已退出 GitHub 登录"
+  sign_out_failed:
+    en: "Could not sign out of GitHub: %{message}"
+    zh-CN: "无法退出 GitHub 登录：%{message}"
+  requesting_code:
+    en: "Requesting a code…"
+    zh-CN: "正在请求验证码…"
+  enter_code:
+    en: "Enter this code on GitHub:"
+    zh-CN: "请在 GitHub 上输入此验证码："
+  copy_code:
+    en: "Copy"
+    zh-CN: "复制"
+  open_github:
+    en: "Open GitHub"
+    zh-CN: "打开 GitHub"
+  waiting:
+    en: "Waiting for authorisation…"
+    zh-CN: "正在等待授权…"
+  expires_in:
+    en: "The code expires in %{time}."
+    zh-CN: "验证码将在 %{time} 后过期。"
+  link_refused:
+    en: "This link cannot be opened."
+    zh-CN: "无法打开此链接。"
+  not_persistent:
+    en: "You will need to sign in again after restarting Pica."
+    zh-CN: "重启 Pica 后需要重新登录。"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  retry:
+    en: "Retry"
+    zh-CN: "重试"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  error_cancelled:
+    en: "Sign-in was cancelled."
+    zh-CN: "登录已取消。"
+  error_expired:
+    en: "The code expired before it was entered. Try again."
+    zh-CN: "验证码在输入前已过期，请重试。"
+  error_denied:
+    en: "GitHub did not authorise Pica."
+    zh-CN: "GitHub 未授权 Pica。"
+  error_network:
+    en: "Could not reach GitHub. Check your connection and try again."
+    zh-CN: "无法连接 GitHub，请检查网络后重试。"
+  error_store:
+    en: "Pica could not save your sign-in."
+    zh-CN: "Pica 无法保存登录信息。"
+  unavailable:
+    en: "GitHub sign-in is not available in this build"
+    zh-CN: "此版本暂不支持 GitHub 登录"
+  error_not_signed_in:
+    en: "Sign in with GitHub first."
+    zh-CN: "请先登录 GitHub。"
+  error_needs_sign_in:
+    en: "GitHub no longer accepts this sign-in. Sign in again."
+    zh-CN: "GitHub 已不再接受此登录，请重新登录。"
+  error_not_found:
+    en: "GitHub could not find that repository or page."
+    zh-CN: "GitHub 找不到该仓库或页面。"
+  error_name_taken:
+    en: "Your account already has a repository with that name. Choose another name."
+    zh-CN: "您的账户已有同名仓库，请换一个名称。"
+  error_rate_limited:
+    en: "GitHub is limiting requests for now. Try again in a few minutes."
+    zh-CN: "GitHub 暂时限制了请求，请几分钟后重试。"
+  error_protocol:
+    en: "GitHub sent an answer Pica could not use. Try again later."
+    zh-CN: "GitHub 返回了 Pica 无法使用的内容，请稍后重试。"
+  error_forbidden:
+    en: "GitHub refused the request: %{message}"
+    zh-CN: "GitHub 拒绝了此请求：%{message}"
+  error_no_code:
+    en: "No sign-in code is waiting. Start sign-in again."
+    zh-CN: "没有等待中的登录验证码，请重新开始登录。"
+  error_pages_elsewhere:
+    en: "GitHub Pages for this repository is already published from another branch. Change it on GitHub."
+    zh-CN: "此仓库的 GitHub Pages 已从其他分支发布，请先在 GitHub 上修改。"
+  create_repository:
+    en: "Create repository on GitHub…"
+    zh-CN: "在 GitHub 上创建仓库…"
+  open_folder_first:
+    en: "Open a folder before creating its repository on GitHub."
+    zh-CN: "请先打开一个文件夹，再在 GitHub 上创建其仓库。"
+  repository_name:
+    en: "Repository name"
+    zh-CN: "仓库名称"
+  description:
+    en: "Description"
+    zh-CN: "描述"
+  description_placeholder:
+    en: "Optional"
+    zh-CN: "可选"
+  visibility:
+    en: "Visibility"
+    zh-CN: "可见性"
+  visibility_public:
+    en: "Public"
+    zh-CN: "公开"
+  visibility_private:
+    en: "Private"
+    zh-CN: "私有"
+  public_warning:
+    en: "Everything you push will be public"
+    zh-CN: "推送的所有内容都将公开"
+  create:
+    en: "Create"
+    zh-CN: "创建"
+  name_required:
+    en: "Enter a repository name."
+    zh-CN: "请输入仓库名称。"
+  repository_created:
+    en: "Created %{repository}. Commit and push from the Git panel."
+    zh-CN: "已创建 %{repository}。请在 Git 面板中提交并推送。"
+  publish_docs:
+    en: "Publish GitHub docs site…"
+    zh-CN: "发布 GitHub 文档站…"
+  docs_checking:
+    en: "Checking your docs repository on GitHub…"
+    zh-CN: "正在检查 GitHub 上的文档仓库…"
+  docs_building:
+    en: "Building the site…"
+    zh-CN: "正在生成网站…"
+  docs_planning:
+    en: "Preparing the publish…"
+    zh-CN: "正在准备发布…"
+  docs_confirm_title:
+    en: "Publish the docs site?"
+    zh-CN: "发布文档站？"
+  docs_confirm:
+    en: "Publish"
+    zh-CN: "发布"
+  docs_preview:
+    en: "Publish %{pages} pages and %{assets} assets to %{address}. In the %{repository} repository, %{added} files are added, %{modified} changed and %{removed} removed."
+    zh-CN: "将发布 %{pages} 个页面和 %{assets} 个资源到 %{address}。在 %{repository} 仓库中，新增 %{added} 个文件、修改 %{modified} 个、删除 %{removed} 个。"
+  docs_warnings:
+    en: "%{count} links or resources are broken or skipped."
+    zh-CN: "有 %{count} 个链接或资源已损坏或被跳过。"
+  docs_publishing:
+    en: "Publishing the site…"
+    zh-CN: "正在发布网站…"
+  docs_enabling_pages:
+    en: "Turning on GitHub Pages. The first build can take a few minutes."
+    zh-CN: "正在开启 GitHub Pages。首次构建可能需要几分钟。"
+  docs_published:
+    en: "The site was published at %{address}. The first GitHub Pages build can take a few minutes."
+    zh-CN: "网站已发布到 %{address}。GitHub Pages 首次构建可能需要几分钟。"
+  docs_open_site:
+    en: "Open site"
+    zh-CN: "打开网站"
+  docs_cancelled:
+    en: "Publishing the docs site was cancelled."
+    zh-CN: "已取消发布文档站。"
+  docs_failed:
+    en: "The docs site could not be published: %{message}"
+    zh-CN: "无法发布文档站：%{message}"

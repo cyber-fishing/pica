@@ -39,6 +39,9 @@ pub enum GitError {
     /// The repository has no remote.
     #[error("the repository has no remote")]
     NoRemote,
+    /// `init` was asked for a folder that already has a `.git` entry.
+    #[error("{} already has a Git repository", .0.display())]
+    AlreadyRepository(PathBuf),
     /// Several remotes exist and none is called `origin`.
     #[error("several remotes exist ({0:?}); set an upstream branch first")]
     AmbiguousRemote(Vec<String>),

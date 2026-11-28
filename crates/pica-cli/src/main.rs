@@ -1,5 +1,7 @@
 //! `pica` command-line entry point: parse, dispatch, map the result to an exit code.
 
+mod askpass;
+
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -7,6 +9,12 @@ use clap::Parser;
 use pica_cli::Cli;
 
 fn main() -> ExitCode {
+    // Git runs this binary as its askpass program for an HTTPS remote. That run
+    // answers one prompt and nothing else, so it is checked before any argument
+    // is parsed.
+    if askpass::requested() {
+        return askpass::run(&std::env::args_os().nth(1).unwrap_or_default());
+    }
     let cli = Cli::parse();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

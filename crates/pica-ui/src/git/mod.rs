@@ -15,4 +15,5 @@ mod view_model;
 
 pub use diff::DiffView;
 pub use panel::{GitAction, GitEvent, GitPanel};
+pub(crate) use view_model::describe;
 pub use view_model::{FileRow, Section};

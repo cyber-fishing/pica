@@ -197,6 +197,8 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         KeybindingsManager::install(KeybindingsStore::user(), cx);
         keymap::install(cx);
         app_actions::install_app_actions(cx);
+        let github = std::sync::Arc::new(crate::github::LiveGitHub::production());
+        crate::github::install(github.clone(), github, cx);
         // A focused workbench handles `Quit` itself (it asks about unsaved
         // work); every other `Quit` is routed to the workbench's question.
         super::install_quit(cx, |cx| cx.quit());

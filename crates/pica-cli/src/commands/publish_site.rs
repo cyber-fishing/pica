@@ -64,6 +64,7 @@ pub fn run(
             replace_history: args.replace_history,
         },
         &cancel,
+        None,
     )?;
     print_plan(out, &plan)?;
     if plan.is_empty() {
@@ -75,7 +76,7 @@ pub fn run(
             "not confirmed; nothing was pushed (use --yes to push without asking)".to_owned(),
         ));
     }
-    match publisher.push(&plan, &cancel)? {
+    match publisher.push(&plan, &cancel, None)? {
         PublishOutcome::NothingToPublish => {
             write_line(out, "nothing to publish: the remote already has this site")?;
         }
