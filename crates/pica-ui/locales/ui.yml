@@ -1339,21 +1339,45 @@ fixes:
     en: "Escape the unmatched inline delimiter"
     zh-CN: "转义不匹配的行内分隔符"
 table:
+  rows:
+    en: "Rows"
+    zh-CN: "行"
+  columns:
+    en: "Columns"
+    zh-CN: "列"
+  actions:
+    en: "Table Actions"
+    zh-CN: "表格操作"
+  current_scope:
+    en: "Actions apply to the current row and column"
+    zh-CN: "操作作用于当前行和当前列"
   insert_row:
     en: "Insert Row Below"
     zh-CN: "在下方插入行"
   delete_row:
-    en: "Delete Row"
-    zh-CN: "删除行"
+    en: "Delete Current Row"
+    zh-CN: "删除当前行"
+  delete_row_header_disabled:
+    en: "Delete Current Row (the header cannot be deleted)"
+    zh-CN: "删除当前行（不能删除表头）"
   insert_column:
     en: "Insert Column Right"
     zh-CN: "在右侧插入列"
   delete_column:
-    en: "Delete Column"
-    zh-CN: "删除列"
+    en: "Delete Current Column"
+    zh-CN: "删除当前列"
+  delete_column_last_disabled:
+    en: "Delete Current Column (the table must keep one column)"
+    zh-CN: "删除当前列（表格至少保留一列）"
   alignment:
     en: "Column Alignment"
     zh-CN: "列对齐方式"
+  alignment_current:
+    en: "Change Current Column Alignment"
+    zh-CN: "更改当前列的对齐方式"
+  alignment_accessibility:
+    en: "Current column alignment: %{alignment}"
+    zh-CN: "当前列对齐方式：%{alignment}"
   align_default:
     en: "Default"
     zh-CN: "默认对齐"
