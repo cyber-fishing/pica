@@ -5899,7 +5899,7 @@ dependencies = [
  "regex",
  "serde_json",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml 1.2.2+spec-1.1.0",
  "unicode-width",
  "yaml-rust2",
 ]
@@ -5923,7 +5923,7 @@ dependencies = [
  "temp-env",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml 1.2.2+spec-1.1.0",
  "yaml-rust2",
 ]
 
@@ -6029,7 +6029,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -6095,7 +6095,7 @@ dependencies = [
  "temp-env",
  "tempfile",
  "thiserror 2.0.21",
- "toml 0.8.23",
+ "toml 1.2.2+spec-1.1.0",
  "trash",
 ]
 
