@@ -45,6 +45,10 @@ pub(crate) struct OpenDocument {
     pub(crate) session: DocumentSession,
     /// What the file held when the document last matched it.
     pub(crate) fingerprint: Fingerprint,
+    /// Whether a [`crate::SavePlan`] of this document has been handed out and
+    /// not yet finished or cancelled. Other writers of the file refuse while
+    /// it is set.
+    pub(crate) saving: bool,
 }
 
 /// Open documents indexed by identity.

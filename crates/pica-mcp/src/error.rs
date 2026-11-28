@@ -157,7 +157,9 @@ impl From<WorkspaceError> for ToolFailure {
             }
             WorkspaceError::NotFound { .. } => ErrorCode::NotFound,
             WorkspaceError::AlreadyExists { .. } => ErrorCode::AlreadyExists,
-            WorkspaceError::DocumentOpen { .. } => ErrorCode::DocumentOpen,
+            WorkspaceError::DocumentOpen { .. } | WorkspaceError::SaveInProgress { .. } => {
+                ErrorCode::DocumentOpen
+            }
             WorkspaceError::DiskChanged { .. } => ErrorCode::DiskConflict,
             WorkspaceError::RevisionConflict { .. } => ErrorCode::RevisionConflict,
             WorkspaceError::Edit { .. } => ErrorCode::InvalidEdit,

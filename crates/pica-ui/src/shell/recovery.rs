@@ -465,7 +465,7 @@ impl WorkbenchView {
 
     /// Writes the draft of `document` under its current path now, without
     /// waiting for the debounce, superseding any write still scheduled.
-    fn persist_recovery_now(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+    pub(super) fn persist_recovery_now(&mut self, document: DocumentId, cx: &mut Context<Self>) {
         if self.recovery.is_none() {
             return;
         }

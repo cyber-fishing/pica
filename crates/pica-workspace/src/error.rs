@@ -72,6 +72,13 @@ pub enum WorkspaceError {
         /// The document's path.
         path: PathBuf,
     },
+    /// A background save of this document is in flight; the operation would
+    /// race it. Retry once the save has been recorded.
+    #[error("a save of this document is in progress: {}", path.display())]
+    SaveInProgress {
+        /// The document's path.
+        path: PathBuf,
+    },
     /// The file is not valid UTF-8 text.
     #[error("cannot decode {}: {source}", path.display())]
     Decode {

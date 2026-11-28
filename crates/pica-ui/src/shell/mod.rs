@@ -22,6 +22,7 @@ mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod save_commands;
 mod save_flow;
 mod session_cap;
 mod session_restore;

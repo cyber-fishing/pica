@@ -17,8 +17,7 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::{AppContext as _, Context, Task};
-use pica_buffer::Revision;
-use pica_workspace::{DocumentId, SaveReceipt, WorkspaceError};
+use pica_workspace::{DocumentId, SaveOutcome, SaveReceipt, WorkspaceError};
 
 use super::WorkbenchView;
 
@@ -35,13 +34,15 @@ pub(super) enum Origin {
 struct InFlight {
     token: u64,
     origin: Origin,
-    revision: Revision,
     done: Shared<Task<()>>,
     result: Slot,
     /// The save and conflict notices this write may clear on success.
     generations: (u64, u64),
     /// Another save was requested meanwhile; run it once this one is done.
     again: bool,
+    /// The file was compared with the document meanwhile, which waits for
+    /// the write to be recorded: compare again then.
+    recheck: bool,
 }
 
 /// The per-document state shown on a tab.
@@ -73,10 +74,22 @@ impl SaveFlow {
         self.in_flight.clear();
     }
 
-    /// Asks for one more write after the one in flight.
-    pub(super) fn save_again(&mut self, doc: DocumentId) {
+    /// Asks for one more write after the one in flight. An explicit request
+    /// makes the whole write explicit, so a failure is reported as one.
+    pub(super) fn save_again(&mut self, doc: DocumentId, origin: Origin) {
         if let Some(write) = self.in_flight.get_mut(&doc) {
             write.again = true;
+            if origin == Origin::Explicit {
+                write.origin = Origin::Explicit;
+            }
+        }
+    }
+
+    /// Asks for the document to be compared with its file once the write in
+    /// flight is recorded.
+    pub(super) fn recheck(&mut self, doc: DocumentId) {
+        if let Some(write) = self.in_flight.get_mut(&doc) {
+            write.recheck = true;
         }
     }
 }
@@ -120,14 +133,15 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), WorkspaceError> {
         if self.saves.is_saving(doc) {
-            self.saves.save_again(doc);
+            self.saves.save_again(doc, origin);
             return Ok(());
         }
         let Some(open) = self.open.as_ref() else {
             return Err(WorkspaceError::UnknownDocument(doc));
         };
-        let plan = open.model.read(cx).session().begin_save(doc)?;
-        let revision = plan.revision();
+        let plan = open
+            .model
+            .update(cx, |model, _| model.session_mut().begin_save(doc))?;
         let generations = self.save_notice_generations(doc, cx);
         let result: Slot = Arc::default();
         let slot = result.clone();
@@ -145,11 +159,11 @@ impl WorkbenchView {
             InFlight {
                 token,
                 origin,
-                revision,
                 done: done.clone(),
                 result,
                 generations,
                 again: false,
+                recheck: false,
             },
         );
         cx.notify();
@@ -217,26 +231,32 @@ impl WorkbenchView {
                     path.clone(),
                 )
             });
-        let result = outcome.and_then(|receipt| {
-            open.model.clone().update(cx, |model, cx| {
-                let result = model.session_mut().finish_save(receipt);
-                cx.notify();
-                result
-            })
+        let recorded = open.model.clone().update(cx, |model, cx| {
+            let session = model.session_mut();
+            let recorded = match outcome {
+                Ok(receipt) => session.finish_save(receipt),
+                Err(error) => {
+                    session.cancel_save(doc);
+                    Err(error)
+                }
+            };
+            cx.notify();
+            recorded
         });
-        if result.is_ok() {
-            self.clear_saved_notices(doc, write.generations, cx);
-            self.disk_conflicts.remove(&doc);
-            self.autosave.saved(doc);
-            let clean = self.open.as_ref().is_some_and(|open| {
-                open.model
-                    .read(cx)
-                    .document(doc)
-                    .is_some_and(|d| !d.is_dirty())
-            });
-            if clean && let Some((root, path)) = identity {
-                self.clear_recovery_path(doc, root, path, cx);
+        let mut recheck = write.recheck;
+        let result = match recorded {
+            Ok(SaveOutcome::Saved) => {
+                self.saved(doc, write.generations, identity, cx);
+                Ok(())
             }
+            Ok(SaveOutcome::Superseded) => {
+                recheck = true;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        if recheck {
+            self.refresh_document(doc, cx);
         }
         cx.notify();
         Some(Written {
@@ -246,9 +266,90 @@ impl WorkbenchView {
         })
     }
 
-    /// The revision written by the write in flight, for tests and tooltips.
-    #[must_use]
-    pub fn writing_revision(&self, doc: DocumentId) -> Option<Revision> {
-        self.saves.in_flight.get(&doc).map(|write| write.revision)
+    /// What a recorded write changes around the document: its failure and
+    /// conflict marks go, and the crash draft either goes (nothing unsaved
+    /// is left) or is rewritten against the file as it is now, so a crash
+    /// after a write with edits made during it still restores.
+    fn saved(
+        &mut self,
+        doc: DocumentId,
+        generations: (u64, u64),
+        identity: Option<(std::path::PathBuf, pica_workspace::WorkspacePath)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_saved_notices(doc, generations, cx);
+        self.disk_conflicts.remove(&doc);
+        self.autosave.saved(doc);
+        let clean = self.open.as_ref().is_some_and(|open| {
+            open.model
+                .read(cx)
+                .document(doc)
+                .is_some_and(|d| !d.is_dirty())
+        });
+        if !clean {
+            self.persist_recovery_now(doc, cx);
+        } else if let Some((root, path)) = identity {
+            self.clear_recovery_path(doc, root, path, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real id; they can only come from a session.
+    fn document() -> (tempfile::TempDir, DocumentId) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("a.md"), "a\n").expect("note");
+        let mut session = pica_workspace::WorkspaceSession::open(
+            dir.path(),
+            pica_workspace::WorkspaceConfig::default(),
+        )
+        .expect("session");
+        let path = session.resolve("a.md").expect("path");
+        let id = session.open_document(&path).expect("document");
+        (dir, id)
+    }
+
+    fn in_flight(origin: Origin) -> InFlight {
+        InFlight {
+            token: 1,
+            origin,
+            done: Task::ready(()).shared(),
+            result: Slot::default(),
+            generations: (0, 0),
+            again: false,
+            recheck: false,
+        }
+    }
+
+    #[test]
+    fn an_explicit_save_queued_behind_an_autosave_makes_the_write_explicit() {
+        let (_dir, doc) = document();
+        let mut flow = SaveFlow::default();
+        flow.in_flight.insert(doc, in_flight(Origin::Autosave));
+        flow.save_again(doc, Origin::Autosave);
+        assert_eq!(flow.in_flight[&doc].origin, Origin::Autosave);
+        flow.save_again(doc, Origin::Explicit);
+        let write = &flow.in_flight[&doc];
+        assert_eq!(write.origin, Origin::Explicit, "a failure is reported");
+        assert!(write.again);
+        flow.save_again(doc, Origin::Autosave);
+        assert_eq!(
+            flow.in_flight[&doc].origin,
+            Origin::Explicit,
+            "never downgraded"
+        );
+    }
+
+    #[test]
+    fn a_comparison_during_a_write_is_remembered_for_the_end_of_it() {
+        let (_dir, doc) = document();
+        let mut flow = SaveFlow::default();
+        flow.in_flight.insert(doc, in_flight(Origin::Explicit));
+        assert!(!flow.in_flight[&doc].recheck);
+        flow.recheck(doc);
+        assert!(flow.in_flight[&doc].recheck);
     }
 }
