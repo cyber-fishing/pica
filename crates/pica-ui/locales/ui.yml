@@ -1689,3 +1689,11 @@ save_state:
   conflict:
     en: "Changed on disk — not saved"
     zh-CN: "磁盘文件已变化——未保存"
+
+search_notice:
+  truncated:
+    en: "Showing the first %{limit} matches; refine the query to see the rest"
+    zh-CN: "仅显示前 %{limit} 个匹配项，请缩小查询范围查看其余结果"
+  skipped:
+    en: "%{count} files could not be read and were skipped"
+    zh-CN: "有 %{count} 个文件无法读取，已跳过"

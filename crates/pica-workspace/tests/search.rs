@@ -8,7 +8,7 @@ mod common;
 use common::{path, workspace, write};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_editor::FindOptions;
-use pica_workspace::{SearchQuery, WorkspaceError};
+use pica_workspace::{SearchCancel, SearchQuery, WorkspaceError};
 
 fn query(pattern: &str, options: FindOptions) -> SearchQuery {
     SearchQuery {
@@ -169,4 +169,68 @@ fn long_lines_are_previewed_around_the_match_on_char_boundaries() {
         .search(&query("ab needle", FindOptions::default()))
         .unwrap();
     assert!(results.hits[0].preview.starts_with("ab needle"));
+}
+
+#[test]
+fn a_cancelled_scan_stops_before_reading_more_files() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "a.md", "needle\n");
+    write(ws.root(), "b.md", "needle\n");
+    let cancel = SearchCancel::new();
+    cancel.cancel();
+    let results = ws
+        .snapshot()
+        .search_cancellable(&query("needle", FindOptions::default()), &cancel)
+        .unwrap();
+    assert!(results.cancelled);
+    assert!(results.hits.is_empty());
+
+    let live = ws
+        .snapshot()
+        .search_cancellable(
+            &query("needle", FindOptions::default()),
+            &SearchCancel::new(),
+        )
+        .unwrap();
+    assert!(!live.cancelled);
+    assert_eq!(live.hits.len(), 2);
+}
+
+#[test]
+fn hits_carry_preview_relative_match_spans() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "a.md", CJK);
+    let hit = &ws
+        .search(&query("needle", FindOptions::default()))
+        .unwrap()
+        .hits[0];
+    assert_eq!(hit.preview_start, 0);
+    assert!(!hit.preview_cut_end);
+    assert_eq!(&hit.preview[hit.preview_match.clone()], "needle");
+    assert_eq!(hit.revision, None);
+}
+
+#[test]
+fn long_row_spans_stay_on_the_match_and_report_the_cut() {
+    let (_dir, ws) = workspace();
+    let line = format!("{}needle{}", "界".repeat(300), "🙂".repeat(300));
+    write(ws.root(), "a.md", format!("{line}\n"));
+    let hit = &ws
+        .search(&query("needle", FindOptions::default()))
+        .unwrap()
+        .hits[0];
+    assert!(hit.preview_start > 0 && hit.preview_cut_end);
+    assert_eq!(&hit.preview[hit.preview_match.clone()], "needle");
+    assert_eq!(&line[hit.preview_start..][..hit.preview.len()], hit.preview);
+}
+
+#[test]
+fn open_document_hits_name_their_snapshot_revision() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "a.md", "needle\n");
+    let id = ws.open_document(&path(&ws, "a.md")).unwrap();
+    let revision = ws.document(id).unwrap().revision();
+    let results = ws.search(&query("needle", FindOptions::default())).unwrap();
+    assert_eq!(results.hits[0].revision, Some(revision));
+    assert_eq!(results.open_revisions.get(&id), Some(&revision));
 }

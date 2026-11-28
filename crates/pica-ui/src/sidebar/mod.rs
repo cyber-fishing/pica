@@ -7,6 +7,7 @@ pub mod outline;
 pub mod problems;
 pub mod review;
 pub mod search;
+pub(crate) mod visibility;
 
 pub(crate) use files::DraggedEntry;
 pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};

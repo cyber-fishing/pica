@@ -12,6 +12,7 @@ use pica_mcp::{
 
 use crate::components::{self, Button};
 use crate::model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
+use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
 /// Events emitted by the review surface.
@@ -34,6 +35,7 @@ pub struct ReviewPanel {
     list_scroll: ScrollHandle,
     manifest_scroll: ScrollHandle,
     diff_scroll: ScrollHandle,
+    gate: PanelGate,
     _model_events: Subscription,
 }
 
@@ -46,7 +48,8 @@ impl ReviewPanel {
                 ModelEvent::ReviewChanged
                     | ModelEvent::DocumentChanged(_)
                     | ModelEvent::DiagnosticsChanged(_)
-            ) {
+            ) && this.gate.admit(None, None)
+            {
                 this.refresh(cx);
             }
         });
@@ -60,10 +63,25 @@ impl ReviewPanel {
             list_scroll: ScrollHandle::new(),
             manifest_scroll: ScrollHandle::new(),
             diff_scroll: ScrollHandle::new(),
+            gate: PanelGate::new(),
             _model_events: events,
         };
         panel.refresh(cx);
         panel
+    }
+
+    /// Tells the panel whether it is on screen. A hidden panel keeps its last
+    /// list and catches up once when shown again.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.gate.set_visible(visible).is_some() {
+            self.refresh(cx);
+        }
+    }
+
+    /// How many times the proposal list was reloaded.
+    #[must_use]
+    pub fn refreshes(&self) -> usize {
+        self.gate.runs()
     }
 
     /// Complete lightweight manifests, oldest first. Diff text is not retained here.
@@ -144,6 +162,7 @@ impl ReviewPanel {
     /// Selecting another proposal or observing a new plan hash resets all
     /// cursors and terminal completion.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.gate.ran();
         let manifests = self.model.update(cx, |model, _| model.review_manifests());
         self.proposal_focus
             .retain(|id, _| manifests.iter().any(|manifest| manifest.id == *id));

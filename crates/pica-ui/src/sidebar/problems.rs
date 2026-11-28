@@ -20,6 +20,7 @@ use crate::components::{
     BadgeTone, Button, CountBadge, EmptyState, Icon, ListRow, SectionHeader, icon_button,
 };
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
 /// One diagnostic and the revision from which it was computed.
@@ -159,6 +160,8 @@ pub struct ProblemsPanel {
     rows: Vec<ProblemRow>,
     expanded: HashSet<ProblemKey>,
     error: Option<SharedString>,
+    gate: PanelGate,
+    hidden_count: Option<usize>,
     _model_events: Subscription,
 }
 
@@ -173,7 +176,7 @@ impl ProblemsPanel {
                 return;
             };
             if this.doc == Some(*id) {
-                this.recompute(cx);
+                this.document_changed(cx);
             }
         });
         Self {
@@ -183,6 +186,8 @@ impl ProblemsPanel {
             rows: Vec::new(),
             expanded: HashSet::new(),
             error: None,
+            gate: PanelGate::new(),
+            hidden_count: None,
             _model_events: events,
         }
     }
@@ -196,7 +201,54 @@ impl ProblemsPanel {
         self.revision = None;
         self.expanded.clear();
         self.error = None;
-        self.recompute(cx);
+        self.document_changed(cx);
+    }
+
+    /// Tells the panel whether it is on screen. A hidden panel keeps its last
+    /// rows and catches up once when shown again.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.gate.set_visible(visible).is_some() {
+            self.recompute(cx);
+        }
+    }
+
+    /// How many times the rows were rebuilt (collected, sorted and compared).
+    #[must_use]
+    pub fn rebuilds(&self) -> usize {
+        self.gate.runs()
+    }
+
+    /// The number the activity bar badge shows. A visible panel reports its
+    /// rows; a hidden one only counts the model's cached diagnostics, without
+    /// sorting or building rows, and remembers the count until the next change.
+    pub fn badge_count(&mut self, cx: &mut Context<Self>) -> usize {
+        if self.gate.is_visible() {
+            return self.rows.len();
+        }
+        if let Some(count) = self.hidden_count {
+            return count;
+        }
+        let doc = self.doc;
+        let count = doc
+            .and_then(|doc| {
+                self.model
+                    .update(cx, |model, cx| model.diagnostics(doc, cx))
+            })
+            .map_or(0, |set| set.as_slice().len());
+        self.hidden_count = Some(count);
+        count
+    }
+
+    fn document_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = self
+            .doc
+            .and_then(|doc| self.model.read(cx).document(doc))
+            .map(|document| document.revision());
+        if self.gate.admit(self.doc, revision) {
+            self.recompute(cx);
+        } else {
+            self.hidden_count = None;
+        }
     }
 
     /// The current rows, ordered by severity, code and exact buffer range.
@@ -227,6 +279,8 @@ impl ProblemsPanel {
 
     /// Recomputes only when the focused document's revision changed.
     pub fn recompute(&mut self, cx: &mut Context<Self>) {
+        self.gate.ran();
+        self.hidden_count = None;
         let current = self.doc.and_then(|doc| {
             self.model.update(cx, |model, cx| {
                 let revision = model.document(doc)?.revision();

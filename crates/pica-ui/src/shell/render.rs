@@ -276,7 +276,9 @@ impl WorkbenchView {
             .position(|panel| *panel == open.panel)
             .filter(|_| !self.layout.sidebar_collapsed);
         let review_count = open.model.read(cx).server().proposals().count();
-        let problem_count = open.problems.read(cx).rows().len();
+        let problem_count = open
+            .problems
+            .update(cx, |problems, cx| problems.badge_count(cx));
         let owner = cx.weak_entity();
         let mut bar = ActivityBar::new("activity-bar").active(active);
         for panel in SidebarPanel::ALL {

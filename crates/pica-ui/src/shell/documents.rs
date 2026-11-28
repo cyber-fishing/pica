@@ -590,6 +590,10 @@ impl WorkbenchView {
             return;
         };
         open.panel = panel;
+        self.sync_panel_visibility(cx);
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
         if panel == SidebarPanel::Search {
             let search = open.search.clone();
             search.update(cx, |search, cx| search.focus(window, cx));

@@ -66,6 +66,13 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     (Fixture { dir, view }, visual)
 }
 
+/// Shows a sidebar panel; hidden panels defer their derived work.
+fn show(fx: &Fixture, cx: &mut VisualTestContext, panel: SidebarPanel) {
+    fx.view
+        .update_in(cx, |view, window, cx| view.show_panel(panel, window, cx));
+    cx.run_until_parked();
+}
+
 fn open(fx: &Fixture, cx: &mut VisualTestContext, name: &str) -> DocumentId {
     fx.view
         .update_in(cx, |view, window, cx| {
@@ -197,6 +204,7 @@ fn cmd_s_saves_what_was_typed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_outline_click_scrolls_the_heading_into_view(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Outline);
     open(&fx, cx, "long.md");
     let outline = fx
         .view
@@ -335,6 +343,7 @@ fn relative_links_open_tabs_and_fragments_move_the_caret(cx: &mut TestAppContext
 #[gpui::test]
 fn an_external_edit_reloads_a_clean_document_when_the_window_is_activated(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Outline);
     let a = open(&fx, cx, "a.md");
     let long = open(&fx, cx, "long.md");
     fx.view

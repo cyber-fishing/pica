@@ -25,6 +25,7 @@ mod render;
 mod save_flow;
 mod session_cap;
 mod session_restore;
+mod sidebar_visibility;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -490,6 +491,7 @@ impl WorkbenchView {
                         && open.model.read(cx).server().proposals().next().is_some()
                     {
                         open.panel = SidebarPanel::Review;
+                        this.sync_panel_visibility(cx);
                         cx.notify();
                     }
                 }
@@ -567,6 +569,7 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.sync_panel_visibility(cx);
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_scroll = ScrollHandle::new();
@@ -644,6 +647,7 @@ impl WorkbenchView {
     ) {
         let previous = self.layout;
         self.layout = layout;
+        self.sync_panel_visibility(cx);
         if previous.sidebar_width != layout.sidebar_width {
             if layout.sidebar_collapsed {
                 // A hidden library panel deliberately ignores resize calls.
@@ -692,6 +696,7 @@ impl WorkbenchView {
             return;
         }
         self.layout.sidebar_collapsed = collapsed;
+        self.sync_panel_visibility(cx);
         self.persist_layout(cx);
         if collapsed {
             self.focus_editor_or_self(window, cx);
