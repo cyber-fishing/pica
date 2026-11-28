@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pica_export::{ExportStage, ExportTheme, PANDOC_INSTALL_URL, PandocStatus};
+use pica_export::{ExportStage, ExportTheme, RuntimeStatus};
 
 use super::keys::{CloseExport, KEY_CONTEXT, StartExport};
 use super::messages;
@@ -26,6 +26,7 @@ impl Focusable for ExportPanel {
 impl Render for ExportPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
+        let emoji_warning = self.pdf_has_emoji(cx);
         let mut body = div().flex().flex_col().gap(px(shell.space_md));
         match &self.target {
             Err(reason) => {
@@ -36,11 +37,19 @@ impl Render for ExportPanel {
                     .child(self.format_section(&shell))
                     .child(self.output_section(&shell, cx))
                     .child(self.theme_section(&shell, cx))
-                    .children(self.option_sections(&shell, cx));
+                    .children(self.option_sections(&shell, cx))
+                    .children(emoji_warning.then(|| {
+                        div()
+                            .id("export-pdf-emoji-warning")
+                            .debug_selector(|| "export-pdf-emoji-warning".to_owned())
+                            .text_size(px(shell.ui_font_size_small))
+                            .text_color(shell.warning)
+                            .child(i18n::tr("export.runtime_pdf_emoji"))
+                    }));
             }
         }
         body = body
-            .child(self.pandoc_section(&shell, cx))
+            .child(self.runtime_section(&shell, cx))
             .children(self.outcome_section(&shell, cx));
         // The panel hangs below the tab bar, so "full height" would push its
         // footer past the window's bottom edge.
@@ -239,35 +248,17 @@ impl ExportPanel {
                     .into_any_element(),
             );
         }
-        if controls.pdf_engine {
-            sections.push(self.engine_section(shell));
-        }
         sections
     }
 
-    fn engine_section(&self, shell: &ShellTheme) -> AnyElement {
-        let content = match (&self.engine_select, self.ready()) {
-            (Some(select), _) => select.clone().into_any_element(),
-            (None, Some(ready)) if !ready.pdf_engines.is_empty() => {
-                muted(shell, messages::engines_message(&ready.pdf_engines))
-            }
-            (None, Some(_)) => div()
-                .text_size(px(shell.ui_font_size_small))
-                .text_color(shell.warning)
-                .child(i18n::tr("export.pdf_engine_missing"))
-                .into_any_element(),
-            (None, None) => muted(shell, i18n::tr("export.status_checking")),
-        };
-        labelled(shell, i18n::tr("export.pdf_engine"), content)
-    }
-
-    /// The pandoc check: its result, a re-check button and, when pandoc is
-    /// missing or too old, how to get it.
-    fn pandoc_section(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> AnyElement {
+    /// The bundled runtime's health: its status line, a Retry button and,
+    /// when it is unusable, the only remedy (reinstall Pica). Read-only: no
+    /// path to choose, nothing to download.
+    fn runtime_section(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> AnyElement {
         let check = self.check();
         let tone = match check {
             Check::Checking => shell.text_muted,
-            Check::Done(PandocStatus::Available(_)) => shell.success,
+            Check::Done(RuntimeStatus::Ready(_)) => shell.success,
             Check::Done(_) => shell.danger,
         };
         let mut section = div().flex().flex_col().gap(px(shell.space_xs)).child(
@@ -278,6 +269,8 @@ impl ExportPanel {
                 .gap(px(shell.space_sm))
                 .child(
                     div()
+                        .id("export-runtime-status")
+                        .debug_selector(|| "export-runtime-status".to_owned())
                         .flex_1()
                         .min_w_0()
                         .text_size(px(shell.ui_font_size_small))
@@ -291,56 +284,8 @@ impl ExportPanel {
                         .on_click(cx.listener(|this, _, window, cx| this.recheck(window, cx))),
                 ),
         );
-        if let Some(details) = self.pandoc_details() {
-            if let Some(location) = details.location() {
-                let message = messages::location_message(location);
-                section = section.child(
-                    div()
-                        .id("export-pandoc-location")
-                        .debug_selector({
-                            let message = message.clone();
-                            move || format!("export-pandoc-location:{message}")
-                        })
-                        .text_size(px(shell.ui_font_size_small))
-                        .text_color(shell.text_muted)
-                        .child(message),
-                );
-            }
-            if let Some(warning) = details.warning() {
-                section = section.child(
-                    div()
-                        .text_size(px(shell.ui_font_size_small))
-                        .text_color(shell.warning)
-                        .child(messages::fallback_warning(warning)),
-                );
-            }
-        }
-        if messages::needs_install_hint(check) {
-            section = section
-                .child(muted(shell, i18n::tr("export.install_hint")))
-                .child(
-                    Button::new("export-install")
-                        .label(i18n::tr("export.install_link"))
-                        .small()
-                        .on_click(|_, _, cx| cx.open_url(PANDOC_INSTALL_URL)),
-                )
-                .child(
-                    Button::new("export-choose-pandoc")
-                        .label(i18n::tr("export.choose_pandoc"))
-                        .small()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.choose_pandoc(window, cx)),
-                        ),
-                );
-        }
-        if let Some(error) = &self.settings_error {
-            section = section.child(
-                div()
-                    .id("export-pandoc-settings-error")
-                    .text_size(px(shell.ui_font_size_small))
-                    .text_color(shell.danger)
-                    .child(error.clone()),
-            );
+        if messages::needs_repair_hint(check) {
+            section = section.child(muted(shell, i18n::tr("export.runtime_repair_hint")));
         }
         section.into_any_element()
     }

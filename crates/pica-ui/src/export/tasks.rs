@@ -1,27 +1,24 @@
-//! The panel's background work: the pandoc check and the export itself.
+//! The panel's background work: the runtime check and the export itself.
 //!
 //! An export is bound to the document revision it captured. It keeps running
 //! when the user switches tabs and only stops when the user cancels it, the
 //! panel closes or the application quits.
 
-use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use gpui::{App, AppContext as _, Context, SharedString, Window};
-use pica_export::{ExportError, ExportJob, ExportReport, ExportStage, PandocCheck, PandocReady};
+use gpui::{App, AppContext as _, Context, Window};
+use pica_export::{ExportError, ExportJob, ExportReport, ExportStage};
 
 use super::messages;
 use super::options::portable_file_name;
 use super::panel::ExportPanel;
 use super::state::{Failure, Run};
 use super::target::ExportTarget;
-use crate::components::{Select, SelectEvent, ToastKind, toast, toast_with_action};
+use crate::components::{ToastKind, toast, toast_with_action};
 use crate::i18n;
 
-/// How long `pandoc --version` may take.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one export may run.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -32,7 +29,7 @@ enum Progress {
 }
 
 /// Opens when the background job has returned, so a quitting application can
-/// wait until the pandoc process is gone.
+/// wait until the converter processes are gone.
 #[derive(Default)]
 pub(super) struct Latch {
     done: Mutex<bool>,
@@ -60,71 +57,39 @@ impl Latch {
 }
 
 impl ExportPanel {
-    /// Checks again whether a usable pandoc is installed.
+    /// Verifies the bundled runtime again (Retry): every digest and version
+    /// is recomputed instead of reusing the cached result.
     pub fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.verify_runtime(true, window, cx);
+    }
+
+    /// Verifies the runtime in the background. The first check of a process
+    /// hashes every installed file; later ones reuse that unless `force`.
+    pub(super) fn verify_runtime(
+        &mut self,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let generation = self.state.begin_check();
         let environment = self.environment.clone();
-        let configured = self.settings.read(cx).settings().export.pandoc_path.clone();
         let work = cx.background_spawn(async move {
-            PandocCheck::check(&*environment, Some(Path::new(&configured)), PROBE_TIMEOUT)
+            if force {
+                environment.recheck()
+            } else {
+                environment.status()
+            }
         });
         self.check_task = cx.spawn_in(window, async move |this, cx| {
             let status = work.await;
-            this.update_in(cx, |this, window, cx| {
-                this.finish_check(generation, status, window, cx);
+            this.update(cx, |this, cx| {
+                if this.state.finish_check(generation, status) {
+                    cx.notify();
+                }
             })
             .ok();
         });
         cx.notify();
-    }
-
-    fn finish_check(
-        &mut self,
-        generation: u64,
-        status: PandocCheck,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.state.finish_detailed_check(generation, status) {
-            return;
-        }
-        self.rebuild_engine_select(window, cx);
-        cx.notify();
-    }
-
-    /// A drop-down over the installed PDF engines, when there is a choice.
-    fn rebuild_engine_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.engine_select = None;
-        self._engine_events = None;
-        let Some(ready) = self.ready() else {
-            return;
-        };
-        let engines = ready.pdf_engines.clone();
-        if engines.len() < 2 {
-            return;
-        }
-        let selected = self.options.effective_engine(&engines);
-        let select = cx.new(|cx| {
-            Select::new(
-                engines.iter().map(|engine| {
-                    let name = SharedString::from(engine.executable_name());
-                    (name.clone(), name)
-                }),
-                selected.map(|engine| engine.executable_name()),
-                window,
-                cx,
-            )
-        });
-        self._engine_events = Some(cx.subscribe(&select, |this, _, event, cx| {
-            let SelectEvent::Changed(value) = event;
-            let installed = this.ready().map(|ready| ready.pdf_engines.clone());
-            this.options.pdf_engine = installed
-                .unwrap_or_default()
-                .into_iter()
-                .find(|engine| engine.executable_name() == value.as_ref());
-            cx.notify();
-        }));
-        self.engine_select = Some(select);
     }
 
     /// Captures the document as it is now and runs the export in the
@@ -137,12 +102,12 @@ impl ExportPanel {
         let (Ok(target), Some(ready)) = (&self.target, self.ready()) else {
             return;
         };
-        let Some(job) = self.capture(target, ready, cx) else {
+        let Some(job) = self.capture(target, cx) else {
             self.state.reject(Failure::DocumentClosed);
             cx.notify();
             return;
         };
-        let pandoc = ready.info.clone();
+        let runtime = ready.clone();
         let doc = target.doc;
         let Some((generation, cancel)) = self.state.begin_run(target.name(), job.revision) else {
             return;
@@ -154,7 +119,7 @@ impl ExportPanel {
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
             let stages = sender.clone();
-            let result = job.run(&*environment, &pandoc, &cancel, &mut |stage| {
+            let result = job.run(&*environment, &runtime, &cancel, &mut |stage| {
                 stages.unbounded_send(Progress::Stage(stage)).ok();
             });
             finished.open();
@@ -173,7 +138,7 @@ impl ExportPanel {
     }
 
     /// Freezes the target's text, syntax tree and revision into a job.
-    fn capture(&self, target: &ExportTarget, ready: &PandocReady, cx: &App) -> Option<ExportJob> {
+    fn capture(&self, target: &ExportTarget, cx: &App) -> Option<ExportJob> {
         let model = target.model.read(cx);
         let document = model.document(target.doc)?;
         Some(ExportJob {
@@ -185,7 +150,6 @@ impl ExportPanel {
             theme: self.options.theme,
             standalone: self.options.effective_standalone(),
             embed_resources: self.options.effective_embed(),
-            pdf_engine: self.options.effective_engine(&ready.pdf_engines),
             output: self.output.clone(),
             layout: if self.options.effective_portable() {
                 pica_export::OutputLayout::PortableDirectory {
@@ -257,7 +221,7 @@ impl ExportPanel {
     }
 
     /// Cancels the running export and waits, for a short while, until its
-    /// pandoc process is gone and its temporary file removed. For quitting.
+    /// converter processes are gone and its temporary file removed. For quitting.
     pub fn cancel_and_wait(&mut self, timeout: Duration) {
         self.state.cancel();
         if let Some(finished) = &self.finished {

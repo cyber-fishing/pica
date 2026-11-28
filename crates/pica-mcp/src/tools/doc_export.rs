@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pica_export::{
-    ExportFormat, ExportRequest, ExportTheme, PandocLocator, PdfEngine, prepare_export, probe,
-    stage_export,
+    ExportFormat, ExportRequest, ExportTheme, prepare_export, require_ready, stage_export,
 };
 use pica_workspace::WorkspacePath;
 use serde::Deserialize;
@@ -21,7 +20,6 @@ use crate::policy;
 use crate::proposal::{ExportAction, ProposalAction, ProposalOutcome, ProposalReview};
 use crate::server::WriteMode;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) struct DocExport;
@@ -226,13 +224,8 @@ pub(crate) fn apply_export(
         action.format,
         action.theme,
     )?;
-    let pandoc_path = PandocLocator::default().locate()?;
-    let pandoc = probe(&pandoc_path, PROBE_TIMEOUT)?;
-    let pdf_engine = if action.format == ExportFormat::Pdf {
-        std::env::var_os("PATH").and_then(|path| PdfEngine::detect(&path))
-    } else {
-        None
-    };
+    let status = gate.export.status();
+    let runtime = require_ready(&status)?;
     if let Some(parent) = output_real.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             ToolFailure::new(
@@ -242,7 +235,7 @@ pub(crate) fn apply_export(
         })?;
     }
     let staged = stage_export(
-        &pandoc,
+        runtime,
         &ExportRequest {
             document: prepared.document(),
             format: action.format,
@@ -251,7 +244,7 @@ pub(crate) fn apply_export(
             resource_paths: prepared.resource_paths(),
             stylesheets: prepared.stylesheets(),
             embed_resources: action.format == ExportFormat::Html,
-            pdf_engine,
+            staging_root: (action.format == ExportFormat::Pdf).then(|| prepared.root()),
             metadata: &[],
             timeout: EXPORT_TIMEOUT,
             cancel: None,
@@ -289,7 +282,7 @@ pub(crate) fn apply_export(
         output_path: action.output_path.clone(),
         format: action.format,
         theme: action.theme,
-        pandoc_version: pandoc.version.to_string(),
+        pandoc_version: runtime.pandoc().version.clone(),
         bytes,
     })
 }

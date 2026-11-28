@@ -78,6 +78,13 @@ impl PreparedExport {
         &self.resource_paths
     }
 
+    /// The private directory that holds every copied or generated resource
+    /// the AST refers to; a PDF compiles inside it and reads nothing else.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        self._temporary.path()
+    }
+
     /// Theme CSS files for [`crate::ExportRequest::stylesheets`].
     #[must_use]
     pub fn stylesheets(&self) -> &[PathBuf] {

@@ -13,7 +13,9 @@ pica-buffer.workspace = true
 pica-markdown.workspace = true
 pica-media.workspace = true
 resvg = { workspace = true, features = ["text", "system-fonts"] }
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
@@ -21,6 +23,16 @@ yaml-rust2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[features]
+# A fake runtime builder for tests of this crate and its front ends. Never
+# enabled in a product build.
+test-support = []
+
+[dev-dependencies]
+pica-export = { path = ".", features = ["test-support"] }
+pica-pdf.workspace = true
+temp-env.workspace = true
 
 [lints]
 workspace = true

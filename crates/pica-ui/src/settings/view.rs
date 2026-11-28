@@ -1,11 +1,8 @@
-use std::sync::Arc;
-
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
 };
-use pica_export::{PandocCheck, PandocEnvironment};
 use pica_settings::{
     FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
     LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
@@ -24,7 +21,6 @@ use crate::theme::Theme;
 
 mod about;
 mod auto_save;
-mod export;
 mod guidance;
 mod keybindings;
 mod states;
@@ -57,7 +53,6 @@ pub enum SettingsSection {
     /// File behaviour (`[files]`).
     Files,
     /// External export programs (`[export]`).
-    Export,
     /// User key bindings for registered commands (`keybindings.toml`).
     Keybindings,
     /// Agent review behaviour (`[agent]`).
@@ -69,13 +64,12 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::Editor,
         Self::Files,
-        Self::Export,
         Self::Keybindings,
         Self::Agent,
         Self::Mcp,
@@ -89,7 +83,6 @@ impl SettingsSection {
             Self::Typography => "settings.section_typography",
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
-            Self::Export => "settings.section_export",
             Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
@@ -104,7 +97,6 @@ impl SettingsSection {
             Self::Typography => "settings.section_typography_description",
             Self::Editor => "settings.section_editor_description",
             Self::Files => "settings.section_files_description",
-            Self::Export => "settings.section_export_description",
             Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
@@ -226,7 +218,6 @@ enum DraftField {
     AssetDirectory,
     AutoSave,
     AutoSaveDelay,
-    PandocPath,
 }
 
 impl DraftField {
@@ -246,7 +237,6 @@ impl DraftField {
             Self::AutoSaveDelay => {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
             }
-            Self::PandocPath => draft.export.pandoc_path == committed.export.pandoc_path,
         }
     }
 }
@@ -341,11 +331,6 @@ pub struct SettingsPanel {
     section: SettingsSection,
     search: Entity<TextInput>,
     asset_directory: Entity<TextInput>,
-    pandoc_path: Entity<TextInput>,
-    export_environment: Arc<dyn PandocEnvironment>,
-    export_check: Option<PandocCheck>,
-    export_check_generation: u64,
-    export_check_task: Task<()>,
     keybindings: KeybindingsState,
     query: String,
     numbers: [NumberControl; 5],
@@ -363,7 +348,6 @@ impl SettingsPanel {
     /// from other windows without overwriting another window's active draft.
     pub fn new(
         manager: Entity<SettingsManager>,
-        export_environment: Arc<dyn PandocEnvironment>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -376,11 +360,6 @@ impl SettingsPanel {
             TextInput::new(window, cx)
                 .placeholder(i18n::tr("settings.asset_directory_placeholder"), window, cx)
                 .aria_label(i18n::tr("settings.asset_directory"))
-        });
-        let pandoc_path = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .placeholder(i18n::tr("settings.pandoc_path_placeholder"), window, cx)
-                .aria_label(i18n::tr("settings.pandoc_path"))
         });
         let numbers = NumericField::ALL.map(|field| NumberControl::new(field, window, cx));
         let (preview, preview_error) = match TypographyPreview::new(window, cx) {
@@ -401,9 +380,6 @@ impl SettingsPanel {
         let mut subscriptions = vec![
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 super::SettingsEvent::Changed(change) => {
-                    if change.previous.export.pandoc_path != change.current.export.pandoc_path {
-                        this.recheck_export(cx);
-                    }
                     let committed = change.current.clone();
                     this.merge_committed(committed.clone(), window, cx);
                     let clean = this.conflicts.is_empty() && this.draft == committed;
@@ -451,23 +427,6 @@ impl SettingsPanel {
                     TextInputEvent::Cancelled => this.cancel(window, cx),
                 },
             ),
-            cx.subscribe_in(
-                &pandoc_path,
-                window,
-                |this, field, event, window, cx| match event {
-                    TextInputEvent::Changed => {
-                        this.draft.export.pandoc_path = field.read(cx).value(cx).to_string();
-                        this.clear_resolved_conflicts();
-                        this.status = None;
-                        this.error = None;
-                        cx.notify();
-                    }
-                    TextInputEvent::Submitted { .. } => {
-                        this.save(cx);
-                    }
-                    TextInputEvent::Cancelled => this.cancel(window, cx),
-                },
-            ),
         ];
         for (index, field) in NumericField::ALL.into_iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
@@ -502,11 +461,6 @@ impl SettingsPanel {
             section: SettingsSection::default(),
             search,
             asset_directory,
-            pandoc_path,
-            export_environment,
-            export_check: None,
-            export_check_generation: 0,
-            export_check_task: Task::ready(()),
             keybindings: KeybindingsState::default(),
             query: String::new(),
             numbers,
@@ -518,7 +472,6 @@ impl SettingsPanel {
         };
         let settings = panel.base.clone();
         panel.load(settings, window, cx);
-        panel.recheck_export(cx);
         panel
     }
 
@@ -635,7 +588,6 @@ impl SettingsPanel {
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.manager.read(cx).settings().clone();
         self.load(settings, window, cx);
-        self.recheck_export(cx);
         let owner = cx.entity_id();
         self.manager.update(cx, |manager, cx| {
             manager.cancel_preview(owner, cx);
@@ -822,11 +774,6 @@ impl SettingsPanel {
             .is_some_and(|field| field.starts_with("files."))
         {
             self.section = SettingsSection::Files;
-        } else if error
-            .field()
-            .is_some_and(|field| field.starts_with("export."))
-        {
-            self.section = SettingsSection::Export;
         }
     }
 
@@ -924,14 +871,6 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
-        let refresh_pandoc = merge_draft_value(
-            DraftField::PandocPath,
-            &self.base.export.pandoc_path,
-            &committed.export.pandoc_path,
-            &mut self.draft.export.pandoc_path,
-            false,
-            &mut self.conflicts,
-        );
         // Schema and currently empty sections have no independent UI draft.
         self.draft.version = committed.version;
         self.draft.editor = committed.editor;
@@ -950,11 +889,6 @@ impl SettingsPanel {
                 field.set_value(self.draft.files.asset_directory.clone(), window, cx);
             });
         }
-        if refresh_pandoc {
-            self.pandoc_path.update(cx, |field, cx| {
-                field.set_value(self.draft.export.pandoc_path.clone(), window, cx);
-            });
-        }
         self.refresh_labels(cx);
         cx.notify();
     }
@@ -968,9 +902,6 @@ impl SettingsPanel {
         }
         self.asset_directory.update(cx, |field, cx| {
             field.set_value(self.draft.files.asset_directory.clone(), window, cx);
-        });
-        self.pandoc_path.update(cx, |field, cx| {
-            field.set_value(self.draft.export.pandoc_path.clone(), window, cx);
         });
         self.error = None;
         self.status = None;
@@ -994,9 +925,6 @@ impl SettingsPanel {
         });
         self.asset_directory.update(cx, |field, cx| {
             field.set_aria_label(i18n::tr("settings.asset_directory"), cx);
-        });
-        self.pandoc_path.update(cx, |field, cx| {
-            field.set_aria_label(i18n::tr("settings.pandoc_path"), cx);
         });
     }
 
@@ -1025,10 +953,6 @@ impl SettingsPanel {
                 matches(i18n::tr("settings.asset_directory"))
                     || matches(i18n::tr("settings.asset_directory_description"))
                     || self.auto_save_matches(&query)
-            }
-            SettingsSection::Export => {
-                matches(i18n::tr("settings.pandoc_path"))
-                    || matches(i18n::tr("settings.pandoc_path_description"))
             }
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Editor
@@ -1361,7 +1285,6 @@ impl Render for SettingsPanel {
                 SettingsSection::Appearance => self.appearance_section(cx),
                 SettingsSection::Typography => self.typography_section(cx),
                 SettingsSection::Files => self.files_section(cx),
-                SettingsSection::Export => self.export_section(cx),
                 SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor | SettingsSection::Agent | SettingsSection::Mcp => {

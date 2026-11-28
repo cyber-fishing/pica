@@ -30,6 +30,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+pica-export = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

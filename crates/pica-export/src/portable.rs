@@ -29,12 +29,13 @@ use tempfile::TempDir;
 use crate::assets::ExportTheme;
 use crate::ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, to_pandoc};
 use crate::budget::Budget;
-use crate::environment::PandocEnvironment;
+use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::job::{ExportJob, ExportReport, ExportStage};
 use crate::materialize::{GENERATED_PREFIX, Materializer, rewrite_images};
 use crate::mermaid::render_mermaids;
-use crate::pandoc::{CancelToken, ExportFormat, ExportRequest, PandocInfo};
+use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
+use crate::runtime::ReadyRuntime;
 
 /// The directory inside the output that holds the resources.
 pub const ASSETS_DIRECTORY: &str = "assets";
@@ -288,8 +289,8 @@ impl ExportJob {
     pub(crate) fn run_portable(
         &self,
         target: &PortableTarget<'_>,
-        environment: &dyn PandocEnvironment,
-        pandoc: &PandocInfo,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
         cancel: &CancelToken,
         budget: &Budget,
         progress: &mut dyn FnMut(ExportStage),
@@ -313,7 +314,7 @@ impl ExportJob {
         progress(ExportStage::Converting);
         let document = stage.path().join(target.file_name);
         environment.run(
-            pandoc,
+            runtime,
             &ExportRequest {
                 document: &prepared.document,
                 format: self.format,
@@ -322,7 +323,7 @@ impl ExportJob {
                 resource_paths: &[stage.path().to_path_buf()],
                 stylesheets: &prepared.stylesheets,
                 embed_resources: false,
-                pdf_engine: None,
+                staging_root: None,
                 metadata: &[],
                 timeout,
                 cancel: Some(cancel),

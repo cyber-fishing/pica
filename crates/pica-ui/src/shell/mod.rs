@@ -385,9 +385,7 @@ impl WorkbenchView {
             .notice()
             .map(|notice| SharedString::from(notice.message.clone()));
         let export = export_host::ExportHost::default();
-        let settings = cx.new(|cx| {
-            SettingsPanel::new(settings_manager.clone(), export.environment(), window, cx)
-        });
+        let settings = cx.new(|cx| SettingsPanel::new(settings_manager.clone(), window, cx));
         let settings_events = cx.subscribe_in(
             &settings,
             window,
@@ -404,11 +402,6 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
-                    if change.previous.export.pandoc_path != change.current.export.pandoc_path
-                        && let Some(panel) = this.export.view().cloned()
-                    {
-                        panel.update(cx, |panel, cx| panel.recheck(window, cx));
-                    }
                 }
                 _ => {}
             },

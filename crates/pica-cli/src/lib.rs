@@ -11,8 +11,7 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    CheckArgs, Cli, Command, EngineArg, ExportArgs, McpArgs, ModeArg, OutputFormat, SearchArgs,
-    TargetFormat,
+    CheckArgs, Cli, Command, ExportArgs, McpArgs, ModeArg, OutputFormat, SearchArgs, TargetFormat,
 };
 pub use commands::Outcome;
 pub use error::CliError;

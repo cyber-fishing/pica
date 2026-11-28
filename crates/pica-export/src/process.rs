@@ -7,9 +7,10 @@
 //! either. A child that exits without reading everything (a closed pipe) is
 //! not an error of the feed; any other write failure is.
 //!
+//! The child inherits nothing: its environment is exactly `Job::env`.
+//!
 //! On Unix the child leads its own process group and a timeout or
-//! cancellation kills the whole group, so helpers pandoc started (a PDF
-//! engine, a filter) cannot outlive the export. On other platforms only the
+//! cancellation kills the whole group, so helpers the child started cannot outlive the export. On other platforms only the
 //! child itself is killed; its descendants may keep running.
 
 use std::ffi::OsString;
@@ -20,9 +21,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::locate::with_fallback_dirs;
-use super::run::CancelToken;
 use crate::error::ExportError;
+use crate::pandoc::CancelToken;
 
 /// At most this many bytes of each output stream are kept.
 pub(crate) const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -39,6 +39,10 @@ pub(crate) type Feed<'a> = dyn Fn(&mut (dyn Write + '_)) -> io::Result<()> + Syn
 pub(crate) struct Job<'a> {
     pub program: &'a Path,
     pub args: &'a [OsString],
+    /// The complete environment: nothing is inherited.
+    pub env: &'a [(OsString, OsString)],
+    /// The working directory; never the user's workspace.
+    pub current_dir: &'a Path,
     /// Produces the child's standard input; `None` closes it at once.
     pub stdin: Option<&'a Feed<'a>>,
     pub timeout: Duration,
@@ -118,30 +122,24 @@ fn terminate(child: &mut Child) {
 /// # Errors
 ///
 /// [`ExportError::Timeout`] and [`ExportError::Cancelled`] after the child
-/// (and on Unix its process group) was killed and reaped, [`ExportError::PandocNotFound`] when the program
+/// (and on Unix its process group) was killed and reaped, [`ExportError::RuntimeUnavailable`] when the program
 /// does not exist, [`ExportError::Io`] for other failures.
 pub(crate) fn run(job: &Job<'_>) -> Result<Captured, ExportError> {
     let mut command = Command::new(job.program);
     command
         .args(job.args)
-        // TeX (the PDF engine, and LaTeX math in other writers) may only
-        // open and write files in or below the working directory, never
-        // paths like `\\input{/etc/passwd}` or `\\openout` elsewhere.
-        .env("openin_any", "p")
-        .env("openout_any", "p")
-        // A launcher-started app has a minimal PATH; pandoc must still find
-        // the PDF engine Pica detected.
-        .env(
-            "PATH",
-            with_fallback_dirs(std::env::var_os("PATH").as_deref()),
-        )
+        .env_clear()
+        .envs(job.env.iter().map(|(key, value)| (key, value)))
+        .current_dir(job.current_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ExportError::PandocNotFound,
+        std::io::ErrorKind::NotFound => ExportError::RuntimeUnavailable {
+            detail: format!("{} could not be found", job.program.display()),
+        },
         _ => ExportError::io(format!("starting {}", job.program.display()), error),
     })?;
 
@@ -226,7 +224,7 @@ fn is_feed_failure(result: &mut io::Result<()>) -> bool {
 }
 
 fn feed_failure(error: io::Error) -> ExportError {
-    ExportError::io("sending the document to pandoc", error)
+    ExportError::io("sending the document to the converter", error)
 }
 
 #[cfg(all(test, unix))]
@@ -243,6 +241,8 @@ mod tests {
         run(&Job {
             program: Path::new("/bin/sh"),
             args: &[OsString::from("-c"), OsString::from(script)],
+            env: &[],
+            current_dir: Path::new("/"),
             stdin: feed,
             timeout: Duration::from_secs(30),
             cancel: None,

@@ -20,7 +20,8 @@ pub enum Command {
     Mcp(McpArgs),
     /// Report Markdown diagnostics (exit code 1 when any is an error).
     Check(CheckArgs),
-    /// Export a Markdown file through the Pandoc JSON AST.
+    /// Export a Markdown file through the Pandoc JSON AST, using the Pandoc and
+    /// Typst installed with Pica (no other copy is ever used).
     Export(ExportArgs),
     /// Search every Markdown file of a workspace (exit code 3 when incomplete).
     #[command(after_help = SEARCH_EXIT_CODES)]
@@ -66,7 +67,7 @@ pub enum OutputFormat {
 /// The output formats `export` can produce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum TargetFormat {
-    /// The Pandoc JSON AST itself; needs no pandoc.
+    /// The Pandoc JSON AST itself; needs no export runtime.
     Json,
     /// HTML 5.
     Html,
@@ -84,25 +85,12 @@ pub enum TargetFormat {
     Typst,
     /// PowerPoint (`.pptx`).
     Pptx,
-    /// PDF (needs a PDF engine).
+    /// PDF (Pandoc writes Typst, the bundled Typst compiles it).
     Pdf,
     /// Plain text.
     Plain,
     /// Pandoc Markdown.
     Markdown,
-}
-
-/// The PDF engines pandoc can drive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum EngineArg {
-    /// `typst`.
-    Typst,
-    /// `xelatex`.
-    Xelatex,
-    /// `lualatex`.
-    Lualatex,
-    /// `weasyprint`.
-    Weasyprint,
 }
 
 /// Arguments of `pica mcp`.
@@ -151,13 +139,7 @@ pub struct ExportArgs {
     /// defaults to stdout).
     #[arg(short, long, value_name = "OUTPUT")]
     pub output: Option<PathBuf>,
-    /// The pandoc executable (default: `$PANDOC`, then `PATH`).
-    #[arg(long, value_name = "PATH")]
-    pub pandoc: Option<PathBuf>,
-    /// The PDF engine for `--to pdf` (default: the first one found).
-    #[arg(long, value_enum, value_name = "ENGINE")]
-    pub pdf_engine: Option<EngineArg>,
-    /// Kill pandoc after this many seconds.
+    /// Kill the converters after this many seconds.
     #[arg(
         long,
         value_name = "SECONDS",
@@ -168,8 +150,9 @@ pub struct ExportArgs {
     /// Produce a complete document (`pandoc --standalone`).
     #[arg(long)]
     pub standalone: bool,
-    /// Let pandoc fetch `http` and `https` images (off by default: only
-    /// images below the input file's directory are embedded).
+    /// Keep `http` and `https` images in the `--to json` AST (off by default).
+    /// Converted formats never fetch remote images, and only images below the
+    /// input file's directory are embedded.
     #[arg(long)]
     pub allow_remote_images: bool,
 }

@@ -6,10 +6,7 @@
 )]
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     AppContext as _, Entity, Focusable as _, Modifiers, ScrollDelta, TestAppContext,
@@ -17,59 +14,9 @@ use gpui::{
 };
 use gpui_kit::component::Theme as ComponentTheme;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use pica_export::{
-    ExportError, ExportRequest, PandocEnvironment, PandocInfo, PandocLocation, PandocSource,
-    PandocVersion, PdfEngine,
-};
 use pica_settings::{AutoSaveMode, Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
 use pica_ui::keymap::{OpenSettings, ToggleTheme, ZoomIn};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
-
-struct ExportMachine;
-
-impl PandocEnvironment for ExportMachine {
-    fn locate(&self, configured: Option<&Path>) -> Result<PandocLocation, ExportError> {
-        configured
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(|path| PandocLocation::new(path.to_path_buf(), PandocSource::Setting))
-            .ok_or(ExportError::PandocNotFound)
-    }
-
-    fn probe(&self, path: &Path, _: Duration) -> Result<PandocInfo, ExportError> {
-        Ok(PandocInfo {
-            path: path.to_path_buf(),
-            version: PandocVersion {
-                major: 3,
-                minor: 4,
-                patch: 1,
-            },
-        })
-    }
-
-    fn pdf_engines(&self) -> Vec<PdfEngine> {
-        Vec::new()
-    }
-
-    fn run(&self, _: &PandocInfo, _: &ExportRequest<'_>) -> Result<(), ExportError> {
-        Err(ExportError::PandocNotFound)
-    }
-}
-
-fn executable_file(directory: &Path) -> PathBuf {
-    let path = directory.join(if cfg!(windows) {
-        "pandoc.exe"
-    } else {
-        "pandoc"
-    });
-    std::fs::write(&path, "fake pandoc").expect("executable fixture");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("executable permissions");
-    }
-    path
-}
 
 fn app(
     cx: &mut TestAppContext,
@@ -344,103 +291,62 @@ fn settings_save_cancel_defaults_and_reload_keep_one_committed_value(cx: &mut Te
 }
 
 #[gpui::test]
-fn pandoc_path_is_chosen_validated_saved_and_redetected_without_a_restart(cx: &mut TestAppContext) {
+fn an_old_pandoc_path_is_dropped_on_load_and_never_comes_back(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("tempdir");
     let settings_path = directory.path().join("settings.toml");
+    std::fs::write(
+        &settings_path,
+        "version = 6\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 19.0\n\
+         [export]\npandoc_path = '/Users/someone/.local/bin/pandoc'\n",
+    )
+    .expect("old settings");
     let (view, cx) = app(cx, SettingsStore::load(&settings_path));
-    view.update_in(cx, |view, _, cx| {
-        view.set_export_environment(Arc::new(ExportMachine), cx);
-    });
-    let panel = open(&view, cx);
-    panel.update(cx, |panel, cx| {
-        panel.select_section(pica_ui::settings::SettingsSection::Export, cx);
-    });
-    cx.run_until_parked();
-    let field = panel.read_with(cx, |panel, _| panel.pandoc_path().clone());
     let manager = view.read_with(cx, |view, _| view.settings_manager().clone());
+    let loaded = manager.read_with(cx, |manager, _| manager.settings().clone());
+    assert_eq!(loaded.typography.font_size, 19.0);
+    assert_eq!(loaded.version, pica_settings::SETTINGS_VERSION);
 
-    cx.update(|window, cx| window.click("settings-choose-pandoc", cx));
-    let invalid = directory.path().to_path_buf();
-    cx.simulate_path_prompt_response(move |_| Some(vec![invalid]));
-    cx.run_until_parked();
-    assert!(
+    let panel = open(&view, cx);
+    set_field(&panel, cx, |p| p.font_size().clone(), "20");
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    let saved = std::fs::read_to_string(&settings_path).expect("saved settings");
+    assert!(!saved.contains("pandoc"), "{saved}");
+    assert!(!saved.contains("[export]"), "{saved}");
+    assert!(saved.contains("font_size = 20.0"), "{saved}");
+}
+
+#[gpui::test]
+fn the_settings_page_has_no_export_category_and_no_path_controls(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let (view, cx) = app(
+        cx,
+        SettingsStore::load(directory.path().join("settings.toml")),
+    );
+    let panel = open(&view, cx);
+    let titles: Vec<String> = panel.read_with(cx, |panel, _| {
         panel
-            .read_with(cx, |panel, _| panel.error().map(str::to_owned))
-            .is_some_and(|error| error.contains("not a regular file"))
-    );
-    assert!(manager.read_with(cx, |manager, _| {
-        manager.settings().export.pandoc_path.is_empty()
-    }));
-
-    let executable = executable_file(directory.path());
-    cx.update(|window, cx| window.click("settings-choose-pandoc", cx));
-    let picked = executable.clone();
-    cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
-    cx.run_until_parked();
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.draft().export.pandoc_path.clone()),
-        executable.to_string_lossy()
-    );
-    assert!(
-        manager.read_with(cx, |manager, _| manager
-            .settings()
-            .export
-            .pandoc_path
-            .is_empty()),
-        "the settings picker only edits the draft"
-    );
-
-    cx.update(|window, cx| window.click("settings-save", cx));
-    cx.run_until_parked();
-    assert_eq!(
-        manager.read_with(cx, |manager, _| manager
-            .settings()
-            .export
-            .pandoc_path
-            .clone()),
-        executable.to_string_lossy()
-    );
-    assert_eq!(
-        SettingsStore::load(&settings_path)
-            .settings()
-            .export
-            .pandoc_path,
-        executable.to_string_lossy(),
-        "a fresh settings store sees the saved path"
-    );
-    let location = panel.read_with(cx, |panel, _| {
-        panel.pandoc_check().unwrap().location().unwrap().clone()
+            .visible_sections()
+            .into_iter()
+            .map(|section| format!("{section:?}"))
+            .collect()
     });
-    assert_eq!(location.path, executable);
-    assert_eq!(location.source, PandocSource::Setting);
-    let expected = format!("Detected: {} (source: setting)", location.path.display());
-    let selector = Box::leak(format!("settings-pandoc-location:{expected}").into_boxed_str());
-    assert!(cx.debug_bounds(selector).is_some());
-
-    let missing = directory.path().join("missing-pandoc");
-    cx.update(|window, cx| {
-        field.update(cx, |field, cx| {
-            field.set_text(missing.to_string_lossy(), window, cx)
-        })
+    assert_eq!(
+        titles,
+        [
+            "General",
+            "Appearance",
+            "Typography",
+            "Editor",
+            "Files",
+            "Agent",
+            "Mcp",
+            "About"
+        ]
+    );
+    panel.update(cx, |panel, cx| {
+        panel.set_query("pandoc path".to_owned(), cx)
     });
-    assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.section()),
-        pica_ui::settings::SettingsSection::Export
-    );
-    assert!(
-        panel
-            .read_with(cx, |panel, _| panel.error().map(str::to_owned))
-            .is_some_and(|error| error.contains("does not exist"))
-    );
-    assert_eq!(
-        manager.read_with(cx, |manager, _| manager
-            .settings()
-            .export
-            .pandoc_path
-            .clone()),
-        location.path.to_string_lossy()
-    );
+    assert!(panel.read_with(cx, |panel, _| panel.visible_sections().is_empty()));
 }
 
 #[gpui::test]

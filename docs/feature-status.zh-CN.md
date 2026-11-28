@@ -61,10 +61,10 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
-| CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → `pandoc --from=json`，见 `m3-acceptance.zh-CN.md`；需要本机已安装 Pandoc |
-| 桌面 Export 面板与 Pandoc 状态检查 | 已实装 | #103、#109；本轮合并（fix/pandoc-path-settings）。需已安装 Pandoc；查找顺序为用户设置路径 → `PANDOC` → `PATH` → 用户级及平台回退目录。用户级目录包括 `~/.local/bin`、`~/bin`、`~/.cabal/bin`、`~/.ghcup/bin`，也用于 PDF 引擎查找。缺失或版本过旧时可在面板中手动选择可执行文件并立即重探测，状态行显示实际路径及来源 |
-| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键见 #139 条目 |
-| 设置页中的 Pandoc 路径 | 已实装 | #109；`export.pandoc_path` 默认空并使用自动发现。设置页 Export 分类支持输入、原生文件选择和重新检测；只接受存在且可执行的普通文件，保存后立即对已打开的 Export 面板生效。无效设置路径回退到后续来源并显示警告；面板显示实际路径与“设置 / 环境变量 / PATH / 回退目录”来源。各 PDF 引擎的独立路径设置仍未实装 |
+| CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → 随包 `pandoc --from=json`（PDF 再经随包 Typst），见 `m3-acceptance.zh-CN.md` 与 ADR 0006；CLI 的 `--pandoc` / `--pdf-engine` 已删除，运行时相对 `pica` 可执行文件解析 |
+| 桌面 Export 面板与随包运行时状态 | 已实装（运行时安装包仅 macOS 有） | #103、#200（取代 #109）；面板只读显示随包 Pandoc / Typst 版本与健康状态（Ready / Missing / Corrupt / Incompatible），只有“重新检查”与“重新安装 Pica”提示，没有路径选择、更新或下载。PDF 两阶段（Pandoc → Typst，仅随包 Noto Sans SC 与 Typst 内置字体，禁用系统字体）；随包字体没有 emoji，含 emoji 的文档导出 PDF 时面板警告，emoji 显示为空框。见 ADR 0006 |
+| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键（#139）尚未实装 |
+| 设置页中的 Pandoc 路径 | 已移除 | #200 取代 #109；`export.pandoc_path` 随设置 schema v7 删除，旧文件仍可加载（其余字段保留，旧路径不进入任何进程参数），Settings 的 Export 分类及其搜索与说明一并删除 |
 
 ## 5. 设置
 
@@ -81,7 +81,7 @@
 | Editor 偏好设置 | 未实装（偏好为空） | 编辑器本身可用；计划项见 #98、#100 |
 | Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅功能本身可用；计划项见 #78、#79 |
 | MCP 偏好设置 | 未实装（偏好为空） | 内置 MCP 服务器本身可用；客户端配置与状态见 #78，审批协议见 #79 |
-| Export：Pandoc 可执行路径 | 已实装 | #109；路径输入、原生文件选择和重新检测；无效路径说明具体原因，保存后无需重启。路径只来自用户级设置，不从工作区配置读取，不自动下载或安装 |
+| Export：Pandoc 可执行路径 | 已移除 | #200；只使用随包 Pandoc / Typst，不可由用户覆盖，不读取 `PANDOC`、`PATH` 或用户目录 |
 | 侧栏宽度 / 折叠状态 | 已实装（无独立设置页） | 随拖动自动持久化 |
 | About：版本、平台、本页入口 | 已实装 | 版本与平台取自当前构建 |
 
@@ -99,7 +99,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
-| Linux / Windows 打包、CI 矩阵、更新检查 | 未实装 | #90 |
+| Linux / Windows 打包、CI 矩阵、更新检查 | 未实装 | #90；随包导出运行时（#200）在这两个平台没有安装包，其包级验收未做，清单中对应目标标为 unverified |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
 

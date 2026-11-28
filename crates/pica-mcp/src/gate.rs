@@ -12,6 +12,8 @@ use pica_markdown::DiagnosticSet;
 use pica_workspace::{DiskState, DocumentId, WorkspacePath, WorkspaceSession};
 
 use crate::cache::DocumentCache;
+use pica_export::ExportEnvironment;
+
 use crate::error::{ErrorCode, ToolFailure};
 use crate::proposal::ProposalAction;
 use crate::revision::{RevisionLedger, RevisionToken};
@@ -21,6 +23,8 @@ pub(crate) struct DocGate<'a> {
     pub(crate) workspace: &'a mut WorkspaceSession,
     pub(crate) ledger: &'a mut RevisionLedger,
     pub(crate) cache: &'a mut DocumentCache,
+    /// The bundled export runtime `doc_export` runs on.
+    pub(crate) export: &'a dyn ExportEnvironment,
 }
 
 /// A document that passed the gate.

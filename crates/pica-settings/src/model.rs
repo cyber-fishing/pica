@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 6;
+pub const SETTINGS_VERSION: u32 = 7;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -56,8 +56,6 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// File handling behaviour.
     pub files: FilesSettings,
-    /// External programs used by the unified exporter.
-    pub export: ExportSettings,
     /// Agent collaboration behaviour.
     pub agent: AgentSettings,
     /// Built-in MCP server behaviour.
@@ -74,7 +72,6 @@ impl Default for Settings {
             layout: LayoutSettings::default(),
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
-            export: ExportSettings::default(),
             agent: AgentSettings::default(),
             mcp: McpSettings::default(),
         }
@@ -93,7 +90,6 @@ impl Settings {
         self.layout.validate()?;
         self.editor.validate()?;
         self.files.validate()?;
-        self.export.validate()?;
         self.agent.validate()?;
         self.mcp.validate()
     }
@@ -137,6 +133,11 @@ impl Settings {
                 table.insert("theme".to_owned(), theme);
             }
         }
+        if version < 7
+            && let Some(root) = document.as_table_mut()
+        {
+            drop_export_section(root)?;
+        }
         let mut settings: Self = document.try_into()?;
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
@@ -150,6 +151,27 @@ impl Settings {
         self.validate()?;
         Ok(toml::to_string_pretty(self)?)
     }
+}
+
+/// Version seven removed `[export]`: Pandoc and Typst ship with Pica and no
+/// user path overrides them (issue #200). The old `pandoc_path` is dropped here
+/// so it can never reach a process; an `[export]` table left empty goes with it,
+/// and any other key stays and is rejected like every unknown field.
+fn drop_export_section(root: &mut toml::Table) -> Result<(), SettingsError> {
+    let Some(export) = root.get_mut("export") else {
+        return Ok(());
+    };
+    let table = export
+        .as_table_mut()
+        .ok_or_else(|| SettingsError::SectionMigration {
+            section: "export",
+            reason: "expected a TOML table".to_owned(),
+        })?;
+    table.remove("pandoc_path");
+    if table.is_empty() {
+        root.remove("export");
+    }
+    Ok(())
 }
 
 /// One independently deserialized, defaulted and validated TOML table.
@@ -326,46 +348,6 @@ impl SettingsSectionModel for FilesSettings {
     }
 }
 
-/// External programs used by the unified exporter. These are user-level
-/// settings only; workspace files never provide executable paths.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ExportSettings {
-    /// Absolute path to Pandoc 3+, or an empty string for automatic discovery.
-    /// Filesystem validation happens when the user changes the setting so a
-    /// later deletion can be reported without making all settings unreadable.
-    pub pandoc_path: String,
-}
-
-impl ExportSettings {
-    /// Stable field name used in validation errors.
-    pub const PANDOC_PATH_FIELD: &'static str = "export.pandoc_path";
-}
-
-impl SettingsSectionModel for ExportSettings {
-    const KEY: &'static str = "export";
-
-    fn validate(&self) -> Result<(), SettingsError> {
-        let path = &self.pandoc_path;
-        let invalid = |reason| {
-            Err(SettingsError::InvalidValue {
-                field: Self::PANDOC_PATH_FIELD,
-                reason,
-            })
-        };
-        if path.len() > 4096 {
-            return invalid("Pandoc path cannot exceed 4096 UTF-8 bytes");
-        }
-        if path.contains('\0') || path.chars().any(char::is_control) {
-            return invalid("Pandoc path cannot contain control characters");
-        }
-        if !path.is_empty() && !std::path::Path::new(path).is_absolute() {
-            return invalid("Pandoc path must be empty or absolute");
-        }
-        Ok(())
-    }
-}
-
 empty_section!(
     AgentSettings,
     "agent",
@@ -498,8 +480,7 @@ mod tests {
         assert_eq!(decoded, settings);
         assert_eq!(decoded.version, SETTINGS_VERSION);
         assert_eq!(decoded.files.asset_directory, "assets");
-        assert_eq!(decoded.export.pandoc_path, "");
-        assert!(encoded.contains("[export]"));
+        assert!(!encoded.contains("[export]"), "{encoded}");
     }
 
     #[test]
@@ -524,34 +505,42 @@ mod tests {
     }
 
     #[test]
-    fn pandoc_paths_round_trip_and_old_settings_default_to_automatic_discovery() {
-        let old = Settings::from_toml("version = 5\n[files]\n").expect("v5 remains readable");
+    fn the_old_pandoc_path_is_dropped_and_everything_else_survives() {
+        let old = Settings::from_toml(
+            "version = 6\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 18.0\n\
+             [layout]\nsidebar_width = 300.0\n[export]\npandoc_path = '/home/用户/.local/bin/pandoc'\n",
+        )
+        .expect("v6 with a Pandoc path stays readable");
         assert_eq!(old.version, SETTINGS_VERSION);
-        assert_eq!(old.export, ExportSettings::default());
+        assert_eq!(old.general.language, Language::SimplifiedChinese);
+        assert_eq!(old.typography.font_size, 18.0);
+        assert_eq!(old.layout.sidebar_width, 300.0);
+        let encoded = old.to_toml().expect("serialize");
+        assert!(!encoded.contains("pandoc"), "{encoded}");
+        assert!(!encoded.contains("export"), "{encoded}");
+        assert_eq!(Settings::from_toml(&encoded).expect("reload"), old);
 
-        let absolute = if cfg!(windows) {
-            "C:\\Tools\\pandoc.exe"
-        } else {
-            "/home/user/.local/bin/pandoc"
-        };
-        let mut settings = Settings::default();
-        settings.export.pandoc_path = absolute.to_owned();
-        let encoded = settings.to_toml().expect("serialize");
-        assert!(encoded.contains("[export]"), "{encoded}");
-        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
-
-        for path in ["relative/pandoc", "bad\npath", "bad\0path"] {
-            settings.export.pandoc_path = path.to_owned();
-            assert!(matches!(
-                settings.validate(),
-                Err(SettingsError::InvalidValue {
-                    field: "export.pandoc_path",
-                    ..
-                })
-            ));
+        // An empty path and a missing table migrate the same way.
+        for input in [
+            "version = 6\n[export]\npandoc_path = ''\n",
+            "version = 6\n[export]\n",
+            "version = 5\n[files]\n",
+        ] {
+            let settings = Settings::from_toml(input).expect(input);
+            assert_eq!(settings, Settings::default(), "{input}");
         }
-        settings.export.pandoc_path = "x".repeat(4097);
-        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_export_keys_and_a_current_export_table_are_still_corrupt() {
+        for input in [
+            "version = 6\n[export]\npandoc_path = '/x'\npdf_engine = 'typst'\n",
+            "version = 6\n[export]\nextra = 1\n",
+            "version = 6\nexport = 3\n",
+            "version = 7\n[export]\npandoc_path = '/x'\n",
+        ] {
+            assert!(Settings::from_toml(input).is_err(), "{input}");
+        }
     }
 
     #[test]
@@ -665,7 +654,6 @@ mod tests {
             "layout",
             "editor",
             "files",
-            "export",
             "agent",
             "mcp",
         ] {
@@ -701,7 +689,6 @@ mod tests {
             "version = 4\n[appearance]\nunknown = true\n",
             "version = 4\n[editor]\nunknown = true\n",
             "version = 4\n[files]\nunknown = true\n",
-            "version = 4\n[export]\nunknown = true\n",
             "version = 4\n[agent]\nunknown = true\n",
             "version = 4\n[mcp]\nunknown = true\n",
         ] {

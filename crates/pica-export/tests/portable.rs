@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use pica_buffer::{Revision, Rope};
 use pica_export::{
-    CancelToken, ExportError, ExportFormat, ExportJob, ExportRequest, ExportTheme, OutputLayout,
-    PandocEnvironment, PandocInfo, PandocLocation, PandocSource, PandocVersion, PdfEngine,
+    CancelToken, ExportEnvironment, ExportError, ExportFormat, ExportJob, ExportRequest,
+    ExportTheme, OutputLayout, ReadyRuntime, RuntimeStatus,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -23,23 +23,16 @@ struct Fake {
     fail: Mutex<Option<ExportError>>,
 }
 
-impl PandocEnvironment for Fake {
-    fn locate(&self, _: Option<&Path>) -> Result<PandocLocation, ExportError> {
-        Ok(PandocLocation::new(
-            PathBuf::from("/opt/pandoc"),
-            PandocSource::Path,
-        ))
+impl ExportEnvironment for Fake {
+    fn status(&self) -> RuntimeStatus {
+        RuntimeStatus::Ready(runtime())
     }
 
-    fn probe(&self, _: &Path, _: Duration) -> Result<PandocInfo, ExportError> {
-        Ok(info())
+    fn recheck(&self) -> RuntimeStatus {
+        self.status()
     }
 
-    fn pdf_engines(&self) -> Vec<PdfEngine> {
-        Vec::new()
-    }
-
-    fn run(&self, _: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+    fn run(&self, _: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
         if let Some(error) = self.fail.lock().unwrap().take() {
             return Err(error);
         }
@@ -53,15 +46,8 @@ impl PandocEnvironment for Fake {
     }
 }
 
-fn info() -> PandocInfo {
-    PandocInfo {
-        path: PathBuf::from("/opt/pandoc"),
-        version: PandocVersion {
-            major: 3,
-            minor: 1,
-            patch: 9,
-        },
-    }
+fn runtime() -> ReadyRuntime {
+    ReadyRuntime::for_tests("/opt/export-runtime")
 }
 
 fn wav(data: usize) -> Vec<u8> {
@@ -145,7 +131,6 @@ impl Workspace {
             theme: ExportTheme::Light,
             standalone: true,
             embed_resources: true,
-            pdf_engine: None,
             output,
             layout: OutputLayout::PortableDirectory {
                 file_name: format!("笔记.{}", extension(format)),
@@ -165,7 +150,7 @@ fn extension(format: ExportFormat) -> &'static str {
 }
 
 fn run(fake: &Fake, job: &ExportJob) -> Result<pica_export::ExportReport, ExportError> {
-    job.run(fake, &info(), &CancelToken::new(), &mut |_| {})
+    job.run(fake, &runtime(), &CancelToken::new(), &mut |_| {})
 }
 
 fn names(directory: &Path) -> Vec<String> {
@@ -380,7 +365,7 @@ fn failure_and_cancellation_leave_no_directory_and_no_staging() {
     cancel.cancel();
     let job = ws.job(MIXED, ExportFormat::Html, output);
     let error = job
-        .run(&Fake::default(), &info(), &cancel, &mut |_| {})
+        .run(&Fake::default(), &runtime(), &cancel, &mut |_| {})
         .unwrap_err();
     assert!(matches!(error, ExportError::Cancelled));
     assert!(names(&ws.root().join("out")).is_empty());

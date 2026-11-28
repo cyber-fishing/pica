@@ -15,7 +15,7 @@ use pica_settings::SettingsStore;
 use pica_ui::settings::{BuildInfo, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
-use SettingsSection::{About, Agent, Appearance, Editor, Export, Files, General, Mcp, Typography};
+use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Mcp, Typography};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -52,7 +52,7 @@ fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let cases: [(&str, &[SettingsSection]); 13] = [
         ("preferences not implemented", &[Editor, Agent, Mcp]),
-        ("discovery source", &[Export]),
+        ("installed with pica", &[About]),
         ("issue #98", &[Editor]),
         ("permission mode", &[Agent]),
         ("server status", &[Mcp]),
@@ -91,7 +91,7 @@ fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        10
+        9
     );
 }
 
@@ -123,23 +123,22 @@ fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        10
+        9
     );
 }
 
 #[gpui::test]
 fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    let expected: [(SettingsSection, Vec<String>); 9] = [
+    let expected: [(SettingsSection, Vec<String>); 8] = [
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
         (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
         (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
         (Editor, vec![r#"Preferences not implemented yet. The editor itself works."#.to_owned()]),
         (Files, vec![r#"Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."#.to_owned()]),
-        (Export, vec![r#"Available now: Pandoc path, validation, discovery source and immediate re-checks. Individual PDF engine path settings are not implemented yet."#.to_owned(), r#"Save validates the selected file and re-checks every open Export panel without a restart. Detection always uses the committed setting, not this window's unsaved draft."#.to_owned()]),
         (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
         (Mcp, vec![r#"Preferences not implemented yet. The built-in MCP server itself works."#.to_owned()]),
-        (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP (Pandoc must be installed). The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),
+        (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),
     ];
     for (section, texts) in expected {
         panel.update(cx, |panel, cx| panel.select_section(section, cx));

@@ -1,13 +1,16 @@
 //! Unified export pipeline for Pica.
 //!
 //! Serialises the `pica-markdown` CST into a Pandoc JSON AST ([`to_pandoc`])
-//! and drives `pandoc --from=json` ([`run_export`]). Pandoc never parses
-//! Markdown. See `docs/architecture.zh-CN.md` §11.2. This crate must never
-//! depend on `gpui`.
+//! and drives the bundled, version-locked `pandoc --from=json` ([`run_export`]);
+//! PDF is a second stage by the bundled Typst. Pandoc never parses Markdown,
+//! and no converter is ever looked up outside the runtime installed with Pica
+//! ([`ExportRuntime`]). See `docs/adr/0006-bundled-export-runtime.zh-CN.md` and
+//! `docs/architecture.zh-CN.md` §11.2. This crate must never depend on `gpui`.
 
 mod assets;
 mod ast;
 mod budget;
+mod emoji;
 mod environment;
 mod error;
 mod job;
@@ -16,18 +19,21 @@ mod media;
 mod mermaid;
 mod pandoc;
 mod portable;
+mod process;
+mod runtime;
+#[cfg(all(unix, feature = "test-support"))]
+pub mod testing;
 
 pub use assets::{ExportTheme, PreparedExport, prepare_export};
 pub use ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
-pub use environment::{
-    PANDOC_INSTALL_URL, PandocCheck, PandocEnvironment, PandocReady, PandocStatus,
-    SystemEnvironment,
-};
+pub use emoji::contains_emoji;
+pub use environment::{BundledEnvironment, ExportEnvironment, require_ready};
 pub use error::ExportError;
 pub use job::{ExportJob, ExportReport, ExportStage};
 pub use pandoc::{
-    CancelToken, ExecutableProblem, ExportFormat, ExportRequest, InvalidExecutable, PandocInfo,
-    PandocLocation, PandocLocator, PandocSource, PandocVersion, PdfEngine, StagedExport,
-    fallback_dirs, fallback_dirs_for_home, probe, run_export, stage_export, validate_executable,
+    CancelToken, ExportFormat, ExportRequest, StagedExport, run_export, stage_export,
 };
 pub use portable::{ASSETS_DIRECTORY, OutputLayout, ensure_free, supports_portable_directory};
+pub use runtime::{
+    ExportRuntime, PANDOC_VERSION, ReadyRuntime, RuntimeStatus, TYPST_VERSION, ToolInfo,
+};

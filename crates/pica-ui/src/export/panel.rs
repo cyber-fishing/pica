@@ -5,13 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions,
-    SharedString, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Subscription, Task, Window,
 };
 use pica_buffer::Revision;
-use pica_export::{
-    ExportFormat, PandocCheck, PandocEnvironment, PandocReady, PandocStatus, validate_executable,
-};
+use pica_export::{ExportEnvironment, ExportFormat, ReadyRuntime, RuntimeStatus};
 use pica_workspace::DocumentId;
 
 use super::options::{
@@ -24,7 +21,6 @@ use super::target::{TargetState, same_target};
 use super::tasks::Latch;
 use crate::components::{ConfirmDialog, Select, SelectEvent};
 use crate::i18n;
-use crate::settings::SettingsManager;
 
 /// What the panel asks of the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,24 +31,23 @@ pub enum ExportEvent {
 
 /// The non-modal export panel of one workbench window.
 pub struct ExportPanel {
-    pub(super) environment: Arc<dyn PandocEnvironment>,
-    pub(super) settings: Entity<SettingsManager>,
+    pub(super) environment: Arc<dyn ExportEnvironment>,
     pub(super) target: TargetState,
     pub(super) options: ExportOptions,
     pub(super) output: PathBuf,
     pub(super) state: ExportState,
-    pub(super) settings_error: Option<SharedString>,
     pub(super) focus: FocusHandle,
     pub(super) format_select: Entity<Select>,
-    pub(super) engine_select: Option<Entity<Select>>,
     pub(super) check_task: Task<()>,
     pub(super) run_task: Task<()>,
     /// The document the latest export was started for.
     pub(super) run_doc: Option<DocumentId>,
+    /// Whether the target's text has emoji, per document revision: the PDF
+    /// fonts have none, so the panel warns.
+    emoji: Option<(DocumentId, Revision, bool)>,
     /// Opens when the latest export's background job has returned.
     pub(super) finished: Option<Arc<Latch>>,
     _format_events: Subscription,
-    pub(super) _engine_events: Option<Subscription>,
 }
 
 impl EventEmitter<ExportEvent> for ExportPanel {}
@@ -66,10 +61,9 @@ impl Drop for ExportPanel {
 
 impl ExportPanel {
     /// A panel for `target` that talks to the machine through `environment`.
-    /// It starts checking for pandoc at once.
+    /// It starts verifying the bundled runtime at once.
     pub(crate) fn new(
-        environment: Arc<dyn PandocEnvironment>,
-        settings: Entity<SettingsManager>,
+        environment: Arc<dyn ExportEnvironment>,
         target: TargetState,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -96,23 +90,20 @@ impl ExportPanel {
         );
         let mut panel = Self {
             environment,
-            settings,
             output: default_output_for(&target, &options),
             target,
             options,
             state: ExportState::new(),
-            settings_error: None,
             focus: cx.focus_handle(),
             format_select,
-            engine_select: None,
             check_task: Task::ready(()),
             run_task: Task::ready(()),
             run_doc: None,
+            emoji: None,
             finished: None,
             _format_events: format_events,
-            _engine_events: None,
         };
-        panel.recheck(window, cx);
+        panel.verify_runtime(false, window, cx);
         panel
     }
 
@@ -229,91 +220,17 @@ impl ExportPanel {
         .detach();
     }
 
-    /// The result of the latest pandoc check.
+    /// The result of the latest runtime check.
     #[must_use]
     pub fn check(&self) -> &Check {
         self.state.check()
     }
 
-    /// Discovery details for the latest completed check.
+    /// The verified runtime found by the latest check, when there is one.
     #[must_use]
-    pub fn pandoc_details(&self) -> Option<&PandocCheck> {
-        self.state.details()
-    }
-
-    /// A rejected manual selection or settings persistence failure.
-    #[must_use]
-    pub fn settings_error(&self) -> Option<&str> {
-        self.settings_error.as_ref().map(SharedString::as_ref)
-    }
-
-    /// Chooses a user-level Pandoc executable, saves it, and immediately
-    /// checks it without restarting the application.
-    pub fn choose_pandoc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(i18n::tr("export.choose_pandoc")),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                this.set_pandoc_from_picker(path, window, cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn set_pandoc_from_picker(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(invalid) = validate_executable(&path) {
-            self.settings_error = Some(super::messages::invalid_executable_message(&invalid));
-            cx.notify();
-            return;
-        }
-        let Some(value) = path.to_str() else {
-            self.settings_error = Some(i18n::tr("export.pandoc_path_not_utf8"));
-            cx.notify();
-            return;
-        };
-        let previous = self.settings.read(cx).settings().clone();
-        let changed = previous.export.pandoc_path != value;
-        let mut next = previous;
-        next.export.pandoc_path = value.to_owned();
-        match self
-            .settings
-            .update(cx, |settings, cx| settings.save(next, cx))
-        {
-            Ok(_) => {
-                self.settings_error = None;
-                // A real change is announced through SettingsManager and the
-                // workbench re-checks every open export. Selecting the same
-                // path emits no change, so this panel re-checks it directly.
-                if !changed {
-                    self.recheck(window, cx);
-                }
-            }
-            Err(error) => self.settings_error = Some(error.to_string().into()),
-        }
-        cx.notify();
-    }
-
-    /// The pandoc found by the latest check, when there is one.
-    #[must_use]
-    pub fn ready(&self) -> Option<&PandocReady> {
+    pub fn ready(&self) -> Option<&ReadyRuntime> {
         match self.state.check() {
-            Check::Done(PandocStatus::Available(ready)) => Some(ready),
+            Check::Done(RuntimeStatus::Ready(ready)) => Some(ready),
             _ => None,
         }
     }
@@ -340,7 +257,7 @@ impl ExportPanel {
     #[must_use]
     pub fn blocker(&self) -> Option<Blocker> {
         let target = self.target.as_ref().map(|_| ()).map_err(|reason| *reason);
-        self.state.blocker(target, self.options.format)
+        self.state.blocker(target)
     }
 
     /// Whether an export is running.
@@ -353,6 +270,30 @@ impl ExportPanel {
     #[must_use]
     pub fn run(&self) -> &Run {
         self.state.run()
+    }
+
+    /// Whether the document about to be exported as PDF contains emoji. The
+    /// scan runs once per revision, not per frame.
+    pub(super) fn pdf_has_emoji(&mut self, cx: &App) -> bool {
+        if self.options.format != ExportFormat::Pdf {
+            return false;
+        }
+        let Ok(target) = &self.target else {
+            return false;
+        };
+        let model = target.model.read(cx);
+        let Some(document) = model.document(target.doc) else {
+            return false;
+        };
+        let key = (target.doc, document.revision());
+        if let Some((doc, revision, found)) = self.emoji
+            && (doc, revision) == key
+        {
+            return found;
+        }
+        let found = pica_export::contains_emoji(&document.text().to_string());
+        self.emoji = Some((key.0, key.1, found));
+        found
     }
 
     /// The revision of the document the panel would export now.

@@ -1,58 +1,28 @@
-//! The pandoc runner, driven by small fake `pandoc` shell scripts. The tests
-//! run those scripts; they never need a real pandoc.
+//! The export runner, driven by a fake runtime tree of small shell scripts.
+//! The tests run those scripts; they never need a real Pandoc or Typst.
 #![cfg(unix)]
 // Tests may unwrap and panic freely.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::ffi::OsStr;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use pica_export::testing::{FakeRuntime, RECORDER, TYPST_RECORDER};
 use pica_export::{
-    AstOptions, CancelToken, ExecutableProblem, ExportError, ExportFormat, ExportRequest,
-    PandocDocument, PandocInfo, PandocLocator, PandocSource, PandocVersion, PdfEngine, probe,
-    run_export, stage_export, to_pandoc,
+    AstOptions, CancelToken, ExportError, ExportFormat, ExportRequest, PandocDocument, run_export,
+    stage_export, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 use tempfile::TempDir;
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// Writes an executable script called `name` into `dir`.
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
 fn document(markdown: &str) -> PandocDocument {
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
     to_pandoc(&tree, markdown, &AstOptions::default())
 }
-
-fn info(path: &Path) -> PandocInfo {
-    PandocInfo {
-        path: path.to_path_buf(),
-        version: PandocVersion {
-            major: 3,
-            minor: 1,
-            patch: 9,
-        },
-    }
-}
-
-/// A script that records its arguments (one per line) and its stdin copy,
-/// then writes stdin to the `--output=` path.
-const RECORDER: &str = r#"d="$(dirname "$0")"
-: > "$d/args.txt"
-for a in "$@"; do printf '%s\n' "$a" >> "$d/args.txt"; done
-out=""
-for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
-cat > "$out""#;
 
 fn request<'a>(
     document: &'a PandocDocument,
@@ -67,7 +37,7 @@ fn request<'a>(
         resource_paths: &[],
         stylesheets: &[],
         embed_resources: false,
-        pdf_engine: None,
+        staging_root: None,
         metadata: &[],
         // Only a budget for starting a fresh script under heavy machine load
         // (exec of a new file can stall for seconds); tests of timeouts set
@@ -86,295 +56,15 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
-// --- locating ------------------------------------------------------------
-
-#[test]
-fn locate_order_is_configured_then_env_then_path() {
-    let configured_dir = TempDir::new().unwrap();
-    let env_dir = TempDir::new().unwrap();
-    let path_dir = TempDir::new().unwrap();
-    let configured = script(configured_dir.path(), "mypandoc", "exit 0");
-    let from_env = script(env_dir.path(), "envpandoc", "exit 0");
-    let on_path = script(path_dir.path(), "pandoc", "exit 0");
-    let search_path = std::env::join_paths([path_dir.path()]).unwrap();
-
-    let locator = PandocLocator {
-        configured: Some(configured.clone()),
-    };
-    assert_eq!(
-        locator
-            .locate_with(Some(from_env.as_os_str()), Some(&search_path))
-            .unwrap(),
-        configured
-    );
-    assert_eq!(
-        locator
-            .locate_detailed_with(Some(from_env.as_os_str()), Some(&search_path))
-            .unwrap()
-            .source,
-        PandocSource::Setting
-    );
-    let unconfigured = PandocLocator::default();
-    assert_eq!(
-        unconfigured
-            .locate_detailed_with(Some(from_env.as_os_str()), Some(&search_path))
-            .unwrap()
-            .source,
-        PandocSource::Environment
-    );
-    assert_eq!(
-        unconfigured
-            .locate_with(Some(from_env.as_os_str()), Some(&search_path))
-            .unwrap(),
-        from_env
-    );
-    assert_eq!(
-        unconfigured
-            .locate_detailed_with(None, Some(&search_path))
-            .unwrap()
-            .source,
-        PandocSource::Path
-    );
-    assert_eq!(
-        unconfigured.locate_with(None, Some(&search_path)).unwrap(),
-        on_path
-    );
-    assert_eq!(
-        unconfigured
-            .locate_with(Some(OsStr::new("")), Some(&search_path))
-            .unwrap(),
-        on_path
-    );
-}
-
-#[test]
-fn invalid_configured_paths_fall_back_but_invalid_env_does_not() {
-    let dir = TempDir::new().unwrap();
-    let on_path = script(dir.path(), "pandoc", "exit 0");
-    let search_path = std::env::join_paths([dir.path()]).unwrap();
-    for configured in [dir.path().join("nope"), dir.path().to_path_buf()] {
-        let locator = PandocLocator {
-            configured: Some(configured.clone()),
-        };
-        assert_eq!(
-            locator.locate_with(None, Some(&search_path)).unwrap(),
-            on_path
-        );
-        let detailed = locator
-            .locate_detailed_with_fallback_dirs(None, Some(&search_path), &[])
-            .unwrap();
-        assert_eq!(detailed.source, PandocSource::Path);
-        assert_eq!(
-            detailed.ignored_configured.unwrap().path,
-            configured,
-            "the rejected setting stays visible"
-        );
-        assert!(matches!(
-            locator.locate_detailed_with_fallback_dirs(
-                Some(dir.path().join("missing-env").as_os_str()),
-                None,
-                &[],
-            ),
-            Err(ExportError::PandocNotFound)
-        ));
-    }
-    // Without the executable bit a PATH entry does not count.
-    fs::set_permissions(&on_path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(
-        PandocLocator::default().locate_with_fallback_dirs(None, Some(&search_path), &[]),
-        Err(ExportError::PandocNotFound)
-    ));
-    assert!(matches!(
-        PandocLocator::default().locate_with_fallback_dirs(None, None, &[]),
-        Err(ExportError::PandocNotFound)
-    ));
-    let missing = PandocLocator {
-        configured: Some(dir.path().join("nope")),
-    };
-    assert!(matches!(
-        missing.locate_detailed_with_fallback_dirs(None, None, &[]),
-        Err(ExportError::PandocNotFound)
-    ));
-    assert_eq!(
-        pica_export::validate_executable(&on_path)
-            .unwrap_err()
-            .problem,
-        ExecutableProblem::NotExecutable
-    );
-}
-
-#[test]
-fn locate_searches_explicit_fallback_dirs_after_path() {
-    let path_dir = TempDir::new().unwrap();
-    let fallback_dir = TempDir::new().unwrap();
-    let on_path = script(path_dir.path(), "pandoc", "exit 0");
-    let fallback = script(fallback_dir.path(), "pandoc", "exit 0");
-    let search_path = std::env::join_paths([path_dir.path()]).unwrap();
-    let fallbacks = [fallback_dir.path().to_path_buf()];
-    assert_eq!(
-        PandocLocator::default()
-            .locate_with_fallback_dirs(None, Some(&search_path), &fallbacks)
-            .unwrap(),
-        on_path
-    );
-    fs::remove_file(&on_path).unwrap();
-    assert_eq!(
-        PandocLocator::default()
-            .locate_with_fallback_dirs(None, Some(&search_path), &fallbacks)
-            .unwrap(),
-        fallback
-    );
-    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(matches!(
-        PandocLocator::default().locate_with_fallback_dirs(None, Some(&search_path), &fallbacks,),
-        Err(ExportError::PandocNotFound)
-    ));
-}
-
-#[test]
-fn user_level_fallbacks_find_pandoc_and_pdf_engines_with_a_minimal_path() {
-    let home = TempDir::new().unwrap();
-    let bin = home.path().join(".local/bin");
-    fs::create_dir_all(&bin).unwrap();
-    let pandoc = script(&bin, "pandoc", "exit 0");
-    script(&bin, "typst", "exit 0");
-    let empty_path = std::env::join_paths(Vec::<&Path>::new()).unwrap();
-    let fallbacks = pica_export::fallback_dirs_for_home(Some(home.path().as_os_str()));
-    let fallbacks = &fallbacks[..4];
-    let located = PandocLocator::default()
-        .locate_detailed_with_fallback_dirs(None, Some(&empty_path), fallbacks)
-        .unwrap();
-    assert_eq!(located.path, pandoc);
-    assert_eq!(located.source, PandocSource::Fallback);
-    assert_eq!(
-        PdfEngine::available_with_fallback_dirs(&empty_path, fallbacks),
-        [PdfEngine::Typst]
-    );
-}
-
-/// `locate()` reads the process environment; the environment of this test
-/// process is never modified, a child copy of the test binary is started with
-/// the variables set instead.
-#[test]
-fn locate_reads_the_process_environment() {
-    const MARKER: &str = "PICA_EXPORT_LOCATE_CHILD";
-    if let Some(expected) = std::env::var_os("PICA_EXPORT_EXPECT") {
-        assert_eq!(
-            PandocLocator::default().locate().unwrap(),
-            PathBuf::from(expected)
-        );
-        return;
-    }
-    let env_dir = TempDir::new().unwrap();
-    let path_dir = TempDir::new().unwrap();
-    let from_env = script(env_dir.path(), "envpandoc", "exit 0");
-    let on_path = script(path_dir.path(), "pandoc", "exit 0");
-    let run_child = |pandoc_var: Option<&Path>, expected: &Path| {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "locate_reads_the_process_environment",
-                "--nocapture",
-            ])
-            .env(MARKER, "1")
-            .env("PICA_EXPORT_EXPECT", expected)
-            .env("PATH", path_dir.path());
-        match pandoc_var {
-            Some(path) => command.env("PANDOC", path),
-            None => command.env_remove("PANDOC"),
-        };
-        let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    run_child(Some(&from_env), &from_env);
-    run_child(None, &on_path);
-}
-
-// --- probing -------------------------------------------------------------
-
-#[test]
-fn probe_accepts_pandoc_3_and_parses_the_version() {
-    let dir = TempDir::new().unwrap();
-    let fake = script(
-        dir.path(),
-        "pandoc",
-        "echo 'pandoc 3.1.9'; echo 'Features: +server'",
-    );
-    let found = probe(&fake, 30 * SECOND).unwrap();
-    assert_eq!(found.path, fake);
-    assert_eq!(
-        found.version,
-        PandocVersion {
-            major: 3,
-            minor: 1,
-            patch: 9
-        }
-    );
-    let short = script(dir.path(), "pandoc2", "echo 'pandoc 3.2'");
-    assert_eq!(
-        probe(&short, 30 * SECOND).unwrap().version.to_string(),
-        "3.2.0"
-    );
-    let nightly = script(dir.path(), "pandoc3", "echo 'pandoc 4.0.1-nightly'");
-    assert_eq!(probe(&nightly, 30 * SECOND).unwrap().version.major, 4);
-}
-
-#[test]
-fn probe_rejects_pandoc_2_and_garbage() {
-    let dir = TempDir::new().unwrap();
-    let old = script(dir.path(), "old", "echo 'pandoc 2.19.2'");
-    match probe(&old, 30 * SECOND) {
-        Err(ExportError::UnsupportedVersion { found }) => assert_eq!(found, "2.19.2"),
-        other => panic!("{other:?}"),
-    }
-    for (name, body) in [
-        ("garbage", "echo 'hello world'"),
-        ("silent", "exit 0"),
-        ("notnumber", "echo 'pandoc latest'"),
-        ("other", "echo 'typst 3.0.0'"),
-    ] {
-        let fake = script(dir.path(), name, body);
-        assert!(
-            matches!(
-                probe(&fake, 30 * SECOND),
-                Err(ExportError::UnsupportedVersion { .. })
-            ),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn probe_reports_missing_and_hanging_executables() {
-    let dir = TempDir::new().unwrap();
-    assert!(matches!(
-        probe(&dir.path().join("absent"), SECOND),
-        Err(ExportError::PandocNotFound)
-    ));
-    let hang = script(dir.path(), "hang", "exec sleep 30");
-    let started = Instant::now();
-    assert!(matches!(
-        probe(&hang, Duration::from_millis(200)),
-        Err(ExportError::Timeout)
-    ));
-    assert!(started.elapsed() < 10 * SECOND);
-}
-
-// --- running -------------------------------------------------------------
-
 #[test]
 fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
-    let tools = TempDir::new().unwrap();
     let out_root = TempDir::new().unwrap();
     let out_dir = out_root.path().join("out dir");
     fs::create_dir(&out_dir).unwrap();
     let output = out_dir.join("my file.html");
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("# Hi 中文\n");
     let resources = [PathBuf::from("/res one"), PathBuf::from("/two")];
     let stylesheets = [
@@ -394,25 +84,29 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     req.stylesheets = &stylesheets;
     req.embed_resources = true;
     req.metadata = &metadata;
-    run_export(&info(&fake), &req).unwrap();
+    run_export(&ready, &req).unwrap();
 
-    let args = fs::read_to_string(tools.path().join("args.txt")).unwrap();
+    let args = fs::read_to_string(tools.as_path().join("args.txt")).unwrap();
     let args: Vec<&str> = args.lines().collect();
-    assert_eq!(args.len(), 10, "{args:?}");
+    assert_eq!(args.len(), 11, "{args:?}");
     assert_eq!(args[0], "--from=json");
     assert_eq!(args[1], "--to=html5");
     let temp = args[2].strip_prefix("--output=").unwrap();
     assert!(temp.starts_with(out_dir.to_str().unwrap()), "{temp}");
     assert!(temp.ends_with("my file.html"), "{temp}");
     assert_ne!(Path::new(temp), output);
-    assert_eq!(args[3], "--standalone");
-    assert_eq!(args[4], "--resource-path=/res one:/two");
-    assert_eq!(args[5], "--css=/themes/dark.css");
-    assert_eq!(args[6], "--css=/two/print.css");
-    assert_eq!(args[7], "--embed-resources");
-    assert_eq!(args[8], "--metadata=title=A \"quoted\" title");
     assert_eq!(
-        args[9],
+        args[3],
+        format!("--data-dir={}", ready.root().join("pandoc-data").display())
+    );
+    assert_eq!(args[4], "--standalone");
+    assert_eq!(args[5], "--resource-path=/res one:/two");
+    assert_eq!(args[6], "--css=/themes/dark.css");
+    assert_eq!(args[7], "--css=/two/print.css");
+    assert_eq!(args[8], "--embed-resources");
+    assert_eq!(args[9], "--metadata=title=A \"quoted\" title");
+    assert_eq!(
+        args[10],
         "--metadata=evil=$(touch pwned); `touch pwned`; & | > x"
     );
 
@@ -420,19 +114,19 @@ fn passes_an_exact_argument_array_and_streams_json_on_stdin() {
     assert_eq!(files_in(&out_dir), ["my file.html"]);
     assert!(!Path::new("pwned").exists());
     assert!(!out_dir.join("pwned").exists());
-    assert!(!tools.path().join("pwned").exists());
+    assert!(!tools.as_path().join("pwned").exists());
 }
 
 #[test]
 fn staged_export_leaves_the_target_untouched_before_publish() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("# 新内容 中文\n");
     let output = out.path().join("笔记 📄.html");
     fs::write(&output, "原始内容").unwrap();
 
-    let staged = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+    let staged = stage_export(&ready, &request(&doc, &output, ExportFormat::Html)).unwrap();
 
     assert_eq!(fs::read_to_string(&output).unwrap(), "原始内容");
     let names = files_in(out.path());
@@ -451,14 +145,14 @@ fn staged_export_leaves_the_target_untouched_before_publish() {
 
 #[test]
 fn successful_pandoc_without_an_output_does_not_publish_an_empty_file() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", "cat > /dev/null\nexit 0");
+    let fake = FakeRuntime::new("cat > /dev/null\nexit 0", TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("# untouched\n");
     let output = out.path().join("existing.html");
     fs::write(&output, "previous output").unwrap();
 
-    let error = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+    let error = stage_export(&ready, &request(&doc, &output, ExportFormat::Html))
         .expect_err("a missing Pandoc output must fail");
 
     assert!(matches!(error, ExportError::Io { .. }), "{error:?}");
@@ -468,15 +162,15 @@ fn successful_pandoc_without_an_output_does_not_publish_an_empty_file() {
 
 #[test]
 fn publish_new_refuses_an_existing_target_without_changing_it() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("replacement\n");
     let output = out.path().join("现有文档.html");
     let original = b"original bytes: \x00\xff";
     fs::write(&output, original).unwrap();
 
-    let staged = stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+    let staged = stage_export(&ready, &request(&doc, &output, ExportFormat::Html)).unwrap();
     let error = staged.publish_new().unwrap_err();
 
     assert!(
@@ -489,14 +183,14 @@ fn publish_new_refuses_an_existing_target_without_changing_it() {
 
 #[test]
 fn ordinary_publish_replaces_an_existing_target() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("replacement\n");
     let output = out.path().join("a.html");
     fs::write(&output, "previous output").unwrap();
 
-    stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+    stage_export(&ready, &request(&doc, &output, ExportFormat::Html))
         .unwrap()
         .publish()
         .unwrap();
@@ -507,13 +201,13 @@ fn ordinary_publish_replaces_an_existing_target() {
 
 #[test]
 fn publish_new_creates_a_missing_target() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("new output\n");
     let output = out.path().join("新文档.html");
 
-    stage_export(&info(&fake), &request(&doc, &output, ExportFormat::Html))
+    stage_export(&ready, &request(&doc, &output, ExportFormat::Html))
         .unwrap()
         .publish_new()
         .unwrap();
@@ -523,47 +217,11 @@ fn publish_new_creates_a_missing_target() {
 }
 
 #[test]
-fn pdf_passes_the_engine_and_other_formats_do_not() {
-    let tools = TempDir::new().unwrap();
-    let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
-    let doc = document("x\n");
-    let pdf_output = out.path().join("a.pdf");
-    let mut req = request(&doc, &pdf_output, ExportFormat::Pdf);
-    req.pdf_engine = Some(PdfEngine::Typst);
-    run_export(&info(&fake), &req).unwrap();
-    let args = fs::read_to_string(tools.path().join("args.txt")).unwrap();
-    assert!(args.lines().any(|line| line == "--to=pdf"));
-    assert!(args.lines().any(|line| line == "--pdf-engine=typst"));
-    assert!(pdf_output.is_file());
-
-    let docx_output = out.path().join("a.docx");
-    let mut req = request(&doc, &docx_output, ExportFormat::Docx);
-    req.pdf_engine = Some(PdfEngine::Typst);
-    run_export(&info(&fake), &req).unwrap();
-    let args = fs::read_to_string(tools.path().join("args.txt")).unwrap();
-    assert!(args.lines().any(|line| line == "--to=docx"));
-    assert!(!args.contains("--pdf-engine"));
-}
-
-#[test]
-fn pdf_without_an_engine_fails_before_spawning() {
-    let tools = TempDir::new().unwrap();
-    let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
-    let doc = document("x\n");
-    let output = out.path().join("a.pdf");
-    let result = run_export(&info(&fake), &request(&doc, &output, ExportFormat::Pdf));
-    assert!(matches!(result, Err(ExportError::NoPdfEngine)));
-    assert!(!tools.path().join("args.txt").exists());
-    assert!(files_in(out.path()).is_empty());
-}
-
-#[test]
 fn metadata_that_cannot_be_an_argument_is_rejected() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", RECORDER);
+    let fake = FakeRuntime::new(RECORDER, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     for key in ["", "a=b"] {
@@ -571,31 +229,36 @@ fn metadata_that_cannot_be_an_argument_is_rejected() {
         let mut req = request(&doc, &output, ExportFormat::Html);
         req.metadata = &metadata;
         assert!(matches!(
-            run_export(&info(&fake), &req),
+            run_export(&ready, &req),
             Err(ExportError::Io { .. })
         ));
     }
-    assert!(!tools.path().join("args.txt").exists());
+    assert!(!tools.as_path().join("args.txt").exists());
 }
 
 #[test]
 fn nonzero_exit_reports_status_and_stderr_and_leaves_no_files() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(
-        tools.path(),
-        "pandoc",
+    let fake = FakeRuntime::new(
         r#"out=""
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
 echo partial > "$out"
 echo "boom: bad thing" >&2
 exit 3"#,
-    );
+        TYPST_RECORDER,
+    )
+    .unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     fs::write(&output, "previous good output").unwrap();
-    match run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)) {
-        Err(ExportError::Failed { status, stderr }) => {
+    match run_export(&ready, &request(&doc, &output, ExportFormat::Html)) {
+        Err(ExportError::Failed {
+            tool,
+            status,
+            stderr,
+        }) => {
+            assert_eq!(tool, "pandoc");
             assert_eq!(status, Some(3));
             assert!(stderr.contains("boom: bad thing"), "{stderr}");
         }
@@ -607,16 +270,16 @@ exit 3"#,
 
 #[test]
 fn stderr_is_bounded_to_64_kib() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(
-        tools.path(),
-        "pandoc",
+    let fake = FakeRuntime::new(
         "head -c 300000 /dev/zero | tr '\\0' 'e' >&2\nexit 1",
-    );
+        TYPST_RECORDER,
+    )
+    .unwrap();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
-    match run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)) {
+    match run_export(&ready, &request(&doc, &output, ExportFormat::Html)) {
         Err(ExportError::Failed { stderr, .. }) => assert_eq!(stderr.len(), 64 * 1024),
         other => panic!("{other:?}"),
     }
@@ -640,9 +303,10 @@ fn assert_process_gone(tools: &Path) {
 
 #[test]
 fn timeout_kills_the_child_and_leaves_no_files() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", HANG);
+    let fake = FakeRuntime::new(HANG, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     let mut req = request(&doc, &output, ExportFormat::Html);
@@ -651,27 +315,28 @@ fn timeout_kills_the_child_and_leaves_no_files() {
     // the timeout; retry until the script has actually started once.
     let started = Instant::now();
     for _ in 0..10 {
-        let result = run_export(&info(&fake), &req);
+        let result = run_export(&ready, &req);
         assert!(matches!(result, Err(ExportError::Timeout)), "{result:?}");
-        if tools.path().join("pid").exists() {
+        if tools.as_path().join("pid").exists() {
             break;
         }
     }
     assert!(started.elapsed() < 30 * SECOND);
-    assert_process_gone(tools.path());
+    assert_process_gone(tools.as_path());
     assert!(files_in(out.path()).is_empty());
 }
 
 #[test]
 fn cancellation_kills_the_child_and_leaves_no_files() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", HANG);
+    let fake = FakeRuntime::new(HANG, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     let token = CancelToken::new();
     let remote = token.clone();
-    let pid_file = tools.path().join("pid");
+    let pid_file = tools.as_path().join("pid");
     let canceller = std::thread::spawn(move || {
         // Cancel once the script is running.
         let deadline = Instant::now() + 20 * SECOND;
@@ -683,12 +348,12 @@ fn cancellation_kills_the_child_and_leaves_no_files() {
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.cancel = Some(&token);
     let started = Instant::now();
-    let result = run_export(&info(&fake), &req);
+    let result = run_export(&ready, &req);
     canceller.join().unwrap();
     assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert!(started.elapsed() < 10 * SECOND);
     assert!(token.is_cancelled());
-    assert_process_gone(tools.path());
+    assert_process_gone(tools.as_path());
     assert!(files_in(out.path()).is_empty());
 }
 
@@ -713,21 +378,22 @@ fn pid_alive(pid_file: &Path) -> bool {
 
 #[test]
 fn timeout_kills_grandchildren_and_leaves_no_temp_file() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", SPAWNS_WRITER);
+    let fake = FakeRuntime::new(SPAWNS_WRITER, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.timeout = Duration::from_millis(1500);
     for _ in 0..10 {
-        let result = run_export(&info(&fake), &req);
+        let result = run_export(&ready, &req);
         assert!(matches!(result, Err(ExportError::Timeout)), "{result:?}");
-        if tools.path().join("gpid").exists() {
+        if tools.as_path().join("gpid").exists() {
             break;
         }
     }
-    let gpid = tools.path().join("gpid");
+    let gpid = tools.as_path().join("gpid");
     assert!(gpid.exists(), "the fake pandoc never started its writer");
     assert!(!pid_alive(&gpid), "the grandchild survived the timeout");
     // A surviving writer would recreate the temp file; give it time to.
@@ -737,14 +403,15 @@ fn timeout_kills_grandchildren_and_leaves_no_temp_file() {
 
 #[test]
 fn cancellation_kills_grandchildren() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", SPAWNS_WRITER);
+    let fake = FakeRuntime::new(SPAWNS_WRITER, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     let token = CancelToken::new();
     let remote = token.clone();
-    let gpid = tools.path().join("gpid");
+    let gpid = tools.as_path().join("gpid");
     let watched = gpid.clone();
     let canceller = std::thread::spawn(move || {
         let deadline = Instant::now() + 20 * SECOND;
@@ -755,7 +422,7 @@ fn cancellation_kills_grandchildren() {
     });
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.cancel = Some(&token);
-    let result = run_export(&info(&fake), &req);
+    let result = run_export(&ready, &req);
     canceller.join().unwrap();
     assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
     assert!(
@@ -767,27 +434,11 @@ fn cancellation_kills_grandchildren() {
 }
 
 #[test]
-fn tex_file_access_is_restricted_through_the_environment() {
-    let tools = TempDir::new().unwrap();
-    let out = TempDir::new().unwrap();
-    let body = format!(
-        "printf '%s %s' \"$openin_any\" \"$openout_any\" > \"$(dirname \"$0\")/env.txt\"\n{RECORDER}"
-    );
-    let fake = script(tools.path(), "pandoc", &body);
-    let doc = document("x\n");
-    let output = out.path().join("a.pdf");
-    run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
-    assert_eq!(
-        fs::read_to_string(tools.path().join("env.txt")).unwrap(),
-        "p p"
-    );
-}
-
-#[test]
 fn an_already_cancelled_token_prevents_the_spawn() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", HANG);
+    let fake = FakeRuntime::new(HANG, TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
     let doc = document("x\n");
     let output = out.path().join("a.html");
     let token = CancelToken::new();
@@ -795,10 +446,10 @@ fn an_already_cancelled_token_prevents_the_spawn() {
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.cancel = Some(&token);
     assert!(matches!(
-        run_export(&info(&fake), &req),
+        run_export(&ready, &req),
         Err(ExportError::Cancelled)
     ));
-    assert!(!tools.path().join("pid").exists());
+    assert!(!tools.as_path().join("pid").exists());
 }
 
 fn big_document() -> PandocDocument {
@@ -811,16 +462,16 @@ fn big_document() -> PandocDocument {
 
 #[test]
 fn a_five_megabyte_document_does_not_deadlock_a_slow_reader() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(
-        tools.path(),
-        "pandoc",
+    let fake = FakeRuntime::new(
         r#"out=""
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
 sleep 1
 cat > "$out""#,
-    );
+        TYPST_RECORDER,
+    )
+    .unwrap();
+    let ready = fake.ready().unwrap();
     let doc = big_document();
     let output = out.path().join("a.html");
     // A deadlock never finishes, so a generous budget still catches one
@@ -829,21 +480,21 @@ cat > "$out""#,
         timeout: 120 * SECOND,
         ..request(&doc, &output, ExportFormat::Html)
     };
-    run_export(&info(&fake), &request).unwrap();
+    run_export(&ready, &request).unwrap();
     assert_eq!(fs::read_to_string(&output).unwrap(), doc.to_json());
 }
 
 #[test]
 fn a_child_that_never_reads_a_large_document_still_times_out() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", HANG);
+    let fake = FakeRuntime::new(HANG, TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = big_document();
     let output = out.path().join("a.html");
     let mut req = request(&doc, &output, ExportFormat::Html);
     req.timeout = Duration::from_millis(400);
     assert!(matches!(
-        run_export(&info(&fake), &req),
+        run_export(&ready, &req),
         Err(ExportError::Timeout)
     ));
     assert!(files_in(out.path()).is_empty());
@@ -851,34 +502,19 @@ fn a_child_that_never_reads_a_large_document_still_times_out() {
 
 #[test]
 fn a_child_that_exits_without_reading_stdin_is_not_an_io_error() {
-    let tools = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
-    let fake = script(tools.path(), "pandoc", "echo nope >&2\nexit 2");
+    let fake = FakeRuntime::new("echo nope >&2\nexit 2", TYPST_RECORDER).unwrap();
+    let ready = fake.ready().unwrap();
     let doc = big_document();
     let output = out.path().join("a.html");
     assert!(matches!(
-        run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)),
+        run_export(&ready, &request(&doc, &output, ExportFormat::Html)),
         Err(ExportError::Failed {
             status: Some(2),
             ..
         })
     ));
 }
-
-#[test]
-fn a_missing_pandoc_is_reported_as_not_found() {
-    let out = TempDir::new().unwrap();
-    let doc = document("x\n");
-    let output = out.path().join("a.html");
-    let ghost = info(&out.path().join("no-such-pandoc"));
-    assert!(matches!(
-        run_export(&ghost, &request(&doc, &output, ExportFormat::Html)),
-        Err(ExportError::PandocNotFound)
-    ));
-    assert!(files_in(out.path()).is_empty());
-}
-
-// --- formats and engines ---------------------------------------------------
 
 #[test]
 fn formats_map_to_writers_and_extensions() {
@@ -911,55 +547,247 @@ fn formats_map_to_writers_and_extensions() {
     assert_eq!(ExportFormat::from_extension("exe"), None);
 }
 
-#[test]
-fn pdf_engine_detection_follows_the_preference_order() {
-    let dir = TempDir::new().unwrap();
-    let search = std::env::join_paths([dir.path()]).unwrap();
-    let detect = || PdfEngine::detect_with_fallback_dirs(&search, &[]);
-    assert_eq!(detect(), None);
-    script(dir.path(), "weasyprint", "exit 0");
-    assert_eq!(detect(), Some(PdfEngine::Weasyprint));
-    script(dir.path(), "xelatex", "exit 0");
-    assert_eq!(detect(), Some(PdfEngine::Xelatex));
-    script(dir.path(), "lualatex", "exit 0");
-    assert_eq!(detect(), Some(PdfEngine::Xelatex));
-    script(dir.path(), "typst", "exit 0");
-    assert_eq!(detect(), Some(PdfEngine::Typst));
-    assert_eq!(
-        PdfEngine::available_with_fallback_dirs(&search, &[]),
-        [
-            PdfEngine::Typst,
-            PdfEngine::Xelatex,
-            PdfEngine::Lualatex,
-            PdfEngine::Weasyprint,
-        ]
-    );
+// --- the bundled two-stage PDF pipeline -------------------------------------
 
-    let lua_dir = TempDir::new().unwrap();
-    let lua_search = std::env::join_paths([lua_dir.path()]).unwrap();
-    script(lua_dir.path(), "weasyprint", "exit 0");
-    script(lua_dir.path(), "lualatex", "exit 0");
-    assert_eq!(
-        PdfEngine::detect_with_fallback_dirs(&lua_search, &[]),
-        Some(PdfEngine::Lualatex)
-    );
-    assert_eq!(PdfEngine::Lualatex.executable_name(), "lualatex");
+fn lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
-fn pdf_engine_detection_uses_explicit_fallback_dirs() {
-    let path_dir = TempDir::new().unwrap();
-    let fallback_dir = TempDir::new().unwrap();
-    let search = std::env::join_paths([path_dir.path()]).unwrap();
-    let fallbacks = [fallback_dir.path().to_path_buf()];
-    let engine = script(fallback_dir.path(), "weasyprint", "exit 0");
+fn pdf_is_pandoc_to_typst_source_then_the_bundled_typst() {
+    let fake = FakeRuntime::recording().unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let staging = TempDir::new().unwrap();
+    let doc = document("# 标题 😀\n");
+    let output = out.path().join("文档 一.pdf");
+    let mut req = request(&doc, &output, ExportFormat::Pdf);
+    req.staging_root = Some(staging.path());
+    req.embed_resources = true;
+    let stylesheets = [PathBuf::from("/themes/dark.css")];
+    req.stylesheets = &stylesheets;
+    run_export(&ready, &req).unwrap();
+
+    let pandoc = lines(&tools.join("args.txt"));
+    let source = staging.path().join("pica-document.typ");
+    assert_eq!(pandoc[0], "--from=json");
+    assert_eq!(pandoc[1], "--to=typst");
+    assert_eq!(pandoc[2], format!("--output={}", source.display()));
     assert_eq!(
-        PdfEngine::detect_with_fallback_dirs(&search, &fallbacks),
-        Some(PdfEngine::Weasyprint)
+        pandoc[3],
+        format!("--data-dir={}", ready.root().join("pandoc-data").display())
     );
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(pandoc[4], "--standalone");
     assert_eq!(
-        PdfEngine::detect_with_fallback_dirs(&search, &fallbacks),
-        None
+        pandoc.len(),
+        5,
+        "html-only options never reach a PDF: {pandoc:?}"
     );
+    assert_eq!(fs::read_to_string(&source).unwrap(), doc.to_json());
+
+    let typst = lines(&tools.join("typst-args.txt"));
+    assert_eq!(typst[0], "compile");
+    assert_eq!(typst[1], "--format=pdf");
+    assert_eq!(typst[2], format!("--root={}", staging.path().display()));
+    assert_eq!(
+        typst[3],
+        format!("--font-path={}", ready.root().join("fonts").display())
+    );
+    assert_eq!(typst[4], "--ignore-system-fonts");
+    assert!(typst[5].starts_with("--package-path="));
+    assert!(typst[6].starts_with("--package-cache-path="));
+    assert_eq!(typst[7], source.display().to_string());
+    assert_eq!(typst.len(), 9);
+    assert!(typst[8].contains(".pica-") && typst[8].ends_with("文档 一.pdf"));
+    assert_ne!(Path::new(&typst[8]), output);
+
+    assert_eq!(fs::read(&output).unwrap(), b"%PDF-fake");
+    assert_eq!(files_in(out.path()), ["文档 一.pdf"]);
+}
+
+#[test]
+fn both_children_get_an_empty_private_environment() {
+    let fake = FakeRuntime::recording().unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)).unwrap();
+    let real_home = std::env::var_os("HOME").unwrap_or_default();
+
+    // The second tool overwrote env.txt; run Pandoc alone for its own.
+    let typst_env = lines(&tools.join("env.txt"));
+    let html = out.path().join("a.html");
+    run_export(&ready, &request(&doc, &html, ExportFormat::Html)).unwrap();
+    let pandoc_env = lines(&tools.join("env.txt"));
+
+    for (name, env, typst) in [("typst", typst_env, true), ("pandoc", pandoc_env, false)] {
+        let get = |key: &str| {
+            env.iter()
+                .find_map(|line| line.strip_prefix(&format!("{key}=")).map(str::to_owned))
+        };
+        let keys: Vec<&str> = env
+            .iter()
+            .filter_map(|line| line.split_once('=').map(|(key, _)| key))
+            .collect();
+        for key in &keys {
+            let allowed = [
+                "HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+                "PATH",
+                "LANG",
+                "TYPST_PACKAGE_PATH",
+                "TYPST_PACKAGE_CACHE_PATH",
+                "HTTPS_PROXY",
+                "HTTP_PROXY",
+                "ALL_PROXY",
+                // Added by `/usr/bin/env` and the shell themselves.
+                "PWD",
+                "SHLVL",
+                "_",
+                "OLDPWD",
+            ];
+            assert!(allowed.contains(key), "{name} inherited {key}");
+        }
+        let home = get("HOME").unwrap();
+        assert_ne!(home.as_bytes(), real_home.as_encoded_bytes(), "{name}");
+        assert!(home.contains(".pica-export-env-"), "{name}: {home}");
+        assert!(!Path::new(&home).starts_with(out.path()));
+        assert_eq!(
+            get("PATH").unwrap(),
+            ready.root().join("bin").display().to_string()
+        );
+        assert_eq!(get("TYPST_PACKAGE_PATH").is_some(), typst, "{name}");
+        assert_eq!(get("TYPST_PACKAGE_CACHE_PATH").is_some(), typst, "{name}");
+        assert_eq!(get("HTTPS_PROXY").is_some(), typst, "{name}");
+        if typst {
+            assert_eq!(get("HTTPS_PROXY").unwrap(), "http://127.0.0.1:9");
+            assert_eq!(get("ALL_PROXY").unwrap(), "http://127.0.0.1:9");
+            let packages = get("TYPST_PACKAGE_PATH").unwrap();
+            let cache = get("TYPST_PACKAGE_CACHE_PATH").unwrap();
+            assert_ne!(packages, cache);
+            assert!(packages.contains(".pica-export-env-"));
+        }
+    }
+    // Children run in a private empty directory, not next to the output.
+    let cwd = fs::read_to_string(tools.join("cwd.txt")).unwrap();
+    assert!(cwd.contains(".pica-export-env-"), "{cwd}");
+}
+
+#[test]
+fn a_failing_typst_reports_itself_and_leaves_the_target_alone() {
+    let fake = FakeRuntime::new(RECORDER, "echo 'error: file not found' >&2\nexit 1").unwrap();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    fs::write(&output, "previous").unwrap();
+    match run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)) {
+        Err(ExportError::Failed {
+            tool,
+            status,
+            stderr,
+        }) => {
+            assert_eq!(tool, "typst");
+            assert_eq!(status, Some(1));
+            assert!(stderr.contains("file not found"), "{stderr}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&output).unwrap(), "previous");
+    assert_eq!(files_in(out.path()), ["a.pdf"]);
+}
+
+#[test]
+fn a_failing_pandoc_stops_a_pdf_before_typst_starts() {
+    let fake = FakeRuntime::new("echo bad >&2\nexit 4", TYPST_RECORDER).unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    assert!(matches!(
+        run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)),
+        Err(ExportError::Failed {
+            tool: "pandoc",
+            status: Some(4),
+            ..
+        })
+    ));
+    assert!(!tools.join("typst-args.txt").exists());
+    assert!(files_in(out.path()).is_empty());
+}
+
+#[test]
+fn one_deadline_covers_both_pdf_stages() {
+    let fake = FakeRuntime::new(
+        "sleep 0.7\nout=\"\"\nfor a in \"$@\"; do case \"$a\" in --output=*) out=\"${a#--output=}\";; esac; done\ncat > \"$out\"",
+        "exec sleep 30",
+    ).unwrap();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    let mut req = request(&doc, &output, ExportFormat::Pdf);
+    req.timeout = Duration::from_millis(1500);
+    let started = Instant::now();
+    let result = run_export(&ready, &req);
+    assert!(matches!(result, Err(ExportError::Timeout)), "{result:?}");
+    assert!(started.elapsed() < 10 * SECOND, "typst got a fresh timeout");
+    assert!(files_in(out.path()).is_empty());
+}
+
+#[test]
+fn a_tool_that_vanished_after_verification_is_a_runtime_error() {
+    let fake = FakeRuntime::recording().unwrap();
+    let ready = fake.ready().unwrap();
+    fs::remove_file(fake.bin().join("pandoc")).unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.html");
+    assert!(matches!(
+        run_export(&ready, &request(&doc, &output, ExportFormat::Html)),
+        Err(ExportError::RuntimeUnavailable { .. })
+    ));
+    assert!(files_in(out.path()).is_empty());
+}
+
+#[test]
+fn a_typst_package_import_is_refused_before_typst_runs() {
+    let fake = FakeRuntime::new(
+        r#"out=""
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}";; esac; done
+cat > /dev/null
+printf '#import "@preview/cetz:0.3.0": canvas\n' > "$out""#,
+        TYPST_RECORDER,
+    )
+    .unwrap();
+    let tools = fake.bin();
+    let ready = fake.ready().unwrap();
+    let out = TempDir::new().unwrap();
+    let doc = document("x\n");
+    let output = out.path().join("a.pdf");
+    match run_export(&ready, &request(&doc, &output, ExportFormat::Pdf)) {
+        Err(ExportError::Failed { tool, stderr, .. }) => {
+            assert_eq!(tool, "typst");
+            assert!(stderr.contains("package"), "{stderr}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!tools.join("typst-args.txt").exists());
+    assert!(files_in(out.path()).is_empty());
 }

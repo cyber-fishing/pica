@@ -272,11 +272,13 @@ mod tests {
         mode: WriteMode,
         parts: &mut Parts,
     ) -> Result<Value, ToolError> {
+        let export = pica_export::BundledEnvironment::installed();
         let mut ctx = ToolContext {
             gate: DocGate {
                 workspace,
                 ledger: &mut parts.ledger,
                 cache: &mut parts.cache,
+                export: &export,
             },
             mode,
             client: "test",
