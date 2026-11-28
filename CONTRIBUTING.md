@@ -49,6 +49,7 @@
 ## 5. 测试与质量要求
 
 - 代码提交前必须保证 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 与相关 `cargo test --workspace` 全绿（在对应 crate 建立后启用）。
+- 会执行真实 `git push`（推送到本地裸仓库）的测试默认不跑，放在 `push-tests` feature 之后：`pica-git` 的 `workflow`、`publish`、`safety` 和 `pica-ui` 的 `git_panel`。原因是有些机器的安全监控会拦截或告警任何 `git push`。改动 `pica-git` 或 Git 面板时，请在允许推送的环境里运行 `scripts/check-git-push-tests.sh`。
 - 核心引擎（`pica-buffer` / `pica-markdown` / `pica-editor`）优先编写无头纯 Rust 单元测试与随机属性测试（Property Fuzzing）。
 - 绝不通过注释测试、降低断言或放宽黑盒回退来制造“通过”。
 
