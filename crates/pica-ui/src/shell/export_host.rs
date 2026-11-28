@@ -9,8 +9,8 @@ use pica_export::{PandocEnvironment, SystemEnvironment};
 use pica_workspace::WorkspacePath;
 
 use super::{PaneTab, WorkbenchView};
+use crate::action_registry::{self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID};
 use crate::export::{ExportEvent, ExportPanel, ExportTarget, TargetState, Unavailable};
-use crate::keymap::ExportDocument;
 
 /// How long quitting waits for an export's pandoc process to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -90,12 +90,13 @@ impl WorkbenchView {
         &mut self,
         pane: usize,
         tab: PaneTab,
+        surface: ActionSurface,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(tab, PaneTab::Document(_)) {
             self.activate_pane_tab(pane, tab, window, cx);
-            window.dispatch_action(Box::new(ExportDocument), cx);
+            self.dispatch_export(surface, window, cx);
         }
     }
 
@@ -103,7 +104,7 @@ impl WorkbenchView {
     /// unavailable state for PDF, settings and empty panes.
     pub(super) fn export_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_pane(pane, window, cx);
-        window.dispatch_action(Box::new(ExportDocument), cx);
+        self.dispatch_export(ActionSurface::Menu, window, cx);
     }
 
     /// Opens the exact Markdown file through the ordinary workspace document
@@ -117,9 +118,53 @@ impl WorkbenchView {
         match self.open_file(path, None, window, cx) {
             Ok(_) => {
                 self.note_opened(path);
-                window.dispatch_action(Box::new(ExportDocument), cx);
+                self.dispatch_export(ActionSurface::ContextMenu, window, cx);
             }
             Err(error) => self.report_cannot_open(path, &error, cx),
+        }
+    }
+
+    /// Resolves the exact tab for registry presentation without reading export
+    /// text. The revision describes the current target; starting export still
+    /// captures its own immutable snapshot.
+    pub(super) fn action_target_for_tab(
+        &self,
+        tab: Option<PaneTab>,
+        cx: &gpui::App,
+    ) -> ActionTarget {
+        let Some(open) = &self.open else {
+            return if self.settings_standalone {
+                ActionTarget::Settings
+            } else {
+                ActionTarget::NoDocument
+            };
+        };
+        match tab {
+            Some(PaneTab::Document(document)) => open
+                .model
+                .read(cx)
+                .document(document)
+                .map(|session| ActionTarget::OpenMarkdown {
+                    document,
+                    revision: session.revision(),
+                })
+                .unwrap_or(ActionTarget::NoDocument),
+            Some(PaneTab::Pdf(_)) => ActionTarget::Pdf,
+            Some(PaneTab::Settings) => ActionTarget::Settings,
+            None => ActionTarget::NoDocument,
+        }
+    }
+
+    fn dispatch_export(&self, surface: ActionSurface, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self
+            .open
+            .as_ref()
+            .and_then(|open| open.active().all_tabs.active());
+        let target = self.action_target_for_tab(tab, cx);
+        if let Some(action) =
+            action_registry::registry().resolve(EXPORT_DOCUMENT_ID, surface, &target)
+        {
+            action.execute(window, cx);
         }
     }
 

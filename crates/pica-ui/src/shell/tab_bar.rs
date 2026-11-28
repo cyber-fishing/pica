@@ -11,6 +11,7 @@ use super::tab_menu::tab_context_menu;
 use super::tabs::TabStrip;
 use super::widgets::dirty_dot;
 use super::{Open, PaneTab, WorkbenchView};
+use crate::action_registry::{self, ActionSurface, EXPORT_DOCUMENT_ID};
 use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
 use crate::sidebar::DraggedEntry;
 use crate::theme::Theme;
@@ -331,22 +332,30 @@ impl WorkbenchView {
             .map(|entry| (entry.tab, entry.name.clone()))
             .collect();
         let overflow_owner = cx.weak_entity();
+        let export_target = self.action_target_for_tab(active_tab, cx);
+        let overflow_export = action_registry::registry()
+            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &export_target)
+            .filter(|action| action.visible())
+            .map(|action| (action.icon(), action.title(), action.enabled()));
         let overflow = icon_button(
             ("tab-overflow", pane_index),
             Icon::Ellipsis,
             crate::i18n::tr("shell.tab_overflow"),
         )
         .dropdown_menu(move |_, _cx| {
-            let export_owner = overflow_owner.clone();
-            let mut menu = Menu::new().item_with_icon(
-                Icon::Export,
-                crate::i18n::tr("menu.export"),
-                move |window, cx| {
-                    let _ = export_owner.update(cx, |this, cx| {
-                        this.export_pane(pane_index, window, cx);
+            let mut menu = Menu::new();
+            if let Some((icon, title, enabled)) = &overflow_export {
+                if *enabled {
+                    let export_owner = overflow_owner.clone();
+                    menu = menu.item_with_icon(*icon, title.clone(), move |window, cx| {
+                        let _ = export_owner.update(cx, |this, cx| {
+                            this.export_pane(pane_index, window, cx);
+                        });
                     });
-                },
-            );
+                } else {
+                    menu = menu.disabled_item(title.clone());
+                }
+            }
             if !overflow_entries.is_empty() {
                 menu = menu.separator();
             }
@@ -366,18 +375,24 @@ impl WorkbenchView {
             }
             menu
         });
-        let export = active_tab
-            .filter(|tab| matches!(tab, PaneTab::Document(_)))
-            .map(|tab| {
+        let export = active_tab.and_then(|tab| {
+            let action = action_registry::registry().resolve(
+                EXPORT_DOCUMENT_ID,
+                ActionSurface::Toolbar,
+                &export_target,
+            )?;
+            action.visible().then(|| {
                 icon_button(
                     ("export-document", pane_index),
-                    Icon::Export,
-                    crate::i18n::tr("shell.export_current"),
+                    action.icon(),
+                    action.accessibility_name(),
                 )
+                .disabled(!action.enabled())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.export_pane_tab(pane_index, tab, window, cx);
+                    this.export_pane_tab(pane_index, tab, ActionSurface::Toolbar, window, cx);
                 }))
-            });
+            })
+        });
         let mut controls = div()
             .flex()
             .flex_row()
