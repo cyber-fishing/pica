@@ -85,7 +85,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 ## 设计提案（未验收）
 
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。
-- [Pica 插件系统技术设计](plugin-system.zh-CN.md) — **Proposed / 待验证**（#157）：版本化 WIT 协议、WebAssembly Component 运行时、单工作区事务与 capability 边界、快照与事件背压、主线程控制面和独立看门狗，以及逐调用性能归因、插件管理 UI 和故障注入验收。本文合入不代表插件 API 已冻结或功能已经实装。
+- [Pica 插件系统技术设计](plugin-system.zh-CN.md) — **Proposed / 待验证**（#157）：核心闭源、插件生态公开的 A→B→C→D 分层路线（声明式扩展包、Wasm 插件与 TS/JS SDK、声明式原生视图的块/面板渲染器、网络/进程与插件市场）及 Obsidian 生态证据；版本化 WIT 协议、WebAssembly Component 运行时、单工作区事务与 capability 边界、快照与事件背压、主线程控制面和独立看门狗，以及逐调用性能归因、插件管理 UI 和故障注入验收。本文合入不代表插件 API 已冻结或功能已经实装。
 
 ## 文档维护
 

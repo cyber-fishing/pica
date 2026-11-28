@@ -91,6 +91,7 @@
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
 | MCP 客户端配置入口与实时编辑标注 | 未实装 | #78 |
 | 多角色审批协议 | 未实装 | #79 |
+| 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
 
 ## 7. 平台、性能与发布
 
