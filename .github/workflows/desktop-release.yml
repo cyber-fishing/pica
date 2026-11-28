@@ -1,0 +1,141 @@
+name: Desktop release matrix
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxrandr-dev libwayland-dev pkg-config
+      - name: Test release metadata and archive tools
+        run: |
+          cargo test --locked -p pica-release
+          python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          bash scripts/test_linux_install.sh
+      - name: Build the Linux tar.gz
+        run: bash scripts/package-linux.sh
+      - name: Verify archive, relative runtime layout and CLI
+        run: |
+          (cd dist && sha256sum -c Pica-*-linux-*.tar.gz.sha256)
+          mkdir -p "$RUNNER_TEMP/pica-linux"
+          tar -xzf dist/Pica-*-linux-*.tar.gz -C "$RUNNER_TEMP/pica-linux"
+          root="$(find "$RUNNER_TEMP/pica-linux" -mindepth 1 -maxdepth 1 -type d)"
+          test -x "$root/bin/pica-desktop"
+          test -x "$root/bin/pica"
+          test -x "$root/share/pica/export-runtime/bin/pandoc"
+          test -f "$root/share/applications/pica.desktop"
+          "$root/bin/pica" --help >/dev/null
+          printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
+          "$root/bin/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
+          grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pica-linux-x86_64
+          path: |
+            dist/Pica-*-linux-*.tar.gz
+            dist/Pica-*-linux-*.tar.gz.sha256
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test release metadata and archive tools
+        run: |
+          cargo test --locked -p pica-release
+          python -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+      - name: Parse packaging scripts
+        run: |
+          $files = @("scripts/package-windows.ps1", "scripts/windows/Install-Pica.ps1", "scripts/windows/Uninstall-Pica.ps1")
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -ne 0) { throw ($errors | Out-String) }
+          }
+      - name: Build the Windows portable zip
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1
+      - name: Verify archive, CLI, icon and opt-in install/uninstall
+        run: |
+          $zip = Get-Item dist/Pica-*-windows-*.zip
+          $sidecar = Get-Content "$($zip.FullName).sha256"
+          $expected = ($sidecar -split '\s+')[0]
+          if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "SHA-256 mismatch" }
+          $smoke = Join-Path $RUNNER_TEMP "pica-windows"
+          Expand-Archive $zip.FullName -DestinationPath $smoke
+          $root = Join-Path $smoke $zip.BaseName
+          & "$root/pica.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "pica.exe --help failed" }
+          $sample = Join-Path $RUNNER_TEMP "pica-smoke.md"
+          $html = Join-Path $RUNNER_TEMP "pica-smoke.html"
+          [IO.File]::WriteAllText($sample, "# Release smoke`n`n你好，Pica。`n", [Text.UTF8Encoding]::new($false))
+          & "$root/pica.exe" export $sample --to html --output $html
+          if ($LASTEXITCODE -ne 0) { throw "packaged HTML export failed" }
+          if (-not (Select-String -Path $html -SimpleMatch "你好，Pica。" -Quiet)) { throw "exported content is missing" }
+          foreach ($file in @("pica-desktop.exe", "pica.exe", "pica.ico", "export-runtime/bin/pandoc.exe")) {
+            if (-not (Test-Path (Join-Path $root $file) -PathType Leaf)) { throw "missing $file" }
+          }
+          & "$root/Install-Pica.ps1"
+          $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Pica.lnk"
+          if (-not (Test-Path $shortcut)) { throw "Start Menu shortcut was not created" }
+          if (-not (Test-Path "HKCU:\Software\Classes\.md\OpenWithProgids")) { throw "Open With entry was not created" }
+          & "$root/Uninstall-Pica.ps1"
+          if (Test-Path $shortcut) { throw "Start Menu shortcut was not removed" }
+          if (Test-Path "HKCU:\Software\Classes\Pica.Markdown") { throw "owned ProgID was not removed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pica-windows-x86_64
+          path: |
+            dist/Pica-*-windows-*.zip
+            dist/Pica-*-windows-*.zip.sha256
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test release metadata and archive tools
+        run: |
+          cargo test --locked -p pica-release
+          python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+      - name: Build the macOS DMG
+        run: bash scripts/package-macos.sh
+      - name: Verify checksum and signed application bundle
+        run: |
+          (cd dist && shasum -a 256 -c Pica-*.dmg.sha256)
+          mkdir -p "$RUNNER_TEMP/pica-mount"
+          image="$(find dist -name 'Pica-*.dmg' -maxdepth 1 -print -quit)"
+          hdiutil attach "$image" -mountpoint "$RUNNER_TEMP/pica-mount" -nobrowse -readonly
+          trap 'hdiutil detach "$RUNNER_TEMP/pica-mount"' EXIT
+          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica-desktop"
+          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica"
+          test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"
+          codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
+          "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" --help >/dev/null
+          printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
+          "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
+          grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+        with:
+          name: pica-macos-x86_64
+          path: |
+            dist/Pica-*.dmg
+            dist/Pica-*.dmg.sha256
+          if-no-files-found: error
