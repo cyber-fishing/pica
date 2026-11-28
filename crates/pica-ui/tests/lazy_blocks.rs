@@ -128,3 +128,38 @@ fn a_huge_list_shapes_only_the_leaves_near_the_view(cx: &mut TestAppContext) {
         assert!((y - y_again).abs() < 0.5, "settled: {y} then {y_again}");
     }
 }
+
+#[gpui::test]
+fn vertical_motion_in_a_huge_list_shapes_only_the_caret_groups(cx: &mut TestAppContext) {
+    let source = document("\n");
+    let (_dir, editor, cx) = open(cx, &source);
+    let line_start = |item: usize| -> usize {
+        source
+            .split_inclusive('\n')
+            .take(item)
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let from = 3_000;
+    go_to(&editor, cx, line_start(from));
+    for step in 1..=20 {
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let stats = editor.read_with(cx, |editor, _| editor.stats());
+        assert!(
+            stats.shaped_leaves <= 5 * 64,
+            "step {step} shaped {} of {ITEMS} leaves",
+            stats.shaped_leaves
+        );
+    }
+    let head = editor
+        .read_with(cx, |editor, cx| editor.selections(cx))
+        .primary()
+        .head;
+    let item = from + 20;
+    assert!(
+        (line_start(item)..line_start(item + 1)).contains(&head.get()),
+        "the caret is in item {item}, at {}",
+        head.get()
+    );
+}

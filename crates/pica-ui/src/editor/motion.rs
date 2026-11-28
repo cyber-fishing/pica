@@ -6,7 +6,7 @@ use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
 use pica_editor::{Direction, DisplayMap, caret_step};
 
 use super::EditorView;
-use crate::canvas::{caret_rect, line_of_caret, offset_on_line, visual_lines};
+use crate::canvas::{Focus, caret_rect, line_of_caret, offset_on_line, visual_lines};
 
 /// Where a motion key moves the caret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +249,7 @@ impl EditorView {
             let block = pane.heights().block_at_offset(from)?;
             (block, pane.heights().block_count(), document.text().end())
         };
-        let (origin, layout) = self.block_layout(block, window, cx)?;
+        let (origin, layout) = self.block_layout((block, Focus::At(from)), window, cx)?;
         let lines = visual_lines(&layout);
         let caret = caret_rect(&layout, origin, from, 1.0)?;
         let x = goal.unwrap_or(caret.x);
@@ -277,7 +277,8 @@ impl EditorView {
             } else {
                 return Some((end, x));
             };
-            let (next_origin, next_layout) = self.block_layout(next, window, cx)?;
+            let focus = if up { Focus::End } else { Focus::Start };
+            let (next_origin, next_layout) = self.block_layout((next, focus), window, cx)?;
             let next_lines = visual_lines(&next_layout);
             let line = if up {
                 next_lines.last()

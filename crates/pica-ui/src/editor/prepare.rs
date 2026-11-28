@@ -14,9 +14,10 @@ use pica_markdown::SyntaxTree;
 
 use super::{EditorView, LayoutSignature, estimator_of};
 use crate::canvas::{
-    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, LayoutKey,
-    LazyHeights, LazySource, Mode, PlacedBlock, PreparedFrame, Rect, Request, ScrollbarGeometry,
-    Viewing, caret_rect, clamp_anchor, compute, layout_block, layout_cached, scroll_by,
+    BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, Focus,
+    LayoutKey, LazyHeights, LazySource, Mode, PlacedBlock, PreparedFrame, Rect, Request,
+    ScrollbarGeometry, Viewing, caret_rect, clamp_anchor, compute, layout_block, layout_cached,
+    scroll_by,
 };
 use crate::editor::DirtyFlags;
 use crate::highlight::code_body_range;
@@ -244,10 +245,10 @@ impl EditorView {
 
     /// The layout of top-level block `index` at the width of the last frame,
     /// from the cache or shaped now; vertical caret motion needs blocks that
-    /// are not on screen.
+    /// are not on screen. A huge block is shaped around `focus` only.
     pub(crate) fn block_layout(
         &mut self,
-        index: usize,
+        (index, focus): (usize, Focus),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(BufferOffset, Arc<BlockLayout>)> {
@@ -305,7 +306,7 @@ impl EditorView {
             (&mut self.cache, &mut self.lazy),
             &source,
             (index, last),
-            &Viewing::Eager,
+            &Viewing::Around(focus),
         )
         .map(|(origin, layout, _)| (origin, layout))
     }
@@ -395,13 +396,19 @@ impl EditorView {
         self.highlighting.advance_revision(revision);
         let current_policy = self.map.as_ref().map(DisplayMap::policy);
         if current_policy != Some(policy) {
-            let cached = self
-                .inactive_cache
-                .take()
-                .and_then(|(cached_policy, cache)| (cached_policy == policy).then_some(cache));
+            // The remembered heights belong to the layouts: they swap together.
+            let inactive_lazy = self.inactive_lazy.take();
+            let (cached, cached_lazy) = match self.inactive_cache.take() {
+                Some((cached_policy, cache)) if cached_policy == policy => {
+                    (Some(cache), inactive_lazy)
+                }
+                _ => (None, None),
+            };
             let previous_cache = std::mem::replace(&mut self.cache, cached.unwrap_or_default());
+            let previous_lazy = std::mem::replace(&mut self.lazy, cached_lazy.unwrap_or_default());
             if let Some(current_policy) = current_policy {
                 self.inactive_cache = Some((current_policy, previous_cache));
+                self.inactive_lazy = Some(previous_lazy);
             }
         }
         let current = self.map.take().map(|map| super::DisplayMapSnapshot {
@@ -768,6 +775,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         media: Vec::new(),
         mermaid: Vec::new(),
         highlight: None,
+        windowed: false,
     }
 }
 

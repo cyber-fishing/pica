@@ -10,117 +10,34 @@
 //!
 //! Laying out a group alone is exact: the group is laid out together with the
 //! leaf after it (which supplies the gap and the container continuation) and
-//! then moved to where the whole block puts it.
+//! then moved to where the whole block puts it. Callout cards are cut at the
+//! group's edges (see [`Part`]).
+//!
+//! An edit gives the block a new key and may change its number of leaves; the
+//! measured extents are carried over to the new groups ([`Measured::carry`]),
+//! so only what the edit touched is estimated again.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope};
 use pica_editor::{BlockPresentation, DisplayMap, Leaf, LeafKind, present_block_selected};
 
-use crate::canvas::build::{BuildContext, layout_block};
 use std::sync::Arc;
 
+use crate::canvas::build::{BuildContext, layout_part};
 use crate::canvas::cache::{BlockLayoutCache, LayoutKey};
+use crate::canvas::decor::Part;
 use crate::canvas::layout::{BlockLayout, LeafLayout};
-use crate::canvas::lazy_plan::{self, GROUP_LEAVES};
+use crate::canvas::lazy_heights::{BlockState, group_for};
+use crate::canvas::lazy_plan::{self, GROUP_LEAVES, Measured};
+
+pub use crate::canvas::lazy_heights::{Focus, LazyHeights, Viewing};
 use crate::canvas::style::Mode;
 use crate::canvas::textmap::{BlockOffset, LeafText};
 
 /// Blocks at least this long (in bytes) are laid out by window.
 pub const LAZY_MIN_BYTES: usize = 64 * 1024;
-
-/// What a block layout is for.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Viewing {
-    /// Every leaf is shaped (caret motion needs the whole block).
-    Eager,
-    /// Only what shows in this block-local vertical range is shaped.
-    Window(Range<f32>),
-}
-
-/// What is remembered about a windowed block between layouts.
-struct BlockState {
-    /// The extent of every group: measured where it was shaped, estimated
-    /// elsewhere.
-    extents: Vec<f32>,
-    /// The buffer offset where every group starts.
-    starts: Vec<BufferOffset>,
-    /// The groups the last layout shaped.
-    shaped: BTreeSet<usize>,
-    used_in: u64,
-}
-
-/// The measured extents of windowed blocks, keyed like the layout cache.
-#[derive(Default)]
-pub struct LazyHeights {
-    states: HashMap<LayoutKey, BlockState>,
-    /// The extents last measured for each top-level block index, with the
-    /// frame that used them. An edit gives the block a new key; its groups
-    /// keep their measured extents, so typing in a huge block does not move
-    /// what is on screen.
-    by_block: HashMap<usize, (Vec<f32>, u64)>,
-    frame: u64,
-}
-
-impl LazyHeights {
-    /// Starts a frame; blocks looked up until [`LazyHeights::end_frame`]
-    /// count as used by it.
-    pub fn begin_frame(&mut self) {
-        self.frame += 1;
-    }
-
-    /// Forgets the blocks the last frame did not use.
-    pub fn end_frame(&mut self) {
-        let frame = self.frame;
-        self.states.retain(|_, state| state.used_in == frame);
-        self.by_block.retain(|_, (_, used_in)| *used_in == frame);
-    }
-
-    /// Whether `key` is tracked: laid out by window, or known to be too small
-    /// to window.
-    #[must_use]
-    pub fn is_tracked(&self, key: &LayoutKey) -> bool {
-        !self.states.is_empty() && self.states.contains_key(key)
-    }
-
-    /// Records that `key` was laid out in full although it is large, so a
-    /// view of it never asks for another layout.
-    fn mark_whole(&mut self, key: LayoutKey) {
-        let used_in = self.frame;
-        self.states.insert(
-            key,
-            BlockState {
-                extents: Vec::new(),
-                starts: Vec::new(),
-                shaped: BTreeSet::new(),
-                used_in,
-            },
-        );
-    }
-
-    /// Forgets `key`, which is laid out eagerly from now on.
-    pub fn forget(&mut self, key: &LayoutKey) {
-        self.states.remove(key);
-    }
-
-    /// Whether the layout remembered for `key` has shaped everything `view`
-    /// and the revealed ranges need.
-    #[must_use]
-    pub fn covers(
-        &mut self,
-        key: &LayoutKey,
-        view: &Range<f32>,
-        reveal: &[Range<BufferOffset>],
-    ) -> bool {
-        let frame = self.frame;
-        let Some(state) = self.states.get_mut(key) else {
-            return false;
-        };
-        state.used_in = frame;
-        lazy_plan::needed(&state.extents, &state.starts, view, reveal).is_subset(&state.shaped)
-    }
-}
 
 /// What windowed layout reads besides the build context.
 pub struct LazySource<'a> {
@@ -144,13 +61,27 @@ pub struct LazySource<'a> {
 pub struct Windowed {
     /// The layout; leaves outside the window are unshaped placeholders.
     pub layout: BlockLayout,
-    /// The change of height of the groups wholly above the view top since the
+    /// The change of height of the content above the view top since the
     /// previous layout of the block; zero for its first one.
     pub drift: f32,
 }
 
-/// Lays out the block for `view`. `None` when the block has too few leaves to
-/// be worth windowing; lay it out eagerly then.
+/// What a windowed layout is made for.
+enum Need<'a> {
+    View(&'a Range<f32>),
+    Around(&'a Focus),
+}
+
+/// A layout with what it measured.
+struct Shaped {
+    layout: BlockLayout,
+    measured: Measured,
+    shaped: BTreeSet<usize>,
+    drift: f32,
+}
+
+/// Lays out the block for `view` and remembers what it measured. `None` when
+/// the block has too few leaves to be worth windowing; lay it out whole then.
 #[must_use]
 pub fn layout_windowed(
     source: &LazySource<'_>,
@@ -158,18 +89,42 @@ pub fn layout_windowed(
     key: LayoutKey,
     view: &Range<f32>,
 ) -> Option<Windowed> {
-    let theme = source.build.theme;
+    let previous = heights.previous(&key, source.index).cloned();
+    let Shaped {
+        layout,
+        measured,
+        shaped,
+        drift,
+    } = shape(source, previous.as_ref(), &Need::View(view))?;
     let frame = heights.frame;
-    let previous: Option<Vec<f32>> = heights
-        .states
-        .remove(&key)
-        .map(|state| state.extents)
-        .or_else(|| {
-            heights
-                .by_block
-                .remove(&source.index)
-                .map(|(extents, _)| extents)
-        });
+    heights
+        .by_block
+        .insert(source.index, (measured.clone(), frame));
+    heights.states.insert(
+        key,
+        BlockState {
+            measured,
+            shaped,
+            used_in: frame,
+        },
+    );
+    Some(Windowed { layout, drift })
+}
+
+/// Lays out the block around `focus` without remembering anything.
+#[must_use]
+fn layout_around(
+    source: &LazySource<'_>,
+    heights: &LazyHeights,
+    key: &LayoutKey,
+    focus: &Focus,
+) -> Option<BlockLayout> {
+    let previous = heights.previous(key, source.index);
+    shape(source, previous, &Need::Around(focus)).map(|shaped| shaped.layout)
+}
+
+fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) -> Option<Shaped> {
+    let theme = source.build.theme;
     let mut skeleton_info = None;
     let mut wanted = BTreeSet::new();
     let presentation = present_block_selected(
@@ -179,30 +134,38 @@ pub fn layout_windowed(
         source.index,
         &mut |leaves: &[Leaf]| {
             let estimate = Estimate::of(source, leaves);
-            let extents = match &previous {
-                Some(known) if known.len() == estimate.group_extents.len() => known.clone(),
-                _ => estimate.group_extents.clone(),
-            };
             let starts = starts_of(leaves);
+            let carried =
+                previous.map(|old| old.carry(&starts, leaves.len(), &estimate.group_extents));
+            let extents = carried
+                .as_ref()
+                .map_or_else(|| estimate.group_extents.clone(), |c| c.extents.clone());
             wanted = if leaves.len() <= 2 * GROUP_LEAVES {
                 (0..extents.len()).collect()
             } else {
-                lazy_plan::needed(&extents, &starts, view, source.reveal)
+                match need {
+                    Need::View(view) => lazy_plan::needed(&extents, &starts, view, source.reveal),
+                    Need::Around(focus) => lazy_plan::needed_around(
+                        group_for(focus, &starts),
+                        &starts,
+                        extents.len(),
+                        source.reveal,
+                    ),
+                }
             };
             let ranges = wanted
                 .iter()
                 .map(|group| lazy_plan::group_leaves(*group, leaves.len()))
                 .collect();
-            skeleton_info = Some((estimate, extents, starts));
+            skeleton_info = Some((estimate, extents, starts, carried));
             ranges
         },
     )?;
-    let (estimate, mut extents, starts) = skeleton_info?;
+    let (estimate, mut extents, starts, carried) = skeleton_info?;
     let BlockPresentation { range, leaves } = presentation;
     if leaves.len() <= 2 * GROUP_LEAVES {
         return None;
     }
-    let old_extents = extents.clone();
     let live = source.build.mode == Mode::Live;
     let mut shaped: Vec<(usize, Vec<LeafLayout>)> = Vec::new();
     let mut deps = Deps::default();
@@ -217,15 +180,17 @@ pub fn layout_windowed(
             range: range.clone(),
             leaves: slice,
         };
-        let mut laid = layout_block(
+        let before = span.start.checked_sub(1).and_then(|at| leaves.get(at));
+        let own = span.len();
+        let mut laid = layout_part(
             source.build,
             source.text,
             source.origin,
             &presentation,
             source.at_document_end && last_group,
             None,
+            Part { before, own },
         );
-        let own = span.len();
         let extent = match laid.leaves.get(own) {
             Some(next) => next.top,
             None => laid
@@ -277,35 +242,36 @@ pub fn layout_windowed(
     } else {
         0.0
     };
-    let drift = match &previous {
-        Some(known) if known.len() == extents.len() => {
-            lazy_plan::drift(&old_extents, &extents, view.start)
+    let total = tops.last().copied().unwrap_or(0.0);
+    let drift = match (previous, &carried, need) {
+        (Some(old), Some(carried), Need::View(view)) => {
+            lazy_plan::drift(old, carried, view.start, total, |leaf| {
+                placed.get(leaf).map(|leaf| leaf.top)
+            })
         }
         _ => 0.0,
     };
     let len = BufferOffset::range_len(&range);
     let layout = BlockLayout {
-        height: tops.last().copied().unwrap_or(0.0) + spacing,
+        height: total + spacing,
         leaves: placed,
         range: BlockOffset::ZERO..BlockOffset::relative(source.origin, source.origin + len),
         math: deps.math,
         media: deps.media,
         mermaid: deps.mermaid,
         highlight: None,
+        windowed: true,
     };
-    heights
-        .by_block
-        .insert(source.index, (extents.clone(), frame));
-    heights.states.insert(
-        key,
-        BlockState {
+    Some(Shaped {
+        layout,
+        measured: Measured {
             extents,
             starts,
-            shaped: wanted,
-            used_in: frame,
+            leaves: leaves.len(),
         },
-    );
-    Some(Windowed { layout, drift })
+        shaped: wanted,
+        drift,
+    })
 }
 
 /// The dependency lists collected from the groups, in order.
@@ -424,7 +390,7 @@ pub struct Request<'a> {
     pub source: LazySource<'a>,
     /// The cache key.
     pub key: LayoutKey,
-    /// Whole block, or the part in view.
+    /// The part of the block in view, or the place caret motion needs.
     pub viewing: &'a Viewing,
     /// Whether a cached layout still matches what the layout depends on
     /// besides the view (revealed formulas, scale).
@@ -437,8 +403,9 @@ pub struct Request<'a> {
 /// missing, stale or lacks part of what the view needs, together with the
 /// drift of the content above the view top (zero unless windowed).
 ///
-/// A block shorter than [`LAZY_MIN_BYTES`], and every block viewed
-/// [`Viewing::Eager`], is laid out whole.
+/// A block shorter than [`LAZY_MIN_BYTES`] is laid out whole, and a whole
+/// layout is the only one that is current for it: a windowed one (left in a
+/// cache that was set aside, say) is stale.
 pub fn layout_cached(
     cache: &mut BlockLayoutCache<BlockLayout>,
     heights: &mut LazyHeights,
@@ -457,33 +424,50 @@ pub fn layout_cached(
             .syntax
             .top_level_block(source.index)
             .is_some_and(|block| BufferOffset::range_len(&block.range()) >= LAZY_MIN_BYTES);
-    let view = match viewing {
-        Viewing::Window(view) if large => view,
-        _ => {
-            let stale = heights.is_tracked(&key);
-            if stale {
-                heights.forget(&key);
-            }
-            let layout =
-                cache.get_or_insert_checked(key, |layout| !stale && is_current(layout), eager);
-            return (layout, 0.0);
+    if !large {
+        let stale = heights.is_tracked(&key);
+        if stale {
+            heights.forget(&key);
         }
+        let layout = cache.get_or_insert_checked(
+            key,
+            |layout| !stale && !layout.windowed && is_current(layout),
+            eager,
+        );
+        return (layout, 0.0);
+    }
+    let focus = match viewing {
+        Viewing::Window(view) => {
+            let covered = heights.covers(source.index, &key, view, source.reveal);
+            let mut drift = 0.0;
+            let layout = cache.get_or_insert_checked(
+                key.clone(),
+                |layout| covered && is_current(layout),
+                || match layout_windowed(&source, heights, key.clone(), view) {
+                    Some(windowed) => {
+                        drift = windowed.drift;
+                        windowed.layout
+                    }
+                    None => {
+                        heights.mark_whole(key.clone());
+                        eager()
+                    }
+                },
+            );
+            return (layout, drift);
+        }
+        Viewing::Around(focus) => focus,
     };
-    let covered = heights.covers(&key, view, source.reveal);
-    let mut drift = 0.0;
-    let layout = cache.get_or_insert_checked(
-        key.clone(),
-        |layout| covered && is_current(layout),
-        || match layout_windowed(&source, heights, key.clone(), view) {
-            Some(windowed) => {
-                drift = windowed.drift;
-                windowed.layout
-            }
-            None => {
-                heights.mark_whole(key.clone());
-                eager()
-            }
-        },
-    );
-    (layout, drift)
+    if heights.covers_around(source.index, &key, focus, source.reveal)
+        && let Some(layout) = cache.get_checked(&key, is_current)
+    {
+        return (layout, 0.0);
+    }
+    if let Some(layout) = layout_around(&source, heights, &key, focus) {
+        return (Arc::new(layout), 0.0);
+    }
+    heights.mark_whole(key.clone());
+    let layout =
+        cache.get_or_insert_checked(key, |layout| !layout.windowed && is_current(layout), eager);
+    (layout, 0.0)
 }

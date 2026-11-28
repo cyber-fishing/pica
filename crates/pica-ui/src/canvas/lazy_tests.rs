@@ -21,6 +21,8 @@ use crate::media::{MediaContext, MediaStore, PlayerStore, backend_of};
 use crate::mermaid::{MermaidContext, MermaidStore};
 use crate::theme::Theme;
 
+mod edits;
+
 const ITEMS: usize = 900;
 const WIDTH: f32 = 420.0;
 

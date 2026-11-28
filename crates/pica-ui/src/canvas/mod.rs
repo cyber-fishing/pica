@@ -13,6 +13,7 @@ mod grid_paint;
 mod hit_test;
 mod layout;
 mod lazy;
+mod lazy_heights;
 mod lazy_plan;
 #[cfg(test)]
 mod lazy_tests;
@@ -44,5 +45,5 @@ pub(crate) use hit_test::{
     caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
 };
 pub(crate) use layout::{MathDep, MediaDep, MermaidDep};
-pub(crate) use lazy::{LazySource, Request, Viewing, layout_cached};
+pub(crate) use lazy::{Focus, LazySource, Request, Viewing, layout_cached};
 pub(crate) use textmap::LeafText;

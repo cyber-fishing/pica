@@ -128,6 +128,8 @@ pub struct EditorView {
     map_reveal: Vec<std::ops::Range<BufferOffset>>,
     inactive_map: Option<DisplayMapSnapshot>,
     inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
+    /// The measured extents that go with `inactive_cache`.
+    inactive_lazy: Option<crate::canvas::LazyHeights>,
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     /// Measured extents of the huge blocks the cache holds windowed layouts of.
     pub(crate) lazy: crate::canvas::LazyHeights,
@@ -288,6 +290,7 @@ impl EditorView {
             map_reveal: Vec::new(),
             inactive_map: None,
             inactive_cache: None,
+            inactive_lazy: None,
             hold_media_for_test: false,
             hold_math_for_test: false,
             hold_mermaid_for_test: false,
