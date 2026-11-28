@@ -266,6 +266,14 @@ impl TextInput {
         }
     }
 
+    /// Whether an input-method composition is in progress (the text holds
+    /// uncommitted marked text).
+    pub fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.state.update(cx, |state, cx| {
+            state.marked_text_range(window, cx).is_some()
+        })
+    }
+
     /// Moves keyboard focus into the field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let handle = self.state.focus_handle(cx);

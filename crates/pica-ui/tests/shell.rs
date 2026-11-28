@@ -964,6 +964,8 @@ fn find_next_and_previous_move_the_selection(cx: &mut TestAppContext) {
     let query = bar.read_with(cx, |b, _| b.query_field().clone());
     cx.update(|window, cx| query.update(cx, |f, cx| f.set_text("foo".to_owned(), window, cx)));
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
     assert_eq!(selection_of(&fx, cx), 0..3);
     assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)), (3, Some(1)));
     bar.update(cx, |b, cx| b.next(cx));
@@ -990,11 +992,15 @@ fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppCont
         replacement.update(cx, |f, cx| f.set_text("quux".to_owned(), window, cx))
     });
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
 
     bar.update(cx, |b, cx| b.replace(cx));
     assert_eq!(text(&fx, cx, doc), "quux bar foo baz foo\n");
+    cx.run_until_parked();
 
     bar.update(cx, |b, cx| b.replace_all(cx));
+    cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), "quux bar quux baz quux\n");
     assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)).0, 0);
 

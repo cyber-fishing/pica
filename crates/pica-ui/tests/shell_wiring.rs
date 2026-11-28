@@ -262,6 +262,8 @@ fn find_next_and_replace_scroll_to_the_match(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
     assert!(caret_on_screen(&fx, cx));
     // Back to the top, then `next` brings the match into view again.
     editor(&fx, cx).update(cx, |editor, cx| {
@@ -476,6 +478,8 @@ fn the_find_bar_answers_typed_keys_through_the_library_input(cx: &mut TestAppCon
         .expect("find bar");
     // Typed into the focused field: each match of `周记 🙂` is found.
     cx.simulate_input("周记 🙂");
+    cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
     cx.run_until_parked();
     assert_eq!(find.read_with(cx, |find, cx| find.counts(cx)), (3, Some(1)));
     cx.simulate_keystrokes("enter");

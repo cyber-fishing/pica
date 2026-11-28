@@ -359,3 +359,63 @@ fn replace_all_on_one_long_line_is_linear() {
     assert_eq!(transaction.edits.len(), 100_000);
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+#[test]
+fn a_background_job_keeps_the_old_matches_until_published() {
+    let mut state = search_state("cat dog\n", "cat", opts(false, false, false));
+    let old = state.matches().to_vec();
+    let job = state.begin_query("dog", opts(false, false, false)).unwrap();
+    assert_eq!(state.matches(), old, "old matches stay while searching");
+    assert_eq!(state.searched_revision(), None, "and are not current");
+
+    let rope = Rope::from("cat dog\n");
+    let fresh = job.scan(&rope, || false).unwrap();
+    state.publish(fresh, Revision::new(5));
+    assert_eq!(state.searched_revision(), Some(Revision::new(5)));
+    assert_eq!(
+        state.matches(),
+        [BufferOffset::new(4)..BufferOffset::new(7)]
+    );
+}
+
+#[test]
+fn a_cancelled_scan_publishes_nothing() {
+    let mut state = FindState::new();
+    let job = state.begin_query("猫", opts(false, false, false)).unwrap();
+    let rope = Rope::from("猫\r\n🐈 猫\n");
+    assert_eq!(job.scan(&rope, || true), None);
+    assert_eq!(job.scan(&rope, || false).unwrap().len(), 2);
+}
+
+#[test]
+fn a_failed_begin_keeps_the_previous_query_and_matches() {
+    let mut state = search_state("cat\n", "cat", opts(false, false, false));
+    let error = state
+        .begin_query("(", opts(false, false, true))
+        .unwrap_err();
+    assert!(matches!(error, FindError::InvalidPattern(_)));
+    assert_eq!(state.query(), "cat");
+    assert_eq!(state.matches().len(), 1);
+    assert_eq!(state.searched_revision(), Some(Revision::new(0)));
+}
+
+#[test]
+fn an_empty_query_clears_at_once() {
+    let mut state = search_state("cat\n", "cat", opts(false, false, false));
+    let job = state.begin_query("", opts(false, false, false)).unwrap();
+    assert!(state.matches().is_empty());
+    assert_eq!(job.scan(&Rope::from("cat\n"), || false), Some(Vec::new()));
+}
+
+#[test]
+fn stale_matches_are_never_replaced_after_a_slow_publish() {
+    let text = Rope::from("cat cat\n");
+    let mut state = FindState::new();
+    let job = state.begin_query("cat", opts(false, false, false)).unwrap();
+    let matches = job.scan(&text, || false).unwrap();
+    // The document changed before the result was installed.
+    let edited = insert_at(&text, 0, "xx");
+    state.publish(matches, Revision::new(1));
+    assert!(state.replace_all(&edited, "dog").is_none());
+    assert!(state.replace_active(&edited, "dog").is_none());
+}

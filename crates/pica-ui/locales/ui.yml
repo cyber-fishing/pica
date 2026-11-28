@@ -373,6 +373,9 @@ find:
   found:
     en: "%{total} found"
     zh-CN: "找到 %{total} 个"
+  searching:
+    en: "Searching…"
+    zh-CN: "正在搜索…"
   replace:
     en: "Replace"
     zh-CN: "替换"

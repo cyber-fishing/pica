@@ -3,6 +3,10 @@
 //! This searches the text exactly as stored; it never parses Markdown. The
 //! search runs row by row, so the document is never copied into one `String`
 //! and a match never spans a line break in this version.
+//!
+//! Long documents are searched off the UI thread: [`FindState::begin_query`]
+//! hands out a [`FindJob`] that scans an immutable [`Rope`] snapshot, and
+//! [`FindState::publish`] installs its result for the revision it ran on.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -72,6 +76,46 @@ fn compile(query: &str, options: FindOptions) -> Result<Regex, FindError> {
     Regex::new(&source).map_err(|error| FindError::InvalidPattern(error.to_string()))
 }
 
+/// A compiled query that scans a text snapshot, safe to run on any thread.
+#[derive(Clone, Debug)]
+pub struct FindJob {
+    pattern: Option<Regex>,
+}
+
+impl FindJob {
+    /// Returns the matches in `text` in document order, skipping empty ones,
+    /// or `None` when `cancelled` turned true before the scan finished (it is
+    /// checked once per row).
+    #[must_use]
+    pub fn scan(
+        &self,
+        text: &Rope,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<Range<BufferOffset>>> {
+        let mut matches = Vec::new();
+        let Some(pattern) = &self.pattern else {
+            return Some(matches);
+        };
+        let rows = u32::try_from(text.line_count()).unwrap_or(u32::MAX);
+        for row in 0..rows {
+            if cancelled() {
+                return None;
+            }
+            let Some(line) = text.line_range(row) else {
+                break;
+            };
+            let content = text.slice(line.clone());
+            matches.extend(
+                pattern
+                    .find_iter(&content)
+                    .filter(|found| !found.is_empty())
+                    .map(|found| line.start + found.start()..line.start + found.end()),
+            );
+        }
+        Some(matches)
+    }
+}
+
 impl FindState {
     /// Creates a state with no query.
     #[must_use]
@@ -114,28 +158,56 @@ impl FindState {
         self.options
     }
 
+    /// Compiles `query` and makes it current without touching the matches,
+    /// so the previous ones stay visible while the returned job scans a
+    /// snapshot. The matches no longer count as searched for any revision
+    /// until [`FindState::publish`] installs the new ones. An empty query
+    /// clears the state and yields a job that finds nothing. On error the
+    /// previous query and matches are kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FindError::InvalidPattern`] when a regex query does not
+    /// compile.
+    pub fn begin_query(&mut self, query: &str, options: FindOptions) -> Result<FindJob, FindError> {
+        let pattern = if query.is_empty() {
+            None
+        } else {
+            Some(compile(query, options)?)
+        };
+        self.query = query.to_owned();
+        self.options = options;
+        self.pattern.clone_from(&pattern);
+        self.searched = None;
+        if pattern.is_none() {
+            self.matches.clear();
+            self.active = None;
+        }
+        Ok(FindJob { pattern })
+    }
+
+    /// Returns a job scanning for the current query, for a snapshot of a
+    /// document that changed since the last search.
+    #[must_use]
+    pub fn job(&self) -> FindJob {
+        FindJob {
+            pattern: self.pattern.clone(),
+        }
+    }
+
+    /// Installs the `matches` a [`FindJob`] found in the text at `revision`
+    /// and clears the active match.
+    pub fn publish(&mut self, matches: Vec<Range<BufferOffset>>, revision: Revision) {
+        self.matches = matches;
+        self.active = None;
+        self.searched = Some(revision);
+    }
+
     /// Recomputes all matches against `text`, which is at `revision`, and
     /// clears the active match. Empty matches are skipped.
     pub fn search(&mut self, text: &Rope, revision: Revision) {
-        self.matches.clear();
-        self.active = None;
-        self.searched = Some(revision);
-        let Some(pattern) = &self.pattern else {
-            return;
-        };
-        let rows = u32::try_from(text.line_count()).unwrap_or(u32::MAX);
-        for row in 0..rows {
-            let Some(line) = text.line_range(row) else {
-                break;
-            };
-            let content = text.slice(line.clone());
-            self.matches.extend(
-                pattern
-                    .find_iter(&content)
-                    .filter(|found| !found.is_empty())
-                    .map(|found| line.start + found.start()..line.start + found.end()),
-            );
-        }
+        let matches = self.job().scan(text, || false).unwrap_or_default();
+        self.publish(matches, revision);
     }
 
     /// Returns the revision [`FindState::search`] last ran against, so a
