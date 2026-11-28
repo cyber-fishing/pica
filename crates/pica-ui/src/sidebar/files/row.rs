@@ -44,6 +44,7 @@ impl Render for FilesPanel {
             .border_color(shell.border)
             .child(
                 icon_button("files-toggle-gitignored", ignore_icon, ignore_tooltip)
+                    .selected(show_gitignored)
                     .toggled(show_gitignored)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_gitignore_visibility(cx);
@@ -61,12 +62,7 @@ impl Render for FilesPanel {
                 icon_button("files-refresh", Icon::Refresh, i18n::tr("files.refresh"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
-        let root = div()
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .flex()
-            .flex_col();
+        let root = div().size_full().flex().flex_col();
         handle_keys(root, cx)
             .child(toolbar)
             .children(self.error.clone().map(|error| {
@@ -79,55 +75,62 @@ impl Render for FilesPanel {
             }))
             .child(
                 div().flex_1().min_h_0().child(
-                    accepting_drops(div().size_full(), &cx.entity(), None, shell.row_hover)
-                        .child(test_target(
-                            div().id("files-tree").size_full().child(
-                                uniform_list(
-                                    "files",
-                                    count,
-                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                        let theme = Theme::current(cx);
-                                        let model = this.model.read(cx);
-                                        let active_path = this
-                                            .active
-                                            .and_then(|doc| model.session().document_path(doc));
-                                        let rows: Vec<_> = range
-                                            .filter_map(|index| {
-                                                let row = this.tree.rows().get(index)?.clone();
-                                                let open = model
-                                                    .session()
-                                                    .find_open(&row.entry.path)
-                                                    .and_then(|doc| model.document(doc));
-                                                let dirty = open
-                                                    .is_some_and(|document| document.is_dirty());
-                                                let is_active =
-                                                    active_path == Some(&row.entry.path);
-                                                let is_selected =
-                                                    this.selected.as_ref() == Some(&row.entry.path);
-                                                Some(file_row(
-                                                    cx.entity(),
-                                                    index,
-                                                    row,
-                                                    dirty,
-                                                    is_active || is_selected,
-                                                    theme.clone(),
-                                                ))
-                                            })
-                                            .collect();
-                                        rows
-                                    }),
-                                )
-                                .track_scroll(&self.scroll_handle)
-                                .size_full(),
-                            ),
-                        ))
-                        .with_context_menu({
-                            let files = cx.entity();
-                            move |window, cx| {
-                                files.update(cx, |this, cx| this.open_root_context_menu(cx));
-                                context_menu_for(&files, window, cx)
-                            }
-                        }),
+                    accepting_drops(
+                        div()
+                            .key_context(KEY_CONTEXT)
+                            .track_focus(&self.focus_handle)
+                            .size_full(),
+                        &cx.entity(),
+                        None,
+                        shell.row_hover,
+                    )
+                    .child(test_target(
+                        div().id("files-tree").size_full().child(
+                            uniform_list(
+                                "files",
+                                count,
+                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                    let theme = Theme::current(cx);
+                                    let model = this.model.read(cx);
+                                    let active_path = this
+                                        .active
+                                        .and_then(|doc| model.session().document_path(doc));
+                                    let rows: Vec<_> = range
+                                        .filter_map(|index| {
+                                            let row = this.tree.rows().get(index)?.clone();
+                                            let open = model
+                                                .session()
+                                                .find_open(&row.entry.path)
+                                                .and_then(|doc| model.document(doc));
+                                            let dirty =
+                                                open.is_some_and(|document| document.is_dirty());
+                                            let is_active = active_path == Some(&row.entry.path);
+                                            let is_selected =
+                                                this.selected.as_ref() == Some(&row.entry.path);
+                                            Some(file_row(
+                                                cx.entity(),
+                                                index,
+                                                row,
+                                                dirty,
+                                                is_active || is_selected,
+                                                theme.clone(),
+                                            ))
+                                        })
+                                        .collect();
+                                    rows
+                                }),
+                            )
+                            .track_scroll(&self.scroll_handle)
+                            .size_full(),
+                        ),
+                    ))
+                    .with_context_menu({
+                        let files = cx.entity();
+                        move |window, cx| {
+                            files.update(cx, |this, cx| this.open_root_context_menu(cx));
+                            context_menu_for(&files, window, cx)
+                        }
+                    }),
                 ),
             )
     }

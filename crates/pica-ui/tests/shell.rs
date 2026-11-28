@@ -288,8 +288,15 @@ fn the_files_eye_is_display_only_and_hiding_does_not_close_an_open_document(
     click_file(&fx, cx, "ignored");
     let doc = open_doc(&fx, cx, "笔记 🙂.md");
     assert_eq!(text(&fx, cx, doc), original);
-    cx.update(|window, cx| window.click("files-toggle-gitignored", cx));
+    let files = fx
+        .view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files");
+    let focus = files.read_with(cx, |files, cx| files.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
     cx.run_until_parked();
+    focus_by_keyboard(cx, "files-toggle-gitignored");
+    press_enter(cx);
     assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
     assert_eq!(
         fx.view.read_with(cx, |view, _| view.active_document()),
