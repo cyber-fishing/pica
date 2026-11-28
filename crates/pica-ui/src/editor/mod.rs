@@ -462,8 +462,15 @@ impl EditorView {
     }
 
     /// Test seam: hold back background work so a test completes it by hand.
+    /// Either way the render queues stop sharing the process-wide gate:
+    /// tests of one binary run in parallel, and a gate full of another
+    /// test's tasks would leave this view's renders waiting on a retry timer
+    /// that `run_until_parked` never fires.
     #[doc(hidden)]
     pub fn hold_async_for_test(&mut self, hold: bool) {
+        self.math.isolate_gate_for_test();
+        self.mermaid.isolate_gate_for_test();
+        self.media.isolate_gate_for_test();
         self.hold_media_for_test = hold;
         self.hold_math_for_test = hold;
         self.hold_mermaid_for_test = hold;
