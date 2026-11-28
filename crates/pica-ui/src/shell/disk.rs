@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 use gpui::{Context, Window};
 use pica_workspace::{DiskState, DocumentId, RecoveryBase, RecoveryDraft, WorkspaceError};
 
+use super::save_flow::Origin;
 use super::{NoticeKind, NoticeSeverity, ShellError, WorkbenchView};
 use crate::model::ModelEvent;
 
@@ -162,7 +163,7 @@ impl WorkbenchView {
             .unwrap_or_default()
     }
 
-    fn save_notice_generations(&self, doc: DocumentId, cx: &gpui::App) -> (u64, u64) {
+    pub(super) fn save_notice_generations(&self, doc: DocumentId, cx: &gpui::App) -> (u64, u64) {
         self.open.as_ref().map_or((0, 0), |open| {
             let status = open.status.read(cx);
             (
@@ -172,7 +173,7 @@ impl WorkbenchView {
         })
     }
 
-    fn clear_saved_notices(
+    pub(super) fn clear_saved_notices(
         &self,
         doc: DocumentId,
         generations: (u64, u64),
@@ -239,6 +240,11 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return Reconciled::Unchanged;
         };
+        if self.saves.is_saving(doc) {
+            // The file is being replaced by our own write; its fingerprint is
+            // recorded when the write is.
+            return Reconciled::Unchanged;
+        }
         let model = open.model.clone();
         match model.update(cx, |model, cx| {
             let result = model.session_mut().reconcile_with_disk(doc);
@@ -255,11 +261,10 @@ impl WorkbenchView {
         }
     }
 
-    /// Saves one document after checking it against its file. On failure the
-    /// reason goes to the notice area; the buffer and the file on disk are
-    /// left as they were. A document that changed on disk is never
-    /// overwritten.
-    pub fn save(&mut self, doc: DocumentId, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Compares `doc` with its file before a save. `Some(saved)` when that
+    /// already settled it: the clean document was reloaded (`true`) or the file
+    /// changed under unsaved edits (`false`); both are reported.
+    fn settle_before_save(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> Option<bool> {
         let name = self.file_name(doc, cx);
         match self.reconcile(doc, cx) {
             Reconciled::Reloaded => {
@@ -271,7 +276,7 @@ impl WorkbenchView {
                     ),
                     cx,
                 );
-                return true;
+                Some(true)
             }
             Reconciled::Conflict => {
                 self.mark_conflict(doc, &name, cx);
@@ -284,9 +289,26 @@ impl WorkbenchView {
                     notice,
                     cx,
                 );
-                return false;
+                Some(false)
             }
-            Reconciled::Unchanged | Reconciled::Failed(_) => {}
+            Reconciled::Unchanged | Reconciled::Failed(_) => None,
+        }
+    }
+
+    /// Saves one document after checking it against its file, and waits for
+    /// the write. On failure the reason goes to the notice area; the buffer
+    /// and the file on disk are left as they were. A document that changed on
+    /// disk is never overwritten. Used where the caller acts on the answer
+    /// (closing after saving); the save command uses
+    /// [`WorkbenchView::save_in_background`].
+    pub fn save(&mut self, doc: DocumentId, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(written) = self.wait_for_write(doc, cx)
+            && let Err(error) = written.result
+        {
+            self.report_write_failure(doc, written.origin, &error, cx);
+        }
+        if let Some(saved) = self.settle_before_save(doc, cx) {
+            return saved;
         }
         match self.write_document(doc, cx) {
             Ok(()) => true,
@@ -304,43 +326,36 @@ impl WorkbenchView {
         }
     }
 
-    /// Writes one document through the session's atomic save and drops what
-    /// the saved bytes made obsolete (the conflict mark, the crash draft).
-    /// Quiet: reporting is the caller's decision.
+    /// The save command: the same checks and the same write as
+    /// [`WorkbenchView::save`], but the write runs in the background and the
+    /// tab shows Saving until it is recorded. Typing, undo and tab switches
+    /// stay live meanwhile; edits made meanwhile remain unsaved.
+    pub(super) fn save_in_background(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
+        if self.saves.is_saving(doc) {
+            self.saves.save_again(doc);
+            return;
+        }
+        if self.settle_before_save(doc, cx).is_some() {
+            return;
+        }
+        if let Err(error) = self.launch_write(doc, Origin::Explicit, cx) {
+            self.report_write_failure(doc, Origin::Explicit, &error, cx);
+        }
+    }
+
+    /// Writes one document through the session's atomic save and waits for it,
+    /// dropping what the saved bytes made obsolete (the conflict mark, the
+    /// crash draft). Quiet: reporting is the caller's decision.
     pub(super) fn write_document(
         &mut self,
         doc: DocumentId,
         cx: &mut Context<Self>,
     ) -> Result<(), WorkspaceError> {
-        let Some(open) = self.open.as_ref() else {
-            return Err(WorkspaceError::UnknownDocument(doc));
-        };
-        let identity = open
-            .model
-            .read(cx)
-            .session()
-            .document_path(doc)
-            .map(|path| {
-                (
-                    open.model.read(cx).session().root().to_path_buf(),
-                    path.clone(),
-                )
-            });
-        let generations = self.save_notice_generations(doc, cx);
-        let result = open.model.clone().update(cx, |model, cx| {
-            let result = model.session_mut().save_document(doc);
-            cx.notify();
-            result
-        });
-        if result.is_ok() {
-            self.clear_saved_notices(doc, generations, cx);
-            self.disk_conflicts.remove(&doc);
-            self.autosave.saved(doc);
-            if let Some((root, path)) = identity {
-                self.clear_recovery_path(doc, root, path, cx);
-            }
-        }
-        result
+        self.launch_write(doc, Origin::Explicit, cx)?;
+        self.wait_for_write(doc, cx)
+            .map_or(Err(WorkspaceError::UnknownDocument(doc)), |written| {
+                written.result
+            })
     }
 
     /// Keeps the current buffer and acknowledges this exact disk version. A
@@ -605,13 +620,14 @@ impl WorkbenchView {
     }
 
     /// Saves the active document.
-    pub fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_active(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_document() {
-            self.save(doc, window, cx);
+            self.save_in_background(doc, cx);
         }
     }
 
-    /// Saves every document with unsaved edits; `false` if any failed.
+    /// Saves every document with unsaved edits and waits; `false` if any
+    /// failed.
     pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let dirty = self.dirty_documents(cx);
         dirty

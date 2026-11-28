@@ -1678,3 +1678,14 @@ media:
   corrupt:
     en: "The file is damaged or cannot be opened"
     zh-CN: "文件已损坏或无法打开"
+
+save_state:
+  saving:
+    en: "Saving…"
+    zh-CN: "正在保存…"
+  failed:
+    en: "Save failed — your edits are kept"
+    zh-CN: "保存失败——你的编辑已保留"
+  conflict:
+    en: "Changed on disk — not saved"
+    zh-CN: "磁盘文件已变化——未保存"

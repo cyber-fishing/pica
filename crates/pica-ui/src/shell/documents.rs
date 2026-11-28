@@ -971,7 +971,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
         then: Continuation,
     ) {
-        self.autosave_all(cx);
+        self.autosave_all_now(cx);
         self.ask_about_dirty(window, cx, then);
     }
 
@@ -1047,7 +1047,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_session(cx);
-        self.autosave_all(cx);
+        self.autosave_all_now(cx);
         if self.closing || self.dirty_documents(cx).is_empty() {
             return true;
         }

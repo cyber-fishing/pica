@@ -9,8 +9,8 @@ use gpui::{
 use super::split::TabSlot;
 use super::tab_menu::tab_context_menu;
 use super::tabs::TabStrip;
-use super::widgets::dirty_dot;
-use super::{Open, PaneTab, WorkbenchView};
+use super::widgets::{dirty_dot, save_state_dot};
+use super::{DocumentSaveState, Open, PaneTab, WorkbenchView};
 use crate::action_registry::{self, ActionSurface, EXPORT_DOCUMENT_ID};
 use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
 use crate::sidebar::DraggedEntry;
@@ -53,6 +53,7 @@ struct TabEntry {
     tab: PaneTab,
     name: String,
     dirty: bool,
+    save: Option<DocumentSaveState>,
 }
 
 impl WorkbenchView {
@@ -136,7 +137,16 @@ impl WorkbenchView {
                     ),
                     PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
                 };
-                TabEntry { tab, name, dirty }
+                let save = match tab {
+                    PaneTab::Document(doc) => self.document_save_state(doc, cx),
+                    PaneTab::Pdf(_) | PaneTab::Settings => None,
+                };
+                TabEntry {
+                    tab,
+                    name,
+                    dirty,
+                    save,
+                }
             })
             .collect()
     }
@@ -214,7 +224,12 @@ impl WorkbenchView {
             )
             .child(drop_marker(drop_group, theme))
             .child(self.tab_label(entry, index, pane_index, theme, cx))
-            .when(entry.dirty, |this| this.child(dirty_dot(theme)))
+            .when_some(entry.save, |this, state| {
+                this.child(save_state_dot(state, pane_index, index, theme))
+            })
+            .when(entry.dirty && entry.save.is_none(), |this| {
+                this.child(dirty_dot(theme))
+            })
             .child(self.close_button(entry, index, pane_index, theme, cx))
             .when(is_active, |this| {
                 this.child(

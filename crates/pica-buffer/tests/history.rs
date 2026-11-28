@@ -409,3 +409,25 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn marking_an_older_revision_saved_keeps_later_edits_dirty() {
+    let mut history = history("a");
+    type_at_end(&mut history, "b", UndoPolicy::Boundary, 0);
+    let written = history.revision();
+    type_at_end(&mut history, "c", UndoPolicy::Boundary, 10);
+    history.mark_saved_at(written);
+    assert_eq!(history.saved_revision(), written);
+    assert!(
+        history.is_dirty(),
+        "the edit made during the write is unsaved"
+    );
+    history.undo().unwrap();
+    assert!(!history.is_dirty(), "undo returns to the written text");
+    history.mark_saved_at(pica_buffer::Revision::new(u64::MAX));
+    assert_eq!(
+        history.saved_revision(),
+        written,
+        "future revisions are ignored"
+    );
+}

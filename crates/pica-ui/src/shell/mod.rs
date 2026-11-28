@@ -22,6 +22,7 @@ mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod save_flow;
 mod session_cap;
 mod session_restore;
 mod split;
@@ -71,6 +72,7 @@ pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 pub use position::{LineColumn, line_column};
 pub use quit::install_quit;
+pub use save_flow::DocumentSaveState;
 pub use status::{StatusBar, StatusBarEvent};
 pub use tabs::TabStrip;
 
@@ -328,6 +330,8 @@ pub struct WorkbenchView {
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     pub(crate) autosave: autosave::AutoSave,
+    /// Writes running in the background.
+    pub(crate) saves: save_flow::SaveFlow,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
     /// The registered-action command palette while it is showing.
@@ -428,6 +432,7 @@ impl WorkbenchView {
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
+            saves: save_flow::SaveFlow::default(),
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
@@ -567,6 +572,7 @@ impl WorkbenchView {
         self.recovery_scroll = ScrollHandle::new();
         self.recovery_states.clear();
         self.autosave.reset();
+        self.saves.reset();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
         self.restore_session(window, cx);

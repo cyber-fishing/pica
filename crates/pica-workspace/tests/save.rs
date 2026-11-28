@@ -384,3 +384,65 @@ fn disk_reload_follows_a_link_that_stays_inside_the_workspace() {
             .is_symlink()
     );
 }
+
+#[test]
+fn a_snapshot_save_marks_only_the_written_revision_saved() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", ORIGINAL);
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    edit_line_two(&mut ws, id);
+    let plan = ws.begin_save(id).unwrap();
+    let written = plan.revision();
+    let expected_bytes = ws.document(id).unwrap().to_bytes();
+
+    // An edit made while the plan is being written elsewhere.
+    let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "late ")]);
+    ws.document_mut(id)
+        .unwrap()
+        .commit(None, &transaction, None, Timestamp::from_millis(1))
+        .unwrap();
+
+    let receipt = std::thread::spawn(move || plan.write())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.revision(), written);
+    ws.finish_save(receipt).unwrap();
+
+    assert_eq!(fs::read(ws.root().join("x.md")).unwrap(), expected_bytes);
+    let session = ws.document(id).unwrap();
+    assert!(session.is_dirty(), "the late edit was not written");
+    assert_eq!(session.saved_revision(), written);
+
+    // The follow-up save accepts the fingerprint the first one recorded.
+    ws.save_document(id).unwrap();
+    assert!(!ws.document(id).unwrap().is_dirty());
+    assert!(
+        fs::read(ws.root().join("x.md"))
+            .unwrap()
+            .starts_with(b"\xEF\xBB\xBFlate ")
+    );
+}
+
+#[test]
+fn a_snapshot_write_refuses_a_file_changed_after_the_snapshot() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "笔记 🙂.md", "old\n");
+    let id = ws.open_document(&path(&ws, "笔记 🙂.md")).unwrap();
+    let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "new ")]);
+    ws.document_mut(id)
+        .unwrap()
+        .commit(None, &transaction, None, Timestamp::from_millis(0))
+        .unwrap();
+    let plan = ws.begin_save(id).unwrap();
+    write(ws.root(), "笔记 🙂.md", "someone else, longer\n");
+    assert!(matches!(
+        plan.write(),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+    assert_eq!(
+        fs::read_to_string(ws.root().join("笔记 🙂.md")).unwrap(),
+        "someone else, longer\n"
+    );
+    assert!(ws.document(id).unwrap().is_dirty());
+}
