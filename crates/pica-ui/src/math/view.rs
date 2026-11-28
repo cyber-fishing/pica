@@ -5,23 +5,59 @@ use gpui::Context;
 use super::render::MathError;
 use super::store::{MathImage, MathKey, render_key};
 use crate::editor::{DirtyFlags, EditorView};
+use crate::render_queue::{Job, RETRY_DELAY};
 
 impl EditorView {
-    /// Starts a background render for every formula layout asked for. Nothing
-    /// here waits: the result returns through [`EditorView::math_ready`].
+    /// Tells the Math and Mermaid queues which theme epoch the coming layout
+    /// belongs to. It must run before layout asks for renders: a change
+    /// cancels the waiting requests and stales the running ones of the old
+    /// epoch, never those the new layout is about to make.
+    pub(crate) fn sync_render_epoch(&mut self, epoch: u64) {
+        self.math.sync_epoch(epoch);
+        self.mermaid.sync_epoch(epoch);
+    }
+
+    /// Starts background renders for the waiting formulas, as many as the
+    /// concurrency limits admit, newest request first. Nothing here waits:
+    /// each result returns through [`EditorView::math_ready`], which starts
+    /// the next one.
     pub(crate) fn spawn_math(&mut self, cx: &mut Context<Self>) {
         if self.hold_math_for_test {
             return;
         }
-        for key in self.math.take_requests() {
+        let cancelled = self.math.take_cancelled();
+        if !cancelled.is_empty() {
+            self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on(key)));
+        }
+        while let Some(job) = self.math.start_next() {
+            let Job {
+                key,
+                generation,
+                permit,
+            } = job;
             cx.spawn(async move |this, cx| {
                 let work = key.clone();
                 let outcome = cx
                     .background_executor()
                     .spawn(async move { render_key(&work) })
                     .await;
-                this.update(cx, |this, cx| this.math_ready(key, outcome, cx))
-                    .ok();
+                drop(permit);
+                this.update(cx, |this, cx| {
+                    if this.math.finish_job(generation) {
+                        this.math_ready(key, outcome, cx);
+                    } else {
+                        this.math.abandon(&key);
+                    }
+                    this.spawn_math(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+        if self.math.needs_retry() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RETRY_DELAY).await;
+                this.update(cx, |this, cx| this.spawn_math(cx)).ok();
             })
             .detach();
         }

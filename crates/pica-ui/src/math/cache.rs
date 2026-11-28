@@ -115,6 +115,20 @@ impl<K: Hash + Eq + Clone, V: Clone> MathCache<K, V> {
         }
     }
 
+    /// Forgets a render that was cancelled or went stale, so the key can be
+    /// requested again. A finished entry is left alone. Returns whether a
+    /// pending slot was removed.
+    pub fn forget_pending(&mut self, key: &K) -> bool {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|entry| matches!(entry.slot, Slot::Pending))
+        {
+            return self.entries.remove(key).is_some();
+        }
+        false
+    }
+
     fn finished(&self) -> usize {
         self.entries
             .values()
@@ -179,6 +193,17 @@ mod tests {
         assert_eq!(cache.get(&3), Some(Slot::Ready(30)));
         cache.finish(1, Slot::Ready(10));
         assert_eq!(cache.len(), 1, "the oldest finished entry made room");
+    }
+
+    #[test]
+    fn a_forgotten_pending_key_can_start_again_but_a_finished_one_stays() {
+        let mut cache: MathCache<u32, u32> = MathCache::new(4);
+        assert!(cache.begin(&1));
+        assert!(cache.forget_pending(&1));
+        assert!(cache.begin(&1));
+        cache.finish(1, Slot::Ready(10));
+        assert!(!cache.forget_pending(&1));
+        assert_eq!(cache.get(&1), Some(Slot::Ready(10)));
     }
 
     #[test]

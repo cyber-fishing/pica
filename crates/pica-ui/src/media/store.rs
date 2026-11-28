@@ -14,6 +14,7 @@ use image::{Frame, ImageFormat, ImageReader, Limits, Rgba};
 use pica_media::{MediaKind, probe_reader};
 
 pub(crate) use crate::math::Slot;
+use crate::render_queue::{Job, RenderQueue};
 
 /// Maximum encoded bytes read for one image.
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -22,7 +23,7 @@ const MAX_DIMENSION: u32 = 8_192;
 /// Maximum decoded allocation a decoder may make.
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum total decoded RGBA bytes retained by one editor view.
-const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum finished entries, including zero-cost failures.
 const MAX_CACHE_ENTRIES: usize = 256;
 /// Maximum pixels in one decoded image.
@@ -159,7 +160,7 @@ struct Entry {
 /// A single-flight LRU bounded by decoded bytes and finished entry count.
 pub struct MediaStore {
     entries: RefCell<HashMap<MediaKey, Entry>>,
-    requests: RefCell<Vec<MediaKey>>,
+    queue: RefCell<RenderQueue<MediaKey>>,
     clock: std::cell::Cell<u64>,
 }
 
@@ -167,7 +168,7 @@ impl Default for MediaStore {
     fn default() -> Self {
         Self {
             entries: RefCell::new(HashMap::new()),
-            requests: RefCell::new(Vec::new()),
+            queue: RefCell::new(RenderQueue::new()),
             clock: std::cell::Cell::new(0),
         }
     }
@@ -214,7 +215,7 @@ impl MediaStore {
             },
         );
         drop(entries);
-        self.requests.borrow_mut().push(key.clone());
+        self.queue.borrow_mut().push(key.clone());
         Slot::Pending
     }
 
@@ -224,9 +225,41 @@ impl MediaStore {
         self.entries.borrow().get(key)?.playable
     }
 
-    /// Takes the loads requested since the last call.
+    /// The next load to run, if a concurrency slot is free.
+    pub(crate) fn start_next(&self) -> Option<Job<MediaKey>> {
+        self.queue.borrow_mut().start_next()
+    }
+
+    /// Whether the waiting requests need a retry timer; see
+    /// [`RenderQueue::needs_retry`].
+    pub(crate) fn needs_retry(&self) -> bool {
+        self.queue.borrow_mut().needs_retry()
+    }
+
+    /// Reports a finished task.
+    pub(crate) fn finish_job(&self, generation: u64) -> bool {
+        self.queue.borrow_mut().finish(generation)
+    }
+
+    /// The waiting loads cancelled since the last call, with their pending
+    /// entries released so a later layout can ask again.
+    pub(crate) fn take_cancelled(&self) -> Vec<MediaKey> {
+        let cancelled = self.queue.borrow_mut().take_cancelled();
+        let mut entries = self.entries.borrow_mut();
+        for key in &cancelled {
+            if entries
+                .get(key)
+                .is_some_and(|entry| entry.slot == Slot::Pending)
+            {
+                entries.remove(key);
+            }
+        }
+        cancelled
+    }
+
+    /// The loads layout asked for and nobody started (test seam).
     pub(crate) fn take_requests(&self) -> Vec<MediaKey> {
-        std::mem::take(&mut *self.requests.borrow_mut())
+        self.queue.borrow_mut().drain_waiting()
     }
 
     /// Stores a completed load and evicts least-recently-used finished entries

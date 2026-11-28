@@ -5,23 +5,49 @@ use gpui::Context;
 use super::render::MermaidError;
 use super::store::{MermaidImage, MermaidKey, render_key};
 use crate::editor::{DirtyFlags, EditorView};
+use crate::render_queue::{Job, RETRY_DELAY};
 
 impl EditorView {
-    /// Starts every requested diagram render on the background executor.
-    /// Layout only queues work; parsing and rasterization never run in paint.
+    /// Starts background renders for the waiting diagrams, as many as the
+    /// concurrency limits admit, newest request first. Layout only queues
+    /// work; parsing and rasterization never run in paint.
     pub(crate) fn spawn_mermaid(&mut self, cx: &mut Context<Self>) {
         if self.hold_mermaid_for_test {
             return;
         }
-        for key in self.mermaid.take_requests() {
+        let cancelled = self.mermaid.take_cancelled();
+        if !cancelled.is_empty() {
+            self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on_mermaid(key)));
+        }
+        while let Some(job) = self.mermaid.start_next() {
+            let Job {
+                key,
+                generation,
+                permit,
+            } = job;
             cx.spawn(async move |this, cx| {
                 let work = key.clone();
                 let outcome = cx
                     .background_executor()
                     .spawn(async move { render_key(&work) })
                     .await;
-                this.update(cx, |this, cx| this.mermaid_ready(key, outcome, cx))
-                    .ok();
+                drop(permit);
+                this.update(cx, |this, cx| {
+                    if this.mermaid.finish_job(generation) {
+                        this.mermaid_ready(key, outcome, cx);
+                    } else {
+                        this.mermaid.abandon(&key);
+                    }
+                    this.spawn_mermaid(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+        if self.mermaid.needs_retry() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RETRY_DELAY).await;
+                this.update(cx, |this, cx| this.spawn_mermaid(cx)).ok();
             })
             .detach();
         }

@@ -208,6 +208,7 @@ mod tests {
             width: 30.0,
             height: 16.0,
             baseline: 12.0,
+            cost: 4,
         });
         Formula {
             runs: found.runs.clone(),

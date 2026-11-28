@@ -15,9 +15,13 @@ use image::{Frame, RgbaImage};
 
 use super::cache::{MathCache, Slot};
 use super::render::{self, MathError, RenderOptions};
+use crate::render_queue::{Job, RenderQueue};
 
 /// How many finished formulas a view keeps.
 const CAPACITY: usize = 256;
+/// Maximum decoded RGBA bytes retained by one view. Formulas are small; this
+/// bounds the pathological ones (many wide, tall displays).
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Everything a rendered formula depends on.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +75,8 @@ pub struct MathImage {
     pub height: f32,
     /// The distance from the top to the baseline, in logical pixels.
     pub baseline: f32,
+    /// Decoded RGBA bytes, the weight in the byte budget.
+    pub(crate) cost: usize,
 }
 
 /// Renders the formula of `key`. This is the work the view runs on the
@@ -84,6 +90,7 @@ pub fn render_key(key: &MathKey) -> Result<MathImage, MathError> {
     // gpui paints BGRA with premultiplied alpha; the rasteriser produces
     // premultiplied RGBA.
     let mut pixels = math.pixels;
+    let cost = pixels.len();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -94,20 +101,21 @@ pub fn render_key(key: &MathKey) -> Result<MathImage, MathError> {
         width: math.width,
         height: math.height,
         baseline: math.baseline,
+        cost,
     })
 }
 
 /// The formulas of a view; see the module documentation.
 pub struct MathStore {
     cache: RefCell<MathCache<MathKey, Arc<MathImage>>>,
-    requests: RefCell<Vec<MathKey>>,
+    queue: RefCell<RenderQueue<MathKey>>,
 }
 
 impl Default for MathStore {
     fn default() -> Self {
         Self {
-            cache: RefCell::new(MathCache::new(CAPACITY)),
-            requests: RefCell::new(Vec::new()),
+            cache: RefCell::new(MathCache::with_cost_limit(CAPACITY, MAX_CACHE_BYTES)),
+            queue: RefCell::new(RenderQueue::new()),
         }
     }
 }
@@ -127,23 +135,65 @@ impl MathStore {
             return slot;
         }
         if cache.begin(key) {
-            self.requests.borrow_mut().push(key.clone());
+            self.queue.borrow_mut().push(key.clone());
         }
         Slot::Pending
     }
 
-    /// The renders layout asked for since the last call.
+    /// Declares the theme epoch the requests belong to; a change cancels the
+    /// waiting renders and makes running ones stale.
+    pub(crate) fn sync_epoch(&self, epoch: u64) {
+        self.queue.borrow_mut().sync_epoch(epoch);
+    }
+
+    /// The next render to run, if a concurrency slot is free.
+    pub(crate) fn start_next(&self) -> Option<Job<MathKey>> {
+        self.queue.borrow_mut().start_next()
+    }
+
+    /// Whether the waiting requests need a retry timer; see
+    /// [`RenderQueue::needs_retry`].
+    pub(crate) fn needs_retry(&self) -> bool {
+        self.queue.borrow_mut().needs_retry()
+    }
+
+    /// Reports a finished task; `false` means the result is stale.
+    pub(crate) fn finish_job(&self, generation: u64) -> bool {
+        self.queue.borrow_mut().finish(generation)
+    }
+
+    /// Frees the pending slot of a render that is no longer wanted so a
+    /// later layout can ask again.
+    pub(crate) fn abandon(&self, key: &MathKey) {
+        self.cache.borrow_mut().forget_pending(key);
+    }
+
+    /// The waiting renders cancelled since the last call, with their pending
+    /// slots released.
+    pub(crate) fn take_cancelled(&self) -> Vec<MathKey> {
+        let cancelled = self.queue.borrow_mut().take_cancelled();
+        let mut cache = self.cache.borrow_mut();
+        for key in &cancelled {
+            cache.forget_pending(key);
+        }
+        cancelled
+    }
+
+    /// The renders layout asked for and nobody started (test seam).
     pub fn take_requests(&self) -> Vec<MathKey> {
-        std::mem::take(&mut *self.requests.borrow_mut())
+        self.queue.borrow_mut().drain_waiting()
     }
 
     /// Stores the outcome of the render of `key`.
     pub fn complete(&self, key: MathKey, outcome: Result<MathImage, MathError>) {
-        let slot = match outcome {
-            Ok(image) => Slot::Ready(Arc::new(image)),
-            Err(error) => Slot::Failed(Arc::from(error.to_string())),
+        let (slot, cost) = match outcome {
+            Ok(image) => {
+                let cost = image.cost;
+                (Slot::Ready(Arc::new(image)), cost)
+            }
+            Err(error) => (Slot::Failed(Arc::from(error.to_string())), 0),
         };
-        self.cache.borrow_mut().finish(key, slot);
+        self.cache.borrow_mut().finish_with_cost(key, slot, cost);
     }
 }
 
@@ -183,6 +233,80 @@ mod tests {
             2,
             "each key was requested once"
         );
+    }
+
+    fn image_of(cost: usize) -> MathImage {
+        MathImage {
+            image: Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(1, 1))])),
+            width: 1.0,
+            height: 1.0,
+            baseline: 1.0,
+            cost,
+        }
+    }
+
+    #[test]
+    fn retained_bytes_stay_within_the_budget_however_many_formulas_finish() {
+        let store = MathStore::new();
+        let heavy = MAX_CACHE_BYTES / 4;
+        for n in 0..40 {
+            let key = key(&format!("x_{n}"));
+            store.lookup(&key);
+            store.complete(key, Ok(image_of(heavy)));
+        }
+        let retained = (0..40)
+            .filter(|n| {
+                let key = key(&format!("x_{n}"));
+                matches!(store.cache.borrow_mut().get(&key), Some(Slot::Ready(_)))
+            })
+            .count();
+        assert!(retained <= 4, "{retained} images of {heavy} bytes retained");
+        assert!(retained >= 1);
+    }
+
+    #[test]
+    fn a_flood_of_distinct_formulas_keeps_the_queue_bounded_and_cancelled_ones_can_return() {
+        let store = MathStore::new();
+        for n in 0..1_000 {
+            store.lookup(&key(&format!("y_{n}")));
+        }
+        let mut started = 0;
+        let mut jobs = Vec::new();
+        while let Some(job) = store.start_next() {
+            started += 1;
+            jobs.push(job);
+        }
+        assert!(started <= crate::render_queue::MAX_RUNNING_PER_VIEW);
+        assert_eq!(
+            jobs.first().map(|job| job.key.clone()),
+            Some(key("y_999")),
+            "the newest formula runs first"
+        );
+        let cancelled = store.take_cancelled();
+        assert!(!cancelled.is_empty());
+        assert!(
+            cancelled.contains(&key("y_0")),
+            "the oldest requests were cancelled"
+        );
+        assert_eq!(
+            store.lookup(&key("y_0")),
+            Slot::Pending,
+            "a cancelled formula is asked for again"
+        );
+        assert!(store.take_requests().contains(&key("y_0")));
+    }
+
+    #[test]
+    fn a_theme_change_abandons_a_stale_render_instead_of_caching_it() {
+        let store = MathStore::new();
+        store.sync_epoch(1);
+        store.lookup(&key("z"));
+        let job = store.start_next().expect("job");
+        store.sync_epoch(2);
+        assert!(!store.finish_job(job.generation), "the result is stale");
+        store.abandon(&job.key);
+        assert_eq!(store.lookup(&job.key), Slot::Pending);
+        assert_eq!(store.take_requests(), vec![job.key.clone()]);
     }
 
     #[test]
