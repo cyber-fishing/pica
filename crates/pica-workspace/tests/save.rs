@@ -446,3 +446,98 @@ fn a_snapshot_write_refuses_a_file_changed_after_the_snapshot() {
     );
     assert!(ws.document(id).unwrap().is_dirty());
 }
+
+fn type_first(ws: &mut WorkspaceSession, id: DocumentId, text: &str) {
+    let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, text)]);
+    ws.document_mut(id)
+        .unwrap()
+        .commit(None, &transaction, None, Timestamp::from_millis(0))
+        .unwrap();
+}
+
+#[test]
+fn other_writers_refuse_while_a_save_is_in_flight() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "笔记 🙂.md", "old\n");
+    let id = ws.open_document(&path(&ws, "笔记 🙂.md")).unwrap();
+    type_first(&mut ws, id, "new ");
+    let plan = ws.begin_save(id).unwrap();
+    assert!(ws.is_saving(id));
+
+    // An MCP-style synchronous save, a second plan, Save As and a rename.
+    for result in [ws.save_document(id), ws.begin_save(id).map(|_| ())] {
+        assert!(matches!(result, Err(WorkspaceError::SaveInProgress { .. })));
+    }
+    assert!(matches!(
+        ws.save_document_as(id, &path(&ws, "副本.md")),
+        Err(WorkspaceError::SaveInProgress { .. })
+    ));
+    assert!(matches!(
+        ws.rename(&path(&ws, "笔记 🙂.md"), &path(&ws, "改名.md")),
+        Err(WorkspaceError::SaveInProgress { .. })
+    ));
+    assert!(ws.root().join("笔记 🙂.md").exists());
+    assert!(!ws.root().join("副本.md").exists());
+    assert!(!ws.root().join("改名.md").exists());
+
+    let receipt = plan.write().unwrap();
+    assert_eq!(
+        ws.finish_save(receipt).unwrap(),
+        pica_workspace::SaveOutcome::Saved
+    );
+    assert!(!ws.is_saving(id));
+    ws.rename(&path(&ws, "笔记 🙂.md"), &path(&ws, "改名.md"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(ws.root().join("改名.md")).unwrap(),
+        "new old\n"
+    );
+}
+
+#[test]
+fn a_folder_rename_refuses_while_a_document_inside_is_saving() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "目录/a.md", "a\n");
+    let id = ws.open_document(&path(&ws, "目录/a.md")).unwrap();
+    type_first(&mut ws, id, "x");
+    let plan = ws.begin_save(id).unwrap();
+    assert!(matches!(
+        ws.check_rename(&path(&ws, "目录"), &path(&ws, "其他")),
+        Err(WorkspaceError::SaveInProgress { .. })
+    ));
+    ws.cancel_save(id);
+    drop(plan);
+    ws.check_rename(&path(&ws, "目录"), &path(&ws, "其他"))
+        .unwrap();
+}
+
+#[test]
+fn a_failed_write_is_cancelled_so_later_saves_work() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", "old\n");
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    type_first(&mut ws, id, "new ");
+    write(ws.root(), "x.md", "someone else, longer\n");
+    assert!(matches!(
+        ws.save_document(id),
+        Err(WorkspaceError::DiskChanged { .. })
+    ));
+    assert!(!ws.is_saving(id), "a failed save releases the document");
+}
+
+#[test]
+fn a_write_for_a_reloaded_document_is_superseded_not_recorded() {
+    let (_dir, mut ws) = workspace();
+    write(ws.root(), "x.md", "old\n");
+    let id = ws.open_document(&path(&ws, "x.md")).unwrap();
+    type_first(&mut ws, id, "new ");
+    let plan = ws.begin_save(id).unwrap();
+    let receipt = plan.write().unwrap();
+    // The user discards their buffer for the disk version before it lands.
+    ws.reload_document_from_disk(id).unwrap();
+    assert_eq!(
+        ws.finish_save(receipt).unwrap(),
+        pica_workspace::SaveOutcome::Superseded
+    );
+    assert!(!ws.is_saving(id));
+}

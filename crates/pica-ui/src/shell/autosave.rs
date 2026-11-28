@@ -19,7 +19,8 @@ use gpui::Context;
 use pica_settings::{AutoSaveMode, FilesSettings};
 use pica_workspace::{DocumentId, WorkspaceError};
 
-use super::disk::{Reconciled, conflict_notice, save_notice};
+use super::disk::Reconciled;
+use super::save_commands::{conflict_notice, save_notice};
 use super::save_flow::{Origin, Written};
 use super::{NoticeKind, NoticeSeverity, WorkbenchView};
 

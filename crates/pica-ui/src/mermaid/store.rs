@@ -9,12 +9,13 @@ use image::{Frame, RgbaImage};
 
 use super::render::{self, MermaidError, RenderOptions};
 use crate::math::cache::{MathCache, Slot};
+use crate::render_queue::{Job, RenderQueue};
 use crate::theme::Theme;
 
 /// How many finished diagrams one view retains.
 const CAPACITY: usize = 64;
 /// Maximum decoded RGBA bytes retained by one editor view.
-const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 /// Everything a rendered diagram depends on. In particular, two identical
 /// sources under different theme epochs never share an image.
@@ -89,14 +90,14 @@ pub fn render_key(key: &MermaidKey) -> Result<MermaidImage, MermaidError> {
 /// A single-flight, byte-bounded Mermaid cache; see the module documentation.
 pub struct MermaidStore {
     cache: RefCell<MathCache<MermaidKey, Arc<MermaidImage>>>,
-    requests: RefCell<Vec<MermaidKey>>,
+    queue: RefCell<RenderQueue<MermaidKey>>,
 }
 
 impl Default for MermaidStore {
     fn default() -> Self {
         Self {
             cache: RefCell::new(MathCache::with_cost_limit(CAPACITY, MAX_CACHE_BYTES)),
-            requests: RefCell::new(Vec::new()),
+            queue: RefCell::new(RenderQueue::new()),
         }
     }
 }
@@ -115,14 +116,52 @@ impl MermaidStore {
             return slot;
         }
         if cache.begin(key) {
-            self.requests.borrow_mut().push(key.clone());
+            self.queue.borrow_mut().push(key.clone());
         }
         Slot::Pending
     }
 
-    /// Takes the renders layout has requested since the last call.
+    /// Declares the theme epoch the requests belong to; a change cancels the
+    /// waiting renders and makes running ones stale.
+    pub(crate) fn sync_epoch(&self, epoch: u64) {
+        self.queue.borrow_mut().sync_epoch(epoch);
+    }
+
+    /// The next render to run, if a concurrency slot is free.
+    pub(crate) fn start_next(&self) -> Option<Job<MermaidKey>> {
+        self.queue.borrow_mut().start_next()
+    }
+
+    /// Whether the waiting requests need a retry timer; see
+    /// [`RenderQueue::needs_retry`].
+    pub(crate) fn needs_retry(&self) -> bool {
+        self.queue.borrow_mut().needs_retry()
+    }
+
+    /// Reports a finished task; `false` means the result is stale.
+    pub(crate) fn finish_job(&self, generation: u64) -> bool {
+        self.queue.borrow_mut().finish(generation)
+    }
+
+    /// Frees the pending slot of a render that is no longer wanted.
+    pub(crate) fn abandon(&self, key: &MermaidKey) {
+        self.cache.borrow_mut().forget_pending(key);
+    }
+
+    /// The waiting renders cancelled since the last call, with their pending
+    /// slots released.
+    pub(crate) fn take_cancelled(&self) -> Vec<MermaidKey> {
+        let cancelled = self.queue.borrow_mut().take_cancelled();
+        let mut cache = self.cache.borrow_mut();
+        for key in &cancelled {
+            cache.forget_pending(key);
+        }
+        cancelled
+    }
+
+    /// The renders layout asked for and nobody started (test seam).
     pub(crate) fn take_requests(&self) -> Vec<MermaidKey> {
-        std::mem::take(&mut *self.requests.borrow_mut())
+        self.queue.borrow_mut().drain_waiting()
     }
 
     /// Installs a completed outcome under the same key.

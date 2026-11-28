@@ -6,23 +6,17 @@
 
 use std::path::{Path, PathBuf};
 
-use mermaid_rs_renderer::render::render_svg_with_dimensions;
-use mermaid_rs_renderer::{
-    LayoutConfig, Theme as MermaidTheme, compute_layout, measure_svg_dimensions,
-    parse_mermaid_strict, render_svg,
-};
+use mermaid_rs_renderer::Theme as MermaidTheme;
 use pica_buffer::TextSource;
-use pica_markdown::cst::{child_of_kind, code_block_text, text_without_prefixes};
-use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, unescape};
-use resvg::{tiny_skia, usvg};
+use pica_markdown::SyntaxTree;
 use tempfile::TempDir;
 
 use crate::ast::{AstOptions, MermaidPolicy, PandocDocument, to_pandoc};
+use crate::budget::Budget;
 use crate::error::ExportError;
 use crate::materialize::{Embedding, Materializer, rewrite_images};
+use crate::mermaid::render_mermaids;
 use crate::pandoc::ExportFormat;
-
-const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// The built-in export palettes. Kept independent of GPUI so headless export
 /// and MCP use exactly the same resource code.
@@ -113,6 +107,29 @@ pub fn prepare_export(
     format: ExportFormat,
     theme: ExportTheme,
 ) -> Result<PreparedExport, ExportError> {
+    prepare_export_within(
+        tree,
+        source,
+        document_dir,
+        format,
+        theme,
+        &Budget::unbounded(),
+    )
+}
+
+/// [`prepare_export`] that stops with [`ExportError::Cancelled`] or
+/// [`ExportError::Timeout`] once `budget` says so: between the stages, before
+/// and during each Mermaid diagram and before each image. The AST conversion
+/// itself is one uninterruptible call.
+pub(crate) fn prepare_export_within(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    budget: &Budget,
+) -> Result<PreparedExport, ExportError> {
+    budget.check()?;
     let temporary = tempfile::tempdir()
         .map_err(|error| ExportError::io("creating the export asset directory", error))?;
     let generated = temporary.path().join(".pica-generated");
@@ -147,7 +164,8 @@ pub fn prepare_export(
         source,
         temporary.path(),
         mermaid_policy,
-        theme.mermaid(),
+        &theme.mermaid(),
+        budget,
     )?;
     let mut images = Materializer::temporary(
         document_dir,
@@ -159,6 +177,7 @@ pub fn prepare_export(
         } else {
             Embedding::Copies
         },
+        budget.clone(),
     )?;
     rewrite_images(document.as_value_mut(), &mut images)?;
 
@@ -181,116 +200,6 @@ pub fn prepare_export(
     })
 }
 
-pub(crate) fn render_mermaids(
-    tree: &SyntaxTree,
-    source: &(impl TextSource + ?Sized),
-    asset_root: &Path,
-    policy: MermaidPolicy,
-    theme: MermaidTheme,
-) -> Result<(), ExportError> {
-    let layout_config = LayoutConfig::default();
-    for (index, body) in mermaid_bodies(tree, source).into_iter().enumerate() {
-        let parsed = parse_mermaid_strict(&body).map_err(|error| ExportError::Mermaid {
-            index,
-            message: error.to_string(),
-        })?;
-        let layout = compute_layout(&parsed.graph, &theme, &layout_config);
-        let dimensions = measure_svg_dimensions(&layout, &layout_config, None);
-        let extension = if policy == MermaidPolicy::Svg {
-            "svg"
-        } else {
-            "png"
-        };
-        let path = asset_root
-            .join(".pica-generated")
-            .join(format!("mermaid-{index}.{extension}"));
-        if policy == MermaidPolicy::Svg {
-            let svg = render_svg(&layout, &theme, &layout_config);
-            std::fs::write(&path, svg)
-                .map_err(|error| ExportError::io("writing a Mermaid SVG", error))?;
-        } else {
-            let scaled = (dimensions.width * 2.0, dimensions.height * 2.0);
-            let svg = render_svg_with_dimensions(&layout, &theme, &layout_config, Some(scaled));
-            let png = rasterize_png(&svg, scaled)
-                .map_err(|message| ExportError::Mermaid { index, message })?;
-            std::fs::write(&path, png)
-                .map_err(|error| ExportError::io("writing a Mermaid PNG", error))?;
-        }
-    }
-    Ok(())
-}
-
-fn rasterize_png(svg: &str, dimensions: (f32, f32)) -> Result<Vec<u8>, String> {
-    let (width, height) = dimensions;
-    if !width.is_finite()
-        || !height.is_finite()
-        || width <= 0.0
-        || height <= 0.0
-        || width > 8192.0
-        || height > 8192.0
-    {
-        return Err(format!("invalid 2x raster dimensions {width} x {height}"));
-    }
-    let tree =
-        usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|error| error.to_string())?;
-    let (width, height) = (width.ceil() as u32, height.ceil() as u32);
-    if u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS {
-        return Err(format!(
-            "2x raster exceeds the {MAX_RASTER_PIXELS} pixel limit: {width} x {height}"
-        ));
-    }
-    let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| format!("cannot allocate a {width} x {height} PNG canvas"))?;
-    let size = tree.size();
-    let fit = tiny_skia::Transform::from_scale(
-        width as f32 / size.width().max(f32::EPSILON),
-        height as f32 / size.height().max(f32::EPSILON),
-    );
-    resvg::render(&tree, fit, &mut pixmap.as_mut());
-    pixmap.encode_png().map_err(|error| error.to_string())
-}
-
-fn mermaid_bodies(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
-        if node.kind() == SyntaxKind::FencedCodeBlock && is_mermaid(source, &node) {
-            out.push(code_block_text(source, &node));
-        }
-        let mut children: Vec<RedNode> = node.child_nodes().collect();
-        children.reverse();
-        stack.extend(children);
-    }
-    out
-}
-
-fn is_mermaid(source: &(impl TextSource + ?Sized), block: &RedNode) -> bool {
-    child_of_kind(block, SyntaxKind::InfoString).is_some_and(|info| {
-        unescape(text_without_prefixes(source, &info).trim())
-            .split(char::is_whitespace)
-            .next()
-            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
-    })
-}
-
 const LIGHT_CSS: &str = r#":root{color-scheme:light}html{background:#fbfaf7;color:#26231f;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#2f6fd0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#f0eee8}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #d5d1c7;margin-left:0;padding-left:16px;color:#625e56}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d1c7;padding:6px 10px}th{background:#f0eee8}.callout{border-left:4px solid #2f6fd0;background:#f0eee8;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#2e8b57}.callout-warning,.callout-caution{border-color:#c98a12}.callout-danger,.callout-error{border-color:#c8453b}img,svg{max-width:100%;height:auto}"#;
 
 const DARK_CSS: &str = r#":root{color-scheme:dark}html{background:#1c1b19;color:#e6e2d9;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.6}body{max-width:820px;margin:0 auto;padding:32px}a{color:#6aa1f0}code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;background:#262522}pre{padding:12px;overflow:auto}blockquote{border-left:3px solid #45423c;margin-left:0;padding-left:16px;color:#aaa49a}table{border-collapse:collapse;width:100%}th,td{border:1px solid #45423c;padding:6px 10px}th{background:#262522}.callout{border-left:4px solid #6aa1f0;background:#262522;padding:12px;margin:16px 0}.callout-title{font-weight:600}.callout-tip,.callout-success{border-color:#58b583}.callout-warning,.callout-caution{border-color:#e0aa3e}.callout-danger,.callout-error{border-color:#e56b60}img,svg{max-width:100%;height:auto}"#;
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_RASTER_PIXELS, rasterize_png};
-
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn raster_dimensions_are_bounded_before_allocation() {
-        for dimensions in [(0.0, 1.0), (f32::NAN, 1.0), (8193.0, 1.0), (8192.0, 8192.0)] {
-            let error = rasterize_png("<svg/>", dimensions).unwrap_err();
-            assert!(
-                error.contains("dimensions") || error.contains("pixel limit"),
-                "{dimensions:?}: {error}"
-            );
-        }
-        assert_eq!(MAX_RASTER_PIXELS, 16 * 1024 * 1024);
-    }
-}

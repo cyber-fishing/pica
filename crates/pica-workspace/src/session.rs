@@ -292,6 +292,7 @@ impl WorkspaceSession {
             file_id: id,
             session,
             fingerprint: Fingerprint::of(&bytes, Some(&metadata)),
+            saving: false,
         }))
     }
 

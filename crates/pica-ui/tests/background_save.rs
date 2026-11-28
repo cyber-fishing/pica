@@ -9,13 +9,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_settings::AutoSaveMode;
 use pica_ui::keymap::Quit;
 use pica_ui::{DocumentSaveState, Theme, WorkbenchView};
-use pica_workspace::DocumentId;
+use pica_workspace::{DocumentId, RecoveryStore};
 
 /// BOM, CRLF, CJK and emoji, so a save writes exactly what the buffer holds.
 const NOTE: &[u8] = b"\xEF\xBB\xBF# \xE6\xA0\x87\xE9\xA2\x98 \xF0\x9F\x99\x82\r\n\r\nbody\r\n";
@@ -231,5 +232,46 @@ fn closing_a_tab_while_writing_keeps_the_written_text(cx: &mut TestAppContext) {
         .update_in(cx, |view, window, cx| view.close_tab(doc, window, cx));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
+    assert_eq!(on_disk(&fx), expected("新"));
+}
+
+#[gpui::test]
+fn a_draft_written_during_a_save_is_rebased_on_the_file_the_save_wrote(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let recovery = tempfile::tempdir().expect("recovery dir");
+    let store = RecoveryStore::new(recovery.path().join("recovery"));
+    fx.view
+        .update(cx, |view, cx| view.enable_recovery(store.clone(), cx));
+    let doc = open_note(&fx, cx);
+    type_text(&fx, cx, doc, "一");
+    save_command(&fx, cx);
+    type_text(&fx, cx, doc, "二");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    fx.view
+        .read_with(cx, |view, _| view.flush_recovery(Duration::from_secs(5)))
+        .expect("flush the draft");
+
+    let report = store.scan().expect("scan");
+    assert_eq!(report.drafts.len(), 1, "the unsaved edit keeps its draft");
+    assert!(
+        report.drafts[0].base.same_content(&on_disk(&fx)),
+        "the draft is based on the bytes the save wrote, so it restores"
+    );
+    assert!(report.drafts[0].content.starts_with("二一"));
+}
+
+#[gpui::test]
+fn comparing_with_the_disk_during_a_write_causes_no_false_conflict(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_note(&fx, cx);
+    type_text(&fx, cx, doc, "新");
+    save_command(&fx, cx);
+    fx.view
+        .update_in(cx, |view, window, cx| view.refresh_from_disk(window, cx));
+    cx.run_until_parked();
+    assert_eq!(state(&fx, cx, doc), None);
+    assert!(!dirty(&fx, cx, doc));
     assert_eq!(on_disk(&fx), expected("新"));
 }

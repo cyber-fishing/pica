@@ -7,26 +7,58 @@ use serde::de::DeserializeOwned;
 
 use crate::transport::IpcError;
 
+/// A serialization sink that refuses to grow past `limit` bytes, so an
+/// oversized value fails while it is being encoded instead of after it has been
+/// allocated in full.
+struct BoundedBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.limit - self.bytes.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "IPC frame over the limit",
+            ));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Writes one big-endian-length-prefixed JSON value.
 ///
 /// # Errors
 ///
-/// Returns [`IpcError::FrameTooLarge`] before writing if the encoded value is
-/// over `max_bytes`, [`IpcError::Protocol`] for serialization failures, or the
-/// underlying I/O error.
+/// Returns [`IpcError::FrameTooLarge`] before writing if the encoded value
+/// exceeds `max_bytes` (encoding stops at the limit), [`IpcError::Protocol`]
+/// for serialization failures, or the underlying I/O error.
 pub fn write_json<T: Serialize>(
     output: &mut impl Write,
     value: &T,
     max_bytes: usize,
 ) -> Result<(), IpcError> {
-    let bytes = serde_json::to_vec(value).map_err(|error| IpcError::Protocol(error.to_string()))?;
-    let length =
-        u32::try_from(bytes.len()).map_err(|_| IpcError::FrameTooLarge { limit: max_bytes })?;
-    if bytes.len() > max_bytes {
-        return Err(IpcError::FrameTooLarge { limit: max_bytes });
-    }
+    let mut buffer = BoundedBuffer {
+        bytes: Vec::new(),
+        limit: max_bytes.min(u32::MAX as usize),
+    };
+    serde_json::to_writer(&mut buffer, value).map_err(|error| {
+        if error.is_io() {
+            IpcError::FrameTooLarge { limit: max_bytes }
+        } else {
+            IpcError::Protocol(error.to_string())
+        }
+    })?;
+    let length = u32::try_from(buffer.bytes.len())
+        .map_err(|_| IpcError::FrameTooLarge { limit: max_bytes })?;
     output.write_all(&length.to_be_bytes())?;
-    output.write_all(&bytes)?;
+    output.write_all(&buffer.bytes)?;
     output.flush()?;
     Ok(())
 }
@@ -105,6 +137,18 @@ mod tests {
             read_json::<String>(&mut input, 16),
             Err(IpcError::FrameTooLarge { limit: 16 })
         ));
+    }
+
+    #[test]
+    fn encoding_stops_at_the_limit_without_building_the_whole_value() {
+        let huge = vec!["x".repeat(1 << 20); 64];
+        let mut bytes = Vec::new();
+        assert!(matches!(
+            write_json(&mut bytes, &huge, 1024),
+            Err(IpcError::FrameTooLarge { limit: 1024 })
+        ));
+        assert!(bytes.is_empty());
+        write_json(&mut bytes, &"x".repeat(10), 12).expect("exactly at the limit");
     }
 
     #[test]

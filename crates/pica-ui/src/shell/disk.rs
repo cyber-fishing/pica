@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use gpui::{Context, Window};
 use pica_workspace::{DiskState, DocumentId, RecoveryBase, RecoveryDraft, WorkspaceError};
 
-use super::save_flow::Origin;
+use super::save_commands::conflict_notice;
 use super::{NoticeKind, NoticeSeverity, ShellError, WorkbenchView};
 use crate::model::ModelEvent;
 
@@ -16,22 +16,6 @@ pub(crate) struct DiskConflict {
     pub(crate) name: String,
     key: Option<(u64, u128)>,
     pub(crate) acknowledged: bool,
-}
-
-/// The notice shown when a document could not be saved.
-pub(super) fn save_notice(error: &WorkspaceError) -> String {
-    let detail = error.to_string();
-    let key = if matches!(error, WorkspaceError::DiskChanged { .. }) {
-        "disk.not_saved_untouched"
-    } else {
-        "disk.not_saved"
-    };
-    crate::i18n::text(
-        key,
-        &[("error".to_owned(), detail.clone())],
-        &format!("Not saved: {detail}. Your edits are kept."),
-    )
-    .to_string()
 }
 
 /// What comparing one open document with its file found.
@@ -101,58 +85,68 @@ impl WorkbenchView {
             pdf.update(cx, |pdf, cx| pdf.refresh(cx));
         }
         for doc in open.documents() {
-            let name = self.file_name(doc, cx);
-            match self.reconcile(doc, cx) {
-                Reconciled::Unchanged => {
-                    self.disk_conflicts.remove(&doc);
-                }
-                Reconciled::Reloaded => {
-                    self.disk_conflicts.remove(&doc);
-                    self.report(
-                        crate::i18n::text(
-                            "disk.reloaded",
-                            &[("name".to_owned(), name.clone())],
-                            &format!("{name} reloaded from disk."),
-                        ),
-                        cx,
-                    );
-                }
-                Reconciled::Conflict => {
-                    if self.mark_conflict(doc, &name, cx) {
-                        let notice = conflict_notice(&name);
-                        self.report_document(
-                            doc,
-                            NoticeKind::Conflict,
-                            NoticeSeverity::Warning,
-                            notice.clone(),
-                            notice,
-                            cx,
-                        );
-                    }
-                }
-                Reconciled::Failed(error) => {
-                    self.disk_conflicts.remove(&doc);
-                    let summary = crate::i18n::text(
-                        "disk.cannot_compare",
-                        &[
-                            ("name".to_owned(), name.clone()),
-                            ("error".to_owned(), error.clone()),
-                        ],
-                        &format!("{name}: cannot compare with the disk: {error}"),
-                    )
-                    .to_string();
+            self.refresh_document(doc, cx);
+        }
+        files.update(cx, |files, cx| files.refresh(cx));
+    }
+
+    /// Compares one open document with its file and reports what it found. A
+    /// document being written is compared when the write is recorded instead.
+    pub(super) fn refresh_document(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
+        if self.saves.is_saving(doc) {
+            self.saves.recheck(doc);
+            return;
+        }
+        let name = self.file_name(doc, cx);
+        match self.reconcile(doc, cx) {
+            Reconciled::Unchanged => {
+                self.disk_conflicts.remove(&doc);
+            }
+            Reconciled::Reloaded => {
+                self.disk_conflicts.remove(&doc);
+                self.report(
+                    crate::i18n::text(
+                        "disk.reloaded",
+                        &[("name".to_owned(), name.clone())],
+                        &format!("{name} reloaded from disk."),
+                    ),
+                    cx,
+                );
+            }
+            Reconciled::Conflict => {
+                if self.mark_conflict(doc, &name, cx) {
+                    let notice = conflict_notice(&name);
                     self.report_document(
                         doc,
-                        NoticeKind::Compare,
-                        NoticeSeverity::Error,
-                        summary,
-                        error,
+                        NoticeKind::Conflict,
+                        NoticeSeverity::Warning,
+                        notice.clone(),
+                        notice,
                         cx,
                     );
                 }
             }
+            Reconciled::Failed(error) => {
+                self.disk_conflicts.remove(&doc);
+                let summary = crate::i18n::text(
+                    "disk.cannot_compare",
+                    &[
+                        ("name".to_owned(), name.clone()),
+                        ("error".to_owned(), error.clone()),
+                    ],
+                    &format!("{name}: cannot compare with the disk: {error}"),
+                )
+                .to_string();
+                self.report_document(
+                    doc,
+                    NoticeKind::Compare,
+                    NoticeSeverity::Error,
+                    summary,
+                    error,
+                    cx,
+                );
+            }
         }
-        files.update(cx, |files, cx| files.refresh(cx));
     }
 
     pub(super) fn file_name(&self, doc: DocumentId, cx: &gpui::App) -> String {
@@ -242,7 +236,9 @@ impl WorkbenchView {
         };
         if self.saves.is_saving(doc) {
             // The file is being replaced by our own write; its fingerprint is
-            // recorded when the write is.
+            // recorded when the write is, and the document is compared again
+            // then.
+            self.saves.recheck(doc);
             return Reconciled::Unchanged;
         }
         let model = open.model.clone();
@@ -259,103 +255,6 @@ impl WorkbenchView {
             Ok(DiskState::Diverged) => Reconciled::Conflict,
             Err(error) => Reconciled::Failed(error.to_string()),
         }
-    }
-
-    /// Compares `doc` with its file before a save. `Some(saved)` when that
-    /// already settled it: the clean document was reloaded (`true`) or the file
-    /// changed under unsaved edits (`false`); both are reported.
-    fn settle_before_save(&mut self, doc: DocumentId, cx: &mut Context<Self>) -> Option<bool> {
-        let name = self.file_name(doc, cx);
-        match self.reconcile(doc, cx) {
-            Reconciled::Reloaded => {
-                self.report(
-                    crate::i18n::text(
-                        "disk.reloaded",
-                        &[("name".to_owned(), name.clone())],
-                        &format!("{name} reloaded from disk."),
-                    ),
-                    cx,
-                );
-                Some(true)
-            }
-            Reconciled::Conflict => {
-                self.mark_conflict(doc, &name, cx);
-                let notice = conflict_notice(&name);
-                self.report_document(
-                    doc,
-                    NoticeKind::Conflict,
-                    NoticeSeverity::Warning,
-                    notice.clone(),
-                    notice,
-                    cx,
-                );
-                Some(false)
-            }
-            Reconciled::Unchanged | Reconciled::Failed(_) => None,
-        }
-    }
-
-    /// Saves one document after checking it against its file, and waits for
-    /// the write. On failure the reason goes to the notice area; the buffer
-    /// and the file on disk are left as they were. A document that changed on
-    /// disk is never overwritten. Used where the caller acts on the answer
-    /// (closing after saving); the save command uses
-    /// [`WorkbenchView::save_in_background`].
-    pub fn save(&mut self, doc: DocumentId, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(written) = self.wait_for_write(doc, cx)
-            && let Err(error) = written.result
-        {
-            self.report_write_failure(doc, written.origin, &error, cx);
-        }
-        if let Some(saved) = self.settle_before_save(doc, cx) {
-            return saved;
-        }
-        match self.write_document(doc, cx) {
-            Ok(()) => true,
-            Err(error) => {
-                self.report_document(
-                    doc,
-                    NoticeKind::Save,
-                    NoticeSeverity::Error,
-                    save_notice(&error),
-                    error.to_string(),
-                    cx,
-                );
-                false
-            }
-        }
-    }
-
-    /// The save command: the same checks and the same write as
-    /// [`WorkbenchView::save`], but the write runs in the background and the
-    /// tab shows Saving until it is recorded. Typing, undo and tab switches
-    /// stay live meanwhile; edits made meanwhile remain unsaved.
-    pub(super) fn save_in_background(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
-        if self.saves.is_saving(doc) {
-            self.saves.save_again(doc);
-            return;
-        }
-        if self.settle_before_save(doc, cx).is_some() {
-            return;
-        }
-        if let Err(error) = self.launch_write(doc, Origin::Explicit, cx) {
-            self.report_write_failure(doc, Origin::Explicit, &error, cx);
-        }
-    }
-
-    /// Writes one document through the session's atomic save and waits for it,
-    /// dropping what the saved bytes made obsolete (the conflict mark, the
-    /// crash draft). Quiet: reporting is the caller's decision.
-    pub(super) fn write_document(
-        &mut self,
-        doc: DocumentId,
-        cx: &mut Context<Self>,
-    ) -> Result<(), WorkspaceError> {
-        self.launch_write(doc, Origin::Explicit, cx)?;
-        self.wait_for_write(doc, cx)
-            .map_or(Err(WorkspaceError::UnknownDocument(doc)), |written| {
-                written.result
-            })
     }
 
     /// Keeps the current buffer and acknowledges this exact disk version. A
@@ -559,6 +458,8 @@ impl WorkbenchView {
         destination: &Path,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
+        // A write in flight would race the new file; settle it first.
+        self.wait_for_write(doc, cx);
         let Some(open) = &self.open else {
             return Err(ShellError::NoWorkspace);
         };
@@ -617,59 +518,5 @@ impl WorkbenchView {
         self.disk_conflicts
             .get(&doc)
             .is_some_and(|conflict| !conflict.acknowledged)
-    }
-
-    /// Saves the active document.
-    pub fn save_active(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(doc) = self.active_document() {
-            self.save_in_background(doc, cx);
-        }
-    }
-
-    /// Saves every document with unsaved edits and waits; `false` if any
-    /// failed.
-    pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let dirty = self.dirty_documents(cx);
-        dirty
-            .into_iter()
-            .fold(true, |all, (doc, _)| self.save(doc, window, cx) && all)
-    }
-}
-
-/// The notice for a document with unsaved edits whose file changed.
-pub(super) fn conflict_notice(name: &str) -> String {
-    crate::i18n::text(
-        "disk.conflict",
-        &[("name".to_owned(), name.to_owned())],
-        &format!(
-            "{name} changed on disk while you have unsaved edits. Not saved: the file on disk and \
-             your edits are both kept."
-        ),
-    )
-    .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disk_full_details_keep_the_complete_cjk_path_and_error() {
-        let error = WorkspaceError::Io {
-            path: "目录🚀/非常长的中文路径/笔记🙂.md".into(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::StorageFull,
-                "simulated disk full: 磁盘已满 🙂",
-            ),
-        };
-        let notice = save_notice(&error);
-        assert!(
-            notice.contains("目录🚀/非常长的中文路径/笔记🙂.md"),
-            "{notice}"
-        );
-        assert!(
-            notice.contains("simulated disk full: 磁盘已满 🙂"),
-            "{notice}"
-        );
     }
 }

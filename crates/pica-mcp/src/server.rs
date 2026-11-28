@@ -12,7 +12,8 @@ use crate::gate::DocGate;
 use crate::policy;
 use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
-    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
+    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalReview,
+    ProposalStore,
 };
 use crate::protocol::{
     self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, PARSE_ERROR, RpcError, SERVER_ERROR,
@@ -345,10 +346,42 @@ impl McpServer {
             ledger: &mut self.ledger,
             cache: &mut self.cache,
         };
-        let outcome = policy::apply(&mut gate, &proposal.client, &proposal.action)?;
+        let client = proposal.client.clone();
+        let mut outcome = policy::apply(&mut gate, &client, &proposal.action)?;
         self.proposals.remove(id);
+        self.queue_rename_remainder(&client, &mut outcome);
         self.tidy();
         Ok(outcome)
+    }
+
+    /// A partially applied rename has already moved the entry, so the original
+    /// proposal no longer describes the disk. Its failed updates are queued as
+    /// a fresh proposal that does not rename again; accepting it retries only
+    /// those updates.
+    fn queue_rename_remainder(&mut self, client: &str, outcome: &mut ProposalOutcome) {
+        let ProposalOutcome::Renamed {
+            from,
+            to,
+            remaining: Some(plan),
+            retry,
+            ..
+        } = outcome
+        else {
+            return;
+        };
+        let action = ProposalAction::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            references: Some(plan.clone()),
+        };
+        let mut gate = DocGate {
+            workspace: &mut self.workspace,
+            ledger: &mut self.ledger,
+            cache: &mut self.cache,
+        };
+        *retry = ProposalReview::capture(&mut gate, &action)
+            .ok()
+            .and_then(|review| self.proposals.add(client, action, review).ok());
     }
 
     /// Discards a pending proposal.

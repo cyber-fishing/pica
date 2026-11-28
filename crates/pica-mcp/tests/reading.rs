@@ -327,3 +327,66 @@ fn bad_resource_uris_are_reported() {
     }
     assert_eq!(f.rpc("resources/read", json!({}))["error"]["code"], -32602);
 }
+
+/// Roughly 2.5 MiB of multi-byte text, so a page boundary lands inside a
+/// character unless the server backs off to a boundary.
+fn large_document() -> String {
+    "你好 🙂 world\r\n".repeat(120_000)
+}
+
+#[test]
+fn doc_read_pages_a_large_document_on_character_boundaries() {
+    let text = large_document();
+    let mut f = fixture(WriteMode::ReadOnly, &[("large 文档.md", text.as_bytes())]);
+    let mut rebuilt = String::new();
+    let mut offset = 0_u64;
+    let mut pages = 0;
+    loop {
+        let page = f.ok(
+            "doc_read",
+            json!({ "path": "large 文档.md", "byte_offset": offset }),
+        );
+        let body = page["text"].as_str().unwrap();
+        assert!(body.len() <= 1 << 20, "a page stays within the budget");
+        assert_eq!(page["range"]["start"], offset);
+        rebuilt.push_str(body);
+        pages += 1;
+        if page["truncated"] == false {
+            assert!(page["next_offset"].is_null());
+            break;
+        }
+        offset = page["next_offset"].as_u64().unwrap();
+    }
+    assert!(pages > 1);
+    assert_eq!(rebuilt, text);
+}
+
+#[test]
+fn doc_read_rejects_a_byte_offset_inside_a_character_or_range() {
+    let mut f = fixture(WriteMode::ReadOnly, &[("mixed.md", MIXED.as_bytes())]);
+    let inside = MIXED.find('标').unwrap() + 1;
+    for offset in [inside, MIXED.len() + 1] {
+        let failure = f.fail(
+            "doc_read",
+            json!({ "path": "mixed.md", "byte_offset": offset }),
+        );
+        assert_eq!(failure.code(), "INVALID_ARGUMENT");
+    }
+    let small = f.ok("doc_read", json!({ "path": "mixed.md" }));
+    assert_eq!(small["truncated"], false);
+}
+
+#[test]
+fn an_oversized_document_resource_is_a_small_error_pointing_at_doc_read() {
+    let text = large_document();
+    let mut f = fixture(WriteMode::ReadOnly, &[("large.md", text.as_bytes())]);
+    let reply = f.rpc("resources/read", json!({ "uri": "pica://doc/large.md" }));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("doc_read")
+    );
+    assert!(reply["error"]["message"].as_str().unwrap().len() < 200);
+}

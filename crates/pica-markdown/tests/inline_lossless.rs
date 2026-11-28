@@ -196,22 +196,41 @@ const UNMATCHED_OPENERS: &[&str] = &[
     "<!A ",
 ];
 
+/// Best of three runs, so one scheduler stall on a loaded machine does not
+/// decide the result.
+fn best_lossless_time(text: &str, dialect: fn() -> DialectFlags) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            assert_inline_lossless(text, dialect());
+            started.elapsed()
+        })
+        .min()
+        .expect("three runs")
+}
+
 #[test]
 fn unmatched_openers_are_linear() {
+    // Linearity is checked by growth, not by a wall-clock budget: quadruple
+    // the input and a linear scan takes about 4x as long, a quadratic one 16x.
+    const SMALL: usize = 50_000;
+    const LARGE: usize = 4 * SMALL;
     for opener in UNMATCHED_OPENERS {
         // The prefix keeps the line from starting an HTML block, so that the
         // text reaches the inline parser.
-        let text = format!("a {}", opener.repeat(200_000 / opener.len()));
+        let small = format!("a {}", opener.repeat(SMALL / opener.len()));
+        let large = format!("a {}", opener.repeat(LARGE / opener.len()));
         for dialect in DIALECTS {
-            let tree = SyntaxTree::parse(text.as_str(), dialect());
+            let tree = SyntaxTree::parse(large.as_str(), dialect());
             let first = tree.top_level_block(0).map(|block| block.kind());
             assert_eq!(first, Some(SyntaxKind::Paragraph), "{opener:?}");
-            let started = Instant::now();
-            assert_inline_lossless(&text, dialect());
+            let small_time = best_lossless_time(&small, dialect);
+            let large_time = best_lossless_time(&large, dialect);
+            // The 20 ms floor keeps timer resolution on tiny runs from
+            // turning noise into a ratio.
             assert!(
-                started.elapsed() < Duration::from_millis(1500),
-                "{opener:?} took {:?}",
-                started.elapsed()
+                large_time <= small_time.max(Duration::from_millis(20)) * 10,
+                "{opener:?}: {SMALL} bytes took {small_time:?}, {LARGE} bytes took {large_time:?}"
             );
         }
     }

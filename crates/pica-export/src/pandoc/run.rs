@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tempfile::TempPath;
 
+use super::feed::{MAX_JSON_BYTES, write_json};
 use super::format::{ExportFormat, PdfEngine};
 use super::probe::PandocInfo;
 use super::process::{Job, run};
@@ -236,7 +237,7 @@ pub fn stage_export(
     let captured = run(&Job {
         program: &pandoc.path,
         args: &args,
-        stdin: Some(request.document.to_json().into_bytes()),
+        stdin: Some(&|out| write_json(request.document.as_value(), out, MAX_JSON_BYTES)),
         timeout: request.timeout,
         cancel: request.cancel,
     })?;

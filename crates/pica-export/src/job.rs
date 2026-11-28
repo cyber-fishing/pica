@@ -6,7 +6,8 @@ use std::time::Duration;
 use pica_buffer::{Revision, Rope};
 use pica_markdown::SyntaxTree;
 
-use crate::assets::{ExportTheme, prepare_export};
+use crate::assets::{ExportTheme, prepare_export_within};
+use crate::budget::Budget;
 use crate::environment::PandocEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest, PandocInfo, PdfEngine};
@@ -40,7 +41,9 @@ pub struct ExportJob {
     pub output: PathBuf,
     /// One file, or a directory with the document and its resources.
     pub layout: OutputLayout,
-    /// How long pandoc may run before it is killed.
+    /// The deadline of the whole export, preparation and pandoc together,
+    /// counted from the start of [`ExportJob::run`]. Pandoc gets what the
+    /// preparation left over and is killed at the deadline.
     pub timeout: Duration,
 }
 
@@ -78,8 +81,13 @@ impl ExportJob {
     /// # Errors
     ///
     /// [`ExportError::NoPdfEngine`] for PDF output without an engine,
-    /// [`ExportError::Cancelled`] once `cancel` is set, and everything
-    /// [`prepare_export`] and the environment's `run` report.
+    /// [`ExportError::Cancelled`] once `cancel` is set,
+    /// [`ExportError::Timeout`] once `timeout` has passed, and everything
+    /// preparation and the environment's `run` report. Both stops are polled
+    /// between the preparation stages, between Mermaid diagrams and before
+    /// each image; the AST conversion is a single call that cannot be
+    /// interrupted, and a diagram that is rendering is abandoned rather than
+    /// stopped (see the `mermaid` module).
     pub fn run(
         &self,
         environment: &dyn PandocEnvironment,
@@ -90,6 +98,7 @@ impl ExportJob {
         if self.format == ExportFormat::Pdf && self.pdf_engine.is_none() {
             return Err(ExportError::NoPdfEngine);
         }
+        let budget = Budget::starting_now(self.timeout, cancel);
         if let OutputLayout::PortableDirectory {
             file_name,
             resource_root,
@@ -103,20 +112,20 @@ impl ExportJob {
                 environment,
                 pandoc,
                 cancel,
+                &budget,
                 progress,
             );
         }
         progress(ExportStage::Preparing);
-        let prepared = prepare_export(
+        let prepared = prepare_export_within(
             &self.tree,
             &self.source,
             &self.document_dir,
             self.format,
             self.theme,
+            &budget,
         )?;
-        if cancel.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
+        let timeout = budget.remaining()?;
         progress(ExportStage::Converting);
         environment.run(
             pandoc,
@@ -130,7 +139,7 @@ impl ExportJob {
                 embed_resources: self.embed_resources,
                 pdf_engine: self.pdf_engine,
                 metadata: &[],
-                timeout: self.timeout,
+                timeout,
                 cancel: Some(cancel),
             },
         )?;

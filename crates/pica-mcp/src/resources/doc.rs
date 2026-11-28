@@ -4,6 +4,7 @@ use pica_workspace::WorkspaceSession;
 
 use super::{Resource, ResourceContext, ResourceError};
 use crate::convert::percent_decode;
+use crate::tools::MAX_READ_BYTES;
 
 const PREFIX: &str = "pica://doc/";
 
@@ -38,6 +39,13 @@ impl Resource for Doc {
         let encoded = uri.strip_prefix(PREFIX).unwrap_or(uri);
         let decoded = percent_decode(encoded).map_err(ResourceError::InvalidParams)?;
         let opened = ctx.gate.open(&decoded)?;
-        Ok(ctx.gate.session(opened.id)?.text().to_string())
+        let text = ctx.gate.session(opened.id)?.text();
+        if text.end().get() > MAX_READ_BYTES {
+            return Err(ResourceError::InvalidParams(format!(
+                "the document exceeds the {MAX_READ_BYTES}-byte resource limit; \
+                 read it in pages with the doc_read tool"
+            )));
+        }
+        Ok(text.to_string())
     }
 }

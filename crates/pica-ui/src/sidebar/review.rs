@@ -10,6 +10,8 @@ use pica_mcp::{
     McpError, PreviewHunk, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
 };
 
+mod rename_notice;
+
 use crate::components::{self, Button};
 use crate::model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 use crate::sidebar::visibility::PanelGate;
@@ -314,6 +316,9 @@ impl ReviewPanel {
             cx.emit(ReviewEvent::Resolved);
         }
         self.refresh(cx);
+        if let Ok(outcome) = &result {
+            self.error = rename_notice::partial_notice(outcome);
+        }
         result
     }
 
@@ -654,6 +659,14 @@ impl Render for ReviewPanel {
                                 &format!("Paths: {}", manifest.paths.join(", ")),
                             ),
                         ))
+                        .children(rename_notice::skipped_notice(manifest).map(|notice| {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.text_muted)
+                                .child(notice)
+                        }))
                         .child(
                             div()
                                 .w_full()

@@ -235,7 +235,7 @@ impl FilesPanel {
     fn rename_named(
         &mut self,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PromptDecision, SharedString> {
         let Some(rename) = self.rename.clone() else {
@@ -257,9 +257,22 @@ impl FilesPanel {
         }
 
         let relative = join_name(rename.from.parent().as_ref(), &name);
-        let to = self
-            .relocate(&rename.from, &relative, cx)
-            .map_err(|error| rename_error(&rename.from, &error))?;
+        let to = match self.relocate(&rename.from, &relative, false, cx) {
+            Ok(to) => to,
+            Err(WorkspaceError::IncompleteRenamePlan { skipped }) => {
+                self.cancel_rename(cx);
+                // The prompt closes when this handler returns; opening the
+                // confirmation now would be closed with it.
+                let (files, from) = (cx.entity(), rename.from.clone());
+                window.defer(cx, move |window, cx| {
+                    files.update(cx, |this, cx| {
+                        this.confirm_incomplete_rename(&from, &relative, &skipped, window, cx);
+                    });
+                });
+                return Ok(PromptDecision::Close);
+            }
+            Err(error) => return Err(rename_error(&rename.from, &error)),
+        };
         self.rename = None;
         self.dialog_field = None;
         self.context_menu = None;

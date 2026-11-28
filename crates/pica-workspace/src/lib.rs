@@ -44,9 +44,9 @@ pub use recovery::{
     RECOVERY_VERSION, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryReport, RecoveryStore,
     RecoveryWarning,
 };
-pub use rename::{ReferenceUpdate, RenameReferences};
+pub use rename::{ReferenceResult, ReferenceUpdate, RenameReferences, RenameReport};
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
-pub use save::{SavePlan, SaveReceipt};
+pub use save::{SaveOutcome, SavePlan, SaveReceipt};
 pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,

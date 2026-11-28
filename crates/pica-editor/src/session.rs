@@ -146,6 +146,12 @@ impl DocumentSession {
         self.history.mark_saved();
     }
 
+    /// Ends the open undo step, so edits made after this call can be undone
+    /// back to exactly the text as it is now.
+    pub fn break_undo_step(&mut self) {
+        self.history.break_step();
+    }
+
     /// Records that the text of `revision`, captured earlier, was written to
     /// disk. Edits made since stay unsaved.
     pub fn mark_saved_at(&mut self, revision: Revision) {

@@ -155,3 +155,80 @@ fn clean_documents_do_not_create_drafts() {
         None
     );
 }
+
+fn dirty_draft(dir: &std::path::Path, name: &str) -> (WorkspaceSession, RecoveryDraft) {
+    std::fs::write(dir.join(name), "old\n").expect("seed");
+    let mut session = WorkspaceSession::open(dir, WorkspaceConfig::default()).expect("open");
+    let id = session
+        .open_document(&session.resolve(name).expect("resolve"))
+        .expect("open document");
+    replace(&mut session, id, "新内容 🙂\r\n");
+    let draft = RecoveryDraft::capture(&session, id, 1)
+        .expect("capture")
+        .expect("dirty");
+    (session, draft)
+}
+
+#[test]
+fn an_oversized_draft_file_is_rejected_from_metadata_without_being_read() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (session, draft) = dirty_draft(dir.path(), "大 文件.md");
+    let store = RecoveryStore::new(dir.path().join("recovery")).with_limits(4, 4096);
+    let file = store.save(&draft).expect("save");
+    // A sparse 1 GiB file: reading it whole would allocate a gigabyte.
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .expect("open draft")
+        .set_len(1 << 30)
+        .expect("grow");
+    assert!(matches!(
+        store.load(session.root(), &draft.path),
+        Err(RecoveryError::TooLarge { limit: 4096 })
+    ));
+    let report = store.scan().expect("scan");
+    assert!(report.drafts.is_empty());
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].reason.contains("4096"));
+}
+
+#[test]
+fn saving_counts_draft_names_without_parsing_their_bodies() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (_session, draft) = dirty_draft(dir.path(), "a.md");
+    let root = dir.path().join("recovery");
+    std::fs::create_dir_all(&root).expect("store dir");
+    std::fs::write(root.join("0000.json"), "not json").expect("junk one");
+    std::fs::write(root.join("0001.json"), "not json").expect("junk two");
+    let store = RecoveryStore::new(root).with_limits(2, 4096);
+    assert!(matches!(
+        store.save(&draft),
+        Err(RecoveryError::TooMany { limit: 2 })
+    ));
+}
+
+#[test]
+fn a_draft_whose_content_exceeds_the_limit_is_refused_before_encoding() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (_session, mut draft) = dirty_draft(dir.path(), "a.md");
+    draft.content = "x".repeat(10_000);
+    let store = RecoveryStore::new(dir.path().join("recovery")).with_limits(4, 4096);
+    assert!(matches!(
+        store.save(&draft),
+        Err(RecoveryError::TooLarge { limit: 4096 })
+    ));
+}
+
+#[test]
+fn restoration_refuses_a_disk_file_of_a_different_length_before_reading_it() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (_session, draft) = dirty_draft(dir.path(), "a.md");
+    let store = RecoveryStore::new(dir.path().join("recovery"));
+    std::fs::write(dir.path().join("a.md"), "old but much longer now\n").expect("grow");
+    let mut restarted =
+        WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("restart");
+    assert!(matches!(
+        store.restore(&mut restarted, &draft),
+        Err(RecoveryError::BaseChanged)
+    ));
+}

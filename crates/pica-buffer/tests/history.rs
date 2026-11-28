@@ -431,3 +431,19 @@ fn marking_an_older_revision_saved_keeps_later_edits_dirty() {
         "future revisions are ignored"
     );
 }
+
+#[test]
+fn breaking_the_step_lets_undo_land_exactly_on_the_captured_text() {
+    let mut history = history("a");
+    type_at_end(&mut history, "b", UndoPolicy::Coalesce, 0);
+    type_at_end(&mut history, "c", UndoPolicy::Coalesce, 10);
+    let captured = history.revision();
+    history.break_step();
+    type_at_end(&mut history, "d", UndoPolicy::Coalesce, 20);
+    history.mark_saved_at(captured);
+    assert!(history.is_dirty());
+    history.undo().unwrap();
+    assert_eq!(history.text().to_string(), "abc");
+    assert_eq!(history.revision(), captured);
+    assert!(!history.is_dirty(), "undo returns to the written text");
+}

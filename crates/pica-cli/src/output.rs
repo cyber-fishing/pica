@@ -6,10 +6,20 @@ use serde::Serialize;
 
 use crate::error::CliError;
 
-/// Writes `value` as one line of JSON.
+/// Writes `value` as one line of JSON. JSON already escapes C0 controls inside
+/// strings; DEL and the C1 range (which includes the 8-bit CSI) are escaped here
+/// too, so no string content can reach a terminal as a control sequence.
 pub(crate) fn write_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), CliError> {
     let text = serde_json::to_string(value)?;
-    write_line(out, &text)
+    let mut safe = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            safe.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            safe.push(c);
+        }
+    }
+    write_line(out, &safe)
 }
 
 /// Writes `line` and a newline.

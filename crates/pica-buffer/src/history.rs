@@ -232,6 +232,13 @@ impl UndoHistory {
     /// new undo step, so undo can always return to the saved state.
     pub fn mark_saved(&mut self) {
         self.saved = self.current.revision;
+        self.break_step();
+    }
+
+    /// Ends the open undo step: the next edit starts a new one, so undo can
+    /// return exactly to the current text. Call it when the current text is
+    /// captured for a write that records [`UndoHistory::mark_saved_at`] later.
+    pub fn break_step(&mut self) {
         self.coalesce_from = None;
         self.step_open = false;
     }

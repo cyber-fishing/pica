@@ -72,6 +72,13 @@ pub enum WorkspaceError {
         /// The document's path.
         path: PathBuf,
     },
+    /// A background save of this document is in flight; the operation would
+    /// race it. Retry once the save has been recorded.
+    #[error("a save of this document is in progress: {}", path.display())]
+    SaveInProgress {
+        /// The document's path.
+        path: PathBuf,
+    },
     /// The file is not valid UTF-8 text.
     #[error("cannot decode {}: {source}", path.display())]
     Decode {
@@ -117,9 +124,27 @@ pub enum WorkspaceError {
         /// The transaction failure.
         reason: String,
     },
+    /// A rename plan could not scan every visible Markdown file, so it may
+    /// miss references; nothing was changed.
+    #[error(
+        "rename plan is incomplete; unreadable files: {}",
+        display_paths(skipped)
+    )]
+    IncompleteRenamePlan {
+        /// The visible Markdown files that were skipped.
+        skipped: Vec<PathBuf>,
+    },
     /// The search query is invalid.
     #[error("invalid search: {0}")]
     Search(String),
+}
+
+fn display_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl WorkspaceError {

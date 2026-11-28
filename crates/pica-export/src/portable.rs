@@ -26,12 +26,14 @@ use pica_media::{
 };
 use tempfile::TempDir;
 
-use crate::assets::{ExportTheme, render_mermaids};
+use crate::assets::ExportTheme;
 use crate::ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, to_pandoc};
+use crate::budget::Budget;
 use crate::environment::PandocEnvironment;
 use crate::error::ExportError;
 use crate::job::{ExportJob, ExportReport, ExportStage};
 use crate::materialize::{GENERATED_PREFIX, Materializer, rewrite_images};
+use crate::mermaid::render_mermaids;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest, PandocInfo};
 
 /// The directory inside the output that holds the resources.
@@ -84,17 +86,17 @@ pub(crate) fn safe_extension(path: &Path) -> String {
 /// Copies resources into `<stage>/assets` under their content-hash names.
 pub(crate) struct PortableStore {
     assets: PathBuf,
-    cancel: CancelToken,
+    budget: Budget,
     placed: HashMap<PathBuf, String>,
     names: HashSet<String>,
     parts: usize,
 }
 
 impl PortableStore {
-    pub(crate) fn new(stage: &Path, cancel: &CancelToken) -> Self {
+    pub(crate) fn new(stage: &Path, budget: &Budget) -> Self {
         Self {
             assets: stage.join(ASSETS_DIRECTORY),
-            cancel: cancel.clone(),
+            budget: budget.clone(),
             placed: HashMap::new(),
             names: HashSet::new(),
             parts: 0,
@@ -116,7 +118,7 @@ impl PortableStore {
         if let Some(url) = self.placed.get(real) {
             return Ok(Some(url.clone()));
         }
-        self.check_cancel()?;
+        self.budget.check()?;
         let io =
             |context: &str, error| ExportError::io(format!("{context} {}", real.display()), error);
         let mut input = File::open(real).map_err(|error| io("opening", error))?;
@@ -141,12 +143,12 @@ impl PortableStore {
             .create_new(true)
             .open(&part)
             .map_err(|error| ExportError::io("staging a resource", error))?;
-        let cancel = self.cancel.clone();
+        let limits = self.budget.clone();
         let result = copy_hashed(
             &mut input,
             &mut output,
             budget,
-            &|| cancel.is_cancelled(),
+            &|| limits.check().is_err(),
             &mut |_| {},
         );
         drop(output);
@@ -164,7 +166,9 @@ impl PortableStore {
                 let _ = std::fs::remove_file(&part);
                 return match error {
                     CopyError::TooLarge(_) => Ok(None),
-                    CopyError::Cancelled => Err(ExportError::Cancelled),
+                    CopyError::Cancelled => {
+                        Err(limits.check().err().unwrap_or(ExportError::Cancelled))
+                    }
                     CopyError::Read(error) => Err(io("reading", error)),
                     CopyError::Write(error) => Err(ExportError::io("staging a resource", error)),
                 };
@@ -183,14 +187,6 @@ impl PortableStore {
         self.placed.insert(real.to_path_buf(), url.clone());
         Ok(Some(url))
     }
-
-    fn check_cancel(&self) -> Result<(), ExportError> {
-        if self.cancel.is_cancelled() {
-            Err(ExportError::Cancelled)
-        } else {
-            Ok(())
-        }
-    }
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -207,10 +203,11 @@ pub(crate) struct PreparedPortable {
 /// Builds the AST and copies its resources into `stage/assets`.
 pub(crate) fn prepare_portable(
     job: &ExportJob,
-    cancel: &CancelToken,
+    budget: &Budget,
     resource_root: &Path,
     stage: &Path,
 ) -> Result<PreparedPortable, ExportError> {
+    budget.check()?;
     let (tree, source) = (&job.tree, &job.source);
     let format = job.format;
     if !supports_portable_directory(format) {
@@ -241,14 +238,22 @@ pub(crate) fn prepare_portable(
             ..AstOptions::default()
         },
     );
-    render_mermaids(tree, source, generated.path(), mermaid, job.theme.mermaid())?;
-    let store = PortableStore::new(stage, cancel);
+    render_mermaids(
+        tree,
+        source,
+        generated.path(),
+        mermaid,
+        &job.theme.mermaid(),
+        budget,
+    )?;
+    let store = PortableStore::new(stage, budget);
     let mut images = Materializer::portable(
         &job.document_dir,
         resource_root,
         generated.path(),
         store,
         html,
+        budget.clone(),
     )?;
     rewrite_images(document.as_value_mut(), &mut images)?;
     let mut stylesheets = Vec::new();
@@ -286,6 +291,7 @@ impl ExportJob {
         environment: &dyn PandocEnvironment,
         pandoc: &PandocInfo,
         cancel: &CancelToken,
+        budget: &Budget,
         progress: &mut dyn FnMut(ExportStage),
     ) -> Result<ExportReport, ExportError> {
         validate_file_name(target.file_name)?;
@@ -302,10 +308,8 @@ impl ExportJob {
             .tempdir_in(parent)
             .map_err(|error| ExportError::io("creating the staging directory", error))?;
         progress(ExportStage::Preparing);
-        let prepared = prepare_portable(self, cancel, target.resource_root, stage.path())?;
-        if cancel.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
+        let prepared = prepare_portable(self, budget, target.resource_root, stage.path())?;
+        let timeout = budget.remaining()?;
         progress(ExportStage::Converting);
         let document = stage.path().join(target.file_name);
         environment.run(
@@ -320,13 +324,11 @@ impl ExportJob {
                 embed_resources: false,
                 pdf_engine: None,
                 metadata: &[],
-                timeout: self.timeout,
+                timeout,
                 cancel: Some(cancel),
             },
         )?;
-        if cancel.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
+        budget.check()?;
         let bytes = directory_size(stage.path())?;
         publish(stage.path(), &self.output)?;
         Ok(ExportReport {

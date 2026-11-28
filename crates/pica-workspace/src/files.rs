@@ -229,6 +229,8 @@ impl WorkspaceSession {
     /// # Errors
     ///
     /// Returns [`WorkspaceError::NotFound`] when `from` is missing,
+    /// [`WorkspaceError::SaveInProgress`] when a background save of an open
+    /// document at or under `from` is in flight,
     /// [`WorkspaceError::AlreadyExists`] when `to` exists (a case-only rename of
     /// the same entry excepted), [`WorkspaceError::InvalidPath`] when moving a
     /// directory into itself, [`WorkspaceError::OutsideWorkspace`] or
@@ -245,6 +247,22 @@ impl WorkspaceSession {
         Ok(())
     }
 
+    /// Refuses to move `from` while a background save of an open document at
+    /// or under it is in flight: the write would recreate the old path.
+    fn refuse_while_saving(&self, from: &WorkspacePath) -> Result<(), WorkspaceError> {
+        for id in self.registry.ids() {
+            if let Some(open) = self.registry.get(id)
+                && open.saving
+                && open.path.rebase(from, from).is_some()
+            {
+                return Err(WorkspaceError::SaveInProgress {
+                    path: shown(&open.path),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The one implementation of the rename rules that need no side effect.
     fn rename_plan(
         &self,
@@ -254,6 +272,7 @@ impl WorkspaceSession {
         if from == to {
             return Err(WorkspaceError::AlreadyExists { path: shown(to) });
         }
+        self.refuse_while_saving(from)?;
         if to.rebase(from, from).is_some() {
             return Err(WorkspaceError::InvalidPath {
                 path: shown(to),

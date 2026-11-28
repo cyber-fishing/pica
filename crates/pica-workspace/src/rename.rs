@@ -1,17 +1,17 @@
 //! CST-based reference edits for file and directory renames.
 
-use std::collections::BTreeSet;
-
-use pica_buffer::{Revision, Rope, TextEdit, Timestamp, Transaction, TransactionOrigin};
+use pica_buffer::{Revision, Rope, TextEdit};
 use pica_editor::SessionError;
 
-use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
 use crate::index::index_document;
 use crate::path::WorkspacePath;
-use crate::registry::file_id;
 use crate::session::{DocumentId, WorkspaceSession, shown};
 use crate::snapshot::WorkspaceSnapshot;
+
+mod apply;
+
+pub use apply::{ReferenceResult, RenameReport};
 
 /// The edits needed in one referencing document.
 #[derive(Clone, Debug)]
@@ -65,6 +65,11 @@ pub struct RenameReferences {
     pub to: WorkspacePath,
     updates: Vec<ReferenceUpdate>,
     moved_documents: Vec<DocumentId>,
+    skipped: Vec<WorkspacePath>,
+    incomplete_allowed: bool,
+    /// Set only on the remainder of a partially applied plan: the entry has
+    /// already been renamed and only these updates are left.
+    resumed: bool,
 }
 
 impl RenameReferences {
@@ -80,6 +85,39 @@ impl RenameReferences {
         self.updates.is_empty()
     }
 
+    /// Visible Markdown files the planning scan could not read or decode.
+    /// Their references, if any, are not part of this plan.
+    #[must_use]
+    pub fn skipped(&self) -> &[WorkspacePath] {
+        &self.skipped
+    }
+
+    /// Whether every visible Markdown file was scanned.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.skipped.is_empty()
+    }
+
+    /// Whether applying an incomplete plan was explicitly accepted.
+    #[must_use]
+    pub fn incomplete_allowed(&self) -> bool {
+        self.incomplete_allowed
+    }
+
+    /// Explicitly accepts applying this plan although [`Self::skipped`] files
+    /// could not be scanned; without it an incomplete plan is refused.
+    #[must_use]
+    pub fn allow_incomplete(mut self) -> Self {
+        self.incomplete_allowed = true;
+        self
+    }
+
+    /// Whether this is the remainder of a partially applied plan.
+    #[must_use]
+    pub fn is_resumed(&self) -> bool {
+        self.resumed
+    }
+
     /// Builds a plan while streaming a fresh snapshot; unaffected source text
     /// is dropped immediately instead of being retained by the public index.
     pub(crate) fn plan(
@@ -89,7 +127,7 @@ impl RenameReferences {
     ) -> Result<Self, WorkspaceError> {
         let mut updates = Vec::new();
         let mut failure = None;
-        snapshot.scan(|source| {
+        let skipped = snapshot.scan(|source| {
             let document = index_document(snapshot, &source);
             let new_source = document
                 .path()
@@ -156,6 +194,9 @@ impl RenameReferences {
             to: to.clone(),
             updates,
             moved_documents: Vec::new(),
+            skipped,
+            incomplete_allowed: false,
+            resumed: false,
         })
     }
 }
@@ -179,6 +220,7 @@ impl WorkspaceSession {
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
             plan.updates.clear();
+            plan.skipped.clear();
         }
         plan.moved_documents = self
             .registry
@@ -186,134 +228,6 @@ impl WorkspaceSession {
             .filter_map(|(id, document)| document.path.rebase(from, to).map(|_| id))
             .collect();
         Ok(plan)
-    }
-
-    /// Renames an entry and applies a previously computed reference plan.
-    /// Open documents keep their ids and receive one undoable user
-    /// `Transaction`; disk-only documents are atomically replaced with their
-    /// original BOM and line endings. The returned ids include moved or edited
-    /// open documents so UI hosts can invalidate their views.
-    ///
-    /// All known revisions and disk bytes are checked before the rename. This
-    /// is not a cross-file transaction: an I/O failure after the rename can
-    /// leave earlier updates applied and is returned rather than hidden.
-    ///
-    /// # Errors
-    ///
-    /// Returns rename, revision-conflict, external-disk-change, sandbox and I/O
-    /// errors. A late error does not imply that earlier changes were rolled back.
-    pub fn apply_rename_references(
-        &mut self,
-        plan: RenameReferences,
-    ) -> Result<Vec<DocumentId>, WorkspaceError> {
-        self.apply_rename_references_with_origin(plan, TransactionOrigin::User)
-    }
-
-    /// Applies a reference plan with an explicit transaction origin. MCP uses
-    /// this to make every open-document edit an attributed, undoable agent step.
-    ///
-    /// # Errors
-    ///
-    /// Has the same preflight and non-transactional multi-file semantics as
-    /// [`WorkspaceSession::apply_rename_references`].
-    pub fn apply_rename_references_with_origin(
-        &mut self,
-        plan: RenameReferences,
-        origin: TransactionOrigin,
-    ) -> Result<Vec<DocumentId>, WorkspaceError> {
-        self.check_rename(&plan.from, &plan.to)?;
-        self.preflight_references(&plan)?;
-        self.rename(&plan.from, &plan.to)?;
-
-        let mut changed = BTreeSet::new();
-        changed.extend(plan.moved_documents.iter().copied());
-        for update in plan.updates {
-            let path = update
-                .path
-                .rebase(&plan.from, &plan.to)
-                .unwrap_or_else(|| update.path.clone());
-            if let Some(id) = update.id {
-                let document = self
-                    .registry
-                    .get_mut(id)
-                    .ok_or(WorkspaceError::UnknownDocument(id))?;
-                document
-                    .session
-                    .commit(
-                        None,
-                        &Transaction::new(update.edits).with_origin(origin.clone()),
-                        update.revision,
-                        Timestamp::default(),
-                    )
-                    .map_err(|error| session_error(&path, error))?;
-                changed.insert(id);
-            } else {
-                let real = self.checked_real(&path)?;
-                let bytes = std::fs::read(&real)
-                    .map_err(|error| WorkspaceError::from_io(shown(&path), error))?;
-                if update.original_bytes.as_deref() != Some(bytes.as_slice()) {
-                    return Err(WorkspaceError::DiskChanged { path: shown(&path) });
-                }
-                write_atomic(&real, &update.updated_bytes)?;
-            }
-        }
-        Ok(changed.into_iter().collect())
-    }
-
-    /// Plans and applies reference updates for a file or directory rename.
-    ///
-    /// # Errors
-    ///
-    /// See [`WorkspaceSession::plan_rename_references`] and
-    /// [`WorkspaceSession::apply_rename_references`].
-    pub fn rename_with_references(
-        &mut self,
-        from: &WorkspacePath,
-        to: &WorkspacePath,
-    ) -> Result<Vec<DocumentId>, WorkspaceError> {
-        let plan = self.plan_rename_references(from, to)?;
-        self.apply_rename_references(plan)
-    }
-
-    fn preflight_references(&self, plan: &RenameReferences) -> Result<(), WorkspaceError> {
-        for update in &plan.updates {
-            if let Some(id) = update.id {
-                let document = self
-                    .registry
-                    .get(id)
-                    .ok_or(WorkspaceError::UnknownDocument(id))?;
-                let current = document.session.revision();
-                if Some(current) != update.revision {
-                    return Err(WorkspaceError::RevisionConflict {
-                        path: shown(&update.path),
-                        expected: update.revision.unwrap_or_default(),
-                        current,
-                    });
-                }
-            } else {
-                let real = self.checked_real(&update.path)?;
-                let metadata = std::fs::metadata(&real)
-                    .map_err(|error| WorkspaceError::from_io(shown(&update.path), error))?;
-                if self.registry.lookup(&real, file_id(&metadata)).is_some() {
-                    return Err(WorkspaceError::DocumentOpen {
-                        path: shown(&update.path),
-                    });
-                }
-                if metadata.permissions().readonly() {
-                    return Err(WorkspaceError::ReadOnly {
-                        path: shown(&update.path),
-                    });
-                }
-                let bytes = std::fs::read(&real)
-                    .map_err(|error| WorkspaceError::from_io(shown(&update.path), error))?;
-                if update.original_bytes.as_deref() != Some(bytes.as_slice()) {
-                    return Err(WorkspaceError::DiskChanged {
-                        path: shown(&update.path),
-                    });
-                }
-            }
-        }
-        Ok(())
     }
 }
 

@@ -138,6 +138,7 @@ impl EditorView {
             return Arc::clone(previous);
         }
         let metrics = self.metrics(&theme, bounds, cx);
+        self.sync_render_epoch(theme.epoch);
         if self.map.is_none() || dirty.needs_display_map() {
             self.rebuild_map(cx);
         }

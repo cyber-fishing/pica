@@ -5,6 +5,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(unix)]
+use crate::deadline::DeadlineReader;
 use crate::protocol::{ClientKind, Handshake, PROTOCOL_VERSION, Request, Response};
 use crate::{read_json, write_json};
 
@@ -290,8 +292,11 @@ impl IpcConnection {
     fn accept(mut stream: std::os::unix::net::UnixStream) -> Result<Self, IpcError> {
         stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
         stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
-        let handshake = read_json::<Handshake>(&mut stream, MAX_HANDSHAKE_BYTES)?
-            .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
+        let handshake = read_json::<Handshake>(
+            &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
+            MAX_HANDSHAKE_BYTES,
+        )?
+        .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
         if handshake.version != PROTOCOL_VERSION {
             let peer = handshake.version;
             write_json(
@@ -358,8 +363,12 @@ impl IpcConnection {
         if count == 0 {
             return Ok(None);
         }
-        self.stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
-        read_json(&mut first.as_slice().chain(&self.stream), MAX_MESSAGE_BYTES)
+        read_json(
+            &mut first
+                .as_slice()
+                .chain(DeadlineReader::new(&self.stream, FRAME_TIMEOUT)),
+            MAX_MESSAGE_BYTES,
+        )
     }
 
     /// Sends one response.
@@ -376,6 +385,8 @@ impl IpcConnection {
 #[cfg(unix)]
 pub struct IpcClient {
     stream: std::os::unix::net::UnixStream,
+    /// The total time one response frame may take to arrive.
+    frame_timeout: Duration,
 }
 
 /// An unsupported client.
@@ -413,8 +424,14 @@ impl IpcClient {
         let mut handshake = Handshake::new(kind);
         handshake.workspace = workspace;
         write_json(&mut stream, &handshake, MAX_HANDSHAKE_BYTES)?;
-        match read_json::<Response>(&mut stream, MAX_HANDSHAKE_BYTES)? {
-            Some(Response::Ready { version }) if version == PROTOCOL_VERSION => Ok(Self { stream }),
+        match read_json::<Response>(
+            &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
+            MAX_HANDSHAKE_BYTES,
+        )? {
+            Some(Response::Ready { version }) if version == PROTOCOL_VERSION => Ok(Self {
+                stream,
+                frame_timeout: FRAME_TIMEOUT,
+            }),
             Some(Response::Ready { version }) => Err(IpcError::VersionMismatch {
                 local: PROTOCOL_VERSION,
                 peer: version,
@@ -435,7 +452,8 @@ impl IpcClient {
     /// # Errors
     ///
     /// Returns an operating-system socket configuration failure.
-    pub fn use_long_request_timeout(&self) -> Result<(), IpcError> {
+    pub fn use_long_request_timeout(&mut self) -> Result<(), IpcError> {
+        self.frame_timeout = REQUEST_TIMEOUT;
         self.stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
         self.stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
         Ok(())
@@ -448,7 +466,10 @@ impl IpcClient {
     /// Returns connection, timeout, protocol, or remote-host failures.
     pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
         write_json(&mut self.stream, request, MAX_MESSAGE_BYTES)?;
-        match read_json::<Response>(&mut self.stream, MAX_MESSAGE_BYTES)? {
+        match read_json::<Response>(
+            &mut DeadlineReader::new(&self.stream, self.frame_timeout),
+            MAX_MESSAGE_BYTES,
+        )? {
             Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
             Some(response) => Ok(response),
             None => Err(IpcError::Protocol(

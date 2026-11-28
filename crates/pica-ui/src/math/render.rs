@@ -18,6 +18,10 @@ pub const MAX_SOURCE_BYTES: usize = 16 * 1024;
 /// that would be bigger is refused rather than allocated.
 const MAX_SIDE_PX: f32 = 8192.0;
 
+/// The largest total area of a rasterised formula, in device pixels
+/// (32 MiB of RGBA).
+const MAX_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
+
 /// Why a formula could not be rendered.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MathError {
@@ -129,7 +133,7 @@ fn render_unguarded(source: &str, options: &RenderOptions) -> Result<RenderedMat
     );
     let width_px = (list.width * em).ceil().max(1.0) as f32;
     let height_px = ((list.height + list.depth) * em).ceil().max(1.0) as f32;
-    if width_px > MAX_SIDE_PX || height_px > MAX_SIDE_PX {
+    if exceeds_pixel_budget(width_px, height_px) {
         return Err(MathError::Layout(format!(
             "the formula would be {width_px} by {height_px} pixels"
         )));
@@ -143,6 +147,15 @@ fn render_unguarded(source: &str, options: &RenderOptions) -> Result<RenderedMat
         height: height_px / scale,
         baseline: (list.height * em) as f32 / scale,
     })
+}
+
+/// Whether a raster of this size breaks the side or the total-area limit.
+/// The area limit matters on its own: two sides under [`MAX_SIDE_PX`] can
+/// still multiply into hundreds of megabytes.
+fn exceeds_pixel_budget(width_px: f32, height_px: f32) -> bool {
+    width_px > MAX_SIDE_PX
+        || height_px > MAX_SIDE_PX
+        || f64::from(width_px) * f64::from(height_px) > MAX_PIXELS
 }
 
 fn rasterise(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, MathError> {
@@ -281,6 +294,18 @@ mod tests {
             "logical size is scale independent"
         );
         assert!(small.width_px > one.width_px);
+    }
+
+    #[test]
+    fn the_pixel_budget_limits_each_side_and_the_total_area() {
+        assert!(!exceeds_pixel_budget(8192.0, 1024.0), "exactly 8 Mpx");
+        assert!(exceeds_pixel_budget(8192.0, 1025.0), "area over budget");
+        assert!(
+            exceeds_pixel_budget(4000.0, 4000.0),
+            "both sides are legal, the area is not"
+        );
+        assert!(exceeds_pixel_budget(8193.0, 1.0), "a side over the limit");
+        assert!(!exceeds_pixel_budget(1.0, 1.0));
     }
 
     #[test]

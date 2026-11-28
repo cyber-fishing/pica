@@ -17,6 +17,10 @@ pub enum Outcome {
     /// The command finished but could not look at every file it was given
     /// (`check` only): exit code 2.
     Skipped,
+    /// The command finished but its result is partial (`search` only): hits
+    /// were cut off at `--limit` or some files could not be searched. The hits
+    /// and the skipped paths are still printed. Exit code 3.
+    Incomplete,
 }
 
 impl Outcome {
@@ -26,6 +30,7 @@ impl Outcome {
             Self::Success => ExitCode::SUCCESS,
             Self::Problems => ExitCode::from(1),
             Self::Skipped => ExitCode::from(2),
+            Self::Incomplete => ExitCode::from(3),
         }
     }
 }

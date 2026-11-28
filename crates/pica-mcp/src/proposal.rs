@@ -206,12 +206,18 @@ pub enum ProposalOutcome {
         from: WorkspacePath,
         /// The new path.
         to: WorkspacePath,
-        /// Every referencing open document edited by the same accepted action.
+        /// Every planned referencing document, with its own result.
         updates: Vec<RenameUpdateOutcome>,
+        /// The updates that failed after the move, as a plan that does not
+        /// rename again. `None` when everything landed.
+        remaining: Option<RenameReferences>,
+        /// The pending proposal holding `remaining`, once it was queued for
+        /// review.
+        retry: Option<ProposalId>,
     },
 }
 
-/// The committed and saved state of one open referencing document.
+/// The committed and saved state of one referencing document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameUpdateOutcome {
     /// Its path after the rename.
@@ -220,6 +226,8 @@ pub struct RenameUpdateOutcome {
     pub revision: Option<RevisionToken>,
     /// Why saving failed; a successful commit is not rolled back.
     pub save_error: Option<ToolFailure>,
+    /// Why the update was not applied; the document is unchanged then.
+    pub apply_error: Option<ToolFailure>,
 }
 
 impl RenameUpdateOutcome {
@@ -227,13 +235,21 @@ impl RenameUpdateOutcome {
         let mut value = json!({
             "path": self.path.as_str(),
             "revision": self.revision.map(RevisionToken::get),
-            "saved": self.save_error.is_none(),
+            "applied": self.apply_error.is_none(),
+            "saved": self.apply_error.is_none() && self.save_error.is_none(),
         });
-        if let (Some(error), Some(object)) = (&self.save_error, value.as_object_mut()) {
-            object.insert(
-                "save_error".to_owned(),
-                json!({ "code": error.code.as_str(), "message": error.message }),
-            );
+        if let Some(object) = value.as_object_mut() {
+            for (key, error) in [
+                ("apply_error", &self.apply_error),
+                ("save_error", &self.save_error),
+            ] {
+                if let Some(error) = error {
+                    object.insert(
+                        key.to_owned(),
+                        json!({ "code": error.code.as_str(), "message": error.message }),
+                    );
+                }
+            }
         }
         value
     }
@@ -284,9 +300,23 @@ impl ProposalOutcome {
                 "pandoc_version": pandoc_version,
                 "bytes": bytes,
             }),
-            Self::Renamed { from, to, updates } => {
+            Self::Renamed {
+                from,
+                to,
+                updates,
+                remaining,
+                retry,
+            } => {
+                let status = if remaining.is_some() {
+                    "partial_applied"
+                } else {
+                    "applied"
+                };
                 let mut value =
-                    json!({ "status": "applied", "from": from.as_str(), "to": to.as_str() });
+                    json!({ "status": status, "from": from.as_str(), "to": to.as_str() });
+                if let (Some(retry), Some(object)) = (retry, value.as_object_mut()) {
+                    object.insert("retry_proposal_id".to_owned(), json!(retry.get()));
+                }
                 if !updates.is_empty()
                     && let Some(object) = value.as_object_mut()
                 {

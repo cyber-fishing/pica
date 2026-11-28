@@ -140,3 +140,82 @@ fn cjk_pattern_reports_byte_ranges() {
     assert_eq!(hit["range"]["end"], 13);
     assert_eq!(hit["preview"], "你好,世界");
 }
+
+#[test]
+fn a_complete_search_exits_zero_and_a_truncated_one_exits_three() {
+    let dir = fixture();
+    let complete = run(&["search", "hello", "--workspace", s(dir.path())]);
+    assert_eq!(complete.result.unwrap(), pica_cli::Outcome::Success);
+
+    for format in ["text", "json"] {
+        let cut = run(&[
+            "search",
+            "hello",
+            "--limit",
+            "2",
+            "--format",
+            format,
+            "--workspace",
+            s(dir.path()),
+        ]);
+        assert!(!cut.stdout.is_empty());
+        assert_eq!(cut.result.unwrap(), pica_cli::Outcome::Incomplete);
+    }
+    assert_eq!(
+        pica_cli::Outcome::Incomplete.exit_code(),
+        std::process::ExitCode::from(3)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skipped_files_make_the_search_incomplete_and_stay_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture();
+    let locked = dir.path().join("锁 住.md");
+    std::fs::write(&locked, "hello\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        return; // running as a user that ignores file modes
+    }
+    let r = run(&[
+        "search",
+        "hello",
+        "--format",
+        "json",
+        "--workspace",
+        s(dir.path()),
+    ]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let json: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(json["skipped"], serde_json::json!(["锁 住.md"]));
+    assert!(!json["hits"].as_array().unwrap().is_empty());
+    assert_eq!(r.result.unwrap(), pica_cli::Outcome::Incomplete);
+}
+
+#[test]
+fn control_characters_in_a_hit_are_escaped_in_text_output() {
+    let dir = workspace(&[(
+        "evil.md",
+        b"hello \x1b[31mred\x1b[0m \x00 \x07 \x7f \xc2\x9b end\n",
+    )]);
+    let r = run(&["search", "hello", "--workspace", s(dir.path())]);
+    assert!(
+        !r.stdout.chars().any(|c| c.is_control() && c != '\n'),
+        "{:?}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("\\u{1b}[31mred"));
+    assert_eq!(r.stdout.lines().count(), 1);
+
+    let json = run(&[
+        "search",
+        "hello",
+        "--format",
+        "json",
+        "--workspace",
+        s(dir.path()),
+    ]);
+    assert!(!json.stdout.chars().any(|c| c.is_control() && c != '\n'));
+}

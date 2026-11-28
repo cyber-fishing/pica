@@ -12,20 +12,28 @@ use crate::i18n;
 
 impl FilesPanel {
     /// Renames or moves `from` to the workspace-relative `relative` through
-    /// `rename_with_references`, so links and open documents follow. Updates
+    /// plan/apply reference updates, so links and open documents follow. Updates
     /// the tree and the selection and tells open documents to reload; the
-    /// caller announces [`FilesEvent::Renamed`].
+    /// caller announces [`FilesEvent::Renamed`]. An incomplete reference plan
+    /// is refused unless `allow_incomplete` records the user's confirmation.
     pub(super) fn relocate(
         &mut self,
         from: &WorkspacePath,
         relative: &str,
+        allow_incomplete: bool,
         cx: &mut Context<Self>,
     ) -> Result<WorkspacePath, WorkspaceError> {
         let to = self.model.update(cx, |model, cx| {
             let (to, changed) = {
                 let session = model.session_mut();
                 let to = session.resolve(relative)?;
-                let changed = session.rename_with_references(from, &to)?;
+                let plan = session.plan_rename_references(from, &to)?;
+                let plan = if allow_incomplete {
+                    plan.allow_incomplete()
+                } else {
+                    plan
+                };
+                let changed = session.apply_rename_references(plan)?;
                 (to, changed)
             };
             for id in changed {
@@ -61,7 +69,11 @@ impl FilesPanel {
         if let Some(target) = target {
             self.tree.expand(target.clone());
         }
-        match self.relocate(from, &relative, cx) {
+        match self.relocate(from, &relative, false, cx) {
+            Err(WorkspaceError::IncompleteRenamePlan { skipped }) => {
+                self.tree.refresh(self.model.read(cx).session());
+                self.confirm_incomplete_rename(from, &relative, &skipped, window, cx);
+            }
             Ok(to) => {
                 self.select_path(&to);
                 self.reveal(&to, cx);
@@ -153,7 +165,7 @@ fn skipped_notice(count: usize) -> SharedString {
     )
 }
 
-fn move_error(from: &WorkspacePath, error: &WorkspaceError) -> SharedString {
+pub(super) fn move_error(from: &WorkspacePath, error: &WorkspaceError) -> SharedString {
     i18n::text(
         "files.move_failed",
         &[

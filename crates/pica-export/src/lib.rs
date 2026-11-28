@@ -7,11 +7,13 @@
 
 mod assets;
 mod ast;
+mod budget;
 mod environment;
 mod error;
 mod job;
 mod materialize;
 mod media;
+mod mermaid;
 mod pandoc;
 mod portable;
 

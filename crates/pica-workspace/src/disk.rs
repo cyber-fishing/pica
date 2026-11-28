@@ -205,14 +205,21 @@ impl WorkspaceSession {
     /// # Errors
     ///
     /// Returns [`WorkspaceError::UnknownDocument`],
+    /// [`WorkspaceError::SaveInProgress`] (a background save is out) or
     /// [`WorkspaceError::DiskChanged`] (the file differs from the fingerprint
     /// or is gone), [`WorkspaceError::OutsideWorkspace`] (the file or its
     /// directory was replaced by a link leaving the workspace),
     /// [`WorkspaceError::NotAFile`] (the file was replaced by a directory or a
     /// special file), [`WorkspaceError::ReadOnly`] or [`WorkspaceError::Io`].
     pub fn save_document(&mut self, id: DocumentId) -> Result<(), WorkspaceError> {
-        let receipt = self.begin_save(id)?.write()?;
-        self.finish_save(receipt)
+        let plan = self.begin_save(id)?;
+        match plan.write() {
+            Ok(receipt) => self.finish_save(receipt).map(|_| ()),
+            Err(error) => {
+                self.cancel_save(id);
+                Err(error)
+            }
+        }
     }
 
     /// Writes the current buffer to another sandboxed Markdown path without
@@ -228,6 +235,17 @@ impl WorkspaceSession {
         id: DocumentId,
         path: &crate::WorkspacePath,
     ) -> Result<(), WorkspaceError> {
+        if self.is_saving(id) {
+            return Err(WorkspaceError::SaveInProgress {
+                path: shown(
+                    &self
+                        .registry
+                        .get(id)
+                        .ok_or(WorkspaceError::UnknownDocument(id))?
+                        .path,
+                ),
+            });
+        }
         if !path.is_markdown() || !self.is_listed(path)? {
             return Err(WorkspaceError::InvalidPath {
                 path: shown(path),

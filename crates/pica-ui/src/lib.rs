@@ -29,6 +29,7 @@ pub mod mermaid;
 pub mod model;
 pub mod pdf;
 pub mod quick_open;
+pub mod render_queue;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
