@@ -765,6 +765,12 @@ tabs:
     zh-CN: "重新打开已关闭的标签页"
 
 documents:
+  opening_tab:
+    en: "Opening %{name}…"
+    zh-CN: "正在打开 %{name}…"
+  opening_cancel:
+    en: "Cancel Opening"
+    zh-CN: "取消打开"
   cannot_open:
     en: "Cannot open %{path}: %{error}"
     zh-CN: "无法打开 %{path}：%{error}"

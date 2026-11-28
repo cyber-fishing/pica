@@ -30,6 +30,7 @@ mod sidebar_visibility;
 mod split;
 mod split_drop;
 mod split_zones;
+mod staged_open;
 mod status;
 mod tab_bar;
 mod tab_menu;
@@ -245,6 +246,8 @@ pub(crate) struct Open {
     pub(crate) pane_resize: Entity<ResizableState>,
     /// The pane zone a file or tab drag is over, while one is.
     pub(crate) drop_hint: Option<split_drop::DropHint>,
+    /// Large documents still being read and parsed in the background.
+    pub(crate) staged: staged_open::StagedOpens,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -567,6 +570,7 @@ impl WorkbenchView {
             status,
             pane_resize: cx.new(|_| ResizableState::default()),
             drop_hint: None,
+            staged: staged_open::StagedOpens::default(),
             _subscriptions: subscriptions,
         });
         self.error = None;

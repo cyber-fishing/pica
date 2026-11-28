@@ -97,15 +97,18 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let outcome = if path.is_pdf() {
-            self.open_pdf(path, window, cx).map(|_| None)
+            self.open_pdf(path, window, cx)
         } else {
-            self.open_file(path, selection, window, cx).map(Some)
+            match self.open_staged(path, selection.clone(), window, cx) {
+                // Opening in the background; it is noted when it finishes.
+                Ok(true) => return,
+                Ok(false) => self.open_file(path, selection, window, cx).map(|_| ()),
+                Err(error) => Err(error),
+            }
         };
-        if outcome.is_ok() {
-            self.note_opened(path);
-        }
-        if let Err(error) = outcome {
-            self.report_cannot_open(path, &error, cx);
+        match outcome {
+            Ok(()) => self.note_opened(path),
+            Err(error) => self.report_cannot_open(path, &error, cx),
         }
     }
 

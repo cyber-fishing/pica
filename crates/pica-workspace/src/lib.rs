@@ -25,6 +25,7 @@ mod save;
 mod search;
 mod session;
 mod snapshot;
+mod staged_open;
 mod tree;
 mod visibility;
 mod watch;
@@ -53,4 +54,5 @@ pub use session::{
     WorkspaceSession,
 };
 pub use snapshot::WorkspaceSnapshot;
+pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};
 pub use watch::FileWatchUpdate;

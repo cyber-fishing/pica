@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use pica_editor::DocumentSession;
 use pica_markdown::{DiagnosticSet, DialectFlags, LintConfig, diagnostics_with_lints};
 
-use crate::disk::{Fingerprint, read_regular};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 pub use crate::registry::DocumentId;
-use crate::registry::{FileId, OpenDocument, Registry, file_id};
+use crate::registry::{FileId, Registry, file_id};
+use crate::staged_open::OpenStart;
 use crate::watch::FileWatcher;
 use crate::{sandbox, tree};
 
@@ -65,7 +65,7 @@ pub const LINT_CONFIG_FILE: &str = ".pica-lint.toml";
 /// A folder workspace: a sandboxed root, its open documents and file operations.
 pub struct WorkspaceSession {
     pub(crate) root: PathBuf,
-    config: WorkspaceConfig,
+    pub(crate) config: WorkspaceConfig,
     lint: LintConfig,
     pub(crate) registry: Registry,
     pub(crate) watcher: FileWatcher,
@@ -256,7 +256,10 @@ impl WorkspaceSession {
 
     /// Canonical real path and file identity of an existing entry, verified to
     /// lie inside the root.
-    fn identify(&self, path: &WorkspacePath) -> Result<(PathBuf, Option<FileId>), WorkspaceError> {
+    pub(crate) fn identify(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(PathBuf, Option<FileId>), WorkspaceError> {
         let canonical = self.checked_real(path)?;
         let metadata = std::fs::metadata(&canonical)
             .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
@@ -271,29 +274,10 @@ impl WorkspaceSession {
     /// Returns [`WorkspaceError::NotFound`], [`WorkspaceError::NotAFile`],
     /// [`WorkspaceError::Decode`] (invalid UTF-8) or [`WorkspaceError::Io`].
     pub fn open_document(&mut self, path: &WorkspacePath) -> Result<DocumentId, WorkspaceError> {
-        let (canonical, id) = self.identify(path)?;
-        if !canonical.is_file() {
-            return Err(WorkspaceError::NotAFile { path: shown(path) });
+        match self.begin_open(path)? {
+            OpenStart::Ready(id) => Ok(id),
+            OpenStart::Load(staged) => self.finish_open(staged.load()?),
         }
-        if let Some(open) = self.registry.lookup(&canonical, id) {
-            return Ok(open);
-        }
-        let (bytes, metadata) = read_regular(&canonical, &shown(path))?;
-        let session =
-            DocumentSession::from_bytes(&bytes, self.config.dialect).map_err(|source| {
-                WorkspaceError::Decode {
-                    path: shown(path),
-                    source,
-                }
-            })?;
-        Ok(self.registry.insert(OpenDocument {
-            path: path.clone(),
-            canonical,
-            file_id: id,
-            session,
-            fingerprint: Fingerprint::of(&bytes, Some(&metadata)),
-            saving: false,
-        }))
     }
 
     /// The id of the document open for the file at `path`, if any.
