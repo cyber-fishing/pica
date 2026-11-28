@@ -954,7 +954,7 @@ mod tests {
             .collect();
         assert_eq!(ids, palette_ids, "registration order, nothing extra");
         assert_eq!(
-            ids[..4],
+            ids[..5],
             [
                 EXPORT_DOCUMENT_ID,
                 INSERT_MEDIA_ID,
@@ -1004,7 +1004,7 @@ mod tests {
             .descriptor(FORMAT_DOCUMENT_ID)
             .expect("format document");
         for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
-            assert_eq!(format.shortcut(platform).as_deref(), Some("Shift+Alt+F"));
+            assert_eq!(format.shortcut(platform).as_deref(), Some("Alt+Shift+F"));
         }
         assert!(!ActionTarget::Pdf.same_resource(&ActionTarget::NoDocument));
         assert!(ActionTarget::Pdf.same_resource(&ActionTarget::Pdf));
