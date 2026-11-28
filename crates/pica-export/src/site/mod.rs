@@ -28,7 +28,7 @@ mod pages;
 mod paths;
 mod workspace;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,7 +46,7 @@ use crate::pandoc::CancelToken;
 use crate::portable::{STAGING_PREFIX, directory_size, is_export_staging};
 use crate::runtime::ReadyRuntime;
 
-pub use self::workspace::collect_pages;
+pub use self::workspace::{collect_listed_files, collect_pages};
 
 /// One Markdown file of the site.
 #[derive(Clone, Debug)]
@@ -66,8 +66,12 @@ pub struct SiteJob {
     pub root: PathBuf,
     /// The pages. Those with a hidden path component are left out.
     pub pages: Vec<SitePage>,
-    /// The folder to write. It must be absent, empty, or marked by an earlier
-    /// site export; the workspace itself is refused.
+    /// The workspace-relative files the workspace tree lists (`/`-separated).
+    /// A page may link to a file only when it is listed here, so `.gitignore`d
+    /// and hidden files are never copied into the site.
+    pub listed_files: HashSet<String>,
+    /// The folder to write. It must be outside the workspace and absent,
+    /// empty, or the unchanged output of an earlier site export.
     pub output: PathBuf,
     /// The name shown on the contents page and in the navigation strip.
     pub title: String,
@@ -164,6 +168,19 @@ pub struct SiteReport {
     pub issues: Vec<SiteIssue>,
 }
 
+/// What a site export would do, found without writing the site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SitePreview {
+    /// Pages the site would have.
+    pub pages: usize,
+    /// Files its `assets/` folder would hold.
+    pub assets: usize,
+    /// Broken links and left-out resources, in page order.
+    pub issues: Vec<SiteIssue>,
+    /// The output folder holds an earlier site export that would be replaced.
+    pub replaces_previous: bool,
+}
+
 /// The decisions every step shares.
 struct Model {
     map: PageMap,
@@ -204,6 +221,51 @@ impl SiteJob {
                 })
                 .collect(),
             generated,
+        })
+    }
+
+    /// Everything [`run`](Self::run) decides short of writing the site: the
+    /// output folder is judged, links are resolved and resources are staged in
+    /// a temporary folder that is removed again. Pandoc is not run.
+    ///
+    /// # Errors
+    ///
+    /// The same refusals as [`run`](Self::run), [`ExportError::Cancelled`] and
+    /// [`ExportError::Timeout`]; nothing is written at `output`.
+    pub fn preview(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+    ) -> Result<SitePreview, ExportError> {
+        let budget = Budget::starting_now(self.timeout, cancel);
+        let model = self.model()?;
+        let existing = output::check(&self.root, &self.output)?;
+        let stage = tempfile::Builder::new()
+            .prefix(STAGING_PREFIX)
+            .tempdir()
+            .map_err(|error| ExportError::io("creating the staging directory", error))?;
+        let build = pages::Build {
+            job: self,
+            map: &model.map,
+            base: model.base.as_ref(),
+            environment,
+            runtime,
+            cancel,
+            budget: &budget,
+            stage: stage.path(),
+            dry_run: true,
+        };
+        let issues = build.write_site(&mut |_| {})?;
+        let assets = list_files(stage.path())?
+            .iter()
+            .filter(|file| file.path.starts_with("assets/"))
+            .count();
+        Ok(SitePreview {
+            pages: model.map.entries().len(),
+            assets,
+            issues,
+            replaces_previous: existing == output::Existing::Marked,
         })
     }
 
@@ -248,6 +310,7 @@ impl SiteJob {
             cancel,
             budget: &budget,
             stage: stage.path(),
+            dry_run: false,
         };
         let issues = build.write_site(progress)?;
         if self.strict
@@ -258,6 +321,7 @@ impl SiteJob {
                 first: format!("{}: {}", first.page, first.target),
             });
         }
+        output::write_marker(stage.path(), &list_files(stage.path())?)?;
         let files = list_files(stage.path())?;
         let bytes = directory_size(stage.path())?;
         budget.check()?;

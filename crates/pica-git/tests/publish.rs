@@ -467,6 +467,102 @@ fn bad_targets_are_refused_before_git_runs() {
     assert!(fs::read_dir(fixture.cache.path()).unwrap().next().is_none());
 }
 
+/// The one clone folder a publish created in `cache`.
+fn clone_dir(cache: &Path) -> PathBuf {
+    let mut clones: Vec<PathBuf> = fs::read_dir(cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(clones.len(), 1, "{clones:?}");
+    clones.remove(0)
+}
+
+/// A publish cache inside an enclosing repository, as a clone whose `.git`
+/// was replaced by `tamper`. Returns the fixture, the enclosing workspace, the plan error
+/// and what the enclosing repository looked like before.
+fn tampered_cache(tamper: impl Fn(&Path, &Path)) -> (Fixture, PathBuf, GitError, String) {
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "index.html", "<h1>首页</h1>");
+    let workspace = fixture.sandbox.seeded_clone(NAME);
+    write(&workspace, "笔记 🙂/precious.txt", "untracked and mine");
+    let cache = workspace.join("cache dir");
+    let url = fixture.url();
+    let request = PublishRequest {
+        cache: &cache,
+        ..fixture.request(&url, "gh-pages")
+    };
+    fixture
+        .publisher()
+        .plan(&request, &never_cancelled())
+        .unwrap();
+    let clone = clone_dir(&cache);
+    fs::remove_dir_all(clone.join(".git")).unwrap();
+    tamper(&clone, &workspace);
+    let before = fixture.sandbox.raw(&workspace, &["status", "--porcelain"]);
+    let error = fixture
+        .publisher()
+        .plan(&request, &never_cancelled())
+        .unwrap_err();
+    (fixture, workspace, error, before)
+}
+
+#[test]
+fn a_broken_dot_git_in_the_cache_never_redirects_git_to_an_enclosing_repository() {
+    let (fixture, workspace, error, before) = tampered_cache(|clone, _| {
+        fs::create_dir(clone.join(".git")).unwrap();
+    });
+    assert!(
+        matches!(error, GitError::UnsafePublishCache { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        fixture.sandbox.raw(&workspace, &["status", "--porcelain"]),
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("笔记 🙂/precious.txt")).unwrap(),
+        "untracked and mine"
+    );
+}
+
+#[test]
+fn a_dot_git_file_pointing_elsewhere_is_refused() {
+    let (_fixture, workspace, error, _) = tampered_cache(|clone, workspace| {
+        fs::write(
+            clone.join(".git"),
+            format!("gitdir: {}\n", workspace.join(".git").display()),
+        )
+        .unwrap();
+    });
+    assert!(
+        matches!(error, GitError::UnsafePublishCache { .. }),
+        "{error:?}"
+    );
+    assert!(workspace.join("笔记 🙂/precious.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_folder_is_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "index.html", "x");
+    let cache = fixture.cache.path().join("new/cache");
+    let url = fixture.url();
+    let request = PublishRequest {
+        cache: &cache,
+        ..fixture.request(&url, "gh-pages")
+    };
+    fixture
+        .publisher()
+        .plan(&request, &never_cancelled())
+        .unwrap();
+    for dir in [cache.clone(), clone_dir(&cache)] {
+        let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+}
+
 #[test]
 fn an_unreachable_remote_says_nothing_was_published() {
     let fixture = Fixture::new();

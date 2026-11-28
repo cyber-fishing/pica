@@ -1,5 +1,7 @@
 //! Collecting the pages of a workspace: the files its tree lists.
 
+use std::collections::HashSet;
+
 use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, SyntaxTree};
 use pica_workspace::WorkspaceSession;
@@ -28,6 +30,19 @@ pub fn collect_pages(session: &WorkspaceSession) -> Result<Vec<SitePage>, Export
             SitePage::from_bytes(file.as_str(), &bytes)
         })
         .collect()
+}
+
+/// Every file the workspace tree lists, as `/`-separated relative paths: what
+/// a page may link to.
+///
+/// # Errors
+///
+/// A directory that cannot be listed.
+pub fn collect_listed_files(session: &WorkspaceSession) -> Result<HashSet<String>, ExportError> {
+    let files = session
+        .listed_files()
+        .map_err(|error| ExportError::io("listing the workspace", std::io::Error::other(error)))?;
+    Ok(files.iter().map(|file| file.as_str().to_owned()).collect())
 }
 
 impl SitePage {

@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
-use crate::repo::Repo;
-use crate::run::{GitConfig, Kind, Output};
+use crate::repo::{Repo, pinned_env};
+use crate::run::{Call, GitConfig, Kind, Output};
 use crate::sync::push_failure;
 
 pub use pages::github_pages_url;
@@ -221,7 +221,7 @@ impl Publisher {
     ) -> Result<PublishOutcome, GitError> {
         validate::remote_url(&plan.url)?;
         validate::branch(&plan.branch)?;
-        let repo = self.open_clone(&plan.clone, cancel)?;
+        let repo = self.open_clone(&plan.clone, &ceiling_of_clone(&plan.clone), cancel)?;
         let _writer = repo.begin_write()?;
         let tree = self.git(&repo, Kind::Read, "write-tree", ["write-tree"], cancel)?;
         let head = self.head(&repo, cancel)?;
@@ -292,22 +292,59 @@ impl Publisher {
         cancel: &CancelToken,
     ) -> Result<Repo, GitError> {
         let path = request.cache.join(clone_name(request.url, request.branch));
-        std::fs::create_dir_all(&path)?;
-        if !path.join(".git").exists() {
-            let init = crate::run::Call::new(&path, Kind::Write, ["init", "--quiet"]);
-            self.config.run_ok("init", &init, cancel)?;
+        create_private_dir(&path)?;
+        let git_dir = path.join(".git");
+        match std::fs::symlink_metadata(&git_dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let ceiling = ceiling_of(request.cache);
+                let init = Call::new(&path, Kind::Write, ["init", "--quiet"])
+                    .with_env(pinned_env(&git_dir, &path, &ceiling));
+                self.config.run_ok("init", &init, cancel)?;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
         }
-        self.open_clone(&path, cancel)
+        self.open_clone(&path, &ceiling_of(request.cache), cancel)
     }
 
-    fn open_clone(&self, path: &Path, cancel: &CancelToken) -> Result<Repo, GitError> {
+    /// Opens the clone at `path` pinned to its own `.git`: git is told the
+    /// repository and work tree explicitly, and before anything is written the
+    /// `.git` must be a real directory that git itself reports as that
+    /// directory.
+    fn open_clone(
+        &self,
+        path: &Path,
+        ceiling: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Repo, GitError> {
+        let git_dir = path.join(".git");
+        let unsafe_cache = |reason| GitError::UnsafePublishCache {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let plain = std::fs::symlink_metadata(&git_dir).is_ok_and(|entry| entry.is_dir());
+        if !plain {
+            return Err(unsafe_cache(".git is not a directory"));
+        }
         let repo = Repo {
             config: self.config.clone(),
             root: path.to_path_buf(),
-            git_dir: path.join(".git"),
+            git_dir: git_dir.clone(),
             workspace: path.to_path_buf(),
             prefix: String::new(),
+            ceiling: Some(ceiling.to_path_buf()),
         };
+        let call = repo.call(Kind::Read, ["rev-parse", "--absolute-git-dir"]);
+        let output = self.config.run(&call, cancel)?;
+        if !output.success() {
+            return Err(unsafe_cache("git cannot open it"));
+        }
+        let reported = PathBuf::from(output.text().trim()).canonicalize();
+        let expected = path.canonicalize().map(|real| real.join(".git"));
+        match (reported, expected) {
+            (Ok(reported), Ok(expected)) if reported == expected => {}
+            _ => return Err(unsafe_cache("git resolves it elsewhere")),
+        }
         repo.ensure_safe_config(cancel)?;
         Ok(repo)
     }
@@ -447,6 +484,30 @@ impl Repo {
 
 /// The folder name of the clone for a remote and branch: stable, and free of
 /// anything that is a path separator.
+/// The folder above which git must not look for a repository: the parent of
+/// the cache folder.
+fn ceiling_of(cache: &Path) -> PathBuf {
+    cache.parent().unwrap_or(cache).to_path_buf()
+}
+
+/// [`ceiling_of`] for a clone folder inside the cache.
+fn ceiling_of_clone(clone: &Path) -> PathBuf {
+    clone
+        .parent()
+        .map_or_else(|| clone.to_path_buf(), ceiling_of)
+}
+
+/// Creates `path` and the folders above it that are missing; the ones this
+/// creates are private to the user.
+fn create_private_dir(path: &Path) -> Result<(), GitError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)?;
+    Ok(())
+}
+
 fn clone_name(url: &str, branch: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in url.bytes().chain([0]).chain(branch.bytes()) {

@@ -9,7 +9,6 @@ use serde_json::Value;
 use super::base::BaseUrl;
 use super::generated::{self, IndexEntry};
 use super::links::LinkRewriter;
-use super::output::marker_text;
 use super::paths::{PageMap, parent_dir, root_prefix};
 use super::{SiteIssue, SiteIssueKind, SiteJob, SitePage, SiteProgress};
 use crate::ast::PandocDocument;
@@ -36,6 +35,9 @@ pub(super) struct Build<'a> {
     pub cancel: &'a CancelToken,
     pub budget: &'a Budget,
     pub stage: &'a Path,
+    /// Do every step except running Pandoc: links, resources and the output
+    /// folder are judged, no HTML is written.
+    pub dry_run: bool,
 }
 
 impl Build<'_> {
@@ -100,6 +102,8 @@ impl Build<'_> {
             anchors,
             current: index,
             images: &mut images,
+            listed: &self.job.listed_files,
+            root: &self.job.root,
             issues: Vec::new(),
         };
         rewriter.rewrite(document.as_value_mut())?;
@@ -118,7 +122,7 @@ impl Build<'_> {
             .filter(|title| !title.is_empty())
             .or_else(|| facts.heading.clone())
             .unwrap_or_else(|| file_stem(&entry.source));
-        self.convert(&document, &entry.output, &stylesheets, &title)?;
+        self.convert(&mut document, &entry.output, &stylesheets, &title)?;
         Ok((title, issues))
     }
 
@@ -136,12 +140,12 @@ impl Build<'_> {
             .collect();
         let site_title = &self.job.title;
         let css = place_theme(self.stage, self.budget, self.job.theme, "")?;
-        let index = generated::index_document(site_title, &entries);
-        self.convert(&index, "index.html", &[css], site_title)?;
+        let mut index = generated::index_document(site_title, &entries);
+        self.convert(&mut index, "index.html", &[css], site_title)?;
         let base_path = self.base.map_or("/", BaseUrl::path);
         let css = place_theme(self.stage, self.budget, self.job.theme, base_path)?;
-        let missing = generated::not_found_document(site_title, base_path);
-        self.convert(&missing, "404.html", &[css], site_title)?;
+        let mut missing = generated::not_found_document(site_title, base_path);
+        self.convert(&mut missing, "404.html", &[css], site_title)?;
         if let Some(base) = self.base {
             let outputs: Vec<&str> = entries.iter().map(|entry| entry.output).collect();
             self.write("sitemap.xml", &generated::sitemap(base, &outputs))?;
@@ -149,7 +153,7 @@ impl Build<'_> {
         if self.job.nojekyll {
             self.write(".nojekyll", "")?;
         }
-        self.write(super::output::MARKER, marker_text())
+        Ok(())
     }
 
     fn write(&self, relative: &str, content: &str) -> Result<(), ExportError> {
@@ -162,11 +166,15 @@ impl Build<'_> {
     /// `<stage>/<output>`.
     fn convert(
         &self,
-        document: &PandocDocument,
+        document: &mut PandocDocument,
         output: &str,
         stylesheets: &[PathBuf],
         title: &str,
     ) -> Result<(), ExportError> {
+        document.set_pagetitle(title);
+        if self.dry_run {
+            return Ok(());
+        }
         let path = self.stage.join(output);
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)
@@ -175,7 +183,7 @@ impl Build<'_> {
         self.environment.run(
             self.runtime,
             &ExportRequest {
-                document,
+                document: &*document,
                 format: ExportFormat::Html,
                 output: &path,
                 standalone: true,
@@ -183,7 +191,7 @@ impl Build<'_> {
                 stylesheets,
                 embed_resources: false,
                 staging_root: None,
-                metadata: &[("pagetitle".to_owned(), title.to_owned())],
+                metadata: &[],
                 timeout: self.budget.remaining()?,
                 cancel: Some(self.cancel),
             },

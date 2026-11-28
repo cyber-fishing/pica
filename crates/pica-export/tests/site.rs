@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pica_export::{
     CancelToken, ExportEnvironment, ExportError, ExportRequest, ExportTheme, ReadyRuntime,
-    RuntimeStatus, SiteIssueKind, SiteJob, SiteReport, collect_pages,
+    RuntimeStatus, SiteIssueKind, SiteJob, SiteReport, collect_listed_files, collect_pages,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::Value;
@@ -65,6 +65,7 @@ fn job(root: &Path, output: &Path) -> SiteJob {
     SiteJob {
         root: session.root().to_path_buf(),
         pages: collect_pages(&session).unwrap(),
+        listed_files: collect_listed_files(&session).unwrap(),
         output: output.to_path_buf(),
         title: "我的笔记".to_owned(),
         theme: ExportTheme::Light,
@@ -380,9 +381,10 @@ fn existing_notes_are_never_overwritten() {
 }
 
 #[test]
-fn a_dedicated_folder_inside_the_workspace_is_replaced_on_re_export() {
+fn a_dedicated_folder_outside_the_workspace_is_replaced_on_re_export() {
     let notes = workspace(&[("a.md", b"# A\n"), ("b.md", b"# B\n")]);
-    let site = notes.path().join("_site");
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("_site");
     run(&job(notes.path(), &site)).unwrap();
     assert!(site.join("b.html").exists());
     std::fs::remove_file(notes.path().join("b.md")).unwrap();
@@ -390,12 +392,175 @@ fn a_dedicated_folder_inside_the_workspace_is_replaced_on_re_export() {
     assert!(!site.join("b.html").exists(), "stale pages are removed");
     assert!(report.files.iter().any(|f| f.path == "a.html"));
     assert_eq!(
-        snapshot(notes.path())
+        snapshot(out.path())
             .iter()
-            .filter(|f| f.0.ends_with(".md"))
+            .filter(|f| f.0.contains(".pica-export"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_folder_inside_the_workspace_is_never_a_target() {
+    let notes = workspace(&[("a.md", b"# A\n")]);
+    let error = run(&job(notes.path(), &notes.path().join("_site"))).unwrap_err();
+    assert!(matches!(error, ExportError::SiteOutput { .. }), "{error}");
+    assert!(!notes.path().join("_site").exists());
+}
+
+#[test]
+fn files_added_to_a_site_folder_are_refused_and_nothing_is_deleted() {
+    let notes = workspace(&[("a.md", b"# A\n")]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("站点 🌐");
+    run(&job(notes.path(), &site)).unwrap();
+    std::fs::write(site.join("CNAME"), "example.org").unwrap();
+    std::fs::create_dir(site.join("extra")).unwrap();
+    std::fs::write(site.join("extra/netlify 配置.toml"), "x").unwrap();
+    let before = snapshot(&site);
+    let error = run(&job(notes.path(), &site)).unwrap_err();
+    assert!(
+        matches!(error, ExportError::SiteOutputModified { .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("CNAME"), "{error}");
+    assert_eq!(snapshot(&site), before, "nothing was touched");
+    assert_eq!(
+        snapshot(out.path()).len(),
+        before.len(),
+        "no staging is left"
+    );
+}
+
+#[test]
+fn a_git_checkout_in_the_site_folder_is_refused() {
+    let notes = workspace(&[("a.md", b"# A\n")]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    run(&job(notes.path(), &site)).unwrap();
+    std::fs::create_dir(site.join(".git")).unwrap();
+    std::fs::write(site.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+    let error = run(&job(notes.path(), &site)).unwrap_err();
+    assert!(
+        matches!(error, ExportError::SiteOutputModified { .. }),
+        "{error}"
+    );
+    assert!(site.join(".git/HEAD").exists());
+}
+
+#[test]
+fn links_to_ignored_or_hidden_files_are_reported_not_copied() {
+    let notes = workspace(&[
+        (
+            "a.md",
+            "[s](<private/薪资 表.xlsx>) [d](drafts/日记.md) [ok](pub/ok.txt) [m](nowhere.pdf)\n"
+                .as_bytes(),
+        ),
+        (".gitignore", b"private/\ndrafts/\n"),
+        ("private/薪资 表.xlsx", b"salary"),
+        ("drafts/日记.md", b"# diary\n"),
+        ("pub/ok.txt", b"fine"),
+    ]);
+    std::fs::create_dir(notes.path().join(".git")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let report = run(&job(notes.path(), &site)).unwrap();
+    let found: Vec<(SiteIssueKind, &str)> = report
+        .issues
+        .iter()
+        .map(|issue| (issue.kind, issue.target.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (SiteIssueKind::SkippedResource, "private/薪资 表.xlsx"),
+            (SiteIssueKind::SkippedResource, "drafts/日记.md"),
+            (SiteIssueKind::BrokenLink, "nowhere.pdf"),
+        ]
+    );
+    for file in snapshot(&site) {
+        assert_ne!(file.1, b"salary", "{} leaked", file.0);
+    }
+    assert!(!site.join("drafts").exists());
+    assert_eq!(
+        report
+            .files
+            .iter()
+            .filter(|f| f.path.ends_with(".txt"))
             .count(),
         1
     );
+}
+
+#[test]
+fn a_title_that_looks_like_yaml_stays_a_string() {
+    let notes = workspace(&[
+        ("a.md", b"# true\n"),
+        ("b.md", "---\ntitle: \"1.0\"\n---\n\nbody\n".as_bytes()),
+        ("c.md", "# \u{65e5}\u{8a18} null\n".as_bytes()),
+        ("null.md", b"text\n"),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    run(&job(notes.path(), &site)).unwrap();
+    let pagetitle = |page: &str| -> Value {
+        let json: Value =
+            serde_json::from_str(&std::fs::read_to_string(site.join(page)).unwrap()).unwrap();
+        json["meta"]["pagetitle"].clone()
+    };
+    let string = |text: &str| serde_json::json!({"t": "MetaString", "c": text});
+    assert_eq!(pagetitle("a.html"), string("true"));
+    assert_eq!(pagetitle("b.html"), string("1.0"));
+    assert_eq!(pagetitle("c.html"), string("日記 null"));
+    assert_eq!(pagetitle("null.html"), string("null"));
+}
+
+#[test]
+fn a_preview_reports_counts_and_problems_without_writing_or_running_pandoc() {
+    let notes = workspace(&[
+        ("a.md", "[x](missing.md) ![i](图 片.png)\n".as_bytes()),
+        ("子/b.md", b"# B\n"),
+        ("图 片.png", PNG),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let job = job(notes.path(), &site);
+    let fake = Fake::default();
+    let preview = job.preview(&fake, &runtime(), &CancelToken::new()).unwrap();
+    assert_eq!(preview.pages, 2, "{preview:?}");
+    assert_eq!(preview.issues.len(), 1);
+    assert_eq!(preview.issues[0].kind, SiteIssueKind::BrokenLink);
+    assert!(!preview.replaces_previous);
+    assert!(fake.calls.lock().unwrap().is_empty(), "Pandoc never ran");
+    assert!(!site.exists());
+    assert_eq!(snapshot(out.path()), [], "no staging is left behind");
+
+    let report = run(&job).unwrap();
+    assert_eq!(
+        (report.pages, report.assets),
+        (preview.pages, preview.assets)
+    );
+    assert_eq!(report.issues, preview.issues);
+    let again = job.preview(&fake, &runtime(), &CancelToken::new()).unwrap();
+    assert!(again.replaces_previous);
+}
+
+#[test]
+fn a_preview_refuses_what_a_run_would_refuse_and_can_be_cancelled() {
+    let notes = workspace(&[("a.md", b"# A\n")]);
+    let foreign = workspace(&[("precious.txt", b"mine")]);
+    let fake = Fake::default();
+    let error = job(notes.path(), foreign.path())
+        .preview(&fake, &runtime(), &CancelToken::new())
+        .unwrap_err();
+    assert!(matches!(error, ExportError::OutputExists { .. }), "{error}");
+    let out = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let error = job(notes.path(), &out.path().join("site"))
+        .preview(&fake, &runtime(), &cancel)
+        .unwrap_err();
+    assert!(matches!(error, ExportError::Cancelled), "{error}");
 }
 
 #[test]

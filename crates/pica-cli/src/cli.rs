@@ -214,8 +214,9 @@ pub struct ExportSiteArgs {
     #[command(flatten)]
     pub build: SiteBuildArgs,
     /// The folder to write the site to. It must be new, empty, or the output of
-    /// an earlier site export (marked by a `.pica-site` file, replaced as a
-    /// whole); any other folder, and the workspace itself, is refused.
+    /// an earlier site export (marked by a `.pica-site` file listing what Pica
+    /// wrote, replaced as a whole unless something else was added to it); any
+    /// other folder, and the workspace or anything inside it, is refused.
     #[arg(short, long, value_name = "DIR")]
     pub output: PathBuf,
     /// List the files that would be written and stop.

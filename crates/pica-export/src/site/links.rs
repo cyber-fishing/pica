@@ -5,6 +5,7 @@
 //! AST's heading ids already are the Pica heading slugs.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -21,6 +22,9 @@ pub(super) struct LinkRewriter<'a> {
     pub anchors: &'a [HashSet<String>],
     pub current: usize,
     pub images: &'a mut Materializer,
+    /// The files the workspace tree lists: the only ones a link may copy.
+    pub listed: &'a HashSet<String>,
+    pub root: &'a Path,
     pub issues: Vec<SiteIssue>,
 }
 
@@ -86,6 +90,16 @@ impl LinkRewriter<'_> {
             return Ok(Some(
                 href(&entries[self.current].output, &entries[target].output) + rest,
             ));
+        }
+        if !self.listed.contains(&normalized) {
+            // Not in the tree (ignored, hidden): never published. A path that
+            // is not there at all is just a broken link.
+            if self.root.join(&normalized).exists() {
+                self.report(SiteIssueKind::SkippedResource, url);
+            } else {
+                self.broken(url);
+            }
+            return Ok(None);
         }
         match self.images.place_linked_file(url)? {
             Some(placed) => Ok(Some(placed + rest)),

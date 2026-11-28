@@ -124,6 +124,15 @@ impl PandocDocument {
         &mut self.value
     }
 
+    /// Sets the `pagetitle` metadata field (the HTML `<title>`) as a plain
+    /// string, so a title such as `true` or `1.0` is never reinterpreted the
+    /// way a `--metadata=key=value` argument would be.
+    pub(crate) fn set_pagetitle(&mut self, title: &str) {
+        if let Some(Value::Object(map)) = self.value.get_mut("meta") {
+            map.insert("pagetitle".to_owned(), node::meta_string(title));
+        }
+    }
+
     /// The `title` metadata field, when it is a plain string.
     #[must_use]
     pub fn title(&self) -> Option<&str> {

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use pica_export::{
     BundledEnvironment, CancelToken, ExportEnvironment, ExportTheme, SiteIssue, SiteIssueKind,
-    SiteJob, collect_pages, require_ready,
+    SiteJob, collect_listed_files, collect_pages, require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
@@ -31,6 +31,7 @@ pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob
     Ok(SiteJob {
         root: session.root().to_path_buf(),
         pages: collect_pages(&session)?,
+        listed_files: collect_listed_files(&session)?,
         output,
         title,
         theme: match build.theme {

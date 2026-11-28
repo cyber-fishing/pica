@@ -1,6 +1,7 @@
 //! The repository around a workspace folder, and the one-writer rule.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -37,6 +38,25 @@ pub struct Repo {
     pub(crate) workspace: PathBuf,
     /// The workspace folder inside the repository, `""` or `"sub/dir/"`.
     pub(crate) prefix: String,
+    /// Set when the repository is addressed explicitly (`GIT_DIR`,
+    /// `GIT_WORK_TREE`) instead of discovered from the working directory, so a
+    /// stray `.git` can never redirect git to an enclosing repository. Holds
+    /// the directory above which git must not look.
+    pub(crate) ceiling: Option<PathBuf>,
+}
+
+/// The variables that make git use `git_dir` and `work_tree` and nothing
+/// found by walking up from the working directory.
+pub(crate) fn pinned_env(
+    git_dir: &Path,
+    work_tree: &Path,
+    ceiling: &Path,
+) -> Vec<(OsString, OsString)> {
+    vec![
+        ("GIT_DIR".into(), git_dir.into()),
+        ("GIT_WORK_TREE".into(), work_tree.into()),
+        ("GIT_CEILING_DIRECTORIES".into(), ceiling.into()),
+    ]
 }
 
 impl Repo {
@@ -86,6 +106,7 @@ impl Repo {
             git_dir: PathBuf::from(git_dir),
             workspace: workspace.to_path_buf(),
             prefix: prefix.to_owned(),
+            ceiling: None,
         }))
     }
 
@@ -106,7 +127,11 @@ impl Repo {
         I: IntoIterator<Item = S>,
         S: Into<std::ffi::OsString>,
     {
-        Call::new(&self.workspace, kind, args)
+        let call = Call::new(&self.workspace, kind, args);
+        match &self.ceiling {
+            Some(ceiling) => call.with_env(pinned_env(&self.git_dir, &self.workspace, ceiling)),
+            None => call,
+        }
     }
 
     /// Takes the single write slot of this repository.

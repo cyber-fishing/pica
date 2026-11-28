@@ -52,6 +52,18 @@ pub enum ExportError {
         /// Why it is refused.
         reason: &'static str,
     },
+    /// The marked site folder holds files Pica did not write (or a `.git`),
+    /// so replacing it would destroy them.
+    #[error(
+        "{} holds files Pica did not generate ({entries}); move them out or choose another folder",
+        path.display()
+    )]
+    SiteOutputModified {
+        /// The chosen folder.
+        path: std::path::PathBuf,
+        /// A few of the unknown entries, ready to show.
+        entries: String,
+    },
     /// A strict site export found links or resources that would be broken.
     #[error("the site has {count} broken link(s) or missing resource(s); first: {first}")]
     SiteBroken {
@@ -72,6 +84,25 @@ pub enum ExportError {
 }
 
 impl ExportError {
+    /// A [`ExportError::SiteOutputModified`] naming the first few `unknown`
+    /// entries.
+    pub(crate) fn site_output_modified(path: &std::path::Path, unknown: &[String]) -> Self {
+        const SHOWN: usize = 3;
+        let mut entries = unknown
+            .iter()
+            .take(SHOWN)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if unknown.len() > SHOWN {
+            entries.push_str(&format!(" and {} more", unknown.len() - SHOWN));
+        }
+        Self::SiteOutputModified {
+            path: path.to_path_buf(),
+            entries,
+        }
+    }
+
     /// Wraps an I/O error with a description of the operation.
     pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io {

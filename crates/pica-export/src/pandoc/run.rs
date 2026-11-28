@@ -70,7 +70,9 @@ pub struct ExportRequest<'a> {
     /// images, generated diagrams); it becomes Typst's `--root`. `None`
     /// compiles in an empty directory. Used for [`ExportFormat::Pdf`] only.
     pub staging_root: Option<&'a Path>,
-    /// Metadata passed as `--metadata=key=value`.
+    /// Metadata passed as `--metadata=key=value`. Pandoc parses the value as
+    /// YAML (`true` becomes a boolean); put text that must stay a string in
+    /// the document's own `meta` instead.
     pub metadata: &'a [(String, String)],
     /// How long the whole conversion (both stages of a PDF) may run before
     /// its processes are killed.

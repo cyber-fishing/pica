@@ -111,6 +111,16 @@ pub enum GitError {
     /// outside the private work tree.
     #[error("refusing to publish through {0}")]
     UnsafePublishPath(String),
+    /// The private publish clone is not a plain repository of its own (its
+    /// `.git` is a file, a link or broken, or git found a different one), so
+    /// nothing was run in it.
+    #[error("the publish cache {} is not a plain Git repository ({reason}); delete it and try again", path.display())]
+    UnsafePublishCache {
+        /// The clone folder.
+        path: std::path::PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
     /// git printed something this crate cannot read.
     #[error("unexpected git output: {0}")]
     UnexpectedOutput(String),

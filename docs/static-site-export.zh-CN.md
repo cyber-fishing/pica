@@ -28,8 +28,11 @@
 
 ## 3. 输出安全
 
-- 输出目录必须不存在、为空，或带 `.pica-site` 标记（上一次站点导出写入）；其他目录（笔记、仓库检出）一律拒绝，永不合并覆盖。
-- 工作区本身及其任何上级目录不能作为输出；位于工作区内的专用目录可以，但需满足上一条。符号链接按真实路径比较。
+- 输出目录必须不存在、为空，或带 `.pica-site` 标记（上一次站点导出写入）；其他目录（笔记、仓库检出）一律拒绝，永不合并覆盖。标记是 JSON，逐一列出 Pica 生成的每个文件：重新导出前文件夹里若出现任何不在清单里的文件（`CNAME`、`netlify.toml` 等）或任何 `.git`，一律拒绝并列出几个陌生条目，什么都不删；替换时先把旧目录整体挪开、再核对一遍清单，发现新来的文件就原样还回去。
+- 工作区本身、它的任何上级目录、以及工作区内部的任何目录都不能作为输出（站点永远不会写进笔记所在的树）；符号链接按真实路径比较。
+- 页面链接到的非 Markdown 文件只有出现在工作区文件树里（遵守 `.gitignore`、隐藏文件与 `.pica-*`）才会被复制；被忽略的文件只报告为“已略过”，不会发布。
+- 页面 `<title>`（`pagetitle`）写进 AST 的 `meta`（字符串），不经 `--metadata` 的 YAML 解析，所以标题 `true`、`1.0`、`null` 不会变类型。
+- 发布用的私有克隆用 `GIT_DIR`/`GIT_WORK_TREE`/`GIT_CEILING_DIRECTORIES` 显式指定，且 `.git` 必须是真实目录、`rev-parse --absolute-git-dir` 必须等于它，否则拒绝（不会被外层仓库劫持）；缓存目录以 0700 创建。
 - 站点先写到输出旁的暂存目录，再重命名到位；已带标记的目录先被整体移到备份，失败时恢复。取消、超时、失败和 `--strict` 的拒绝都不留下输出或暂存。
 - 两次导出的字节完全一致：页面、资源按内容哈希命名，没有时间戳，所有清单都排序。
 
@@ -44,7 +47,7 @@ pica export-site --workspace <DIR> -o <OUT> [--base-url https://user.github.io/r
 
 ## 5. 测试
 
-`crates/pica-export/tests/site.rs` 用假 `ExportEnvironment`（把 AST JSON 写到 Pandoc 应写的位置）覆盖：CJK/emoji/空格文件名、CRLF、子文件夹链接、断链与缺失锚点（只报告）、`--strict`、资源越界/隐藏、`.gitignore`/隐藏/`.pica-*`、字节确定性、输出安全、取消。`crates/pica-cli/tests/export_site.rs` 通过假的随包运行时跑真实二进制。`crates/pica-export/tests/real_pandoc.rs::a_static_site_through_real_pandoc` 为 `#[ignore]`，需要 `PICA_TEST_EXPORT_RUNTIME`。
+`crates/pica-export/tests/site.rs` 用假 `ExportEnvironment`（把 AST JSON 写到 Pandoc 应写的位置）覆盖：CJK/emoji/空格文件名、CRLF、子文件夹链接、断链与缺失锚点（只报告）、`--strict`、资源越界/隐藏/被忽略、预览（dry run）、`.gitignore`/隐藏/`.pica-*`、字节确定性、输出安全、取消。`crates/pica-cli/tests/export_site.rs` 通过假的随包运行时跑真实二进制。`crates/pica-export/tests/real_pandoc.rs::a_static_site_through_real_pandoc` 为 `#[ignore]`，需要 `PICA_TEST_EXPORT_RUNTIME`。
 
 ## 6. 发布到 Git（#142）
 
