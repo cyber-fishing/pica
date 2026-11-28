@@ -69,7 +69,10 @@ fn request<'a>(
         embed_resources: false,
         pdf_engine: None,
         metadata: &[],
-        timeout: 10 * SECOND,
+        // Only a budget for starting a fresh script under heavy machine load
+        // (exec of a new file can stall for seconds); tests of timeouts set
+        // their own.
+        timeout: 60 * SECOND,
         cancel: None,
     }
 }

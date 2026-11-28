@@ -170,6 +170,8 @@ fn supervise<'scope, 'env>(
     let stderr = spawn_reader(child.stderr.take());
 
     let started = Instant::now();
+    // The feed's outcome, once it has reported it (the channel yields it once).
+    let mut fed = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -187,30 +189,40 @@ fn supervise<'scope, 'env>(
             terminate(child);
             return Err(ExportError::Timeout);
         }
-        if let Ok(Err(error)) = feed_result.try_recv()
-            && error.kind() != io::ErrorKind::BrokenPipe
-        {
+        fed = fed.or_else(|| feed_result.try_recv().ok());
+        if let Some(Err(error)) = fed.take_if(is_feed_failure) {
             terminate(child);
             return Err(feed_failure(error));
         }
         thread::sleep(POLL_INTERVAL);
     };
-    match feed_result.recv_timeout(DRAIN_WAIT) {
-        Ok(Err(error)) if error.kind() != io::ErrorKind::BrokenPipe => {
-            return Err(feed_failure(error));
-        }
-        Err(_) => {
+    // An exit status is reported as such; only a feed that really failed
+    // (not a closed pipe) takes precedence, because the child then saw
+    // truncated input.
+    if fed.is_none() {
+        fed = feed_result.recv_timeout(DRAIN_WAIT).ok();
+        if fed.is_none() {
             // A grandchild that inherited the pipe keeps the feed blocked;
             // killing the group lets the scope end.
             terminate(child);
         }
-        Ok(_) => {}
+    }
+    if let Some(Err(error)) = fed.take_if(is_feed_failure) {
+        return Err(feed_failure(error));
     }
     Ok(Captured {
         status,
         stdout: stdout.recv_timeout(DRAIN_WAIT).unwrap_or_default(),
         stderr: stderr.recv_timeout(DRAIN_WAIT).unwrap_or_default(),
     })
+}
+
+/// A feed that failed for a reason other than the child closing its stdin.
+fn is_feed_failure(result: &mut io::Result<()>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .is_some_and(|error| error.kind() != io::ErrorKind::BrokenPipe)
 }
 
 fn feed_failure(error: io::Error) -> ExportError {
