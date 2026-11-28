@@ -820,7 +820,13 @@ cat > "$out""#,
     );
     let doc = big_document();
     let output = out.path().join("a.html");
-    run_export(&info(&fake), &request(&doc, &output, ExportFormat::Html)).unwrap();
+    // A deadlock never finishes, so a generous budget still catches one
+    // while leaving room for a loaded machine to stream 5 MB.
+    let request = ExportRequest {
+        timeout: 120 * SECOND,
+        ..request(&doc, &output, ExportFormat::Html)
+    };
+    run_export(&info(&fake), &request).unwrap();
     assert_eq!(fs::read_to_string(&output).unwrap(), doc.to_json());
 }
 
