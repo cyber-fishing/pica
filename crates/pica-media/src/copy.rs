@@ -65,7 +65,11 @@ pub fn copy_hashed(
         if read == 0 {
             return Ok(Copied {
                 bytes,
-                digest: format!("{:x}", hasher.finalize()),
+                digest: hasher
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
             });
         }
         bytes += read as u64;
