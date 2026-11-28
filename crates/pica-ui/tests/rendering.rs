@@ -802,13 +802,17 @@ mod rendering {
 
                 let tooltip_background: gpui::Background =
                     gpui_kit::component::Theme::global(cx).popover.into();
+                // The tooltip is centred above its target, and its width follows the
+                // localised label (the zh-CN label paints narrower than the English one),
+                // so identify it by popover background and placement rather than width.
+                let target_left = quick.origin.x.as_f32();
+                let target_width = quick.size.width.as_f32();
+                let target_top = quick.origin.y.as_f32();
+                let target_centre = target_left + target_width / 2.0;
                 let tooltip_bounds = window
                     .painted_quads()
                     .iter()
-                    .find(|quad| {
-                        quad.background == tooltip_background
-                            && quad.bounds.size.width.as_f32() / scale > 80.0
-                    })
+                    .filter(|quad| quad.background == tooltip_background)
                     .map(|quad| Bounds {
                         origin: point(
                             px(quad.bounds.origin.x.as_f32() / scale),
@@ -819,7 +823,15 @@ mod rendering {
                             px(quad.bounds.size.height.as_f32() / scale),
                         ),
                     })
-                    .expect("the hovered Quick Open tooltip");
+                    .find(|bounds| {
+                        let left = bounds.origin.x.as_f32();
+                        let width = bounds.size.width.as_f32();
+                        let bottom = bounds.origin.y.as_f32() + bounds.size.height.as_f32();
+                        width > target_width
+                            && bottom <= target_top
+                            && ((left + width / 2.0) - target_centre).abs() <= 2.0
+                    })
+                    .expect("the hovered Quick Open tooltip above its target");
                 assert_inside_window("tooltip", tooltip_bounds, WIDTH, HEIGHT);
                 regions.push(("tooltip", tooltip_bounds));
                 regions
