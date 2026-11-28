@@ -11,6 +11,7 @@ mod clock;
 mod convert;
 mod error;
 mod gate;
+mod history;
 mod live;
 mod methods;
 mod policy;

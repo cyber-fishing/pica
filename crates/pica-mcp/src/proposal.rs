@@ -6,6 +6,7 @@ use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
+use crate::history::{ProposalHistory, ProposalRecord, ProposalState};
 use crate::revision::RevisionToken;
 
 /// Identifies a pending proposal.
@@ -77,6 +78,15 @@ pub enum ProposalAction {
 }
 
 impl ProposalAction {
+    /// The revision token the plan was written against, if it has one.
+    pub(crate) fn base_revision(&self) -> Option<u64> {
+        match self {
+            Self::Edits { base_revision, .. } => Some(base_revision.get()),
+            Self::Export(action) => Some(action.base_revision.get()),
+            Self::Create { .. } | Self::Rename { .. } => None,
+        }
+    }
+
     /// Whether the action is addressed to the document at `path`.
     pub(crate) fn touches(&self, path: &WorkspacePath) -> bool {
         match self {
@@ -337,6 +347,7 @@ pub(crate) struct ProposalStore {
     next: u64,
     limit: usize,
     pending: Vec<PendingAgentProposal>,
+    history: ProposalHistory,
 }
 
 impl ProposalStore {
@@ -346,6 +357,7 @@ impl ProposalStore {
             next: 0,
             limit,
             pending: Vec::new(),
+            history: ProposalHistory::default(),
         }
     }
 
@@ -371,6 +383,8 @@ impl ProposalStore {
         }
         let id = ProposalId(self.next);
         self.next = self.next.saturating_add(1);
+        self.history
+            .begin(id, client, action.base_revision(), &review.plan_hash);
         self.pending.push(PendingAgentProposal {
             id,
             client: client.to_owned(),
@@ -390,9 +404,19 @@ impl ProposalStore {
         self.pending.iter().find(|proposal| proposal.id == id)
     }
 
-    /// Removes and returns a proposal.
-    pub(crate) fn remove(&mut self, id: ProposalId) -> Option<PendingAgentProposal> {
+    /// Removes a proposal that was accepted or rejected and records `state`.
+    pub(crate) fn resolve(
+        &mut self,
+        id: ProposalId,
+        state: ProposalState,
+    ) -> Option<PendingAgentProposal> {
         let index = self.pending.iter().position(|proposal| proposal.id == id)?;
+        self.history.resolve(id, state);
         Some(self.pending.remove(index))
+    }
+
+    /// What is remembered about a proposal, pending or already resolved.
+    pub(crate) fn record(&self, id: ProposalId) -> Option<&ProposalRecord> {
+        self.history.get(id)
     }
 }

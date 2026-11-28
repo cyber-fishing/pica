@@ -31,6 +31,7 @@ mod doc_read;
 mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
+mod proposal_get;
 mod workspace_list;
 mod workspace_search;
 
@@ -100,6 +101,7 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(doc_edit_table::DocEditTable),
         Box::new(editor::EditorGetContext),
         Box::new(editor::EditorReveal),
+        Box::new(proposal_get::ProposalGet),
     ]
 }
 
@@ -236,6 +238,7 @@ mod tests {
                 "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
             "editor_get_context" => json!({}),
             "editor_reveal" => json!({"path": "a.md"}),
+            "proposal_get" => json!({ "proposal_id": 0 }),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),
         }
     }
@@ -339,7 +342,14 @@ mod tests {
                 WriteMode::ReviewRequired,
                 &mut parts,
             );
-            assert!(outcome.is_ok(), "{} failed: {outcome:?}", tool.name());
+            // No proposal exists here, so a lookup legitimately finds nothing.
+            let expected_miss = tool.name() == "proposal_get"
+                && matches!(&outcome, Err(ToolError::Failed(f)) if f.code == ErrorCode::NotFound);
+            assert!(
+                outcome.is_ok() || expected_miss,
+                "{} failed: {outcome:?}",
+                tool.name()
+            );
             assert_eq!(
                 parts.proposals.iter().count(),
                 0,

@@ -1,0 +1,145 @@
+//! A bounded, in-memory record of what happened to each review proposal, so
+//! the agent that made one can ask how it ended (`proposal_get`).
+
+use std::collections::VecDeque;
+
+use serde_json::{Value, json};
+
+use crate::clock;
+use crate::proposal::ProposalId;
+
+/// How many records are kept; the oldest resolved ones are dropped first.
+const HISTORY_LIMIT: usize = 1024;
+
+/// Where a proposal stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProposalState {
+    /// Waiting for a human decision.
+    Pending,
+    /// Applied completely.
+    Accepted,
+    /// Applied, but part of it failed and was queued again as a new proposal.
+    PartiallyApplied,
+    /// Discarded by the human.
+    Rejected,
+}
+
+impl ProposalState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Accepted => "accepted",
+            Self::PartiallyApplied => "partially_applied",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// What the author may learn about one proposal. It never carries the diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProposalRecord {
+    id: ProposalId,
+    pub(crate) client: String,
+    base_revision: Option<u64>,
+    plan_hash: String,
+    state: ProposalState,
+    created_ms: u64,
+    resolved_ms: Option<u64>,
+}
+
+impl ProposalRecord {
+    /// The tool result: author, base revision, plan hash, outcome, timestamps.
+    pub(crate) fn to_value(&self) -> Value {
+        json!({
+            "proposal_id": self.id.get(),
+            "client": self.client,
+            "base_revision": self.base_revision,
+            "plan_hash": self.plan_hash,
+            "state": self.state.as_str(),
+            "created_at_ms": self.created_ms,
+            "resolved_at_ms": self.resolved_ms,
+        })
+    }
+}
+
+/// The records of recent proposals, oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct ProposalHistory {
+    records: VecDeque<ProposalRecord>,
+}
+
+impl ProposalHistory {
+    /// Starts a pending record.
+    pub(crate) fn begin(
+        &mut self,
+        id: ProposalId,
+        client: &str,
+        base_revision: Option<u64>,
+        plan_hash: &str,
+    ) {
+        if self.records.len() >= HISTORY_LIMIT
+            && let Some(index) = self
+                .records
+                .iter()
+                .position(|record| record.state != ProposalState::Pending)
+        {
+            self.records.remove(index);
+        }
+        self.records.push_back(ProposalRecord {
+            id,
+            client: client.to_owned(),
+            base_revision,
+            plan_hash: plan_hash.to_owned(),
+            state: ProposalState::Pending,
+            created_ms: clock::now().as_millis(),
+            resolved_ms: None,
+        });
+    }
+
+    /// Records how a pending proposal ended.
+    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            record.state = state;
+            record.resolved_ms = Some(clock::now().as_millis());
+        }
+    }
+
+    /// The record of `id`, if it is still kept.
+    pub(crate) fn get(&self, id: ProposalId) -> Option<&ProposalRecord> {
+        self.records.iter().find(|record| record.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eviction_drops_the_oldest_resolved_record_and_keeps_pending_ones() {
+        let mut history = ProposalHistory::default();
+        for raw in 0..u64::try_from(HISTORY_LIMIT).unwrap() {
+            history.begin(ProposalId::new(raw), "c", Some(raw), "h");
+        }
+        history.resolve(ProposalId::new(3), ProposalState::Rejected);
+        history.begin(ProposalId::new(9999), "c", None, "h");
+        assert_eq!(history.records.len(), HISTORY_LIMIT);
+        assert!(history.get(ProposalId::new(3)).is_none());
+        assert!(history.get(ProposalId::new(0)).is_some());
+        assert!(history.get(ProposalId::new(9999)).is_some());
+    }
+
+    #[test]
+    fn resolving_stamps_the_outcome() {
+        let mut history = ProposalHistory::default();
+        history.begin(ProposalId::new(1), "agent", Some(7), "abc");
+        assert_eq!(
+            history.get(ProposalId::new(1)).unwrap().to_value()["state"],
+            "pending"
+        );
+        history.resolve(ProposalId::new(1), ProposalState::Accepted);
+        let value = history.get(ProposalId::new(1)).unwrap().to_value();
+        assert_eq!(value["state"], "accepted");
+        assert_eq!(value["base_revision"], 7);
+        assert!(value["resolved_at_ms"].is_u64());
+    }
+}
