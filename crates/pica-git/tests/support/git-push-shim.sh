@@ -105,7 +105,12 @@ set -- send-pack
 [ -z "$force" ] || set -- "$@" --force
 [ -z "$leased" ] || set -- "$@" "--force-with-lease=$lease"
 set -- "$@" "$path" "$src:$dst"
-git "$@" || exit $?
+git "$@" || {
+  status=$?
+  # send-pack reports rejected ref updates as 255; git push exposes 1.
+  [ "$status" -ne 255 ] || status=1
+  exit "$status"
+}
 
 # As git push does: a configured remote's tracking ref follows the push, and -u
 # records the branch's upstream.
