@@ -1,8 +1,8 @@
 //! The flattened folder tree model behind the Files panel.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use pica_workspace::{EntryKind, TreeEntry, WorkspacePath, WorkspaceSession};
+use pica_workspace::{EntryKind, FileChanges, TreeEntry, WorkspacePath, WorkspaceSession};
 
 /// One visible row of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,11 +15,19 @@ pub struct TreeRow {
     pub expanded: bool,
 }
 
+/// Directory listings by directory (`None` is the root).
+type Listings = HashMap<Option<WorkspacePath>, Vec<TreeEntry>>;
+
 /// The expansion state of the folder tree and its flattened rows. Directories
 /// are listed only when expanded; the expansion set survives refreshes.
+///
+/// Listings are cached per directory, so a change under one directory re-reads
+/// only that directory ([`FileTree::apply_changes`]); every other refresh
+/// starts from a clean cache.
 #[derive(Debug, Default)]
 pub struct FileTree {
     expanded: HashSet<WorkspacePath>,
+    listings: Listings,
     rows: Vec<TreeRow>,
 }
 
@@ -42,12 +50,16 @@ impl FileTree {
         self.expanded.contains(dir)
     }
 
-    /// Expands or collapses `dir` and rebuilds the rows.
+    /// Expands or collapses `dir` and rebuilds the rows. A directory being
+    /// expanded is listed afresh; the others come from the cache.
     pub fn toggle(&mut self, dir: &WorkspacePath, session: &WorkspaceSession) {
-        if !self.expanded.remove(dir) {
+        if self.expanded.remove(dir) {
+            self.rebuild(session);
+        } else {
             self.expanded.insert(dir.clone());
+            self.listings.remove(&Some(dir.clone()));
+            self.rebuild(session);
         }
-        self.refresh(session);
     }
 
     /// Marks `dir` expanded without rebuilding the rows; call
@@ -107,35 +119,81 @@ impl FileTree {
     /// no longer be listed (deleted, replaced) drops out of the expansion set;
     /// one hidden under a collapsed parent keeps its state.
     pub fn refresh(&mut self, session: &WorkspaceSession) {
-        let mut rows = Vec::new();
-        self.collect(session, None, 0, &mut rows);
+        self.listings.clear();
+        self.rebuild(session);
         self.expanded
             .retain(|dir| session.list_dir(Some(dir)).is_ok());
-        self.rows = rows;
     }
 
-    fn collect(
-        &self,
-        session: &WorkspaceSession,
-        dir: Option<&WorkspacePath>,
-        depth: usize,
-        rows: &mut Vec<TreeRow>,
-    ) {
+    /// Applies one watcher batch: only the directories holding a changed
+    /// path, and the changed directories themselves, are listed again. A
+    /// rescan request refreshes everything. Directories that can no longer be
+    /// listed drop out of the expansion set together with everything below.
+    pub fn apply_changes(&mut self, changes: &FileChanges, session: &WorkspaceSession) {
+        let FileChanges::Paths(paths) = changes else {
+            if *changes == FileChanges::Rescan {
+                self.refresh(session);
+            }
+            return;
+        };
+        self.listings.retain(|dir, _| {
+            let holds_change = paths.iter().any(|changed| changed.parent() == *dir);
+            let inside_change = dir.as_ref().is_some_and(|dir| changes.affects(dir));
+            !holds_change && !inside_change
+        });
+        let gone: Vec<WorkspacePath> = self
+            .expanded
+            .iter()
+            .filter(|dir| changes.affects(dir) && session.list_dir(Some(dir)).is_err())
+            .cloned()
+            .collect();
+        self.expanded
+            .retain(|dir| !gone.iter().any(|gone| dir.rebase(gone, gone).is_some()));
+        self.rebuild(session);
+    }
+
+    /// Flattens the expanded directories into rows, listing only those the
+    /// cache lacks.
+    fn rebuild(&mut self, session: &WorkspaceSession) {
+        let mut rows = Vec::new();
+        collect(
+            &self.expanded,
+            &mut self.listings,
+            session,
+            None,
+            0,
+            &mut rows,
+        );
+        self.rows = rows;
+    }
+}
+
+fn collect(
+    expanded: &HashSet<WorkspacePath>,
+    listings: &mut Listings,
+    session: &WorkspaceSession,
+    dir: Option<&WorkspacePath>,
+    depth: usize,
+    rows: &mut Vec<TreeRow>,
+) {
+    let key = dir.cloned();
+    if !listings.contains_key(&key) {
         let Ok(entries) = session.list_dir(dir) else {
             return;
         };
-        for entry in entries {
-            let expanded =
-                entry.kind == EntryKind::Directory && self.expanded.contains(&entry.path);
-            let path = entry.path.clone();
-            rows.push(TreeRow {
-                entry,
-                depth,
-                expanded,
-            });
-            if expanded {
-                self.collect(session, Some(&path), depth + 1, rows);
-            }
+        listings.insert(key.clone(), entries);
+    }
+    let entries = listings.get(&key).cloned().unwrap_or_default();
+    for entry in entries {
+        let open = entry.kind == EntryKind::Directory && expanded.contains(&entry.path);
+        let path = entry.path.clone();
+        rows.push(TreeRow {
+            entry,
+            depth,
+            expanded: open,
+        });
+        if open {
+            collect(expanded, listings, session, Some(&path), depth + 1, rows);
         }
     }
 }
@@ -316,5 +374,79 @@ mod tests {
         tree.refresh(&session);
         assert_eq!(names(&tree), [("a.md".into(), 0)]);
         assert!(!tree.is_expanded(&notes));
+    }
+
+    fn batch(session: &WorkspaceSession, paths: &[&str]) -> FileChanges {
+        FileChanges::Paths(
+            paths
+                .iter()
+                .map(|path| session.resolve(path).expect("path"))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_change_relists_only_its_directory_and_keeps_the_rest_cached() {
+        let (dir, session) = workspace();
+        std::fs::create_dir_all(dir.path().join("笔记 🙂")).expect("dir");
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let notes = session.resolve("notes").expect("notes");
+        let cjk = session.resolve("笔记 🙂").expect("cjk");
+        tree.toggle(&notes, &session);
+        tree.toggle(&cjk, &session);
+        // An unreported change proves which listings were re-read.
+        std::fs::write(dir.path().join("notes/new.md"), "# n").expect("file");
+        std::fs::write(dir.path().join("late.md"), "# l").expect("file");
+        std::fs::write(dir.path().join("笔记 🙂/外部.md"), "# e").expect("file");
+
+        tree.apply_changes(&batch(&session, &["笔记 🙂/外部.md"]), &session);
+        let listed = names(&tree);
+        assert!(listed.contains(&("外部.md".into(), 1)), "{listed:?}");
+        assert!(
+            !listed.iter().any(|(name, _)| name == "new.md"),
+            "{listed:?}"
+        );
+        assert!(
+            !listed.iter().any(|(name, _)| name == "late.md"),
+            "{listed:?}"
+        );
+
+        tree.apply_changes(&batch(&session, &["notes/new.md"]), &session);
+        assert!(names(&tree).contains(&("new.md".into(), 1)));
+        tree.apply_changes(&FileChanges::Rescan, &session);
+        assert!(names(&tree).contains(&("late.md".into(), 0)));
+    }
+
+    #[test]
+    fn a_removed_directory_leaves_the_tree_with_its_expansion_state() {
+        let (dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let notes = session.resolve("notes").expect("notes");
+        tree.toggle(&notes, &session);
+        let deep = session.resolve("notes/deep").expect("deep");
+        tree.toggle(&deep, &session);
+        std::fs::remove_dir_all(dir.path().join("notes")).expect("remove");
+
+        tree.apply_changes(&batch(&session, &["notes"]), &session);
+        assert_eq!(names(&tree), [("a.md".into(), 0)]);
+        assert!(!tree.is_expanded(&notes));
+        assert!(!tree.is_expanded(&deep));
+
+        std::fs::create_dir_all(dir.path().join("notes")).expect("recreate");
+        std::fs::write(dir.path().join("notes/fresh.md"), "# f").expect("file");
+        tree.apply_changes(&batch(&session, &["notes"]), &session);
+        assert_eq!(names(&tree), [("notes".into(), 0), ("a.md".into(), 0)]);
+    }
+
+    #[test]
+    fn no_changes_leave_the_rows_untouched() {
+        let (_dir, session) = workspace();
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        let before = names(&tree);
+        tree.apply_changes(&FileChanges::None, &session);
+        assert_eq!(names(&tree), before);
     }
 }

@@ -17,10 +17,12 @@ regex.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+unicode-width.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+pica-export.workspace = true
 proptest.workspace = true
 
 [[bench]]
@@ -32,4 +34,8 @@ workspace = true
 
 [[bench]]
 name = "find"
+harness = false
+
+[[bench]]
+name = "display_map"
 harness = false

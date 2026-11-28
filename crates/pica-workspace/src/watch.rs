@@ -1,8 +1,10 @@
 //! Bounded native file-system notifications owned by a workspace session.
 //!
 //! The backend callback never touches documents. It only fills a bounded
-//! channel; the foreground drains, deduplicates and debounces events before
-//! asking the ordinary disk reconciliation and file-tree paths to run.
+//! channel; the foreground drains, deduplicates and debounces events into the
+//! set of changed workspace paths. When individual paths cannot be trusted
+//! (an event storm, queue overflow, events outside the workspace) the batch
+//! degrades to a single full-rescan request instead.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -14,18 +16,19 @@ use std::time::{Duration, Instant};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::WorkspaceSession;
+use crate::changes::FileChanges;
+use crate::path::WorkspacePath;
 
 const CHANNEL_CAPACITY: usize = 1_024;
 const MAX_EVENTS_PER_BATCH: usize = 1_024;
-const MAX_PENDING_EVENTS: usize = 1_024;
 const MAX_PENDING_PATHS: usize = 256;
 const DEBOUNCE: Duration = Duration::from_millis(80);
 
 /// One coalesced file-watch result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileWatchUpdate {
-    /// Whether disk reconciliation and the file tree should be refreshed.
-    pub changed: bool,
+    /// What changed since the previous poll.
+    pub changes: FileChanges,
     /// Why native watching stopped. Activation-time reconciliation remains the
     /// fallback. A particular failure is reported only once.
     pub degraded: Option<String>,
@@ -51,7 +54,7 @@ impl FileWatcher {
             }
             Err(TrySendError::Disconnected(_)) => {}
         };
-        let mut queue = EventQueue::default();
+        let mut queue = EventQueue::new(root);
         let mut watcher = match RecommendedWatcher::new(callback, Config::default()) {
             Ok(watcher) => Some(watcher),
             Err(error) => {
@@ -91,7 +94,7 @@ impl FileWatcher {
             drained += 1;
         }
         if drained == MAX_EVENTS_PER_BATCH || self.overflow.swap(false, Ordering::AcqRel) {
-            self.queue.fail("file event limit exceeded".to_owned());
+            self.queue.rescan(now);
         }
         let update = self.queue.poll(now);
         if update.degraded.is_some() {
@@ -104,48 +107,96 @@ impl FileWatcher {
 
 impl WorkspaceSession {
     /// Drains native workspace notifications without blocking. Events are
-    /// coalesced into a request to run the normal disk/file-tree refresh; no
-    /// document is mutated by the watcher itself.
+    /// coalesced into the changed workspace paths (or one rescan request) for
+    /// the normal per-path disk/file-tree refresh; no document is mutated by
+    /// the watcher itself.
     ///
-    /// A watcher startup failure, backend failure or event storm returns a
-    /// one-time `degraded` explanation and permanently falls back to explicit
-    /// or activation-time reconciliation for this session.
+    /// A watcher startup failure or backend failure returns a one-time
+    /// `degraded` explanation with a final rescan and permanently falls back to
+    /// explicit or activation-time reconciliation for this session.
     #[must_use]
     pub fn poll_file_events(&mut self) -> FileWatchUpdate {
         self.watcher.poll()
     }
 }
 
-#[derive(Default)]
+impl WorkspaceSession {
+    /// Whether `changes` may have changed the file behind open document `id`:
+    /// its addressed path, or the real path it resolves to, is a changed path
+    /// or lies inside a changed directory.
+    #[must_use]
+    pub fn document_touched_by(&self, id: crate::DocumentId, changes: &FileChanges) -> bool {
+        let Some(open) = self.registry.get(id) else {
+            return false;
+        };
+        if changes.affects(&open.path) {
+            return true;
+        }
+        let real = open
+            .canonical
+            .strip_prefix(&self.root)
+            .ok()
+            .and_then(Path::to_str)
+            .map(|relative| WorkspacePath::from_normalized(relative.to_owned()));
+        real.is_some_and(|real| changes.affects(&real))
+    }
+}
+
 struct EventQueue {
+    root: PathBuf,
     paths: BTreeSet<PathBuf>,
-    pending_events: usize,
+    rescan: bool,
     last_event: Option<Instant>,
     degraded: bool,
     warning: Option<String>,
 }
 
 impl EventQueue {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            paths: BTreeSet::new(),
+            rescan: false,
+            last_event: None,
+            degraded: false,
+            warning: None,
+        }
+    }
+
     fn push(&mut self, event: Event, now: Instant) {
         if self.degraded || matches!(event.kind, EventKind::Access(_)) {
             return;
         }
         self.last_event = Some(now);
-        let had_paths = !event.paths.is_empty();
-        let mut new_path = false;
+        if self.rescan {
+            return;
+        }
+        if event.paths.is_empty() {
+            self.rescan(now);
+            return;
+        }
         for path in event.paths {
-            if !self.paths.contains(&path) && self.paths.len() == MAX_PENDING_PATHS {
-                self.fail("file event path limit exceeded".to_owned());
+            if path == self.root {
+                // Entries inside the root report their own events.
+                continue;
+            }
+            if !path.starts_with(&self.root) {
+                self.rescan(now);
                 return;
             }
-            new_path |= self.paths.insert(path);
+            if !self.paths.contains(&path) && self.paths.len() == MAX_PENDING_PATHS {
+                self.rescan(now);
+                return;
+            }
+            self.paths.insert(path);
         }
-        if !had_paths || new_path {
-            self.pending_events = self.pending_events.saturating_add(1);
-        }
-        if self.pending_events > MAX_PENDING_EVENTS {
-            self.fail("file event limit exceeded".to_owned());
-        }
+    }
+
+    /// Replaces the pending paths with one full-rescan request.
+    fn rescan(&mut self, now: Instant) {
+        self.rescan = true;
+        self.paths.clear();
+        self.last_event = Some(now);
     }
 
     fn fail(&mut self, reason: String) {
@@ -154,30 +205,57 @@ impl EventQueue {
             self.warning = Some(reason);
         }
         self.paths.clear();
-        self.pending_events = 0;
+        self.rescan = false;
         self.last_event = None;
     }
 
     fn poll(&mut self, now: Instant) -> FileWatchUpdate {
         if self.degraded {
-            return FileWatchUpdate {
-                changed: self.warning.is_some(),
-                degraded: self.warning.take(),
+            return match self.warning.take() {
+                Some(reason) => FileWatchUpdate {
+                    changes: FileChanges::Rescan,
+                    degraded: Some(reason),
+                },
+                None => FileWatchUpdate::default(),
             };
         }
         let quiet_for = self
             .last_event
             .and_then(|last| now.checked_duration_since(last));
-        if self.pending_events == 0 || quiet_for.is_none_or(|quiet| quiet < DEBOUNCE) {
+        if (self.paths.is_empty() && !self.rescan) || quiet_for.is_none_or(|quiet| quiet < DEBOUNCE)
+        {
             return FileWatchUpdate::default();
         }
-        self.paths.clear();
-        self.pending_events = 0;
         self.last_event = None;
+        let changes = if std::mem::take(&mut self.rescan) {
+            FileChanges::Rescan
+        } else {
+            let paths = std::mem::take(&mut self.paths);
+            match self.workspace_paths(&paths) {
+                Some(changed) => FileChanges::Paths(changed),
+                None => FileChanges::Rescan,
+            }
+        };
         FileWatchUpdate {
-            changed: true,
+            changes,
             degraded: None,
         }
+    }
+
+    /// Maps absolute event paths to workspace paths; `None` when one cannot be
+    /// expressed (not UTF-8), so the caller must rescan.
+    fn workspace_paths(&self, paths: &BTreeSet<PathBuf>) -> Option<BTreeSet<WorkspacePath>> {
+        paths
+            .iter()
+            .map(|path| {
+                let relative = path.strip_prefix(&self.root).ok()?;
+                let parts: Option<Vec<&str>> = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_str())
+                    .collect();
+                Some(WorkspacePath::from_normalized(parts?.join("/")))
+            })
+            .collect()
     }
 }
 
@@ -186,9 +264,25 @@ mod tests {
     use notify::event::{AccessKind, ModifyKind};
 
     use super::*;
+    use crate::WorkspaceConfig;
+
+    const ROOT: &str = "/ws";
 
     fn event(kind: EventKind, path: &str) -> Event {
         Event::new(kind).add_path(PathBuf::from(path))
+    }
+
+    fn modified(path: &str) -> Event {
+        event(EventKind::Modify(ModifyKind::Any), path)
+    }
+
+    fn changed(paths: &[&str]) -> FileChanges {
+        FileChanges::Paths(
+            paths
+                .iter()
+                .map(|path| WorkspacePath::from_normalized((*path).to_owned()))
+                .collect(),
+        )
     }
 
     #[test]
@@ -197,30 +291,48 @@ mod tests {
         let missing = directory.path().join("missing-workspace");
         let mut watcher = FileWatcher::start(&missing);
         let update = watcher.poll();
-        assert!(update.changed);
+        assert_eq!(update.changes, FileChanges::Rescan);
         assert!(update.degraded.is_some(), "{update:?}");
         assert!(watcher.watcher.is_none());
         assert_eq!(watcher.poll(), FileWatchUpdate::default());
     }
 
     #[test]
-    fn events_are_deduplicated_debounced_and_flushed_once() {
+    fn dropping_the_session_releases_the_watcher_backend() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let session = WorkspaceSession::open(directory.path(), WorkspaceConfig::default())
+            .expect("workspace");
+        assert!(session.watcher.watcher.is_some(), "native watching started");
+        // The backend callback owns the other handle to this flag.
+        let callback_state = Arc::downgrade(&session.watcher.overflow);
+        assert_eq!(callback_state.strong_count(), 2);
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while callback_state.strong_count() != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            callback_state.strong_count(),
+            0,
+            "the backend callback (and its thread) outlived the session"
+        );
+    }
+
+    #[test]
+    fn events_become_deduplicated_debounced_workspace_paths_flushed_once() {
         let start = Instant::now();
-        let mut queue = EventQueue::default();
+        let mut queue = EventQueue::new(Path::new(ROOT));
+        queue.push(modified("/ws/笔记 🙂/新.md"), start);
         queue.push(
-            event(EventKind::Modify(ModifyKind::Any), "笔记🙂.md"),
-            start,
-        );
-        queue.push(
-            event(EventKind::Modify(ModifyKind::Any), "笔记🙂.md"),
+            modified("/ws/笔记 🙂/新.md"),
             start + Duration::from_millis(10),
         );
         queue.push(
-            event(EventKind::Access(AccessKind::Any), "ignored.md"),
+            event(EventKind::Access(AccessKind::Any), "/ws/ignored.md"),
             start + Duration::from_millis(10),
         );
+        queue.push(modified(ROOT), start + Duration::from_millis(10));
         assert_eq!(queue.paths.len(), 1);
-        assert_eq!(queue.pending_events, 1);
         assert_eq!(
             queue.poll(start + Duration::from_millis(50)),
             FileWatchUpdate::default()
@@ -228,7 +340,7 @@ mod tests {
         assert_eq!(
             queue.poll(start + Duration::from_millis(91)),
             FileWatchUpdate {
-                changed: true,
+                changes: changed(&["笔记 🙂/新.md"]),
                 degraded: None,
             }
         );
@@ -239,13 +351,13 @@ mod tests {
     }
 
     #[test]
-    fn a_backend_failure_requests_one_final_refresh_and_one_warning() {
-        let mut queue = EventQueue::default();
+    fn a_backend_failure_requests_one_final_rescan_and_one_warning() {
+        let mut queue = EventQueue::new(Path::new(ROOT));
         queue.fail("backend unavailable".to_owned());
         assert_eq!(
             queue.poll(Instant::now()),
             FileWatchUpdate {
-                changed: true,
+                changes: FileChanges::Rescan,
                 degraded: Some("backend unavailable".to_owned()),
             }
         );
@@ -253,26 +365,38 @@ mod tests {
     }
 
     #[test]
-    fn an_event_storm_is_bounded_and_permanently_degrades() {
+    fn an_event_storm_is_bounded_and_falls_back_to_one_rescan_without_degrading() {
         let start = Instant::now();
-        let mut queue = EventQueue::default();
+        let mut queue = EventQueue::new(Path::new(ROOT));
         for index in 0..=MAX_PENDING_PATHS {
-            queue.push(
-                event(EventKind::Modify(ModifyKind::Any), &format!("{index}.md")),
-                start,
-            );
+            queue.push(modified(&format!("/ws/{index}.md")), start);
         }
-        assert!(queue.paths.len() <= MAX_PENDING_PATHS);
-        let update = queue.poll(start);
-        assert!(update.changed);
+        assert!(queue.paths.is_empty());
+        let update = queue.poll(start + Duration::from_millis(100));
+        assert_eq!(update.changes, FileChanges::Rescan);
+        assert_eq!(update.degraded, None);
+        // Watching continues afterwards.
+        queue.push(modified("/ws/later.md"), start + Duration::from_secs(1));
         assert_eq!(
-            update.degraded.as_deref(),
-            Some("file event path limit exceeded")
+            queue.poll(start + Duration::from_secs(2)).changes,
+            changed(&["later.md"])
         );
-        queue.push(event(EventKind::Modify(ModifyKind::Any), "later.md"), start);
+    }
+
+    #[test]
+    fn events_without_a_usable_path_request_a_rescan() {
+        let start = Instant::now();
+        let mut pathless = EventQueue::new(Path::new(ROOT));
+        pathless.push(Event::new(EventKind::Other), start);
         assert_eq!(
-            queue.poll(start + Duration::from_secs(1)),
-            FileWatchUpdate::default()
+            pathless.poll(start + Duration::from_millis(100)).changes,
+            FileChanges::Rescan
+        );
+        let mut outside = EventQueue::new(Path::new(ROOT));
+        outside.push(modified("/elsewhere/a.md"), start);
+        assert_eq!(
+            outside.poll(start + Duration::from_millis(100)).changes,
+            FileChanges::Rescan
         );
     }
 }

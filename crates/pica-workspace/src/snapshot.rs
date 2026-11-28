@@ -5,7 +5,7 @@
 //! everything that touches the disk can then run on a background executor.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pica_buffer::{BufferMetadata, Revision, Rope};
 use pica_markdown::SyntaxTree;
@@ -108,6 +108,54 @@ impl WorkspaceSnapshot {
         WorkspaceIndex::build(self)
     }
 
+    /// Loads one file: from memory when a document for it is open, otherwise
+    /// decoded from disk. `None` when it cannot be read as text.
+    fn load(
+        &self,
+        path: WorkspacePath,
+        real: &Path,
+        identity: Option<FileId>,
+    ) -> Option<SnapshotDocument> {
+        let open = self.open.iter().find(|document| {
+            document.canonical == real
+                || identity.is_some_and(|identity| document.file_id == Some(identity))
+        });
+        if let Some(open) = open {
+            return Some(SnapshotDocument {
+                id: Some(open.id),
+                path,
+                text: open.text.clone(),
+                metadata: open.metadata,
+                syntax: Some(open.syntax.clone()),
+                revision: Some(open.revision),
+                original_bytes: None,
+            });
+        }
+        let bytes = std::fs::read(real).ok()?;
+        let (text, metadata) = BufferMetadata::decode(&bytes).ok()?;
+        Some(SnapshotDocument {
+            id: None,
+            path,
+            text,
+            metadata,
+            syntax: None,
+            revision: None,
+            original_bytes: Some(bytes),
+        })
+    }
+
+    /// Loads the one file at `path` the way a scan would, or `None` when the
+    /// path is not a listed readable Markdown file inside the sandbox.
+    pub(crate) fn document_at(&self, path: &WorkspacePath) -> Option<SnapshotDocument> {
+        if !path.is_markdown() || !tree::is_listed(&self.root, &self.config, path).ok()? {
+            return None;
+        }
+        let shown = PathBuf::from(path.as_str());
+        let real = sandbox::check_real(&self.root, path, &shown).ok()?;
+        let metadata = std::fs::metadata(&real).ok()?;
+        self.load(path.clone(), &real, file_id(&metadata))
+    }
+
     /// Visits files in path order until `visit` returns `false`. Open documents
     /// come from memory; disk files are decoded without changing their bytes.
     pub(crate) fn scan(
@@ -133,40 +181,9 @@ impl WorkspaceSnapshot {
             if !seen_paths.insert(real.clone()) || identity.is_some_and(|id| !seen_ids.insert(id)) {
                 continue;
             }
-            let open = self.open.iter().find(|document| {
-                document.canonical == real
-                    || identity.is_some_and(|identity| document.file_id == Some(identity))
-            });
-            let document = if let Some(open) = open {
-                SnapshotDocument {
-                    id: Some(open.id),
-                    path,
-                    text: open.text.clone(),
-                    metadata: open.metadata,
-                    syntax: Some(open.syntax.clone()),
-                    revision: Some(open.revision),
-                    original_bytes: None,
-                }
-            } else {
-                match std::fs::read(&real).ok().and_then(|bytes| {
-                    BufferMetadata::decode(&bytes)
-                        .ok()
-                        .map(|(text, metadata)| (bytes, text, metadata))
-                }) {
-                    Some((bytes, text, metadata)) => SnapshotDocument {
-                        id: None,
-                        path,
-                        text,
-                        metadata,
-                        syntax: None,
-                        revision: None,
-                        original_bytes: Some(bytes),
-                    },
-                    None => {
-                        skipped.push(path);
-                        continue;
-                    }
-                }
+            let Some(document) = self.load(path.clone(), &real, identity) else {
+                skipped.push(path);
+                continue;
             };
             if !visit(document) {
                 break;

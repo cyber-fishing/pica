@@ -9,11 +9,12 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, Global, Window, WindowOptions, px, size,
 };
 use pica_ipc::{Endpoint, IpcClient, SingleInstance};
-use pica_settings::{AppState, SettingsStore, user_data_dir, user_state_path};
+use pica_settings::{AppState, KeybindingsStore, SettingsStore, user_data_dir, user_state_path};
 use pica_workspace::RecoveryStore;
 
 use super::{ShellError, WorkbenchView, app_actions, app_state, frame};
 use crate::components;
+use crate::keybindings::KeybindingsManager;
 use crate::keymap;
 use crate::settings::SettingsManager;
 use crate::theme::Theme;
@@ -193,6 +194,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         };
         app_state::install(state, Some(state_path), cx);
         SettingsManager::install(store, cx);
+        KeybindingsManager::install(KeybindingsStore::user(), cx);
         keymap::install(cx);
         app_actions::install_app_actions(cx);
         // A focused workbench handles `Quit` itself (it asks about unsaved
@@ -311,24 +313,17 @@ impl WorkbenchWindow {
     }
 }
 
+/// Applies native file events to `window` every 100 ms. Disk state is
+/// otherwise only re-read when the window becomes active.
 fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let mut ticks = 0_u8;
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
                 .await;
-            ticks += 1;
-            let fallback = ticks == 10;
-            if fallback {
-                ticks = 0;
-            }
             let alive = window
                 .update(cx, |view, window, cx| {
-                    let changed = view.poll_file_events(window, cx);
-                    if fallback && window.is_window_active() && !changed {
-                        view.refresh_from_disk(window, cx);
-                    }
+                    view.poll_file_events(window, cx);
                 })
                 .is_ok();
             if !alive {

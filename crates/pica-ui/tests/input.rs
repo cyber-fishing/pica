@@ -609,6 +609,24 @@ fn insert_media_shortcut_uses_the_native_file_picker(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn format_document_shortcut_is_one_undo_step_and_inert_during_composition(cx: &mut TestAppContext) {
+    let source = "# 标题  \n\n\n\n-   项目 🙂 \n";
+    let (fx, cx) = fixture(cx, source);
+    cx.simulate_keystrokes("shift-alt-f");
+    assert_eq!(text(&fx, cx), "# 标题\n\n- 项目 🙂\n");
+    cx.simulate_keystrokes("shift-alt-f");
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(text(&fx, cx), source, "one Undo restores the document");
+
+    let (fx, cx) = fixture(cx, "");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.replace_and_mark_text_in_range(None, "ni  \n\n\n", None, window, cx);
+    });
+    cx.simulate_keystrokes("shift-alt-f");
+    assert_eq!(text(&fx, cx), "ni  \n\n\n");
+}
+
+#[gpui::test]
 fn insert_media_shortcut_is_inert_during_ime_composition(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "");
     fx.view.update_in(cx, |view, window, cx| {

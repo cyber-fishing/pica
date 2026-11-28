@@ -95,6 +95,7 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 | `doc_frontmatter` | `path` | 返回解析后的 YAML/TOML Frontmatter 结构化对象 |
 | `doc_ast` | `path` | 返回同一 CST 的完整 Pandoc JSON AST（含 `pandoc-api-version`）及不透明 `revision` |
 | `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
+| `proposal_get` | `proposal_id` | 只读：返回**自己**提交的提案状态（`pending` / `accepted` / `partially_applied` / `rejected`）、基线 revision、`plan_hash` 与时间戳，不含 diff；他人提案与未知 id 均返回 `NOT_FOUND`。历史为有界内存记录（1024 条，优先淘汰最旧的已结束项） |
 | `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204`、子语言/沙箱资源检查与 `VML001–VML003` 风格 lint，以及实际存在的 `CodeAction`；CLI/MCP 在同一不可变 revision 快照上同步检查，未提供修复的子语言/资源诊断不得伪造 action |
 | `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
 | `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
@@ -184,7 +185,7 @@ McpServer::accept_proposal(
 
 审阅列表只构造 manifest，不克隆整个队列的 diff；单页除 manifest 与游标外只持有有界 hunk 元数据及最多 8 KiB 文本。普通编辑提案只增加 CoW 基线；rename 复用计划捕获的原始 `Rope` 及既有磁盘 preimage/更新字节。UI 可以逐提案、逐页审阅，不能以“响应太大”为理由隐藏第 65 项或长 replacement 的后续内容。
 
-`doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 仍须回传 `expected_plan_hash`，并只能经由上述本地人类审阅 API 完成，不提供任何 Agent 可调用的 accept RPC。
+`doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 仍须回传 `expected_plan_hash`，并只能经由上述本地人类审阅 API 完成，不提供任何 Agent 可调用的 accept RPC。多角色（Author / Reviewer / Human Confirm）扩展见 `docs/mcp-review-roles.zh-CN.md`。
 
 ### 6.3 严格安全护栏
 - **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；

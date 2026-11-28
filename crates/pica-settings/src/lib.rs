@@ -4,6 +4,7 @@
 //! and change events; this crate owns values, parsing and durable storage.
 
 mod frame;
+mod keybindings;
 mod model;
 mod session;
 mod state;
@@ -12,6 +13,7 @@ mod versioned;
 mod zoom;
 
 pub use frame::{Rect, WindowFrame, WindowMode};
+pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
     AppearanceSettings, AutoSaveMode, EditorSettings, ExportSettings, FONT_SIZE_DEFAULT,

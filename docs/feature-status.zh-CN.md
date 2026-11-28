@@ -21,7 +21,8 @@
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |
 | 快速打开（cmd-p）、Activity bar 入口、标签页数字键切换 | 已实装 | `01c8bc8`、#136；Quick Open 也可从 Activity footer 打开 |
-| 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户改键仍属 #139 |
+| 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户可在设置页“键盘快捷键”改键（#139），面板显示实际生效的快捷键 |
+| 用户自定义快捷键 | 已实装 | #139；设置页“键盘快捷键”按 ActionRegistry 中 `rebindable` 的命令逐行列出：点击“更改”后捕获下一次按键（Esc 取消，裸字母、仅修饰键与无效语法被拒绝并说明原因），支持移除与逐项/全部恢复默认。存于用户配置目录 `keybindings.toml`（与 `settings.toml` 同目录，非工作区；`version = 1`，`[bindings]` 以稳定 ID 映射 GPUI chord，空字符串表示无快捷键），原子写入，损坏/不支持版本的文件加载为默认值、列出原因并在下次保存前备份为 `.bak`，未知 ID、无效 chord、冲突条目被忽略并在设置页逐条报告，绝不崩溃。冲突按 chord 前缀与 key context 重叠检测：与其他可改键命令冲突时必须明确点“替换”（对方变为无快捷键），与内置固定快捷键（编辑器、PDF、文件树、Quick Open 等）冲突一律拒绝并指名。改键即时在所有窗口、菜单与命令面板生效，无需重启；其他库注册的按键在重建 keymap 时保留。固定的 Editor/PDF/Files 动作仍在兼容表，尚不可改键 |
 | 前进/后退历史、重新打开已关闭标签、文件树跟随当前文件 | 已实装 | `cb40a2b` |
 | 完整菜单栏、编辑器缩放、最近文件 | 已实装 | `8228f85`、#125；macOS 使用原生应用菜单，Linux / Windows 在每个 `WindowRoot` 内渲染同一 GPUI 菜单数据，无需系统全局菜单即可发现 Export、Insert Media、Recents 等命令。Recents 与语言切换同步刷新窗口菜单，空 Recents 的 Clear 项禁用；菜单支持键盘导航并在关闭后恢复原焦点，中英文与深浅色真实渲染覆盖展开和 disabled 状态 |
 | 文件树拖放、键盘导航与 Finder 文件导入（拖入编辑器为插入链接 / 导入图片） | 已实装 | `b4f70fe`、`62c499e` |
@@ -32,7 +33,7 @@
 | Mermaid 图表异步渲染 | 已实装 | #87 已关闭 |
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
 | Live 模式 fenced code block 语法高亮 | 未实装 | #98；Source 模式已有 Tree-sitter 高亮 |
-| Markdown Format Document | 未实装 | #100 |
+| Markdown Format Document | 已实装（issue 仍开放） | #100；`pica_editor::format`：基于同一棵 CST 的整文档格式化，一个事务一次 Undo，菜单「编辑 → 格式化文档」与 `Shift+Alt+F`（命令面板亦可）。首版规则：行尾空白（保留 hard break）、块间多余空行折叠为一行、ATX 标题与列表标记/任务复选框后单空格、规整管道表格的单元格与分隔行按显示宽度对齐；不重编号、不改动 quote 标记与列表缩进，代码/数学/HTML/frontmatter/行内代码/链接目标/引用定义字节不变。每个提案先在副本上重解析并比对结构指纹，不一致即丢弃（含二分回退）；幂等与 Pandoc AST 等价由属性测试覆盖。不含保存时自动格式化、范围格式化、嵌入语言格式化 |
 | 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；仅 macOS（AVFoundation）可实际播放，Windows / Linux 显示占位。F6 / Shift+F6 循环聚焦可见播放器，Space 播放/暂停，方向键调整进度/音量，M 静音，Escape 返回正文；控件通过合成无障碍节点暴露名称、角色、数值与操作，尚未做原生读屏人工验收 |
 | 内容寻址资源库、`pica://asset`、远端 Provider、协作 blob 同步、PicaPack | Proposed | `managed-assets.zh-CN.md`，没有任何代码 |
 
@@ -62,7 +63,7 @@
 | --- | --- | --- |
 | CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → `pandoc --from=json`，见 `m3-acceptance.zh-CN.md`；需要本机已安装 Pandoc |
 | 桌面 Export 面板与 Pandoc 状态检查 | 已实装 | #103、#109；本轮合并（fix/pandoc-path-settings）。需已安装 Pandoc；查找顺序为用户设置路径 → `PANDOC` → `PATH` → 用户级及平台回退目录。用户级目录包括 `~/.local/bin`、`~/bin`、`~/.cabal/bin`、`~/.ghcup/bin`，也用于 PDF 引擎查找。缺失或版本过旧时可在面板中手动选择可执行文件并立即重探测，状态行显示实际路径及来源 |
-| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键（#139）尚未实装 |
+| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键见 #139 条目 |
 | 设置页中的 Pandoc 路径 | 已实装 | #109；`export.pandoc_path` 默认空并使用自动发现。设置页 Export 分类支持输入、原生文件选择和重新检测；只接受存在且可执行的普通文件，保存后立即对已打开的 Export 面板生效。无效设置路径回退到后续来源并显示警告；面板显示实际路径与“设置 / 环境变量 / PATH / 回退目录”来源。各 PDF 引擎的独立路径设置仍未实装 |
 
 ## 5. 设置

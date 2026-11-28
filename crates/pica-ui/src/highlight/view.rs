@@ -166,8 +166,9 @@ mod projection_tests {
         visual.run_until_parked();
         assert_eq!(
             view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
-            (0, 1),
-            "the pending Raw Source layout is in the inactive cache"
+            (1, 1),
+            "the pending Raw Source layout is in the inactive cache, and the Live \
+             layout waits for the same scopes"
         );
 
         let request = requests.into_iter().next().expect("request");
@@ -189,6 +190,67 @@ mod projection_tests {
             view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
             (0, 0),
             "the restored Raw Source layout uses the finished scopes"
+        );
+    }
+
+    #[gpui::test]
+    fn live_fences_request_scopes_and_render_them_when_ready(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(
+            dir.path().join("doc.md"),
+            "```rust
+fn 名() { 😀 }
+```
+",
+        )
+        .expect("doc");
+        let mut session =
+            WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = session.resolve("doc.md").expect("resolve");
+        let doc = session.open_document(&path).expect("open");
+        cx.update(|cx| Theme::light().install(cx));
+        let model = cx.new(|_| WorkspaceModel::new(session));
+        let mut opened = None;
+        let (_, visual) = cx.add_window_view(|window, cx| {
+            let view = EditorView::open(&model, doc, window, cx).expect("view");
+            view.update(cx, |view, _| view.hold_async_for_test(true));
+            view.update(cx, |view, cx| {
+                view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
+            });
+            opened = Some(view.clone());
+            Root(view)
+        });
+        let view = opened.expect("view");
+        visual.simulate_resize(size(px(800.0), px(600.0)));
+        visual.run_until_parked();
+        let requests = view.read_with(visual, |view, _| view.take_pending_highlight_for_test());
+        assert_eq!(requests.len(), 1, "Live queued one scope request");
+        assert_eq!(
+            requests[0].source.content.as_ref(),
+            "fn 名() { 😀 }",
+            "only the code body is sent, not the fences"
+        );
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (1, 0),
+            "the Live layout waits for scopes"
+        );
+
+        let request = requests.into_iter().next().expect("request");
+        let outcome = render_request(&request);
+        assert!(outcome.as_ref().is_ok_and(|spans| !spans.is_empty()));
+        view.update(visual, |view, cx| {
+            view.complete_highlight_for_test(request, outcome, cx);
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            view.read_with(visual, |view, _| view.waiting_layouts_for_test()),
+            (0, 0),
+            "the Live layout was rebuilt with the finished scopes"
+        );
+        assert_eq!(
+            view.read_with(visual, |view, _| view.highlight_stats().ready),
+            1
         );
     }
 }

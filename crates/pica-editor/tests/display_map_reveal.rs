@@ -7,7 +7,7 @@ mod display_map_common;
 
 use std::ops::Range;
 
-use display_map_common::{all_folds, display_text, live, offsets, parse};
+use display_map_common::{assert_same_behaviour, display_text, live, offsets, parse};
 use pica_buffer::{Bias, BufferOffset, InputEdit, Rope};
 use pica_editor::{Direction, DisplayMap, ProjectionPolicy, caret_step};
 use pica_markdown::{DialectFlags, SyntaxTree};
@@ -196,31 +196,6 @@ fn mismatched_syntax_falls_back_to_identity() {
     let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
     assert_eq!(map.fold_count(), 0);
     assert_eq!(map.display_len(), rope.len());
-}
-
-fn assert_same_behaviour(a: &DisplayMap, b: &DisplayMap, len: usize) {
-    assert_eq!(
-        (a.buffer_len(), a.display_len(), a.fold_count()),
-        (b.buffer_len(), b.display_len(), b.fold_count())
-    );
-    assert_eq!(all_folds(a), all_folds(b));
-    for o in 0..=len {
-        for bias in [Bias::Left, Bias::Right] {
-            let at = BufferOffset::new(o);
-            assert_eq!(
-                a.to_display(at, bias),
-                b.to_display(at, bias),
-                "display {o}"
-            );
-            assert_eq!(a.fold_at(at), b.fold_at(at), "fold_at {o}");
-        }
-    }
-    for d in 0..=a.display_len() {
-        for bias in [Bias::Left, Bias::Right] {
-            let at = pica_editor::DisplayOffset::new(d);
-            assert_eq!(a.to_buffer(at, bias), b.to_buffer(at, bias), "buffer {d}");
-        }
-    }
 }
 
 #[test]

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
+use crate::history::ProposalState;
 use crate::policy;
 use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
@@ -348,7 +349,13 @@ impl McpServer {
         };
         let client = proposal.client.clone();
         let mut outcome = policy::apply(&mut gate, &client, &proposal.action)?;
-        self.proposals.remove(id);
+        let state = match &outcome {
+            ProposalOutcome::Renamed {
+                remaining: Some(_), ..
+            } => ProposalState::PartiallyApplied,
+            _ => ProposalState::Accepted,
+        };
+        self.proposals.resolve(id, state);
         self.queue_rename_remainder(&client, &mut outcome);
         self.tidy();
         Ok(outcome)
@@ -391,7 +398,7 @@ impl McpServer {
     /// Returns [`McpError::ProposalNotFound`].
     pub fn reject_proposal(&mut self, id: ProposalId) -> Result<(), McpError> {
         self.proposals
-            .remove(id)
+            .resolve(id, ProposalState::Rejected)
             .map(|_| ())
             .ok_or(McpError::ProposalNotFound(id))
     }

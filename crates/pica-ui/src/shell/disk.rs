@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use gpui::{Context, Window};
-use pica_workspace::{DiskState, DocumentId, RecoveryBase, RecoveryDraft, WorkspaceError};
+use pica_workspace::{
+    DiskState, DocumentId, FileChanges, RecoveryBase, RecoveryDraft, WorkspaceError,
+};
 
 use super::save_commands::conflict_notice;
 use super::{NoticeKind, NoticeSeverity, ShellError, WorkbenchView};
@@ -35,7 +37,8 @@ pub(super) enum Reconciled {
 impl WorkbenchView {
     /// Applies coalesced native events even while this window is inactive.
     /// The watcher never edits documents directly: it only triggers the same
-    /// reconciliation used by activation, explicit reload and saving.
+    /// reconciliation used by activation, explicit reload and saving, and only
+    /// for what the changed paths touch. A rescan request refreshes everything.
     /// Returns whether an event batch caused a refresh.
     pub fn poll_file_events(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.open.as_ref() else {
@@ -44,7 +47,6 @@ impl WorkbenchView {
         let update = open
             .model
             .update(cx, |model, _| model.session_mut().poll_file_events());
-        let changed = update.changed;
         if let Some(reason) = update.degraded {
             self.report_global(
                 NoticeKind::Watch,
@@ -61,10 +63,17 @@ impl WorkbenchView {
                 cx,
             );
         }
-        if update.changed {
-            self.refresh_from_disk(window, cx);
+        match &update.changes {
+            FileChanges::None => false,
+            FileChanges::Rescan => {
+                self.refresh_from_disk(window, cx);
+                true
+            }
+            changes => {
+                self.refresh_changes(changes, cx);
+                true
+            }
         }
-        changed
     }
 
     /// Compares every open document with its file, and refreshes the Files
@@ -72,6 +81,12 @@ impl WorkbenchView {
     /// unsaved edits are left alone and reported. The workbench calls this
     /// whenever its window becomes active.
     pub fn refresh_from_disk(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_changes(&FileChanges::Rescan, cx);
+    }
+
+    /// Reconciles the open documents and PDFs `changes` touches and updates
+    /// the Files panel for just those paths.
+    fn refresh_changes(&mut self, changes: &FileChanges, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
@@ -82,12 +97,24 @@ impl WorkbenchView {
             .flat_map(|pane| pane.pdfs.values().cloned())
             .collect();
         for pdf in pdfs {
-            pdf.update(cx, |pdf, cx| pdf.refresh(cx));
+            if changes.affects(pdf.read(cx).path()) {
+                pdf.update(cx, |pdf, cx| pdf.refresh(cx));
+            }
         }
-        for doc in open.documents() {
+        let touched: Vec<DocumentId> = open
+            .documents()
+            .into_iter()
+            .filter(|doc| {
+                open.model
+                    .read(cx)
+                    .session()
+                    .document_touched_by(*doc, changes)
+            })
+            .collect();
+        for doc in touched {
             self.refresh_document(doc, cx);
         }
-        files.update(cx, |files, cx| files.refresh(cx));
+        files.update(cx, |files, cx| files.refresh_changes(changes, cx));
     }
 
     /// Compares one open document with its file and reports what it found. A

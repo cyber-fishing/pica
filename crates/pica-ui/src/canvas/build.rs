@@ -149,9 +149,6 @@ fn highlight_block(
     block: &BlockPresentation,
     body: Option<&std::ops::Range<BufferOffset>>,
 ) -> (Vec<BufferScopeSpan>, Option<HighlightDep>) {
-    if cx.mode != Mode::Source {
-        return (Vec::new(), None);
-    }
     let Some(body) = body else {
         return (Vec::new(), None);
     };

@@ -22,6 +22,7 @@ pub mod export;
 pub mod findbar;
 pub mod highlight;
 pub mod i18n;
+pub mod keybindings;
 pub mod keymap;
 pub mod math;
 pub mod media;

@@ -6,6 +6,7 @@
 
 mod asset;
 mod atomic;
+mod changes;
 mod disk;
 mod embedded;
 mod error;
@@ -25,6 +26,7 @@ mod save;
 mod search;
 mod session;
 mod snapshot;
+mod staged_open;
 mod tree;
 mod visibility;
 mod watch;
@@ -33,6 +35,7 @@ pub use asset::{
     AssetError, AssetKind, AssetStore, ImportHooks, MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES,
     MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, StoredAsset, is_importable_media_path,
 };
+pub use changes::FileChanges;
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};
@@ -53,4 +56,5 @@ pub use session::{
     WorkspaceSession,
 };
 pub use snapshot::WorkspaceSnapshot;
+pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};
 pub use watch::FileWatchUpdate;

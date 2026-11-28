@@ -101,6 +101,7 @@ impl WorkbenchView {
                     .overflow_x_scroll()
                     .track_scroll(&pane.tab_scroll)
                     .children(tabs)
+                    .children(self.opening_entries(open, pane.id, theme, cx))
                     .child(self.tab_end_drop(pane.all_tabs.clone(), pane_index, theme, cx)),
             )
             .child(self.pane_controls(

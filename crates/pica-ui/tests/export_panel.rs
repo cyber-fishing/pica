@@ -116,7 +116,12 @@ impl PandocEnvironment for FakePandoc {
     }
 }
 
+/// The UI locale is process-global and one test switches it to Chinese, so
+/// every fixture holds this lock for the whole test.
+static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Fixture {
+    _locale: std::sync::MutexGuard<'static, ()>,
     /// The canonical workspace root (the workspace resolves symlinks).
     root: PathBuf,
     _dir: tempfile::TempDir,
@@ -140,6 +145,9 @@ const NOTE: &str = "笔记 📝.md";
 const SECOND: &str = "第二 篇.md";
 
 fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTestContext) {
+    let locale = LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join(NOTE), "# 标题\n\n正文\n").expect("note");
     std::fs::write(dir.path().join(SECOND), "# 第二\n").expect("second note");
@@ -173,6 +181,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
     visual.run_until_parked();
     (
         Fixture {
+            _locale: locale,
             root: root_copy,
             _dir: dir,
             view,

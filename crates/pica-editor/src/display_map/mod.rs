@@ -25,6 +25,7 @@ mod reveal;
 mod rules;
 #[cfg(test)]
 mod tests;
+mod update;
 
 use std::fmt;
 use std::ops::Range;
@@ -32,10 +33,9 @@ use std::sync::Arc;
 
 use pica_buffer::sum_tree::{Cursor, SumTree};
 use pica_buffer::{Bias, BufferOffset, Rope};
-use pica_markdown::{GreenChild, SyntaxTree};
+use pica_markdown::{SyntaxId, SyntaxTree};
 
 use block::{BlockEntry, BytesDim, DisplayDim, FoldList, Totals};
-use candidates::BlockCache;
 pub use coords::{DisplayOffset, DisplayPoint};
 pub use error::DisplayMapError;
 pub use movement::{Direction, caret_step};
@@ -77,6 +77,10 @@ pub struct DisplayMap {
     policy: ProjectionPolicy,
     buffer_len: usize,
     reference_epoch: u64,
+    /// The tree the blocks were computed from, `None` for hand-made maps.
+    syntax_id: Option<SyntaxId>,
+    /// The reveal ranges the folds were computed under.
+    reveal: RevealSet,
     tree: SumTree<BlockEntry>,
 }
 
@@ -101,9 +105,12 @@ impl DisplayMap {
     /// owner node and are never revealed: they stay folded whatever `reveal`
     /// holds.
     ///
-    /// `previous` is an earlier map of the same pane. Blocks whose green node
-    /// is identical (`Arc::ptr_eq`) reuse their computed fold candidates,
-    /// which are independent of `reveal`.
+    /// `previous` is an earlier map of the same pane. When `syntax` descends
+    /// from the tree `previous` was built from (and the reference epoch is
+    /// the same), the new map splices the blocks the reparses replaced and the
+    /// blocks the old or new `reveal` touch into `previous`, sharing every
+    /// other block with it; the cost is independent of the document size.
+    /// Otherwise every block is computed again.
     ///
     /// `syntax` must be the tree of `text`; when their lengths disagree the
     /// result is the identity map rather than folds at wrong places.
@@ -116,41 +123,14 @@ impl DisplayMap {
         previous: Option<&Self>,
     ) -> Self {
         let buffer_len = text.len();
-        let epoch = syntax.reference_epoch();
         if policy == ProjectionPolicy::RawSource || syntax.green().text_len() as usize != buffer_len
         {
             return Self::identity(policy, buffer_len);
         }
         let reveal = RevealSet::new(reveal);
-        let reusable = previous.map_or_else(Vec::new, |previous| previous.reusable_caches(epoch));
-        let matched = match_blocks(syntax, &reusable);
-        let entries = matched
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, cached)| {
-                let range = syntax.top_level_range(index)?;
-                let cache = match cached {
-                    Some(cache) => cache,
-                    None => {
-                        let block = syntax.top_level_block(index)?;
-                        let candidates = rules::block_candidates(text, syntax, &block);
-                        Arc::new(BlockCache::new(Arc::clone(block.green()), candidates))
-                    }
-                };
-                let len = BufferOffset::range_len(&range);
-                let folds = if reveal.touches(range.start.get(), range.end.get()) {
-                    Arc::new(cache.folds_without_revealed(range.start.get(), &reveal))
-                } else {
-                    Arc::clone(&cache.default_folds)
-                };
-                Some(BlockEntry::new(len, folds, Some(cache)))
-            });
-        Self {
-            policy,
-            buffer_len,
-            reference_epoch: epoch,
-            tree: entries.collect(),
-        }
+        previous
+            .and_then(|previous| previous.spliced(text, syntax, &reveal))
+            .unwrap_or_else(|| Self::fresh(text, syntax, reveal))
     }
 
     /// Builds a map from explicit folds, for tests and future widgets.
@@ -196,6 +176,8 @@ impl DisplayMap {
             policy: ProjectionPolicy::LiveWysiwyg,
             buffer_len,
             reference_epoch: 0,
+            syntax_id: None,
+            reveal: RevealSet::default(),
             tree: Self::single_block(buffer_len, Arc::new(list)),
         })
     }
@@ -206,6 +188,8 @@ impl DisplayMap {
             policy,
             buffer_len,
             reference_epoch: 0,
+            syntax_id: None,
+            reveal: RevealSet::default(),
             tree: Self::single_block(buffer_len, Arc::new(FoldList::default())),
         }
     }
@@ -215,24 +199,6 @@ impl DisplayMap {
             SumTree::new()
         } else {
             SumTree::from_item(BlockEntry::new(buffer_len, folds, None))
-        }
-    }
-
-    /// The caches of every block, when this map was built from a syntax tree
-    /// with reference epoch `epoch`; empty otherwise.
-    fn reusable_caches(&self, epoch: u64) -> Vec<Arc<BlockCache>> {
-        if self.policy != ProjectionPolicy::LiveWysiwyg || self.reference_epoch != epoch {
-            return Vec::new();
-        }
-        let caches: Vec<_> = self
-            .tree
-            .iter()
-            .filter_map(|entry| entry.cache.clone())
-            .collect();
-        if caches.len() == self.tree.iter().count() {
-            caches
-        } else {
-            Vec::new()
         }
     }
 
@@ -354,67 +320,6 @@ impl DisplayMap {
             done: false,
         }
     }
-
-    /// How many of this map's blocks share their cached candidates with a
-    /// block of `other`.
-    #[cfg(test)]
-    fn shared_block_count(&self, other: &Self) -> usize {
-        let theirs: Vec<_> = other.tree.iter().filter_map(|e| e.cache.as_ref()).collect();
-        self.tree
-            .iter()
-            .filter_map(|entry| entry.cache.as_ref())
-            .filter(|ours| theirs.iter().any(|them| Arc::ptr_eq(ours, them)))
-            .count()
-    }
-}
-
-/// Pairs every top-level block of `syntax` with a cache from `previous` when
-/// its green node is identical.
-///
-/// A reparse shares the untouched blocks before and after the edit, so
-/// matching the common prefix and suffix finds all of them without hashing.
-fn match_blocks(syntax: &SyntaxTree, previous: &[Arc<BlockCache>]) -> Vec<Option<Arc<BlockCache>>> {
-    let count = syntax.top_level_count();
-    let same = |index: usize, cache: &Arc<BlockCache>| {
-        syntax
-            .green()
-            .children()
-            .get(index)
-            .and_then(GreenChild::as_node)
-            .is_some_and(|green| Arc::ptr_eq(green, &cache.green))
-    };
-    let mut matched: Vec<Option<Arc<BlockCache>>> = vec![None; count];
-    let limit = count.min(previous.len());
-    let mut prefix = 0;
-    while prefix < limit
-        && previous
-            .get(prefix)
-            .is_some_and(|cache| same(prefix, cache))
-    {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < limit - prefix
-        && previous
-            .get(previous.len() - 1 - suffix)
-            .is_some_and(|cache| same(count - 1 - suffix, cache))
-    {
-        suffix += 1;
-    }
-    for index in 0..prefix {
-        if let (Some(slot), Some(cache)) = (matched.get_mut(index), previous.get(index)) {
-            *slot = Some(Arc::clone(cache));
-        }
-    }
-    for offset in 0..suffix {
-        if let (Some(slot), Some(cache)) = (
-            matched.get_mut(count - 1 - offset),
-            previous.get(previous.len() - 1 - offset),
-        ) {
-            *slot = Some(Arc::clone(cache));
-        }
-    }
-    matched
 }
 
 /// The iterator behind [`DisplayMap::folds_in`].

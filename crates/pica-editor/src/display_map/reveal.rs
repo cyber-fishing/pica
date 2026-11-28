@@ -9,7 +9,7 @@ use pica_buffer::BufferOffset;
 /// A range "touches" a span when they intersect or meet at an end (both ends
 /// are inclusive). Merging spans that overlap or touch therefore never changes
 /// the answer, and lets a lookup be a single binary search.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RevealSet {
     spans: Vec<Range<usize>>,
 }
@@ -32,6 +32,11 @@ impl RevealSet {
             }
         }
         Self { spans: merged }
+    }
+
+    /// The merged spans, sorted and disjoint.
+    pub(super) fn spans(&self) -> &[Range<usize>] {
+        &self.spans
     }
 
     /// Returns `true` when some reveal range intersects or touches

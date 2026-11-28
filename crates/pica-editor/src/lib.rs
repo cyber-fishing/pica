@@ -8,6 +8,7 @@
 pub mod commands;
 mod display_map;
 mod find;
+pub mod format;
 mod frontmatter;
 mod height;
 pub mod html_paste;

@@ -3,8 +3,6 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pica_markdown::GreenNode;
-
 use super::FoldKind;
 use super::block::FoldList;
 use super::reveal::RevealSet;
@@ -24,22 +22,20 @@ pub(super) struct Candidate {
 
 /// Everything the next build may reuse about one top-level block.
 ///
-/// Valid for as long as the block's green node is the same and the document's
-/// reference epoch (checked by the owning map) has not changed: the
-/// candidates are read from the syntax tree only.
+/// Valid for as long as the block's green node is the same (the owning map
+/// only keeps it for untouched blocks) and the document's reference epoch has
+/// not changed: the candidates are read from the syntax tree only.
 #[derive(Debug)]
 pub(super) struct BlockCache {
-    pub(super) green: Arc<GreenNode>,
     pub(super) candidates: Vec<Candidate>,
     /// The folds when nothing in the block is revealed.
     pub(super) default_folds: Arc<FoldList>,
 }
 
 impl BlockCache {
-    pub(super) fn new(green: Arc<GreenNode>, candidates: Vec<Candidate>) -> Self {
+    pub(super) fn new(candidates: Vec<Candidate>) -> Self {
         let default_folds = Arc::new(merge(candidates.iter()));
         Self {
-            green,
             candidates,
             default_folds,
         }
