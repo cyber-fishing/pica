@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 bitflags.workspace = true
-html5ever-clipboard.workspace = true
+html5ever.workspace = true
 markup5ever_rcdom.workspace = true
 pica-buffer.workspace = true
 pica-markdown.workspace = true

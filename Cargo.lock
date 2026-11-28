@@ -5899,7 +5899,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "criterion 0.5.1",
- "html5ever 0.27.0",
+ "html5ever 0.40.1",
  "markup5ever_rcdom 0.40.1+unofficial",
  "pica-buffer",
  "pica-export",
