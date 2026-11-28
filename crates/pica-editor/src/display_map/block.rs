@@ -186,6 +186,7 @@ pub(super) struct Totals {
     pub(super) bytes: usize,
     pub(super) display: usize,
     pub(super) folds: usize,
+    pub(super) blocks: usize,
 }
 
 impl Summary for Totals {
@@ -193,6 +194,7 @@ impl Summary for Totals {
         self.bytes = self.bytes.saturating_add(other.bytes);
         self.display = self.display.saturating_add(other.display);
         self.folds = self.folds.saturating_add(other.folds);
+        self.blocks = self.blocks.saturating_add(other.blocks);
     }
 }
 
@@ -204,6 +206,7 @@ impl Item for BlockEntry {
             bytes: self.len,
             display: self.display_len,
             folds: self.folds.len(),
+            blocks: 1,
         }
     }
 }
@@ -225,5 +228,15 @@ pub(super) struct DisplayDim(pub(super) usize);
 impl Dimension<Totals> for DisplayDim {
     fn accumulate(&mut self, summary: &Totals) {
         self.0 = self.0.saturating_add(summary.display);
+    }
+}
+
+/// Seeks by block index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct IndexDim(pub(super) usize);
+
+impl Dimension<Totals> for IndexDim {
+    fn accumulate(&mut self, summary: &Totals) {
+        self.0 = self.0.saturating_add(summary.blocks);
     }
 }

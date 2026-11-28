@@ -33,3 +33,7 @@ workspace = true
 [[bench]]
 name = "find"
 harness = false
+
+[[bench]]
+name = "display_map"
+harness = false

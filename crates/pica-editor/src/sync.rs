@@ -69,20 +69,29 @@ fn same_block(old: &SyntaxTree, old_index: usize, new: &SyntaxTree, new_index: u
 }
 
 /// Returns the top-level block index ranges that differ between `old` and
-/// `new`: the blocks outside the longest shared prefix and suffix, where
-/// "shared" means a structurally identical green node. The walk stops at the
-/// first difference from each end, so the cost is proportional to the blocks
-/// that are equal but were rebuilt by the parser.
+/// `new`: the blocks the reparse replaced, minus the structurally identical
+/// green nodes at both ends of that span (a block the parser rebuilt equal).
+/// The span comes from the tree lineage, so untouched blocks are never
+/// visited and the cost is independent of the document size; trees without a
+/// shared lineage are compared from both ends.
 pub(crate) fn changed_blocks(old: &SyntaxTree, new: &SyntaxTree) -> (Range<usize>, Range<usize>) {
     let (old_count, new_count) = (old.top_level_count(), new.top_level_count());
-    let shortest = old_count.min(new_count);
+    let (old_span, new_span) = new
+        .changed_blocks_since(old.id())
+        .map_or((0..old_count, 0..new_count), |change| {
+            (change.old, change.new)
+        });
+    let shortest = old_span.len().min(new_span.len());
     let prefix = (0..shortest)
-        .take_while(|&index| same_block(old, index, new, index))
+        .take_while(|&index| same_block(old, old_span.start + index, new, new_span.start + index))
         .count();
     let suffix = (0..shortest - prefix)
-        .take_while(|&back| same_block(old, old_count - 1 - back, new, new_count - 1 - back))
+        .take_while(|&back| same_block(old, old_span.end - 1 - back, new, new_span.end - 1 - back))
         .count();
-    (prefix..old_count - suffix, prefix..new_count - suffix)
+    (
+        old_span.start + prefix..old_span.end - suffix,
+        new_span.start + prefix..new_span.end - suffix,
+    )
 }
 
 /// Estimates fresh heights for the top-level blocks in `blocks`.

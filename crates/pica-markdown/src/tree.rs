@@ -33,6 +33,54 @@ fn fresh_epoch() -> u64 {
     NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)
 }
 
+/// How many ancestors a tree remembers for [`SyntaxTree::changed_blocks_since`].
+const LINEAGE_DEPTH: usize = 32;
+
+/// Identifies one parsed tree. Two trees have the same id only when one is a
+/// clone of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SyntaxId(u64);
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+impl SyntaxId {
+    fn fresh() -> Self {
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The top-level blocks replaced between two trees: the blocks of the older
+/// tree in `old` became the blocks of the newer tree in `new`. Every block
+/// outside both ranges is the same green node (shifted by the length
+/// difference of the two ranges).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockChange {
+    /// The replaced blocks of the older tree.
+    pub old: Range<usize>,
+    /// The blocks of the newer tree that replaced them.
+    pub new: Range<usize>,
+}
+
+impl BlockChange {
+    /// The change of two consecutive steps: `self` from the oldest tree to
+    /// a middle one, `later` from the middle one to the newest.
+    fn then(&self, later: &Self) -> Self {
+        let start = self.new.start.min(later.old.start);
+        let end = self.new.end.max(later.old.end);
+        Self {
+            old: start..end - self.new.end + self.old.end,
+            new: start..end - later.old.end + later.new.end,
+        }
+    }
+}
+
+/// One reparse in a tree's ancestry.
+#[derive(Clone, Debug)]
+struct LineageStep {
+    from: SyntaxId,
+    change: BlockChange,
+}
+
 /// Per-top-level-block information kept beside the green tree.
 #[derive(Clone, Debug)]
 struct BlockMeta {
@@ -91,6 +139,9 @@ pub struct SyntaxTree {
     references: Arc<ReferenceIndex>,
     reference_epoch: u64,
     dialect: DialectFlags,
+    id: SyntaxId,
+    /// The latest reparses that led here, newest first.
+    lineage: Arc<[LineageStep]>,
     /// Resolved inline content, shared with the trees derived by `reparse`.
     inline_cache: Arc<InlineCache>,
     /// Per-block structural and semantic analyses, shared across reparses.
@@ -194,7 +245,11 @@ impl SyntaxTree {
             .map(|block| GreenChild::Node(Arc::clone(&block.green)))
             .collect();
         let green = GreenNode::new_document(children);
-        Self::finish(green, blocks, dialect, previous, same_references)
+        let change = previous.map(|previous| BlockChange {
+            old: 0..previous.top_level_count(),
+            new: 0..blocks.summary().count,
+        });
+        Self::finish(green, blocks, dialect, previous, change, same_references)
     }
 
     /// Splices only the changed top-level range into the previous trees.
@@ -210,6 +265,10 @@ impl SyntaxTree {
             .map(|block| GreenChild::Node(Arc::clone(&block.green)))
             .collect();
         let green = GreenNode::splice_document(&self.green, keep..resume_at, replacements);
+        let change = BlockChange {
+            old: keep..resume_at,
+            new: keep..keep + parsed.len(),
+        };
         let mut blocks = self.blocks.clone();
         blocks.splice(
             BlockIndex(keep)..BlockIndex(resume_at),
@@ -220,7 +279,14 @@ impl SyntaxTree {
                 refs: block.refs,
             }),
         );
-        Self::finish(green, blocks, self.dialect, Some(self), same_references)
+        Self::finish(
+            green,
+            blocks,
+            self.dialect,
+            Some(self),
+            Some(change),
+            same_references,
+        )
     }
 
     fn finish(
@@ -228,8 +294,19 @@ impl SyntaxTree {
         blocks: SumTree<BlockMeta>,
         dialect: DialectFlags,
         previous: Option<&Self>,
+        change: Option<BlockChange>,
         same_references: bool,
     ) -> Self {
+        let lineage = match (previous, change) {
+            (Some(previous), Some(change)) => std::iter::once(LineageStep {
+                from: previous.id,
+                change,
+            })
+            .chain(previous.lineage.iter().cloned())
+            .take(LINEAGE_DEPTH)
+            .collect(),
+            _ => Arc::default(),
+        };
         let (references, reference_epoch) = match previous {
             Some(previous) if same_references => {
                 (Arc::clone(&previous.references), previous.reference_epoch)
@@ -251,6 +328,8 @@ impl SyntaxTree {
             references,
             reference_epoch,
             dialect,
+            id: SyntaxId::fresh(),
+            lineage,
             inline_cache: previous
                 .map_or_else(Arc::default, |previous| Arc::clone(&previous.inline_cache)),
             diagnostic_cache: previous.map_or_else(Arc::default, |previous| {
@@ -431,6 +510,39 @@ impl SyntaxTree {
 
     fn child(&self, index: usize) -> Option<&Arc<GreenNode>> {
         self.top_level_green(index)
+    }
+
+    /// Identifies this tree for [`changed_blocks_since`](Self::changed_blocks_since).
+    #[must_use]
+    pub fn id(&self) -> SyntaxId {
+        self.id
+    }
+
+    /// The top-level blocks that differ between the tree `older` identifies
+    /// and this one, composed from the reparses in between; `None` when
+    /// `older` is not among this tree's recent ancestors. Blocks outside the
+    /// returned ranges are the same green nodes. O(depth), independent of the
+    /// document size.
+    #[must_use]
+    pub fn changed_blocks_since(&self, older: SyntaxId) -> Option<BlockChange> {
+        if self.id == older {
+            return Some(BlockChange {
+                old: 0..0,
+                new: 0..0,
+            });
+        }
+        let mut composed: Option<BlockChange> = None;
+        for step in self.lineage.iter() {
+            let change = match &composed {
+                Some(later) => step.change.then(later),
+                None => step.change.clone(),
+            };
+            if step.from == older {
+                return Some(change);
+            }
+            composed = Some(change);
+        }
+        None
     }
 
     /// Returns the byte range of the top-level block at `index`.

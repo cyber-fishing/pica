@@ -172,6 +172,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
 - **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 `O(log N)` UTF-16 摘要即时转换，核心层永不出现 UTF-16。
 - **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **`O(log K)`**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
+- **增量 splice**：`SyntaxTree::changed_blocks_since` 由 reparse 谱系给出被替换的顶层块区间（多次 reparse 可组合），`DisplayMap::build(previous)` 据此对旧 `SumTree` 做持久 splice，仅重算被替换块以及新旧 reveal 触及的块，其余块（候选与折叠列表 `Arc`）原样共享，单键开销与文档块数无关；引用定义变化（`reference_epoch` 改变）、策略切换或谱系过旧时回退为全量重建。增量结果必须与全量重建在所有坐标映射、折叠与 bias 上等价（`tests/display_map_incremental.rs` 属性测试）。
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 

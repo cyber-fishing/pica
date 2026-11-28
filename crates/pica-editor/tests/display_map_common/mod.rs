@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{DisplayMap, Fold, FoldKind, ProjectionPolicy};
+use pica_buffer::{Bias, BufferOffset, Rope};
+use pica_editor::{DisplayMap, DisplayOffset, Fold, FoldKind, ProjectionPolicy};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 pub fn offsets(ranges: &[Range<usize>]) -> Vec<Range<BufferOffset>> {
@@ -65,4 +65,31 @@ pub fn shown(text: &str) -> String {
 
 pub fn fold_kinds(map: &DisplayMap) -> Vec<FoldKind> {
     all_folds(map).into_iter().map(|f| f.kind).collect()
+}
+
+/// Asserts that `a` and `b` agree on every size, fold and coordinate mapping
+/// (both biases) of a buffer of `len` bytes.
+pub fn assert_same_behaviour(a: &DisplayMap, b: &DisplayMap, len: usize) {
+    assert_eq!(
+        (a.buffer_len(), a.display_len(), a.fold_count()),
+        (b.buffer_len(), b.display_len(), b.fold_count())
+    );
+    assert_eq!(all_folds(a), all_folds(b));
+    for o in 0..=len {
+        for bias in [Bias::Left, Bias::Right] {
+            let at = BufferOffset::new(o);
+            assert_eq!(
+                a.to_display(at, bias),
+                b.to_display(at, bias),
+                "display {o}"
+            );
+            assert_eq!(a.fold_at(at), b.fold_at(at), "fold_at {o}");
+        }
+    }
+    for d in 0..=a.display_len() {
+        for bias in [Bias::Left, Bias::Right] {
+            let at = DisplayOffset::new(d);
+            assert_eq!(a.to_buffer(at, bias), b.to_buffer(at, bias), "buffer {d}");
+        }
+    }
 }

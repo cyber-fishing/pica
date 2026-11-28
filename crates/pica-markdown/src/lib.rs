@@ -44,4 +44,4 @@ pub use pica_buffer::InputEdit;
 pub use red::{RedElement, RedNode, RedToken};
 pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, normalize_label};
 pub use syntax_kind::{SyntaxKind, TokenKind};
-pub use tree::SyntaxTree;
+pub use tree::{BlockChange, SyntaxId, SyntaxTree};
