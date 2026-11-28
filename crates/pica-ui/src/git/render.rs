@@ -434,22 +434,91 @@ impl GitPanel {
         let kind = row.conflict?;
         let shell = theme.shell;
         let busy = self.is_running();
-        let resolve = |id: &'static str,
-                       key: &str,
-                       resolution: Resolution,
-                       path: std::path::PathBuf,
-                       cx: &mut Context<Self>| {
+        let ask = |id: &'static str, key: &str, resolution: Resolution, cx: &mut Context<Self>| {
+            let path = row.path.clone();
             Button::new(id)
                 .label(i18n::tr(key))
                 .small()
                 .flex_fill()
                 .disabled(busy)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.resolve(path.clone(), resolution, window, cx);
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request_resolve(path.clone(), resolution, cx);
                 }))
         };
-        let path = row.path.clone();
         let stage_path = row.path.clone();
+        let mut buttons = div().flex().flex_row().gap(px(shell.gap));
+        if self.can_pick_side() {
+            buttons = buttons
+                .child(ask(
+                    "git-keep-local",
+                    "git.keep_local",
+                    Resolution::KeepLocal,
+                    cx,
+                ))
+                .child(ask(
+                    "git-take-remote",
+                    "git.take_remote",
+                    Resolution::TakeRemote,
+                    cx,
+                ));
+        }
+        let buttons = buttons.child(
+            Button::new("git-mark-resolved")
+                .label(i18n::tr("git.mark_resolved"))
+                .small()
+                .flex_fill()
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.stage(vec![stage_path.clone()], window, cx);
+                })),
+        );
+        let confirmation = self
+            .pending_resolve
+            .as_ref()
+            .filter(|(path, _)| *path == row.path)
+            .map(|(path, resolution)| {
+                let key = match resolution {
+                    Resolution::KeepLocal => "git.confirm_keep_local",
+                    Resolution::TakeRemote => "git.confirm_take_remote",
+                };
+                let question =
+                    i18n::text(key, &[("path".to_owned(), path.display().to_string())], key);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.gap))
+                    .p(px(shell.panel_padding))
+                    .rounded(px(shell.radius_md))
+                    .border_1()
+                    .border_color(shell.warning)
+                    .child(div().whitespace_normal().child(question))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(shell.gap))
+                            .child(
+                                Button::new("git-resolve-confirm")
+                                    .label(i18n::tr("git.confirm_resolve_button"))
+                                    .primary()
+                                    .small()
+                                    .flex_fill()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_resolve(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("git-resolve-cancel")
+                                    .label(i18n::tr("git.cancel"))
+                                    .small()
+                                    .flex_fill()
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.cancel_resolve(cx)),
+                                    ),
+                            ),
+                    )
+            });
         Some(
             div()
                 .flex()
@@ -468,36 +537,8 @@ impl GitPanel {
                             view_model::conflict_text(kind)
                         )),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(shell.gap))
-                        .child(resolve(
-                            "git-keep-local",
-                            "git.keep_local",
-                            Resolution::KeepLocal,
-                            path.clone(),
-                            cx,
-                        ))
-                        .child(resolve(
-                            "git-take-remote",
-                            "git.take_remote",
-                            Resolution::TakeRemote,
-                            path,
-                            cx,
-                        ))
-                        .child(
-                            Button::new("git-mark-resolved")
-                                .label(i18n::tr("git.mark_resolved"))
-                                .small()
-                                .flex_fill()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.stage(vec![stage_path.clone()], window, cx);
-                                })),
-                        ),
-                )
+                .child(buttons)
+                .children(confirmation)
                 .into_any_element(),
         )
     }

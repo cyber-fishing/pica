@@ -18,6 +18,15 @@ pub enum Resolution {
     TakeRemote,
 }
 
+/// What settling a conflict did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The abbreviated id of a Git object holding the file as it was before
+    /// it was overwritten (`git cat-file -p <id>` prints it); `None` when
+    /// there was no file to keep.
+    pub backup: Option<String>,
+}
+
 /// A recorded commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Committed {
@@ -63,6 +72,7 @@ impl Repo {
             Self::check_relative(path)?;
         }
         let _writer = self.begin_write()?;
+        self.ensure_safe_config(cancel)?;
         let mut call = self.call(Kind::Write, base.iter().copied());
         call.args.extend(paths.iter().map(|path| path.into()));
         self.config.run_ok(label, &call, cancel).map(drop)
@@ -94,7 +104,10 @@ impl Repo {
         if status.staged().next().is_none() && !finishing {
             return Err(GitError::NothingToCommit);
         }
-        let call = self.call(Kind::Write, ["commit", "--quiet", "-m", message]);
+        let call = self.call(
+            Kind::Write,
+            ["commit", "--quiet", "--no-verify", "-m", message],
+        );
         self.config.run_ok("commit", &call, cancel)?;
         let head = self.call(Kind::Read, ["rev-parse", "--short", "HEAD"]);
         let id = self.config.run_ok("rev-parse", &head, cancel)?.text();
@@ -104,29 +117,37 @@ impl Repo {
     }
 
     /// Settles one conflicted file by taking one whole side, then stages it.
-    /// A side that deleted the file removes it. To merge by hand, edit the
-    /// file's conflict markers and [`Repo::stage`] it instead.
+    /// A side that deleted the file removes it. The file as it is now is
+    /// first stored as a Git object ([`Resolved::backup`]), so nothing the
+    /// user wrote is lost. To merge by hand, edit the file's conflict markers
+    /// and [`Repo::stage`] it instead.
     ///
     /// # Errors
     ///
-    /// [`GitError::Busy`], and any [`GitError`] from running git.
+    /// [`GitError::NoOperationInProgress`] outside a merge, rebase,
+    /// cherry-pick or revert (a stash pop leaves conflicts too, but has no
+    /// two sides), [`GitError::Busy`], and any [`GitError`] from running git.
     pub fn resolve(
         &self,
         path: &Path,
         resolution: Resolution,
         cancel: &CancelToken,
-    ) -> Result<(), GitError> {
+    ) -> Result<Resolved, GitError> {
         Self::check_relative(path)?;
         let _writer = self.begin_write()?;
         let status = self.status(cancel)?;
+        let Some(in_progress) = status.in_progress else {
+            return Err(GitError::NoOperationInProgress);
+        };
         let Some(kind) = status
             .conflicts()
             .find(|entry| entry.path == path)
             .and_then(|entry| entry.conflict)
         else {
-            return Ok(());
+            return Ok(Resolved { backup: None });
         };
-        let side = pick_side(resolution, status.in_progress == Some(InProgress::Rebase));
+        let backup = self.back_up(path, cancel)?;
+        let side = pick_side(resolution, in_progress == InProgress::Rebase);
         let (flag, label) = match side {
             Side::Ours => ("--ours", "checkout --ours"),
             Side::Theirs => ("--theirs", "checkout --theirs"),
@@ -134,14 +155,29 @@ impl Repo {
         if kind.lacks(side) {
             let mut call = self.call(Kind::Write, ["rm", "--quiet", "--"]);
             call.args.push(path.into());
-            return self.config.run_ok("rm", &call, cancel).map(drop);
+            self.config.run_ok("rm", &call, cancel)?;
+            return Ok(Resolved { backup });
         }
         let mut checkout = self.call(Kind::Write, ["checkout", flag, "--"]);
         checkout.args.push(path.into());
         self.config.run_ok(label, &checkout, cancel)?;
         let mut add = self.call(Kind::Write, ["add", "--"]);
         add.args.push(path.into());
-        self.config.run_ok("add", &add, cancel).map(drop)
+        self.config.run_ok("add", &add, cancel)?;
+        Ok(Resolved { backup })
+    }
+
+    /// Stores the work-tree file as it is, byte for byte, and returns its
+    /// abbreviated object id; `None` when the file does not exist.
+    fn back_up(&self, path: &Path, cancel: &CancelToken) -> Result<Option<String>, GitError> {
+        if !self.workspace.join(path).is_file() {
+            return Ok(None);
+        }
+        let mut call = self.call(Kind::Write, ["hash-object", "-w", "--no-filters", "--"]);
+        call.args.push(path.into());
+        let output = self.config.run_ok("hash-object", &call, cancel)?;
+        let id = output.text();
+        Ok(Some(id.trim().chars().take(12).collect()))
     }
 }
 

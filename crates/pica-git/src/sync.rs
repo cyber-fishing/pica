@@ -35,6 +35,9 @@ pub struct PushPlan {
     pub url: String,
     /// The local branch that is pushed.
     pub local_branch: String,
+    /// The commit that was HEAD when the plan was made, and the one that is
+    /// pushed. A push after HEAD moved is [`GitError::StalePlan`].
+    pub head: String,
     /// The branch it updates on the remote.
     pub remote_branch: String,
     /// Commits that will be sent, when the branch has an upstream to count from.
@@ -186,12 +189,16 @@ impl Repo {
                     (remote, local_branch.clone(), true)
                 }
             };
-        let url_call = self.call(Kind::Read, ["remote", "get-url", "--push", &remote]);
+        check_remote_name(&remote, &local_branch)?;
+        let head = self.rev_parse("HEAD", cancel)?;
+        let mut url_call = self.call(Kind::Read, ["remote", "get-url", "--push", "--"]);
+        url_call.args.push(remote.as_str().into());
         let url = self.config.run_ok("remote", &url_call, cancel)?.text();
         Ok(PushPlan {
             url: redact_credentials(url.trim()),
             remote,
             local_branch,
+            head,
             remote_branch,
             ahead: status.branch.ahead,
             sets_upstream,
@@ -204,8 +211,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`GitError::StalePlan`] when HEAD moved to another branch since the
-    /// plan was made, [`GitError::PushRejected`],
+    /// [`GitError::StalePlan`] when HEAD moved (another branch, or new
+    /// commits) since the plan was made, [`GitError::PushRejected`],
     /// [`GitError::AuthenticationNeeded`], [`GitError::Busy`], and any other
     /// [`GitError`] from running git.
     pub fn push(&self, plan: &PushPlan, cancel: &CancelToken) -> Result<(), GitError> {
@@ -214,19 +221,21 @@ impl Repo {
         if status.branch.head.as_deref() != Some(plan.local_branch.as_str()) {
             return Err(GitError::StalePlan);
         }
-        let mut args = vec!["push".to_owned(), "--quiet".to_owned()];
-        if plan.sets_upstream {
-            args.push("--set-upstream".to_owned());
+        if self.rev_parse("HEAD", cancel)? != plan.head {
+            return Err(GitError::StalePlan);
         }
-        args.push(plan.remote.clone());
-        args.push(format!(
-            "refs/heads/{}:refs/heads/{}",
-            plan.local_branch, plan.remote_branch
-        ));
-        let call = self.call(Kind::Network, args);
+        check_remote_name(&plan.remote, &plan.local_branch)?;
+        let mut call = self.call(Kind::Network, ["push", "--quiet", "--no-verify", "--"]);
+        call.args.push(plan.remote.as_str().into());
+        call.args
+            .push(format!("{}:refs/heads/{}", plan.head, plan.remote_branch).into());
         let output = self.config.run(&call, cancel)?;
         if output.success() {
-            return Ok(());
+            return if plan.sets_upstream {
+                self.record_upstream(plan, cancel)
+            } else {
+                Ok(())
+            };
         }
         if output.stderr.contains("[rejected]") || output.stderr.contains("non-fast-forward") {
             return Err(GitError::PushRejected {
@@ -234,5 +243,64 @@ impl Repo {
             });
         }
         Err(GitError::from_failure("push", output.code, &output.stderr))
+    }
+
+    /// What `push --set-upstream` would do, which git skips when the source
+    /// is a commit id rather than a branch name.
+    fn record_upstream(&self, plan: &PushPlan, cancel: &CancelToken) -> Result<(), GitError> {
+        let branch = &plan.local_branch;
+        for (key, value) in [
+            (format!("branch.{branch}.remote"), plan.remote.clone()),
+            (
+                format!("branch.{branch}.merge"),
+                format!("refs/heads/{}", plan.remote_branch),
+            ),
+        ] {
+            let call = self.call(Kind::Write, ["config", "--local", "--", &key, &value]);
+            self.config.run_ok("config", &call, cancel)?;
+        }
+        Ok(())
+    }
+}
+
+/// A remote name from the repository's config ends up on a command line: it
+/// must not look like an option or hide control characters.
+fn check_remote_name(remote: &str, branch: &str) -> Result<(), GitError> {
+    let odd = remote.is_empty()
+        || remote.starts_with('-')
+        || remote.chars().any(|c| c.is_whitespace() || c.is_control());
+    if odd {
+        Err(GitError::UnsafeRepoConfig {
+            key: format!("branch.{branch}.remote"),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_names_that_look_like_options_or_hide_characters_are_refused() {
+        for name in [
+            "",
+            "-x",
+            "--upload-pack=touch",
+            "a b",
+            "a\nb",
+            "a\tb",
+            "é\u{7}",
+        ] {
+            assert!(check_remote_name(name, "main").is_err(), "{name:?}");
+        }
+        for name in [
+            "origin",
+            "上游 🙂".replace(' ', "-").as_str(),
+            "my.remote_1",
+        ] {
+            assert!(check_remote_name(name, "main").is_ok(), "{name:?}");
+        }
     }
 }

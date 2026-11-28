@@ -90,6 +90,7 @@ impl Repo {
         cancel: &CancelToken,
     ) -> Result<DiffText, GitError> {
         Self::check_relative(path)?;
+        self.ensure_safe_config(cancel)?;
         let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
         match (side, untracked) {
             (_, true) => args.extend(["--no-index", "--", "/dev/null"]),

@@ -1833,6 +1833,21 @@ git:
   take_remote:
     en: "Take remote"
     zh-CN: "采用远端"
+  confirm_keep_local:
+    en: "Replace %{path} with your side of the merge? The file as it is now is stored as a Git object first."
+    zh-CN: "用你这一侧的版本替换 %{path}？当前文件内容会先保存为 Git 对象。"
+  confirm_take_remote:
+    en: "Replace %{path} with the remote side of the merge? The file as it is now is stored as a Git object first."
+    zh-CN: "用远端一侧的版本替换 %{path}？当前文件内容会先保存为 Git 对象。"
+  confirm_resolve_button:
+    en: "Replace file"
+    zh-CN: "确认替换"
+  resolved:
+    en: "Resolved %{path}. The previous content is kept as Git object %{id} (git cat-file -p %{id})."
+    zh-CN: "已解决 %{path}。原内容保留为 Git 对象 %{id}（git cat-file -p %{id}）。"
+  resolved_plain:
+    en: "Resolved %{path}."
+    zh-CN: "已解决 %{path}。"
   mark_resolved:
     en: "Mark resolved"
     zh-CN: "标记为已解决"
@@ -1962,6 +1977,12 @@ git:
   err_outside:
     en: "%{count} staged changes lie outside this workspace folder; unstage them in a terminal first."
     zh-CN: "有 %{count} 处已暂存的更改位于此工作区文件夹之外，请先在终端中取消暂存。"
+  err_unsafe_config:
+    en: "This repository's own config sets %{key}, which would make git run a program. Pica will not use it; remove that setting in a terminal."
+    zh-CN: "此仓库自身的配置设置了 %{key}，会让 git 运行外部程序。Pica 不会使用它，请在终端中移除该设置。"
+  err_no_operation:
+    en: "No merge, rebase, cherry-pick or revert is in progress, so there are no two sides to choose from. Edit the file and mark it resolved."
+    zh-CN: "当前没有进行中的合并、变基、拣选或还原，无法选择某一侧。请编辑文件后标记为已解决。"
   err_outside_path:
     en: "%{path} is not inside the workspace folder."
     zh-CN: "%{path} 不在工作区文件夹内。"

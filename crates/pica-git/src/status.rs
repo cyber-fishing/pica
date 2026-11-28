@@ -248,19 +248,34 @@ pub(crate) fn parse_porcelain(raw: &[u8], prefix: &str) -> Result<Porcelain, Git
 }
 
 fn place(mut entry: StatusEntry, prefix: &str, parsed: &mut Porcelain) {
+    let staged = usize::from(entry.index.is_some());
     let inside = entry.path.strip_prefix(prefix).map(Path::to_path_buf);
     let Ok(path) = inside else {
         parsed.outside_changes += 1;
-        parsed.outside_staged += usize::from(entry.index.is_some());
+        parsed.outside_staged += staged;
         return;
     };
+    // A staged change the panel cannot show would be committed unseen:
+    // Pica's own files, and the source of a rename that left the folder.
+    let original = entry
+        .original
+        .take()
+        .map(|original| original.strip_prefix(prefix).map(Path::to_path_buf));
+    let hidden_source = match &original {
+        Some(Ok(source)) => is_pica_internal(source),
+        Some(Err(_)) => true,
+        None => false,
+    };
+    if is_pica_internal(&path) || hidden_source {
+        parsed.outside_staged += staged;
+    }
     if is_pica_internal(&path) {
         return;
     }
     entry.path = path;
-    entry.original = entry
-        .original
-        .and_then(|original| original.strip_prefix(prefix).map(Path::to_path_buf).ok());
+    entry.original = original
+        .and_then(Result::ok)
+        .filter(|source| !is_pica_internal(source));
     parsed.entries.push(entry);
 }
 
@@ -424,6 +439,32 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
         assert_eq!(parsed.entries[0].path, Path::new("in.md"));
         assert_eq!(parsed.outside_changes, 2);
+        assert_eq!(parsed.outside_staged, 1);
+    }
+
+    #[test]
+    fn a_rename_out_of_the_folder_counts_as_a_staged_change_outside() {
+        let raw = nul(&[
+            "2 R. N... 100644 100644 100644 aaa bbb R100 docs/新 名🙂.md",
+            "别处/旧 名.md",
+            "2 .R N... 100644 100644 100644 aaa bbb R100 docs/x.md",
+            "别处/y.md",
+        ]);
+        let parsed = parse_porcelain(&raw, "docs/").expect("parse");
+        assert_eq!(parsed.outside_staged, 1);
+        assert_eq!(parsed.entries.len(), 2);
+        assert!(parsed.entries.iter().all(|entry| entry.original.is_none()));
+    }
+
+    #[test]
+    fn staged_pica_files_block_the_commit_but_unstaged_ones_do_not() {
+        let raw = nul(&[
+            "1 A. N... 000000 100644 100644 a b docs/.pica-session.json",
+            "1 .M N... 100644 100644 100644 a b docs/.pica-recovery/x 🙂",
+            "? docs/.pica-other",
+        ]);
+        let parsed = parse_porcelain(&raw, "docs/").expect("parse");
+        assert!(parsed.entries.is_empty());
         assert_eq!(parsed.outside_staged, 1);
     }
 

@@ -139,6 +139,7 @@ impl Repo {
     ///
     /// Any [`GitError`] from running git.
     pub fn status(&self, cancel: &CancelToken) -> Result<RepoStatus, GitError> {
+        self.ensure_safe_config(cancel)?;
         let status = self.call(
             Kind::Read,
             [

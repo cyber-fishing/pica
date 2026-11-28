@@ -476,11 +476,31 @@ fn conflicted_files_can_be_settled_from_the_panel(cx: &mut TestAppContext) {
         .output()
         .unwrap();
     assert!(!merge.status.success());
+    let doc = open(&fx, cx, "a.md");
+    type_at_end(&fx, cx, doc, "my unsaved words 🙂\n");
     let git = show_git(&fx, cx);
     assert_eq!(paths(&git, cx, Section::Conflicts), ["a.md"]);
+    assert!(git.read_with(cx, |git, _| git.can_pick_side()));
 
-    git.update_in(cx, |git, window, cx| {
-        git.resolve(PathBuf::from("a.md"), Resolution::TakeRemote, window, cx);
+    // Asking changes nothing; only the confirmation replaces the file.
+    git.update(cx, |git, cx| {
+        git.request_resolve(PathBuf::from("a.md"), Resolution::TakeRemote, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        std::fs::read_to_string(fx.work.join("a.md"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+    git.update(cx, |git, cx| git.cancel_resolve(cx));
+    git.update(cx, |git, cx| git.confirm_resolve(cx));
+    cx.run_until_parked();
+    assert!(!git.read_with(cx, |git, _| git.is_running()));
+    assert_eq!(paths(&git, cx, Section::Conflicts), ["a.md"]);
+
+    git.update(cx, |git, cx| {
+        git.request_resolve(PathBuf::from("a.md"), Resolution::TakeRemote, cx);
+        git.confirm_resolve(cx);
     });
     cx.run_until_parked();
     assert!(paths(&git, cx, Section::Conflicts).is_empty());
@@ -488,6 +508,59 @@ fn conflicted_files_can_be_settled_from_the_panel(cx: &mut TestAppContext) {
         std::fs::read_to_string(fx.work.join("a.md")).unwrap(),
         "remote\n"
     );
+    // The unsaved words were saved first, so the backup holds them.
+    let notice = git
+        .read_with(cx, |git, _| git.notice_text().map(str::to_owned))
+        .expect("a result toast");
+    let id = notice
+        .split_whitespace()
+        .find(|word| word.len() >= 12 && word.chars().take(12).all(|c| c.is_ascii_hexdigit()))
+        .expect("the backup id is shown");
+    let id: String = id.chars().take(12).collect();
+    assert!(
+        fx.git(&fx.work, &["cat-file", "-p", &id])
+            .contains("my unsaved words 🙂")
+    );
+}
+
+#[gpui::test]
+fn a_stash_pop_conflict_offers_no_side_to_take(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true);
+    std::fs::write(fx.work.join("a.md"), "stashed\n").unwrap();
+    fx.git(&fx.work, &["stash", "push", "-q"]);
+    std::fs::write(fx.work.join("a.md"), "committed\n").unwrap();
+    fx.git(&fx.work, &["commit", "-q", "-am", "other"]);
+    let pop = Command::new("git")
+        .args(["stash", "pop", "-q"])
+        .current_dir(&fx.work)
+        .env_clear()
+        .envs(fx.vars())
+        .output()
+        .unwrap();
+    assert!(!pop.status.success());
+    let git = show_git(&fx, cx);
+    assert_eq!(paths(&git, cx, Section::Conflicts), ["a.md"]);
+    assert!(!git.read_with(cx, |git, _| git.can_pick_side()));
+    git.update(cx, |git, cx| {
+        git.request_resolve(PathBuf::from("a.md"), Resolution::KeepLocal, cx);
+    });
+    assert!(git.read_with(cx, |git, _| git.pending_resolve().is_none()));
+}
+
+#[gpui::test]
+fn a_burst_of_refreshes_reads_the_repository_at_most_twice(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true);
+    let git = show_git(&fx, cx);
+    let before = git.read_with(cx, |git, _| git.refreshes());
+    git.update(cx, |git, cx| {
+        for _ in 0..50 {
+            git.refresh(cx);
+        }
+    });
+    cx.run_until_parked();
+    let reads = git.read_with(cx, |git, _| git.refreshes()) - before;
+    assert!((1..=2).contains(&reads), "{reads} reads for one burst");
+    assert!(git.read_with(cx, |git, _| git.status().is_some()));
 }
 
 #[gpui::test]

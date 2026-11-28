@@ -388,6 +388,97 @@ fn a_plan_for_another_branch_is_stale() {
     ));
 }
 
+#[test]
+fn a_plan_is_stale_once_head_moved_and_pushes_exactly_the_planned_commit() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.seeded_clone("s");
+    let repo = sandbox.repo(&work);
+    let cancel = never_cancelled();
+    write(&work, "新 🙂.md", "1\n");
+    repo.stage(&paths(&["新 🙂.md"]), &cancel).unwrap();
+    repo.commit("one", &cancel).unwrap();
+    let plan = repo.push_plan(&cancel).unwrap();
+    assert_eq!(plan.head, sandbox.head(&work));
+
+    write(&work, "later.md", "2\n");
+    repo.stage(&paths(&["later.md"]), &cancel).unwrap();
+    repo.commit("two", &cancel).unwrap();
+    assert!(matches!(
+        repo.push(&plan, &cancel),
+        Err(GitError::StalePlan)
+    ));
+    assert_ne!(sandbox.remote_head(), sandbox.head(&work));
+
+    let fresh = repo.push_plan(&cancel).unwrap();
+    repo.push(&fresh, &cancel).unwrap();
+    assert_eq!(sandbox.remote_head(), fresh.head);
+}
+
+#[test]
+fn a_rename_that_leaves_the_folder_blocks_the_commit() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.seeded_clone("first");
+    write(&first, "top 顶.md", "outside\n");
+    write(&first, "docs/keep.md", "k\n");
+    sandbox.raw(&first, &["add", "--all"]);
+    sandbox.raw(&first, &["commit", "-q", "-m", "files"]);
+    sandbox.raw(&first, &["mv", "top 顶.md", "docs/到 here🙂.md"]);
+    let repo = sandbox.repo(&first.join("docs"));
+    let cancel = never_cancelled();
+
+    let status = repo.status(&cancel).unwrap();
+    assert_eq!(status.outside_staged, 1, "{status:?}");
+    assert!(matches!(
+        repo.commit("sneaky", &cancel),
+        Err(GitError::StagedOutsideWorkspace(1))
+    ));
+}
+
+#[test]
+fn settling_a_conflict_keeps_the_overwritten_file_as_a_git_object() {
+    let sandbox = Sandbox::new();
+    let work = conflicted(&sandbox);
+    let repo = sandbox.repo(&work);
+    let cancel = never_cancelled();
+    write(&work, "冲突 a.md", "我的手工合并 🙂\n");
+
+    let resolved = repo
+        .resolve(Path::new("冲突 a.md"), Resolution::TakeRemote, &cancel)
+        .unwrap();
+    assert_eq!(read(&work, "冲突 a.md"), "remote\n");
+    let backup = resolved.backup.expect("a backup of the old file");
+    assert_eq!(
+        sandbox.raw(&work, &["cat-file", "-p", &backup]),
+        "我的手工合并 🙂"
+    );
+}
+
+#[test]
+fn a_conflict_without_a_merge_in_progress_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.seeded_clone("s");
+    write(&work, "readme.md", "stashed\n");
+    sandbox.raw(&work, &["stash", "push", "-q", "-m", "mine"]);
+    write(&work, "readme.md", "committed\n");
+    sandbox.raw(&work, &["commit", "-q", "-am", "other"]);
+    let pop = std::process::Command::new("git")
+        .args(["stash", "pop", "-q"])
+        .current_dir(&work)
+        .env_clear()
+        .envs(sandbox.vars())
+        .output()
+        .unwrap();
+    assert!(!pop.status.success(), "the stash pop must conflict");
+    let repo = sandbox.repo(&work);
+    let cancel = never_cancelled();
+    let before = read(&work, "readme.md");
+    assert_eq!(repo.status(&cancel).unwrap().conflicts().count(), 1);
+
+    let result = repo.resolve(Path::new("readme.md"), Resolution::KeepLocal, &cancel);
+    assert!(matches!(result, Err(GitError::NoOperationInProgress)));
+    assert_eq!(read(&work, "readme.md"), before);
+}
+
 /// Both sides edit `a.md` and `b.md` (and one side deletes `c.md`), then
 /// `git merge` stops with conflicts, as it would after a manual merge.
 fn conflicted(sandbox: &Sandbox) -> PathBuf {

@@ -170,6 +170,12 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
             &arg("count", count.to_string()),
             &error.to_string(),
         ),
+        GitError::UnsafeRepoConfig { key } => i18n::text(
+            "git.err_unsafe_config",
+            &arg("key", key.clone()),
+            &error.to_string(),
+        ),
+        GitError::NoOperationInProgress => i18n::tr("git.err_no_operation"),
         GitError::PathOutsideWorkspace(path) => i18n::text(
             "git.err_outside_path",
             &arg("path", path.display().to_string()),
@@ -281,6 +287,10 @@ mod tests {
                 behind: 3,
             },
             GitError::UnresolvedConflicts(4),
+            GitError::UnsafeRepoConfig {
+                key: "filter.x.clean".into(),
+            },
+            GitError::NoOperationInProgress,
             GitError::AuthenticationNeeded { detail: "x".into() },
             GitError::Failed {
                 command: "merge".into(),

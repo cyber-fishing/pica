@@ -125,13 +125,24 @@ impl Output {
 
 const STDERR_LIMIT: usize = 64 * 1024;
 
-/// Applied to every call: no fsmonitor hook from repository config, no
-/// `ext::` transports, literal pathspecs so `*`, `?` and `[` in file names
-/// mean themselves.
+/// A hooks directory that holds no hooks.
+#[cfg(unix)]
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+#[cfg(not(unix))]
+const NO_HOOKS: &str = "core.hooksPath=NUL";
+
+/// Applied to every call: no fsmonitor program and no hook from repository
+/// config, no signing program, no `ext::` transports, literal pathspecs so
+/// `*`, `?` and `[` in file names mean themselves. Other repository-local
+/// settings that name a program are refused outright (see `safety`).
 const GLOBAL_ARGS: &[&str] = &[
     "--literal-pathspecs",
     "-c",
     "core.fsmonitor=false",
+    "-c",
+    NO_HOOKS,
+    "-c",
+    "commit.gpgSign=false",
     "-c",
     "protocol.ext.allow=never",
 ];

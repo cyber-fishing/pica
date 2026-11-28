@@ -15,6 +15,7 @@ mod error;
 mod redact;
 mod repo;
 mod run;
+mod safety;
 mod stage;
 mod status;
 mod sync;
@@ -26,7 +27,7 @@ pub use error::GitError;
 pub use redact::redact_credentials;
 pub use repo::Repo;
 pub use run::{GitConfig, Timeouts};
-pub use stage::{Committed, Resolution};
+pub use stage::{Committed, Resolution, Resolved};
 pub use status::{
     BranchInfo, Change, ConflictKind, InProgress, Remote, RepoStatus, Side, StatusEntry,
     is_pica_internal,

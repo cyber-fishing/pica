@@ -74,6 +74,18 @@ pub enum GitError {
     /// Staged changes outside the workspace folder would be committed unseen.
     #[error("{0} staged change(s) lie outside the workspace folder")]
     StagedOutsideWorkspace(usize),
+    /// The repository's own config names a program git would run.
+    #[error(
+        "the repository config sets `{key}`, which would run a program; Pica will not use this repository"
+    )]
+    UnsafeRepoConfig {
+        /// The offending config key, without its value.
+        key: String,
+    },
+    /// Taking one side of a conflict only makes sense inside a merge, rebase,
+    /// cherry-pick or revert.
+    #[error("no merge, rebase, cherry-pick or revert is in progress")]
+    NoOperationInProgress,
     /// A path is not inside the workspace folder.
     #[error("{0} is not inside the workspace folder")]
     PathOutsideWorkspace(PathBuf),

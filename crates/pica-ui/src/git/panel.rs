@@ -22,6 +22,9 @@ pub enum GitAction {
     Commit,
     /// Fast-forward pull.
     Pull,
+    /// Settle the conflicted file the user confirmed (the confirmed choice is
+    /// kept by the panel).
+    Resolve,
 }
 
 /// What the Git panel asks the workbench to do.
@@ -30,7 +33,7 @@ pub enum GitEvent {
     /// Save every document, then call [`GitPanel::proceed`] (or
     /// [`GitPanel::save_failed`]).
     SaveThen(GitAction),
-    /// A pull changed files on disk; reconcile the open documents.
+    /// A pull or a conflict resolution changed files on disk; reconcile the open documents.
     Pulled,
     /// Open a file of the workspace in the editor.
     OpenFile(PathBuf),
@@ -77,8 +80,15 @@ pub struct GitPanel {
     pub(crate) diff: Option<DiffView>,
     pub(crate) notice: Option<Notice>,
     pub(crate) pending_push: Option<PushPlan>,
+    /// A "keep local" / "take remote" waiting for the user's confirmation.
+    pub(crate) pending_resolve: Option<(PathBuf, Resolution)>,
     pub(crate) message: Entity<TextInput>,
     running: Option<CancelToken>,
+    /// The repository read in flight, if any.
+    reading: Option<CancelToken>,
+    /// Another read was asked for while one was in flight.
+    refresh_queued: bool,
+    /// Bumped whenever the answer of a read in flight is no longer wanted.
     generation: u64,
     gate: PanelGate,
     _subscriptions: Vec<Subscription>,
@@ -122,8 +132,11 @@ impl GitPanel {
             diff: None,
             notice: None,
             pending_push: None,
+            pending_resolve: None,
             message,
             running: None,
+            reading: None,
+            refresh_queued: false,
             generation: 0,
             gate,
             _subscriptions: subscriptions,
@@ -143,7 +156,7 @@ impl GitPanel {
         }
     }
 
-    /// How many times the repository was read.
+    /// How many repository reads were started.
     #[must_use]
     pub fn refreshes(&self) -> usize {
         self.gate.runs()
@@ -218,25 +231,38 @@ impl GitPanel {
 
     /// Reads the repository again (status, and the selected file's diff) on
     /// the background executor. A hidden panel only remembers that it owes a
-    /// read.
+    /// read. At most one read runs at a time: asking again while one is in
+    /// flight stops it (its answer would be stale) and queues exactly one
+    /// more read, however many requests arrive.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.gate.admit(None, None) {
             return;
         }
+        if let Some(reading) = &self.reading {
+            reading.cancel();
+            self.generation = self.generation.wrapping_add(1);
+            self.refresh_queued = true;
+            return;
+        }
         self.gate.ran();
-        self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
+        let cancel = CancelToken::new();
+        self.reading = Some(cancel.clone());
         let config = self.config.clone();
         let root = self.root(cx);
         let selection = self.selected.clone();
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { read_repository(&config, &root, selection.as_ref()) })
+                .spawn(async move { read_repository(&config, &root, selection.as_ref(), &cancel) })
                 .await;
             this.update(cx, |this, cx| {
+                this.reading = None;
                 if this.generation == generation {
                     this.apply(outcome, cx);
+                }
+                if std::mem::take(&mut this.refresh_queued) {
+                    this.refresh(cx);
                 }
             })
             .ok();
@@ -275,8 +301,11 @@ impl GitPanel {
 
     /// Selects `row` and loads its diff.
     pub fn select(&mut self, row: FileRow, cx: &mut Context<Self>) {
+        self.pending_resolve = None;
         self.selected = Some(row);
         self.diff = None;
+        // A read in flight looked at the previous selection.
+        self.generation = self.generation.wrapping_add(1);
         self.refresh(cx);
     }
 
@@ -389,17 +418,67 @@ impl GitPanel {
             .collect()
     }
 
-    /// Settles a conflicted file by taking one side.
-    pub fn resolve(
+    /// Asks the user to confirm taking one side of a conflicted file, which
+    /// replaces the file in the work tree. Only meaningful while a merge,
+    /// rebase, cherry-pick or revert is in progress.
+    pub fn request_resolve(
         &mut self,
         path: PathBuf,
         resolution: Resolution,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_running() && self.can_pick_side() {
+            self.pending_resolve = Some((path, resolution));
+            cx.notify();
+        }
+    }
+
+    /// Withdraws the side waiting for confirmation.
+    pub fn cancel_resolve(&mut self, cx: &mut Context<Self>) {
+        self.pending_resolve = None;
+        cx.notify();
+    }
+
+    /// The user confirmed: the workbench saves the open documents first, then
+    /// the file is settled.
+    pub fn confirm_resolve(&mut self, cx: &mut Context<Self>) {
+        if self.pending_resolve.is_some() && !self.is_running() {
+            cx.emit(GitEvent::SaveThen(GitAction::Resolve));
+        }
+    }
+
+    /// The side waiting for the user's confirmation.
+    #[must_use]
+    pub fn pending_resolve(&self) -> Option<&(PathBuf, Resolution)> {
+        self.pending_resolve.as_ref()
+    }
+
+    /// Whether the repository is in a state where a conflict has two sides to
+    /// pick from; after a stash pop the file can only be edited and marked
+    /// resolved.
+    pub fn can_pick_side(&self) -> bool {
+        matches!(&self.load, Load::Ready { status, .. } if status.in_progress.is_some())
+    }
+
+    fn resolve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, resolution)) = self.pending_resolve.take() else {
+            return;
+        };
+        let name = path.display().to_string();
         self.run(
             move |repo, cancel| repo.resolve(&path, resolution, cancel),
-            |_, (), _, _| {},
+            move |this, resolved, _, cx| {
+                let args = [("path".to_owned(), name)];
+                match resolved.backup {
+                    Some(id) => {
+                        let mut args = args.to_vec();
+                        args.push(("id".to_owned(), id));
+                        this.say("git.resolved", &args, cx);
+                    }
+                    None => this.say("git.resolved_plain", &args, cx),
+                }
+                cx.emit(GitEvent::Pulled);
+            },
             window,
             cx,
         );
@@ -430,11 +509,13 @@ impl GitPanel {
         match action {
             GitAction::Commit => self.commit(window, cx),
             GitAction::Pull => self.pull(window, cx),
+            GitAction::Resolve => self.resolve(window, cx),
         }
     }
 
     /// Saving failed, so `action` was not run.
     pub fn save_failed(&mut self, cx: &mut Context<Self>) {
+        self.pending_resolve = None;
         self.notice = Some(Notice {
             text: i18n::tr("git.save_failed"),
             error: true,
@@ -532,15 +613,15 @@ fn read_repository(
     config: &GitConfig,
     root: &std::path::Path,
     selection: Option<&FileRow>,
+    cancel: &CancelToken,
 ) -> Result<Snapshot, GitError> {
-    let cancel = CancelToken::new();
-    let Some(repo) = Repo::discover(config, root, &cancel)? else {
+    let Some(repo) = Repo::discover(config, root, cancel)? else {
         return Ok(Snapshot {
             found: None,
             diff: None,
         });
     };
-    let status = repo.status(&cancel)?;
+    let status = repo.status(cancel)?;
     let rows = view_model::rows(&status);
     let diff = selection
         .filter(|row| rows.iter().any(|r| same_row(r, row)))
@@ -549,7 +630,7 @@ fn read_repository(
                 Section::Staged => DiffSide::Staged,
                 Section::Conflicts | Section::Changes => DiffSide::Unstaged,
             };
-            repo.diff(&row.path, side, row.untracked, &cancel)
+            repo.diff(&row.path, side, row.untracked, cancel)
         })
         .transpose()?;
     Ok(Snapshot {
