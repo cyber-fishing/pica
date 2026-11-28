@@ -1745,3 +1745,229 @@ keybindings:
   entry_conflict:
     en: "Ignored %{id} = \"%{chord}\": already used by %{names}."
     zh-CN: "已忽略 %{id} = \"%{chord}\"：已被“%{names}”使用。"
+git:
+  panel:
+    en: "Git"
+    zh-CN: "Git"
+  activity:
+    en: "Git"
+    zh-CN: "Git"
+  loading:
+    en: "Reading the repository…"
+    zh-CN: "正在读取仓库…"
+  no_repo_title:
+    en: "This folder is not a Git repository"
+    zh-CN: "此文件夹不是 Git 仓库"
+  no_repo_description:
+    en: "Run git init in a terminal to start tracking it."
+    zh-CN: "在终端运行 git init 即可开始跟踪。"
+  missing_title:
+    en: "Git is not installed"
+    zh-CN: "未找到 Git"
+  missing_description:
+    en: "Install git and make sure it is on your PATH."
+    zh-CN: "请安装 git，并确保它在 PATH 中。"
+  failed_title:
+    en: "Git could not read this repository"
+    zh-CN: "Git 无法读取此仓库"
+  branch_detached:
+    en: "Detached HEAD"
+    zh-CN: "游离 HEAD"
+  branch_unborn:
+    en: "%{branch} (no commits yet)"
+    zh-CN: "%{branch}（尚无提交）"
+  upstream_counts:
+    en: "%{upstream} · %{ahead} ahead, %{behind} behind"
+    zh-CN: "%{upstream} · 领先 %{ahead}，落后 %{behind}"
+  no_upstream:
+    en: "No upstream branch"
+    zh-CN: "没有上游分支"
+  section_conflicts:
+    en: "Conflicts"
+    zh-CN: "冲突"
+  section_staged:
+    en: "Staged changes"
+    zh-CN: "已暂存的更改"
+  section_changes:
+    en: "Changes"
+    zh-CN: "更改"
+  clean:
+    en: "No changes"
+    zh-CN: "没有更改"
+  outside:
+    en: "%{count} changes elsewhere in the repository are not shown"
+    zh-CN: "仓库其他位置还有 %{count} 处更改未显示"
+  in_progress_merge:
+    en: "A merge is in progress. Resolve the conflicts, then commit."
+    zh-CN: "合并进行中。请解决冲突后提交。"
+  in_progress_rebase:
+    en: "A rebase is in progress. Finish it in a terminal."
+    zh-CN: "变基进行中。请在终端中完成。"
+  in_progress_cherry_pick:
+    en: "A cherry-pick is in progress. Finish it in a terminal."
+    zh-CN: "拣选进行中。请在终端中完成。"
+  in_progress_revert:
+    en: "A revert is in progress. Finish it in a terminal."
+    zh-CN: "还原进行中。请在终端中完成。"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  stage:
+    en: "Stage"
+    zh-CN: "暂存"
+  unstage:
+    en: "Unstage"
+    zh-CN: "取消暂存"
+  stage_all:
+    en: "Stage all"
+    zh-CN: "全部暂存"
+  unstage_all:
+    en: "Unstage all"
+    zh-CN: "全部取消暂存"
+  open_file:
+    en: "Open in the editor"
+    zh-CN: "在编辑器中打开"
+  keep_local:
+    en: "Keep local"
+    zh-CN: "保留本地"
+  take_remote:
+    en: "Take remote"
+    zh-CN: "采用远端"
+  mark_resolved:
+    en: "Mark resolved"
+    zh-CN: "标记为已解决"
+  message_placeholder:
+    en: "Commit message"
+    zh-CN: "提交说明"
+  commit:
+    en: "Commit"
+    zh-CN: "提交"
+  pull:
+    en: "Pull"
+    zh-CN: "拉取"
+  push:
+    en: "Push"
+    zh-CN: "推送"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  confirm_push:
+    en: "Push %{local} to %{remote}/%{branch} at %{url}?"
+    zh-CN: "将 %{local} 推送到 %{remote}/%{branch}（%{url}）？"
+  confirm_push_commits:
+    en: "Push %{count} commits from %{local} to %{remote}/%{branch} at %{url}?"
+    zh-CN: "将 %{local} 的 %{count} 个提交推送到 %{remote}/%{branch}（%{url}）？"
+  confirm_upstream:
+    en: "The remote branch becomes the upstream of %{local}."
+    zh-CN: "该远端分支将成为 %{local} 的上游分支。"
+  confirm_push_button:
+    en: "Push now"
+    zh-CN: "确认推送"
+  committed:
+    en: "Committed %{id}"
+    zh-CN: "已提交 %{id}"
+  pulled:
+    en: "Fast-forwarded %{commits} commits; %{files} files changed"
+    zh-CN: "已快进 %{commits} 个提交，%{files} 个文件有变化"
+  up_to_date:
+    en: "Already up to date"
+    zh-CN: "已是最新"
+  pushed:
+    en: "Pushed %{local} to %{remote}/%{branch}"
+    zh-CN: "已将 %{local} 推送到 %{remote}/%{branch}"
+  cancelled:
+    en: "Cancelled"
+    zh-CN: "已取消"
+  running:
+    en: "Working…"
+    zh-CN: "处理中…"
+  save_failed:
+    en: "Some documents could not be saved, so nothing was done."
+    zh-CN: "有文档无法保存，因此未执行任何操作。"
+  diff_empty:
+    en: "No textual changes to show"
+    zh-CN: "没有可显示的文本差异"
+  diff_truncated:
+    en: "The diff was cut off at 1 MiB"
+    zh-CN: "差异内容已在 1 MiB 处截断"
+  diff_staged:
+    en: "Staged"
+    zh-CN: "已暂存"
+  diff_unstaged:
+    en: "Unstaged"
+    zh-CN: "未暂存"
+  conflict_both_modified:
+    en: "Both modified"
+    zh-CN: "双方均已修改"
+  conflict_both_added:
+    en: "Both added"
+    zh-CN: "双方均已添加"
+  conflict_both_deleted:
+    en: "Both deleted"
+    zh-CN: "双方均已删除"
+  conflict_added_by_us:
+    en: "Added locally"
+    zh-CN: "本地新增"
+  conflict_added_by_them:
+    en: "Added remotely"
+    zh-CN: "远端新增"
+  conflict_deleted_by_us:
+    en: "Deleted locally"
+    zh-CN: "本地已删除"
+  conflict_deleted_by_them:
+    en: "Deleted remotely"
+    zh-CN: "远端已删除"
+  err_timeout:
+    en: "Git did not finish in time and was stopped."
+    zh-CN: "Git 未在限定时间内完成，已被停止。"
+  err_busy:
+    en: "Another Git operation is already running."
+    zh-CN: "另一个 Git 操作正在运行。"
+  err_auth:
+    en: "Authentication needed: sign in with git in a terminal (SSH agent or credential helper), then try again."
+    zh-CN: "需要认证：请先在终端中用 git 登录（SSH agent 或凭据助手），然后重试。"
+  err_identity:
+    en: "Git has no author name or email. Set user.name and user.email in a terminal."
+    zh-CN: "Git 没有作者姓名或邮箱。请在终端中设置 user.name 与 user.email。"
+  err_no_upstream:
+    en: "This branch has no upstream branch to pull from."
+    zh-CN: "当前分支没有可拉取的上游分支。"
+  err_no_remote:
+    en: "This repository has no remote."
+    zh-CN: "此仓库没有远端。"
+  err_ambiguous_remote:
+    en: "Several remotes exist (%{names}); set an upstream branch in a terminal first."
+    zh-CN: "存在多个远端（%{names}）；请先在终端中设置上游分支。"
+  err_detached:
+    en: "HEAD is detached; switch to a branch first."
+    zh-CN: "HEAD 处于游离状态，请先切换到某个分支。"
+  err_not_ff:
+    en: "Cannot fast-forward: %{ahead} local and %{behind} remote commits differ. Pica never merges or rebases on its own; sync in a terminal."
+    zh-CN: "无法快进：本地有 %{ahead} 个、远端有 %{behind} 个不同的提交。Pica 不会自动合并或变基，请在终端中同步。"
+  err_rejected:
+    en: "The remote rejected the push because it has newer commits. Pull first."
+    zh-CN: "远端有更新的提交，推送被拒绝。请先拉取。"
+  err_stale:
+    en: "The repository changed since the push was planned. Try again."
+    zh-CN: "自计划推送以来仓库已变化，请重试。"
+  err_nothing:
+    en: "Nothing is staged to commit."
+    zh-CN: "没有已暂存的内容可提交。"
+  err_empty_message:
+    en: "Write a commit message first."
+    zh-CN: "请先填写提交说明。"
+  err_conflicts:
+    en: "%{count} files still have conflicts. Resolve them first."
+    zh-CN: "仍有 %{count} 个文件存在冲突，请先解决。"
+  err_outside:
+    en: "%{count} staged changes lie outside this workspace folder; unstage them in a terminal first."
+    zh-CN: "有 %{count} 处已暂存的更改位于此工作区文件夹之外，请先在终端中取消暂存。"
+  err_outside_path:
+    en: "%{path} is not inside the workspace folder."
+    zh-CN: "%{path} 不在工作区文件夹内。"
+  err_failed:
+    en: "git %{command} failed: %{detail}"
+    zh-CN: "git %{command} 失败：%{detail}"
+  err_other:
+    en: "Git failed: %{detail}"
+    zh-CN: "Git 出错：%{detail}"

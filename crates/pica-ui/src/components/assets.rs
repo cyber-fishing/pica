@@ -21,7 +21,8 @@ gpui_kit::assets::icon_assets!(
         Regex,
         WholeWord,
         ReplaceAll,
-        ListCollapse
+        ListCollapse,
+        GitBranch
     ]
 );
 

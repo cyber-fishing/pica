@@ -94,6 +94,8 @@ pub enum Icon {
     PanelLeftClose,
     /// A left panel with an arrow pointing out: expand the sidebar.
     PanelLeftOpen,
+    /// A branching line: Git.
+    GitBranch,
     /// A list folding into its parent: collapse all tree rows.
     ListCollapse,
 }
@@ -145,6 +147,7 @@ impl Icon {
         Self::PanelLeftClose,
         Self::PanelLeftOpen,
         Self::ListCollapse,
+        Self::GitBranch,
     ];
 
     pub(super) fn name(self) -> IconName {
@@ -193,6 +196,7 @@ impl Icon {
             Self::PanelLeftClose => IconName::PanelLeftClose,
             Self::PanelLeftOpen => IconName::PanelLeftOpen,
             Self::ListCollapse => IconName::ListCollapse,
+            Self::GitBranch => IconName::GitBranch,
         }
     }
 

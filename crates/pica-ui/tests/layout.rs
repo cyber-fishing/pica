@@ -342,14 +342,14 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("status-sidebar", cx));
     settle(cx);
 
-    cx.update(|window, cx| window.click(ActivityBar::item_id(5), cx));
+    cx.update(|window, cx| window.click(ActivityBar::item_id(SidebarPanel::ALL.len()), cx));
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.quick_open().is_some()));
     cx.update(|window, cx| window.press("escape", cx));
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.quick_open().is_none()));
 
-    cx.update(|window, cx| window.click(ActivityBar::item_id(6), cx));
+    cx.update(|window, cx| window.click(ActivityBar::item_id(SidebarPanel::ALL.len() + 1), cx));
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
     fx.view
