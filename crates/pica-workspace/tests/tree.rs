@@ -17,6 +17,15 @@ fn names(ws: &WorkspaceSession, dir: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+fn tree_names(ws: &WorkspaceSession, dir: Option<&str>, show_gitignored: bool) -> Vec<String> {
+    let dir = dir.map(|d| path(ws, d));
+    ws.list_dir_for_tree(dir.as_ref(), show_gitignored)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
 #[test]
 fn directories_first_then_files_sorted_case_insensitively() {
     let (_dir, ws) = workspace();
@@ -117,6 +126,102 @@ fn gitignore_rules_including_nested_and_negation() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(markdown, ["sub/shown.md", "visible.md"]);
+}
+
+#[test]
+fn the_interactive_tree_can_show_ignored_entries_without_expanding_access() {
+    let (_dir, ws) = workspace();
+    write(
+        ws.root(),
+        ".gitignore",
+        "*.log\r\nbuild/\r\n!keep.log\r\n资料 🙂/\r\n",
+    );
+    write(ws.root(), ".git/info/exclude", "excluded.md\r\n");
+    write(ws.root(), "debug.log", "x");
+    write(ws.root(), "keep.log", "x");
+    write(ws.root(), "excluded.md", "x");
+    write(ws.root(), "build/out.md", "x");
+    write(ws.root(), "资料 🙂/秘密.md", "x");
+    write(ws.root(), "sub/.gitignore", "secret.md\r\n");
+    write(ws.root(), "sub/secret.md", "x");
+    write(ws.root(), "sub/shown.md", "x");
+    write(ws.root(), ".hidden.md", "x");
+    write(ws.root(), ".hidden/inner.md", "x");
+    write(ws.root(), ".git/config", "[core]");
+    write(ws.root(), "visible.md", "x");
+
+    assert_eq!(names(&ws, None), ["sub", "keep.log", "visible.md"]);
+    assert_eq!(
+        tree_names(&ws, None, true),
+        [
+            "build",
+            "sub",
+            "资料 🙂",
+            "debug.log",
+            "excluded.md",
+            "keep.log",
+            "visible.md"
+        ]
+    );
+    assert_eq!(names(&ws, Some("build")), Vec::<String>::new());
+    assert_eq!(tree_names(&ws, Some("build"), true), ["out.md"]);
+    assert_eq!(names(&ws, Some("sub")), ["shown.md"]);
+    assert_eq!(
+        tree_names(&ws, Some("sub"), true),
+        ["secret.md", "shown.md"]
+    );
+    assert_eq!(tree_names(&ws, Some("资料 🙂"), true), ["秘密.md"]);
+
+    for hidden in [".git", ".hidden", ".hidden.md"] {
+        for show in [false, true] {
+            assert!(
+                !tree_names(&ws, None, show).contains(&hidden.to_owned()),
+                "{hidden} must remain hidden when show_gitignored={show}"
+            );
+        }
+    }
+    let markdown = ws.markdown_files().unwrap();
+    assert_eq!(
+        markdown,
+        [path(&ws, "sub/shown.md"), path(&ws, "visible.md")]
+    );
+    for ignored in [
+        "debug.log",
+        "excluded.md",
+        "build",
+        "build/out.md",
+        "sub/secret.md",
+        "资料 🙂/秘密.md",
+    ] {
+        assert!(
+            !ws.is_listed(&path(&ws, ignored)).unwrap(),
+            "the interactive display switch must not admit {ignored}"
+        );
+    }
+    assert!(ws.is_listed(&path(&ws, "keep.log")).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn showing_ignored_entries_keeps_the_symlink_sandbox() {
+    use std::os::unix::fs::symlink;
+
+    let (_dir, ws) = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "secret.md", "outside");
+    write(ws.root(), ".gitignore", "build/\n");
+    write(ws.root(), "build/inside.md", "inside");
+    symlink(
+        outside.path().join("secret.md"),
+        ws.root().join("build/escape.md"),
+    )
+    .unwrap();
+
+    assert_eq!(tree_names(&ws, Some("build"), true), ["inside.md"]);
+    assert!(matches!(
+        ws.resolve("build/escape.md"),
+        Err(WorkspaceError::OutsideWorkspace { .. })
+    ));
 }
 
 #[test]

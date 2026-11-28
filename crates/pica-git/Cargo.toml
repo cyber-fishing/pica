@@ -13,8 +13,29 @@ thiserror.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[features]
+# Tests that run a real `git push` (to local bare repositories). Some machines'
+# security monitors kill or flag any `git push`, so the default gate skips them;
+# run `scripts/check-git-push-tests.sh` where pushing is allowed.
+push-tests = []
+
 [dev-dependencies]
 tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "workflow"
+path = "tests/workflow.rs"
+required-features = ["push-tests"]
+
+[[test]]
+name = "publish"
+path = "tests/publish.rs"
+required-features = ["push-tests"]
+
+[[test]]
+name = "safety"
+path = "tests/safety.rs"
+required-features = ["push-tests"]

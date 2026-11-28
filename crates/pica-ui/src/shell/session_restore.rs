@@ -182,7 +182,9 @@ impl WorkbenchView {
             }
             panes.push(PaneSession { tabs, active });
         }
-        SessionState::new(panes, active_pane)
+        let mut state = SessionState::new(panes, active_pane);
+        state.show_gitignored = open.files.read(cx).show_gitignored();
+        state
     }
 
     /// Reopens the tabs saved for the workspace that was just opened. Tabs
@@ -193,6 +195,11 @@ impl WorkbenchView {
             return;
         };
         let state = SessionState::load(&file);
+        if let Some(open) = self.open.as_ref() {
+            open.files.update(cx, |files, cx| {
+                files.restore_gitignore_visibility(state.show_gitignored, cx);
+            });
+        }
         if state.panes.is_empty() {
             return;
         }
