@@ -227,7 +227,7 @@ fn 名() { 😀 }
         assert_eq!(requests.len(), 1, "Live queued one scope request");
         assert_eq!(
             requests[0].source.content.as_ref(),
-            "fn 名() { 😀 }\n",
+            "fn 名() { 😀 }",
             "only the code body is sent, not the fences"
         );
         assert_eq!(

@@ -151,6 +151,19 @@ impl CodeSource {
                 segments.push(CodeSegment { code, buffer });
             }
         }
+        // Live layouts end the last code line before its line ending and
+        // Source layouts include it; drop it so both share one cache entry.
+        // A trailing line ending never changes the scopes of the code.
+        while content.ends_with(['\n', '\r']) {
+            content.pop();
+            if let Some(last) = segments.last_mut() {
+                last.code.end -= 1;
+                last.buffer.end = BufferOffset::new(last.buffer.end.get() - 1);
+                if last.code.is_empty() {
+                    segments.pop();
+                }
+            }
+        }
         if content.is_empty()
             || content.len() > MAX_CODE_BYTES
             || content
@@ -279,7 +292,7 @@ mod tests {
     fn extraction_excludes_fences_and_quote_prefixes_and_maps_crlf() {
         let source = code("> ```rust\r\n> fn 名() { 😀 }\r\n> ```\r\n")
             .expect("supported-sized code source");
-        assert_eq!(source.content.as_ref(), "fn 名() { 😀 }\r\n");
+        assert_eq!(source.content.as_ref(), "fn 名() { 😀 }");
         let function = source.content.find("名").expect("CJK identifier");
         let mapped = source.map_scope(&(function..function + "名".len()), CodeScope::Function);
         assert_eq!(mapped.len(), 1);
@@ -291,7 +304,7 @@ mod tests {
     fn long_lines_and_oversized_bodies_are_not_submitted() {
         let long = format!("```text\n{}\n```", "x".repeat(MAX_CODE_LINE_BYTES + 1));
         assert!(code(&long).is_none());
-        let huge = format!("```text\n{}\n```", "x\n".repeat(MAX_CODE_BYTES / 2));
+        let huge = format!("```text\n{}\n```", "x\n".repeat(MAX_CODE_BYTES / 2 + 1));
         assert!(code(&huge).is_none());
     }
 
