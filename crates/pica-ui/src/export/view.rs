@@ -273,6 +273,30 @@ impl ExportPanel {
                         .on_click(cx.listener(|this, _, window, cx| this.recheck(window, cx))),
                 ),
         );
+        if let Some(details) = self.pandoc_details() {
+            if let Some(location) = details.location() {
+                let message = messages::location_message(location);
+                section = section.child(
+                    div()
+                        .id("export-pandoc-location")
+                        .debug_selector({
+                            let message = message.clone();
+                            move || format!("export-pandoc-location:{message}")
+                        })
+                        .text_size(px(shell.ui_font_size_small))
+                        .text_color(shell.text_muted)
+                        .child(message),
+                );
+            }
+            if let Some(warning) = details.warning() {
+                section = section.child(
+                    div()
+                        .text_size(px(shell.ui_font_size_small))
+                        .text_color(shell.warning)
+                        .child(messages::fallback_warning(warning)),
+                );
+            }
+        }
         if messages::needs_install_hint(check) {
             section = section
                 .child(muted(shell, i18n::tr("export.install_hint")))
@@ -281,7 +305,24 @@ impl ExportPanel {
                         .label(i18n::tr("export.install_link"))
                         .small()
                         .on_click(|_, _, cx| cx.open_url(PANDOC_INSTALL_URL)),
+                )
+                .child(
+                    Button::new("export-choose-pandoc")
+                        .label(i18n::tr("export.choose_pandoc"))
+                        .small()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.choose_pandoc(window, cx)),
+                        ),
                 );
+        }
+        if let Some(error) = &self.settings_error {
+            section = section.child(
+                div()
+                    .id("export-pandoc-settings-error")
+                    .text_size(px(shell.ui_font_size_small))
+                    .text_color(shell.danger)
+                    .child(error.clone()),
+            );
         }
         section.into_any_element()
     }

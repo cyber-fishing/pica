@@ -18,12 +18,14 @@ mod portable;
 pub use assets::{ExportTheme, PreparedExport, prepare_export};
 pub use ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
 pub use environment::{
-    PANDOC_INSTALL_URL, PandocEnvironment, PandocReady, PandocStatus, SystemEnvironment,
+    PANDOC_INSTALL_URL, PandocCheck, PandocEnvironment, PandocReady, PandocStatus,
+    SystemEnvironment,
 };
 pub use error::ExportError;
 pub use job::{ExportJob, ExportReport, ExportStage};
 pub use pandoc::{
-    CancelToken, ExportFormat, ExportRequest, PandocInfo, PandocLocator, PandocVersion, PdfEngine,
-    StagedExport, fallback_dirs, probe, run_export, stage_export,
+    CancelToken, ExecutableProblem, ExportFormat, ExportRequest, InvalidExecutable, PandocInfo,
+    PandocLocation, PandocLocator, PandocSource, PandocVersion, PdfEngine, StagedExport,
+    fallback_dirs, fallback_dirs_for_home, probe, run_export, stage_export, validate_executable,
 };
 pub use portable::{ASSETS_DIRECTORY, OutputLayout, ensure_free, supports_portable_directory};

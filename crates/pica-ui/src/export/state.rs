@@ -4,7 +4,7 @@
 
 use pica_buffer::Revision;
 use pica_export::{
-    CancelToken, ExportError, ExportFormat, ExportReport, ExportStage, PandocStatus,
+    CancelToken, ExportError, ExportFormat, ExportReport, ExportStage, PandocCheck, PandocStatus,
 };
 
 use super::target::Unavailable;
@@ -112,6 +112,7 @@ pub(crate) struct ExportState {
     check_generation: u64,
     run_generation: u64,
     check: Check,
+    details: Option<PandocCheck>,
     run: Run,
     cancel: Option<CancelToken>,
 }
@@ -122,6 +123,7 @@ impl ExportState {
             check_generation: 0,
             run_generation: 0,
             check: Check::Checking,
+            details: None,
             run: Run::Idle,
             cancel: None,
         }
@@ -129,6 +131,10 @@ impl ExportState {
 
     pub(crate) fn check(&self) -> &Check {
         &self.check
+    }
+
+    pub(crate) fn details(&self) -> Option<&PandocCheck> {
+        self.details.as_ref()
     }
 
     pub(crate) fn run(&self) -> &Run {
@@ -143,15 +149,23 @@ impl ExportState {
     pub(crate) fn begin_check(&mut self) -> u64 {
         self.check_generation += 1;
         self.check = Check::Checking;
+        self.details = None;
         self.check_generation
     }
 
     /// Stores the result of check `generation`; `false` when it is stale.
+    #[cfg(test)]
     pub(crate) fn finish_check(&mut self, generation: u64, status: PandocStatus) -> bool {
+        self.finish_detailed_check(generation, PandocCheck::from_status(status))
+    }
+
+    /// Stores a result with its path, source and fallback warning.
+    pub(crate) fn finish_detailed_check(&mut self, generation: u64, check: PandocCheck) -> bool {
         if generation != self.check_generation {
             return false;
         }
-        self.check = Check::Done(status);
+        self.check = Check::Done(check.status().clone());
+        self.details = Some(check);
         true
     }
 

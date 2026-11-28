@@ -11,7 +11,7 @@ use std::time::Duration;
 use pica_buffer::{Revision, Rope};
 use pica_export::{
     CancelToken, ExportError, ExportFormat, ExportJob, ExportRequest, ExportTheme, OutputLayout,
-    PandocEnvironment, PandocInfo, PandocVersion, PdfEngine,
+    PandocEnvironment, PandocInfo, PandocLocation, PandocSource, PandocVersion, PdfEngine,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -24,8 +24,11 @@ struct Fake {
 }
 
 impl PandocEnvironment for Fake {
-    fn locate(&self) -> Result<PathBuf, ExportError> {
-        Ok(PathBuf::from("/opt/pandoc"))
+    fn locate(&self, _: Option<&Path>) -> Result<PandocLocation, ExportError> {
+        Ok(PandocLocation::new(
+            PathBuf::from("/opt/pandoc"),
+            PandocSource::Path,
+        ))
     }
 
     fn probe(&self, _: &Path, _: Duration) -> Result<PandocInfo, ExportError> {

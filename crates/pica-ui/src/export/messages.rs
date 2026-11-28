@@ -2,7 +2,10 @@
 //! state it describes.
 
 use gpui::SharedString;
-use pica_export::{ExportReport, PandocStatus, PdfEngine};
+use pica_export::{
+    ExecutableProblem, ExportReport, InvalidExecutable, PandocLocation, PandocSource, PandocStatus,
+    PdfEngine,
+};
 
 use super::state::{Blocker, Check, Failure};
 use super::target::Unavailable;
@@ -16,7 +19,14 @@ fn arg(name: &str, value: impl ToString) -> (String, String) {
 pub(crate) fn check_message(check: &Check) -> SharedString {
     match check {
         Check::Checking => i18n::tr("export.status_checking"),
-        Check::Done(PandocStatus::Available(ready)) => i18n::text(
+        Check::Done(status) => status_message(status),
+    }
+}
+
+/// The status portion of a detailed discovery result.
+pub(crate) fn status_message(status: &PandocStatus) -> SharedString {
+    match status {
+        PandocStatus::Available(ready) => i18n::text(
             "export.status_available",
             &[
                 arg("version", ready.info.version),
@@ -24,19 +34,67 @@ pub(crate) fn check_message(check: &Check) -> SharedString {
             ],
             "Pandoc is available",
         ),
-        Check::Done(PandocStatus::NotFound) => i18n::tr("export.status_not_found"),
-        Check::Done(PandocStatus::Outdated { found }) => i18n::text(
+        PandocStatus::NotFound => i18n::tr("export.status_not_found"),
+        PandocStatus::Outdated { found } => i18n::text(
             "export.status_outdated",
             &[arg("found", found)],
             "Pandoc is too old",
         ),
-        Check::Done(PandocStatus::TimedOut) => i18n::tr("export.status_timed_out"),
-        Check::Done(PandocStatus::Failed { message }) => i18n::text(
+        PandocStatus::TimedOut => i18n::tr("export.status_timed_out"),
+        PandocStatus::Failed { message } => i18n::text(
             "export.status_failed",
             &[arg("message", message)],
             "Pandoc could not be started",
         ),
     }
+}
+
+/// The actual path and discovery source, including when probing failed.
+pub(crate) fn location_message(location: &PandocLocation) -> SharedString {
+    let source = i18n::tr(match location.source {
+        PandocSource::Setting => "export.source_setting",
+        PandocSource::Environment => "export.source_environment",
+        PandocSource::Path => "export.source_path",
+        PandocSource::Fallback => "export.source_fallback",
+    });
+    i18n::text(
+        "export.detected_path",
+        &[arg("path", location.path.display()), arg("source", source)],
+        "Detected Pandoc path and source",
+    )
+}
+
+fn invalid_reason(problem: ExecutableProblem) -> SharedString {
+    i18n::tr(match problem {
+        ExecutableProblem::Missing => "export.invalid_missing",
+        ExecutableProblem::NotFile => "export.invalid_not_file",
+        ExecutableProblem::NotExecutable => "export.invalid_not_executable",
+        ExecutableProblem::Inaccessible => "export.invalid_inaccessible",
+    })
+}
+
+/// Why a persisted setting was skipped in favor of later discovery sources.
+pub(crate) fn fallback_warning(invalid: &InvalidExecutable) -> SharedString {
+    i18n::text(
+        "export.invalid_configured",
+        &[
+            arg("path", invalid.path.display()),
+            arg("reason", invalid_reason(invalid.problem)),
+        ],
+        "The configured Pandoc path is invalid; using fallback discovery",
+    )
+}
+
+/// Why a manually selected file cannot be saved as the Pandoc executable.
+pub(crate) fn invalid_executable_message(invalid: &InvalidExecutable) -> SharedString {
+    i18n::text(
+        "export.invalid_selection",
+        &[
+            arg("path", invalid.path.display()),
+            arg("reason", invalid_reason(invalid.problem)),
+        ],
+        "The selected Pandoc path is invalid",
+    )
 }
 
 /// Whether the install instructions go with this check result.

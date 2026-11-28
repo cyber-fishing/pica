@@ -4,12 +4,13 @@
 //! when the user switches tabs and only stops when the user cancels it, the
 //! panel closes or the application quits.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, SharedString, Window};
-use pica_export::{ExportError, ExportJob, ExportReport, ExportStage, PandocReady, PandocStatus};
+use pica_export::{ExportError, ExportJob, ExportReport, ExportStage, PandocCheck, PandocReady};
 
 use super::messages;
 use super::options::portable_file_name;
@@ -63,8 +64,10 @@ impl ExportPanel {
     pub fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let generation = self.state.begin_check();
         let environment = self.environment.clone();
-        let work =
-            cx.background_spawn(async move { PandocStatus::check(&*environment, PROBE_TIMEOUT) });
+        let configured = self.settings.read(cx).settings().export.pandoc_path.clone();
+        let work = cx.background_spawn(async move {
+            PandocCheck::check(&*environment, Some(Path::new(&configured)), PROBE_TIMEOUT)
+        });
         self.check_task = cx.spawn_in(window, async move |this, cx| {
             let status = work.await;
             this.update_in(cx, |this, window, cx| {
@@ -78,11 +81,11 @@ impl ExportPanel {
     fn finish_check(
         &mut self,
         generation: u64,
-        status: PandocStatus,
+        status: PandocCheck,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.finish_check(generation, status) {
+        if !self.state.finish_detailed_check(generation, status) {
             return;
         }
         self.rebuild_engine_select(window, cx);

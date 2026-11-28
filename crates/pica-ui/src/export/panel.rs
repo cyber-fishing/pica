@@ -5,10 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, PathPromptOptions,
+    SharedString, Subscription, Task, Window,
 };
 use pica_buffer::Revision;
-use pica_export::{ExportFormat, PandocEnvironment, PandocReady, PandocStatus};
+use pica_export::{
+    ExportFormat, PandocCheck, PandocEnvironment, PandocReady, PandocStatus, validate_executable,
+};
 use pica_workspace::DocumentId;
 
 use super::options::{
@@ -21,6 +24,7 @@ use super::target::{TargetState, same_target};
 use super::tasks::Latch;
 use crate::components::{ConfirmDialog, Select, SelectEvent};
 use crate::i18n;
+use crate::settings::SettingsManager;
 
 /// What the panel asks of the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,10 +36,12 @@ pub enum ExportEvent {
 /// The non-modal export panel of one workbench window.
 pub struct ExportPanel {
     pub(super) environment: Arc<dyn PandocEnvironment>,
+    pub(super) settings: Entity<SettingsManager>,
     pub(super) target: TargetState,
     pub(super) options: ExportOptions,
     pub(super) output: PathBuf,
     pub(super) state: ExportState,
+    pub(super) settings_error: Option<SharedString>,
     pub(super) focus: FocusHandle,
     pub(super) format_select: Entity<Select>,
     pub(super) engine_select: Option<Entity<Select>>,
@@ -63,6 +69,7 @@ impl ExportPanel {
     /// It starts checking for pandoc at once.
     pub(crate) fn new(
         environment: Arc<dyn PandocEnvironment>,
+        settings: Entity<SettingsManager>,
         target: TargetState,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -89,10 +96,12 @@ impl ExportPanel {
         );
         let mut panel = Self {
             environment,
+            settings,
             output: default_output_for(&target, &options),
             target,
             options,
             state: ExportState::new(),
+            settings_error: None,
             focus: cx.focus_handle(),
             format_select,
             engine_select: None,
@@ -224,6 +233,80 @@ impl ExportPanel {
     #[must_use]
     pub fn check(&self) -> &Check {
         self.state.check()
+    }
+
+    /// Discovery details for the latest completed check.
+    #[must_use]
+    pub fn pandoc_details(&self) -> Option<&PandocCheck> {
+        self.state.details()
+    }
+
+    /// A rejected manual selection or settings persistence failure.
+    #[must_use]
+    pub fn settings_error(&self) -> Option<&str> {
+        self.settings_error.as_ref().map(SharedString::as_ref)
+    }
+
+    /// Chooses a user-level Pandoc executable, saves it, and immediately
+    /// checks it without restarting the application.
+    pub fn choose_pandoc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(i18n::tr("export.choose_pandoc")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.set_pandoc_from_picker(path, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_pandoc_from_picker(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(invalid) = validate_executable(&path) {
+            self.settings_error = Some(super::messages::invalid_executable_message(&invalid));
+            cx.notify();
+            return;
+        }
+        let Some(value) = path.to_str() else {
+            self.settings_error = Some(i18n::tr("export.pandoc_path_not_utf8"));
+            cx.notify();
+            return;
+        };
+        let previous = self.settings.read(cx).settings().clone();
+        let changed = previous.export.pandoc_path != value;
+        let mut next = previous;
+        next.export.pandoc_path = value.to_owned();
+        match self
+            .settings
+            .update(cx, |settings, cx| settings.save(next, cx))
+        {
+            Ok(_) => {
+                self.settings_error = None;
+                // A real change is announced through SettingsManager and the
+                // workbench re-checks every open export. Selecting the same
+                // path emits no change, so this panel re-checks it directly.
+                if !changed {
+                    self.recheck(window, cx);
+                }
+            }
+            Err(error) => self.settings_error = Some(error.to_string().into()),
+        }
+        cx.notify();
     }
 
     /// The pandoc found by the latest check, when there is one.

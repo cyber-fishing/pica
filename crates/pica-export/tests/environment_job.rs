@@ -13,7 +13,8 @@ use std::time::Duration;
 use pica_buffer::{Revision, Rope};
 use pica_export::{
     CancelToken, ExportError, ExportFormat, ExportJob, ExportRequest, ExportStage, ExportTheme,
-    OutputLayout, PandocEnvironment, PandocInfo, PandocStatus, PandocVersion, PdfEngine,
+    OutputLayout, PandocCheck, PandocEnvironment, PandocInfo, PandocLocation, PandocSource,
+    PandocStatus, PandocVersion, PdfEngine,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -58,8 +59,8 @@ fn info(major: u32) -> PandocInfo {
 }
 
 impl PandocEnvironment for Fake {
-    fn locate(&self) -> Result<PathBuf, ExportError> {
-        (self.locate)()
+    fn locate(&self, _: Option<&Path>) -> Result<PandocLocation, ExportError> {
+        Ok(PandocLocation::new((self.locate)()?, PandocSource::Path))
     }
 
     fn probe(&self, _: &Path, _: Duration) -> Result<PandocInfo, ExportError> {
@@ -110,12 +111,18 @@ fn pandoc_two_is_outdated() {
             found: "2.19.2".to_owned(),
         })
     });
+    let detailed = PandocCheck::check(&fake, None, TIMEOUT);
     assert_eq!(
-        check(&fake),
-        PandocStatus::Outdated {
+        detailed.status(),
+        &PandocStatus::Outdated {
             found: "2.19.2".to_owned()
         }
     );
+    let location = detailed
+        .location()
+        .expect("the failed probe keeps its location");
+    assert_eq!(location.path, Path::new("/opt/pandoc"));
+    assert_eq!(location.source, PandocSource::Path);
 }
 
 #[test]

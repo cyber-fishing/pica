@@ -10,6 +10,9 @@ mod process;
 mod run;
 
 pub use format::{ExportFormat, PdfEngine};
-pub use locate::{PandocLocator, fallback_dirs};
+pub use locate::{
+    ExecutableProblem, InvalidExecutable, PandocLocation, PandocLocator, PandocSource,
+    fallback_dirs, fallback_dirs_for_home, validate_executable,
+};
 pub use probe::{PandocInfo, PandocVersion, probe};
 pub use run::{CancelToken, ExportRequest, StagedExport, run_export, stage_export};
