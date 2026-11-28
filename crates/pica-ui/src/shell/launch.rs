@@ -311,24 +311,17 @@ impl WorkbenchWindow {
     }
 }
 
+/// Applies native file events to `window` every 100 ms. Disk state is
+/// otherwise only re-read when the window becomes active.
 fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let mut ticks = 0_u8;
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
                 .await;
-            ticks += 1;
-            let fallback = ticks == 10;
-            if fallback {
-                ticks = 0;
-            }
             let alive = window
                 .update(cx, |view, window, cx| {
-                    let changed = view.poll_file_events(window, cx);
-                    if fallback && window.is_window_active() && !changed {
-                        view.refresh_from_disk(window, cx);
-                    }
+                    view.poll_file_events(window, cx);
                 })
                 .is_ok();
             if !alive {

@@ -8,6 +8,7 @@ use pica_buffer::{BufferOffset, Revision};
 use pica_markdown::{OutlineItem, outline};
 use serde_json::{Map, Value};
 
+use crate::changes::{FileChanges, is_within};
 use crate::path::WorkspacePath;
 use crate::resources::{TargetPathError, collect_targets, resolve_target};
 use crate::sandbox;
@@ -109,6 +110,64 @@ impl WorkspaceIndex {
         index
     }
 
+    /// Brings the index up to date with `snapshot` after `changes`, touching
+    /// only the changed documents.
+    ///
+    /// Each changed Markdown path is re-read (or dropped when it is gone,
+    /// unlisted or unreadable), a vanished directory drops everything below it,
+    /// and links that point at a changed path get their status re-checked.
+    /// A rescan request, or a changed path that is a live directory (files may
+    /// have moved in without events of their own), rebuilds the whole index.
+    /// Files reachable under two names (symbolic or hard links) are indexed
+    /// once by a full build but may appear under both after a per-path update;
+    /// the next rebuild folds them again.
+    pub fn apply_changes(&mut self, snapshot: &WorkspaceSnapshot, changes: &FileChanges) {
+        let paths = match changes {
+            FileChanges::None => return,
+            FileChanges::Rescan => {
+                *self = Self::build(snapshot);
+                return;
+            }
+            FileChanges::Paths(paths) => paths,
+        };
+        if paths
+            .iter()
+            .any(|path| snapshot.root.join(path.as_str()).is_dir())
+        {
+            *self = Self::build(snapshot);
+            return;
+        }
+        for changed in paths {
+            self.documents.retain(|path, _| !is_within(path, changed));
+            self.skipped.retain(|path| !is_within(path, changed));
+            if !changed.is_markdown() {
+                continue;
+            }
+            match snapshot.document_at(changed) {
+                Some(document) => {
+                    let indexed = index_document(snapshot, &document);
+                    self.documents.insert(indexed.path.clone(), indexed);
+                }
+                None if snapshot.root.join(changed.as_str()).is_file() => {
+                    self.skipped.push(changed.clone());
+                }
+                None => {}
+            }
+        }
+        for link in self
+            .documents
+            .values_mut()
+            .flat_map(|document| document.links.iter_mut())
+        {
+            let Some(target) = link.target.as_ref() else {
+                continue;
+            };
+            if paths.iter().any(|changed| is_within(target, changed)) {
+                link.status = target_status(&snapshot.root, target);
+            }
+        }
+    }
+
     /// Looks up one document by its normalized path.
     #[must_use]
     pub fn document(&self, path: &WorkspacePath) -> Option<&IndexedDocument> {
@@ -182,19 +241,9 @@ fn index_link(
 ) -> WorkspaceLink {
     let (normalized, status) = match resolve_target(source, &target) {
         Ok(path) => {
-            let status =
-                path.as_ref().map_or(LinkStatus::Valid, |path| {
-                    match sandbox::check_real(root, path, Path::new(path.as_str())) {
-                        Ok(real) => match std::fs::metadata(real) {
-                            Ok(_) => LinkStatus::Valid,
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                                LinkStatus::Missing
-                            }
-                            Err(_) => LinkStatus::Invalid,
-                        },
-                        Err(_) => LinkStatus::Invalid,
-                    }
-                });
+            let status = path
+                .as_ref()
+                .map_or(LinkStatus::Valid, |path| target_status(root, path));
             (path, status)
         }
         Err(TargetPathError::InvalidEncoding | TargetPathError::OutsideWorkspace) => {
@@ -211,5 +260,17 @@ fn index_link(
         edit_span: target.edit_span,
         target: normalized,
         status,
+    }
+}
+
+/// Whether the sandboxed `target` currently exists.
+fn target_status(root: &Path, target: &WorkspacePath) -> LinkStatus {
+    match sandbox::check_real(root, target, Path::new(target.as_str())) {
+        Ok(real) => match std::fs::metadata(real) {
+            Ok(_) => LinkStatus::Valid,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => LinkStatus::Missing,
+            Err(_) => LinkStatus::Invalid,
+        },
+        Err(_) => LinkStatus::Invalid,
     }
 }

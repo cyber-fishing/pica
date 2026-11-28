@@ -13,7 +13,7 @@ mod row;
 mod tree;
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window};
-use pica_workspace::{DocumentId, EntryKind, WorkspacePath};
+use pica_workspace::{DocumentId, EntryKind, FileChanges, WorkspacePath};
 
 use crate::components::TextInput;
 use crate::i18n::{self, Locale};
@@ -182,6 +182,13 @@ impl FilesPanel {
     /// Re-reads the directories from disk.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.tree.refresh(self.model.read(cx).session());
+        cx.notify();
+    }
+
+    /// Re-reads only the directories a watcher batch touched.
+    pub fn refresh_changes(&mut self, changes: &FileChanges, cx: &mut Context<Self>) {
+        self.tree
+            .apply_changes(changes, self.model.read(cx).session());
         cx.notify();
     }
 

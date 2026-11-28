@@ -172,3 +172,80 @@ fn background_snapshot_search_uses_the_same_memory_and_matcher() {
     assert!(!results.truncated);
     assert!(results.skipped.is_empty());
 }
+
+fn summary(index: &pica_workspace::WorkspaceIndex) -> String {
+    let documents: Vec<_> = index.documents().collect();
+    format!("{documents:?} {:?}", index.skipped)
+}
+
+fn changes(workspace: &WorkspaceSession, paths: &[&str]) -> pica_workspace::FileChanges {
+    pica_workspace::FileChanges::Paths(paths.iter().map(|path| resolve(workspace, path)).collect())
+}
+
+#[test]
+fn per_path_updates_equal_a_fresh_build_across_create_edit_delete_and_link_targets() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("笔记 🙂")).unwrap();
+    std::fs::write(root.path().join("a.md"), "# A\n[b](笔记%20🙂/b.md)\n").unwrap();
+    std::fs::write(root.path().join("笔记 🙂/b.md"), "# B\n").unwrap();
+    let workspace = workspace(root.path());
+    let mut index = workspace.workspace_index();
+    let b = resolve(&workspace, "笔记 🙂/b.md");
+    assert!(index.broken_links().next().is_none());
+
+    // Delete the link target: only that path is reported, the link breaks.
+    std::fs::remove_file(root.path().join("笔记 🙂/b.md")).unwrap();
+    index.apply_changes(
+        &workspace.snapshot(),
+        &changes(&workspace, &["笔记 🙂/b.md"]),
+    );
+    assert!(index.document(&b).is_none());
+    assert_eq!(index.broken_links().count(), 1);
+    assert_eq!(summary(&index), summary(&workspace.workspace_index()));
+
+    // Recreate it with new content and edit another file in one batch.
+    std::fs::write(root.path().join("笔记 🙂/b.md"), "# B2\r\n## 二\r\n").unwrap();
+    std::fs::write(root.path().join("c.md"), "---\ntitle: C\n---\n# C\n").unwrap();
+    index.apply_changes(
+        &workspace.snapshot(),
+        &changes(&workspace, &["笔记 🙂/b.md", "c.md"]),
+    );
+    assert_eq!(index.document(&b).unwrap().outline().len(), 2);
+    assert!(index.broken_links().next().is_none());
+    assert_eq!(summary(&index), summary(&workspace.workspace_index()));
+
+    // A non-Markdown or unreadable file never enters the index.
+    std::fs::write(root.path().join("notes.txt"), "x").unwrap();
+    std::fs::write(root.path().join("bad.md"), [0xff, 0xfe, 0x00]).unwrap();
+    index.apply_changes(
+        &workspace.snapshot(),
+        &changes(&workspace, &["notes.txt", "bad.md"]),
+    );
+    assert_eq!(summary(&index), summary(&workspace.workspace_index()));
+}
+
+#[test]
+fn a_vanished_or_moved_in_directory_and_a_rescan_match_a_fresh_build() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("dir")).unwrap();
+    std::fs::write(root.path().join("dir/x.md"), "# X\n").unwrap();
+    std::fs::write(root.path().join("a.md"), "[x](dir/x.md)\n").unwrap();
+    let workspace = workspace(root.path());
+    let mut index = workspace.workspace_index();
+
+    std::fs::remove_dir_all(root.path().join("dir")).unwrap();
+    index.apply_changes(&workspace.snapshot(), &changes(&workspace, &["dir"]));
+    assert_eq!(index.len(), 1);
+    assert_eq!(index.broken_links().count(), 1);
+    assert_eq!(summary(&index), summary(&workspace.workspace_index()));
+
+    std::fs::create_dir_all(root.path().join("moved")).unwrap();
+    std::fs::write(root.path().join("moved/y.md"), "# Y\n").unwrap();
+    index.apply_changes(&workspace.snapshot(), &changes(&workspace, &["moved"]));
+    assert_eq!(index.len(), 2);
+
+    std::fs::write(root.path().join("z.md"), "# Z\n").unwrap();
+    index.apply_changes(&workspace.snapshot(), &pica_workspace::FileChanges::Rescan);
+    assert_eq!(index.len(), 3);
+    assert_eq!(summary(&index), summary(&workspace.workspace_index()));
+}

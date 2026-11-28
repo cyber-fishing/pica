@@ -21,7 +21,7 @@ fn wait_for_change(session: &mut WorkspaceSession) {
     loop {
         let update = session.poll_file_events();
         assert!(update.degraded.is_none(), "watcher degraded: {update:?}");
-        if update.changed {
+        if !update.changes.is_none() {
             return;
         }
         assert!(Instant::now() < deadline, "no native file event arrived");
@@ -96,7 +96,7 @@ fn atomic_save_events_never_reload_the_document_they_just_saved() {
     loop {
         let update = session.poll_file_events();
         assert!(update.degraded.is_none(), "watcher degraded: {update:?}");
-        if update.changed {
+        if !update.changes.is_none() {
             observed = true;
             last_change = Some(Instant::now());
             assert_eq!(
