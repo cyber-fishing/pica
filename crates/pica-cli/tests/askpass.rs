@@ -68,6 +68,34 @@ fn an_unknown_prompt_exits_1_and_prints_nothing() {
 }
 
 #[test]
+fn a_password_prompt_for_another_host_exits_1_and_prints_nothing() {
+    for prompt in [
+        "Password for 'https://evil.example': ",
+        "Password for 'https://github.com.evil.example': ",
+        "Password for 'HTTPS://github.com:8443': ",
+    ] {
+        let out = askpass(
+            prompt,
+            &[
+                (ASKPASS_USERNAME_ENV, "x-access-token"),
+                (ASKPASS_PASSWORD_ENV, "ghp_CANARY_0123"),
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1), "{prompt}");
+        assert!(out.stdout.is_empty(), "{prompt}");
+        assert!(out.stderr.is_empty(), "{prompt}");
+    }
+}
+
+#[test]
+fn a_prompt_that_names_no_url_exits_1_and_prints_nothing() {
+    let out = askpass("Password: ", &[(ASKPASS_PASSWORD_ENV, "ghp_CANARY_0123")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn a_missing_variable_exits_1_and_prints_nothing() {
     let out = askpass(
         "Password for 'https://github.com': ",

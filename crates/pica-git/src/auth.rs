@@ -9,7 +9,7 @@
 //! so is every HTTPS address that is not github.com: the token goes nowhere
 //! else.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use secrecy::{ExposeSecret, SecretString};
@@ -52,8 +52,16 @@ impl HttpsAuth {
 
 /// Empties git's credential helper list and askpass program for one child,
 /// so neither a stored credential nor a program from the user's config can
-/// answer in place of the bridge.
-const NEUTRAL_CONFIG: [&str; 4] = ["-c", "credential.helper=", "-c", "core.askPass="];
+/// answer in place of the bridge. Redirects are not followed, so the token is
+/// never sent to a host that a redirect names.
+const NEUTRAL_CONFIG: [&str; 6] = [
+    "-c",
+    "credential.helper=",
+    "-c",
+    "core.askPass=",
+    "-c",
+    "http.followRedirects=false",
+];
 
 /// Which way git contacts a URL. A push can be rewritten by `pushInsteadOf`,
 /// which a fetch never sees.
@@ -75,27 +83,66 @@ fn https_authority(url: &str) -> Option<&str> {
     url.get(8..)?.split(['/', '?', '#']).next()
 }
 
+/// Whether `authority` is github.com, alone or with port 443, in any case.
+fn is_github_authority(authority: &str) -> bool {
+    authority.eq_ignore_ascii_case("github.com") || authority.eq_ignore_ascii_case("github.com:443")
+}
+
 /// Whether git contacts `url` as github.com over HTTPS, the only place the
 /// token may go. The authority must be exactly `github.com`, or `github.com`
 /// with port 443: userinfo, other ports and look-alike hosts never match.
-pub(crate) fn is_github_https(url: &str) -> bool {
-    https_authority(url).is_some_and(|authority| {
-        authority.eq_ignore_ascii_case("github.com")
-            || authority.eq_ignore_ascii_case("github.com:443")
+pub(crate) fn is_github_https_url(url: &str) -> bool {
+    https_authority(url).is_some_and(is_github_authority)
+}
+
+/// Whether the URL in one of git's prompts names github.com over HTTPS, which
+/// is when the askpass helper answers. A password prompt names the username
+/// git was given as `https://user@host`; that name is not part of the host, so
+/// it is dropped before the same host rule applies. More than one `@` never
+/// matches.
+#[must_use]
+pub fn is_github_prompt_url(url: &str) -> bool {
+    https_authority(url).is_some_and(|authority| match authority.split_once('@') {
+        None => is_github_authority(authority),
+        Some((_user, host)) => !host.contains('@') && is_github_authority(host),
     })
 }
 
+/// The option that stops a subcommand from recursing into submodules, for the
+/// subcommands that take one. A submodule is another URL that the host check
+/// never saw, so the child must not fetch or push one.
+fn submodule_option(subcommand: &OsStr) -> Option<&'static str> {
+    match subcommand.to_str()? {
+        "fetch" | "pull" => Some("--no-recurse-submodules"),
+        "push" => Some("--recurse-submodules=no"),
+        _ => None,
+    }
+}
+
+/// The arguments of an authed child: the neutral configuration ahead of the
+/// subcommand, and the submodule option right after the subcommand, where the
+/// subcommand takes one. The rest of `args` keeps its order.
+fn authed_args(args: Vec<OsString>) -> Vec<OsString> {
+    let mut wired: Vec<OsString> = NEUTRAL_CONFIG.into_iter().map(OsString::from).collect();
+    let mut rest = args.into_iter();
+    if let Some(subcommand) = rest.next() {
+        let option = submodule_option(&subcommand);
+        wired.push(subcommand);
+        wired.extend(option.map(OsString::from));
+    }
+    wired.extend(rest);
+    wired
+}
+
 /// Wires `call`, which talks to `url`. Only a call with `auth` set and a
-/// github.com HTTPS `url` changes: its configuration goes ahead of the
-/// subcommand, which every call starts with, and its environment gains the
+/// github.com HTTPS `url` changes: its arguments take the configuration and
+/// the submodule option (see [`authed_args`]), and its environment gains the
 /// askpass variables. Any other call comes back as it was.
 pub(crate) fn apply<'a>(mut call: Call<'a>, url: &str, auth: Option<&HttpsAuth>) -> Call<'a> {
-    let Some(auth) = auth.filter(|_| is_github_https(url)) else {
+    let Some(auth) = auth.filter(|_| is_github_https_url(url)) else {
         return call;
     };
-    let mut args: Vec<OsString> = NEUTRAL_CONFIG.into_iter().map(OsString::from).collect();
-    args.append(&mut call.args);
-    call.args = args;
+    call.args = authed_args(std::mem::take(&mut call.args));
     let askpass: [(OsString, OsString); 5] = [
         ("GIT_ASKPASS".into(), auth.askpass.clone().into_os_string()),
         (ASKPASS_MODE_ENV.into(), "1".into()),

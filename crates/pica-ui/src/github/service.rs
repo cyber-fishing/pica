@@ -32,14 +32,21 @@ pub trait AccountService: Send + Sync + 'static {
 
     /// Waits until the user authorises the code from the last
     /// [`AccountService::start_sign_in`], or until `cancel` is set, which
-    /// returns [`AccountError::Cancelled`].
-    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<AccountInfo, AccountError>;
+    /// returns [`AccountError::Cancelled`]. The sign-in is saved when this
+    /// returns.
+    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<SavedSignIn, AccountError>;
+
+    /// Takes back the sign-in `saved` names, for a sign-in that finished after the
+    /// user moved on. A newer sign-in or a sign-out since then is left alone.
+    fn undo_sign_in(&self, saved: &SavedSignIn) -> Result<(), AccountError>;
 
     /// Forgets the signed-in account.
     fn sign_out(&self) -> Result<(), AccountError>;
 
-    /// Whether a sign-in survives a restart. `false` means memory only.
-    fn persistent(&self) -> bool;
+    /// Whether a sign-in survives a restart: `Some(true)` when the credential
+    /// store keeps it, `Some(false)` when only memory does, and `None` until the
+    /// store has been opened. It never waits on the store.
+    fn persistent(&self) -> Option<bool>;
 
     /// Whether a refreshed sign-in could not be saved, so that it lasts only for
     /// this run. Reading it clears it, so the UI reports it once.
@@ -152,6 +159,17 @@ pub struct CreatedRepository {
     pub clone_url: String,
     /// The page on GitHub.
     pub html_url: String,
+}
+
+/// A sign-in the backend has saved. It names that one sign-in, so that
+/// [`AccountService::undo_sign_in`] takes back exactly that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSignIn {
+    /// The account that signed in.
+    pub info: AccountInfo,
+    /// The backend's number for this sign-in; a later sign-in or sign-out has a
+    /// larger one.
+    pub(crate) generation: u64,
 }
 
 /// The signed-in account, as much of it as the UI shows.

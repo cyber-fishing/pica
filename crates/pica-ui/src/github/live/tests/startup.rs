@@ -3,6 +3,9 @@
 //! that the UI shows, not a sign-out.
 
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use super::*;
 
@@ -98,4 +101,71 @@ fn a_store_that_cannot_be_read_is_an_error_not_a_sign_out() {
     );
     assert_eq!(github.restore(), Err(AccountError::Store));
     assert_eq!(github.current(), None);
+}
+
+/// A store whose `load` waits until the test releases it, as a keychain that
+/// prompts does. It reports when a read has begun.
+struct GatedLoad {
+    inner: Arc<MemoryStore>,
+    started: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl TokenStore for GatedLoad {
+    fn load(&self) -> Result<Option<Session>, GitHubError> {
+        self.started.send(()).ok();
+        if let Ok(release) = self.release.lock() {
+            release.recv().ok();
+        }
+        self.inner.load()
+    }
+
+    fn save(&self, session: &Session) -> Result<(), GitHubError> {
+        self.inner.save(session)
+    }
+
+    fn clear(&self) -> Result<(), GitHubError> {
+        self.inner.clear()
+    }
+}
+
+#[test]
+fn the_window_reads_do_not_wait_for_a_saved_sign_in_that_is_still_being_read() {
+    let (_server, _signed_in, store) = signed_in(Vec::new(), None);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gated = Arc::new(GatedLoad {
+        inner: store,
+        started: started_tx,
+        release: Mutex::new(release_rx),
+    });
+    let server = Server::start(Vec::new()).expect("a loopback server");
+    let opened = Arc::clone(&gated);
+    let github = Arc::new(LiveGitHub::with_opener(
+        Client::new(server.endpoints()),
+        Box::new(move || {
+            let store: Arc<dyn TokenStore> = opened.clone();
+            (store, true)
+        }),
+        None,
+    ));
+
+    let reader = Arc::clone(&github);
+    let restoring = thread::spawn(move || reader.restore());
+    started_rx.recv().expect("the read began");
+
+    // The window's own reads answer while the read waits on the store.
+    let asker = Arc::clone(&github);
+    let (answer_tx, answer_rx) = mpsc::channel();
+    thread::spawn(move || answer_tx.send((asker.current(), asker.persistent())).ok());
+    let (current, persistent) = answer_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the window's reads waited for the store");
+    assert_eq!(current, None, "nothing is read into memory yet");
+    assert_eq!(persistent, Some(true), "the store is open and known");
+
+    release_tx.send(()).expect("released");
+    let restored = restoring.join().expect("the read finished");
+    assert!(matches!(restored, Ok(Some(_))), "{restored:?}");
+    assert!(github.current().is_some());
 }

@@ -18,7 +18,8 @@ fn a_sign_in_is_shown_then_kept_in_memory_and_in_the_store() {
 
     let info = github
         .finish_sign_in(Arc::new(AtomicBool::new(false)))
-        .expect("signed in");
+        .expect("signed in")
+        .info;
     let expected = AccountInfo {
         login: "octo-cat".to_owned(),
         name: Some("Octo 猫 🙂".to_owned()),
@@ -158,7 +159,23 @@ fn a_persistent_flag_is_passed_on_unchanged() {
         false,
         None,
     );
-    assert!(!github.persistent());
+    assert_eq!(github.persistent(), Some(false));
+}
+
+#[test]
+fn whether_the_store_keeps_the_sign_in_is_unknown_until_the_store_is_opened() {
+    let server = Server::start(Vec::new()).expect("a loopback server");
+    let github = LiveGitHub::with_opener(
+        Client::new(server.endpoints()),
+        Box::new(|| {
+            let store: Arc<dyn TokenStore> = Arc::new(Shared(Arc::default()));
+            (store, false)
+        }),
+        None,
+    );
+    assert_eq!(github.persistent(), None, "nothing has opened the store");
+    assert_eq!(github.restore(), Ok(None));
+    assert_eq!(github.persistent(), Some(false), "the store keeps nothing");
 }
 
 #[test]

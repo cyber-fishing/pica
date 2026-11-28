@@ -7,6 +7,12 @@
 //! must never refresh at once, and a call that waits for its turn reads the
 //! session the call before it left behind.
 //!
+//! Two locks keep memory and the store apart. `held` guards the session in
+//! memory and its generation, and is never held across store I/O, so reading the
+//! session never waits on the keychain. `writes` is held for every change to the
+//! store, together with the generation check that decides the change, so the
+//! store always ends with the write that memory ends with.
+//!
 //! The credential store is opened on first use, never when the slot is built:
 //! opening it probes the platform's store, which can prompt or block, and that
 //! must not happen while the window is being built.
@@ -48,7 +54,12 @@ struct Opened {
 
 /// The backend's session, and the store that keeps it between runs.
 pub(super) struct SessionSlot {
+    /// The session in memory and its generation. Locked only to read or replace
+    /// them, never across store I/O.
     held: Mutex<Held>,
+    /// Locked around each store write and the generation check that decides it,
+    /// so writes happen one at a time, in the order of the generations they make.
+    writes: Mutex<()>,
     /// Held from the start of each call that uses the session to its write-back.
     turn: Mutex<()>,
     open: StoreOpener,
@@ -61,6 +72,7 @@ impl SessionSlot {
     pub(super) fn deferred(open: StoreOpener) -> Self {
         Self {
             held: Mutex::new(Held::default()),
+            writes: Mutex::new(()),
             turn: Mutex::new(()),
             open,
             opened: OnceLock::new(),
@@ -73,10 +85,10 @@ impl SessionSlot {
         self.store();
     }
 
-    /// Whether the store keeps the session across runs. It reads no store, so it
-    /// is `false` until the store has been opened.
-    pub(super) fn persistent(&self) -> bool {
-        self.opened.get().is_some_and(|opened| opened.persistent)
+    /// Whether the store keeps the session across runs. It is `None` until the
+    /// store has been opened. It reads nothing, so it never waits.
+    pub(super) fn persistent(&self) -> Option<bool> {
+        self.opened.get().map(|opened| opened.persistent)
     }
 
     /// The signed-in session, read from memory only.
@@ -108,12 +120,13 @@ impl SessionSlot {
     }
 
     /// Reads the saved session into memory, unless memory already holds one. The
-    /// store is read without the lock, so the window's thread never waits on it.
+    /// store is read without any lock held, so neither the window's thread nor a
+    /// write waits on it.
     pub(super) fn restore(&self) -> Result<Option<Session>, GitHubError> {
         if let Some(session) = self.current() {
             return Ok(Some(session));
         }
-        let generation = lock_or_recover(&self.held).generation;
+        let generation = self.generation();
         let saved = self.store().store.load()?;
         let mut held = lock_or_recover(&self.held);
         if held.session.is_none() && held.generation == generation {
@@ -122,24 +135,44 @@ impl SessionSlot {
         Ok(held.session.clone())
     }
 
-    /// Replaces the session after a sign-in. A store that refuses it keeps
-    /// nothing, so the user signs in again.
-    pub(super) fn sign_in(&self, session: Session) -> Result<(), GitHubError> {
+    /// Saves a sign-in and makes it the session in memory, and returns its
+    /// generation. The cancel flag is checked under the write lock, so a sign-in
+    /// that was cancelled before the write is not saved. A store that refuses
+    /// the session keeps nothing, so the user signs in again.
+    pub(super) fn sign_in(
+        &self,
+        session: Session,
+        cancel: &AtomicBool,
+    ) -> Result<u64, GitHubError> {
         let store = self.store();
-        let mut held = lock_or_recover(&self.held);
+        let _writes = lock_or_recover(&self.writes);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(GitHubError::Cancelled);
+        }
         store.store.save(&session)?;
-        held.session = Some(session);
-        held.generation += 1;
-        Ok(())
+        Ok(self.commit(Some(session)))
     }
 
     /// Forgets the session. A store that refuses to clear keeps it.
     pub(super) fn sign_out(&self) -> Result<(), GitHubError> {
         let store = self.store();
-        let mut held = lock_or_recover(&self.held);
+        let _writes = lock_or_recover(&self.writes);
         store.store.clear()?;
-        held.session = None;
-        held.generation += 1;
+        self.commit(None);
+        Ok(())
+    }
+
+    /// Takes back the sign-in numbered `generation`, unless a newer sign-in or a
+    /// sign-out has replaced it, so that a late undo never removes a sign-in made
+    /// after it. A store that refuses to clear keeps the session.
+    pub(super) fn undo_sign_in(&self, generation: u64) -> Result<(), GitHubError> {
+        let store = self.store();
+        let _writes = lock_or_recover(&self.writes);
+        if self.generation() != generation {
+            return Ok(());
+        }
+        store.store.clear()?;
+        self.commit(None);
         Ok(())
     }
 
@@ -164,31 +197,46 @@ impl SessionSlot {
             .map(|session| (session, held.generation))
     }
 
+    /// The generation of the session in memory.
+    fn generation(&self) -> u64 {
+        lock_or_recover(&self.held).generation
+    }
+
+    /// Replaces the session in memory and numbers the change, which returns the
+    /// new generation. Called with the write lock held, after the store has been
+    /// written, so the store and memory change together.
+    fn commit(&self, session: Option<Session>) -> u64 {
+        let mut held = lock_or_recover(&self.held);
+        held.session = session;
+        held.generation += 1;
+        held.generation
+    }
+
     /// Writes back the session a call left, unless a sign-in or sign-out came
     /// since the call began. A store that refuses it keeps it in memory for this
     /// run and raises the warning.
     fn keep(&self, session: Session, generation: u64) {
         let store = self.store();
-        let mut held = lock_or_recover(&self.held);
-        if held.generation != generation {
+        let _writes = lock_or_recover(&self.writes);
+        if self.generation() != generation {
             return;
         }
         if store.store.save(&session).is_err() {
             self.persist_warning.store(true, Ordering::SeqCst);
         }
-        held.session = Some(session);
+        lock_or_recover(&self.held).session = Some(session);
     }
 
     /// Drops the session a call found expired, unless a sign-in or sign-out came
-    /// since the call began.
+    /// since the call began. The session is expired at GitHub, so memory forgets
+    /// it even when the store refuses to clear.
     fn forget(&self, generation: u64) {
         let store = self.store();
-        let mut held = lock_or_recover(&self.held);
-        if held.generation != generation {
+        let _writes = lock_or_recover(&self.writes);
+        if self.generation() != generation {
             return;
         }
-        held.session = None;
-        held.generation += 1;
         store.store.clear().ok();
+        self.commit(None);
     }
 }

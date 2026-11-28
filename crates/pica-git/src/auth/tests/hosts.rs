@@ -5,12 +5,43 @@ use super::*;
 
 #[test]
 fn the_host_is_matched_exactly_in_any_case_and_short_urls_are_not() {
-    assert!(is_github_https("https://github.com/o/r.git"));
-    assert!(is_github_https("HTTPS://GitHub.com/o/r.git"));
-    assert!(!is_github_https("https"));
-    assert!(!is_github_https(""));
-    assert!(!is_github_https("ftp://github.com/o/r.git"));
-    assert!(!is_github_https("https://example.invalid/r.git"));
+    assert!(is_github_https_url("https://github.com/o/r.git"));
+    assert!(is_github_https_url("HTTPS://GitHub.com/o/r.git"));
+    assert!(!is_github_https_url("https"));
+    assert!(!is_github_https_url(""));
+    assert!(!is_github_https_url("ftp://github.com/o/r.git"));
+    assert!(!is_github_https_url("https://example.invalid/r.git"));
+}
+
+#[test]
+fn a_prompt_for_github_over_https_matches_whatever_username_git_wrote_into_it() {
+    for url in [
+        "https://x-access-token@github.com",
+        "https://x-access-token@github.com/",
+        "HTTPS://GitHub.com",
+        "https://github.com:443",
+        "https://用户 笔记🙂@github.com",
+    ] {
+        assert!(is_github_prompt_url(url), "{url}");
+    }
+}
+
+#[test]
+fn a_prompt_for_another_host_or_with_more_than_one_at_sign_never_matches() {
+    for url in [
+        "https://evil.example",
+        "https://github.com.evil.example",
+        "https://github.com@evil.example",
+        "https://a@github.com@evil.example",
+        "https://a@github.com@github.com",
+        "https://github.com:8443",
+        "http://github.com",
+        "https:/github.com",
+        "https://",
+        "",
+    ] {
+        assert!(!is_github_prompt_url(url), "{url}");
+    }
 }
 
 #[test]

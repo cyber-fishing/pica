@@ -9,13 +9,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use gpui::{AppContext as _, Entity, Modifiers, Role, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_git::{CancelToken, GitConfig, Repo};
 use pica_github::testing::{Canned, Server};
+use pica_github::{Client, GitHubError, MemoryStore, Session, TokenStore};
 use pica_settings::SettingsStore;
 use pica_ui::action_registry::{
     ActionSurface, ActionTarget, GITHUB_CREATE_REPOSITORY_ID, GITHUB_SIGN_IN_ID,
@@ -23,8 +25,8 @@ use pica_ui::action_registry::{
 };
 use pica_ui::components::{self, ActivityBar};
 use pica_ui::github::{
-    self, AccountError, AccountInfo, AccountPhase, AccountService as _, CreatedRepository,
-    FakeAccountService, NewRepository, SignIn, SignInCode, SignOut,
+    self, AccountError, AccountInfo, AccountPhase, AccountService, CreatedRepository,
+    FakeAccountService, LiveGitHub, NewRepository, RepositoryService, SignIn, SignInCode, SignOut,
 };
 use pica_ui::sidebar::SidebarPanel;
 use pica_ui::{GitAction, SettingsManager, Theme, WorkbenchView, i18n};
@@ -66,9 +68,9 @@ struct Fixture {
 
 /// Installs the theme, the settings and the account backend, without a window.
 /// The returned folder holds the settings and must outlive the test.
-fn install_services(
+fn install_services<T: AccountService + RepositoryService>(
     cx: &mut TestAppContext,
-    service: Arc<FakeAccountService>,
+    service: Arc<T>,
 ) -> tempfile::TempDir {
     hold_locale();
     let config = tempfile::tempdir().expect("config");
@@ -87,15 +89,26 @@ fn install_services(
     config
 }
 
-fn app(
+fn app<T: AccountService + RepositoryService>(
     cx: &mut TestAppContext,
-    service: Arc<FakeAccountService>,
+    service: Arc<T>,
+) -> (Fixture, &mut VisualTestContext) {
+    let config = install_services(cx, service);
+    let (fixture, visual) = open_workbench(cx, config);
+    frame(visual);
+    (fixture, visual)
+}
+
+/// Opens the workbench over a new workspace folder, in a window. Opening the
+/// window runs the background work queued so far, as the test scheduler does.
+fn open_workbench(
+    cx: &mut TestAppContext,
+    config: tempfile::TempDir,
 ) -> (Fixture, &mut VisualTestContext) {
     let workspace = tempfile::tempdir().expect("workspace");
     let root = workspace.path().join(WORKSPACE_FOLDER);
     std::fs::create_dir(&root).expect("workspace folder");
     std::fs::write(root.join("a.md"), "# Alpha\n").expect("write a");
-    let config = install_services(cx, service);
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
     let out = Rc::clone(&slot);
     let (_, visual) = cx.add_window_view(move |window, cx| {
@@ -111,7 +124,6 @@ fn app(
     });
     // Global actions reach the active window, so the test window must be it.
     visual.update(|window, _| window.activate_window());
-    frame(visual);
     (
         Fixture {
             root,
@@ -379,6 +391,32 @@ fn the_restart_note_appears_when_sign_in_is_memory_only(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_restart_note_waits_until_the_store_has_been_opened(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeAccountService::new().unopened_store());
+    fake.queue_start(Err(AccountError::Network));
+    fake.queue_start(Err(AccountError::Network));
+    let (_fx, cx) = app(cx, fake.clone());
+
+    click_account(cx);
+    cx.run_until_parked();
+    frame(cx);
+    assert_eq!(phase(cx), Some(AccountPhase::Failed(AccountError::Network)));
+    assert!(
+        cx.debug_bounds("github-persistent-note").is_none(),
+        "the store is not open yet, so the dialog claims nothing"
+    );
+
+    fake.open_store(false);
+    cx.update(|window, cx| window.click("github-retry", cx));
+    cx.run_until_parked();
+    frame(cx);
+    assert!(
+        cx.debug_bounds("github-persistent-note").is_some(),
+        "once the store is open and keeps nothing, the reminder shows"
+    );
+}
+
+#[gpui::test]
 fn a_saved_sign_in_is_read_after_the_window_is_built(cx: &mut TestAppContext) {
     let fake = Arc::new(FakeAccountService::new());
     fake.queue_restore(Ok(Some(octocat())));
@@ -396,6 +434,116 @@ fn a_saved_sign_in_is_read_after_the_window_is_built(cx: &mut TestAppContext) {
         Some(AccountPhase::SignedIn(octocat()))
     );
     assert_eq!(fake.restore_calls(), 1);
+}
+
+/// A credential store that keeps the session in memory, which the test can read.
+struct Keep(Arc<MemoryStore>);
+
+impl TokenStore for Keep {
+    fn load(&self) -> Result<Option<Session>, GitHubError> {
+        self.0.load()
+    }
+
+    fn save(&self, session: &Session) -> Result<(), GitHubError> {
+        self.0.save(session)
+    }
+
+    fn clear(&self) -> Result<(), GitHubError> {
+        self.0.clear()
+    }
+}
+
+/// A credential store whose read waits until the test releases it, as a keychain
+/// that prompts does. A read reports itself on `started` before it waits.
+struct Gated {
+    keep: Keep,
+    started: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl TokenStore for Gated {
+    fn load(&self) -> Result<Option<Session>, GitHubError> {
+        self.started.send(()).ok();
+        if let Ok(release) = self.release.lock() {
+            // Bounded, so that a read on the window's thread fails the test rather than hangs it.
+            release.recv_timeout(Duration::from_secs(5)).ok();
+        }
+        self.keep.load()
+    }
+
+    fn save(&self, session: &Session) -> Result<(), GitHubError> {
+        self.keep.save(session)
+    }
+
+    fn clear(&self) -> Result<(), GitHubError> {
+        self.keep.clear()
+    }
+}
+
+/// The store after a sign-in against a loopback fake of GitHub, as `octocat`.
+fn saved_sign_in() -> Arc<MemoryStore> {
+    let server = Server::start(vec![
+        Canned::json(
+            200,
+            r#"{"device_code":"dev_canary","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+        ),
+        Canned::json(
+            200,
+            r#"{"access_token":"gho_canary_access","refresh_token":"ghr_canary_refresh","expires_in":28800,"refresh_token_expires_in":15811200}"#,
+        ),
+        Canned::json(200, r#"{"id":1,"login":"octocat","name":"The Octocat"}"#),
+    ])
+    .expect("a loopback server");
+    let memory = Arc::new(MemoryStore::default());
+    let signing = LiveGitHub::with_parts(
+        Client::new(server.endpoints()),
+        Box::new(Keep(Arc::clone(&memory))),
+        true,
+        None,
+    );
+    signing.start_sign_in().expect("a code");
+    signing
+        .finish_sign_in(Arc::new(AtomicBool::new(false)))
+        .expect("signed in");
+    memory
+}
+
+#[gpui::test]
+fn installing_the_account_reads_the_saved_sign_in_only_in_the_background(cx: &mut TestAppContext) {
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gated = Arc::new(Gated {
+        keep: Keep(saved_sign_in()),
+        started: started_tx,
+        release: Mutex::new(release_rx),
+    });
+    let server = Server::start(Vec::new()).expect("a loopback server");
+    let reading = Arc::clone(&gated);
+    let github = Arc::new(LiveGitHub::with_opener(
+        Client::new(server.endpoints()),
+        Box::new(move || {
+            let store: Arc<dyn TokenStore> = reading.clone();
+            (store, true)
+        }),
+        None,
+    ));
+
+    let config = install_services(cx, github);
+    assert_eq!(
+        cx.update(|cx| github::phase(cx)),
+        Some(AccountPhase::SignedOut),
+        "installing the account does not wait for the store"
+    );
+    assert!(
+        started_rx.try_recv().is_err(),
+        "installing the account read nothing from the store"
+    );
+
+    // The read is released before the window opens, which runs the queued read.
+    release_tx.send(()).expect("released");
+    let (_fx, visual) = open_workbench(cx, config);
+    frame(visual);
+    assert_eq!(phase(visual), Some(AccountPhase::SignedIn(octocat())));
 }
 
 #[gpui::test]

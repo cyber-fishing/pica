@@ -43,7 +43,7 @@ pub use fake::FakeAccountService;
 pub use live::LiveGitHub;
 pub use service::{
     AccountError, AccountInfo, AccountService, CreatedRepository, DocsRepository, NewRepository,
-    RepositoryService, SignInCode,
+    RepositoryService, SavedSignIn, SignInCode,
 };
 pub use state::AccountPhase;
 

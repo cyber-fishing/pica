@@ -87,7 +87,10 @@ fn an_https_call_gets_the_neutral_config_and_the_askpass_environment() {
             "credential.helper=",
             "-c",
             "core.askPass=",
+            "-c",
+            "http.followRedirects=false",
             "fetch",
+            "--no-recurse-submodules",
             "--quiet"
         ]
     );
@@ -99,6 +102,26 @@ fn an_https_call_gets_the_neutral_config_and_the_askpass_environment() {
     );
     assert_eq!(env_of(&call, ASKPASS_PASSWORD_ENV), Some(OsStr::new(TOKEN)));
     assert_eq!(env_of(&call, "GIT_TERMINAL_PROMPT"), Some(OsStr::new("0")));
+}
+
+#[test]
+fn only_the_subcommands_that_take_the_submodule_option_get_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let wired = |args: &[&str]| {
+        let call = Call::new(dir.path(), Kind::Network, args.iter().copied());
+        texts(&apply(call, "https://github.com/o/r.git", Some(&auth())).args)
+    };
+    let fetched = wired(&["fetch", "--quiet"]);
+    assert_eq!(
+        fetched[6..],
+        ["fetch", "--no-recurse-submodules", "--quiet"]
+    );
+    let pulled = wired(&["pull", "--quiet"]);
+    assert_eq!(pulled[6..], ["pull", "--no-recurse-submodules", "--quiet"]);
+    let pushed = wired(&["push", "--quiet"]);
+    assert_eq!(pushed[6..], ["push", "--recurse-submodules=no", "--quiet"]);
+    let listed = wired(&["ls-remote", "--get-url"]);
+    assert_eq!(listed[6..], ["ls-remote", "--get-url"]);
 }
 
 #[test]
@@ -159,10 +182,17 @@ fn a_push_to_an_https_remote_is_wired() {
         .expect("wire");
     let args = texts(&call.args);
     assert_eq!(
-        args[..4],
-        ["-c", "credential.helper=", "-c", "core.askPass="]
+        args[..6],
+        [
+            "-c",
+            "credential.helper=",
+            "-c",
+            "core.askPass=",
+            "-c",
+            "http.followRedirects=false"
+        ]
     );
-    assert_eq!(args[4..], ["push", "--quiet"]);
+    assert_eq!(args[6..], ["push", "--recurse-submodules=no", "--quiet"]);
     assert!(args.iter().all(|arg| !arg.contains(TOKEN)), "{args:?}");
     assert_eq!(env_of(&call, ASKPASS_PASSWORD_ENV), Some(OsStr::new(TOKEN)));
 }

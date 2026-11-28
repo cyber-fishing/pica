@@ -36,28 +36,38 @@ fn secret_from(value: Option<String>) -> Option<SecretString> {
         .map(SecretString::from)
 }
 
-/// The variable whose value answers `prompt`: a `Username` prompt takes the
-/// username, a `Password` prompt the password, and any other prompt nothing.
-fn variable_for(prompt: &OsStr) -> Option<&'static str> {
+/// The variable that answers `prompt`, and the URL the prompt names. Git asks
+/// `Username for '<url>': ` or `Password for '<url>': `: a `Username` prompt
+/// takes the username and a `Password` prompt the password. Any other prompt,
+/// or one that names no URL, has no answer.
+fn parse_prompt(prompt: &OsStr) -> Option<(&'static str, &str)> {
     let prompt = prompt.to_str()?;
-    if prompt.starts_with("Username") {
-        Some(ASKPASS_USERNAME_ENV)
-    } else if prompt.starts_with("Password") {
-        Some(ASKPASS_PASSWORD_ENV)
-    } else {
-        None
-    }
+    let (kind, rest) = prompt.split_once(" for '")?;
+    let variable = match kind {
+        "Username" => ASKPASS_USERNAME_ENV,
+        "Password" => ASKPASS_PASSWORD_ENV,
+        _ => return None,
+    };
+    let (url, _) = rest.split_once('\'')?;
+    Some((variable, url))
 }
 
 /// Writes the answer to `prompt` to `out`, as one line, with the values that
-/// `lookup` reads. Returns `false`, and may have written nothing, when there
-/// is no answer to give.
+/// `lookup` reads. A prompt is answered only for github.com over HTTPS, the one
+/// host the token may reach. Returns `false`, and may have written nothing,
+/// when there is no answer to give.
 fn answer(
     prompt: &OsStr,
     lookup: impl Fn(&str) -> Option<SecretString>,
     out: &mut dyn Write,
 ) -> bool {
-    let Some(secret) = variable_for(prompt).and_then(lookup) else {
+    let Some((variable, url)) = parse_prompt(prompt) else {
+        return false;
+    };
+    if !pica_git::is_github_prompt_url(url) {
+        return false;
+    }
+    let Some(secret) = lookup(variable) else {
         return false;
     };
     // The one place the credential leaves the process: git reads it from standard output.
@@ -126,9 +136,89 @@ mod tests {
 
     #[test]
     fn a_cjk_and_spaced_username_is_written_as_utf8() {
-        let (ok, out) = answered("Username: ", vec![(ASKPASS_USERNAME_ENV, "用户 笔记🙂")]);
+        let (ok, out) = answered(
+            "Username for 'https://github.com': ",
+            vec![(ASKPASS_USERNAME_ENV, "用户 笔记🙂")],
+        );
         assert!(ok);
         assert_eq!(out, "用户 笔记🙂\n");
+    }
+
+    #[test]
+    fn the_scheme_and_host_of_a_github_prompt_are_matched_in_any_case() {
+        let (ok, out) = answered(
+            "Username for 'HTTPS://GitHub.com': ",
+            vec![(ASKPASS_USERNAME_ENV, "x-access-token")],
+        );
+        assert!(ok);
+        assert_eq!(out, "x-access-token\n");
+    }
+
+    #[test]
+    fn the_username_git_wrote_into_a_password_prompt_is_not_part_of_the_host() {
+        let (ok, out) = answered(
+            "Password for 'https://用户 笔记🙂@github.com': ",
+            vec![(ASKPASS_PASSWORD_ENV, "ghp_example")],
+        );
+        assert!(ok);
+        assert_eq!(out, "ghp_example\n");
+    }
+
+    #[test]
+    fn a_password_prompt_for_another_host_gets_nothing() {
+        for prompt in [
+            "Password for 'https://evil.example': ",
+            "Password for 'https://github.com.evil.example': ",
+            "Password for 'https://github.com@evil.example': ",
+            "Password for 'https://a@github.com@evil.example': ",
+            "Password for 'https://github.com:8443': ",
+            "Password for 'http://github.com': ",
+        ] {
+            let (ok, out) = answered(
+                prompt,
+                vec![
+                    (ASKPASS_USERNAME_ENV, "x-access-token"),
+                    (ASKPASS_PASSWORD_ENV, "ghp_example"),
+                ],
+            );
+            assert!(!ok, "{prompt}");
+            assert!(out.is_empty(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_username_prompt_for_another_host_gets_nothing() {
+        let (ok, out) = answered(
+            "Username for 'https://evil.example': ",
+            vec![(ASKPASS_USERNAME_ENV, "x-access-token")],
+        );
+        assert!(!ok);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_that_names_no_url_gets_nothing_even_with_the_secret_set() {
+        for prompt in ["Password: ", "Username: ", "密码 笔记🙂: "] {
+            let (ok, out) = answered(
+                prompt,
+                vec![
+                    (ASKPASS_USERNAME_ENV, "x-access-token"),
+                    (ASKPASS_PASSWORD_ENV, "ghp_example"),
+                ],
+            );
+            assert!(!ok, "{prompt}");
+            assert!(out.is_empty(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_about_a_key_that_names_github_gets_nothing() {
+        let (ok, out) = answered(
+            "Enter passphrase for key 'https://github.com': ",
+            vec![(ASKPASS_PASSWORD_ENV, "ghp_example")],
+        );
+        assert!(!ok);
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -164,7 +254,7 @@ mod tests {
     #[test]
     fn a_failed_write_is_not_reported_as_an_answer() {
         let ok = answer(
-            OsStr::new("Username: "),
+            OsStr::new("Username for 'https://github.com': "),
             lookup(vec![(ASKPASS_USERNAME_ENV, "u")]),
             &mut Closed,
         );
@@ -175,7 +265,11 @@ mod tests {
     #[test]
     fn a_prompt_that_is_not_text_is_not_answered() {
         use std::os::unix::ffi::OsStrExt;
-        let prompt = OsStr::from_bytes(b"Username\xff");
-        assert_eq!(variable_for(prompt), None);
+        let prompt = OsStr::from_bytes(b"Username for '\xff'");
+        assert_eq!(parse_prompt(prompt), None);
+        let mut out = Vec::new();
+        let ok = answer(prompt, lookup(vec![(ASKPASS_USERNAME_ENV, "u")]), &mut out);
+        assert!(!ok);
+        assert!(out.is_empty());
     }
 }

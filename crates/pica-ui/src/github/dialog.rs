@@ -1,6 +1,7 @@
 //! The sign-in dialog: a view of the account state. It shows the code and the
 //! wait while the user authorises Pica, then the failure and what to do next.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -9,7 +10,7 @@ use gpui::{
 };
 
 use super::state::{AccountPhase, AccountState};
-use super::{AccountError, SignInCode, flow, links, text};
+use super::{AccountError, AccountService, SignInCode, flow, links, text};
 use crate::components::{self, Button, Icon};
 use crate::i18n;
 use crate::theme::{ShellTheme, Theme};
@@ -20,14 +21,19 @@ const CODE_SIZE: f32 = 22.0;
 /// The dialog's body. It re-renders whenever the account state does.
 pub(super) struct SignInView {
     state: Entity<AccountState>,
-    persistent: bool,
+    service: Arc<dyn AccountService>,
 }
 
 impl SignInView {
-    /// A view of `state`; `persistent` says whether a sign-in survives a restart.
-    fn new(state: Entity<AccountState>, persistent: bool, cx: &mut Context<Self>) -> Self {
+    /// A view of `state`. It reads from `service` whether a sign-in survives a
+    /// restart, when it draws.
+    fn new(
+        state: Entity<AccountState>,
+        service: Arc<dyn AccountService>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        Self { state, persistent }
+        Self { state, service }
     }
 }
 
@@ -37,9 +43,9 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut App,
     state: &Entity<AccountState>,
-    persistent: bool,
+    service: Arc<dyn AccountService>,
 ) {
-    let view = cx.new(|cx| SignInView::new(state.clone(), persistent, cx));
+    let view = cx.new(|cx| SignInView::new(state.clone(), service, cx));
     components::open_content_dialog(
         window,
         cx,
@@ -54,13 +60,15 @@ impl Render for SignInView {
         let look = Look::new(cx);
         let phase = self.state.read(cx).phase().clone();
         let time_left = phase.time_left().unwrap_or_default();
-        let persistent = self.persistent;
+        // Only a store known to keep nothing earns the reminder: until the store
+        // is open, nothing is known about the sign-in.
+        let memory_only = self.service.persistent() == Some(false);
         match phase {
             AccountPhase::RequestingCode => requesting(&look),
             AccountPhase::WaitingForUser { code, .. } => {
-                waiting(&look, &code, time_left, persistent)
+                waiting(&look, &code, time_left, memory_only)
             }
-            AccountPhase::Failed(error) => failed(&look, &error, persistent),
+            AccountPhase::Failed(error) => failed(&look, &error, memory_only),
             AccountPhase::SignedOut | AccountPhase::SignedIn(_) | AccountPhase::Unreadable => {
                 div().into_any_element()
             }
@@ -96,7 +104,7 @@ fn requesting(look: &Look) -> AnyElement {
 }
 
 /// The body while the user has to enter the code on GitHub.
-fn waiting(look: &Look, code: &SignInCode, time_left: Duration, persistent: bool) -> AnyElement {
+fn waiting(look: &Look, code: &SignInCode, time_left: Duration, memory_only: bool) -> AnyElement {
     let mut body = column(look)
         .child(muted_line(look, i18n::tr("github.enter_code")))
         .child(code_box(look, code.user_code.clone()))
@@ -107,7 +115,7 @@ fn waiting(look: &Look, code: &SignInCode, time_left: Duration, persistent: bool
         )
         .child(muted_line(look, i18n::tr("github.waiting")))
         .child(muted_line(look, text::expires_in(time_left)));
-    if !persistent {
+    if memory_only {
         body = body.child(note(look));
     }
     body.child(footer(look, vec![cancel_button().into_any_element()]))
@@ -115,14 +123,14 @@ fn waiting(look: &Look, code: &SignInCode, time_left: Duration, persistent: bool
 }
 
 /// The body after a failed sign-in: what went wrong, and what to do next.
-fn failed(look: &Look, error: &AccountError, persistent: bool) -> AnyElement {
+fn failed(look: &Look, error: &AccountError, memory_only: bool) -> AnyElement {
     let message = div()
         .debug_selector(|| "github-error".to_owned())
         .text_size(px(look.shell.ui_font_size))
         .text_color(look.shell.danger)
         .child(text::explain(error));
     let mut body = column(look).child(message);
-    if !persistent {
+    if memory_only {
         body = body.child(note(look));
     }
     body.child(footer(

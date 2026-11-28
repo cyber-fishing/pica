@@ -11,13 +11,13 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use pica_github::{Client, DeviceCode, Endpoints, GitHubError, Session, TokenStore, default_store};
 
 use super::askpass::askpass_program;
 use super::lock_or_recover;
-use super::service::{AccountError, AccountInfo, AccountService, SignInCode};
+use super::service::{AccountError, AccountInfo, AccountService, SavedSignIn, SignInCode};
 use super::session_slot::{SessionSlot, StoreOpener};
 use errors::{map_error, no_code, session_failed};
 
@@ -105,27 +105,28 @@ impl AccountService for LiveGitHub {
         Ok(shown)
     }
 
-    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<AccountInfo, AccountError> {
+    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<SavedSignIn, AccountError> {
         let code = lock_or_recover(&self.pending).take().ok_or_else(no_code)?;
         let session = self
             .client
             .poll_device_flow(&code, &cancel)
             .map_err(map_error)?;
-        // A cancel that landed while GitHub's last answer was on its way means
-        // the user no longer wants this sign-in: nothing is kept.
-        if cancel.load(Ordering::SeqCst) {
-            return Err(AccountError::Cancelled);
-        }
         let info = account_info(&session);
-        self.slot.sign_in(session).map_err(map_error)?;
-        Ok(info)
+        // The slot checks the cancel flag before it saves: a cancel that landed
+        // while GitHub's last answer was on its way means nothing is kept.
+        let generation = self.slot.sign_in(session, &cancel).map_err(map_error)?;
+        Ok(SavedSignIn { info, generation })
+    }
+
+    fn undo_sign_in(&self, saved: &SavedSignIn) -> Result<(), AccountError> {
+        self.slot.undo_sign_in(saved.generation).map_err(map_error)
     }
 
     fn sign_out(&self) -> Result<(), AccountError> {
         self.slot.sign_out().map_err(map_error)
     }
 
-    fn persistent(&self) -> bool {
+    fn persistent(&self) -> Option<bool> {
         self.slot.persistent()
     }
 

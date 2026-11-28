@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui::{AnyWindowHandle, App, AppContext as _, Entity, Window};
 
 use super::state::{AccountPhase, AccountState, Attempt};
-use super::{Account, AccountError, AccountInfo, AccountService, Resume, SignInCode, dialog, text};
+use super::{Account, AccountError, AccountService, Resume, SavedSignIn, SignInCode, dialog, text};
 use crate::components::{self, ToastKind};
 use crate::i18n;
 
@@ -52,7 +52,7 @@ pub(super) fn begin_sign_in(window: &mut Window, cx: &mut App, resume: Option<Re
         return;
     }
     *account.resume.borrow_mut() = resume;
-    dialog::open(window, cx, &account.state, account.service.persistent());
+    dialog::open(window, cx, &account.state, Arc::clone(&account.service));
     start_attempt(window, cx, &account);
 }
 
@@ -112,19 +112,19 @@ fn await_authorisation(journey: Journey, attempt: Attempt, cx: &mut App) {
 fn on_authorised(
     journey: Journey,
     attempt: Attempt,
-    outcome: Result<AccountInfo, AccountError>,
+    outcome: Result<SavedSignIn, AccountError>,
     cx: &mut App,
 ) {
     match outcome {
-        Ok(info) => {
-            let message = text::signed_in_toast(&info.login);
-            let signed_in = journey
-                .state
-                .update(cx, |state, cx| state.finish_attempt(attempt.id(), info, cx));
+        Ok(saved) => {
+            let message = text::signed_in_toast(&saved.info.login);
+            let signed_in = journey.state.update(cx, |state, cx| {
+                state.finish_attempt(attempt.id(), saved.info.clone(), cx)
+            });
             if !signed_in {
                 // The user moved on while this sign-in finished: the session it
-                // made is not wanted, so it is signed out again.
-                sign_out_in_background(Arc::clone(&journey.service), cx);
+                // made is not wanted, so it is taken back.
+                undo_in_background(Arc::clone(&journey.service), saved, cx);
                 return;
             }
             let resume = journey.resume.borrow_mut().take();
@@ -147,10 +147,11 @@ fn on_authorised(
     }
 }
 
-/// Signs the account out on the background executor, without a toast: the
-/// result of a sign-in nobody is waiting for any more.
-fn sign_out_in_background(service: Arc<dyn AccountService>, cx: &mut App) {
-    cx.background_spawn(async move { service.sign_out() })
+/// Takes back the sign-in `saved` on the background executor, without a toast:
+/// the result of a sign-in nobody is waiting for any more. A newer sign-in is
+/// left alone.
+fn undo_in_background(service: Arc<dyn AccountService>, saved: SavedSignIn, cx: &mut App) {
+    cx.background_spawn(async move { service.undo_sign_in(&saved) })
         .detach();
 }
 

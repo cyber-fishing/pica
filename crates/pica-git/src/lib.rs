@@ -28,7 +28,9 @@ mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-pub use auth::{ASKPASS_MODE_ENV, ASKPASS_PASSWORD_ENV, ASKPASS_USERNAME_ENV, HttpsAuth};
+pub use auth::{
+    ASKPASS_MODE_ENV, ASKPASS_PASSWORD_ENV, ASKPASS_USERNAME_ENV, HttpsAuth, is_github_prompt_url,
+};
 pub use cancel::CancelToken;
 pub use diff::{DIFF_LIMIT, DiffLine, DiffSide, DiffText};
 pub use env::GitEnv;

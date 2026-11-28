@@ -79,8 +79,8 @@ Pica 要让用户不离开应用就能用 GitHub 账号：新建远端仓库、�
 本 ADR 固定设计，实现在 H2。只有调用方提供了 GitHub 令牌、且远端为 `https://` 地址时才启用。
 
 - 子进程环境：`GIT_ASKPASS=<pica CLI 路径>`（不带参数的单一可执行路径）、`PICA_GIT_ASKPASS=1`、`PICA_GIT_ASKPASS_USERNAME=x-access-token`、`PICA_GIT_ASKPASS_PASSWORD=<令牌>`、`GIT_TERMINAL_PROMPT=0`。
-- 参数：`-c credential.helper=`（清空凭据助手，什么都不会被保存）与 `-c core.askPass=`（仓库本地的 askpass 不能覆盖它）。
-- CLI 启动时若 `PICA_GIT_ASKPASS=1`，回答 `Username` 提示时输出用户名变量，回答 `Password` 时输出密码变量，其他提示退出码 1 且不输出任何内容。不记录日志。
+- 参数：`-c credential.helper=`（清空凭据助手，什么都不会被保存）、`-c core.askPass=`（仓库本地的 askpass 不能覆盖它）与 `-c http.followRedirects=false`（令牌不会随重定向发往别的主机）。`fetch`、`pull` 另加 `--no-recurse-submodules`，`push` 另加 `--recurse-submodules=no`：子模块是主机检查没有看过的另一个地址，带令牌的子进程不递归处理它。
+- CLI 启动时若 `PICA_GIT_ASKPASS=1`，只回答提示中的 URL 是 `https://github.com` 的提示（主机按 `github.com` 完全匹配，端口只能省略或为 443，URL 中至多有一个可选的 `user@`，git 会把用户名写进密码提示）：`Username for '<url>'` 输出用户名变量，`Password for '<url>'` 输出密码变量。其他主机、不带 URL 的提示或其他类型的提示，退出码 1 且不输出任何内容。不记录日志。
 - 只有 git 实际联系的地址是 `github.com` 的 HTTPS 地址时才会附带令牌：协议不区分大小写，主机必须与 `github.com` 完全相等，端口只能省略或为 443，不能有用户信息（`user@`）。`insteadOf` 改写之后的地址才是判断依据，所以仓库里的 `url.<base>.insteadOf` 把 GitHub 指向别处时，令牌不会发出；推送还检查 `pushInsteadOf`，只要存在任何此类规则，直接推送就不附带令牌。
 - 密码只存在于这一次 git 子进程的环境变量里。hooks 由 `core.hooksPath=/dev/null` 关闭，因此没有任何 hook 能继承这个环境。
 - SSH 远端，以及用户自己的凭据助手，保持原样。

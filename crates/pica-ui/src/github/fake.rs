@@ -11,7 +11,7 @@ use secrecy::SecretString;
 
 use super::{
     AccountError, AccountInfo, AccountService, CreatedRepository, DocsRepository, NewRepository,
-    RepositoryService, SignInCode,
+    RepositoryService, SavedSignIn, SignInCode,
 };
 
 /// The token the fake's git credentials carry. Tests check it never shows.
@@ -26,7 +26,8 @@ type Queue<T> = Mutex<VecDeque<Result<T, AccountError>>>;
 #[derive(Default)]
 pub struct FakeAccountService {
     current: Option<AccountInfo>,
-    memory_only: bool,
+    /// Whether the store keeps a sign-in: `None` until the store is open.
+    persistence: Mutex<Option<bool>>,
     starts: Queue<SignInCode>,
     finishes: Queue<AccountInfo>,
     sign_outs: Queue<()>,
@@ -36,6 +37,7 @@ pub struct FakeAccountService {
     start_calls: AtomicUsize,
     finish_calls: AtomicUsize,
     sign_out_calls: AtomicUsize,
+    undo_calls: AtomicUsize,
     last_cancel: Mutex<Option<Arc<AtomicBool>>>,
     askpass: Option<PathBuf>,
     creates: Queue<CreatedRepository>,
@@ -50,7 +52,10 @@ impl FakeAccountService {
     /// A backend with nobody signed in, whose sign-in survives restarts.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            persistence: Mutex::new(Some(true)),
+            ..Self::default()
+        }
     }
 
     /// Starts the fake signed in as `info`.
@@ -64,8 +69,22 @@ impl FakeAccountService {
     /// ends with the app.
     #[must_use]
     pub fn memory_only(mut self) -> Self {
-        self.memory_only = true;
+        self.persistence = Mutex::new(Some(false));
         self
+    }
+
+    /// Starts the fake's credential store unopened, so that it cannot yet say
+    /// whether the sign-in survives a restart. [`FakeAccountService::open_store`]
+    /// opens it.
+    #[must_use]
+    pub fn unopened_store(mut self) -> Self {
+        self.persistence = Mutex::new(None);
+        self
+    }
+
+    /// Opens the fake's store, which then keeps the sign-in or not.
+    pub fn open_store(&self, persistent: bool) {
+        *super::lock_or_recover(&self.persistence) = Some(persistent);
     }
 
     /// Names the askpass helper, so that `git_auth` hands credentials out while
@@ -158,6 +177,12 @@ impl FakeAccountService {
         self.sign_out_calls.load(Ordering::SeqCst)
     }
 
+    /// How many times `undo_sign_in` was called.
+    #[must_use]
+    pub fn undo_calls(&self) -> usize {
+        self.undo_calls.load(Ordering::SeqCst)
+    }
+
     /// The value, read now, of the cancel flag the last `finish_sign_in`
     /// received; `None` when no `finish_sign_in` has run.
     #[must_use]
@@ -185,10 +210,19 @@ impl AccountService for FakeAccountService {
         next(&self.starts, "start_sign_in")
     }
 
-    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<AccountInfo, AccountError> {
+    fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<SavedSignIn, AccountError> {
         self.finish_calls.fetch_add(1, Ordering::SeqCst);
         *super::lock_or_recover(&self.last_cancel) = Some(cancel);
-        next(&self.finishes, "finish_sign_in")
+        // The fake keeps no sign-in numbers: every sign-in it saves is number 0.
+        next(&self.finishes, "finish_sign_in").map(|info| SavedSignIn {
+            info,
+            generation: 0,
+        })
+    }
+
+    fn undo_sign_in(&self, _saved: &SavedSignIn) -> Result<(), AccountError> {
+        self.undo_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 
     fn sign_out(&self) -> Result<(), AccountError> {
@@ -196,8 +230,8 @@ impl AccountService for FakeAccountService {
         next(&self.sign_outs, "sign_out")
     }
 
-    fn persistent(&self) -> bool {
-        !self.memory_only
+    fn persistent(&self) -> Option<bool> {
+        *super::lock_or_recover(&self.persistence)
     }
 
     fn take_persist_warning(&self) -> bool {
