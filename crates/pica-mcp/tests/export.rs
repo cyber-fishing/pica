@@ -148,7 +148,10 @@ const EXISTING_DOCX: &[u8] = b"PK\x03\x04\x00\xffknown binary bytes\x00\x80";
 const EXISTING_MARKDOWN: &[u8] = b"# Existing Markdown\n";
 
 fn fingerprint(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn assert_lowercase_sha256(value: &str) {
