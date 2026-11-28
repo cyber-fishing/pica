@@ -9,12 +9,23 @@ use pica_buffer::Revision;
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use crate::components::Icon;
+use crate::editor::InsertImage;
 use crate::export::Unavailable;
 use crate::i18n;
-use crate::keymap::{ExportDocument, ShortcutPlatform};
+use crate::keymap::{
+    ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
+};
 
 /// Stable identifier of the local-document export command.
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
+/// Stable identifier of the media-import command.
+pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
+/// Stable identifier of the settings command.
+pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
+/// Stable identifier of the Live/Source projection command.
+pub const TOGGLE_PROJECTION_ID: &str = "editor.toggle_projection";
+/// Stable identifier of the command palette itself.
+pub const SHOW_COMMAND_PALETTE_ID: &str = "workbench.show_command_palette";
 
 type ActionFactory = fn() -> Box<dyn Action>;
 type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
@@ -42,6 +53,8 @@ impl DefaultBinding {
 /// The document kind a command can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentKind {
+    /// No particular document; the command also works without a workspace.
+    Any,
     /// A workspace Markdown resource.
     Markdown,
 }
@@ -49,6 +62,8 @@ pub enum DocumentKind {
 /// When a command freezes the revision it operates on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RevisionPolicy {
+    /// The command does not consume a revision snapshot.
+    NotCaptured,
     /// Opening or focusing the command UI does not capture text; starting the
     /// background operation captures the then-current document revision.
     BackgroundStart,
@@ -132,6 +147,26 @@ impl ActionTarget {
         }
     }
 
+    /// Whether two resolutions name the same resource, ignoring revisions.
+    /// Command execution uses this to reject a target switched while its
+    /// palette was open, then resolves the current revision afresh.
+    #[must_use]
+    pub fn same_resource(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::OpenMarkdown { document: left, .. },
+                Self::OpenMarkdown {
+                    document: right, ..
+                },
+            ) => left == right,
+            (Self::WorkspaceMarkdown(left), Self::WorkspaceMarkdown(right)) => left == right,
+            (Self::Pdf, Self::Pdf)
+            | (Self::Settings, Self::Settings)
+            | (Self::NoDocument, Self::NoDocument) => true,
+            _ => false,
+        }
+    }
+
     fn is_markdown(&self) -> bool {
         matches!(self, Self::OpenMarkdown { .. } | Self::WorkspaceMarkdown(_))
     }
@@ -156,6 +191,8 @@ pub struct ActionDescriptor {
     default_binding: Option<DefaultBinding>,
     target: TargetRequirement,
     unavailable: UnavailablePolicy,
+    /// Target-explanation override for disabled non-export commands.
+    unavailable_key: Option<&'static str>,
     menu: bool,
     command_palette: bool,
     rebindable: bool,
@@ -214,6 +251,14 @@ impl ActionDescriptor {
             ActionSurface::CommandPalette => self.command_palette,
             ActionSurface::Toolbar | ActionSurface::ContextMenu => true,
         }
+    }
+
+    /// The current default chord in a compact, human-readable form. User
+    /// remapping is deliberately outside this issue (#139).
+    #[must_use]
+    pub fn shortcut(&self, platform: ShortcutPlatform) -> Option<String> {
+        self.default_binding
+            .map(|binding| shortcut_label(binding.chord(platform)))
     }
 
     fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
@@ -283,6 +328,22 @@ impl ResolvedAction<'_> {
         self.descriptor.icon()
     }
 
+    /// The shortcut currently presented by the command palette.
+    #[must_use]
+    pub fn shortcut(&self) -> Option<String> {
+        self.descriptor.shortcut(crate::keymap::CURRENT_PLATFORM)
+    }
+
+    /// Why this row is unavailable, in the current interface language.
+    #[must_use]
+    pub fn unavailable_message(&self) -> Option<SharedString> {
+        let reason = self.unavailable?;
+        Some(match self.descriptor.unavailable_key {
+            Some(key) => i18n::tr(key),
+            None => crate::export::unavailable_message(reason),
+        })
+    }
+
     /// Builds a native menu item with the resolved title and enabled state.
     #[must_use]
     pub fn menu_item(&self) -> Option<MenuItem> {
@@ -342,9 +403,14 @@ impl ActionRegistry {
             return None;
         }
         let available = match descriptor.target.document {
+            DocumentKind::Any => true,
             DocumentKind::Markdown => target.is_markdown(),
         };
-        let unavailable = target.unavailable();
+        let unavailable = if available {
+            None
+        } else {
+            target.unavailable()
+        };
         Some(ResolvedAction {
             descriptor,
             target: target.clone(),
@@ -472,6 +538,48 @@ fn export_binding(chord: &'static str, context: Option<&'static str>) -> KeyBind
     KeyBinding::new(chord, ExportDocument, context)
 }
 
+fn insert_media_action() -> Box<dyn Action> {
+    Box::new(InsertImage)
+}
+
+fn insert_media_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, InsertImage, context)
+}
+
+fn open_settings_action() -> Box<dyn Action> {
+    Box::new(OpenSettings)
+}
+
+fn open_settings_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, OpenSettings, context)
+}
+
+fn toggle_projection_action() -> Box<dyn Action> {
+    Box::new(ToggleProjection)
+}
+
+fn toggle_projection_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, ToggleProjection, context)
+}
+
+fn show_command_palette_action() -> Box<dyn Action> {
+    Box::new(ShowCommandPalette)
+}
+
+fn show_command_palette_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, ShowCommandPalette, context)
+}
+
+const NO_REVISION: RevisionPolicy = RevisionPolicy::NotCaptured;
+const ANY_TARGET: TargetRequirement = TargetRequirement {
+    document: DocumentKind::Any,
+    revision: NO_REVISION,
+};
+const MARKDOWN_TARGET: TargetRequirement = TargetRequirement {
+    document: DocumentKind::Markdown,
+    revision: NO_REVISION,
+};
+
 const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
     id: EXPORT_DOCUMENT_ID,
     title_key: "menu.export",
@@ -487,6 +595,7 @@ const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
         revision: RevisionPolicy::BackgroundStart,
     },
     unavailable: UnavailablePolicy::Explain,
+    unavailable_key: None,
     menu: true,
     command_palette: true,
     rebindable: true,
@@ -494,13 +603,114 @@ const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
     binding: Some(export_binding),
 };
 
-static ACTIONS: [ActionDescriptor; 1] = [EXPORT_DOCUMENT];
+const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
+    id: INSERT_MEDIA_ID,
+    title_key: "menu.insert_image",
+    accessibility_key: "menu.insert_image",
+    icon: Icon::Plus,
+    default_binding: Some(DefaultBinding {
+        mac: "cmd-shift-i",
+        other: "ctrl-shift-i",
+        context: Some(crate::editor::KEY_CONTEXT),
+    }),
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: insert_media_action,
+    binding: Some(insert_media_binding),
+};
+
+const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
+    id: OPEN_SETTINGS_ID,
+    title_key: "menu.settings",
+    accessibility_key: "menu.settings",
+    icon: Icon::Settings,
+    default_binding: Some(DefaultBinding {
+        mac: "cmd-,",
+        other: "ctrl-,",
+        context: None,
+    }),
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: open_settings_action,
+    binding: Some(open_settings_binding),
+};
+
+const TOGGLE_PROJECTION: ActionDescriptor = ActionDescriptor {
+    id: TOGGLE_PROJECTION_ID,
+    title_key: "menu.toggle_projection",
+    accessibility_key: "menu.toggle_projection",
+    icon: Icon::FileText,
+    default_binding: Some(DefaultBinding {
+        mac: "cmd-/",
+        other: "ctrl-/",
+        context: None,
+    }),
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: toggle_projection_action,
+    binding: Some(toggle_projection_binding),
+};
+
+const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
+    id: SHOW_COMMAND_PALETTE_ID,
+    title_key: "command_palette.title",
+    accessibility_key: "command_palette.title",
+    icon: Icon::Search,
+    default_binding: Some(DefaultBinding {
+        mac: "cmd-shift-p",
+        other: "ctrl-shift-p",
+        context: None,
+    }),
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: true,
+    command_palette: false,
+    rebindable: true,
+    action: show_command_palette_action,
+    binding: Some(show_command_palette_binding),
+};
+
+static ACTIONS: [ActionDescriptor; 5] = [
+    EXPORT_DOCUMENT,
+    INSERT_MEDIA,
+    OPEN_SETTINGS,
+    TOGGLE_PROJECTION,
+    SHOW_COMMAND_PALETTE,
+];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 
 /// The process-wide closed product registry.
 #[must_use]
 pub fn registry() -> &'static ActionRegistry {
     &REGISTRY
+}
+
+fn shortcut_label(chord: &str) -> String {
+    chord
+        .split('-')
+        .map(|part| match part {
+            "cmd" => "Cmd".to_owned(),
+            "ctrl" => "Ctrl".to_owned(),
+            "shift" => "Shift".to_owned(),
+            "alt" => "Alt".to_owned(),
+            key if key.chars().count() == 1 => key.to_uppercase(),
+            key => key.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 #[cfg(test)]
@@ -614,9 +824,12 @@ mod tests {
         let toolbar = registry()
             .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Toolbar, &target)
             .expect("toolbar export");
-        let palette = registry().visible_actions(ActionSurface::CommandPalette, &target);
-        assert_eq!(palette.len(), 1);
-        let palette = &palette[0];
+        let palette_actions = registry().visible_actions(ActionSurface::CommandPalette, &target);
+        assert_eq!(palette_actions.len(), 4);
+        let palette = palette_actions
+            .iter()
+            .find(|action| action.descriptor().id() == EXPORT_DOCUMENT_ID)
+            .expect("export in palette");
         for action in [&menu, &toolbar, palette] {
             assert_eq!(action.title(), "Export…");
             assert_eq!(action.accessibility_name(), "Export current document");
@@ -644,9 +857,70 @@ mod tests {
         }
         for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
             let bindings = registry().key_bindings(platform);
-            assert_eq!(bindings.len(), 1);
-            assert_eq!(bindings[0].action().name(), ExportDocument.name());
+            assert_eq!(bindings.len(), 5);
+            assert!(
+                bindings
+                    .iter()
+                    .any(|binding| binding.action().name() == ExportDocument.name())
+            );
         }
+    }
+
+    #[test]
+    fn palette_commands_share_registry_metadata_and_current_context_state() {
+        let actions =
+            registry().visible_actions(ActionSurface::CommandPalette, &ActionTarget::NoDocument);
+        let ids: Vec<_> = actions
+            .iter()
+            .map(|action| action.descriptor().id())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                EXPORT_DOCUMENT_ID,
+                INSERT_MEDIA_ID,
+                OPEN_SETTINGS_ID,
+                TOGGLE_PROJECTION_ID,
+            ]
+        );
+        let settings = registry()
+            .resolve(
+                OPEN_SETTINGS_ID,
+                ActionSurface::CommandPalette,
+                &ActionTarget::NoDocument,
+            )
+            .expect("settings without a document");
+        assert!(settings.enabled());
+        assert_eq!(settings.unavailable(), None);
+        assert_eq!(settings.unavailable_message(), None);
+        let settings_tab = registry()
+            .resolve(
+                OPEN_SETTINGS_ID,
+                ActionSurface::CommandPalette,
+                &ActionTarget::Settings,
+            )
+            .expect("settings command on the settings tab");
+        assert!(settings_tab.enabled());
+        assert_eq!(settings_tab.unavailable(), None);
+        assert_eq!(settings_tab.unavailable_message(), None);
+        let expected = if cfg!(target_os = "macos") {
+            "Cmd+,"
+        } else {
+            "Ctrl+,"
+        };
+        assert_eq!(settings.shortcut().as_deref(), Some(expected));
+        for id in [INSERT_MEDIA_ID, TOGGLE_PROJECTION_ID] {
+            let action = registry()
+                .resolve(id, ActionSurface::CommandPalette, &ActionTarget::Pdf)
+                .expect("markdown command");
+            assert!(!action.enabled());
+            assert_eq!(
+                action.unavailable_message().as_deref(),
+                Some("Open a Markdown editor to use this command.")
+            );
+        }
+        assert!(!ActionTarget::Pdf.same_resource(&ActionTarget::NoDocument));
+        assert!(ActionTarget::Pdf.same_resource(&ActionTarget::Pdf));
     }
 
     #[test]

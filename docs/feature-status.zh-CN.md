@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-28，本轮合并（feat/window-menu-insert-media）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-28，本轮合并（feat/command-palette）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -21,6 +21,7 @@
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |
 | 快速打开（cmd-p）、Activity bar 入口、标签页数字键切换 | 已实装 | `01c8bc8`、#136；Quick Open 也可从 Activity footer 打开 |
+| 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户改键仍属 #139 |
 | 前进/后退历史、重新打开已关闭标签、文件树跟随当前文件 | 已实装 | `cb40a2b` |
 | 完整菜单栏、编辑器缩放、最近文件 | 已实装 | `8228f85`、#125；macOS 使用原生应用菜单，Linux / Windows 在每个 `WindowRoot` 内渲染同一 GPUI 菜单数据，无需系统全局菜单即可发现 Export、Insert Media、Recents 等命令。Recents 与语言切换同步刷新窗口菜单，空 Recents 的 Clear 项禁用；菜单支持键盘导航并在关闭后恢复原焦点，中英文与深浅色真实渲染覆盖展开和 disabled 状态 |
 | 文件树拖放、键盘导航与 Finder 文件导入（拖入编辑器为插入链接 / 导入图片） | 已实装 | `b4f70fe`、`62c499e` |
@@ -40,7 +41,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | 本地图片显示（有界解码、按文件版本缓存） | 已实装 | |
-| 粘贴 / 拖入 / 选择图片、音频、视频并落盘到媒体资源目录、插入相对引用 | 已实装（工作区范围） | #102；目录由设置页 Files 的“媒体资源目录”决定（键仍为 `files.asset_directory`）。按内容探测（`pica-media`）分类；音视频流式哈希与复制，上限图片 64 MiB / 音频 512 MiB / 视频 4 GiB；后台执行、大文件显示进度、关闭标签即取消，失败或取消不留半截文件；同字节去重。资源重命名更新引用、缺失/类型不符走 VMD203（#88 的引用更新部分）。插入位置由会话内跟踪的选区（`DocumentSession::track`）在导入期间随编辑、撤销、重做移动；输入法组合期间延后插入；整篇文本被替换时拒绝并提示（资源已保存）。大文件导入有“取消”按钮；取消时已保存完成的文件仍会插入其引用。异常退出遗留的 `.pica-import-*.tmp` / `.pica-export-*` 暂存会在下次导入/导出时清理；#125 增加 `Cmd/Ctrl+Shift+I` 编辑器快捷键，与 Edit → Insert Image or Media 使用同一 action，IME composition 期间不打开选择器 |
+| 粘贴 / 拖入 / 选择图片、音频、视频并落盘到媒体资源目录、插入相对引用 | 已实装（工作区范围） | #102；目录由设置页 Files 的“媒体资源目录”决定（键仍为 `files.asset_directory`）。按内容探测（`pica-media`）分类；音视频流式哈希与复制，上限图片 64 MiB / 音频 512 MiB / 视频 4 GiB；后台执行、大文件显示进度、关闭标签即取消，失败或取消不留半截文件；同字节去重。资源重命名更新引用、缺失/类型不符走 VMD203（#88 的引用更新部分）。插入位置由会话内跟踪的选区（`DocumentSession::track`）在导入期间随编辑、撤销、重做移动；输入法组合期间延后插入；整篇文本被替换时拒绝并提示（资源已保存）。大文件导入有“取消”按钮；取消时已保存完成的文件仍会插入其引用。异常退出遗留的 `.pica-import-*.tmp` / `.pica-export-*` 暂存会在下次导入/导出时清理；#125 增加 `Cmd/Ctrl+Shift+I` 编辑器快捷键，与 Edit → Insert Image or Media 使用同一 action，IME composition 期间不打开选择器；#138 命令面板复用同一注册 action 并有真实 picker/导入回归 |
 | 复制为 `text/plain` + `text/html`、粘贴 HTML 还原 Markdown | 已实装 | `873efab` |
 | 远程图片默认加载、隐私开关、磁盘缓存 | 未实装 | 目前只有本地图片管线 |
 | 带资源目录的便携导出（Portable directory） | 已实装 | #102；导出面板的“便携文件夹”开关，仅 HTML / Markdown / LaTeX / Typst。正文 + `assets/pica-<hash>.<ext>`，在 Pandoc JSON AST 上改写 URL，同内容只复制一份；拒绝缺失、越出工作区根目录的目标；输出文件夹已存在且非空时拒绝（请换名，不合并）；暂存目录 + 原子重命名，失败/取消不留残余。PDF / DOCX / EPUB / ODT / PPTX / RTF 仍是单文件，不产生 sidecar。真实 Pandoc 3.14 已验收 HTML / Markdown / DOCX / EPUB（PDF 因无 PDF 引擎未验证），降级矩阵见 ADR 0004 §2.7.1 |
@@ -61,7 +62,7 @@
 | --- | --- | --- |
 | CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → `pandoc --from=json`，见 `m3-acceptance.zh-CN.md`；需要本机已安装 Pandoc |
 | 桌面 Export 面板与 Pandoc 状态检查 | 已实装 | #103；本轮合并（feat/round4）。需已安装 Pandoc，通过环境变量 PANDOC / PATH 以及 `/opt/homebrew/bin`、`/usr/local/bin`、`/Library/TeX/texbin` 查找 |
-| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；命令面板（#138）与用户改键（#139）尚未实装 |
+| 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键（#139）尚未实装 |
 | 设置页中的 Pandoc 路径 | 未实装 | 底层 `PandocLocator` 支持配置路径，设置模型尚未暴露；这是“功能存在但偏好设置为空” |
 
 ## 5. 设置

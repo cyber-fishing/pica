@@ -14,7 +14,8 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_kit::component::input::{
-    Escape, Input, InputEvent, InputState, MoveDown, MoveUp, NumberInput as ComponentNumber, Paste,
+    Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, NumberInput as ComponentNumber,
+    Paste,
 };
 
 use super::UiStrings;
@@ -87,23 +88,35 @@ impl TextInput {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| InputState::new(window, cx));
         let subscription =
-            cx.subscribe_in(&state, window, |this, state, event, _, cx| match event {
-                InputEvent::Change => {
-                    let text = state.read(cx).value();
-                    if text == this.reported {
-                        return;
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let text = state.read(cx).value();
+                        if text == this.reported {
+                            return;
+                        }
+                        this.reported = text;
+                        if this.error.take().is_some() {
+                            cx.notify();
+                        }
+                        cx.emit(TextInputEvent::Changed);
                     }
-                    this.reported = text;
-                    if this.error.take().is_some() {
-                        cx.notify();
+                    InputEvent::PressEnter { shift, .. } => {
+                        // IME confirmation belongs to the candidate window, not to
+                        // the palette/search owning this chrome field.
+                        let composing = state.update(cx, |state, cx| {
+                            state.marked_text_range(window, cx).is_some()
+                        });
+                        if composing {
+                            return;
+                        }
+                        cx.emit(TextInputEvent::Submitted { reverse: *shift });
                     }
-                    cx.emit(TextInputEvent::Changed);
-                }
-                InputEvent::PressEnter { shift, .. } => {
-                    cx.emit(TextInputEvent::Submitted { reverse: *shift });
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
-            });
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
         Self {
             state,
             label: None,
@@ -260,6 +273,22 @@ impl TextInput {
     }
 }
 
+/// Drives the field's real input handler in crate-level IME tests without
+/// exposing the component library's test API beyond the facade.
+#[cfg(test)]
+pub(crate) fn test_input<'a>(
+    field: &TextInput,
+    window: &'a mut Window,
+) -> gpui_kit::test::TestInput<'a> {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let bounds = window.find(("input", field.state.entity_id())).bounds();
+    gpui_kit::test::TestInput::new(
+        gpui::ElementInputHandler::new(bounds, field.state.clone()),
+        window,
+    )
+}
+
 impl Focusable for TextInput {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.state.focus_handle(cx)
@@ -283,7 +312,17 @@ impl Render for TextInput {
         // composition. Otherwise the library hands the key on once it has
         // nothing of its own to dismiss, and that is the field's cancel.
         let composing = self.state.clone();
+        // Enter confirms an IME candidate before it confirms the owner. Capture
+        // the action before InputState clears the composition and emits submit.
+        let enter_composing = self.state.clone();
         let mut control = div()
+            .capture_action(move |_: &Enter, window, cx| {
+                enter_composing.update(cx, |state, cx| {
+                    if state.marked_text_range(window, cx).is_some() {
+                        cx.stop_propagation();
+                    }
+                });
+            })
             .capture_action(move |_: &Escape, window, cx| {
                 composing.update(cx, |state, cx| {
                     if state.marked_text_range(window, cx).is_some() {
@@ -783,6 +822,10 @@ mod tests {
                 input.compose_text(None, "bi", Some(2..2), cx);
                 input.compose_text(None, "笔记", Some(2..2), cx);
             });
+            assert_eq!(fx.ime(|input, cx| input.marked_text_range(cx)), Some(1..3));
+            fx.take();
+            fx.cx.simulate_keystrokes("enter");
+            assert!(fx.take().is_empty(), "IME confirmation is not submission");
             assert_eq!(fx.ime(|input, cx| input.marked_text_range(cx)), Some(1..3));
             fx.ime(|input, cx| input.commit_text("笔记", cx));
             assert!(fx.ime(|input, cx| input.marked_text_range(cx)).is_none());

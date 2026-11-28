@@ -134,6 +134,7 @@ pub struct ListRow {
     indent_guides: bool,
     active: bool,
     muted: bool,
+    disabled: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
@@ -154,6 +155,7 @@ impl ListRow {
             indent_guides: false,
             active: false,
             muted: false,
+            disabled: false,
             tooltip: None,
             on_click: None,
         }
@@ -223,6 +225,14 @@ impl ListRow {
         self
     }
 
+    /// Prevents selection and click dispatch while retaining the row and its
+    /// accessible name, used for commands unavailable in the current context.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// Shows `text` on hover, such as the full path of a truncated label.
     #[must_use]
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -286,6 +296,7 @@ impl RenderOnce for ListRow {
         });
         let mut row = ListItem::new(self.id)
             .selected(self.active)
+            .disabled(self.disabled)
             .accessibility_label(self.label.clone())
             .h(px(shell.row_height))
             .py(px(0.0))

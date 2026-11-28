@@ -82,6 +82,8 @@ actions!(
         GoForward,
         /// Reopens the most recently closed tab (cmd-shift-t).
         ReopenClosedTab,
+        /// Opens the command palette for registered product actions (cmd-shift-p).
+        ShowCommandPalette,
         /// Opens the quick-open palette to find a file by name (cmd-p).
         GoToFile,
         /// Moves the quick-open selection down (ctrl-n, in the palette).
@@ -175,7 +177,6 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-+", "ctrl-+"), ZoomIn, None),
         KeyBinding::new(p("cmd--", "ctrl--"), ZoomOut, None),
         KeyBinding::new(p("cmd-0", "ctrl-0"), ActualSize, None),
-        KeyBinding::new(p("cmd-,", "ctrl-,"), OpenSettings, None),
         KeyBinding::new("escape", CloseSettings, Some("PicaSettings")),
         KeyBinding::new(p("cmd-s", "ctrl-s"), Save, None),
         KeyBinding::new(p("cmd-shift-s", "ctrl-shift-s"), SaveAs, None),
@@ -187,7 +188,6 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-f", "ctrl-f"), Find, None),
         KeyBinding::new(p("cmd-shift-f", "ctrl-shift-f"), SearchInWorkspace, None),
         KeyBinding::new(p("cmd-alt-l", "ctrl-alt-l"), InsertPdfPageLink, None),
-        KeyBinding::new(p("cmd-/", "ctrl-/"), ToggleProjection, None),
         KeyBinding::new(p("cmd-shift-b", "ctrl-shift-b"), ToggleSidebar, None),
         KeyBinding::new(
             p("cmd-shift-n", "ctrl-shift-n"),
@@ -335,19 +335,26 @@ fn edit_menu() -> Menu {
 }
 
 fn view_menu() -> Menu {
+    let mut items = vec![
+        MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
+        MenuItem::action(tr("menu.view_notifications"), ToggleNotificationCenter),
+    ];
+    items.extend(
+        crate::action_registry::registry()
+            .menu_item(crate::action_registry::SHOW_COMMAND_PALETTE_ID),
+    );
+    items.extend([
+        MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
+        MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.zoom_in"), ZoomIn),
+        MenuItem::action(tr("menu.zoom_out"), ZoomOut),
+        MenuItem::action(tr("menu.actual_size"), ActualSize),
+    ]);
     Menu {
         name: tr("menu.view"),
         disabled: false,
-        items: vec![
-            MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
-            MenuItem::action(tr("menu.view_notifications"), ToggleNotificationCenter),
-            MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
-            MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.zoom_in"), ZoomIn),
-            MenuItem::action(tr("menu.zoom_out"), ZoomOut),
-            MenuItem::action(tr("menu.actual_size"), ActualSize),
-        ],
+        items,
     }
 }
 
@@ -395,6 +402,7 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     all.extend(crate::pdf::bindings_for(platform));
     all.extend(crate::sidebar::files::bindings_for(platform));
     all.extend(crate::quick_open::bindings());
+    all.extend(crate::command_palette::bindings());
     all
 }
 
@@ -411,6 +419,7 @@ pub fn install(cx: &mut App) {
     crate::pdf::bind_keys(cx);
     crate::sidebar::files::bind_keys(cx);
     crate::quick_open::bind_keys(cx);
+    crate::command_palette::bind_keys(cx);
     crate::export::bind_keys(cx);
     refresh_menus(cx);
 }
@@ -539,7 +548,7 @@ mod tests {
                 expected.replace("-shift", "")
             );
         }
-        let binding = crate::editor::bindings_for(ShortcutPlatform::Other)
+        let binding = all_bindings_for(ShortcutPlatform::Other)
             .into_iter()
             .find(|binding| binding.action().name() == crate::editor::InsertImage.name())
             .expect("Insert Media binding");

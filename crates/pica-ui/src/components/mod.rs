@@ -51,6 +51,8 @@ pub use dialog::{
     CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog,
 };
 pub use icon::{Icon, IconElement};
+#[cfg(test)]
+pub(crate) use input::test_input;
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
 pub use palette::Palette;

@@ -1351,6 +1351,20 @@ quick_open:
     en: "No matching files"
     zh-CN: "没有匹配的文件"
 
+command_palette:
+  title:
+    en: "Command palette"
+    zh-CN: "命令面板"
+  placeholder:
+    en: "Type a command name"
+    zh-CN: "输入命令名称"
+  empty:
+    en: "No matching commands"
+    zh-CN: "没有匹配的命令"
+  unavailable_markdown:
+    en: "Open a Markdown editor to use this command."
+    zh-CN: "请先打开 Markdown 编辑器再使用此命令。"
+
 pdf_find:
   searching:
     en: "Searching %{done} / %{pages}"

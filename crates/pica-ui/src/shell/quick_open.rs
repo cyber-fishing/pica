@@ -49,6 +49,9 @@ impl WorkbenchView {
 
     /// Shows the quick-open palette, or closes it when it is already open.
     pub fn show_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_palette().is_some() {
+            self.close_command_palette(window, cx);
+        }
         if self.quick_open.showing.is_some() {
             self.close_quick_open(window, cx);
             return;
