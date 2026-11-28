@@ -155,7 +155,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 
 1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
 2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点复用其余全部子树。文档根 children 与顶层块元数据以持久 `SumTree` 保存，增量 splice 为 `O(log N + M)`，不在每次按键时重建全量数组。
-3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存，打开 10 MB 文件只解析视口内可见块。
+3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 Green 身份与精确引用快照懒计算，使用 byte-weighted LRU 加一个会被新超大值替换的 oversized 槽位缓存，打开 10 MB 文件只解析视口内可见块。
 4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
 ---
@@ -172,7 +172,7 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
 - **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 `O(log N)` UTF-16 摘要即时转换，核心层永不出现 UTF-16。
 - **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **`O(log K)`**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
-- **增量 splice**：`SyntaxTree::changed_blocks_since` 由 reparse 谱系给出被替换的顶层块区间（多次 reparse 可组合），`DisplayMap::build(previous)` 据此对旧 `SumTree` 做持久 splice，仅重算被替换块以及新旧 reveal 触及的块，其余块（候选与折叠列表 `Arc`）原样共享，单键开销与文档块数无关；引用定义变化（`reference_epoch` 改变）、策略切换或谱系过旧时回退为全量重建。增量结果必须与全量重建在所有坐标映射、折叠与 bias 上等价（`tests/display_map_incremental.rs` 属性测试）。
+- **增量 splice**：`SyntaxTree::changed_blocks_since` 由 reparse 谱系给出被替换的顶层块区间（多次 reparse 可组合），`DisplayMap::build(previous)` 据此对旧 `SumTree` 做持久 splice，仅重算被替换块以及新旧 reveal 触及的块，其余块（候选与折叠列表 `Arc`）原样共享，单键开销与文档块数无关；引用定义变化时逐块比较成功/失败 label 查找形成的精确快照，只重算依赖值变化的块；无依赖块继续共享，策略切换或谱系过旧才回退为全量重建。增量结果必须与全量重建在所有坐标映射、折叠与 bias 上等价（`tests/display_map_incremental.rs` 属性测试）。
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
@@ -376,7 +376,7 @@ pub struct BlockLayoutKey {
 
 ### 9.2 缓存身份、坐标重定位与换行上下文
 
-结构诊断块缓存以 **`Arc<GreenNode>` 身份 + `reference_epoch` + 文档首个换行风格（None/LF/CRLF/CR）** 为键；entry 保留 `Arc` 并做指针一致性校验，不能只信任可能被复用的裸地址。未触及块移动后，命中项必须同步 rebase 诊断 span、owning block、QuickFix 的全部 `TextEdit` 与文档事实。首个换行符由 Green 汇总定位，再通过 `TextSource::slice` 读取，保证 CRLF 跨 Rope chunk 仍正确。
+结构诊断块缓存以 **`Arc<GreenNode>` 身份 + `reference_epoch` + 文档首个换行风格（None/LF/CRLF/CR）** 为键，采用保守 heap-byte 权重的 LRU；entry 保留 `Arc` 并做指针一致性校验，不能只信任可能被复用的裸地址。文档级重复定义与未使用脚注仍按 epoch 失效，不错用行内局部快照。未触及块移动后，命中项必须同步 rebase 诊断 span、owning block、QuickFix 的全部 `TextEdit` 与文档事实，每次命中最多 clone 一次更新后的分析结果。首个换行符由 Green 汇总定位，再通过 `TextSource::slice` 读取，保证 CRLF 跨 Rope chunk 仍正确。
 
 同一不可变文档根另保留一条完整诊断结果，避免大文档顺序扫描时有界块缓存循环淘汰。缓存只改变计算路径，不得改变增量与全量诊断的任何字段。
 

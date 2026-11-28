@@ -1,10 +1,11 @@
 //! Building a map from a syntax tree, from scratch or by splicing the blocks
 //! an edit replaced into the previous map.
 //!
-//! A splice shares every untouched block with the previous map. Only three
-//! kinds of block are computed again: the blocks the reparse replaced, and the
-//! blocks that the old or the new reveal ranges touch. Those cost
-//! `O(log N)` each; nothing walks the other blocks.
+//! A splice shares untouched blocks with the previous map. It computes edited
+//! blocks again, refreshes blocks touched by old or new reveal ranges, and,
+//! after a reference-index change, recomputes only blocks whose exact reference
+//! snapshots no longer match. That exceptional dependency check is a block
+//! scan; the ordinary edit path only seeks the affected ranges.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -40,20 +41,19 @@ impl DisplayMap {
     }
 
     /// Derives the map of `syntax` from `self`, or `None` when `self` is not
-    /// an ancestor map that can be reused: another policy, another reference
-    /// epoch (candidates depend on the reference definitions), or a tree
-    /// outside the recent lineage of `syntax`.
+    /// an ancestor map that can be reused. A changed reference epoch causes a
+    /// snapshot scan, not a blanket rebuild: only blocks whose exact reference
+    /// values changed lose their cached candidates.
     pub(super) fn spliced(
         &self,
         text: &Rope,
         syntax: &SyntaxTree,
         reveal: &RevealSet,
     ) -> Option<Self> {
-        if self.policy != ProjectionPolicy::LiveWysiwyg
-            || self.reference_epoch != syntax.reference_epoch()
-        {
+        if self.policy != ProjectionPolicy::LiveWysiwyg {
             return None;
         }
+        let references_changed = self.reference_epoch != syntax.reference_epoch();
         let change = syntax.changed_blocks_since(self.syntax_id?)?;
         let (old, new) = (change.old, change.new);
         let blocks = self.tree.summary().blocks;
@@ -64,6 +64,28 @@ impl DisplayMap {
             .clone()
             .map(|index| computed_entry(text, syntax, index, reveal))
             .collect();
+
+        let mut recompute = BTreeSet::new();
+        if references_changed {
+            for (index, entry) in self.tree.iter().enumerate() {
+                if old.contains(&index) {
+                    continue;
+                }
+                let valid = entry.cache.as_ref().is_some_and(|cache| {
+                    cache
+                        .references
+                        .iter()
+                        .all(|snapshot| snapshot.matches(syntax.references()))
+                });
+                if !valid {
+                    recompute.insert(if index < old.start {
+                        index
+                    } else {
+                        index - old.end + new.end
+                    });
+                }
+            }
+        }
 
         // Blocks the old reveal touched, in the indexes of the new tree.
         let mut stale = BTreeSet::new();
@@ -85,13 +107,26 @@ impl DisplayMap {
         for span in reveal.spans() {
             stale.extend(touching(&tree, span));
         }
-        for index in stale.into_iter().filter(|index| !new.contains(index)) {
+        for &index in &recompute {
+            if !new.contains(&index) {
+                let replaced = computed_entry(text, syntax, index, reveal)?;
+                tree.splice(
+                    IndexDim(index)..IndexDim(index + 1),
+                    Bias::Right,
+                    [replaced],
+                );
+            }
+        }
+        for index in stale
+            .into_iter()
+            .filter(|index| !new.contains(index) && !recompute.contains(index))
+        {
             refresh(&mut tree, index, reveal)?;
         }
         Some(Self {
             policy: self.policy,
             buffer_len: text.len(),
-            reference_epoch: self.reference_epoch,
+            reference_epoch: syntax.reference_epoch(),
             syntax_id: Some(syntax.id()),
             reveal: reveal.clone(),
             tree,
@@ -124,8 +159,8 @@ fn computed_entry(
 ) -> Option<BlockEntry> {
     let range = syntax.top_level_range(index)?;
     let block = syntax.top_level_block(index)?;
-    let candidates = rules::block_candidates(text, syntax, &block);
-    let cache = Arc::new(BlockCache::new(candidates));
+    let (candidates, references) = rules::block_candidates(text, syntax, &block);
+    let cache = Arc::new(BlockCache::new(candidates, references));
     Some(revealed_entry(
         cache,
         range.start.get(),

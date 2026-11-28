@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::FoldKind;
 use super::block::FoldList;
 use super::reveal::RevealSet;
+use pica_markdown::ReferenceSnapshot;
 
 /// A range the rules would fold, with the range of the syntax node it
 /// belongs to. All coordinates are relative to the block start.
@@ -23,21 +24,24 @@ pub(super) struct Candidate {
 /// Everything the next build may reuse about one top-level block.
 ///
 /// Valid for as long as the block's green node is the same (the owning map
-/// only keeps it for untouched blocks) and the document's reference epoch has
-/// not changed: the candidates are read from the syntax tree only.
+/// only keeps it for untouched blocks) and every exact reference snapshot
+/// still matches. Unrelated definition edits do not invalidate this block.
 #[derive(Debug)]
 pub(super) struct BlockCache {
     pub(super) candidates: Vec<Candidate>,
     /// The folds when nothing in the block is revealed.
     pub(super) default_folds: Arc<FoldList>,
+    /// One exact snapshot per resolved inline node in this block.
+    pub(super) references: Vec<ReferenceSnapshot>,
 }
 
 impl BlockCache {
-    pub(super) fn new(candidates: Vec<Candidate>) -> Self {
+    pub(super) fn new(candidates: Vec<Candidate>, references: Vec<ReferenceSnapshot>) -> Self {
         let default_folds = Arc::new(merge(candidates.iter()));
         Self {
             candidates,
             default_folds,
+            references,
         }
     }
 

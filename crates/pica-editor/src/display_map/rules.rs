@@ -8,7 +8,9 @@
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::{
+    RedElement, RedNode, RedToken, ReferenceSnapshot, SyntaxKind, SyntaxTree, TokenKind,
+};
 
 use super::FoldKind;
 use super::candidates::Candidate;
@@ -20,12 +22,13 @@ pub(super) fn block_candidates(
     text: &Rope,
     syntax: &SyntaxTree,
     block: &RedNode,
-) -> Vec<Candidate> {
+) -> (Vec<Candidate>, Vec<ReferenceSnapshot>) {
     let mut collector = Collector {
         text,
         base: block.range().start.get(),
         out: Vec::new(),
     };
+    let mut references = Vec::new();
     let mut stack = vec![block.clone()];
     while let Some(node) = stack.pop() {
         let children: Vec<RedElement> = node.children().collect();
@@ -64,7 +67,10 @@ pub(super) fn block_candidates(
             }
             SyntaxKind::InlineContent => {
                 // The resolved inline tree replaces the unresolved tokens.
-                let resolved = syntax.inline(text, &node);
+                let (resolved, snapshot) = syntax.inline_with_snapshot(text, &node);
+                if !snapshot.is_empty() {
+                    references.push(snapshot);
+                }
                 stack.extend(resolved.child_nodes().collect::<Vec<_>>().into_iter().rev());
                 Descend::None
             }
@@ -100,7 +106,7 @@ pub(super) fn block_candidates(
             Descend::Only(kind) => stack.extend(next.filter(|child| child.kind() == kind)),
         }
     }
-    collector.finish()
+    (collector.finish(), references)
 }
 
 /// Which child nodes the walk visits next.

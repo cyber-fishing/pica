@@ -60,20 +60,37 @@ fn untouched_blocks_share_their_candidates_after_an_edit() {
 }
 
 #[test]
-fn reference_epoch_change_invalidates_reuse() {
-    let text = Rope::from("[a]\n\nx\n");
+fn reference_changes_invalidate_only_dependent_blocks() {
+    let source = "[a]\r\n\r\nplain *中文🙂*\r\n\r\n[direct](https://example.com)\r\n";
+    let text = Rope::from(source);
     let tree = SyntaxTree::parse(&text, DialectFlags::pica());
     let first = build(&text, &tree, None);
-    let with_definition = Rope::from("[a]\n\nx\n\n[a]: /u\n");
+    let after_source = format!("{source}\r\n[a]: /u\r\n");
+    let with_definition = Rope::from(after_source.as_str());
     let edit = InputEdit {
         start: BufferOffset::new(text.len()),
         old_end: BufferOffset::new(text.len()),
         new_end: BufferOffset::new(with_definition.len()),
     };
     let tree2 = tree.reparse(&with_definition, edit);
+    assert_ne!(tree2.reference_epoch(), tree.reference_epoch());
     let second = build(&with_definition, &tree2, Some(&first));
-    assert_eq!(second.shared_block_count(&first), 0);
-    assert_eq!(second.fold_count(), 2);
+    let fresh = build(&with_definition, &tree2, None);
+
+    // The formerly unresolved reference is rebuilt; the plain paragraph and
+    // direct link have no dependency on the new definition and stay shared.
+    assert_eq!(second.shared_block_count(&first), 2);
+    assert!(second.fold_count() > first.fold_count());
+    for offset in 0..=after_source.len() {
+        let offset = BufferOffset::new(offset);
+        for bias in [pica_buffer::Bias::Left, pica_buffer::Bias::Right] {
+            assert_eq!(
+                second.to_display(offset, bias),
+                fresh.to_display(offset, bias)
+            );
+        }
+    }
+    assert_eq!(second.fold_count(), fresh.fold_count());
 }
 
 #[test]

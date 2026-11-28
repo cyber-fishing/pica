@@ -151,11 +151,13 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 - 顶层块树组装完成后，合并各块摘要构建文档级 `ReferenceIndex`（Link label 按 Unicode case-fold + 空白折叠归一化，遵循 CommonMark 先定义优先规则；Footnote 定义按首次出现顺序分配序号）与零拷贝 `Outline`（Heading Slug 遵循统一规则：Unicode 小写、保留 CJK、空白转 `-`、同文档重名递增 `-1`/`-2`，确保大纲、文内 `#anchor`、MCP `section_slug` 与 Pandoc 导出锚点完全一致）。
 - 仅当合并后的 `ReferenceIndex` 内容实质变化时递增 `reference_epoch: u64`。
 
-### 5.3 行内阶段：按 `(Arc<GreenBlock>, reference_epoch)` 懒计算与缓存
+### 5.3 行内阶段：按 Green 身份与精确引用快照懒计算
 
 - 块解析阶段只为 `Paragraph`、`Heading`、`TableCell` 收集其内容 token 切片，**不急切解析整篇文档的行内语法**。
-- 当渲染视口、编辑命令、诊断或导出需要某块的行内 CST 时，以 `(Arc::as_ptr(&green_block), reference_epoch)` 查 LRU 缓存；未命中时运行完整 CommonMark/GFM/Pica 行内解析器（Unicode punctuation/symbol flanking、跨软换行 delimiter stack、3 的倍数规则、括号嵌套与引用解析、Code Span、Inline Math、Footnote Ref、HTML Entity）。
-- **收益**：打开 10 MB 文件几乎瞬间完成块级骨架、大纲和滚动范围建立，只为屏幕可见的几十个块运行行内解析；普通打字只重算 1 个段落。
+- 当渲染视口、编辑命令、诊断或导出需要某块的行内 CST 时，以 `Arc<GreenNode>` 身份查 byte-weighted LRU，并精确比较该项记录的引用快照；超过常规 byte budget 的结果只占一个全局 oversized 槽位，任何新超大值都会替换旧值，既允许同一不可变块的重复消费者命中，又不按编辑代际累积。未命中或引用值变化时运行完整 CommonMark/GFM/Pica 行内解析器（Unicode punctuation/symbol flanking、跨软换行 delimiter stack、3 的倍数规则、括号嵌套与引用解析、Code Span、Inline Math、Footnote Ref、HTML Entity）。
+- 解析同时记录成功和失败的 link/footnote label 查找。快照直接保存有效 `LinkDefinition` 与脚注编号，不使用可能发生碰撞的哈希值作为正确性依据；无依赖块的空快照跨 `reference_epoch` 始终有效，未相关 label 的变化不得使其失效。DisplayMap 合并块内各行内快照，仅在对应快照失配时重算该块。
+- 缓存预算按保守 heap-byte 权重限界，不能只用条数限制让少量巨大块绕过上限。entry 仍保留 key 的 `Arc` 并做指针一致性校验，防止地址复用假命中。
+- **收益**：打开 10 MB 文件几乎瞬间完成块级骨架、大纲和滚动范围建立，只为屏幕可见的几十个块运行行内解析；普通打字只重算 1 个段落，新增无关引用定义不再清空整篇行内与投影缓存。
 
 ---
 
@@ -179,7 +181,7 @@ pub enum GreenChild {
 }
 ```
 
-普通节点保留扁平 child array；只有 `Document` 根额外持有持久 `SumTree<GreenChild>`，其摘要保存字节长度、子项数量和首个换行 token 的相对位置。顶层块元数据同样使用持久 `SumTree`。根 `children()` 的扁平结果由 `OnceLock` 按需生成以兼容既有遍历，但块定位、增量 splice、诊断与编辑同步直接走持久索引，避免每次按键展开或重建全篇。持久索引与 lazy flat cache 不参与 Green 结构相等和 Hash 语义。
+普通节点保留扁平 child array；只有 `Document` 根额外持有持久 `SumTree<GreenChild>`，其摘要保存字节长度、子项数量和首个换行 token 的相对位置。顶层块元数据同样使用持久 `SumTree`。Red 遍历、Green 结构相等与 Hash 通过 `children_iter()` 直接消费持久索引的 iterator，不得在热路径物化第二份根 children 数组。根 `children()` 的扁平结果仅作为兼容 slice API 由 `OnceLock` 按需生成；块定位、增量 splice、诊断与编辑同步不得调用该兼容入口。持久索引与 lazy flat cache 不参与 Green 的结构语义；`green_memory_bytes` 会如实计入已经物化的兼容数组。
 
 ### 6.2 Red Tree（轻量视图、按需计算绝对 `BufferOffset`）
 

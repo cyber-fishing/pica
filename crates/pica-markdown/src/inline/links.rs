@@ -10,6 +10,7 @@ use super::Parser;
 use super::closers::Closer;
 use super::link_syntax::{destination, label, skip_spnl, title, whitespace_before};
 use super::span::Span;
+use crate::refs::normalize_label;
 use crate::syntax_kind::SyntaxKind;
 
 /// An unmatched `[` or `![`.
@@ -162,7 +163,7 @@ impl Parser<'_> {
 
     /// A full (`[a][b]`), collapsed (`[a][]`) or shortcut (`[a]`) reference
     /// to a link reference definition.
-    fn reference_tail(&self, opener: &Bracket, close: usize) -> Option<Tail> {
+    fn reference_tail(&mut self, opener: &Bracket, close: usize) -> Option<Tail> {
         let after = close + 1;
         let label_end = label(self.text, after);
         let name = match label_end {
@@ -170,7 +171,9 @@ impl Parser<'_> {
             _ if !opener.bracket_after => opener.start + 1..close,
             _ => return None,
         };
-        self.references.link(self.text.get(name)?)?;
+        let name = self.text.get(name)?;
+        self.dependencies.links.insert(normalize_label(name));
+        self.references.link(name)?;
         Some(Tail {
             label: label_end.map(|end| after..end),
             end: label_end.unwrap_or(after),
@@ -186,10 +189,12 @@ impl Parser<'_> {
         }
         let close = self.closers.find(self.text, at + 2, Closer::Bracket)?;
         let id = self.text.get(at + 2..close)?;
-        let valid = !id.is_empty()
-            && !id.contains([' ', '\t', '\n', '\r', '[', '\0'])
-            && self.references.footnote(id).is_some();
-        valid.then_some(close + 1)
+        let syntactically_valid =
+            !id.is_empty() && !id.contains([' ', '\t', '\n', '\r', '[', '\0']);
+        if syntactically_valid {
+            self.dependencies.footnotes.insert(normalize_label(id));
+        }
+        (syntactically_valid && self.references.footnote(id).is_some()).then_some(close + 1)
     }
 
     /// Records the footnote reference `[^id]` spanning `start..end`.

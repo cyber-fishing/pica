@@ -1,4 +1,4 @@
-//! The inline cache: identity-keyed, epoch-aware and shared across reparses.
+//! The inline cache: identity- and exact-reference-aware across reparses.
 
 // Tests may unwrap and panic freely.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -101,6 +101,73 @@ fn a_changed_definition_resolves_referencing_paragraphs_again() {
 }
 
 #[test]
+fn unrelated_definitions_keep_plain_and_direct_links_cached() {
+    let text = "plain *中文🙂*\r\n\r\n[direct](https://example.com)\r\n\r\n[defined]\r\n\r\n[defined]: /one\r\n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let contents = inline_contents(&tree.root());
+    assert_eq!(contents.len(), 3);
+    let plain = tree.inline(text, &contents[0]);
+    let direct = tree.inline(text, &contents[1]);
+    let defined = tree.inline(text, &contents[2]);
+
+    let at = text.rfind("/one").unwrap();
+    let (after, new_text) = edit(&tree, text, at, at + 4, "/two");
+    assert_ne!(after.reference_epoch(), tree.reference_epoch());
+    let contents = inline_contents(&after.root());
+    assert!(Arc::ptr_eq(
+        plain.green(),
+        after.inline(&new_text, &contents[0]).green()
+    ));
+    assert!(Arc::ptr_eq(
+        direct.green(),
+        after.inline(&new_text, &contents[1]).green()
+    ));
+    let changed = after.inline(&new_text, &contents[2]);
+    assert!(!Arc::ptr_eq(defined.green(), changed.green()));
+    assert!(find_kind(&changed, SyntaxKind::Link).is_some());
+    let full = SyntaxTree::parse(new_text.as_str(), DialectFlags::pica());
+    assert_eq!(after.green(), full.green());
+}
+
+#[test]
+fn adding_a_definition_invalidates_a_previously_failed_lookup() {
+    let text = "缺 [missing]🙂\r\n\r\n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    let before = tree.inline(text, &inline_contents(&tree.root())[0]);
+    assert!(find_kind(&before, SyntaxKind::Link).is_none());
+
+    let (after, new_text) = edit(
+        &tree,
+        text,
+        text.len(),
+        text.len(),
+        "[missing]: /present\r\n",
+    );
+    assert_ne!(after.reference_epoch(), tree.reference_epoch());
+    let resolved = after.inline(&new_text, &inline_contents(&after.root())[0]);
+    assert!(!Arc::ptr_eq(before.green(), resolved.green()));
+    assert!(find_kind(&resolved, SyntaxKind::Link).is_some());
+    let full = SyntaxTree::parse(new_text.as_str(), DialectFlags::pica());
+    assert_eq!(after.green(), full.green());
+}
+
+#[test]
+fn footnote_definition_order_is_part_of_the_snapshot() {
+    let text = "[^n] 中文🙂\r\n\r\n[^z]: Z\r\n\r\n[^n]: N\r\n";
+    let tree = SyntaxTree::parse(text, DialectFlags::pica());
+    assert_eq!(tree.references().footnote("n").unwrap().number, 2);
+    let before = tree.inline(text, &inline_contents(&tree.root())[0]);
+    let at = text.find("[^z]:").unwrap();
+    let (after, new_text) = edit(&tree, text, at, at, "[^a]: A\r\n\r\n");
+    assert_eq!(after.references().footnote("n").unwrap().number, 3);
+    let resolved = after.inline(&new_text, &inline_contents(&after.root())[0]);
+    assert!(!Arc::ptr_eq(before.green(), resolved.green()));
+    assert!(find_kind(&resolved, SyntaxKind::FootnoteRef).is_some());
+    let full = SyntaxTree::parse(new_text.as_str(), DialectFlags::pica());
+    assert_eq!(after.green(), full.green());
+}
+
+#[test]
 fn an_edit_that_keeps_the_references_keeps_the_cache() {
     let text = "see [a]\n\n[a]: /x\n\ntail\n";
     let tree = SyntaxTree::parse(text, DialectFlags::pica());
@@ -123,6 +190,9 @@ fn the_cache_stays_bounded_and_correct_under_many_paragraphs() {
         assert!(find_kind(&resolved, SyntaxKind::Emphasis).is_some());
     }
     // The first entries were evicted; resolving them again still works.
+    let stats = tree.inline_cache_stats();
+    assert!(stats.entries <= 4096, "{stats:?}");
+    assert!(stats.bytes <= 32 * 1024 * 1024, "{stats:?}");
     let first = tree.inline(text.as_str(), &contents[0]);
     assert!(find_kind(&first, SyntaxKind::Emphasis).is_some());
 }

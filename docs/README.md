@@ -64,17 +64,19 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    定义 `.pica-lint.toml`、默认 lint 规则及误报边界、统一诊断结果和 revision 保护的单项/批量修复。
 5. [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)
    记录三层诊断的宿主边界、revision 回写、诊断缓存、持久根 `SumTree`、固定基准与尚未达到的 CST 内存预算。
-6. [M2 工作区索引与高度缓存验收记录](m2-acceptance.zh-CN.md)
+6. [#129 全链路内存基线与派生缓存验收记录](memory-baseline.zh-CN.md)
+   记录独立进程 RSS/VmHWM 与 Green 指标、根持久索引遍历、精确引用依赖、byte-weighted LRU 的真实对照，以及尚未达到的内存和超大块性能目标。
+7. [M2 工作区索引与高度缓存验收记录](m2-acceptance.zh-CN.md)
    记录不可变工作区快照、全库 Outline/Frontmatter/Backlinks、CST 引用重命名、后台搜索过期保护、O(1) 宽度失效与固定合成基准。
-7. [M3 统一导出与 Headless MCP 验收记录](m3-acceptance.zh-CN.md)
+8. [M3 统一导出与 Headless MCP 验收记录](m3-acceptance.zh-CN.md)
    记录共享 Frontmatter/AST/Backlinks 接口、完整重命名审阅计划、Mermaid/主题/本地图片资源策略，以及真实 Pandoc 全格式、PDF 和 MCP 导出验收。
-8. [随包导出运行时：获取、固定、打包与验收](export-runtime.zh-CN.md)
+9. [随包导出运行时：获取、固定、打包与验收](export-runtime.zh-CN.md)
    记录 Pandoc 3.14 / Typst 0.15.1 / Noto Sans SC 的清单固定、获取脚本、macOS 打包签名、体积与真实产物验收（#200）。
-9. [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)
+10. [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)
    记录共享 session/独立 PaneState、投影缓存、诊断波浪线、可见块/可见行虚拟化、超长行防护和 100k 行实测；首屏 `<100 ms` 仍未达到。
-10. [Pica 能力状态](feature-status.zh-CN.md)
+11. [Pica 能力状态](feature-status.zh-CN.md)
    面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
-11. [协作与开发指南](../CONTRIBUTING.md)
+12. [协作与开发指南](../CONTRIBUTING.md)
    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）

@@ -17,6 +17,7 @@ mod html;
 mod html_safety;
 mod inline;
 mod lexer;
+mod lru;
 mod outline;
 mod red;
 mod refs;
@@ -37,13 +38,13 @@ pub use html::{HtmlOptions, RawHtml, UrlPolicy, render_html};
 pub use html_safety::{
     HtmlIssue, HtmlIssueKind, is_safe_url, rewrite_html_images, sanitize_html, scan_html,
 };
-pub use inline::{decode_reference, parse_inline, unescape};
+pub use inline::{InlineCacheStats, decode_reference, parse_inline, unescape};
 pub use lexer::{Tokens, token_text_matches, tokenize};
 pub use outline::{OutlineItem, outline, slugify};
 /// The change hull accepted by [`SyntaxTree::reparse`], re-exported from
 /// `pica-buffer` so the buffer and the parser share one definition.
 pub use pica_buffer::InputEdit;
 pub use red::{RedElement, RedNode, RedToken};
-pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, normalize_label};
+pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, ReferenceSnapshot, normalize_label};
 pub use syntax_kind::{SyntaxKind, TokenKind};
 pub use tree::{BlockChange, SyntaxId, SyntaxTree};

@@ -104,6 +104,7 @@
 | Linux / Windows 打包、CI 矩阵、更新检查 | 未实装 | #90；随包导出运行时（#200）在这两个平台没有安装包，其包级验收未做，清单中对应目标标为 unverified |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
+| 全链路内存基线、CST 根遍历与派生缓存常驻 | 未达性能目标 | #129；已有独立进程 RSS/VmHWM/Green 基线、精确引用依赖失效、byte-weighted LRU 与根 `children_iter()`，但富 Markdown Green 仍远高于 4 B/source-byte，连续编辑同一超大 inline block 仍很慢；GPUI 数据来自固定测试字体栈，不是生产 GPU/font-stack 验收。实测与剩余项见 `memory-baseline.zh-CN.md` |
 
 ## 更新本页的步骤
 
