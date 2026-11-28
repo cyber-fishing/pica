@@ -596,6 +596,8 @@ impl WorkbenchView {
             // A press on the tab strip or the editor makes this the active
             // pane. The find bar is left out: its fields and buttons keep the
             // focus a press gives them, rather than handing it to the editor.
+            // Content clicks likewise preserve the clicked control's focus;
+            // tab-strip and keyboard activation still focus the primary view.
             .child(tab_strip.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| this.focus_pane(pane_index, window, cx)),
@@ -617,7 +619,7 @@ impl WorkbenchView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        this.focus_pane(pane_index, window, cx);
+                        this.activate_pane_from_content(pane_index, window, cx);
                     }),
                 )
                 .child(content)

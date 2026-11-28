@@ -8,9 +8,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AppContext as _, Entity, Focusable as _, Modifiers, ScrollDelta, TestAppContext,
+    VisualTestContext, point, px, size,
+};
 use gpui_kit::component::Theme as ComponentTheme;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_settings::{AutoSaveMode, Settings, SettingsNoticeKind, SettingsStore, ThemeSetting};
 use pica_ui::keymap::{OpenSettings, ToggleTheme, ZoomIn};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
@@ -46,6 +49,117 @@ fn open(
     view.update_in(cx, |view, window, cx| view.open_settings(window, cx));
     assert!(view.read_with(cx, |view, _| view.settings_open()));
     view.read_with(cx, |view, _| view.settings().clone())
+}
+
+fn click_scrolled_asset_directory(
+    view: &Entity<WorkbenchView>,
+    panel: &Entity<pica_ui::SettingsPanel>,
+    cx: &mut VisualTestContext,
+    expected_pane: usize,
+    previously_active_pane: Option<usize>,
+) {
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Files, cx);
+    });
+    let window_width = if previously_active_pane.is_some() {
+        1_200.0
+    } else {
+        720.0
+    };
+    cx.simulate_resize(size(px(window_width), px(280.0)));
+    cx.update(|window, cx| window.render_frame(cx));
+
+    let viewport = cx
+        .debug_bounds("settings-content")
+        .expect("settings content");
+    let input = cx.update(|window, _| window.find_by_label("Media asset folder"));
+    assert!(
+        input.bounds().top() >= viewport.bottom(),
+        "the small viewport must require scrolling to the input: {input:?}, viewport {viewport:?}"
+    );
+
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(viewport.left() + px(5.0), viewport.center().y),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+
+    let viewport = cx
+        .debug_bounds("settings-content")
+        .expect("settings content");
+    let input = cx.update(|window, _| window.find_by_label("Media asset folder"));
+    assert!(
+        input.visible(),
+        "the scrolled input is visible: {input:?}, viewport {viewport:?}"
+    );
+    assert!(
+        input.bounds().top() >= viewport.top() && input.bounds().bottom() <= viewport.bottom(),
+        "the whole input is inside the scrolled viewport: {input:?}, viewport {viewport:?}"
+    );
+    if let Some(previous) = previously_active_pane {
+        view.update_in(cx, |view, window, cx| view.focus_pane(previous, window, cx));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.active_pane_index()),
+            Some(previous),
+            "the settings pane is inactive before its input is clicked"
+        );
+        cx.update(|window, cx| window.render_frame(cx));
+        let inactive_input = cx.update(|window, _| window.find_by_label("Media asset folder"));
+        assert_eq!(
+            inactive_input.bounds().top(),
+            input.bounds().top(),
+            "activating another pane preserved the settings scroll position"
+        );
+    }
+    let before = input.bounds();
+    cx.simulate_click(before.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+
+    let field = panel.read_with(cx, |panel, _| panel.asset_directory().clone());
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(expected_pane),
+        "the click activated the settings pane"
+    );
+    assert!(
+        cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)),
+        "the clicked Media asset folder input kept focus"
+    );
+    let after_click = cx.update(|window, _| window.find_by_label("Media asset folder"));
+    assert_eq!(
+        after_click.bounds().top(),
+        before.top(),
+        "clicking the input did not reset settings-content to the top"
+    );
+
+    #[cfg(target_os = "macos")]
+    cx.simulate_keystrokes("cmd-a");
+    #[cfg(not(target_os = "macos"))]
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("图片/附件🙂");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_string()),
+        "图片/附件🙂"
+    );
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.draft().files.asset_directory.clone()),
+        "图片/附件🙂"
+    );
+    assert!(
+        cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)),
+        "typing left focus in the Media asset folder input"
+    );
+    let after_input = cx.update(|window, _| window.find_by_label("Media asset folder"));
+    assert_eq!(
+        after_input.bounds().top(),
+        before.top(),
+        "editing the input preserved the scroll position"
+    );
 }
 
 fn field(
@@ -284,6 +398,88 @@ fn image_asset_directory_is_editable_validated_and_persisted(cx: &mut TestAppCon
     assert_eq!(
         field.read_with(cx, |field, cx| field.value(cx).to_string()),
         "图片/附件"
+    );
+}
+
+#[gpui::test]
+fn clicking_scrolled_asset_directory_preserves_focus_and_scroll(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(directory.path(), window, cx)
+            .expect("folder");
+    });
+    cx.run_until_parked();
+    let panel = open(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(0)
+    );
+
+    click_scrolled_asset_directory(&view, &panel, cx, 0, None);
+}
+
+#[gpui::test]
+fn clicking_asset_directory_activates_an_inactive_settings_pane_without_stealing_focus(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(directory.path().join("note.md"), "# Note\n").expect("document");
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(directory.path(), window, cx)
+            .expect("folder");
+        view.open_file_named("note.md", window, cx)
+            .expect("document");
+        view.split_right(window, cx);
+    });
+    cx.run_until_parked();
+    let panel = open(&view, cx);
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_pane_index()),
+        Some(1)
+    );
+    click_scrolled_asset_directory(&view, &panel, cx, 1, Some(0));
+}
+
+#[gpui::test]
+fn opening_and_switching_to_settings_focuses_search(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(directory.path().join("note.md"), "# Note\n").expect("document");
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(directory.path(), window, cx)
+            .expect("folder");
+        view.open_file_named("note.md", window, cx)
+            .expect("document");
+    });
+    cx.run_until_parked();
+    let panel = open(&view, cx);
+    let search = panel.read_with(cx, |panel, _| panel.search().clone());
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(
+        cx.update(|window, cx| search.read(cx).focus_handle(cx).is_focused(window)),
+        "opening Settings focused search"
+    );
+
+    cx.update(|window, cx| {
+        window.click((gpui::ElementId::from(("tab", 0usize)), "0".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.settings_open()));
+    assert!(
+        !cx.update(|window, cx| search.read(cx).focus_handle(cx).is_focused(window)),
+        "the document tab took focus from settings search"
+    );
+
+    cx.update(|window, cx| {
+        window.click((gpui::ElementId::from(("tab", 0usize)), "1".to_owned()), cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| view.settings_open()));
+    assert!(
+        cx.update(|window, cx| search.read(cx).focus_handle(cx).is_focused(window)),
+        "switching back to Settings restored search focus"
     );
 }
 
