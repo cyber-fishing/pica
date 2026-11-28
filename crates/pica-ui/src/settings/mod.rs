@@ -10,8 +10,8 @@ use gpui::{
     WindowAppearance,
 };
 use pica_settings::{
-    Language, LayoutSettings, Settings, SettingsChange, SettingsError, SettingsStore, ThemeSetting,
-    ZoomStep, zoomed_font_size,
+    ExportSettings, Language, LayoutSettings, Settings, SettingsChange, SettingsError,
+    SettingsStore, ThemeSetting, ZoomStep, zoomed_font_size,
 };
 
 pub use view::{BuildInfo, STATUS_PAGE_URL, SettingsPanel, SettingsPanelEvent, SettingsSection};
@@ -209,6 +209,19 @@ impl SettingsManager {
         next: Settings,
         cx: &mut Context<Self>,
     ) -> Result<SettingsChange, SettingsError> {
+        if next.export.pandoc_path != self.store.settings().export.pandoc_path
+            && !next.export.pandoc_path.is_empty()
+            && let Err(invalid) =
+                pica_export::validate_executable(std::path::Path::new(&next.export.pandoc_path))
+        {
+            let error = SettingsError::InvalidValue {
+                field: ExportSettings::PANDOC_PATH_FIELD,
+                reason: invalid.problem.reason(),
+            };
+            self.last_error = Some(error.to_string().into());
+            cx.notify();
+            return Err(error);
+        }
         match self.store.save(next) {
             Ok(change) => {
                 self.last_error = None;

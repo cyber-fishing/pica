@@ -12,8 +12,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use pica_export::{
-    AstOptions, CancelToken, ExportError, ExportFormat, ExportRequest, PandocDocument, PandocInfo,
-    PandocLocator, PandocVersion, PdfEngine, probe, run_export, stage_export, to_pandoc,
+    AstOptions, CancelToken, ExecutableProblem, ExportError, ExportFormat, ExportRequest,
+    PandocDocument, PandocInfo, PandocLocator, PandocSource, PandocVersion, PdfEngine, probe,
+    run_export, stage_export, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 use tempfile::TempDir;
@@ -103,12 +104,33 @@ fn locate_order_is_configured_then_env_then_path() {
             .unwrap(),
         configured
     );
+    assert_eq!(
+        locator
+            .locate_detailed_with(Some(from_env.as_os_str()), Some(&search_path))
+            .unwrap()
+            .source,
+        PandocSource::Setting
+    );
     let unconfigured = PandocLocator::default();
+    assert_eq!(
+        unconfigured
+            .locate_detailed_with(Some(from_env.as_os_str()), Some(&search_path))
+            .unwrap()
+            .source,
+        PandocSource::Environment
+    );
     assert_eq!(
         unconfigured
             .locate_with(Some(from_env.as_os_str()), Some(&search_path))
             .unwrap(),
         from_env
+    );
+    assert_eq!(
+        unconfigured
+            .locate_detailed_with(None, Some(&search_path))
+            .unwrap()
+            .source,
+        PandocSource::Path
     );
     assert_eq!(
         unconfigured.locate_with(None, Some(&search_path)).unwrap(),
@@ -123,25 +145,36 @@ fn locate_order_is_configured_then_env_then_path() {
 }
 
 #[test]
-fn locate_fails_without_falling_through_and_skips_non_executables() {
+fn invalid_configured_paths_fall_back_but_invalid_env_does_not() {
     let dir = TempDir::new().unwrap();
     let on_path = script(dir.path(), "pandoc", "exit 0");
     let search_path = std::env::join_paths([dir.path()]).unwrap();
-    let missing = PandocLocator {
-        configured: Some(dir.path().join("nope")),
-    };
-    assert!(matches!(
-        missing.locate_with(None, Some(&search_path)),
-        Err(ExportError::PandocNotFound)
-    ));
-    // A directory is not a file.
-    let directory = PandocLocator {
-        configured: Some(dir.path().to_path_buf()),
-    };
-    assert!(matches!(
-        directory.locate_with(None, None),
-        Err(ExportError::PandocNotFound)
-    ));
+    for configured in [dir.path().join("nope"), dir.path().to_path_buf()] {
+        let locator = PandocLocator {
+            configured: Some(configured.clone()),
+        };
+        assert_eq!(
+            locator.locate_with(None, Some(&search_path)).unwrap(),
+            on_path
+        );
+        let detailed = locator
+            .locate_detailed_with_fallback_dirs(None, Some(&search_path), &[])
+            .unwrap();
+        assert_eq!(detailed.source, PandocSource::Path);
+        assert_eq!(
+            detailed.ignored_configured.unwrap().path,
+            configured,
+            "the rejected setting stays visible"
+        );
+        assert!(matches!(
+            locator.locate_detailed_with_fallback_dirs(
+                Some(dir.path().join("missing-env").as_os_str()),
+                None,
+                &[],
+            ),
+            Err(ExportError::PandocNotFound)
+        ));
+    }
     // Without the executable bit a PATH entry does not count.
     fs::set_permissions(&on_path, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
@@ -152,6 +185,19 @@ fn locate_fails_without_falling_through_and_skips_non_executables() {
         PandocLocator::default().locate_with_fallback_dirs(None, None, &[]),
         Err(ExportError::PandocNotFound)
     ));
+    let missing = PandocLocator {
+        configured: Some(dir.path().join("nope")),
+    };
+    assert!(matches!(
+        missing.locate_detailed_with_fallback_dirs(None, None, &[]),
+        Err(ExportError::PandocNotFound)
+    ));
+    assert_eq!(
+        pica_export::validate_executable(&on_path)
+            .unwrap_err()
+            .problem,
+        ExecutableProblem::NotExecutable
+    );
 }
 
 #[test]
@@ -180,6 +226,27 @@ fn locate_searches_explicit_fallback_dirs_after_path() {
         PandocLocator::default().locate_with_fallback_dirs(None, Some(&search_path), &fallbacks,),
         Err(ExportError::PandocNotFound)
     ));
+}
+
+#[test]
+fn user_level_fallbacks_find_pandoc_and_pdf_engines_with_a_minimal_path() {
+    let home = TempDir::new().unwrap();
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let pandoc = script(&bin, "pandoc", "exit 0");
+    script(&bin, "typst", "exit 0");
+    let empty_path = std::env::join_paths(Vec::<&Path>::new()).unwrap();
+    let fallbacks = pica_export::fallback_dirs_for_home(Some(home.path().as_os_str()));
+    let fallbacks = &fallbacks[..4];
+    let located = PandocLocator::default()
+        .locate_detailed_with_fallback_dirs(None, Some(&empty_path), fallbacks)
+        .unwrap();
+    assert_eq!(located.path, pandoc);
+    assert_eq!(located.source, PandocSource::Fallback);
+    assert_eq!(
+        PdfEngine::available_with_fallback_dirs(&empty_path, fallbacks),
+        [PdfEngine::Typst]
+    );
 }
 
 /// `locate()` reads the process environment; the environment of this test

@@ -10,28 +10,144 @@ const PANDOC_NAME: &str = "pandoc";
 /// The environment variable that names the executable.
 const PANDOC_ENV: &str = "PANDOC";
 
+/// Which discovery source supplied an executable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PandocSource {
+    /// The user-level `export.pandoc_path` setting.
+    Setting,
+    /// The `PANDOC` environment variable.
+    Environment,
+    /// The process `PATH`.
+    Path,
+    /// A documented user-level or platform fallback directory.
+    Fallback,
+}
+
+/// Why an explicitly selected executable cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutableProblem {
+    /// The path does not exist or cannot be found.
+    Missing,
+    /// The path exists but is not a regular file.
+    NotFile,
+    /// The regular file does not have an executable permission bit.
+    NotExecutable,
+    /// The operating system did not allow the path to be inspected.
+    Inaccessible,
+}
+
+impl ExecutableProblem {
+    /// A stable English reason suitable for settings validation errors.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Missing => "file does not exist",
+            Self::NotFile => "path is not a regular file",
+            Self::NotExecutable => "file is not executable",
+            Self::Inaccessible => "file cannot be inspected",
+        }
+    }
+}
+
+/// An invalid user-selected path and the reason it was rejected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidExecutable {
+    /// The rejected path.
+    pub path: PathBuf,
+    /// What is wrong with it.
+    pub problem: ExecutableProblem,
+}
+
+/// Validates that `path` is an existing executable regular file.
+///
+/// # Errors
+///
+/// Returns the exact path and validation failure; no process is started.
+pub fn validate_executable(path: &Path) -> Result<(), InvalidExecutable> {
+    let invalid = |problem| InvalidExecutable {
+        path: path.to_path_buf(),
+        problem,
+    };
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        invalid(if error.kind() == std::io::ErrorKind::NotFound {
+            ExecutableProblem::Missing
+        } else {
+            ExecutableProblem::Inaccessible
+        })
+    })?;
+    if !metadata.is_file() {
+        return Err(invalid(ExecutableProblem::NotFile));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(invalid(ExecutableProblem::NotExecutable));
+        }
+    }
+    Ok(())
+}
+
+/// A located executable, its source, and an invalid setting that was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PandocLocation {
+    /// The executable to pass directly as `argv[0]`.
+    pub path: PathBuf,
+    /// How it was found.
+    pub source: PandocSource,
+    /// A configured path that failed validation before a later source worked.
+    pub ignored_configured: Option<InvalidExecutable>,
+}
+
+impl PandocLocation {
+    /// A location without a skipped setting, useful to custom environments.
+    #[must_use]
+    pub fn new(path: PathBuf, source: PandocSource) -> Self {
+        Self {
+            path,
+            source,
+            ignored_configured: None,
+        }
+    }
+}
+
 /// Directories searched after `PATH`, because an application started from
 /// Finder, the Dock or a desktop launcher gets a minimal `PATH` that lacks the
-/// places package managers install to:
-///
-/// - macOS: `/opt/homebrew/bin` (Homebrew on Apple silicon), `/usr/local/bin`
-///   (Homebrew on Intel, pandoc's own installer) and `/Library/TeX/texbin`
-///   (MacTeX, BasicTeX);
-/// - other Unix: `/usr/local/bin` and `/usr/bin`;
-/// - Windows: none.
+/// places package managers install to. User-level `~/.local/bin`, `~/bin`,
+/// `~/.cabal/bin` and `~/.ghcup/bin` precede the platform directories.
 ///
 /// They apply to `pandoc` itself, to the PDF engines, and to the `PATH` of the
 /// pandoc process, so pandoc finds the engine the same way Pica did.
 #[must_use]
 pub fn fallback_dirs() -> Vec<PathBuf> {
-    let dirs: &[&str] = if cfg!(target_os = "macos") {
+    fallback_dirs_for_home(std::env::var_os("HOME").as_deref())
+}
+
+/// [`fallback_dirs`] with an explicit home directory for deterministic tests.
+#[doc(hidden)]
+#[must_use]
+pub fn fallback_dirs_for_home(home: Option<&OsStr>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(unix)
+        && let Some(home) = home.filter(|home| !home.is_empty())
+    {
+        let home = PathBuf::from(home);
+        dirs.extend([
+            home.join(".local/bin"),
+            home.join("bin"),
+            home.join(".cabal/bin"),
+            home.join(".ghcup/bin"),
+        ]);
+    }
+    let platform: &[&str] = if cfg!(target_os = "macos") {
         &["/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin"]
     } else if cfg!(unix) {
         &["/usr/local/bin", "/usr/bin"]
     } else {
         &[]
     };
-    dirs.iter().map(PathBuf::from).collect()
+    dirs.extend(platform.iter().map(PathBuf::from));
+    dirs
 }
 
 /// `path` (a `PATH`-style list) followed by the directories of `extra` that
@@ -57,43 +173,63 @@ pub(crate) fn with_fallback_dirs(path: Option<&OsStr>) -> OsString {
 /// Where to look for `pandoc`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PandocLocator {
-    /// An explicitly configured path; it wins over everything else.
+    /// An explicitly configured path; it wins over everything else when valid.
     pub configured: Option<PathBuf>,
 }
 
 impl PandocLocator {
-    /// Finds `pandoc`: the configured path, else the `PANDOC` environment
-    /// variable, else a search of `PATH` followed by [`fallback_dirs`].
+    /// Finds `pandoc`: a valid configured path, else `PANDOC`, `PATH`, and
+    /// [`fallback_dirs`], in that order.
     ///
-    /// A configured path or `PANDOC` value that is not an executable file is
-    /// an error and does not fall through to the next source, so a typo is
-    /// never masked by a different installation.
+    /// An invalid configured path is skipped and remembered in the detailed
+    /// result. An invalid `PANDOC` remains an explicit error rather than being
+    /// silently masked by another installation.
     ///
     /// # Errors
     ///
     /// [`ExportError::PandocNotFound`] when no source yields an executable
-    /// file.
+    /// file or an explicitly supplied `PANDOC` path is invalid.
     pub fn locate(&self) -> Result<PathBuf, ExportError> {
-        self.locate_with(
+        self.locate_detailed().map(|location| location.path)
+    }
+
+    /// Like [`locate`](Self::locate), preserving the source and skipped setting.
+    ///
+    /// # Errors
+    ///
+    /// See [`locate`](Self::locate).
+    pub fn locate_detailed(&self) -> Result<PandocLocation, ExportError> {
+        self.locate_detailed_with(
             std::env::var_os(PANDOC_ENV).as_deref(),
             std::env::var_os("PATH").as_deref(),
         )
     }
 
-    /// Like [`locate`](Self::locate) with the environment passed in:
-    /// `pandoc_env` is the value of `PANDOC` and `search_path` that of `PATH`.
-    /// An empty `pandoc_env` counts as unset.
+    /// Like [`locate`](Self::locate) with the environment passed in.
     ///
     /// # Errors
     ///
-    /// [`ExportError::PandocNotFound`] when no source yields an executable
-    /// file.
+    /// See [`locate`](Self::locate).
     pub fn locate_with(
         &self,
         pandoc_env: Option<&OsStr>,
         search_path: Option<&OsStr>,
     ) -> Result<PathBuf, ExportError> {
-        self.locate_with_fallback_dirs(pandoc_env, search_path, &fallback_dirs())
+        self.locate_detailed_with(pandoc_env, search_path)
+            .map(|location| location.path)
+    }
+
+    /// Like [`locate_with`](Self::locate_with), preserving discovery details.
+    ///
+    /// # Errors
+    ///
+    /// See [`locate`](Self::locate).
+    pub fn locate_detailed_with(
+        &self,
+        pandoc_env: Option<&OsStr>,
+        search_path: Option<&OsStr>,
+    ) -> Result<PandocLocation, ExportError> {
+        self.locate_detailed_with_fallback_dirs(pandoc_env, search_path, &fallback_dirs())
     }
 
     /// Like [`locate_with`](Self::locate_with), with an explicit fallback list.
@@ -105,19 +241,58 @@ impl PandocLocator {
         search_path: Option<&OsStr>,
         fallback_dirs: &[PathBuf],
     ) -> Result<PathBuf, ExportError> {
-        if let Some(path) = &self.configured {
-            return checked(path);
+        self.locate_detailed_with_fallback_dirs(pandoc_env, search_path, fallback_dirs)
+            .map(|location| location.path)
+    }
+
+    /// Detailed discovery with an explicit environment and fallback list.
+    #[doc(hidden)]
+    pub fn locate_detailed_with_fallback_dirs(
+        &self,
+        pandoc_env: Option<&OsStr>,
+        search_path: Option<&OsStr>,
+        fallback_dirs: &[PathBuf],
+    ) -> Result<PandocLocation, ExportError> {
+        let mut ignored_configured = None;
+        if let Some(path) = self
+            .configured
+            .as_deref()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            match validate_executable(path) {
+                Ok(()) => {
+                    return Ok(PandocLocation::new(
+                        path.to_path_buf(),
+                        PandocSource::Setting,
+                    ));
+                }
+                Err(invalid) => ignored_configured = Some(invalid),
+            }
         }
+        let located = |path, source| PandocLocation {
+            path,
+            source,
+            ignored_configured: ignored_configured.clone(),
+        };
         if let Some(value) = pandoc_env.filter(|value| !value.is_empty()) {
-            return checked(Path::new(value));
+            return checked(Path::new(value)).map(|path| located(path, PandocSource::Environment));
         }
-        find_in_path(PANDOC_NAME, &extend_path(search_path, fallback_dirs))
-            .ok_or(ExportError::PandocNotFound)
+        if let Some(path) = search_path.and_then(|path| find_in_path(PANDOC_NAME, path)) {
+            return Ok(located(path, PandocSource::Path));
+        }
+        let file_name: OsString = format!("{PANDOC_NAME}{}", std::env::consts::EXE_SUFFIX).into();
+        for directory in fallback_dirs {
+            let candidate = directory.join(&file_name);
+            if validate_executable(&candidate).is_ok() {
+                return Ok(located(candidate, PandocSource::Fallback));
+            }
+        }
+        Err(ExportError::PandocNotFound)
     }
 }
 
 fn checked(path: &Path) -> Result<PathBuf, ExportError> {
-    if is_executable_file(path) {
+    if validate_executable(path).is_ok() {
         Ok(path.to_path_buf())
     } else {
         Err(ExportError::PandocNotFound)
@@ -131,19 +306,7 @@ pub(crate) fn find_in_path(name: &str, search_path: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(search_path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(&file_name))
-        .find(|candidate| is_executable_file(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
+        .find(|candidate| validate_executable(candidate).is_ok())
 }
 
 #[cfg(test)]
@@ -190,9 +353,27 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_list_is_documented_platform_directories() {
-        let dirs = fallback_dirs();
-        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+    fn the_fallback_list_contains_user_and_platform_directories() {
+        let home = Path::new(if cfg!(windows) {
+            "C:\\Users\\test"
+        } else {
+            "/home/test"
+        });
+        let dirs = fallback_dirs_for_home(Some(home.as_os_str()));
+        if cfg!(unix) {
+            assert_eq!(
+                &dirs[..4],
+                [
+                    home.join(".local/bin"),
+                    home.join("bin"),
+                    home.join(".cabal/bin"),
+                    home.join(".ghcup/bin"),
+                ]
+            );
+        }
+        if cfg!(unix) {
+            assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        }
         if cfg!(target_os = "macos") {
             assert!(dirs.contains(&PathBuf::from("/Library/TeX/texbin")));
         }

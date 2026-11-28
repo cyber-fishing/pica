@@ -38,6 +38,11 @@ impl Default for ExportHost {
 }
 
 impl ExportHost {
+    /// The discovery/process environment shared with both export surfaces.
+    pub(crate) fn environment(&self) -> Arc<dyn PandocEnvironment> {
+        self.environment.clone()
+    }
+
     /// The panel's view while it shows.
     pub(crate) fn view(&self) -> Option<&Entity<ExportPanel>> {
         self.showing.as_ref().map(|showing| &showing.view)
@@ -53,8 +58,15 @@ impl WorkbenchView {
 
     /// Replaces the machine exports run on (pandoc lookup and processes).
     /// Takes effect the next time the panel opens.
-    pub fn set_export_environment(&mut self, environment: Arc<dyn PandocEnvironment>) {
-        self.export.environment = environment;
+    pub fn set_export_environment(
+        &mut self,
+        environment: Arc<dyn PandocEnvironment>,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.environment = environment.clone();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_export_environment(environment, cx)
+        });
     }
 
     /// Opens the export panel for the active tab, or focuses it when it is
@@ -69,7 +81,15 @@ impl WorkbenchView {
         let target = self.export_target(cx);
         let environment = self.export.environment.clone();
         let previous_focus = window.focused(cx);
-        let view = cx.new(|cx| ExportPanel::new(environment, target, window, cx));
+        let view = cx.new(|cx| {
+            ExportPanel::new(
+                environment,
+                self.settings_manager.clone(),
+                target,
+                window,
+                cx,
+            )
+        });
         let events = cx.subscribe_in(&view, window, |this, _, ExportEvent::Close, window, cx| {
             this.close_export(window, cx)
         });

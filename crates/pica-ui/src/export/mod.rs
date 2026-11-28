@@ -7,7 +7,7 @@
 //! `pica-export`; this module is chrome and bookkeeping.
 
 mod keys;
-mod messages;
+pub(crate) mod messages;
 mod options;
 mod output;
 mod panel;

@@ -17,8 +17,8 @@ use gpui::{
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{Revision, TextEdit, Timestamp, Transaction};
 use pica_export::{
-    ExportError, ExportFormat, ExportRequest, PandocEnvironment, PandocInfo, PandocStatus,
-    PandocVersion, PdfEngine,
+    ExportError, ExportFormat, ExportRequest, PandocEnvironment, PandocInfo, PandocLocation,
+    PandocSource, PandocStatus, PandocVersion, PdfEngine,
 };
 use pica_ui::components::{CONFIRM_BUTTON, close_dialog, has_dialog, toast_count};
 use pica_ui::export::{Blocker, Check, ExportPanel, Failure, Run, Unavailable};
@@ -68,10 +68,20 @@ impl FakePandoc {
 }
 
 impl PandocEnvironment for FakePandoc {
-    fn locate(&self) -> Result<PathBuf, ExportError> {
+    fn locate(&self, configured: Option<&Path>) -> Result<PandocLocation, ExportError> {
+        let configured = configured.filter(|path| !path.as_os_str().is_empty());
         match *self.machine.lock().unwrap() {
-            Machine::Missing => Err(ExportError::PandocNotFound),
-            _ => Ok(PathBuf::from("/opt/pandoc")),
+            Machine::Missing if configured.is_none() => Err(ExportError::PandocNotFound),
+            _ => Ok(PandocLocation::new(
+                configured
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("/opt/pandoc")),
+                if configured.is_some() {
+                    PandocSource::Setting
+                } else {
+                    PandocSource::Path
+                },
+            )),
         }
     }
 
@@ -114,6 +124,18 @@ struct Fixture {
     pandoc: Arc<FakePandoc>,
 }
 
+fn executable_file(directory: &Path, name: &str) -> PathBuf {
+    let path = directory.join(name);
+    std::fs::write(&path, "fake pandoc").expect("executable fixture");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("executable permissions");
+    }
+    path
+}
+
 const NOTE: &str = "笔记 📝.md";
 const SECOND: &str = "第二 篇.md";
 
@@ -144,7 +166,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
     let root_copy = root.clone();
     let environment = pandoc.clone();
     view.update_in(visual, |view, window, cx| {
-        view.set_export_environment(environment);
+        view.set_export_environment(environment, cx);
         view.open_folder(&root, window, cx).expect("open folder");
     });
     visual.update(|window, _| window.activate_window());
@@ -625,6 +647,69 @@ fn the_pandoc_status_follows_the_machine(cx: &mut TestAppContext) {
     settle(cx);
     assert!(panel.read_with(cx, |panel, _| panel.ready().is_some()));
     assert_eq!(blocker(&panel, cx), None);
+}
+
+#[gpui::test]
+fn manual_pandoc_selection_validates_persists_and_rechecks_with_its_source(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx, Machine::Missing);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    let choices = tempfile::tempdir().expect("choices");
+    let directory = choices.path().join("not-a-file");
+    std::fs::create_dir(&directory).expect("directory choice");
+
+    cx.update(|window, cx| window.click("export-choose-pandoc", cx));
+    let picked = directory.clone();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.files);
+        assert!(!options.directories);
+        assert!(!options.multiple);
+        Some(vec![picked])
+    });
+    settle(cx);
+    assert!(
+        panel
+            .read_with(cx, |panel, _| panel.settings_error().map(str::to_owned))
+            .is_some_and(|error| error.contains("not a regular file"))
+    );
+    assert!(fx.view.read_with(cx, |view, cx| {
+        view.settings_manager()
+            .read(cx)
+            .settings()
+            .export
+            .pandoc_path
+            .is_empty()
+    }));
+
+    let executable = executable_file(choices.path(), "pandoc");
+    cx.update(|window, cx| window.click("export-choose-pandoc", cx));
+    let picked = executable.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, cx| view
+            .settings_manager()
+            .read(cx)
+            .settings()
+            .export
+            .pandoc_path
+            .clone()),
+        executable.to_string_lossy()
+    );
+    assert_eq!(blocker(&panel, cx), None);
+    let location = panel.read_with(cx, |panel, _| {
+        panel.pandoc_details().unwrap().location().unwrap().clone()
+    });
+    assert_eq!(location.path, executable);
+    assert_eq!(location.source, PandocSource::Setting);
+    let expected = format!("Detected: {} (source: setting)", location.path.display());
+    let selector = Box::leak(format!("export-pandoc-location:{expected}").into_boxed_str());
+    assert!(
+        cx.debug_bounds(selector).is_some(),
+        "the rendered status exposes the real path and source"
+    );
 }
 
 #[gpui::test]
