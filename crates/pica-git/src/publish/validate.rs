@@ -11,7 +11,7 @@ fn invalid(what: &str, value: &str) -> GitError {
 /// A remote URL or local path (spaces are fine: arguments never meet a shell).
 /// Option look-alikes, `ext::` transports, control characters and credentials in the URL are refused: authentication belongs
 /// to the user's SSH agent and credential helper, never to Pica.
-pub(super) fn remote_url(url: &str) -> Result<(), GitError> {
+pub(crate) fn remote_url(url: &str) -> Result<(), GitError> {
     let odd = url.is_empty()
         || url.starts_with('-')
         || url.to_ascii_lowercase().starts_with("ext::")

@@ -80,12 +80,12 @@ fn a_full_workflow_writes_no_credential_anywhere() {
     let repo = discover(&config, &work);
     let cancel = never_cancelled();
 
-    repo.pull(&cancel).unwrap();
+    repo.pull(&cancel, None).unwrap();
     write(&work, "local.md", "local\n");
     repo.stage(&[PathBuf::from("local.md")], &cancel).unwrap();
     repo.commit("local", &cancel).unwrap();
     let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
 
     let mut files = Vec::new();
     files_under(sandbox.dir.path(), &mut files);
@@ -116,10 +116,10 @@ fn urls_with_secrets_are_hidden_in_every_surface() {
     let plan = repo.push_plan(&cancel).unwrap();
     assert!(!plan.url.contains(CANARY), "{}", plan.url);
 
-    let error = repo.push(&plan, &cancel).unwrap_err();
+    let error = repo.push(&plan, &cancel, None).unwrap_err();
     let shown = format!("{error} / {error:?} / {plan:?} / {status:?}");
     assert!(!shown.contains(CANARY), "{shown}");
-    let pull = repo.pull(&cancel).unwrap_err();
+    let pull = repo.pull(&cancel, None).unwrap_err();
     assert!(!format!("{pull} / {pull:?}").contains(CANARY));
 
     // What the user configured stays exactly where it was; nothing else got it.
@@ -140,7 +140,7 @@ fn unavailable_credentials_say_to_sign_in_in_a_terminal() {
         with_ssh("echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255");
     let repo = discover(&config, &work);
     let cancel = never_cancelled();
-    let pull = repo.pull(&cancel).unwrap_err();
+    let pull = repo.pull(&cancel, None).unwrap_err();
     assert!(
         matches!(pull, GitError::AuthenticationNeeded { .. }),
         "{pull}"
@@ -158,7 +158,7 @@ fn a_hanging_remote_can_be_cancelled_and_times_out() {
         remote.cancel();
     });
     let started = Instant::now();
-    let error = repo.pull(&cancel).unwrap_err();
+    let error = repo.pull(&cancel, None).unwrap_err();
     canceller.join().unwrap();
     assert!(matches!(error, GitError::Cancelled), "{error}");
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -168,11 +168,11 @@ fn a_hanging_remote_can_be_cancelled_and_times_out() {
         ..Timeouts::default()
     });
     let repo = discover(&impatient, &work);
-    let error = repo.pull(&never_cancelled()).unwrap_err();
+    let error = repo.pull(&never_cancelled(), None).unwrap_err();
     assert!(matches!(error, GitError::Timeout(_)), "{error}");
     // The write slot is free again after a failure.
     assert!(matches!(
-        repo.pull(&never_cancelled()),
+        repo.pull(&never_cancelled(), None),
         Err(GitError::Timeout(_))
     ));
 }
@@ -184,7 +184,7 @@ fn only_one_write_runs_per_repository_even_across_handles() {
     let other = discover(&config, &work);
     let cancel = CancelToken::new();
     let remote = cancel.clone();
-    let worker = thread::spawn(move || slow.pull(&remote));
+    let worker = thread::spawn(move || slow.pull(&remote, None));
     thread::sleep(Duration::from_millis(500));
 
     write(&work, "n.md", "n\n");
@@ -274,12 +274,12 @@ fn hooks_in_the_repository_never_run() {
 
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
-    repo.pull(&cancel).unwrap();
+    repo.pull(&cancel, None).unwrap();
     write(&work, "笔记 🙂.md", "n\n");
     repo.stage(&[PathBuf::from("笔记 🙂.md")], &cancel).unwrap();
     repo.commit("local", &cancel).unwrap();
     let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
     assert_eq!(sandbox.remote_head(), sandbox.head(&work));
     for trap in &traps {
         assert!(!trap.ran(), "{} ran", trap.marker.display());
@@ -338,7 +338,7 @@ fn a_repository_credential_helper_is_refused_and_never_runs() {
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
     assert!(matches!(
-        repo.pull(&cancel),
+        repo.pull(&cancel, None),
         Err(GitError::UnsafeRepoConfig { .. })
     ));
     assert!(matches!(

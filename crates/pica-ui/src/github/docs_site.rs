@@ -1,0 +1,125 @@
+//! Publishing the open workspace as a documentation site on the account's
+//! GitHub Pages: the steps behind "Publish GitHub docs site…".
+//!
+//! [`DocsSitePublish`] holds one publish and runs its steps in order: look up
+//! the docs repository (reads only), build, plan (reads only), then after the
+//! user confirms, create the repository if it is missing, push and turn on
+//! Pages. Nothing is created on GitHub before the confirmation. Each step is a
+//! method over traits, so the order and the arguments are tested with fakes. The
+//! UI in `docs_site/run.rs` runs each step in the background and asks for the
+//! user's confirmation before anything is written.
+
+mod address;
+mod run;
+mod stage;
+mod steps;
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use pica_export::{CancelToken as ExportCancel, ExportError, SiteIssue};
+use pica_git::{CancelToken, GitError};
+
+pub(crate) use run::{SiteSource, start};
+pub use steps::DocsSitePublish;
+
+use super::publish::{PlanSummary, SitePublisher};
+use super::service::{AccountError, RepositoryService};
+
+/// What a site build produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltSite {
+    /// Pages written.
+    pub pages: usize,
+    /// Files in the `assets/` folder.
+    pub assets: usize,
+    /// Broken links and left-out resources.
+    pub issues: Vec<SiteIssue>,
+}
+
+/// Builds the site of the open workspace.
+pub trait SiteBuilder: Send + Sync + 'static {
+    /// Writes the site into `output`, which is absent, with `base_url` as its
+    /// public address.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the site export, including [`ExportError::Cancelled`].
+    fn build(
+        &self,
+        output: &Path,
+        base_url: &str,
+        cancel: &ExportCancel,
+    ) -> Result<BuiltSite, ExportError>;
+}
+
+/// The services one publish runs on.
+pub struct DocsServices {
+    /// GitHub: the docs repository, Pages and the git credentials.
+    pub repositories: Arc<dyn RepositoryService>,
+    /// The site build.
+    pub builder: Arc<dyn SiteBuilder>,
+    /// The git side of the publish.
+    pub publisher: Arc<dyn SitePublisher>,
+}
+
+/// What the user sees before the push: the site and the change it makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The built site.
+    pub built: BuiltSite,
+    /// The change on the branch.
+    pub plan: PlanSummary,
+    /// The address the site will have.
+    pub address: String,
+    /// The repository the site goes to, as `owner/name`.
+    pub repository: String,
+    /// Whether the repository does not exist yet and is created on confirmation.
+    pub creates_repository: bool,
+    /// Whether GitHub Pages is off and is turned on after the push.
+    pub enables_pages: bool,
+}
+
+/// Why a publish step failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DocsError {
+    /// GitHub refused a request or could not be reached.
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    /// The site could not be built.
+    #[error(transparent)]
+    Build(ExportError),
+    /// Git could not publish.
+    #[error(transparent)]
+    Git(#[from] GitError),
+    /// The private folder for the build could not be made.
+    #[error("cannot prepare the site folder: {0}")]
+    Io(#[from] std::io::Error),
+    /// The user cancelled the publish.
+    #[error("the publish was cancelled")]
+    Cancelled,
+    /// A step ran before the step it needs.
+    #[error("the docs site publish ran its steps out of order")]
+    OutOfOrder,
+    /// The docs repository's address is not one GitHub Pages serves.
+    #[error("GitHub Pages has no address for the docs repository")]
+    NoPagesAddress,
+}
+
+/// Cancels a publish from another thread: the git and the export operations
+/// stop where they can, and the next step does not start.
+#[derive(Clone, Debug)]
+pub struct Canceller {
+    git: CancelToken,
+    export: ExportCancel,
+}
+
+impl Canceller {
+    /// Asks the running step to stop.
+    pub fn cancel(&self) {
+        self.git.cancel();
+        self.export.cancel();
+    }
+}

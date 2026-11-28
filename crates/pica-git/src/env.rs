@@ -5,7 +5,8 @@
 //! (`SSH_AUTH_SOCK`) and git's credential helpers (found through `HOME` and
 //! the git config variables). Variables that would redirect git to another
 //! repository or prompt for a secret (`GIT_DIR`, `GIT_ASKPASS`,
-//! `SSH_ASKPASS`, tokens, ...) are not passed on.
+//! `SSH_ASKPASS`, tokens, ...) are not passed on. The askpass bridge adds its
+//! own variables to one HTTPS call, per call and never from the parent.
 
 use std::ffi::{OsStr, OsString};
 
@@ -121,6 +122,9 @@ mod tests {
             ("GIT_WORK_TREE", "/elsewhere"),
             ("GIT_INDEX_FILE", "/elsewhere"),
             ("AWS_SECRET_ACCESS_KEY", "canary"),
+            ("PICA_GIT_ASKPASS", "1"),
+            ("PICA_GIT_ASKPASS_USERNAME", "canary-user"),
+            ("PICA_GIT_ASKPASS_PASSWORD", "canary-password"),
         ]));
         for dropped in [
             "GITHUB_TOKEN",
@@ -130,6 +134,9 @@ mod tests {
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
             "AWS_SECRET_ACCESS_KEY",
+            "PICA_GIT_ASKPASS",
+            "PICA_GIT_ASKPASS_USERNAME",
+            "PICA_GIT_ASKPASS_PASSWORD",
         ] {
             assert!(get(&env, dropped).is_none(), "{dropped} leaked");
         }

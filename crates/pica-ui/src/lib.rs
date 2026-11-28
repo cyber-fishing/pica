@@ -21,6 +21,7 @@ pub mod editor;
 pub mod export;
 pub mod findbar;
 pub mod git;
+pub mod github;
 pub mod highlight;
 pub mod i18n;
 pub mod keybindings;

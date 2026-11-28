@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use crate::auth::HttpsAuth;
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
@@ -50,6 +51,7 @@ impl Repo {
     /// Fetches, then fast-forwards the current branch to its upstream. It
     /// never merges, rebases or overwrites local changes: when the branches
     /// diverged the answer is [`GitError::NotFastForward`] and nothing moves.
+    /// `auth` answers an HTTPS remote's prompts; other remotes ignore it.
     ///
     /// # Errors
     ///
@@ -57,7 +59,11 @@ impl Repo {
     /// [`GitError::NotFastForward`], [`GitError::AuthenticationNeeded`],
     /// [`GitError::Busy`], and any other [`GitError`] from running git
     /// (including git refusing because local changes would be overwritten).
-    pub fn pull(&self, cancel: &CancelToken) -> Result<PullOutcome, GitError> {
+    pub fn pull(
+        &self,
+        cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
+    ) -> Result<PullOutcome, GitError> {
         let _writer = self.begin_write()?;
         let status = self.status(cancel)?;
         if status.branch.head.is_none() {
@@ -67,6 +73,7 @@ impl Repo {
             return Err(GitError::NoUpstream);
         }
         let fetch = self.call(Kind::Network, ["fetch", "--quiet"]);
+        let fetch = self.apply_fetch_auth(fetch, auth, cancel)?;
         self.config.run_ok("fetch", &fetch, cancel)?;
         let (ahead, behind) = self.divergence(cancel)?;
         if behind == 0 {
@@ -207,7 +214,8 @@ impl Repo {
 
     /// Runs exactly `plan`: a plain, non-forced push. A remote that has
     /// commits the local branch lacks refuses it, which is
-    /// [`GitError::PushRejected`].
+    /// [`GitError::PushRejected`]. `auth` answers an HTTPS remote's prompts;
+    /// other remotes ignore it.
     ///
     /// # Errors
     ///
@@ -215,7 +223,12 @@ impl Repo {
     /// commits) since the plan was made, [`GitError::PushRejected`],
     /// [`GitError::AuthenticationNeeded`], [`GitError::Busy`], and any other
     /// [`GitError`] from running git.
-    pub fn push(&self, plan: &PushPlan, cancel: &CancelToken) -> Result<(), GitError> {
+    pub fn push(
+        &self,
+        plan: &PushPlan,
+        cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
+    ) -> Result<(), GitError> {
         let _writer = self.begin_write()?;
         let status = self.status(cancel)?;
         if status.branch.head.as_deref() != Some(plan.local_branch.as_str()) {
@@ -229,6 +242,7 @@ impl Repo {
         call.args.push(plan.remote.as_str().into());
         call.args
             .push(format!("{}:refs/heads/{}", plan.head, plan.remote_branch).into());
+        let call = self.apply_push_auth(call, &plan.remote, auth, cancel)?;
         let output = self.config.run(&call, cancel)?;
         if output.success() {
             return if plan.sets_upstream {
