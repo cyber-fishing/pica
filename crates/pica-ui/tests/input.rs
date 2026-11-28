@@ -18,7 +18,7 @@ use gpui::{
 };
 use pica_buffer::{BufferOffset, Selection};
 use pica_editor::ProjectionPolicy;
-use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel, bind_keys};
+use pica_ui::{EditorEvent, EditorView, Theme, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 /// Navigation keystrokes differ between macOS and the other platforms (#37).
@@ -88,7 +88,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
-        bind_keys(cx);
+        pica_ui::keymap::install(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
@@ -925,7 +925,7 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
-        bind_keys(cx);
+        pica_ui::keymap::install(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let open = |cx: &mut TestAppContext| {

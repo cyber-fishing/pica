@@ -15,6 +15,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub mod action_registry;
 pub mod canvas;
 mod clipboard;
+pub mod command_palette;
 pub mod components;
 pub mod editor;
 pub mod export;

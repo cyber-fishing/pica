@@ -13,8 +13,8 @@ use crate::components::{
 };
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
-    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, SplitRight,
-    ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
+    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette,
+    SplitRight, ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -46,6 +46,9 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
             this.open_settings(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
+            this.show_command_palette(window, cx);
         }))
         .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
         .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
@@ -114,6 +117,7 @@ impl Render for WorkbenchView {
         .text_size(px(theme.shell.ui_font_size_inherited))
         .child(body)
         .children(self.quick_open.view().cloned())
+        .children(self.command_palette.view().cloned())
         .children(self.export.view().cloned())
     }
 }

@@ -5,6 +5,7 @@ mod app_actions;
 mod app_state;
 mod autosave;
 mod closed_tabs;
+mod command_palette;
 mod disk;
 mod documents;
 mod events;
@@ -329,6 +330,8 @@ pub struct WorkbenchView {
     pub(crate) autosave: autosave::AutoSave,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
+    /// The registered-action command palette while it is showing.
+    pub(crate) command_palette: command_palette::CommandPaletteHost,
     /// The export panel while it is showing.
     pub(crate) export: export_host::ExportHost,
     /// Back/forward places and the recently closed tabs.
@@ -418,6 +421,7 @@ impl WorkbenchView {
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
             quick_open: quick_open::QuickOpenHost::default(),
+            command_palette: command_palette::CommandPaletteHost::default(),
             export: export_host::ExportHost::default(),
             nav: navigation::Navigation::new(),
             _activation: activation,

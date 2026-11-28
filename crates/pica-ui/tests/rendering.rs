@@ -446,6 +446,16 @@ mod rendering {
                     screenshot_directory.as_deref(),
                     &filename,
                 );
+                let filename = format!("command-palette-{theme_name}-{language_name}.png");
+                capture_command_palette(
+                    &mut cx,
+                    window,
+                    &workbench,
+                    locale,
+                    dark,
+                    screenshot_directory.as_deref(),
+                    &filename,
+                );
                 let filename = format!("accessibility-{theme_name}-{language_name}.png");
                 capture_accessibility(
                     &mut cx,
@@ -469,6 +479,7 @@ mod rendering {
                 }
             }
         }
+        capture_narrow_command_palette(&mut cx, &root, screenshot_directory.as_deref());
 
         println!(
             "rendering: light/dark workbench, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
@@ -585,6 +596,108 @@ mod rendering {
         _: &str,
     ) {
         // macOS uses the native application menu rather than an in-window bar.
+    }
+
+    fn capture_command_palette(
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+        workbench: &Entity<WorkbenchView>,
+        locale: &'static str,
+        dark: bool,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        cx.update(|cx| {
+            set_locale(locale, cx);
+            if dark {
+                ThemeChoice::Dark.install(cx);
+            } else {
+                ThemeChoice::Light.install(cx);
+            }
+        });
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |view, cx| {
+                view.open_settings(window, cx);
+                view.show_command_palette(window, cx);
+            });
+        })
+        .expect("open command palette over settings");
+        render_frames(cx, window);
+        let (rows, reason, shortcut, muted) = cx
+            .update_window(window, |_, window, cx| {
+                window.find_by_label(&pica_ui::i18n::tr("command_palette.title"));
+                let rows = window.find("command-palette-rows").bounds();
+                let reason = window.find(("command-palette-reason", 1usize)).bounds();
+                let shortcut = window.find(("command-palette-shortcut", 0usize)).bounds();
+                let muted = gpui::Rgba::from(Theme::current(cx).shell.text_muted);
+                (rows, reason, shortcut, muted)
+            })
+            .expect("inspect command palette geometry");
+        for (name, bounds) in [("rows", rows), ("reason", reason), ("shortcut", shortcut)] {
+            assert_inside_window(name, bounds, 1200.0, 800.0);
+        }
+        let image = cx
+            .capture_screenshot(window)
+            .expect("capture command palette");
+        assert_rendered(filename, &image, 1200, 800);
+        assert_region_has_minimum_detail(filename, &image, rows, 1200.0, 3);
+        assert_region_has_minimum_detail(filename, &image, shortcut, 1200.0, 2);
+        let expected = [
+            (muted.r * 255.0).round() as u8,
+            (muted.g * 255.0).round() as u8,
+            (muted.b * 255.0).round() as u8,
+        ];
+        assert_region_has_colour(filename, &image, reason, 1200.0, expected);
+        save(screenshot_directory, filename, &image);
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            workbench.update(cx, |view, cx| view.close_settings(window, cx));
+        })
+        .expect("close palette and settings");
+        render_frames(cx, window);
+    }
+
+    fn capture_narrow_command_palette(
+        cx: &mut HeadlessAppContext,
+        root: &Path,
+        screenshot_directory: Option<&Path>,
+    ) {
+        cx.update(|cx| {
+            set_locale("en", cx);
+            ThemeChoice::Light.install(cx);
+        });
+        let store = RecoveryStore::new(root.join(".pica-rendering-recovery"));
+        let (narrow, narrow_view) = open_narrow_workbench(cx, root, store, None);
+        cx.update_window(narrow, |_, window, cx| {
+            narrow_view.update(cx, |view, cx| {
+                view.open_settings(window, cx);
+                view.show_command_palette(window, cx);
+            });
+        })
+        .expect("open narrow command palette");
+        render_frames(cx, narrow);
+        let rows = cx
+            .update_window(narrow, |_, window, _| {
+                window.find("command-palette-rows").bounds()
+            })
+            .expect("narrow command palette rows");
+        assert_inside_window("narrow command palette", rows, NARROW_WIDTH, NARROW_HEIGHT);
+        let image = cx
+            .capture_screenshot(narrow)
+            .expect("capture narrow palette");
+        assert_rendered("command-palette-narrow-light-en.png", &image, 520, 700);
+        assert_region_has_minimum_detail("narrow command palette", &image, rows, NARROW_WIDTH, 3);
+        save(
+            screenshot_directory,
+            "command-palette-narrow-light-en.png",
+            &image,
+        );
+        cx.update_window(narrow, |_, window, cx| {
+            window.press("escape", cx);
+            narrow_view.update(cx, |view, cx| view.close_settings(window, cx));
+        })
+        .expect("close narrow palette");
+        render_frames(cx, narrow);
     }
 
     fn capture_icon_targets(

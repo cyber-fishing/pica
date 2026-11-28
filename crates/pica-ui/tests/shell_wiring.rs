@@ -418,14 +418,15 @@ fn no_chord_is_claimed_twice() {
                     chord.join(" "),
                     binding.predicate().is_none(),
                     format!("{:?}", binding.predicate()).contains("PicaPdf"),
-                    format!("{:?}", binding.predicate()).contains("PicaQuickOpen"),
+                    format!("{:?}", binding.predicate()).contains("PicaQuickOpen")
+                        || format!("{:?}", binding.predicate()).contains("PicaCommandPalette"),
                 )
             })
             .collect();
         // Only the zoom chords and the tab chord for the last tab (fit page in
-        // a PDF) may be rebound in the PDF key context, and the palette owns
-        // its selection chords inside its own context; the deeper context
-        // wins (see `shell_menus.rs`).
+        // a PDF) may be rebound in the PDF key context, and each palette owns
+        // its selection chords inside its own disjoint context; the deeper
+        // context wins (see `shell_menus.rs`).
         let primary = if platform == pica_ui::keymap::ShortcutPlatform::Mac {
             "cmd"
         } else {

@@ -18,6 +18,7 @@ mod view;
 
 pub(crate) use keys::bind_keys;
 pub use keys::bindings;
+pub(crate) use messages::unavailable_message;
 pub use options::FormatControls;
 pub use panel::{ExportEvent, ExportPanel};
 pub use state::{Blocker, Check, Failure, Run};

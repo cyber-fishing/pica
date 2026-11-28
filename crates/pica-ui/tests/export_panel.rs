@@ -425,6 +425,39 @@ fn a_tab_context_export_targets_the_clicked_tab_in_an_inactive_pane(cx: &mut Tes
 }
 
 #[gpui::test]
+fn command_palette_export_re_resolves_and_freezes_only_at_background_start(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    cx.simulate_keystrokes(&format!("{PRIMARY}-shift-p"));
+    settle(cx);
+    cx.simulate_input("Export");
+    let captured = edit(&fx, "命令面板打开后的未保存修订\n", 31, cx);
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.command_palette().is_some()),
+        "headless edits do not close or retarget the open palette"
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.export_panel().cloned())
+        .expect("palette export opens the panel");
+    start(&panel, cx);
+    edit(&fx, "开始导出后的另一笔编辑\n", 32, cx);
+    settle(cx);
+    let Run::Succeeded(report) = run_of(&panel, cx) else {
+        panic!("palette export should succeed");
+    };
+    assert_eq!(report.revision, captured);
+    let exported = std::fs::read_to_string(default_output(&fx)).expect("export output");
+    assert!(exported.contains("命令面板打开后的未保存修订"));
+    assert!(!exported.contains("开始导出后的另一笔编辑"));
+}
+
+#[gpui::test]
 fn file_tree_export_reuses_open_buffers_and_opens_the_exact_unopened_file(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
     open_note(&fx, cx);
