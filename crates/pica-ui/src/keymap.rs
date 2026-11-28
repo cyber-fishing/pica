@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemMenuType, actions};
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemMenuType, actions};
 use pica_settings::RecentEntry;
 
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
+use crate::keybindings::KeybindingsManager;
 use crate::shell::{recent_label, recents};
 
 actions!(
@@ -166,9 +167,17 @@ pub fn bindings() -> Vec<KeyBinding> {
 /// on any host.
 #[must_use]
 pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
+    let mut bindings = crate::action_registry::registry().key_bindings(platform);
+    bindings.extend(workbench_fixed_bindings(platform));
+    bindings
+}
+
+/// The workbench bindings no user can move: everything outside the action
+/// registry's rebindable commands.
+fn workbench_fixed_bindings(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mac = platform == ShortcutPlatform::Mac;
     let p = move |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
-    let mut bindings = crate::action_registry::registry().key_bindings(platform);
+    let mut bindings = Vec::new();
     bindings.extend([
         KeyBinding::new(p("cmd-o", "ctrl-o"), OpenFolder, None),
         KeyBinding::new(p("cmd-shift-o", "ctrl-shift-o"), OpenFile, None),
@@ -406,6 +415,26 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     all
 }
 
+/// Every binding a user cannot move: [`all_bindings_for`] without the
+/// registry's rebindable commands, plus the export panel's own keys. A chosen
+/// chord must not collide with any of them.
+pub(crate) fn fixed_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
+    let mut fixed = workbench_fixed_bindings(platform);
+    fixed.extend(crate::editor::bindings_for(platform));
+    fixed.extend(crate::pdf::bindings_for(platform));
+    fixed.extend(crate::sidebar::files::bindings_for(platform));
+    fixed.extend(crate::quick_open::bindings());
+    fixed.extend(crate::command_palette::bindings());
+    fixed.extend(crate::export::bindings());
+    fixed
+}
+
+/// Bindings owned by other libraries (the component layer's text input and
+/// the like), captured before Pica binds its own so a rebuild keeps them.
+struct ForeignBindings(Vec<KeyBinding>);
+
+impl Global for ForeignBindings {}
+
 /// Binds the keys and installs the menu bar.
 ///
 /// The editor's own bindings go in after the workbench's: where both claim a
@@ -413,8 +442,35 @@ pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
 /// everywhere else. The one deliberate overlap is the zoom chords, which the PDF
 /// view rebinds in its own key context (see the `no_chord_is_claimed_twice`
 /// test); GPUI prefers the binding of the deeper context.
+///
+/// User overrides (#139) come from the installed
+/// [`KeybindingsManager`](crate::keybindings::KeybindingsManager); without one
+/// the defaults apply.
 pub fn install(cx: &mut App) {
-    cx.bind_keys(bindings());
+    KeybindingsManager::ensure(cx);
+    if !cx.has_global::<ForeignBindings>() {
+        let foreign = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(ForeignBindings(foreign));
+    }
+    apply_keymap(cx);
+}
+
+/// Rebuilds the whole keymap from the defaults and the current user
+/// overrides, then refreshes the menus so their shortcuts follow. Safe to call
+/// repeatedly: it replaces Pica's bindings instead of adding to them.
+pub(crate) fn apply_keymap(cx: &mut App) {
+    let platform = CURRENT_PLATFORM;
+    let foreign = cx
+        .try_global::<ForeignBindings>()
+        .map(|foreign| foreign.0.clone())
+        .unwrap_or_default();
+    let mut workbench = KeybindingsManager::try_global(cx).map_or_else(Vec::new, |manager| {
+        crate::action_registry::registry().key_bindings_with(platform, manager.resolution(), cx)
+    });
+    workbench.extend(workbench_fixed_bindings(platform));
+    cx.clear_key_bindings();
+    cx.bind_keys(foreign);
+    cx.bind_keys(workbench);
     crate::editor::bind_keys(cx);
     crate::pdf::bind_keys(cx);
     crate::sidebar::files::bind_keys(cx);

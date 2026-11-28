@@ -203,7 +203,7 @@ impl CommandPalette {
                 this.selected = index;
                 this.confirm(cx);
             }));
-        if let Some(shortcut) = action.shortcut() {
+        if let Some(shortcut) = action.current_shortcut(cx) {
             row = row.detail(crate::components::test_target(
                 div()
                     .id(("command-palette-shortcut", index))

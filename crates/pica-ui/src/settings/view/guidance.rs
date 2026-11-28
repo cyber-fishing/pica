@@ -51,6 +51,7 @@ impl SettingsSection {
             Self::Editor => "settings.state_editor",
             Self::Files => "settings.state_files",
             Self::Export => "settings.state_export",
+            Self::Keybindings => "keybindings.state",
             Self::Agent => "settings.state_agent",
             Self::Mcp => "settings.state_mcp",
             Self::About => return None,
@@ -66,6 +67,7 @@ impl SettingsSection {
             Self::Typography => "settings.scope_typography",
             Self::Files => "settings.scope_files",
             Self::Export => "settings.scope_export",
+            Self::Keybindings => "keybindings.scope",
             Self::Editor | Self::Agent | Self::Mcp | Self::About => return None,
         };
         Some(i18n::tr(key))
@@ -147,6 +149,7 @@ mod tests {
                     | SettingsSection::Typography
                     | SettingsSection::Files
                     | SettingsSection::Export
+                    | SettingsSection::Keybindings
                     | SettingsSection::About
             );
             assert_eq!(section.planned().is_none(), has_controls, "{section:?}");

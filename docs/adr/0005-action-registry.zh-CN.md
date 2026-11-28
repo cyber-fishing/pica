@@ -42,7 +42,7 @@
 1. #137：迁移 `document.export` 的默认键位、File 菜单、pane 直接图标与溢出菜单、tab/file-tree 右键和统一分发；命令面板只消费 resolver 元数据，不提前实现 #138 UI。
 2. #125：系统菜单构建器读取注册元数据；非 macOS 的 `WindowRoot` 通过组件 facade 的 Root 插件渲染同一 GPUI 菜单数据，Recents/语言切换同步刷新并恢复原焦点。Insert Media 继续使用既有 `InsertImage` action 与 `PicaEditor` 深层键位，待 #138 再登记更多动作。
 3. #138：命令面板枚举同一 registry；登记 `document.export`、`editor.insert_media`、`workbench.open_settings`、`editor.toggle_projection` 与仅负责打开面板的 `workbench.show_command_palette`，迁移其默认键位并删除旧表重复项。Save、Go To File 等后续命令仍按需要逐项登记，面板 UI 不再逐条增加。
-4. #139：用户改键只覆盖允许改键的注册项，运行冲突检查和持久化，不改变 IME 或深层 context 规则。
+4. #139（已实装）：用户改键只覆盖允许改键的注册项，运行冲突检查和持久化，不改变 IME 或深层 context 规则。覆盖保存在用户配置目录的 `keybindings.toml`（稳定 ID → GPUI chord，空串为解除绑定），由 `pica_ui::keybindings` 解析为“有效 chord”：冲突检测同时覆盖其他注册动作与未迁移的固定绑定（上下文重叠即冲突，多键序列按前缀比较），对注册动作的冲突须显式替换。keymap 由 `keymap::apply_keymap` 整体重建（保留其他库注册的绑定），所有入口通过 `ResolvedAction::current_shortcut` 读取同一结果；注册新动作无需改动该机制，只需 `rebindable: true`。
 
 未迁移的 Editor/PDF/Quick Open/Media 动作保持现有行为和测试，不在一个 PR 中大范围重写。
 

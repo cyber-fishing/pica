@@ -9,11 +9,12 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, Entity, Global, Window, WindowOptions, px, size,
 };
 use pica_ipc::{Endpoint, IpcClient, SingleInstance};
-use pica_settings::{AppState, SettingsStore, user_data_dir, user_state_path};
+use pica_settings::{AppState, KeybindingsStore, SettingsStore, user_data_dir, user_state_path};
 use pica_workspace::RecoveryStore;
 
 use super::{ShellError, WorkbenchView, app_actions, app_state, frame};
 use crate::components;
+use crate::keybindings::KeybindingsManager;
 use crate::keymap;
 use crate::settings::SettingsManager;
 use crate::theme::Theme;
@@ -193,6 +194,7 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         };
         app_state::install(state, Some(state_path), cx);
         SettingsManager::install(store, cx);
+        KeybindingsManager::install(KeybindingsStore::user(), cx);
         keymap::install(cx);
         app_actions::install_app_actions(cx);
         // A focused workbench handles `Quit` itself (it asks about unsaved

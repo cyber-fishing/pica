@@ -91,7 +91,7 @@ fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        9
+        10
     );
 }
 
@@ -123,7 +123,7 @@ fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        9
+        10
     );
 }
 

@@ -4,7 +4,9 @@
 //! The registry does not execute arbitrary strings. Every descriptor constructs
 //! one existing GPUI action, while the owning view keeps the business logic.
 
-use gpui::{Action, App, KeyBinding, MenuItem, SharedString, Window};
+use std::rc::Rc;
+
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, MenuItem, SharedString, Window};
 use pica_buffer::Revision;
 use pica_workspace::{DocumentId, WorkspacePath};
 
@@ -12,6 +14,7 @@ use crate::components::Icon;
 use crate::editor::InsertImage;
 use crate::export::Unavailable;
 use crate::i18n;
+use crate::keybindings::{Chord, KeybindingsManager, Resolution};
 use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
@@ -201,7 +204,7 @@ pub struct ActionDescriptor {
 }
 
 impl ActionDescriptor {
-    /// Stable ID persisted by future user-keymap configuration.
+    /// Stable ID persisted in the user's `keybindings.toml`.
     #[must_use]
     pub fn id(&self) -> &'static str {
         self.id
@@ -237,7 +240,7 @@ impl ActionDescriptor {
         self.target
     }
 
-    /// Whether users may replace the default chord in #139.
+    /// Whether users may replace the default chord (#139).
     #[must_use]
     pub fn rebindable(&self) -> bool {
         self.rebindable
@@ -253,12 +256,12 @@ impl ActionDescriptor {
         }
     }
 
-    /// The current default chord in a compact, human-readable form. User
-    /// remapping is deliberately outside this issue (#139).
+    /// The default chord in a compact, human-readable form; user overrides are
+    /// shown through [`ResolvedAction::current_shortcut`].
     #[must_use]
     pub fn shortcut(&self, platform: ShortcutPlatform) -> Option<String> {
-        self.default_binding
-            .map(|binding| shortcut_label(binding.chord(platform)))
+        let text = self.default_binding?.chord(platform);
+        Chord::parse(text, platform).ok().map(|chord| chord.label())
     }
 
     fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
@@ -332,6 +335,16 @@ impl ResolvedAction<'_> {
     #[must_use]
     pub fn shortcut(&self) -> Option<String> {
         self.descriptor.shortcut(crate::keymap::CURRENT_PLATFORM)
+    }
+
+    /// The shortcut in effect after user overrides (#139); `None` when the
+    /// action is unbound. Command surfaces show this, not the default.
+    #[must_use]
+    pub fn current_shortcut(&self, cx: &App) -> Option<String> {
+        match KeybindingsManager::try_global(cx) {
+            Some(manager) => manager.chord(self.descriptor.id).map(Chord::label),
+            None => self.shortcut(),
+        }
     }
 
     /// Why this row is unavailable, in the current interface language.
@@ -447,6 +460,35 @@ impl ActionRegistry {
         self.descriptors
             .iter()
             .filter_map(|action| action.key_binding(platform))
+            .collect()
+    }
+
+    /// Key bindings for the chords in effect after user overrides: the
+    /// default factory for an untouched action, a loaded binding in the
+    /// action's own key context for a remapped one, nothing when unbound.
+    pub(crate) fn key_bindings_with(
+        &self,
+        platform: ShortcutPlatform,
+        effective: &Resolution,
+        cx: &App,
+    ) -> Vec<KeyBinding> {
+        self.descriptors
+            .iter()
+            .filter_map(|action| {
+                let chord = effective.chord(action.id)?;
+                let default = action
+                    .default_binding
+                    .map(|binding| binding.chord(platform));
+                if default.is_some_and(|text| Chord::parse(text, platform).as_ref() == Ok(chord)) {
+                    return action.key_binding(platform);
+                }
+                let context = action
+                    .default_binding
+                    .and_then(|binding| binding.context)
+                    .and_then(|source| KeyBindingContextPredicate::parse(source).ok())
+                    .map(Rc::new);
+                KeyBinding::load(&chord.text(), (action.action)(), context, false, None, cx).ok()
+            })
             .collect()
     }
 
@@ -698,21 +740,6 @@ pub fn registry() -> &'static ActionRegistry {
     &REGISTRY
 }
 
-fn shortcut_label(chord: &str) -> String {
-    chord
-        .split('-')
-        .map(|part| match part {
-            "cmd" => "Cmd".to_owned(),
-            "ctrl" => "Ctrl".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "alt" => "Alt".to_owned(),
-            key if key.chars().count() == 1 => key.to_uppercase(),
-            key => key.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
 #[cfg(test)]
 mod tests {
     use pica_workspace::{WorkspaceConfig, WorkspaceSession};
@@ -825,7 +852,16 @@ mod tests {
             .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Toolbar, &target)
             .expect("toolbar export");
         let palette_actions = registry().visible_actions(ActionSurface::CommandPalette, &target);
-        assert_eq!(palette_actions.len(), 4);
+        let palette_commands = registry()
+            .descriptors()
+            .iter()
+            .filter(|action| action.allows(ActionSurface::CommandPalette))
+            .count();
+        assert_eq!(
+            palette_actions.len(),
+            palette_commands,
+            "every palette command is visible for an open Markdown document"
+        );
         let palette = palette_actions
             .iter()
             .find(|action| action.descriptor().id() == EXPORT_DOCUMENT_ID)
@@ -857,7 +893,12 @@ mod tests {
         }
         for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
             let bindings = registry().key_bindings(platform);
-            assert_eq!(bindings.len(), 5);
+            let with_default = registry()
+                .descriptors()
+                .iter()
+                .filter(|action| action.default_binding().is_some())
+                .count();
+            assert_eq!(bindings.len(), with_default);
             assert!(
                 bindings
                     .iter()
@@ -874,14 +915,22 @@ mod tests {
             .iter()
             .map(|action| action.descriptor().id())
             .collect();
+        let palette_ids: Vec<_> = registry()
+            .descriptors()
+            .iter()
+            .filter(|action| action.allows(ActionSurface::CommandPalette))
+            .map(ActionDescriptor::id)
+            .collect();
+        assert_eq!(ids, palette_ids, "registration order, nothing extra");
         assert_eq!(
-            ids,
+            ids[..4],
             [
                 EXPORT_DOCUMENT_ID,
                 INSERT_MEDIA_ID,
                 OPEN_SETTINGS_ID,
                 TOGGLE_PROJECTION_ID,
-            ]
+            ],
+            "the first commands keep their order as later ones are appended"
         );
         let settings = registry()
             .resolve(

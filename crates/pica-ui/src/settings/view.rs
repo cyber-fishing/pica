@@ -26,8 +26,10 @@ mod about;
 mod auto_save;
 mod export;
 mod guidance;
+mod keybindings;
 mod states;
 
+use keybindings::KeybindingsState;
 use states::guidance_lines;
 
 pub use guidance::{BuildInfo, STATUS_PAGE_URL};
@@ -56,6 +58,8 @@ pub enum SettingsSection {
     Files,
     /// External export programs (`[export]`).
     Export,
+    /// User key bindings for registered commands (`keybindings.toml`).
+    Keybindings,
     /// Agent review behaviour (`[agent]`).
     Agent,
     /// MCP transport behaviour (`[mcp]`).
@@ -65,13 +69,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::Editor,
         Self::Files,
         Self::Export,
+        Self::Keybindings,
         Self::Agent,
         Self::Mcp,
         Self::About,
@@ -85,6 +90,7 @@ impl SettingsSection {
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
             Self::Export => "settings.section_export",
+            Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
             Self::About => "settings.section_about",
@@ -99,6 +105,7 @@ impl SettingsSection {
             Self::Editor => "settings.section_editor_description",
             Self::Files => "settings.section_files_description",
             Self::Export => "settings.section_export_description",
+            Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
             Self::About => "settings.section_about_description",
@@ -339,6 +346,7 @@ pub struct SettingsPanel {
     export_check: Option<PandocCheck>,
     export_check_generation: u64,
     export_check_task: Task<()>,
+    keybindings: KeybindingsState,
     query: String,
     numbers: [NumberControl; 5],
     preview: Option<TypographyPreview>,
@@ -499,6 +507,7 @@ impl SettingsPanel {
             export_check: None,
             export_check_generation: 0,
             export_check_task: Task::ready(()),
+            keybindings: KeybindingsState::default(),
             query: String::new(),
             numbers,
             preview,
@@ -589,6 +598,7 @@ impl SettingsPanel {
 
     /// Selects a category without changing this window's draft.
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.keybindings.cancel();
         self.section = section;
         cx.notify();
     }
@@ -1020,6 +1030,7 @@ impl SettingsPanel {
                 matches(i18n::tr("settings.pandoc_path"))
                     || matches(i18n::tr("settings.pandoc_path_description"))
             }
+            SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Editor
             | SettingsSection::Agent
             | SettingsSection::Mcp
@@ -1351,6 +1362,7 @@ impl Render for SettingsPanel {
                 SettingsSection::Typography => self.typography_section(cx),
                 SettingsSection::Files => self.files_section(cx),
                 SettingsSection::Export => self.export_section(cx),
+                SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor | SettingsSection::Agent | SettingsSection::Mcp => {
                     self.planned_section(section, cx)

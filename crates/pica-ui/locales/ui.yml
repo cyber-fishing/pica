@@ -1721,3 +1721,95 @@ search_notice:
   skipped:
     en: "%{count} files could not be read and were skipped"
     zh-CN: "有 %{count} 个文件无法读取，已跳过"
+
+keybindings:
+  section_title:
+    en: "Keyboard shortcuts"
+    zh-CN: "键盘快捷键"
+  section_description:
+    en: "Change the shortcut of a command, remove it, or return it to its default."
+    zh-CN: "更改命令的快捷键、移除快捷键，或恢复默认值。"
+  state:
+    en: "Available now: commands that appear in the command palette and menus. Editing, PDF and file-tree shortcuts are fixed."
+    zh-CN: "目前可改键：出现在命令面板和菜单中的命令。编辑器、PDF 和文件树的快捷键固定不变。"
+  scope:
+    en: "Changes apply immediately in every window and are saved to keybindings.toml; Save and Cancel on this page do not affect them."
+    zh-CN: "更改会立即在所有窗口生效并保存到 keybindings.toml；本页的“保存”和“取消”不影响它们。"
+  hint:
+    en: "shortcut chord key binding keybindings.toml"
+    zh-CN: "快捷键 按键 组合键 键位 keybindings.toml"
+  change:
+    en: "Change"
+    zh-CN: "更改"
+  remove:
+    en: "Remove"
+    zh-CN: "移除"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  replace:
+    en: "Replace"
+    zh-CN: "替换"
+  keep:
+    en: "Keep both as they are"
+    zh-CN: "保持不变"
+  reset_all:
+    en: "Reset all shortcuts"
+    zh-CN: "恢复全部默认快捷键"
+  recording:
+    en: "Press the new shortcut (Esc cancels)…"
+    zh-CN: "请按下新的快捷键（Esc 取消）…"
+  unbound:
+    en: "Not set"
+    zh-CN: "未设置"
+  no_default:
+    en: "No default shortcut."
+    zh-CN: "没有默认快捷键。"
+  default_is:
+    en: "Default: %{chord}"
+    zh-CN: "默认：%{chord}"
+  applied:
+    en: "Shortcut saved and applied."
+    zh-CN: "快捷键已保存并生效。"
+  file_location:
+    en: "Saved in %{path}"
+    zh-CN: "保存位置：%{path}"
+  error_empty:
+    en: "Press a key combination."
+    zh-CN: "请按下一个组合键。"
+  error_syntax:
+    en: "That is not a valid shortcut."
+    zh-CN: "这不是有效的快捷键。"
+  error_needs_modifier:
+    en: "Include Ctrl, Alt or Cmd so the shortcut does not take over typing, or use a function key."
+    zh-CN: "请包含 Ctrl、Alt 或 Cmd，以免占用普通输入；也可以使用功能键。"
+  conflict_action:
+    en: "%{chord} is already the shortcut of %{names}. Replacing it removes the shortcut from that command."
+    zh-CN: "%{chord} 已是“%{names}”的快捷键。替换后该命令将不再有快捷键。"
+  conflict_fixed:
+    en: "%{chord} is reserved by %{names} and cannot be reassigned. Choose another shortcut."
+    zh-CN: "%{chord} 已被“%{names}”占用且无法重新分配，请换一个快捷键。"
+  file_unreadable:
+    en: "Cannot read the shortcuts file; defaults are in use: %{detail}"
+    zh-CN: "无法读取快捷键文件，正在使用默认值：%{detail}"
+  file_corrupt:
+    en: "The shortcuts file is not valid; defaults are in use and the file is kept as a .bak copy when you next change a shortcut: %{detail}"
+    zh-CN: "快捷键文件无效，正在使用默认值；下次更改快捷键时会把原文件保留为 .bak 副本：%{detail}"
+  file_version:
+    en: "The shortcuts file has an unsupported version (%{found}); defaults are in use."
+    zh-CN: "快捷键文件的版本不受支持（%{found}），正在使用默认值。"
+  entry_not_text:
+    en: "Ignored %{id}: the shortcut must be text."
+    zh-CN: "已忽略 %{id}：快捷键必须是文本。"
+  entry_unknown:
+    en: "Ignored %{id}: no such command."
+    zh-CN: "已忽略 %{id}：没有这个命令。"
+  entry_fixed:
+    en: "Ignored %{id}: this command's shortcut cannot be changed."
+    zh-CN: "已忽略 %{id}：该命令的快捷键不能更改。"
+  entry_invalid:
+    en: "Ignored %{id} = \"%{chord}\": %{reason}"
+    zh-CN: "已忽略 %{id} = \"%{chord}\"：%{reason}"
+  entry_conflict:
+    en: "Ignored %{id} = \"%{chord}\": already used by %{names}."
+    zh-CN: "已忽略 %{id} = \"%{chord}\"：已被“%{names}”使用。"
