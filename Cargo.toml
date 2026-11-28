@@ -37,8 +37,7 @@ clap = { version = "4", features = ["derive"] }
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
 criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
-html5ever-clipboard = { package = "html5ever", version = "0.27" }
-markup5ever_rcdom = "0.3"
+markup5ever_rcdom = "0.40"
 futures = "0.3"
 ignore = "0.4"
 proptest = "1"
