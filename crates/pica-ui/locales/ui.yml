@@ -212,6 +212,9 @@ activity:
     zh-CN: "问题"
 
 files:
+  export_site:
+    en: "Export as Website…"
+    zh-CN: "导出为网站…"
   new_file:
     en: "New File"
     zh-CN: "新建文件"
@@ -1992,3 +1995,63 @@ git:
   err_other:
     en: "Git failed: %{detail}"
     zh-CN: "Git 出错：%{detail}"
+
+# Static site export (#140): the Files context menu entry and its results.
+site_export:
+  choose_folder:
+    en: "Choose an empty folder for the website"
+    zh-CN: "选择用于存放网站的空文件夹"
+  no_workspace:
+    en: "Open a folder to export it as a website."
+    zh-CN: "请先打开一个文件夹，再导出为网站。"
+  exporting:
+    en: "Exporting the website…"
+    zh-CN: "正在导出网站…"
+  done:
+    en: "Website exported to %{path}: %{pages} pages, %{assets} assets."
+    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，%{assets} 个资源。"
+  done_with_warnings:
+    en: "Website exported to %{path}: %{pages} pages, but %{warnings} links or resources are broken. Run pica export-site to list them."
+    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，其中 %{warnings} 处链接或资源有问题。运行 pica export-site 可查看详情。"
+  failed:
+    en: "The website export failed: %{message}"
+    zh-CN: "网站导出失败：%{message}"
+  unsaved_failed:
+    en: "Save your changes before exporting the website."
+    zh-CN: "请先保存修改，再导出网站。"
+  checking:
+    en: "Checking the website…"
+    zh-CN: "正在检查网站…"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  cancelled:
+    en: "Website export cancelled. Nothing was written."
+    zh-CN: "已取消网站导出，未写入任何内容。"
+  confirm_title:
+    en: "Export as Website"
+    zh-CN: "导出为网站"
+  confirm_export:
+    en: "Export"
+    zh-CN: "导出"
+  preview:
+    en: "%{pages} pages and %{assets} resource files will be written to %{path}."
+    zh-CN: "将向 %{path} 写入 %{pages} 个页面和 %{assets} 个资源文件。"
+  preview_replaces:
+    en: "The website exported there earlier will be replaced."
+    zh-CN: "此前导出到该文件夹的网站将被替换。"
+  preview_warnings:
+    en: "%{warnings} links or resources have problems:"
+    zh-CN: "有 %{warnings} 处链接或资源存在问题："
+  preview_more:
+    en: "…and %{count} more"
+    zh-CN: "…以及另外 %{count} 处"
+  issue_broken_link:
+    en: "broken link"
+    zh-CN: "链接失效"
+  issue_missing_anchor:
+    en: "missing heading"
+    zh-CN: "标题不存在"
+  issue_skipped:
+    en: "left out (not published)"
+    zh-CN: "已略过（不会发布）"

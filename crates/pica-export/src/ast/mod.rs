@@ -7,7 +7,7 @@ mod blocks;
 pub(crate) mod image;
 mod inlines;
 mod meta;
-mod node;
+pub(crate) mod node;
 mod text;
 
 use std::collections::HashMap;
@@ -114,9 +114,23 @@ impl PandocDocument {
         &self.value
     }
 
+    /// A document the crate assembled itself (a generated index page).
+    pub(crate) fn from_value(value: Value) -> Self {
+        Self { value }
+    }
+
     /// Mutable AST access for the crate's resource materialization pass.
     pub(crate) fn as_value_mut(&mut self) -> &mut Value {
         &mut self.value
+    }
+
+    /// Sets the `pagetitle` metadata field (the HTML `<title>`) as a plain
+    /// string, so a title such as `true` or `1.0` is never reinterpreted the
+    /// way a `--metadata=key=value` argument would be.
+    pub(crate) fn set_pagetitle(&mut self, title: &str) {
+        if let Some(Value::Object(map)) = self.value.get_mut("meta") {
+            map.insert("pagetitle".to_owned(), node::meta_string(title));
+        }
     }
 
     /// The `title` metadata field, when it is a plain string.

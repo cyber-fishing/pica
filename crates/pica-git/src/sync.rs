@@ -7,7 +7,7 @@ use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
 use crate::repo::Repo;
-use crate::run::Kind;
+use crate::run::{Kind, Output};
 use crate::status::is_pica_internal;
 
 /// What a pull did.
@@ -237,12 +237,7 @@ impl Repo {
                 Ok(())
             };
         }
-        if output.stderr.contains("[rejected]") || output.stderr.contains("non-fast-forward") {
-            return Err(GitError::PushRejected {
-                detail: redact_credentials(output.stderr.trim()),
-            });
-        }
-        Err(GitError::from_failure("push", output.code, &output.stderr))
+        Err(push_failure(&output))
     }
 
     /// What `push --set-upstream` would do, which git skips when the source
@@ -260,6 +255,22 @@ impl Repo {
             self.config.run_ok("config", &call, cancel)?;
         }
         Ok(())
+    }
+}
+
+/// What a failed push means: a remote that refuses it because it has commits
+/// the pushed one lacks (or, for a leased force push, because it moved on)
+/// is [`GitError::PushRejected`]; the rest is classified by its stderr.
+pub(crate) fn push_failure(output: &Output) -> GitError {
+    let rejected = output.stderr.contains("[rejected]")
+        || output.stderr.contains("non-fast-forward")
+        || output.stderr.contains("stale info");
+    if rejected {
+        GitError::PushRejected {
+            detail: redact_credentials(output.stderr.trim()),
+        }
+    } else {
+        GitError::from_failure("push", output.code, &output.stderr)
     }
 }
 

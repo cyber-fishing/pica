@@ -38,6 +38,11 @@ impl Default for ExportHost {
 }
 
 impl ExportHost {
+    /// The machine exports run on.
+    pub(crate) fn environment(&self) -> Arc<dyn ExportEnvironment> {
+        self.environment.clone()
+    }
+
     /// The panel's view while it shows.
     pub(crate) fn view(&self) -> Option<&Entity<ExportPanel>> {
         self.showing.as_ref().map(|showing| &showing.view)

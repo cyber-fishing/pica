@@ -580,3 +580,51 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
+fn a_static_site_through_real_pandoc() {
+    use pica_export::{CancelToken, SiteJob, SitePage};
+
+    let page = |path: &str, text: &str| SitePage::from_bytes(path, text.as_bytes()).unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let environment = environment();
+    let ready = environment.status().ready().cloned().unwrap();
+    let report = SiteJob {
+        root: notes.path().to_path_buf(),
+        pages: vec![
+            page(
+                "首页.md",
+                "# 首页\r\n\r\n[去](子/页 面.md#小节) 和 [断](nope.md)\r\n",
+            ),
+            page("子/页 面.md", "# 页\n\n## 小节\n\n[回](../首页.md)\n"),
+        ],
+        listed_files: Default::default(),
+        output: site.clone(),
+        title: "笔记".to_owned(),
+        theme: ExportTheme::Light,
+        base_url: Some("https://example.org/repo/".to_owned()),
+        nojekyll: true,
+        strict: false,
+        timeout: Duration::from_secs(120),
+    }
+    .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
+    .unwrap();
+
+    assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+    let home = std::fs::read_to_string(site.join("首页.html")).unwrap();
+    assert!(
+        home.contains("href=\"%E5%AD%90/%E9%A1%B5%20%E9%9D%A2.html#小节\""),
+        "{home}"
+    );
+    let child = std::fs::read_to_string(site.join("子/页 面.html")).unwrap();
+    assert!(child.contains("<h2 id=\"小节\">"), "{child}");
+    assert!(
+        child.contains("href=\"../%E9%A6%96%E9%A1%B5.html\""),
+        "{child}"
+    );
+    assert!(child.contains("href=\"../assets/pica-"), "{child}");
+    assert!(site.join("sitemap.xml").is_file() && site.join("404.html").is_file());
+}

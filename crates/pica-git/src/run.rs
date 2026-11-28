@@ -80,6 +80,8 @@ pub(crate) struct Call<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) args: Vec<OsString>,
     pub(crate) kind: Kind,
+    /// Variables set on top of the allow-listed environment.
+    pub(crate) env: Vec<(OsString, OsString)>,
     /// Stdout beyond this many bytes is dropped and reported as truncated.
     pub(crate) stdout_limit: usize,
 }
@@ -94,8 +96,14 @@ impl<'a> Call<'a> {
             cwd,
             args: args.into_iter().map(Into::into).collect(),
             kind,
+            env: Vec::new(),
             stdout_limit: 4 * 1024 * 1024,
         }
+    }
+
+    pub(crate) fn with_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
+        self.env = env;
+        self
     }
 
     pub(crate) fn limit(mut self, bytes: usize) -> Self {
@@ -169,6 +177,7 @@ impl GitConfig {
             .current_dir(call.cwd)
             .env_clear()
             .envs(self.env.iter())
+            .envs(call.env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

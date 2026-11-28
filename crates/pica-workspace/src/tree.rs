@@ -118,6 +118,12 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
     })
 }
 
+/// Every file the tree lists, of any kind, sorted by path: the files a page
+/// may link to and have published.
+pub(crate) fn listed_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
+    files_of_kind(root, config, |_| true, |kind| kind != EntryKind::Directory)
+}
+
 /// Every Markdown and PDF file the tree lists, sorted by path: the files a
 /// click in the tree opens.
 pub(crate) fn openable_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {

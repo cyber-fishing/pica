@@ -99,6 +99,28 @@ pub enum GitError {
         /// What git printed to stderr, credentials removed.
         stderr: String,
     },
+    /// A publish target URL carries a password or token.
+    #[error(
+        "the remote URL contains credentials; remove them and sign in with git in a terminal (SSH agent or credential helper)"
+    )]
+    CredentialsInUrl,
+    /// The remote, branch or folder of a publish cannot be used.
+    #[error("cannot publish to {0}")]
+    InvalidPublishTarget(String),
+    /// A path of the site or of the publish branch would write or delete
+    /// outside the private work tree.
+    #[error("refusing to publish through {0}")]
+    UnsafePublishPath(String),
+    /// The private publish clone is not a plain repository of its own (its
+    /// `.git` is a file, a link or broken, or git found a different one), so
+    /// nothing was run in it.
+    #[error("the publish cache {} is not a plain Git repository ({reason}); delete it and try again", path.display())]
+    UnsafePublishCache {
+        /// The clone folder.
+        path: std::path::PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
     /// git printed something this crate cannot read.
     #[error("unexpected git output: {0}")]
     UnexpectedOutput(String),

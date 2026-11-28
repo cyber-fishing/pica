@@ -18,16 +18,40 @@ use pica_settings::{AutoSaveMode, Settings, SettingsNoticeKind, SettingsStore, T
 use pica_ui::keymap::{OpenSettings, ToggleTheme, ZoomIn};
 use pica_ui::{SettingsManager, Theme, ThemeChoice, WorkbenchView};
 
+/// Settings apply the UI locale process-wide, and one test loads a Chinese
+/// configuration, so each test thread holds this lock until it exits.
+static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+thread_local! {
+    static LOCALE_GUARD: RefCell<Option<std::sync::MutexGuard<'static, ()>>> =
+        const { RefCell::new(None) };
+}
+
+fn hold_locale() {
+    LOCALE_GUARD.with(|guard| {
+        let mut guard = guard.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(
+                LOCALE_LOCK
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    });
+}
+
 fn app(
     cx: &mut TestAppContext,
     store: SettingsStore,
 ) -> (Entity<WorkbenchView>, &mut VisualTestContext) {
+    hold_locale();
     cx.update(|cx| {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         // Labels below are English: "follow the system" (the default, and
         // what Reset restores) must not depend on this machine's language.
         pica_ui::i18n::assume_system_languages(&["en"], cx);
+        hold_locale();
         SettingsManager::install(store, cx);
     });
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
@@ -205,6 +229,7 @@ fn two_windows(cx: &mut TestAppContext, store: SettingsStore) -> TwoWindowFixtur
         pica_ui::keymap::install(cx);
         pica_ui::shell::install_app_actions(cx);
         pica_ui::i18n::assume_system_languages(&["en"], cx);
+        hold_locale();
         SettingsManager::install(store, cx);
     });
     let (first, cx) = cx.add_window_view(WorkbenchView::new);
@@ -588,6 +613,7 @@ fn two_windows_share_saved_settings_and_theme_actions(cx: &mut TestAppContext) {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         pica_ui::i18n::assume_system_languages(&["en"], cx);
+        hold_locale();
         SettingsManager::install(SettingsStore::load(&path), cx);
     });
     let (first, cx) = cx.add_window_view(WorkbenchView::new);
@@ -1097,6 +1123,7 @@ fn settings_text_keeps_its_size_when_the_component_rem_changes(cx: &mut TestAppC
         // Labels below are English: "follow the system" (the default, and
         // what Reset restores) must not depend on this machine's language.
         pica_ui::i18n::assume_system_languages(&["en"], cx);
+        hold_locale();
         SettingsManager::install(store, cx);
         pica_ui::components::init(cx);
     });

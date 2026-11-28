@@ -1908,7 +1908,10 @@ fn right_clicking_blank_tree_space_creates_at_the_root(cx: &mut TestAppContext) 
     focus_files(&files, cx);
     cx.update(|window, cx| window.right_click("files-tree", cx));
     settle_ui(cx);
-    assert_eq!(menu_labels(cx), ["Markdown file", "Folder"]);
+    assert_eq!(
+        menu_labels(cx),
+        ["Markdown file", "Folder", "Export as Website…"]
+    );
 
     let create = cx.update(|window, _| window.find_by_label("Markdown file").bounds().center());
     cx.simulate_click(create, gpui::Modifiers::default());
@@ -1939,6 +1942,7 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
         [
             "Markdown file",
             "Folder",
+            "Export as Website…",
             "Rename (F2)",
             "Copy Relative Path",
             "Show in File Manager",

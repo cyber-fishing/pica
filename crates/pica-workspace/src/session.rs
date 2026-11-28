@@ -212,6 +212,16 @@ impl WorkspaceSession {
         Ok(tree::markdown_files(&self.root, &self.config))
     }
 
+    /// Every file of any kind the tree lists (so `.gitignore`, hidden files
+    /// and `.pica-*` are respected), sorted by path.
+    ///
+    /// # Errors
+    ///
+    /// Currently infallible: unreadable directories are skipped.
+    pub fn listed_files(&self) -> Result<Vec<WorkspacePath>, WorkspaceError> {
+        Ok(tree::listed_files(&self.root, &self.config))
+    }
+
     /// A detached lister of the files a click in the tree opens (Markdown and
     /// PDF), for walking a large workspace off the calling thread.
     #[must_use]

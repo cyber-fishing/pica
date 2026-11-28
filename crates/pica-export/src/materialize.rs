@@ -208,6 +208,26 @@ impl Materializer {
         self.place(real.to_path_buf(), None, "asset")
     }
 
+    /// Copies the visible file a link points at (a PDF, an archive) into the
+    /// store and returns its URL. `None` when the target is missing, outside
+    /// the root, hidden (a dot-file or a file below a dot-directory), too
+    /// large, or this is not a portable export; the caller reports it.
+    pub(crate) fn place_linked_file(&mut self, url: &str) -> Result<Option<String>, ExportError> {
+        self.budget.check()?;
+        let Some(real) = self.resolve(url) else {
+            return Ok(None);
+        };
+        let hidden = real.strip_prefix(&self.root).is_ok_and(|relative| {
+            relative
+                .components()
+                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+        });
+        if hidden || !self.is_portable() {
+            return Ok(None);
+        }
+        self.place(real, None, "file")
+    }
+
     /// The staged path of the image an HTML `src` names, or `None` when it is
     /// not a regular, non-audio/video file inside the root.
     fn stage_html_image(&mut self, url: &str) -> Result<Option<String>, ExportError> {
