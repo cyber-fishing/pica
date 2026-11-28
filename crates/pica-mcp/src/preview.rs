@@ -45,6 +45,9 @@ pub struct ProposalManifest {
     /// Every affected path, sorted and deduplicated. A rename includes both
     /// its old and new names and every referencing document.
     pub paths: Vec<String>,
+    /// Rename only: visible Markdown files the plan could not scan, so their
+    /// links are not updated. Empty for a complete plan.
+    pub skipped: Vec<String>,
     /// Number of affected pre-operation documents. Rename source and target
     /// names together identify one file.
     pub file_count: usize,
@@ -59,6 +62,7 @@ pub struct ProposalManifest {
 impl ProposalManifest {
     pub(crate) fn build(proposal: &PendingAgentProposal, current: Option<RevisionToken>) -> Self {
         let mut paths = Vec::new();
+        let mut skipped = Vec::new();
         let (kind, file_count, edit_count, status) = match &proposal.action {
             ProposalAction::Edits {
                 path,
@@ -97,6 +101,7 @@ impl ProposalManifest {
                 let mut files = BTreeSet::from([from.as_str()]);
                 let mut edit_count = 0;
                 if let Some(plan) = references {
+                    skipped.extend(plan.skipped().iter().map(|path| path.as_str().to_owned()));
                     for update in plan.updates() {
                         files.insert(update.path.as_str());
                         paths.push(update.path.as_str().to_owned());
@@ -118,6 +123,7 @@ impl ProposalManifest {
             client: proposal.client.clone(),
             kind,
             paths,
+            skipped,
             file_count,
             edit_count,
             plan_hash: proposal.review.plan_hash.clone(),
@@ -509,6 +515,14 @@ fn hash_plan(action: &ProposalAction, base: &ReviewBase) -> Result<String, ToolF
             hash_bytes(&mut hash, to.as_str().as_bytes());
             hash.update([u8::from(references.is_some())]);
             if let Some(plan) = references {
+                hash.update([
+                    u8::from(plan.is_resumed()),
+                    u8::from(plan.incomplete_allowed()),
+                ]);
+                hash_u64(&mut hash, plan.skipped().len() as u64);
+                for skipped in plan.skipped() {
+                    hash_bytes(&mut hash, skipped.as_str().as_bytes());
+                }
                 hash_u64(&mut hash, plan.updates().len() as u64);
                 for update in plan.updates() {
                     let text = update.original_text();

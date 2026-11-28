@@ -124,9 +124,27 @@ pub enum WorkspaceError {
         /// The transaction failure.
         reason: String,
     },
+    /// A rename plan could not scan every visible Markdown file, so it may
+    /// miss references; nothing was changed.
+    #[error(
+        "rename plan is incomplete; unreadable files: {}",
+        display_paths(skipped)
+    )]
+    IncompleteRenamePlan {
+        /// The visible Markdown files that were skipped.
+        skipped: Vec<PathBuf>,
+    },
     /// The search query is invalid.
     #[error("invalid search: {0}")]
     Search(String),
+}
+
+fn display_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl WorkspaceError {

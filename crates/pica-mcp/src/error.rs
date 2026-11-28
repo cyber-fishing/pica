@@ -168,9 +168,9 @@ impl From<WorkspaceError> for ToolFailure {
             | WorkspaceError::Io { .. }
             | WorkspaceError::Trash { .. } => ErrorCode::IoError,
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
-            WorkspaceError::Search(_) | WorkspaceError::InvalidLintConfig { .. } => {
-                ErrorCode::InvalidArgument
-            }
+            WorkspaceError::Search(_)
+            | WorkspaceError::InvalidLintConfig { .. }
+            | WorkspaceError::IncompleteRenamePlan { .. } => ErrorCode::InvalidArgument,
         };
         Self::new(code, error.to_string())
     }

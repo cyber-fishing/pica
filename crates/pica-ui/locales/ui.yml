@@ -299,6 +299,18 @@ files:
   reveal_failed:
     en: "Cannot show %{path} in the file manager: %{error}"
     zh-CN: "无法在文件管理器中显示 %{path}：%{error}"
+  rename_incomplete_title:
+    en: "Some files could not be read"
+    zh-CN: "部分文件无法读取"
+  rename_incomplete_message:
+    en: "Links in these files cannot be updated because they could not be read:\n%{files}"
+    zh-CN: "以下文件无法读取，其中的链接无法更新：\n%{files}"
+  rename_incomplete_more:
+    en: "and %{count} more"
+    zh-CN: "另有 %{count} 个"
+  rename_incomplete_confirm:
+    en: "Rename anyway"
+    zh-CN: "仍然重命名"
   # Drag and drop in the file tree.
   move_failed:
     en: "Cannot move %{path}: %{error}"
@@ -520,6 +532,12 @@ review:
   edit_at_byte:
     en: "Edit #%{edit} · %{path} @ byte %{offset}"
     zh-CN: "编辑 #%{edit} · %{path} @ 字节 %{offset}"
+  rename_partial:
+    en: "Moved, but %{failed} of %{total} link updates failed: %{paths}. The rest is queued for review again."
+    zh-CN: "已移动，但 %{total} 个链接更新中有 %{failed} 个失败：%{paths}。其余更新已重新加入审阅队列。"
+  rename_skipped:
+    en: "Links in unreadable files are not updated: %{paths}"
+    zh-CN: "无法读取的文件中的链接不会更新：%{paths}"
   continuation:
     en: "Continuation of edit #%{edit}"
     zh-CN: "编辑 #%{edit} 的续页"

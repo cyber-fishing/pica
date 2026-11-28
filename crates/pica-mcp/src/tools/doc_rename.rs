@@ -4,7 +4,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
-use crate::error::ToolError;
+use pica_workspace::{RenameReferences, WorkspacePath};
+
+use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::proposal::ProposalAction;
 
@@ -17,6 +19,8 @@ struct Args {
     to_path: String,
     #[serde(default = "default_update_links")]
     update_links: bool,
+    #[serde(default)]
+    allow_incomplete: bool,
 }
 
 const fn default_update_links() -> bool {
@@ -31,7 +35,9 @@ impl Tool for DocRename {
     fn description(&self) -> &'static str {
         "Rename or move a Markdown document. By default, also plan exact CST destination updates \
          for every incoming and moved-document outgoing link. The proposal includes every affected \
-         path and edit. Pass update_links=false to move only the directory entry."
+         path and edit. Pass update_links=false to move only the directory entry. If some visible \
+         Markdown files cannot be read, the plan is incomplete and refused unless \
+         allow_incomplete=true."
     }
 
     fn input_schema(&self) -> Value {
@@ -40,6 +46,7 @@ impl Tool for DocRename {
                 "from_path": { "type": "string" },
                 "to_path": { "type": "string" },
                 "update_links": { "type": "boolean", "default": true },
+                "allow_incomplete": { "type": "boolean", "default": false },
             }),
             &["from_path", "to_path"],
         )
@@ -60,7 +67,14 @@ impl Tool for DocRename {
             // link changes: an unresolved dirty/disk divergence must not move.
             gate.open(from.as_str())?;
             let references = if args.update_links {
-                Some(gate.workspace.plan_rename_references(&from, &to)?)
+                let plan = gate.workspace.plan_rename_references(&from, &to)?;
+                if plan.is_complete() {
+                    Some(plan)
+                } else if args.allow_incomplete {
+                    Some(plan.allow_incomplete())
+                } else {
+                    return Err(incomplete_plan(&plan));
+                }
             } else {
                 gate.workspace.check_rename(&from, &to)?;
                 None
@@ -72,4 +86,15 @@ impl Tool for DocRename {
             })
         })
     }
+}
+
+/// The refusal of a plan that could not scan every visible Markdown file.
+fn incomplete_plan(plan: &RenameReferences) -> ToolFailure {
+    let skipped: Vec<&str> = plan.skipped().iter().map(WorkspacePath::as_str).collect();
+    ToolFailure::new(
+        ErrorCode::InvalidArgument,
+        "the reference plan is incomplete because some Markdown files could not be read; \
+         fix them or pass allow_incomplete=true to rename without updating their links",
+    )
+    .with("skipped", skipped)
 }

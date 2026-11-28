@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use crate::clock;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::{DocGate, missing_document, revision_conflict};
+use pica_workspace::{RenameReferences, WorkspacePath};
+
 use crate::proposal::{ProposalAction, ProposalOutcome, ProposalReview, RenameUpdateOutcome};
+use crate::revision::RevisionToken;
 use crate::server::WriteMode;
 use crate::tools::ToolContext;
 
@@ -109,71 +112,110 @@ pub(crate) fn apply(
             from,
             to,
             references,
-        } => {
-            gate.check_existing_source(from)?;
-            gate.check_new_target(to)?;
-            gate.open(from.as_str())?;
-            if let Some(plan) = references {
-                // Reconcile and compare every open document before the rename.
-                // Only opaque tokens are exposed if one is stale.
-                for update in plan.updates() {
-                    if update.revision.is_none() {
-                        continue;
-                    }
-                    let opened = gate.open(update.path.as_str())?;
-                    let current = gate.session(opened.id)?.revision();
-                    if Some(current) != update.revision {
-                        return Err(revision_conflict(opened.revision));
-                    }
-                }
-                gate.workspace.apply_rename_references_with_origin(
-                    plan.clone(),
-                    pica_buffer::TransactionOrigin::Agent {
-                        client: client.to_owned(),
-                    },
-                )?;
-            } else {
-                gate.workspace.rename(from, to)?;
-            }
-            let mut updates = Vec::new();
-            if let Some(plan) = references {
-                for update in plan.updates() {
-                    let path = update
-                        .path
-                        .rebase(from, to)
-                        .unwrap_or_else(|| update.path.clone());
-                    let (revision, save_error) = if update.revision.is_some() {
-                        let id = gate.workspace.find_open(&path).ok_or_else(|| {
-                            ToolFailure::new(
-                                ErrorCode::Internal,
-                                format!("updated document is not open after rename: {path}"),
-                            )
-                        })?;
-                        let current = gate.session(id)?.revision();
-                        let revision = gate.ledger.token(id, current);
-                        let save_error = gate
-                            .workspace
-                            .save_document(id)
-                            .err()
-                            .map(ToolFailure::from);
-                        (Some(revision), save_error)
-                    } else {
-                        (None, None)
-                    };
-                    updates.push(RenameUpdateOutcome {
-                        path,
-                        revision,
-                        save_error,
-                    });
-                }
-            }
-            Ok(ProposalOutcome::Renamed {
-                from: from.clone(),
-                to: to.clone(),
-                updates,
-            })
+        } => apply_rename(gate, client, from, to, references.as_ref()),
+    }
+}
+
+/// Moves `from` to `to` and applies the reference plan, reporting every
+/// referencing document separately. A late failure is a partial outcome that
+/// carries the unapplied remainder, never an error that hides what moved.
+fn apply_rename(
+    gate: &mut DocGate<'_>,
+    client: &str,
+    from: &WorkspacePath,
+    to: &WorkspacePath,
+    references: Option<&RenameReferences>,
+) -> Result<ProposalOutcome, ToolFailure> {
+    let resumed = references.is_some_and(RenameReferences::is_resumed);
+    if !resumed {
+        gate.check_existing_source(from)?;
+        gate.check_new_target(to)?;
+        gate.open(from.as_str())?;
+    }
+    let Some(plan) = references else {
+        gate.workspace.rename(from, to)?;
+        return Ok(ProposalOutcome::Renamed {
+            from: from.clone(),
+            to: to.clone(),
+            updates: Vec::new(),
+            remaining: None,
+            retry: None,
+        });
+    };
+    // Reconcile and compare every open document before the rename. Only
+    // opaque tokens are exposed if one is stale.
+    for update in plan.updates() {
+        if update.revision.is_none() {
+            continue;
+        }
+        let current_path = if resumed {
+            update
+                .path
+                .rebase(from, to)
+                .unwrap_or_else(|| update.path.clone())
+        } else {
+            update.path.clone()
+        };
+        let opened = gate.open(current_path.as_str())?;
+        let current = gate.session(opened.id)?.revision();
+        if Some(current) != update.revision {
+            return Err(revision_conflict(opened.revision));
         }
     }
+    let report = gate.workspace.apply_rename_references_report(
+        plan.clone(),
+        pica_buffer::TransactionOrigin::Agent {
+            client: client.to_owned(),
+        },
+    )?;
+    let mut updates = Vec::with_capacity(report.files.len());
+    for (update, result) in plan.updates().iter().zip(report.files) {
+        let mut outcome = RenameUpdateOutcome {
+            path: result.path,
+            revision: None,
+            save_error: None,
+            apply_error: result.error.map(ToolFailure::from),
+        };
+        if update.revision.is_some() && outcome.apply_error.is_none() {
+            match saved_revision(gate, &outcome.path) {
+                Ok((revision, save_error)) => {
+                    outcome.revision = Some(revision);
+                    outcome.save_error = save_error;
+                }
+                Err(error) => outcome.save_error = Some(error),
+            }
+        }
+        updates.push(outcome);
+    }
+    Ok(ProposalOutcome::Renamed {
+        from: from.clone(),
+        to: to.clone(),
+        updates,
+        remaining: report.remaining,
+        retry: None,
+    })
+}
+
+/// Saves an open document updated by a rename and returns its new token and
+/// the save failure, if any; the committed edit is never rolled back.
+fn saved_revision(
+    gate: &mut DocGate<'_>,
+    path: &WorkspacePath,
+) -> Result<(RevisionToken, Option<ToolFailure>), ToolFailure> {
+    let id = gate.workspace.find_open(path).ok_or_else(|| {
+        ToolFailure::new(
+            ErrorCode::Internal,
+            format!("updated document is not open after rename: {path}"),
+        )
+    })?;
+    let current = gate.session(id)?.revision();
+    let revision = gate.ledger.token(id, current);
+    let save_error = gate
+        .workspace
+        .save_document(id)
+        .err()
+        .map(ToolFailure::from);
+    Ok((revision, save_error))
 }
 
 #[cfg(test)]

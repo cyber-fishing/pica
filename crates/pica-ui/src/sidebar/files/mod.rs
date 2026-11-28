@@ -3,6 +3,7 @@
 mod dialogs;
 mod dnd;
 mod follow;
+mod incomplete;
 mod keys;
 mod moves;
 mod names;
