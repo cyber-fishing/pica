@@ -1,10 +1,11 @@
 //! Where the signed-in session is kept between runs: the operating system's
 //! credential store when it can be reached, and memory otherwise.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::error::GitHubError;
 use crate::keychain::KeychainStore;
+use crate::lock_or_recover;
 use crate::session::Session;
 
 /// Where the one signed-in session is kept.
@@ -39,7 +40,7 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     fn slot(&self) -> MutexGuard<'_, Option<Session>> {
-        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+        lock_or_recover(&self.slot)
     }
 }
 
@@ -61,6 +62,9 @@ impl TokenStore for MemoryStore {
 
 /// The store to use: the keychain when it answers, otherwise memory. The flag
 /// is `true` when the store keeps the session across runs.
+///
+/// The keychain is probed here, which can prompt or block. Call this only off
+/// the main thread (the UI runs it on the background executor).
 #[must_use]
 pub fn default_store() -> (Box<dyn TokenStore>, bool) {
     choose(KeychainStore::reachable())

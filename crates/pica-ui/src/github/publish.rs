@@ -101,19 +101,12 @@ impl SitePublisher for GitSitePublisher {
             modified: plan.modified.len(),
             removed: plan.removed.len(),
         };
-        *self
-            .staged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan);
+        *super::lock_or_recover(&self.staged) = Some(plan);
         Ok(summary)
     }
 
     fn push(&self, auth: Option<&HttpsAuth>, cancel: &CancelToken) -> Result<(), GitError> {
-        let staged = self
-            .staged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let staged = super::lock_or_recover(&self.staged).take();
         let plan = staged.ok_or(GitError::StalePlan)?;
         self.publisher.push(&plan, cancel, auth).map(|_| ())
     }

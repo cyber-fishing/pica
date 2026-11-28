@@ -43,6 +43,20 @@ pub(super) fn account_menu(cx: &App) -> Menu {
         )
 }
 
+/// The menu for a saved sign-in that could not be read: why, a retry of the read,
+/// and a new sign-in.
+pub(super) fn unreadable_menu() -> Menu {
+    Menu::new()
+        .disabled_item(i18n::tr("github.unreadable"))
+        .separator()
+        .item(i18n::tr("github.retry"), |_, cx| {
+            super::read_saved_sign_in(cx)
+        })
+        .item(i18n::tr("github.menu_sign_in_again"), |window, cx| {
+            flow::begin_sign_in(window, cx, None);
+        })
+}
+
 fn signed_in_info(cx: &App) -> Option<AccountInfo> {
     match super::phase(cx)? {
         AccountPhase::SignedIn(info) => Some(info),

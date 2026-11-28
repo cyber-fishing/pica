@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Window};
 use pica_git::{
-    CancelToken, DiffSide, GitConfig, GitError, PullOutcome, PushPlan, Repo, RepoStatus,
+    CancelToken, DiffSide, GitConfig, GitError, HttpsAuth, PullOutcome, PushPlan, Repo, RepoStatus,
     Resolution, is_pica_internal,
 };
 
@@ -546,8 +546,15 @@ impl GitPanel {
         );
     }
 
+    /// Pulls once the GitHub credentials are known; see [`github::with_git_auth`].
     fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let auth = github::git_auth(cx);
+        let panel = cx.entity();
+        github::with_git_auth(window, cx, move |auth, window, cx| {
+            panel.update(cx, |this, cx| this.run_pull(auth, window, cx));
+        });
+    }
+
+    fn run_pull(&mut self, auth: Option<HttpsAuth>, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
             move |repo, cancel| repo.pull(cancel, auth.as_ref()),
             |this, outcome, _, cx| match outcome {
@@ -600,12 +607,25 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// Runs exactly the push the user was shown.
+    /// Runs exactly the push the user was shown, once the GitHub credentials are
+    /// known; see [`github::with_git_auth`].
     pub fn confirm_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = self.pending_push.take() else {
             return;
         };
-        let auth = github::git_auth(cx);
+        let panel = cx.entity();
+        github::with_git_auth(window, cx, move |auth, window, cx| {
+            panel.update(cx, |this, cx| this.run_push(plan, auth, window, cx));
+        });
+    }
+
+    fn run_push(
+        &mut self,
+        plan: PushPlan,
+        auth: Option<HttpsAuth>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.run(
             move |repo, cancel| repo.push(&plan, cancel, auth.as_ref()).map(|()| plan),
             |this, plan, _, cx| {

@@ -65,6 +65,8 @@ fn repo_with(config: &[(&str, &str)]) -> (TempDir, Repo) {
     (dir, repo)
 }
 
+mod hosts;
+
 #[test]
 fn github_token_auth_uses_the_fixed_username() {
     assert_eq!(auth().username, "x-access-token");
@@ -115,11 +117,7 @@ fn a_cjk_and_spaced_username_reaches_the_environment_intact() {
     let dir = tempfile::tempdir().expect("dir");
     let mut auth = auth();
     auth.username = "用户 笔记🙂".to_owned();
-    let call = apply(
-        fetch(dir.path()),
-        "https://example.invalid/r.git",
-        Some(&auth),
-    );
+    let call = apply(fetch(dir.path()), "https://github.com/o/r.git", Some(&auth));
     assert_eq!(
         env_of(&call, ASKPASS_USERNAME_ENV),
         Some(OsStr::new("用户 笔记🙂"))
@@ -147,15 +145,6 @@ fn remotes_that_are_not_https_and_calls_without_auth_are_left_alone() {
 }
 
 #[test]
-fn the_scheme_is_recognised_in_any_case_and_short_urls_are_not() {
-    assert!(is_https("https://example.invalid/r.git"));
-    assert!(is_https("HTTPS://example.invalid/r.git"));
-    assert!(!is_https("https"));
-    assert!(!is_https(""));
-    assert!(!is_https("ftp://example.invalid/r.git"));
-}
-
-#[test]
 fn the_debug_output_never_shows_the_token() {
     let shown = format!("{:?}", auth());
     assert!(!shown.contains(TOKEN), "{shown}");
@@ -163,7 +152,7 @@ fn the_debug_output_never_shows_the_token() {
 
 #[test]
 fn a_push_to_an_https_remote_is_wired() {
-    let (_dir, repo) = repo_with(&[("remote.origin.url", "https://example.invalid/o/r.git")]);
+    let (_dir, repo) = repo_with(&[("remote.origin.url", "https://github.com/o/r.git")]);
     let push = repo.call(Kind::Network, ["push", "--quiet"]);
     let call = repo
         .apply_push_auth(push, "origin", Some(&auth()), &CancelToken::new())
@@ -233,7 +222,7 @@ fn a_push_to_a_remote_git_does_not_know_is_left_alone() {
 fn a_fetch_follows_the_branch_upstream_remote() {
     let (_https, tracking) = repo_with(&[
         ("remote.origin.url", "/srv/origin.git"),
-        ("remote.up.url", "https://up.example.invalid/r.git"),
+        ("remote.up.url", "https://github.com/o/r.git"),
         ("branch.main.remote", "up"),
         ("branch.main.merge", "refs/heads/main"),
     ]);

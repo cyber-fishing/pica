@@ -17,6 +17,27 @@ const INITIAL_BRANCH: &str = "main";
 const ORIGIN: &str = "origin";
 
 impl Repo {
+    /// Whether the folder this handle works for is the repository's top-level
+    /// folder, rather than one inside it.
+    #[must_use]
+    pub fn is_top_level(&self) -> bool {
+        self.prefix.is_empty()
+    }
+
+    /// The address of `origin` with any secret hidden, or `None` when there is
+    /// no `origin`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`GitError`] from running git.
+    pub fn origin_url(&self, cancel: &CancelToken) -> Result<Option<String>, GitError> {
+        Ok(self
+            .remotes(cancel)?
+            .into_iter()
+            .find(|remote| remote.name == ORIGIN)
+            .map(|remote| remote.url))
+    }
+
     /// Creates a repository in `path`, on the `main` branch, and returns a
     /// handle to it. The folder must exist. A folder that already has a `.git`
     /// entry is refused and left as it is.
@@ -38,24 +59,40 @@ impl Repo {
         })
     }
 
-    /// Points `origin` at `url`: adds the remote when there is none, and
-    /// replaces its address otherwise. The address is checked first, so a URL
-    /// with a password, an `ext::` transport or an option-like value is refused
-    /// and the repository is left as it was.
+    /// Adds `origin` pointing at `url`. An existing `origin` is never replaced
+    /// here; see [`Repo::replace_origin`]. The address is checked first, so a
+    /// URL with a password, an `ext::` transport or an option-like value is
+    /// refused and the repository is left as it was.
     ///
     /// # Errors
     ///
-    /// [`GitError::CredentialsInUrl`] and [`GitError::InvalidPublishTarget`]
-    /// for an address that cannot be used, [`GitError::Busy`],
-    /// [`GitError::UnsafeRepoConfig`], and the usual run errors.
-    pub fn set_origin(&self, url: &str, cancel: &CancelToken) -> Result<(), GitError> {
+    /// [`GitError::OriginExists`] when `origin` is already set, the address
+    /// errors ([`GitError::CredentialsInUrl`], [`GitError::InvalidPublishTarget`]),
+    /// [`GitError::Busy`], [`GitError::UnsafeRepoConfig`], and the usual run errors.
+    pub fn add_origin(&self, url: &str, cancel: &CancelToken) -> Result<(), GitError> {
         remote_url(url)?;
         self.ensure_safe_config(cancel)?;
         let _writer = self.begin_write()?;
-        let listed = self
-            .config
-            .run_ok("remote", &self.call(Kind::Read, ["remote"]), cancel)?;
-        let verb = if listed.text().lines().any(|name| name == ORIGIN) {
+        if let Some(existing) = self.origin_url(cancel)? {
+            return Err(GitError::OriginExists(existing));
+        }
+        let call = self.call(Kind::Write, ["remote", "add", ORIGIN, "--", url]);
+        self.config.run_ok("remote", &call, cancel)?;
+        Ok(())
+    }
+
+    /// Points `origin` at `url`, adding it when there is none. The caller must
+    /// have the user's agreement to change an existing `origin`. The address is
+    /// checked first, as in [`Repo::add_origin`].
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`Repo::add_origin`], except [`GitError::OriginExists`].
+    pub fn replace_origin(&self, url: &str, cancel: &CancelToken) -> Result<(), GitError> {
+        remote_url(url)?;
+        self.ensure_safe_config(cancel)?;
+        let _writer = self.begin_write()?;
+        let verb = if self.origin_url(cancel)?.is_some() {
             "set-url"
         } else {
             "add"
@@ -128,29 +165,68 @@ mod tests {
     }
 
     #[test]
-    fn set_origin_adds_the_remote_then_replaces_its_address() {
+    fn add_origin_adds_the_remote_and_never_replaces_an_existing_one() {
         let parent = tempfile::tempdir().expect("temp dir");
         let dir = folder(parent.path(), "远端 笔记 🙂");
         let cancel = CancelToken::new();
         let repo = Repo::init(&dir, &cancel).expect("init");
         assert_eq!(origin_url(&repo, &cancel), None);
-        repo.set_origin("https://github.com/octo/笔记.git", &cancel)
+        repo.add_origin("https://github.com/octo/笔记.git", &cancel)
             .expect("add origin");
         assert_eq!(
             origin_url(&repo, &cancel).as_deref(),
             Some("https://github.com/octo/笔记.git")
         );
-        repo.set_origin("https://github.com/octo/notes.git", &cancel)
-            .expect("replace origin");
+        let refused = repo
+            .add_origin("https://github.com/octo/notes.git", &cancel)
+            .expect_err("an origin exists");
+        assert!(
+            matches!(&refused, GitError::OriginExists(url) if url == "https://github.com/octo/笔记.git"),
+            "{refused:?}"
+        );
         assert_eq!(
             origin_url(&repo, &cancel).as_deref(),
-            Some("https://github.com/octo/notes.git")
+            Some("https://github.com/octo/笔记.git"),
+            "the refused add changed nothing"
+        );
+    }
+
+    #[test]
+    fn replace_origin_points_an_existing_origin_elsewhere_and_adds_a_missing_one() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let dir = folder(parent.path(), "替换 远端 🙂");
+        let cancel = CancelToken::new();
+        let repo = Repo::init(&dir, &cancel).expect("init");
+        repo.replace_origin("https://github.com/octo/notes.git", &cancel)
+            .expect("added");
+        repo.replace_origin("https://github.com/octo/new.git", &cancel)
+            .expect("replaced");
+        assert_eq!(
+            origin_url(&repo, &cancel).as_deref(),
+            Some("https://github.com/octo/new.git")
         );
         assert_eq!(repo.status(&cancel).expect("status").remotes.len(), 1);
     }
 
     #[test]
-    fn set_origin_refuses_secrets_transports_and_option_shapes_without_changing_anything() {
+    fn a_folder_inside_a_repository_is_not_its_top_level() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let top = folder(parent.path(), "顶层 🙂");
+        let cancel = CancelToken::new();
+        Repo::init(&top, &cancel).expect("init");
+        let inner = folder(&top, "子 文件夹");
+        let inside = Repo::discover(&GitConfig::system(), &inner, &cancel)
+            .expect("discover")
+            .expect("the outer repository");
+        assert!(!inside.is_top_level());
+        let at_top = Repo::discover(&GitConfig::system(), &top, &cancel)
+            .expect("discover")
+            .expect("a repository");
+        assert!(at_top.is_top_level());
+    }
+
+    #[test]
+    fn add_origin_refuses_secrets_transports_and_option_shapes_without_changing_anything() {
         let parent = tempfile::tempdir().expect("temp dir");
         let dir = folder(parent.path(), "拒绝 origin");
         let cancel = CancelToken::new();
@@ -162,7 +238,7 @@ mod tests {
             "-oProxyCommand=x",
             "",
         ] {
-            let error = repo.set_origin(url, &cancel).expect_err(url);
+            let error = repo.add_origin(url, &cancel).expect_err(url);
             assert!(
                 matches!(
                     error,
@@ -175,14 +251,14 @@ mod tests {
     }
 
     #[test]
-    fn set_origin_accepts_a_local_path_with_spaces_and_cjk() {
+    fn add_origin_accepts_a_local_path_with_spaces_and_cjk() {
         let parent = tempfile::tempdir().expect("temp dir");
         let dir = folder(parent.path(), "本地 仓库");
         let cancel = CancelToken::new();
         let repo = Repo::init(&dir, &cancel).expect("init");
         let remote = parent.path().join("远端 bare 🙂.git");
         let text = remote.to_str().expect("UTF-8 path");
-        repo.set_origin(text, &cancel).expect("local path");
+        repo.add_origin(text, &cancel).expect("local path");
         assert_eq!(origin_url(&repo, &cancel).as_deref(), Some(text));
     }
 }

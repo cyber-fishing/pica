@@ -2199,6 +2199,18 @@ github:
   error_needs_sign_in:
     en: "GitHub no longer accepts this sign-in. Sign in again."
     zh-CN: "GitHub 已不再接受此登录，请重新登录。"
+  sign_in_expired:
+    en: "Your GitHub sign-in expired. Sign in again."
+    zh-CN: "您的 GitHub 登录已过期，请重新登录。"
+  sign_in_again:
+    en: "Sign in"
+    zh-CN: "登录"
+  unreadable:
+    en: "Could not read your saved GitHub sign-in"
+    zh-CN: "无法读取已保存的 GitHub 登录信息"
+  menu_sign_in_again:
+    en: "Sign in again"
+    zh-CN: "重新登录"
   error_not_found:
     en: "GitHub could not find that repository or page."
     zh-CN: "GitHub 找不到该仓库或页面。"
@@ -2217,6 +2229,18 @@ github:
   error_no_code:
     en: "No sign-in code is waiting. Start sign-in again."
     zh-CN: "没有等待中的登录验证码，请重新开始登录。"
+  persist_warning:
+    en: "Signed in for this session only: the keychain could not be updated."
+    zh-CN: "仅本次运行有效：无法更新钥匙串。"
+  docs_create_repository:
+    en: "Create the public repository %{repository}."
+    zh-CN: "创建公开仓库 %{repository}。"
+  docs_enable_pages:
+    en: "Turn on GitHub Pages for %{repository}."
+    zh-CN: "为 %{repository} 开启 GitHub Pages。"
+  docs_name_taken:
+    en: "A repository named docs already exists but Pica cannot access it. Make it public or rename it."
+    zh-CN: "已有名为 docs 的仓库，但 Pica 无法访问它。请将其设为公开，或改名。"
   error_pages_elsewhere:
     en: "GitHub Pages for this repository is already published from another branch. Change it on GitHub."
     zh-CN: "此仓库的 GitHub Pages 已从其他分支发布，请先在 GitHub 上修改。"
@@ -2235,18 +2259,24 @@ github:
   description_placeholder:
     en: "Optional"
     zh-CN: "可选"
-  visibility:
-    en: "Visibility"
-    zh-CN: "可见性"
-  visibility_public:
-    en: "Public"
-    zh-CN: "公开"
-  visibility_private:
-    en: "Private"
-    zh-CN: "私有"
-  public_warning:
-    en: "Everything you push will be public"
-    zh-CN: "推送的所有内容都将公开"
+  public_only:
+    en: "Repositories are created public. Private repositories need extra permission and are not supported yet."
+    zh-CN: "仓库将以公开方式创建。私有仓库需要额外权限，目前暂不支持。"
+  inside_repository:
+    en: "This folder is inside another Git repository. Pica will not change that repository. Open this folder on its own to create a repository for it."
+    zh-CN: "此文件夹位于另一个 Git 仓库之中。Pica 不会修改该仓库。请单独打开此文件夹，再为它创建仓库。"
+  origin_exists:
+    en: "This folder already has an origin, %{url}. Replace it to link the new repository."
+    zh-CN: "此文件夹已有 origin（%{url}）。若要关联新仓库，请替换它。"
+  linking_failed:
+    en: "The repository was created at %{url}, but this folder could not be linked to it. %{message}"
+    zh-CN: "仓库已创建于 %{url}，但无法将此文件夹关联到它。%{message}"
+  replace_origin:
+    en: "Replace origin"
+    zh-CN: "替换 origin"
+  link_folder:
+    en: "Link this folder"
+    zh-CN: "关联此文件夹"
   create:
     en: "Create"
     zh-CN: "创建"

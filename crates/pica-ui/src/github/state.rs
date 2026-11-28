@@ -30,6 +30,9 @@ pub enum AccountPhase {
     },
     /// Signed in as this account.
     SignedIn(AccountInfo),
+    /// The saved sign-in could not be read from the credential store, so nobody
+    /// is signed in until the user retries or signs in again.
+    Unreadable,
     /// The last sign-in failed for this reason.
     Failed(AccountError),
 }
@@ -192,6 +195,28 @@ impl AccountState {
         self.set_phase(AccountPhase::SignedOut, cx);
     }
 
+    /// Applies the saved sign-in that was read at startup, or the failure to read
+    /// it. It changes only an account that is not signing in, so a sign-in the
+    /// user started first is not overwritten.
+    pub(super) fn restored(
+        &mut self,
+        outcome: Result<Option<AccountInfo>, AccountError>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.phase,
+            AccountPhase::SignedOut | AccountPhase::Unreadable
+        ) {
+            return;
+        }
+        let phase = match outcome {
+            Ok(Some(info)) => AccountPhase::SignedIn(info),
+            Ok(None) => AccountPhase::SignedOut,
+            Err(_) => AccountPhase::Unreadable,
+        };
+        self.set_phase(phase, cx);
+    }
+
     /// Stores `phase`, drops the countdown unless it is waiting, and redraws
     /// every window, since the account control reads this phase too.
     fn set_phase(&mut self, phase: AccountPhase, cx: &mut Context<Self>) {
@@ -218,69 +243,4 @@ fn countdown(seconds: u64, cx: &mut Context<AccountState>) -> Task<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_newest_attempt_is_current() {
-        let mut attempts = Attempts::default();
-        let first = attempts.begin();
-        assert!(attempts.is_current(first.id()));
-        let second = attempts.begin();
-        assert!(!attempts.is_current(first.id()));
-        assert!(attempts.is_current(second.id()));
-    }
-
-    #[test]
-    fn beginning_again_cancels_the_previous_flag() {
-        let mut attempts = Attempts::default();
-        let first = attempts.begin();
-        let flag = first.cancel_flag();
-        assert!(!flag.load(Ordering::SeqCst));
-        let _second = attempts.begin();
-        assert!(
-            flag.load(Ordering::SeqCst),
-            "the replaced attempt is cancelled"
-        );
-    }
-
-    #[test]
-    fn cancelling_sets_the_flag_and_makes_the_attempt_stale() {
-        let mut attempts = Attempts::default();
-        let attempt = attempts.begin();
-        let flag = attempt.cancel_flag();
-        attempts.cancel();
-        assert!(flag.load(Ordering::SeqCst), "cancel sets the flag");
-        assert!(!attempts.is_current(attempt.id()), "late results are stale");
-        let next = attempts.begin();
-        assert!(!next.cancel_flag().load(Ordering::SeqCst));
-        assert!(attempts.is_current(next.id()));
-    }
-
-    fn fresh_code() -> SignInCode {
-        SignInCode {
-            user_code: "ABCD-1234".to_owned(),
-            verification_uri: "https://github.com/login/device".to_owned(),
-            expires_in: Duration::from_secs(900),
-        }
-    }
-
-    #[test]
-    fn a_waiting_code_counts_down_from_its_validity() {
-        let fresh = AccountPhase::WaitingForUser {
-            code: fresh_code(),
-            started: Instant::now(),
-        };
-        let left = fresh.time_left().expect("waiting has time left");
-        assert!(left <= Duration::from_secs(900) && left > Duration::from_secs(890));
-        let expired = AccountPhase::WaitingForUser {
-            code: SignInCode {
-                expires_in: Duration::ZERO,
-                ..fresh_code()
-            },
-            started: Instant::now(),
-        };
-        assert_eq!(expired.time_left(), Some(Duration::ZERO));
-        assert_eq!(AccountPhase::SignedOut.time_left(), None);
-    }
-}
+mod tests;

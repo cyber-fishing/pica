@@ -215,6 +215,42 @@ fn the_code_expires_locally_once_its_lifetime_has_been_waited_out() {
 }
 
 #[test]
+fn transient_network_failures_while_polling_wait_and_then_succeed() {
+    let (_server, client, code) = started(vec![
+        Canned::dropped(),
+        Canned::dropped(),
+        token_reply(),
+        Canned::json(200, USER),
+    ]);
+    let mut recorder = Recorder::default();
+    let session = client
+        .poll_with(&code, &AtomicBool::new(false), &mut recorder)
+        .expect("signed in after the failures");
+    assert_eq!(session.user.login, "octo-cat");
+    assert_eq!(
+        recorder.waits,
+        [Duration::from_secs(5), Duration::from_secs(5)],
+        "each failed poll waits one interval"
+    );
+}
+
+#[test]
+fn six_consecutive_transient_failures_end_the_flow_as_a_network_error() {
+    let (server, client, code) = started(vec![Canned::dropped(); 6]);
+    let mut recorder = Recorder::default();
+    let error = client
+        .poll_with(&code, &AtomicBool::new(false), &mut recorder)
+        .unwrap_err();
+    assert!(matches!(error, GitHubError::Network), "{error:?}");
+    assert_eq!(
+        recorder.waits.len(),
+        5,
+        "the first five failures were waited out"
+    );
+    assert_eq!(server.seen().len(), 7, "the code, then six polls");
+}
+
+#[test]
 fn a_user_lookup_refused_after_authorisation_needs_a_new_sign_in() {
     let (_server, client, code) = started(vec![
         token_reply(),

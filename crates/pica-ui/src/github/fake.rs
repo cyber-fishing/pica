@@ -4,14 +4,14 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use pica_git::HttpsAuth;
 use secrecy::SecretString;
 
 use super::{
-    AccountError, AccountInfo, AccountService, CreatedRepository, NewRepository, RepositoryService,
-    SignInCode,
+    AccountError, AccountInfo, AccountService, CreatedRepository, DocsRepository, NewRepository,
+    RepositoryService, SignInCode,
 };
 
 /// The token the fake's git credentials carry. Tests check it never shows.
@@ -30,13 +30,18 @@ pub struct FakeAccountService {
     starts: Queue<SignInCode>,
     finishes: Queue<AccountInfo>,
     sign_outs: Queue<()>,
+    restores: Queue<Option<AccountInfo>>,
+    restore_calls: AtomicUsize,
+    persist_warning: AtomicBool,
     start_calls: AtomicUsize,
     finish_calls: AtomicUsize,
     sign_out_calls: AtomicUsize,
     last_cancel: Mutex<Option<Arc<AtomicBool>>>,
     askpass: Option<PathBuf>,
     creates: Queue<CreatedRepository>,
-    docs: Queue<CreatedRepository>,
+    finds: Queue<DocsRepository>,
+    docs_creates: Queue<CreatedRepository>,
+    pages_states: Queue<Option<String>>,
     pages: Queue<String>,
     create_requests: Mutex<Vec<NewRepository>>,
 }
@@ -73,38 +78,66 @@ impl FakeAccountService {
 
     /// Queues the outcome of the next `start_sign_in`.
     pub fn queue_start(&self, outcome: Result<SignInCode, AccountError>) {
-        lock(&self.starts).push_back(outcome);
+        super::lock_or_recover(&self.starts).push_back(outcome);
     }
 
     /// Queues the outcome of the next `finish_sign_in`.
     pub fn queue_finish(&self, outcome: Result<AccountInfo, AccountError>) {
-        lock(&self.finishes).push_back(outcome);
+        super::lock_or_recover(&self.finishes).push_back(outcome);
     }
 
     /// Queues the outcome of the next `sign_out`.
     pub fn queue_sign_out(&self, outcome: Result<(), AccountError>) {
-        lock(&self.sign_outs).push_back(outcome);
+        super::lock_or_recover(&self.sign_outs).push_back(outcome);
+    }
+
+    /// Queues the outcome of the next `restore`. Without one, `restore` answers
+    /// the account the fake was started with.
+    pub fn queue_restore(&self, outcome: Result<Option<AccountInfo>, AccountError>) {
+        super::lock_or_recover(&self.restores).push_back(outcome);
+    }
+
+    /// Makes the next [`AccountService::take_persist_warning`] report a sign-in
+    /// that the store refused to keep.
+    pub fn refuse_to_keep_the_sign_in(&self) {
+        self.persist_warning.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times `restore` was called.
+    #[must_use]
+    pub fn restore_calls(&self) -> usize {
+        self.restore_calls.load(Ordering::SeqCst)
     }
 
     /// Queues the outcome of the next `create_repository`.
     pub fn queue_create(&self, outcome: Result<CreatedRepository, AccountError>) {
-        lock(&self.creates).push_back(outcome);
+        super::lock_or_recover(&self.creates).push_back(outcome);
     }
 
-    /// Queues the outcome of the next `ensure_docs_repository`.
-    pub fn queue_docs(&self, outcome: Result<CreatedRepository, AccountError>) {
-        lock(&self.docs).push_back(outcome);
+    /// Queues the outcome of the next `find_docs_repository`.
+    pub fn queue_find_docs(&self, outcome: Result<DocsRepository, AccountError>) {
+        super::lock_or_recover(&self.finds).push_back(outcome);
+    }
+
+    /// Queues the outcome of the next `create_docs_repository`.
+    pub fn queue_create_docs(&self, outcome: Result<CreatedRepository, AccountError>) {
+        super::lock_or_recover(&self.docs_creates).push_back(outcome);
+    }
+
+    /// Queues the outcome of the next `pages_address`.
+    pub fn queue_pages_address(&self, outcome: Result<Option<String>, AccountError>) {
+        super::lock_or_recover(&self.pages_states).push_back(outcome);
     }
 
     /// Queues the outcome of the next `ensure_pages`.
     pub fn queue_pages(&self, outcome: Result<String, AccountError>) {
-        lock(&self.pages).push_back(outcome);
+        super::lock_or_recover(&self.pages).push_back(outcome);
     }
 
     /// The repositories asked for with `create_repository`, in order.
     #[must_use]
     pub fn create_requests(&self) -> Vec<NewRepository> {
-        lock(&self.create_requests).clone()
+        super::lock_or_recover(&self.create_requests).clone()
     }
 
     /// How many times `start_sign_in` was called.
@@ -129,7 +162,7 @@ impl FakeAccountService {
     /// received; `None` when no `finish_sign_in` has run.
     #[must_use]
     pub fn last_cancel_flag(&self) -> Option<bool> {
-        lock(&self.last_cancel)
+        super::lock_or_recover(&self.last_cancel)
             .as_ref()
             .map(|flag| flag.load(Ordering::SeqCst))
     }
@@ -140,6 +173,13 @@ impl AccountService for FakeAccountService {
         self.current.clone()
     }
 
+    fn restore(&self) -> Result<Option<AccountInfo>, AccountError> {
+        self.restore_calls.fetch_add(1, Ordering::SeqCst);
+        super::lock_or_recover(&self.restores)
+            .pop_front()
+            .unwrap_or_else(|| Ok(self.current.clone()))
+    }
+
     fn start_sign_in(&self) -> Result<SignInCode, AccountError> {
         self.start_calls.fetch_add(1, Ordering::SeqCst);
         next(&self.starts, "start_sign_in")
@@ -147,7 +187,7 @@ impl AccountService for FakeAccountService {
 
     fn finish_sign_in(&self, cancel: Arc<AtomicBool>) -> Result<AccountInfo, AccountError> {
         self.finish_calls.fetch_add(1, Ordering::SeqCst);
-        *lock(&self.last_cancel) = Some(cancel);
+        *super::lock_or_recover(&self.last_cancel) = Some(cancel);
         next(&self.finishes, "finish_sign_in")
     }
 
@@ -159,6 +199,10 @@ impl AccountService for FakeAccountService {
     fn persistent(&self) -> bool {
         !self.memory_only
     }
+
+    fn take_persist_warning(&self) -> bool {
+        self.persist_warning.swap(false, Ordering::SeqCst)
+    }
 }
 
 impl RepositoryService for FakeAccountService {
@@ -166,36 +210,42 @@ impl RepositoryService for FakeAccountService {
         &self,
         request: &NewRepository,
     ) -> Result<CreatedRepository, AccountError> {
-        lock(&self.create_requests).push(request.clone());
+        super::lock_or_recover(&self.create_requests).push(request.clone());
         next(&self.creates, "create_repository")
     }
 
-    fn ensure_docs_repository(&self) -> Result<CreatedRepository, AccountError> {
-        next(&self.docs, "ensure_docs_repository")
+    fn find_docs_repository(&self) -> Result<DocsRepository, AccountError> {
+        next(&self.finds, "find_docs_repository")
+    }
+
+    fn create_docs_repository(&self) -> Result<CreatedRepository, AccountError> {
+        next(&self.docs_creates, "create_docs_repository")
+    }
+
+    fn pages_address(&self, _repo: &CreatedRepository) -> Result<Option<String>, AccountError> {
+        next(&self.pages_states, "pages_address")
     }
 
     fn ensure_pages(&self, _repo: &CreatedRepository) -> Result<String, AccountError> {
         next(&self.pages, "ensure_pages")
     }
 
-    fn git_auth(&self) -> Option<HttpsAuth> {
-        self.current.as_ref()?;
-        let askpass = self.askpass.clone()?;
-        Some(HttpsAuth::github_token(
-            SecretString::from(FAKE_TOKEN.to_owned()),
-            askpass,
-        ))
+    fn git_auth(&self) -> Result<Option<HttpsAuth>, AccountError> {
+        if self.current.is_none() {
+            return Ok(None);
+        }
+        Ok(self.askpass.clone().map(|askpass| {
+            HttpsAuth::github_token(SecretString::from(FAKE_TOKEN.to_owned()), askpass)
+        }))
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn next<T>(queue: &Queue<T>, call: &str) -> Result<T, AccountError> {
-    lock(queue).pop_front().unwrap_or_else(|| {
-        Err(AccountError::Other(format!(
-            "no outcome was queued for {call}"
-        )))
-    })
+    super::lock_or_recover(queue)
+        .pop_front()
+        .unwrap_or_else(|| {
+            Err(AccountError::Other(format!(
+                "no outcome was queued for {call}"
+            )))
+        })
 }

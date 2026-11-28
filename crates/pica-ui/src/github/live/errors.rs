@@ -5,6 +5,7 @@
 use pica_github::GitHubError;
 
 use crate::github::service::AccountError;
+use crate::github::session_slot::SessionError;
 use crate::i18n;
 
 /// The account error for a `pica-github` error.
@@ -23,7 +24,7 @@ pub(super) fn map_error(error: GitHubError) -> AccountError {
             )
             .to_string(),
         ),
-        GitHubError::NeedsSignIn => other("github.error_needs_sign_in"),
+        GitHubError::NeedsSignIn => AccountError::NeedsSignIn,
         GitHubError::NotFound => other("github.error_not_found"),
         GitHubError::NameTaken => other("github.error_name_taken"),
         GitHubError::RateLimited { .. } => other("github.error_rate_limited"),
@@ -34,8 +35,16 @@ pub(super) fn map_error(error: GitHubError) -> AccountError {
 }
 
 /// A localised [`AccountError::Other`] for the key `key`.
-fn other(key: &str) -> AccountError {
+pub(super) fn other(key: &str) -> AccountError {
     AccountError::Other(i18n::tr(key).to_string())
+}
+
+/// The account error for a failed call made with the signed-in session.
+pub(super) fn session_failed(error: SessionError) -> AccountError {
+    match error {
+        SessionError::SignedOut => not_signed_in(),
+        SessionError::Api(error) => map_error(error),
+    }
 }
 
 /// Repository calls made while nobody is signed in.
@@ -80,9 +89,16 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_sign_in_is_its_own_account_error() {
+        assert_eq!(
+            map_error(GitHubError::NeedsSignIn),
+            AccountError::NeedsSignIn
+        );
+    }
+
+    #[test]
     fn every_other_failure_is_a_localised_message_without_secrets() {
         let cases = [
-            GitHubError::NeedsSignIn,
             GitHubError::NotFound,
             GitHubError::NameTaken,
             GitHubError::RateLimited { retry_after: None },

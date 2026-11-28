@@ -1,6 +1,8 @@
-//! The "Create repository on GitHub…" dialog: a name, an optional description,
-//! Public or Private, and Create and Cancel. The steps run in the background,
-//! and a failure stays in the dialog so that the user can change the name.
+//! The "Create repository on GitHub…" dialog: a name, an optional description, a
+//! note that repositories are created public, and Create and Cancel. The steps
+//! run in the background. A step that stops short leaves the dialog open with
+//! what the user can do next: agree to replace an existing `origin`, or link the
+//! folder to the repository that was just created.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,13 +12,13 @@ use gpui::{
     App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
-use pica_git::CancelToken;
 
-use super::{CreateError, create_and_link};
-use crate::components::{self, Button, SegmentedControl, TextInput, ToastKind};
-use crate::git;
+use super::CreateError;
+use super::messages::{created_message, failure_message};
+use super::steps::Step;
+use crate::components::{self, Button, TextInput, ToastKind};
 use crate::github::service::{CreatedRepository, NewRepository, RepositoryService};
-use crate::github::text;
+use crate::github::{self};
 use crate::i18n;
 use crate::theme::{ShellTheme, Theme};
 
@@ -40,7 +42,7 @@ pub(crate) fn open(
     let Some(repositories) = crate::github::repositories(cx) else {
         return;
     };
-    let name = super::default_name(folder);
+    let name = pica_github::suggest_repo_name(folder);
     let on_created: AfterCreate = Rc::new(on_created);
     let view = cx.new(|cx| CreateView::new(window, cx, root, name, repositories, on_created));
     components::open_content_dialog(
@@ -52,15 +54,30 @@ pub(crate) fn open(
     );
 }
 
-/// The dialog's body: the fields, the visibility choice and the buttons.
+/// What the dialog offers after a step stopped short.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Pending {
+    /// The fields are the request, and the user can send it.
+    #[default]
+    Idle,
+    /// The folder's `origin` would be replaced: the user must agree first.
+    ReplaceOrigin,
+    /// The repository exists; the folder still has to be linked to it.
+    Link {
+        created: CreatedRepository,
+        replace_origin: bool,
+    },
+}
+
+/// The dialog's body: the fields, the note and the buttons.
 struct CreateView {
     root: PathBuf,
     repositories: Arc<dyn RepositoryService>,
     name: Entity<TextInput>,
     description: Entity<TextInput>,
-    private: bool,
     busy: bool,
     error: Option<SharedString>,
+    pending: Pending,
     on_created: AfterCreate,
 }
 
@@ -86,18 +103,35 @@ impl CreateView {
             repositories,
             name: name_field,
             description,
-            private: false,
             busy: false,
             error: None,
+            pending: Pending::Idle,
             on_created,
         }
     }
 
-    /// Starts the steps for what the fields say, in the background.
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
+    /// The primary button does what the dialog is waiting for.
+    fn primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.pending.clone() {
+            Pending::Idle => self.create(false, window, cx),
+            Pending::ReplaceOrigin => self.create(true, window, cx),
+            Pending::Link {
+                created,
+                replace_origin,
+            } => self.run(
+                Step::Link {
+                    created,
+                    replace_origin,
+                },
+                window,
+                cx,
+            ),
         }
+    }
+
+    /// Creates the repository from the fields, replacing `origin` only if
+    /// `replace_origin` says the user agreed.
+    fn create(&mut self, replace_origin: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value(cx).trim().to_owned();
         if name.is_empty() {
             self.error = Some(i18n::tr("github.name_required"));
@@ -108,38 +142,52 @@ impl CreateView {
         let repository = NewRepository {
             name,
             description: (!description.is_empty()).then_some(description),
-            private: self.private,
+            private: false,
         };
+        self.run(
+            Step::Create {
+                repository,
+                replace_origin,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Starts `step` in the background, unless a step is already running.
+    fn run(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.busy = true;
         self.error = None;
         cx.notify();
         let repositories = Arc::clone(&self.repositories);
         let root = self.root.clone();
+        let next = step.clone();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move {
-                    create_and_link(
-                        repositories.as_ref(),
-                        &root,
-                        &repository,
-                        &CancelToken::new(),
-                    )
-                })
+                .spawn(async move { step.run(repositories.as_ref(), &root) })
                 .await;
-            this.update_in(cx, |this, window, cx| this.finish(outcome, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.finish(next, outcome, window, cx)
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// The steps ended: the dialog closes with a toast, or shows what failed.
+    /// The step ended: the dialog closes with a toast, or says what failed and
+    /// what can be done about it.
     fn finish(
         &mut self,
+        step: Step,
         outcome: Result<CreatedRepository, CreateError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        github::show_pending_notices(window, cx);
         match outcome {
             Ok(created) => {
                 components::close_dialog(window, cx);
@@ -149,7 +197,11 @@ impl CreateView {
                 after(window, cx);
             }
             Err(error) => {
+                if let CreateError::Account(account) = &error {
+                    github::account_failed(account, window, cx);
+                }
                 self.busy = false;
+                self.pending = pending_after(&step, &error);
                 self.error = Some(failure_message(&error));
                 cx.notify();
             }
@@ -157,36 +209,43 @@ impl CreateView {
     }
 }
 
+/// What the dialog offers after `step` failed with `error`.
+fn pending_after(step: &Step, error: &CreateError) -> Pending {
+    match (step, error) {
+        (_, CreateError::OriginExists { .. }) => Pending::ReplaceOrigin,
+        (_, CreateError::Linking(failure)) => Pending::Link {
+            created: failure.created.clone(),
+            replace_origin: step.replaces_origin(),
+        },
+        (
+            Step::Link {
+                created,
+                replace_origin,
+            },
+            _,
+        ) => Pending::Link {
+            created: created.clone(),
+            replace_origin: *replace_origin,
+        },
+        _ => Pending::Idle,
+    }
+}
+
 impl Render for CreateView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
-        let view = cx.entity();
-        let visibility = SegmentedControl::new("github-repository-visibility")
-            .option(i18n::tr("github.visibility_public"))
-            .option(i18n::tr("github.visibility_private"))
-            .selected(usize::from(self.private))
-            .on_change(move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.private = index == 1;
-                    cx.notify();
-                });
-            });
         let mut body = column(shell.space_md)
             .child(field_label(shell, i18n::tr("github.repository_name")))
             .child(self.name.clone())
             .child(field_label(shell, i18n::tr("github.description")))
             .child(self.description.clone())
-            .child(field_label(shell, i18n::tr("github.visibility")))
-            .child(visibility);
-        if !self.private {
-            body = body.child(
+            .child(
                 div()
-                    .debug_selector(|| "github-public-warning".to_owned())
+                    .debug_selector(|| "github-public-note".to_owned())
                     .text_size(px(shell.ui_font_size_small))
                     .text_color(shell.warning)
-                    .child(i18n::tr("github.public_warning")),
+                    .child(i18n::tr("github.public_only")),
             );
-        }
         if let Some(error) = &self.error {
             body = body.child(
                 div()
@@ -206,18 +265,23 @@ impl CreateView {
         let cancel = Button::new("github-create-cancel")
             .label(i18n::tr("github.cancel"))
             .on_click(|_, window, cx| components::close_dialog(window, cx));
-        let create = Button::new("github-create-confirm")
-            .label(i18n::tr("github.create"))
+        let label = match self.pending {
+            Pending::Idle => i18n::tr("github.create"),
+            Pending::ReplaceOrigin => i18n::tr("github.replace_origin"),
+            Pending::Link { .. } => i18n::tr("github.link_folder"),
+        };
+        let primary = Button::new("github-create-confirm")
+            .label(label)
             .primary()
             .loading(self.busy)
             .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.primary(window, cx)));
         div()
             .flex()
             .justify_end()
             .gap(px(shell.space_sm))
             .child(cancel)
-            .child(create)
+            .child(primary)
     }
 }
 
@@ -231,24 +295,4 @@ fn field_label(shell: ShellTheme, text: SharedString) -> Div {
         .text_size(px(shell.ui_font_size_small))
         .text_color(shell.text_muted)
         .child(text)
-}
-
-/// The toast after a repository was created: its full name and what to do next.
-fn created_message(created: &CreatedRepository) -> SharedString {
-    i18n::text(
-        "github.repository_created",
-        &[(
-            "repository".to_owned(),
-            format!("{}/{}", created.owner, created.name),
-        )],
-        "Created the repository. Commit and push from the Git panel.",
-    )
-}
-
-/// What a failed step says in the dialog.
-fn failure_message(error: &CreateError) -> SharedString {
-    match error {
-        CreateError::Account(error) => text::explain(error),
-        CreateError::Git(error) => git::describe(error),
-    }
 }

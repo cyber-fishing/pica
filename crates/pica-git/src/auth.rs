@@ -5,7 +5,9 @@
 //! which prints the values this module puts into the child's environment and
 //! nothing else. The values never reach the command line, the repository's
 //! config, a credential helper or any file, and the user's credential helpers
-//! are switched off for that child. SSH and local remotes are left alone.
+//! are switched off for that child. SSH and local remotes are left alone, and
+//! so is every HTTPS address that is not github.com: the token goes nowhere
+//! else.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,18 +55,42 @@ impl HttpsAuth {
 /// answer in place of the bridge.
 const NEUTRAL_CONFIG: [&str; 4] = ["-c", "credential.helper=", "-c", "core.askPass="];
 
-/// Whether git reaches `url` over HTTPS. Git accepts the scheme in any case.
-pub(crate) fn is_https(url: &str) -> bool {
-    url.get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+/// Which way git contacts a URL. A push can be rewritten by `pushInsteadOf`,
+/// which a fetch never sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    /// `git fetch` or `git ls-remote`.
+    Fetch,
+    /// `git push`.
+    Push,
 }
 
-/// Wires `call`, which talks to `url`. Only a call with `auth` set and an
-/// HTTPS `url` changes: its configuration goes ahead of the subcommand, which
-/// every call starts with, and its environment gains the askpass variables.
-/// Any other call comes back as it was.
+/// The authority of an `https://` URL, the part between the scheme and the
+/// first `/`, `?` or `#`. Git accepts the scheme in any case.
+fn https_authority(url: &str) -> Option<&str> {
+    let scheme = url.get(..8)?;
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    url.get(8..)?.split(['/', '?', '#']).next()
+}
+
+/// Whether git contacts `url` as github.com over HTTPS, the only place the
+/// token may go. The authority must be exactly `github.com`, or `github.com`
+/// with port 443: userinfo, other ports and look-alike hosts never match.
+pub(crate) fn is_github_https(url: &str) -> bool {
+    https_authority(url).is_some_and(|authority| {
+        authority.eq_ignore_ascii_case("github.com")
+            || authority.eq_ignore_ascii_case("github.com:443")
+    })
+}
+
+/// Wires `call`, which talks to `url`. Only a call with `auth` set and a
+/// github.com HTTPS `url` changes: its configuration goes ahead of the
+/// subcommand, which every call starts with, and its environment gains the
+/// askpass variables. Any other call comes back as it was.
 pub(crate) fn apply<'a>(mut call: Call<'a>, url: &str, auth: Option<&HttpsAuth>) -> Call<'a> {
-    let Some(auth) = auth.filter(|_| is_https(url)) else {
+    let Some(auth) = auth.filter(|_| is_github_https(url)) else {
         return call;
     };
     let mut args: Vec<OsString> = NEUTRAL_CONFIG.into_iter().map(OsString::from).collect();
@@ -124,6 +150,54 @@ impl Repo {
             Some(url) => apply(call, &url, auth),
             None => call,
         })
+    }
+
+    /// Wires a call that contacts `url` directly, with no remote name, judged
+    /// by the URL git resolves for it. Without `auth` nothing is looked up.
+    pub(crate) fn apply_direct_auth<'a>(
+        &'a self,
+        call: Call<'a>,
+        url: &str,
+        direction: Direction,
+        auth: Option<&HttpsAuth>,
+        cancel: &CancelToken,
+    ) -> Result<Call<'a>, GitError> {
+        if auth.is_none() {
+            return Ok(call);
+        }
+        Ok(match self.resolved_url(url, direction, cancel)? {
+            Some(resolved) => apply(call, &resolved, auth),
+            None => call,
+        })
+    }
+
+    /// The URL git contacts for `url`, with `insteadOf` rewrites applied.
+    /// `ls-remote --get-url` resolves a fetch exactly but ignores
+    /// `pushInsteadOf`, so for a push a repository that has any such rule
+    /// yields `None`, and the call gets no token.
+    fn resolved_url(
+        &self,
+        url: &str,
+        direction: Direction,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        if direction == Direction::Push && self.has_push_rewrites(cancel)? {
+            return Ok(None);
+        }
+        let mut lookup = self.call(Kind::Read, ["ls-remote", "--get-url", "--"]);
+        lookup.args.push(url.into());
+        self.url_of(&lookup, cancel)
+    }
+
+    /// Whether any `url.<base>.pushInsteadOf` rule applies in this repository
+    /// or the user's configuration.
+    fn has_push_rewrites(&self, cancel: &CancelToken) -> Result<bool, GitError> {
+        let call = self.call(
+            Kind::Read,
+            ["config", "--get-regexp", r"^url\..*\.pushinsteadof$"],
+        );
+        let output = self.config.run(&call, cancel)?;
+        Ok(output.success() && !output.stdout.is_empty())
     }
 
     /// The URL a lookup prints. `None` when git names none (no such remote,

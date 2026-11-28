@@ -15,6 +15,7 @@ mod cancel;
 mod diff;
 mod env;
 mod error;
+mod lock;
 mod publish;
 mod redact;
 mod repo;

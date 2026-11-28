@@ -15,6 +15,7 @@ mod device;
 mod endpoints;
 mod error;
 mod keychain;
+mod lock;
 mod oauth;
 mod pages;
 mod pause;
@@ -30,13 +31,15 @@ mod user;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+pub(crate) use lock::lock_or_recover;
+
 pub use client::Client;
 pub use device::DeviceCode;
 pub use endpoints::Endpoints;
 pub use error::GitHubError;
 pub use keychain::KeychainStore;
 pub use pages::{Pages, PagesSource};
-pub use repos::{NewRepo, Repo};
+pub use repos::{NewRepo, Repo, suggest_repo_name};
 pub use session::Session;
 pub use store::{MemoryStore, TokenStore, default_store};
 pub use user::User;

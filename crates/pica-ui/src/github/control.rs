@@ -20,6 +20,12 @@ pub(super) fn button(phase: &AccountPhase) -> Button {
             .tooltip(text::signed_in_as(&info.login))
             .avatar(initials(&info.login))
             .dropdown_menu(|_, cx| menu::account_menu(cx)),
+        AccountPhase::Unreadable => Button::new(ID)
+            .ghost()
+            .activity_icon()
+            .icon(Icon::GitHub)
+            .tooltip(i18n::tr("github.sign_in"))
+            .dropdown_menu(|_, _| menu::unreadable_menu()),
         _ => icon_button(ID, Icon::GitHub, i18n::tr("github.sign_in"))
             .activity_icon()
             .on_click(|_, window, cx| flow::begin_sign_in(window, cx, None)),

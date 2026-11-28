@@ -10,6 +10,8 @@ use crate::session::Session;
 
 /// The longest owner or repository name GitHub accepts.
 const NAME_MAX: usize = 100;
+/// The name suggested for a folder with no character GitHub accepts.
+const FALLBACK_NAME: &str = "pica-notes";
 
 /// A repository to create for the signed-in account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +76,44 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// The repository name suggested for a folder called `folder`: its ASCII
+/// letters, digits, `-`, `_` and `.`, where each run of other characters
+/// becomes one `-`, cut to the longest name GitHub accepts. The name never
+/// ends in `-`, `.` or `.git`, and a folder with nothing left is
+/// `pica-notes`.
+#[must_use]
+pub fn suggest_repo_name(folder: &str) -> String {
+    let mut name = String::new();
+    for character in folder.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+            name.push(character);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let kept: String = name.chars().take(NAME_MAX).collect();
+    let trimmed = without_suggestion_ending(&kept);
+    if trimmed.is_empty() {
+        FALLBACK_NAME.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Removes the endings a suggested name may not have. A `.git` suffix goes
+/// together with the dot before it, which can leave a new ending to remove.
+fn without_suggestion_ending(name: &str) -> &str {
+    let mut rest = name;
+    loop {
+        let trimmed = rest.trim_matches(['-', '.']);
+        let unsuffixed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+        if unsuffixed.len() == rest.len() {
+            return rest;
+        }
+        rest = unsuffixed;
+    }
 }
 
 impl Client {

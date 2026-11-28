@@ -61,7 +61,9 @@ impl Render for SignInView {
                 waiting(&look, &code, time_left, persistent)
             }
             AccountPhase::Failed(error) => failed(&look, &error, persistent),
-            AccountPhase::SignedOut | AccountPhase::SignedIn(_) => div().into_any_element(),
+            AccountPhase::SignedOut | AccountPhase::SignedIn(_) | AccountPhase::Unreadable => {
+                div().into_any_element()
+            }
         }
     }
 }

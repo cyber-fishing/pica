@@ -18,6 +18,9 @@ use crate::{CLIENT_ID, SCOPES};
 
 /// How much longer to wait between polls once GitHub answers `slow_down`.
 const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+/// How many polls in a row may fail to reach GitHub before the flow gives up. A
+/// failed poll waits like a pending one, so a brief outage costs nothing else.
+const MAX_TRANSIENT_FAILURES: u32 = 5;
 
 /// What the user must do on GitHub to authorise Pica.
 #[derive(Clone, Debug)]
@@ -75,12 +78,15 @@ impl Client {
     }
 
     /// Polls GitHub until the user authorises, refuses or the code expires, then
-    /// returns the session. It blocks; `cancel` is checked at least every 100 ms.
+    /// returns the session. A poll that cannot reach GitHub waits and is retried,
+    /// up to five failures in a row. It blocks; `cancel` is checked at least every
+    /// 100 ms.
     ///
     /// # Errors
     ///
     /// [`GitHubError::Cancelled`], [`GitHubError::CodeExpired`],
-    /// [`GitHubError::AccessDenied`], and the transport and protocol errors of
+    /// [`GitHubError::AccessDenied`], [`GitHubError::Network`] and
+    /// [`GitHubError::Timeout`] after the last retry, and the protocol errors of
     /// the token and user calls.
     pub fn poll_device_flow(
         &self,
@@ -99,6 +105,7 @@ impl Client {
     ) -> Result<Session, GitHubError> {
         let mut interval = code.interval;
         let mut waited = Duration::ZERO;
+        let mut transient_failures = 0;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(GitHubError::Cancelled);
@@ -107,11 +114,25 @@ impl Client {
                 return Err(GitHubError::CodeExpired);
             }
             // The device code is form data for github.com: the one place it leaves the process.
-            let grant = self.token_request(&[
+            let polled = self.token_request(&[
                 ("client_id", CLIENT_ID),
                 ("device_code", code.device_code.expose_secret()),
                 ("grant_type", GRANT_DEVICE),
-            ])?;
+            ]);
+            let grant = match polled {
+                Ok(grant) => {
+                    transient_failures = 0;
+                    grant
+                }
+                Err(error @ (GitHubError::Network | GitHubError::Timeout)) => {
+                    transient_failures += 1;
+                    if transient_failures > MAX_TRANSIENT_FAILURES {
+                        return Err(error);
+                    }
+                    Grant::Pending
+                }
+                Err(error) => return Err(error),
+            };
             match grant {
                 Grant::Tokens(tokens) => return self.session_for(tokens),
                 Grant::Pending => {}

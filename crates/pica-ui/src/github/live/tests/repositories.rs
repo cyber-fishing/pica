@@ -55,18 +55,18 @@ fn repository_calls_need_a_signed_in_account() {
 }
 
 #[test]
-fn an_existing_docs_repository_is_used_as_it_is() {
+fn an_existing_docs_repository_is_found_and_nothing_is_created() {
     let (server, github, _store) = signed_in(
         vec![Canned::json(200, &repo_json("octo-cat", "docs", false))],
         None,
     );
-    let repo = github.ensure_docs_repository().expect("found");
-    assert_eq!(repo, created("octo-cat", "docs"));
+    let found = github.find_docs_repository().expect("found");
+    assert_eq!(found, DocsRepository::Present(created("octo-cat", "docs")));
     assert_eq!(server.seen().len(), 4, "no creation was asked for");
 }
 
 #[test]
-fn a_missing_docs_repository_is_created_public_with_its_description() {
+fn a_missing_docs_repository_is_reported_then_created_public_with_its_description() {
     let (server, github, _store) = signed_in(
         vec![
             no_repo(),
@@ -74,7 +74,16 @@ fn a_missing_docs_repository_is_created_public_with_its_description() {
         ],
         None,
     );
-    let repo = github.ensure_docs_repository().expect("created");
+    let found = github.find_docs_repository().expect("looked up");
+    assert_eq!(
+        found,
+        DocsRepository::Absent {
+            owner: "octo-cat".to_owned()
+        }
+    );
+    assert_eq!(server.seen().len(), 4, "the lookup only reads");
+
+    let repo = github.create_docs_repository().expect("created");
     assert_eq!(repo, created("octo-cat", "docs"));
     let seen = server.seen();
     assert_eq!(seen[4].path, "/user/repos");
@@ -88,6 +97,28 @@ fn a_missing_docs_repository_is_created_public_with_its_description() {
         "{}",
         seen[4].body
     );
+}
+
+#[test]
+fn a_docs_name_that_exists_but_is_not_visible_says_what_to_do() {
+    let (_server, github, _store) = signed_in(
+        vec![Canned::json(422, r#"{"message":"name already exists"}"#)],
+        None,
+    );
+    let error = github
+        .create_docs_repository()
+        .expect_err("the name is taken");
+    assert_eq!(error, localised("github.docs_name_taken"));
+}
+
+#[test]
+fn pages_are_read_without_turning_them_on() {
+    let (server, github, _store) = signed_in(vec![no_repo()], None);
+    let address = github
+        .pages_address(&created("octo-cat", "docs"))
+        .expect("read");
+    assert_eq!(address, None, "Pages is off");
+    assert_eq!(server.seen().len(), 4, "nothing was changed");
 }
 
 #[test]
@@ -141,20 +172,20 @@ fn git_has_no_credentials_while_signed_out() {
         Box::new(Shared(Arc::default())),
         Some(PathBuf::from("/opt/pica")),
     );
-    assert!(github.git_auth().is_none());
+    assert!(matches!(github.git_auth(), Ok(None)));
 }
 
 #[test]
 fn git_has_no_credentials_without_the_askpass_helper() {
     let (_server, github, _store) = signed_in(Vec::new(), None);
-    assert!(github.git_auth().is_none());
+    assert!(matches!(github.git_auth(), Ok(None)));
 }
 
 #[test]
 fn git_gets_the_token_as_the_github_password_and_it_never_shows() {
     let helper = PathBuf::from("/opt/pica/pica");
     let (_server, github, _store) = signed_in(Vec::new(), Some(helper.clone()));
-    let auth = github.git_auth().expect("credentials");
+    let auth = github.git_auth().expect("no error").expect("credentials");
     assert_eq!(auth.username, "x-access-token");
     assert_eq!(auth.askpass, helper);
     assert_eq!(auth.password.expose_secret(), ACCESS);

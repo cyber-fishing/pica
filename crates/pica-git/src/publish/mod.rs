@@ -22,7 +22,7 @@ mod validate;
 
 use std::path::{Path, PathBuf};
 
-use crate::auth::{self, HttpsAuth};
+use crate::auth::{Direction, HttpsAuth};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
@@ -265,7 +265,7 @@ impl Publisher {
         push.args.push(plan.url.as_str().into());
         push.args
             .push(format!("{id}:refs/heads/{}", plan.branch).into());
-        let push = auth::apply(push, &plan.url, auth);
+        let push = repo.apply_direct_auth(push, &plan.url, Direction::Push, auth, cancel)?;
         let output = self.config.run(&push, cancel)?;
         if !output.success() {
             return Err(push_failure(&output));
@@ -372,7 +372,7 @@ impl Publisher {
         call.args.push(request.url.into());
         call.args
             .push(format!("+refs/heads/{0}:{FETCHED}", request.branch).into());
-        let call = auth::apply(call, request.url, auth);
+        let call = repo.apply_direct_auth(call, request.url, Direction::Fetch, auth, cancel)?;
         let output = self.config.run(&call, cancel)?;
         if !output.success() {
             if output.stderr.contains("couldn't find remote ref") {

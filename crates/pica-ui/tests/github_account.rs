@@ -23,8 +23,8 @@ use pica_ui::action_registry::{
 };
 use pica_ui::components::{self, ActivityBar};
 use pica_ui::github::{
-    self, AccountError, AccountInfo, AccountPhase, CreatedRepository, FakeAccountService,
-    NewRepository, SignIn, SignInCode, SignOut,
+    self, AccountError, AccountInfo, AccountPhase, AccountService as _, CreatedRepository,
+    FakeAccountService, NewRepository, SignIn, SignInCode, SignOut,
 };
 use pica_ui::sidebar::SidebarPanel;
 use pica_ui::{GitAction, SettingsManager, Theme, WorkbenchView, i18n};
@@ -64,15 +64,13 @@ struct Fixture {
     view: Entity<WorkbenchView>,
 }
 
-fn app(
+/// Installs the theme, the settings and the account backend, without a window.
+/// The returned folder holds the settings and must outlive the test.
+fn install_services(
     cx: &mut TestAppContext,
     service: Arc<FakeAccountService>,
-) -> (Fixture, &mut VisualTestContext) {
+) -> tempfile::TempDir {
     hold_locale();
-    let workspace = tempfile::tempdir().expect("workspace");
-    let root = workspace.path().join(WORKSPACE_FOLDER);
-    std::fs::create_dir(&root).expect("workspace folder");
-    std::fs::write(root.join("a.md"), "# Alpha\n").expect("write a");
     let config = tempfile::tempdir().expect("config");
     let settings_path = config.path().join("settings.toml");
     cx.update(|cx| {
@@ -86,6 +84,18 @@ fn app(
         i18n::set_locale("en", cx);
         github::install(service.clone(), service, cx);
     });
+    config
+}
+
+fn app(
+    cx: &mut TestAppContext,
+    service: Arc<FakeAccountService>,
+) -> (Fixture, &mut VisualTestContext) {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let root = workspace.path().join(WORKSPACE_FOLDER);
+    std::fs::create_dir(&root).expect("workspace folder");
+    std::fs::write(root.join("a.md"), "# Alpha\n").expect("write a");
+    let config = install_services(cx, service);
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
     let out = Rc::clone(&slot);
     let (_, visual) = cx.add_window_view(move |window, cx| {
@@ -369,6 +379,50 @@ fn the_restart_note_appears_when_sign_in_is_memory_only(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_saved_sign_in_is_read_after_the_window_is_built(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeAccountService::new());
+    fake.queue_restore(Ok(Some(octocat())));
+    let _config = install_services(cx, Arc::clone(&fake));
+    assert_eq!(
+        cx.update(|cx| github::phase(cx)),
+        Some(AccountPhase::SignedOut),
+        "nothing waits for the store while the window is built"
+    );
+    assert_eq!(fake.restore_calls(), 0, "the store is not read yet");
+
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| github::phase(cx)),
+        Some(AccountPhase::SignedIn(octocat()))
+    );
+    assert_eq!(fake.restore_calls(), 1);
+}
+
+#[gpui::test]
+fn an_unreadable_saved_sign_in_offers_a_retry_and_a_new_sign_in(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeAccountService::new());
+    fake.queue_restore(Err(AccountError::Store));
+    fake.queue_restore(Ok(Some(octocat())));
+    let (_fx, cx) = app(cx, fake.clone());
+    assert_eq!(phase(cx), Some(AccountPhase::Unreadable));
+
+    click_account(cx);
+    assert_eq!(
+        menu_labels(cx),
+        [
+            "Could not read your saved GitHub sign-in",
+            "Retry",
+            "Sign in again"
+        ]
+    );
+    let point = cx.update(|window, _| window.find_by_label("Retry").bounds().center());
+    cx.simulate_click(point, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(phase(cx), Some(AccountPhase::SignedIn(octocat())));
+    assert_eq!(fake.restore_calls(), 2, "Retry reads the store again");
+}
+
+#[gpui::test]
 fn the_account_menu_lists_the_account_and_signs_out(cx: &mut TestAppContext) {
     let fake = Arc::new(FakeAccountService::new().signed_in_as(octocat()));
     fake.queue_sign_out(Ok(()));
@@ -519,8 +573,8 @@ fn creating_a_repository_names_it_after_the_folder_and_links_origin(cx: &mut Tes
     open_create_dialog(&fx, cx);
     assert!(has_dialog(cx), "the create dialog opens");
     assert!(
-        cx.debug_bounds("github-public-warning").is_some(),
-        "Public is the default, and says what it means"
+        cx.debug_bounds("github-public-note").is_some(),
+        "repositories are created public, and the dialog says so"
     );
     assert_eq!(origin_of(&fx.root), None, "nothing is linked yet");
 
@@ -549,6 +603,46 @@ fn creating_a_repository_names_it_after_the_folder_and_links_origin(cx: &mut Tes
     assert!(
         git.read_with(cx, |panel, _| panel.refreshes()) > reads_before,
         "the Git panel reads the repository again"
+    );
+}
+
+#[gpui::test]
+fn a_sign_in_the_store_refused_is_announced_once(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeAccountService::new().signed_in_as(octocat()));
+    fake.queue_create(Ok(created_repository()));
+    fake.refuse_to_keep_the_sign_in();
+    let (fx, cx) = app(cx, fake.clone());
+
+    open_create_dialog(&fx, cx);
+    cx.update(|window, cx| window.click("github-create-confirm", cx));
+    cx.run_until_parked();
+    frame(cx);
+    assert_eq!(toasts(cx), 2, "the success and the warning are both shown");
+    assert!(
+        !fake.take_persist_warning(),
+        "the warning was consumed once"
+    );
+}
+
+#[gpui::test]
+fn an_expired_sign_in_signs_the_account_out_and_offers_a_new_one(cx: &mut TestAppContext) {
+    let fake = Arc::new(FakeAccountService::new().signed_in_as(octocat()));
+    fake.queue_create(Err(AccountError::NeedsSignIn));
+    let (fx, cx) = app(cx, fake.clone());
+
+    open_create_dialog(&fx, cx);
+    cx.update(|window, cx| window.click("github-create-confirm", cx));
+    cx.run_until_parked();
+    frame(cx);
+    assert_eq!(
+        phase(cx),
+        Some(AccountPhase::SignedOut),
+        "the control is signed out"
+    );
+    assert_eq!(
+        toasts(cx),
+        1,
+        "the expiry is announced once, with a way back in"
     );
 }
 

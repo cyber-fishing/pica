@@ -193,3 +193,56 @@ fn a_server_error_is_a_protocol_error_without_its_body() {
     assert!(matches!(error, GitHubError::Protocol { .. }), "{error:?}");
     assert!(!error.to_string().contains("boom"), "{error}");
 }
+
+#[test]
+fn a_plain_folder_name_is_the_suggested_name() {
+    assert_eq!(suggest_repo_name("notes"), "notes");
+    assert_eq!(suggest_repo_name("my-notes_2026.v1"), "my-notes_2026.v1");
+}
+
+#[test]
+fn characters_github_refuses_become_single_dashes() {
+    assert_eq!(suggest_repo_name("My Notes (2026)"), "My-Notes-2026");
+    assert_eq!(suggest_repo_name("我的 notes 🙂"), "notes");
+    assert_eq!(
+        suggest_repo_name("a  --  b"),
+        "a---b",
+        "existing dashes stay"
+    );
+}
+
+#[test]
+fn a_name_with_nothing_left_falls_back_and_dots_and_dashes_are_not_kept_at_the_ends() {
+    assert_eq!(suggest_repo_name("笔记 本 🙂"), "pica-notes");
+    assert_eq!(suggest_repo_name(""), "pica-notes");
+    assert_eq!(suggest_repo_name("...hidden"), "hidden");
+    assert_eq!(suggest_repo_name("..."), "pica-notes");
+    assert_eq!(suggest_repo_name("-x-"), "x");
+}
+
+#[test]
+fn a_suggested_name_never_ends_in_git_a_dot_or_a_dash() {
+    assert_eq!(suggest_repo_name("notes.git"), "notes");
+    assert_eq!(suggest_repo_name("a.git.git"), "a");
+    assert_eq!(suggest_repo_name("a-.git"), "a");
+    assert_eq!(
+        suggest_repo_name("a.gi"),
+        "a.gi",
+        "only the whole suffix goes"
+    );
+    for folder in ["x.", "x-", "x.git-", "x .git", "x.-.git"] {
+        let name = suggest_repo_name(folder);
+        assert!(
+            !name.ends_with(".git") && !name.ends_with('.') && !name.ends_with('-'),
+            "{folder:?} gave {name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_suggestion_is_cut_to_githubs_limit() {
+    let long = "a".repeat(150);
+    assert_eq!(suggest_repo_name(&long).chars().count(), NAME_MAX);
+    let cut_at_a_dash = format!("{}-b", "a".repeat(99));
+    assert!(!suggest_repo_name(&cut_at_a_dash).ends_with('-'));
+}

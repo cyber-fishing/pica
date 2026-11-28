@@ -1,26 +1,26 @@
-//! Running the docs-site publish in the window: the sign-in when needed, each
-//! step in the background with a cancellable toast, the confirmation of the
-//! change before the push, and the result. Each step's background work is the
-//! plain method of [`DocsSitePublish`]; this module only sequences them.
+//! Running the docs-site publish in the window: each step in the background
+//! behind a progress toast, the confirmation before anything is created or
+//! pushed, and the result. Each step's background work is a plain method of
+//! [`DocsSitePublish`]; this module only sequences them.
+
+mod messages;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, SharedString, Window};
+use gpui::{App, AppContext as _, Window};
 use pica_export::{ExportEnvironment, ExportError, SiteReport};
 use pica_git::GitConfig;
 
 use super::{BuiltSite, DocsError, DocsServices, DocsSitePublish, Preview, SiteBuilder};
-use crate::components::{ConfirmDialog, ToastKind, clear_toasts, toast, toast_with_action};
-use crate::git;
-use crate::github::links;
+use crate::components::{ConfirmDialog, ToastKind, clear_toasts, toast};
 use crate::github::publish::GitSitePublisher;
-use crate::github::text;
 use crate::github::{self, folder_name};
 use crate::i18n;
 use crate::shell::site_export::{self, SiteRequest};
+use messages::{finish_error, preview_message, published};
 
 /// The workspace a site is built from.
 pub(crate) struct SiteSource {
@@ -42,7 +42,7 @@ struct WorkspaceSiteBuilder {
 impl SiteBuilder for WorkspaceSiteBuilder {
     fn build(
         &self,
-        output: &std::path::Path,
+        output: &Path,
         base_url: &str,
         cancel: &pica_export::CancelToken,
     ) -> Result<BuiltSite, ExportError> {
@@ -94,64 +94,98 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource) {
     };
     let cache = pica_settings::user_data_dir().join("github-docs");
     match DocsSitePublish::new(services, title, cache) {
-        Ok(flow) => repository_step(flow, window, cx),
+        Ok(flow) => lookup_step(flow, window, cx),
         Err(error) => finish_error(error, window, cx),
     }
 }
 
-/// Shows a progress toast whose Cancel stops the publish.
-fn progress(window: &mut Window, cx: &mut App, key: &str, flow: &DocsSitePublish) {
-    let canceller = flow.canceller();
-    site_export::progress_toast(window, cx, key, move |_, _| canceller.cancel());
+/// One step of the publish: the text of its progress toast, whether that toast
+/// offers Cancel, and the background work of the step.
+struct Step<T> {
+    key: &'static str,
+    cancellable: bool,
+    work: fn(&mut DocsSitePublish) -> Result<T, DocsError>,
 }
 
-fn repository_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
+/// Runs `step` on the background executor behind its progress toast. `next` runs
+/// in the window with the publish and the step's value; a failure is shown instead.
+fn run_step<T: Send + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    mut flow: DocsSitePublish,
+    step: Step<T>,
+    next: impl FnOnce(DocsSitePublish, T, &mut Window, &mut App) + 'static,
+) {
     clear_toasts(window, cx);
-    progress(window, cx, "github.docs_checking", &flow);
-    background(
-        window,
-        cx,
-        flow,
-        DocsSitePublish::ensure_repository,
-        |flow, outcome, window, cx| match outcome {
-            Ok(_) => build_step(flow, window, cx),
-            Err(error) => finish_error(error, window, cx),
-        },
-    );
+    announce(window, cx, &flow, &step);
+    let handle = window.window_handle();
+    let work = cx.background_spawn(async move {
+        let outcome = (step.work)(&mut flow);
+        (flow, outcome)
+    });
+    cx.spawn(async move |cx| {
+        let (flow, outcome) = work.await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| match outcome {
+                    Ok(value) => {
+                        github::show_pending_notices(window, cx);
+                        next(flow, value, window, cx);
+                    }
+                    Err(error) => finish_error(error, window, cx),
+                })
+                .ok();
+        });
+    })
+    .detach();
+}
+
+/// Shows the progress toast of `step`. A cancellable step's Cancel stops the
+/// publish; a step that cannot be stopped shows no Cancel.
+fn announce<T>(window: &mut Window, cx: &mut App, flow: &DocsSitePublish, step: &Step<T>) {
+    if step.cancellable {
+        let canceller = flow.canceller();
+        site_export::progress_toast(window, cx, step.key, move |_, _| canceller.cancel());
+    } else {
+        toast(window, cx, ToastKind::Info, i18n::tr(step.key));
+    }
+}
+
+fn lookup_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
+    let step = Step {
+        key: "github.docs_checking",
+        cancellable: true,
+        work: DocsSitePublish::lookup,
+    };
+    run_step(window, cx, flow, step, |flow, _docs, window, cx| {
+        build_step(flow, window, cx);
+    });
 }
 
 fn build_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    progress(window, cx, "github.docs_building", &flow);
-    background(
-        window,
-        cx,
-        flow,
-        DocsSitePublish::build,
-        |flow, outcome, window, cx| match outcome {
-            Ok(_) => plan_step(flow, window, cx),
-            Err(error) => finish_error(error, window, cx),
-        },
-    );
+    let step = Step {
+        key: "github.docs_building",
+        cancellable: true,
+        work: DocsSitePublish::build,
+    };
+    run_step(window, cx, flow, step, |flow, _site, window, cx| {
+        plan_step(flow, window, cx);
+    });
 }
 
 fn plan_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    progress(window, cx, "github.docs_planning", &flow);
-    background(
-        window,
-        cx,
-        flow,
-        DocsSitePublish::plan,
-        |flow, outcome, window, cx| match outcome {
-            Ok(preview) => confirm(flow, preview, window, cx),
-            Err(error) => finish_error(error, window, cx),
-        },
-    );
+    let step = Step {
+        key: "github.docs_planning",
+        cancellable: true,
+        work: DocsSitePublish::plan,
+    };
+    run_step(window, cx, flow, step, |flow, preview, window, cx| {
+        confirm(flow, preview, window, cx);
+    });
 }
 
-/// Asks the user to confirm what the push changes. Cancelling drops the publish
-/// and removes its private build.
+/// Asks the user to confirm what the publish creates and changes. Cancelling
+/// drops the publish and removes its private build.
 fn confirm(flow: DocsSitePublish, preview: Preview, window: &mut Window, cx: &mut App) {
     clear_toasts(window, cx);
     let message = preview_message(&preview);
@@ -165,142 +199,28 @@ fn confirm(flow: DocsSitePublish, preview: Preview, window: &mut Window, cx: &mu
         });
 }
 
+/// Creates the repository when it is missing, then pushes. Creating the
+/// repository and pushing happen only after the confirmation.
 fn push_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    progress(window, cx, "github.docs_publishing", &flow);
-    background(
-        window,
-        cx,
-        flow,
-        DocsSitePublish::push,
-        |flow, outcome, window, cx| match outcome {
-            Ok(()) => pages_step(flow, window, cx),
-            Err(error) => finish_error(error, window, cx),
-        },
-    );
+    let step = Step {
+        key: "github.docs_publishing",
+        cancellable: true,
+        work: DocsSitePublish::push,
+    };
+    run_step(window, cx, flow, step, |flow, _repository, window, cx| {
+        pages_step(flow, window, cx);
+    });
 }
 
 /// Pages builds from the branch that was just pushed, so it comes after the
 /// push. Turning it on cannot be undone from here, so it has no Cancel.
 fn pages_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    toast(
-        window,
-        cx,
-        ToastKind::Info,
-        i18n::tr("github.docs_enabling_pages"),
-    );
-    background(
-        window,
-        cx,
-        flow,
-        DocsSitePublish::ensure_pages,
-        |_, outcome, window, cx| match outcome {
-            Ok(address) => published(&address, window, cx),
-            Err(error) => finish_error(error, window, cx),
-        },
-    );
-}
-
-/// The success toast, with a button that opens the site.
-fn published(address: &str, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    let address = address.to_owned();
-    let message = i18n::text(
-        "github.docs_published",
-        &site_export::args(&[("address", address.clone())]),
-        "The site was published.",
-    );
-    toast_with_action(
-        window,
-        cx,
-        ToastKind::Success,
-        message,
-        i18n::tr("github.docs_open_site"),
-        move |window, cx| links::open_or_refuse(&address, window, cx),
-    );
-}
-
-/// Shows why the publish stopped.
-fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
-    let (kind, message) = match &error {
-        DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
-        other => (
-            ToastKind::Error,
-            i18n::text(
-                "github.docs_failed",
-                &site_export::args(&[("message", failure_text(other))]),
-                "The docs site could not be published.",
-            ),
-        ),
+    let step = Step {
+        key: "github.docs_enabling_pages",
+        cancellable: false,
+        work: DocsSitePublish::ensure_pages,
     };
-    toast(window, cx, kind, message);
-}
-
-/// The reason a step failed, in the interface language.
-fn failure_text(error: &DocsError) -> String {
-    match error {
-        DocsError::Account(error) => text::explain(error).to_string(),
-        DocsError::Build(error) => site_export::failure_toast(error).1.to_string(),
-        DocsError::Git(error) => git::describe(error).to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// The confirmation text: the pages and assets, the address, the change on the
-/// branch and the first problems the build found.
-fn preview_message(preview: &Preview) -> SharedString {
-    let mut message = i18n::text(
-        "github.docs_preview",
-        &site_export::args(&[
-            ("pages", preview.built.pages.to_string()),
-            ("assets", preview.built.assets.to_string()),
-            ("address", preview.address.clone()),
-            ("repository", preview.repository.clone()),
-            ("added", preview.plan.added.to_string()),
-            ("modified", preview.plan.modified.to_string()),
-            ("removed", preview.plan.removed.to_string()),
-        ]),
-        "The site will be published.",
-    )
-    .to_string();
-    let issues = &preview.built.issues;
-    if !issues.is_empty() {
-        message.push_str("\n\n");
-        message.push_str(&i18n::text(
-            "github.docs_warnings",
-            &site_export::args(&[("count", issues.len().to_string())]),
-            "Some links or resources are broken.",
-        ));
-        for issue in issues.iter().take(site_export::LISTED_ISSUES) {
-            message.push_str(&format!("\n• {}", site_export::issue_line(issue)));
-        }
-    }
-    message.into()
-}
-
-/// Runs `step` on the background executor with the publish, then `next` in the
-/// window with the publish and the step's outcome.
-fn background<T: Send + 'static>(
-    window: &mut Window,
-    cx: &mut App,
-    mut flow: DocsSitePublish,
-    step: fn(&mut DocsSitePublish) -> Result<T, DocsError>,
-    next: impl FnOnce(DocsSitePublish, Result<T, DocsError>, &mut Window, &mut App) + 'static,
-) {
-    let handle = window.window_handle();
-    let work = cx.background_spawn(async move {
-        let outcome = step(&mut flow);
-        (flow, outcome)
+    run_step(window, cx, flow, step, |_, address, window, cx| {
+        published(&address, window, cx);
     });
-    cx.spawn(async move |cx| {
-        let (flow, outcome) = work.await;
-        cx.update(|cx| {
-            handle
-                .update(cx, |_, window, cx| next(flow, outcome, window, cx))
-                .ok();
-        });
-    })
-    .detach();
 }

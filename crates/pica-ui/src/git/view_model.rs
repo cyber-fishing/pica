@@ -196,6 +196,7 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
         | GitError::Io(_)
         | GitError::CredentialsInUrl
         | GitError::InvalidPublishTarget(_)
+        | GitError::OriginExists(_)
         | GitError::UnsafePublishPath(_)
         | GitError::UnsafePublishCache { .. }
         | GitError::AlreadyRepository(_)

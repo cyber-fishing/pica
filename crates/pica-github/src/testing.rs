@@ -2,12 +2,14 @@
 //! request per connection with the next canned reply, and keeps what it was
 //! sent. Nothing leaves the machine.
 
+use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::endpoints::Endpoints;
+use crate::lock_or_recover;
 
 /// A fake access token. It must never appear in an error, a `Debug` output or
 /// a file; tests look for it.
@@ -15,12 +17,24 @@ pub const ACCESS: &str = "gho_canary_access_7f3a";
 /// A fake refresh token, held to the same rule as [`ACCESS`].
 pub const REFRESH: &str = "ghr_canary_refresh_9c1d";
 
+/// Code the server runs on its own thread, just before it sends an answer.
+#[derive(Clone)]
+struct Hook(Arc<dyn Fn() + Send + Sync>);
+
+impl fmt::Debug for Hook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hook")
+    }
+}
+
 /// One canned answer.
 #[derive(Clone, Debug)]
 pub struct Canned {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
+    before: Option<Hook>,
+    dropped: bool,
 }
 
 impl Canned {
@@ -30,12 +44,30 @@ impl Canned {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.to_owned(),
+            before: None,
+            dropped: false,
+        }
+    }
+
+    /// A request whose connection is closed without an answer: a transient
+    /// network failure as far as the client can tell.
+    pub fn dropped() -> Self {
+        Self {
+            dropped: true,
+            ..Self::json(500, "")
         }
     }
 
     /// The same answer with one more header.
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The same answer, with `hook` run on the server's thread just before the
+    /// answer is sent. A test uses it to act at the moment GitHub answers.
+    pub fn before_reply(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.before = Some(Hook(Arc::new(hook)));
         self
     }
 }
@@ -106,10 +138,7 @@ impl Server {
 
     /// Every request received so far, in order.
     pub fn seen(&self) -> Vec<Seen> {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock_or_recover(&self.seen).clone()
     }
 }
 
@@ -134,9 +163,13 @@ fn serve(stream: TcpStream, reply: &Canned, log: &Mutex<Vec<Seen>>) {
     let Some(request) = read_request(&mut reader) else {
         return;
     };
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(request);
+    lock_or_recover(log).push(request);
+    if reply.dropped {
+        return;
+    }
+    if let Some(Hook(hook)) = &reply.before {
+        hook();
+    }
     let mut writing = stream;
     write_reply(&mut writing, reply).ok();
 }

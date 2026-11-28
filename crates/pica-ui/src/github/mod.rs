@@ -22,28 +22,38 @@ mod live;
 mod menu;
 mod publish;
 mod service;
+mod session_slot;
 mod state;
 mod text;
 
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gpui::{AnyElement, App, AppContext as _, Entity, Global, IntoElement as _, Window};
 use pica_git::HttpsAuth;
+
+use crate::components::{self, ToastKind};
+use crate::i18n;
 
 pub use actions::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::FakeAccountService;
 pub use live::LiveGitHub;
 pub use service::{
-    AccountError, AccountInfo, AccountService, CreatedRepository, NewRepository, RepositoryService,
-    SignInCode,
+    AccountError, AccountInfo, AccountService, CreatedRepository, DocsRepository, NewRepository,
+    RepositoryService, SignInCode,
 };
 pub use state::AccountPhase;
 
 use state::AccountState;
+
+/// Locks `mutex`, reading through a poisoned lock: every value the account code
+/// keeps behind a lock stays valid when a thread panicked while holding it.
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What runs once a sign-in that another feature started has succeeded.
 pub(crate) type Resume = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -79,6 +89,7 @@ pub fn install(
     let phase = service
         .current()
         .map_or(AccountPhase::SignedOut, AccountPhase::SignedIn);
+    let signed_out = phase == AccountPhase::SignedOut;
     let state = cx.new(|_| AccountState::new(phase));
     cx.set_global(Account {
         service,
@@ -87,6 +98,34 @@ pub fn install(
         resume: Rc::default(),
     });
     actions::install(cx);
+    if signed_out {
+        read_saved_sign_in(cx);
+    }
+}
+
+/// Reads the saved sign-in on the background executor, once the window is being
+/// built: the platform's store can prompt or block. The phase follows the result.
+pub(crate) fn read_saved_sign_in(cx: &mut App) {
+    let Some(account) = Account::current(cx) else {
+        return;
+    };
+    let service = Arc::clone(&account.service);
+    let work = cx.background_spawn(async move { service.restore() });
+    cx.spawn(async move |cx| {
+        let outcome = work.await;
+        cx.update(|cx| apply_restored(outcome, cx));
+    })
+    .detach();
+}
+
+/// Applies a finished read of the saved sign-in to the account state.
+fn apply_restored(outcome: Result<Option<AccountInfo>, AccountError>, cx: &mut App) {
+    let Some(account) = Account::current(cx) else {
+        return;
+    };
+    account
+        .state
+        .update(cx, |state, cx| state.restored(outcome, cx));
 }
 
 /// The account's phase, or `None` before [`install`].
@@ -116,11 +155,52 @@ pub(crate) fn repositories(cx: &App) -> Option<Arc<dyn RepositoryService>> {
     Account::current(cx).map(|account| account.repositories)
 }
 
-/// The credentials git uses for github.com over HTTPS, or `None` while nobody
-/// is signed in or the askpass helper is missing.
-#[must_use]
-pub(crate) fn git_auth(cx: &App) -> Option<HttpsAuth> {
-    Account::current(cx)?.repositories.git_auth()
+/// Hands the git credentials for github.com to `then`, in the window. The lookup
+/// may refresh the session, so it runs on the background executor, and nothing
+/// else in this module calls it on the window's thread. An expired sign-in is
+/// reported here, and `then` does not run.
+pub(crate) fn with_git_auth(
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(Option<HttpsAuth>, &mut Window, &mut App) + 'static,
+) {
+    let handle = window.window_handle();
+    let Some(repositories) = repositories(cx) else {
+        // No account backend: git runs without credentials. The continuation
+        // waits until the caller's update of the window has finished.
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| then(None, window, cx))
+                .ok();
+        });
+        return;
+    };
+    let lookup = cx.background_spawn(async move { repositories.git_auth() });
+    cx.spawn(async move |cx| {
+        let outcome = lookup.await;
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| match outcome {
+                    Ok(auth) => {
+                        show_pending_notices(window, cx);
+                        then(auth, window, cx);
+                    }
+                    Err(error) => report_git_auth_failure(&error, window, cx),
+                })
+                .ok();
+        });
+    })
+    .detach();
+}
+
+/// Shows why the git credentials could not be had: an expired sign-in signs the
+/// account out, and anything else is a toast.
+fn report_git_auth_failure(error: &AccountError, window: &mut Window, cx: &mut App) {
+    if *error == AccountError::NeedsSignIn {
+        account_failed(error, window, cx);
+    } else {
+        components::toast(window, cx, ToastKind::Error, text::explain(error));
+    }
 }
 
 /// The name of a workspace folder: it names a new repository and the folder of
@@ -131,6 +211,46 @@ pub(crate) fn folder_name(root: &Path) -> String {
         || "pica".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// Shows the account notices that are due. A refreshed sign-in that the store
+/// refused is announced once, here, after the call that produced it.
+pub(crate) fn show_pending_notices(window: &mut Window, cx: &mut App) {
+    let Some(account) = Account::current(cx) else {
+        return;
+    };
+    if account.service.take_persist_warning() {
+        components::toast(
+            window,
+            cx,
+            ToastKind::Warning,
+            i18n::tr("github.persist_warning"),
+        );
+    }
+}
+
+/// Acts on an account error that a GitHub call returned to a window. An expired
+/// sign-in is the one error that changes the account: the service has already
+/// forgotten the session, so the phase follows it to signed out, and a toast
+/// offers a new sign-in.
+pub(crate) fn account_failed(error: &AccountError, window: &mut Window, cx: &mut App) {
+    if *error != AccountError::NeedsSignIn {
+        return;
+    }
+    let Some(account) = Account::current(cx) else {
+        return;
+    };
+    account
+        .state
+        .update(cx, |state, cx| state.sign_out_done(cx));
+    components::toast_with_action(
+        window,
+        cx,
+        ToastKind::Error,
+        i18n::tr("github.sign_in_expired"),
+        i18n::tr("github.sign_in_again"),
+        |window, cx| flow::begin_sign_in(window, cx, None),
+    );
 }
 
 /// Opens the sign-in dialog, as the account control does.

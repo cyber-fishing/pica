@@ -121,19 +121,23 @@ fn on_authorised(
             let signed_in = journey
                 .state
                 .update(cx, |state, cx| state.finish_attempt(attempt.id(), info, cx));
-            if signed_in {
-                let resume = journey.resume.borrow_mut().take();
-                journey
-                    .window
-                    .update(cx, |_, window, cx| {
-                        components::close_dialog(window, cx);
-                        components::toast(window, cx, ToastKind::Success, message);
-                        if let Some(resume) = resume {
-                            resume(window, cx);
-                        }
-                    })
-                    .ok();
+            if !signed_in {
+                // The user moved on while this sign-in finished: the session it
+                // made is not wanted, so it is signed out again.
+                sign_out_in_background(Arc::clone(&journey.service), cx);
+                return;
             }
+            let resume = journey.resume.borrow_mut().take();
+            journey
+                .window
+                .update(cx, |_, window, cx| {
+                    components::close_dialog(window, cx);
+                    components::toast(window, cx, ToastKind::Success, message);
+                    if let Some(resume) = resume {
+                        resume(window, cx);
+                    }
+                })
+                .ok();
         }
         Err(error) => {
             journey
@@ -141,6 +145,13 @@ fn on_authorised(
                 .update(cx, |state, cx| state.fail(attempt.id(), error, cx));
         }
     }
+}
+
+/// Signs the account out on the background executor, without a toast: the
+/// result of a sign-in nobody is waiting for any more.
+fn sign_out_in_background(service: Arc<dyn AccountService>, cx: &mut App) {
+    cx.background_spawn(async move { service.sign_out() })
+        .detach();
 }
 
 /// Signs the account out in the background and reports the result in a toast.
