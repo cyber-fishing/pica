@@ -1,6 +1,6 @@
 //! Asynchronous fenced-code highlighting. Markdown structure still comes from
 //! `pica-markdown`; Tree-sitter only classifies the literal body of a supported
-//! fenced block in Source mode.
+//! fenced block in Live and Source modes.
 //!
 //! The cache is keyed by `(content hash, canonical language ID)` and contains
 //! semantic scope IDs over code-local UTF-8 byte ranges, never theme colours.

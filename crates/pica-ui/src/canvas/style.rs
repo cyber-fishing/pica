@@ -36,7 +36,7 @@ pub enum ColorRole {
     Link,
     /// A CST-derived Markdown token in Source mode.
     Token(TokenClass),
-    /// A Tree-sitter code scope in Source mode.
+    /// A Tree-sitter code scope (Live and Source modes).
     Scope(CodeScope),
 }
 
