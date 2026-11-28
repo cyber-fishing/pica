@@ -141,6 +141,23 @@ impl<V> BlockLayoutCache<V> {
         self.get_or_insert_with(key, layout)
     }
 
+    /// The layout for `key` if there is one `is_current` accepts, counted as
+    /// a hit and used by this frame; nothing is laid out or stored.
+    pub fn get_checked(
+        &mut self,
+        key: &LayoutKey,
+        is_current: impl FnOnce(&V) -> bool,
+    ) -> Option<Arc<V>> {
+        let frame = self.frame;
+        let entry = self.entries.get_mut(key)?;
+        if !is_current(&entry.value) {
+            return None;
+        }
+        entry.used_in = frame;
+        self.stats.hits += 1;
+        Some(Arc::clone(&entry.value))
+    }
+
     /// Drops the entries whose layout `stale` selects, so only those blocks
     /// are laid out again.
     /// Drops the entries `stale` accepts here and in `inactive` (the other

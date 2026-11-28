@@ -75,7 +75,7 @@ impl DocumentSession {
     /// Opens `text`, which is considered saved.
     #[must_use]
     pub fn new(text: Rope, metadata: BufferMetadata, dialect: DialectFlags) -> Self {
-        let syntax = SyntaxTree::parse(&text, dialect);
+        let syntax = SyntaxTree::parse(&text.reader(), dialect);
         Self {
             history: UndoHistory::new(text, SelectionSet::caret(BufferOffset::ZERO)),
             syntax,
@@ -430,7 +430,7 @@ impl DocumentSession {
         hull: InputEdit,
         committing: Option<(PaneId, SelectionSet)>,
     ) -> (Range<usize>, Range<usize>) {
-        let reparsed = self.syntax.reparse(self.history.text(), hull);
+        let reparsed = self.syntax.reparse(&self.history.text().reader(), hull);
         let (old_blocks, new_blocks) = changed_blocks(&self.syntax, &reparsed);
         self.syntax = reparsed;
         let fresh = self.estimate(new_blocks.clone());

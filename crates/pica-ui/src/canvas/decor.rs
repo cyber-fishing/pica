@@ -57,42 +57,93 @@ pub(super) struct CalloutBand {
     pub top: f32,
     /// Last leaf's bottom, including every intervening gap and blank line.
     pub bottom: f32,
+    /// The card goes on above: this is the rest of one cut by a part.
+    pub cut_top: bool,
+    /// The card goes on below.
+    pub cut_bottom: bool,
 }
 
-/// Finds one band per callout source range. Container ranges distinguish
-/// adjacent callouts of the same type; geometry is `(top, height)` per leaf.
-pub(super) fn callout_bands(leaves: &[Leaf], geometry: &[(f32, f32)]) -> Vec<CalloutBand> {
+/// The leaves of a block that were laid out as one part of it (a group of a
+/// block laid out by window): the first `own` leaves of the slice, with the
+/// leaf before the part and the one after it (the slice's leaf `own`) there
+/// to tell where a card goes on.
+#[derive(Clone, Copy)]
+pub(super) struct Part<'a> {
+    /// The leaf before the part's first.
+    pub before: Option<&'a Leaf>,
+    /// How many leaves of the slice belong to the part.
+    pub own: usize,
+}
+
+impl Part<'_> {
+    /// A block laid out in one piece.
+    pub(super) fn whole(leaves: usize) -> Self {
+        Self {
+            before: None,
+            own: leaves,
+        }
+    }
+}
+
+/// Finds one band per callout source range among the leaves of `part`.
+/// Container ranges distinguish adjacent callouts of the same type; geometry
+/// is `(top, height)` per leaf. A card that goes on beyond the part ends at
+/// the top of the next leaf, where the next part's piece of it begins, so
+/// the pieces tile the card.
+pub(super) fn callout_bands_of(
+    leaves: &[Leaf],
+    geometry: &[(f32, f32)],
+    part: Part<'_>,
+) -> Vec<CalloutBand> {
     assert_eq!(leaves.len(), geometry.len());
     let mut bands = Vec::new();
-    for (leaf_index, leaf) in leaves.iter().enumerate() {
+    for (leaf_index, leaf) in leaves.iter().enumerate().take(part.own) {
         for (level, container) in leaf.containers.iter().enumerate() {
             let Container::Callout { kind, .. } = container else {
                 continue;
             };
-            if leaf_index > 0 && leaves[leaf_index - 1].containers.get(level) == Some(container) {
+            let previous = match leaf_index.checked_sub(1) {
+                Some(at) => leaves.get(at),
+                None => part.before,
+            };
+            let continued =
+                previous.is_some_and(|leaf| leaf.containers.get(level) == Some(container));
+            if continued && leaf_index > 0 {
                 continue;
             }
             let mut last = leaf_index;
-            while leaves
-                .get(last + 1)
-                .is_some_and(|next| next.containers.get(level) == Some(container))
+            while last + 1 < part.own
+                && leaves
+                    .get(last + 1)
+                    .is_some_and(|next| next.containers.get(level) == Some(container))
             {
                 last += 1;
             }
+            let cut_bottom = last + 1 == part.own
+                && leaves
+                    .get(part.own)
+                    .is_some_and(|next| next.containers.get(level) == Some(container));
             let (last_top, last_height) = geometry[last];
+            let bottom = match geometry.get(last + 1) {
+                Some((next_top, _)) if cut_bottom => *next_top,
+                _ => last_top + last_height,
+            };
             bands.push(CalloutBand {
                 leaf: leaf_index,
                 level,
                 kind: kind.clone(),
                 top: geometry[leaf_index].0,
-                bottom: last_top + last_height,
+                bottom,
+                cut_top: continued,
+                cut_bottom,
             });
         }
     }
     bands
 }
 
-/// The single tint and left bar of a continuous callout card.
+/// The single tint and left bar of a continuous callout card. The corners are
+/// square where a part cuts the card.
 pub(super) fn callout_band_decorations(
     theme: &Theme,
     width: f32,
@@ -101,7 +152,7 @@ pub(super) fn callout_band_decorations(
     let left = band.level as f32 * theme.container_indent;
     let accent = theme.callout_accent(&band.kind);
     let height = (band.bottom - band.top).max(0.0);
-    vec![
+    let mut decorations = vec![
         Decoration::Fill {
             rect: Rect {
                 x: left,
@@ -113,7 +164,15 @@ pub(super) fn callout_band_decorations(
             radius: theme.corner_radius,
         },
         bar(theme, left, band.top, height, accent),
-    ]
+    ];
+    if band.cut_top || band.cut_bottom {
+        for decoration in &mut decorations {
+            if let Decoration::Fill { radius, .. } = decoration {
+                *radius = 0.0;
+            }
+        }
+    }
+    decorations
 }
 
 /// Labels and the extra text offset of a folded callout title.
@@ -372,6 +431,10 @@ mod tests {
 
     use super::*;
 
+    fn callout_bands(leaves: &[Leaf], geometry: &[(f32, f32)]) -> Vec<CalloutBand> {
+        callout_bands_of(leaves, geometry, Part::whole(leaves.len()))
+    }
+
     fn leaves(source: &str) -> Vec<Leaf> {
         let rope = Rope::from(source);
         let syntax = SyntaxTree::parse(&rope, DialectFlags::pica());
@@ -395,6 +458,8 @@ mod tests {
                 kind: "note".to_owned(),
                 top: 0.0,
                 bottom: 74.0,
+                cut_top: false,
+                cut_bottom: false,
             }]
         );
         let decorations = callout_band_decorations(&Theme::light(), 400.0, &bands[0]);
@@ -431,6 +496,52 @@ mod tests {
         assert_eq!(bands[1].leaf, 2);
         assert_eq!((bands[0].top, bands[0].bottom), (0.0, 44.0));
         assert_eq!((bands[1].top, bands[1].bottom), (48.0, 92.0));
+    }
+
+    #[test]
+    fn parts_of_a_callout_tile_the_card_and_are_cut_square() {
+        let all = leaves("> [!NOTE]\n> first\n>\n> second\n>\n> third\n>\n> fourth");
+        let n = all.len();
+        assert!(n >= 6, "{n} leaves");
+        let geometry: Vec<(f32, f32)> = (0..n).map(|at| (at as f32 * 24.0, 20.0)).collect();
+        let whole = callout_bands(&all, &geometry);
+        assert_eq!(whole.len(), 1);
+        let cut = 3;
+        // The first part holds `cut` leaves and sees the one after them.
+        let first = callout_bands_of(
+            &all[..=cut],
+            &geometry[..=cut],
+            Part {
+                before: None,
+                own: cut,
+            },
+        );
+        // The second part is laid out from its own top (0).
+        let local: Vec<(f32, f32)> = geometry[cut..]
+            .iter()
+            .map(|(top, height)| (top - geometry[cut].0, *height))
+            .collect();
+        let second = callout_bands_of(
+            &all[cut..],
+            &local,
+            Part {
+                before: Some(&all[cut - 1]),
+                own: n - cut,
+            },
+        );
+        assert_eq!((first.len(), second.len()), (1, 1));
+        let (a, b) = (&first[0], &second[0]);
+        assert!(!a.cut_top && a.cut_bottom && b.cut_top && !b.cut_bottom);
+        assert_eq!((a.top, a.bottom), (whole[0].top, geometry[cut].0));
+        assert_eq!(b.top, 0.0);
+        assert_eq!(b.bottom + geometry[cut].0, whole[0].bottom);
+        let theme = Theme::light();
+        let radius = |band: &CalloutBand| match callout_band_decorations(&theme, 400.0, band)[0] {
+            Decoration::Fill { radius, .. } => radius,
+            _ => f32::NAN,
+        };
+        assert_eq!((radius(a), radius(b)), (0.0, 0.0));
+        assert_eq!(radius(&whole[0]), theme.corner_radius);
     }
 
     #[test]

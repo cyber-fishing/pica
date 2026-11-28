@@ -384,6 +384,9 @@ pub struct BlockLayout {
     pub mermaid: Vec<MermaidDep>,
     /// A pending Tree-sitter scope request, if this is a supported code block.
     pub highlight: Option<HighlightDep>,
+    /// Only the leaves of some groups are shaped (a huge block laid out by
+    /// window); the others are placeholders. Not a whole layout.
+    pub windowed: bool,
 }
 
 impl BlockLayout {

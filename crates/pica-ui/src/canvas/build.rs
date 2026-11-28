@@ -8,8 +8,8 @@ use pica_editor::{BlockPresentation, Container, Leaf, LeafKind};
 use pica_markdown::SyntaxTree;
 
 use crate::canvas::decor::{
-    CalloutTitleInput, Decoration, DecorationInput, callout_band_decorations, callout_bands,
-    callout_title, decorations as leaf_decorations, shape_styled_label,
+    CalloutTitleInput, Decoration, DecorationInput, Part, callout_band_decorations,
+    callout_bands_of, callout_title, decorations as leaf_decorations, shape_styled_label,
 };
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
@@ -69,6 +69,23 @@ pub fn layout_block(
     at_document_end: bool,
     code_body: Option<std::ops::Range<BufferOffset>>,
 ) -> BlockLayout {
+    let part = Part::whole(block.leaves.len());
+    layout_part(cx, text, origin, block, at_document_end, code_body, part)
+}
+
+/// Lays out `block` of which only `part` is wanted: the leaves of the part and
+/// the one after it, which supplies the gap and the container continuation.
+/// Callout cards are cut at the part's edges, see [`Part`].
+#[must_use]
+pub(super) fn layout_part(
+    cx: &BuildContext<'_>,
+    text: &Rope,
+    origin: BufferOffset,
+    block: &BlockPresentation,
+    at_document_end: bool,
+    code_body: Option<std::ops::Range<BufferOffset>>,
+    part: Part<'_>,
+) -> BlockLayout {
     let live = cx.mode == Mode::Live;
     let (highlight_scopes, highlight) = highlight_block(cx, text, block, code_body.as_ref());
     let gap = if live { cx.theme.leaf_spacing } else { 0.0 };
@@ -112,7 +129,7 @@ pub fn layout_block(
         let mut groups: Vec<Vec<Decoration>> = std::iter::repeat_with(Vec::new)
             .take(leaves.len())
             .collect();
-        for band in callout_bands(&block.leaves, &geometry) {
+        for band in callout_bands_of(&block.leaves, &geometry, part) {
             groups[band.leaf].extend(callout_band_decorations(cx.theme, cx.width, &band));
         }
         for (target, mut group) in leaves.iter_mut().zip(groups) {
@@ -140,6 +157,7 @@ pub fn layout_block(
         media,
         mermaid,
         highlight,
+        windowed: false,
     }
 }
 

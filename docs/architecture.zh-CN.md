@@ -302,6 +302,8 @@ bitflags! {
    - 维护当前阅读锚点 `ScrollAnchor { buffer_offset, viewport_offset_y }`（视口顶部第一条可见内容距视口顶边的像素偏移）；
    - 当任何位于锚点**上方**的项因首次实测、异步图片/公式到达或宽度变化产生高度差 `Δh` 时，同步修正 `scroll_y += Δh`，确保用户视线聚焦行在屏幕上的像素位置**纹丝不动**。
 
+3. **超大顶层块的分组窗口布局**：顶层块不小于 64 KiB 且叶子数超过 128 时（如 5 万项列表），`BlockLayout` 不再整块 shape。叶子按每 64 个切成稳定**分组**，仅视口 ±1 组与选区端点所在组经 `present_block_selected`（只为选中叶子计算内联样式）和同一个 `layout_block` 真实 shape；其余叶子是只占位、无 rows 的占位叶子，高度取估算值，shape 过的分组则记住**实测外延**（`LazyHeights`，按块 key 与块序号保存，编辑后实测值沿用）。分组与块共用同一 `LayoutKey`、`BlockLayoutCache` 与 `HeightSumTree`，不引入第二布局真相。位于视口顶部之上的分组由估算变为实测产生的高度差作为 `drift` 回报，`layout_pass` 将其并入 `ScrollAnchor.viewport_offset_y`，使屏幕内容不跳动；竖向光标移动等需要整块行信息的路径（`block_layout`）仍整块布局。单个叶子（巨型段落、超大围栏、大表格）尚不能在叶子内部分窗。
+
 ### 8.4 窗口缩放、超长单行防护与异步子渲染
 
 - **窗口缩放（Resize）视口优先策略**：

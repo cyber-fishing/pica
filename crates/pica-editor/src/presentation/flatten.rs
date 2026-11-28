@@ -3,12 +3,13 @@
 //! The walk keeps the open containers in a vector and uses an explicit work
 //! stack, so nesting depth costs heap, not call stack.
 
+mod finish;
+
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, TokenKind};
 
-use super::runs::into_runs;
 use super::text::{node_text, tokens_text};
 use super::types::{Container, Leaf, LeafKind, ListMarker, RunStyle, TokenClass};
 use super::walk::{Span, Walk};
@@ -30,6 +31,38 @@ pub(super) fn leaves(
     map: &DisplayMap,
     block: RedNode,
 ) -> Vec<Leaf> {
+    let (flattener, block_range) = flatten(text, syntax, map, block);
+    flattener.finish(&block_range, &mut |_: &[Leaf]| {
+        std::iter::once(0..usize::MAX).collect()
+    })
+}
+
+/// Returns the leaves of the top-level `block`, in document order, with the
+/// runs of only the leaves `select` picks.
+///
+/// `select` sees every leaf with empty runs and answers with the ranges of
+/// leaf indices to fill in. Leaves outside them keep their range, kind and
+/// containers, so the leaf count and indices do not depend on the selection;
+/// their styling (the inline resolution that dominates the cost of a large
+/// list) is never computed.
+pub(super) fn leaves_selected(
+    text: &Rope,
+    syntax: &SyntaxTree,
+    map: &DisplayMap,
+    block: RedNode,
+    select: &mut dyn FnMut(&[Leaf]) -> Vec<Range<usize>>,
+) -> Vec<Leaf> {
+    let (flattener, block_range) = flatten(text, syntax, map, block);
+    flattener.finish(&block_range, select)
+}
+
+/// Walks the structure of `block`, recording every leaf without styling it.
+fn flatten<'a>(
+    text: &'a Rope,
+    syntax: &'a SyntaxTree,
+    map: &'a DisplayMap,
+    block: RedNode,
+) -> (Flattener<'a>, Range<BufferOffset>) {
     let block_range = block.range();
     let mut flattener = Flattener {
         text,
@@ -49,7 +82,19 @@ pub(super) fn leaves(
             Work::Exit(node) => flattener.exit(&node),
         }
     }
-    flattener.finish(&block_range)
+    (flattener, block_range)
+}
+
+/// Where the inline spans of a leaf come from.
+enum Body {
+    /// Spans that were cheap to compute when the leaf was recorded.
+    Spans(Vec<Span>),
+    /// A block node walked only if its leaf's runs are asked for.
+    Node {
+        node: RedNode,
+        base: RunStyle,
+        resolve_inline: bool,
+    },
 }
 
 /// A leaf whose runs are not computed yet: the last leaf of a block also
@@ -58,7 +103,9 @@ struct Pending {
     content_range: Range<BufferOffset>,
     kind: LeafKind,
     containers: Vec<Container>,
-    spans: Vec<Span>,
+    /// Where the container markers between the previous leaf and this one lie.
+    lead: Range<BufferOffset>,
+    body: Body,
 }
 
 struct Flattener<'a> {
@@ -303,7 +350,7 @@ impl Flattener<'_> {
             let end = node.range().end;
             match ending {
                 Some(ending) => self.blank_line(ending),
-                None => self.record(end..end, LeafKind::Blank, Vec::new()),
+                None => self.record(end..end, LeafKind::Blank, Body::Spans(Vec::new())),
             }
         }
         self.containers.pop();
@@ -319,7 +366,7 @@ impl Flattener<'_> {
             link: None,
             line_ending: true,
         };
-        self.record(ending, LeafKind::Blank, vec![span]);
+        self.record(ending, LeafKind::Blank, Body::Spans(vec![span]));
     }
 
     /// Gives every line between the previous leaf and `until` that holds no
@@ -369,30 +416,32 @@ impl Flattener<'_> {
             range.end = ending.range().end;
             spans.extend(self.marker_spans(header.range().end..range.end));
         }
-        self.push_leaf(range, LeafKind::CalloutTitle { marker, title }, spans);
+        self.push_leaf(
+            range,
+            LeafKind::CalloutTitle { marker, title },
+            Body::Spans(spans),
+        );
     }
 
     /// Presents a leaf block node.
     fn leaf(&mut self, node: &RedNode, kind: LeafKind, base: RunStyle, resolve_inline: bool) {
-        let walk = Walk {
-            text: self.text,
-            syntax: self.syntax,
+        let body = Body::Node {
+            node: node.clone(),
             base,
             resolve_inline,
         };
-        let spans = walk.spans(vec![RedElement::Node(node.clone())]);
-        self.push_leaf(node.range(), kind, spans);
+        self.push_leaf(node.range(), kind, body);
     }
 
     /// Records a leaf after the empty lines before it.
-    fn push_leaf(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, spans: Vec<Span>) {
+    fn push_leaf(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, body: Body) {
         self.flush_lines(content_range.start);
-        self.record(content_range, kind, spans);
+        self.record(content_range, kind, body);
     }
 
     /// Records a leaf in the current containers and marks them as no longer
     /// waiting for their first leaf.
-    fn record(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, spans: Vec<Span>) {
+    fn record(&mut self, content_range: Range<BufferOffset>, kind: LeafKind, body: Body) {
         let containers = self.containers.clone();
         for container in &mut self.containers {
             match container {
@@ -402,14 +451,14 @@ impl Flattener<'_> {
                 Container::Quote | Container::Callout { .. } => {}
             }
         }
-        let mut all = self.marker_spans(self.cursor..content_range.start);
-        all.extend(spans);
+        let lead = self.cursor..content_range.start;
         self.cursor = content_range.end;
         self.pending.push(Pending {
             content_range,
             kind,
             containers,
-            spans: all,
+            lead,
+            body,
         });
     }
 
@@ -432,37 +481,6 @@ impl Flattener<'_> {
                 line_ending: token.kind() == TokenKind::LineEnding,
             })
             .collect()
-    }
-
-    /// Computes the runs of every leaf; the first leaf starts at the block
-    /// start, each other leaf where the previous one ended, and the last
-    /// one ends at the block end.
-    fn finish(mut self, block: &Range<BufferOffset>) -> Vec<Leaf> {
-        let tail = self.marker_spans(self.cursor..block.end);
-        if let Some(last) = self.pending.last_mut() {
-            last.spans.extend(tail);
-        }
-        let count = self.pending.len();
-        let mut leaves = Vec::with_capacity(count);
-        let mut start = block.start;
-        for (index, pending) in self.pending.into_iter().enumerate() {
-            let end = if index + 1 == count {
-                block.end.max(pending.content_range.end)
-            } else {
-                pending.content_range.end
-            };
-            let range = start..end;
-            let folds: Vec<_> = self.map.folds_in(&range).map(|fold| fold.range).collect();
-            start = end;
-            leaves.push(Leaf {
-                range,
-                content_range: pending.content_range,
-                kind: pending.kind,
-                containers: pending.containers,
-                runs: into_runs(&pending.spans, &folds),
-            });
-        }
-        leaves
     }
 }
 
