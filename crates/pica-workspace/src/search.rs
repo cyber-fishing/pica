@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{FindOptions, FindState};
@@ -31,6 +33,32 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
+/// A shared flag that stops a running search at the next document or match.
+///
+/// Cloning shares the flag, so the owner keeps one clone to cancel while the
+/// background scan polls the other.
+#[derive(Clone, Debug, Default)]
+pub struct SearchCancel(Arc<AtomicBool>);
+
+impl SearchCancel {
+    /// A fresh, not yet cancelled flag.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks every scan holding this flag to stop.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`SearchCancel::cancel`] was called.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// One match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
@@ -43,6 +71,16 @@ pub struct SearchHit {
     /// The matching row without its line terminator, at most 200 characters,
     /// cut around the match when the row is longer.
     pub preview: String,
+    /// Byte offset of `preview` within its row, so a UI can tell that text was
+    /// cut before the preview.
+    pub preview_start: usize,
+    /// Whether the row continues after the end of `preview`.
+    pub preview_cut_end: bool,
+    /// Byte range of the match inside `preview`.
+    pub preview_match: Range<usize>,
+    /// The revision of the open document the hit was found in; `None` for a
+    /// file read from disk. Offsets are only valid at that revision.
+    pub revision: Option<Revision>,
 }
 
 /// The outcome of a cross-file search.
@@ -57,6 +95,9 @@ pub struct SearchResults {
     pub open_revisions: BTreeMap<DocumentId, Revision>,
     /// Files that could not be read or are not valid UTF-8.
     pub skipped: Vec<WorkspacePath>,
+    /// Whether a [`SearchCancel`] stopped the scan early; the hits found so
+    /// far are then incomplete and must not be shown as the answer.
+    pub cancelled: bool,
 }
 
 impl WorkspaceSession {
@@ -72,10 +113,36 @@ impl WorkspaceSession {
     }
 }
 
+impl WorkspaceSnapshot {
+    /// Like [`WorkspaceSnapshot::search`], but stops between documents and
+    /// between matches once `cancel` is set, returning the partial result with
+    /// [`SearchResults::cancelled`] set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::Search`] for an invalid pattern.
+    pub fn search_cancellable(
+        &self,
+        query: &SearchQuery,
+        cancel: &SearchCancel,
+    ) -> Result<SearchResults, WorkspaceError> {
+        run(self, query, Some(cancel))
+    }
+}
+
 pub(crate) fn search_snapshot(
     snapshot: &WorkspaceSnapshot,
     query: &SearchQuery,
 ) -> Result<SearchResults, WorkspaceError> {
+    run(snapshot, query, None)
+}
+
+fn run(
+    snapshot: &WorkspaceSnapshot,
+    query: &SearchQuery,
+    cancel: Option<&SearchCancel>,
+) -> Result<SearchResults, WorkspaceError> {
+    let is_cancelled = || cancel.is_some_and(SearchCancel::is_cancelled);
     // Compile the query before any directory traversal or disk read.
     let mut finder = FindState::new();
     finder
@@ -83,7 +150,12 @@ pub(crate) fn search_snapshot(
         .map_err(|error| WorkspaceError::Search(error.to_string()))?;
 
     let mut results = SearchResults::default();
+    let mut cancelled = false;
     results.skipped = snapshot.scan(|document| {
+        if is_cancelled() {
+            cancelled = true;
+            return false;
+        }
         if let (Some(id), Some(revision)) = (document.id, document.revision) {
             results.open_revisions.insert(id, revision);
         }
@@ -93,42 +165,85 @@ pub(crate) fn search_snapshot(
                 results.truncated = true;
                 return false;
             }
-            results
-                .hits
-                .push(make_hit(&document.path, &document.text, range));
+            if is_cancelled() {
+                cancelled = true;
+                return false;
+            }
+            results.hits.push(make_hit(
+                &document.path,
+                &document.text,
+                document.revision,
+                range,
+            ));
         }
         true
     });
+    results.cancelled = cancelled;
     Ok(results)
 }
 
 /// Builds the hit for one match.
-fn make_hit(path: &WorkspacePath, text: &Rope, range: &Range<BufferOffset>) -> SearchHit {
+fn make_hit(
+    path: &WorkspacePath,
+    text: &Rope,
+    revision: Option<Revision>,
+    range: &Range<BufferOffset>,
+) -> SearchHit {
     let line = text.offset_to_point(range.start).row;
-    let preview = text.line_range(line).map_or_else(String::new, |row| {
-        let column = range.start.bytes_since(row.start);
-        preview(&text.slice(row), column)
+    let preview = text.line_range(line).map_or_else(Preview::default, |row| {
+        let start = range.start.bytes_since(row.start);
+        let end = range.end.bytes_since(row.start);
+        Preview::cut(&text.slice(row), start..end)
     });
     SearchHit {
         path: path.clone(),
         range: range.clone(),
         line,
-        preview,
+        preview: preview.text,
+        preview_start: preview.start,
+        preview_cut_end: preview.cut_end,
+        preview_match: preview.matched,
+        revision,
     }
 }
 
-/// Cuts `line` to at most [`PREVIEW_CHARS`] characters around the byte
-/// `column` where the match starts.
-fn preview(line: &str, column: usize) -> String {
-    let total = line.chars().count();
-    if total <= PREVIEW_CHARS {
-        return line.to_owned();
+/// A row cut to at most [`PREVIEW_CHARS`] characters around a match.
+#[derive(Default)]
+struct Preview {
+    text: String,
+    start: usize,
+    cut_end: bool,
+    matched: Range<usize>,
+}
+
+impl Preview {
+    /// Cuts `line` around `matched`, the byte range of the match in `line`
+    /// (matches never span rows, so it lies inside the line).
+    fn cut(line: &str, matched: Range<usize>) -> Self {
+        let total = line.chars().count();
+        let (start, end) = if total <= PREVIEW_CHARS {
+            (0, line.len())
+        } else {
+            let match_char = line
+                .get(..matched.start)
+                .map_or(0, |before| before.chars().count());
+            let first = match_char
+                .saturating_sub(PREVIEW_LEAD)
+                .min(total.saturating_sub(PREVIEW_CHARS));
+            let byte_of = |char_index: usize| {
+                line.char_indices()
+                    .nth(char_index)
+                    .map_or(line.len(), |(byte, _)| byte)
+            };
+            (byte_of(first), byte_of(first + PREVIEW_CHARS))
+        };
+        let from = matched.start.clamp(start, end) - start;
+        let to = matched.end.clamp(start, end) - start;
+        Self {
+            text: line.get(start..end).unwrap_or_default().to_owned(),
+            start,
+            cut_end: end < line.len(),
+            matched: from..to,
+        }
     }
-    let match_char = line
-        .get(..column)
-        .map_or(0, |before| before.chars().count());
-    let start = match_char
-        .saturating_sub(PREVIEW_LEAD)
-        .min(total.saturating_sub(PREVIEW_CHARS));
-    line.chars().skip(start).take(PREVIEW_CHARS).collect()
 }

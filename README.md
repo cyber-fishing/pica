@@ -38,7 +38,7 @@ cargo run -p pica-cli -- mcp --workspace /path/to/notes --headless --mode review
 
 ## 快速开始
 
-需要 Rust 1.85 或更新版本。仓库中的 `rust-toolchain.toml` 会固定开发工具链。
+最低支持 Rust 版本（MSRV）是 1.92（见 `Cargo.toml` 的 `rust-version`）。`rust-toolchain.toml` 只指定 `stable` 通道并附带 `rustfmt` 与 `clippy`，并不固定具体编译器版本；低于 1.92 的编译器无法构建本项目。
 
 ```bash
 git clone https://github.com/shihuaidexianyu/pica.git
@@ -80,6 +80,10 @@ Rope ─ Transaction ├─ pica-markdown CST：诊断、QuickFix 与结构命�
 ## 项目状态
 
 Pica 仍处于早期开发阶段，接口、配置格式和交互可能继续调整。目前提供 macOS 打包脚本；安装包签名、公证和自动更新尚未完成。远程图片默认加载与磁盘缓存仍在设计中，本地图片预览已经可用。
+
+## 许可
+
+Pica 目前闭源，版权所有，保留一切权利。仓库不附带开源许可证，未经授权不得复制、分发或用于其他产品。
 
 ## 文档与贡献
 

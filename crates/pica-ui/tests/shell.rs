@@ -146,6 +146,13 @@ fn insert(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId, at: usize, 
     cx.run_until_parked();
 }
 
+/// Shows a sidebar panel; hidden panels defer their derived work.
+fn show(fx: &Fixture, cx: &mut VisualTestContext, panel: SidebarPanel) {
+    fx.view
+        .update_in(cx, |view, window, cx| view.show_panel(panel, window, cx));
+    cx.run_until_parked();
+}
+
 fn dirty(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> bool {
     model(fx, cx).read_with(cx, |m, _| m.document(doc).is_some_and(|d| d.is_dirty()))
 }
@@ -273,6 +280,7 @@ fn closing_the_active_tab_activates_its_neighbour(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_outline_lists_headings_and_follows_edits(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Outline);
     let doc = open_doc(&fx, cx, "a.md");
     let outline = fx
         .view
@@ -416,6 +424,7 @@ fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppConte
 #[gpui::test]
 fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Problems);
     let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n\r\nafter\r\n";
     std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
     let doc = open_doc(&fx, cx, "a.md");
@@ -488,6 +497,7 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
 #[gpui::test]
 fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Problems);
     let source = "中文😀 \r\n\r\n \r\n\r\n- one\r\n* two\r\n";
     let fixed = "中文😀\r\n\r\n- one\r\n- two\r\n";
     std::fs::write(fx.dir.path().join("a.md"), source).expect("lint source");
@@ -591,6 +601,7 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
             "version = 1\n[rules]\ntrailing_whitespace = \"error\"\nmixed_list_markers = \"off\"\n[options]\nmax_consecutive_blank_lines = 3\n",
         ),
     );
+    show(&fx, cx, SidebarPanel::Problems);
     std::fs::write(
         fx.dir.path().join("a.md"),
         "中文😀 \r\n\r\n\r\n\r\n- one\r\n* two\r\n",
@@ -920,6 +931,11 @@ fn a_background_search_rechecks_edited_open_document_revisions(cx: &mut TestAppC
     search.update(cx, |s, cx| s.run(cx));
     // The captured background result is now stale before it can publish.
     insert(&fx, cx, document, 0, "🙂 ");
+    assert!(
+        search.read_with(cx, |s, _| s.rows().is_empty()),
+        "a stale result is dropped and the rescan waits for a fresh debounce"
+    );
+    cx.executor().advance_clock(DEBOUNCE);
     cx.run_until_parked();
     let rows = search.read_with(cx, |s, _| s.rows().to_vec());
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -964,6 +980,8 @@ fn find_next_and_previous_move_the_selection(cx: &mut TestAppContext) {
     let query = bar.read_with(cx, |b, _| b.query_field().clone());
     cx.update(|window, cx| query.update(cx, |f, cx| f.set_text("foo".to_owned(), window, cx)));
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
     assert_eq!(selection_of(&fx, cx), 0..3);
     assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)), (3, Some(1)));
     bar.update(cx, |b, cx| b.next(cx));
@@ -990,11 +1008,15 @@ fn replace_all_is_one_undo_step_and_replace_takes_one_match(cx: &mut TestAppCont
         replacement.update(cx, |f, cx| f.set_text("quux".to_owned(), window, cx))
     });
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
 
     bar.update(cx, |b, cx| b.replace(cx));
     assert_eq!(text(&fx, cx, doc), "quux bar foo baz foo\n");
+    cx.run_until_parked();
 
     bar.update(cx, |b, cx| b.replace_all(cx));
+    cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), "quux bar quux baz quux\n");
     assert_eq!(bar.read_with(cx, |b, cx| b.counts(cx)).0, 0);
 
@@ -1017,6 +1039,7 @@ fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
     cx: &mut TestAppContext,
 ) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Problems);
     cx.update(|_, cx| ThemeChoice::Light.install(cx));
     let mut source = (0..60)
         .map(|line| format!("Paragraph {line} 中文 🙂\n\n"))
@@ -2142,6 +2165,7 @@ fn ascii_case_only_rename_does_not_trigger_the_extension_warning(cx: &mut TestAp
 #[gpui::test]
 fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
+    show(&fx, cx, SidebarPanel::Outline);
     std::fs::write(fx.dir.path().join("c.md"), "before [a](a.md#alpha) after\n")
         .expect("referencing document");
     let doc = open_doc(&fx, cx, "a.md");

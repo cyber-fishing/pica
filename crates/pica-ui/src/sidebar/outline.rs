@@ -17,6 +17,7 @@ use crate::math::render::MathError;
 use crate::math::source::inline_formulas;
 use crate::math::{MathImage, MathKey, MathStore, Slot, render_key};
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
 /// One semantic piece of a heading. Text and math source are derived view
@@ -167,6 +168,7 @@ pub struct OutlinePanel {
     doc: Option<DocumentId>,
     rows: Vec<OutlineRow>,
     math: MathStore,
+    gate: PanelGate,
     _model_events: Subscription,
 }
 
@@ -180,7 +182,7 @@ impl OutlinePanel {
                 return;
             };
             if this.doc == Some(*id) {
-                this.recompute(cx);
+                this.document_changed(cx);
             }
         });
         Self {
@@ -188,6 +190,7 @@ impl OutlinePanel {
             doc: None,
             rows: Vec::new(),
             math: MathStore::new(),
+            gate: PanelGate::new(),
             _model_events: events,
         }
     }
@@ -210,10 +213,35 @@ impl OutlinePanel {
             return;
         }
         self.doc = doc;
-        self.recompute(cx);
+        self.document_changed(cx);
+    }
+
+    /// Tells the panel whether it is on screen. A hidden panel keeps its last
+    /// rows and catches up once when shown again.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.gate.set_visible(visible).is_some() {
+            self.recompute(cx);
+        }
+    }
+
+    /// How many times the rows were rebuilt from the document.
+    #[must_use]
+    pub fn rebuilds(&self) -> usize {
+        self.gate.runs()
+    }
+
+    fn document_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = self
+            .doc
+            .and_then(|doc| self.model.read(cx).document(doc))
+            .map(|document| document.revision());
+        if self.gate.admit(self.doc, revision) {
+            self.recompute(cx);
+        }
     }
 
     fn recompute(&mut self, cx: &mut Context<Self>) {
+        self.gate.ran();
         self.rows = self
             .doc
             .and_then(|doc| self.model.read(cx).document(doc))

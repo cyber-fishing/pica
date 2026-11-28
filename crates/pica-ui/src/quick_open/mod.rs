@@ -247,12 +247,19 @@ impl Render for QuickOpen {
             .map(|index| self.render_row(index, cx))
             .collect();
         let list = if rows.is_empty() {
-            let message = (self.loaded).then(|| {
-                div()
-                    .py(px(shell.space_lg))
-                    .child(EmptyState::new(Icon::Search, i18n::tr("quick_open.empty")))
-            });
-            div().children(message).into_any_element()
+            let message = if !self.loaded {
+                "quick_open.scanning"
+            } else if self.paths.is_empty() {
+                "quick_open.empty_workspace"
+            } else {
+                "quick_open.empty"
+            };
+            div()
+                .id("quick-open-status")
+                .debug_selector(move || format!("quick-open-status:{message}"))
+                .py(px(shell.space_lg))
+                .child(EmptyState::new(Icon::Search, i18n::tr(message)))
+                .into_any_element()
         } else {
             div()
                 .id("quick-open-rows")

@@ -245,3 +245,130 @@ fn export_staging_files_are_hidden_from_the_tree_and_listing() {
     let staged = path(&ws, ".pica-4242-0.笔记.export.md");
     assert!(!ws.is_listed(&staged).unwrap());
 }
+
+/// Issue #99: a PDF below folders that already exist, with CJK, spaces,
+/// emoji and an upper-case extension, is listed at every level, openable,
+/// and judged the same by `is_listed`.
+#[test]
+fn nested_pdfs_with_unicode_names_are_listed_openable_and_listed_by_is_listed() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "资料 库/深 🙂/讲义 一.PDF", "pdf bytes");
+    write(ws.root(), "资料 库/深 🙂/note.md", "x");
+    write(ws.root(), "根.PDF", "pdf bytes");
+
+    assert_eq!(names(&ws, None), ["资料 库", "根.PDF"]);
+    assert_eq!(names(&ws, Some("资料 库")), ["深 🙂"]);
+    assert_eq!(
+        names(&ws, Some("资料 库/深 🙂")),
+        ["note.md", "讲义 一.PDF"]
+    );
+    let pdf = path(&ws, "资料 库/深 🙂/讲义 一.PDF");
+    assert!(ws.is_listed(&pdf).unwrap());
+    assert!(ws.is_listed(&path(&ws, "根.PDF")).unwrap());
+    let openable: Vec<String> = ws
+        .file_lister()
+        .list()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        openable,
+        [
+            "根.PDF",
+            "资料 库/深 🙂/note.md",
+            "资料 库/深 🙂/讲义 一.PDF"
+        ]
+    );
+}
+
+/// Issue #99: PDFs follow the same ignore rules as every other file. A
+/// negated pattern in a nested `.gitignore` brings a PDF back, while a parent
+/// rule that hides its folder hides everything below it.
+#[test]
+fn pdfs_follow_nested_gitignore_negation_and_folder_rules() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), ".gitignore", "*.pdf\n");
+    write(ws.root(), "papers/.gitignore", "!*.pdf\n");
+    write(ws.root(), "papers/论文.pdf", "x");
+    write(ws.root(), "root.pdf", "x");
+    write(ws.root(), "drafts/draft.pdf", "x");
+    write(ws.root(), "drafts/.gitignore", "");
+
+    assert_eq!(names(&ws, None), ["drafts", "papers"]);
+    assert!(names(&ws, Some("drafts")).is_empty());
+    assert_eq!(names(&ws, Some("papers")), ["论文.pdf"]);
+    assert!(!ws.is_listed(&path(&ws, "root.pdf")).unwrap());
+    assert!(ws.is_listed(&path(&ws, "papers/论文.pdf")).unwrap());
+    let openable: Vec<String> = ws
+        .file_lister()
+        .list()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(openable, ["papers/论文.pdf"]);
+}
+
+/// Issue #99: a PDF added (or moved in) while the workspace is open is listed
+/// by a fresh listing with no reopen, and removed when it disappears.
+#[test]
+fn pdfs_added_moved_and_removed_while_open_are_seen_by_fresh_listings() {
+    let (_dir, ws) = workspace();
+    write(ws.root(), "inbox/placeholder.md", "x");
+    assert_eq!(names(&ws, Some("inbox")), ["placeholder.md"]);
+
+    write(ws.root(), "inbox/added 🙂.pdf", "x");
+    assert_eq!(
+        names(&ws, Some("inbox")),
+        ["added 🙂.pdf", "placeholder.md"]
+    );
+
+    std::fs::rename(
+        ws.root().join("inbox/added 🙂.pdf"),
+        ws.root().join("moved 文件.PDF"),
+    )
+    .unwrap();
+    assert_eq!(names(&ws, Some("inbox")), ["placeholder.md"]);
+    assert_eq!(names(&ws, None), ["inbox", "moved 文件.PDF"]);
+
+    std::fs::remove_file(ws.root().join("moved 文件.PDF")).unwrap();
+    assert_eq!(names(&ws, None), ["inbox"]);
+    let openable: Vec<String> = ws
+        .file_lister()
+        .list()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(openable, ["inbox/placeholder.md"]);
+}
+
+/// Issue #99: a symbolic link to a PDF inside the workspace is a PDF; one that
+/// leaves the workspace is never listed (sandbox boundary, by design).
+#[cfg(unix)]
+#[test]
+fn symlinked_pdfs_follow_the_workspace_boundary() {
+    use std::os::unix::fs::symlink;
+    let (_dir, ws) = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "external.pdf", "x");
+    write(ws.root(), "real/讲义.pdf", "x");
+    symlink(
+        ws.root().join("real/讲义.pdf"),
+        ws.root().join("link 🙂.pdf"),
+    )
+    .unwrap();
+    symlink(
+        outside.path().join("external.pdf"),
+        ws.root().join("outside.pdf"),
+    )
+    .unwrap();
+
+    assert_eq!(names(&ws, None), ["real", "link 🙂.pdf"]);
+    assert_eq!(ws.list_dir(None).unwrap()[1].kind, EntryKind::Pdf);
+    let openable: Vec<String> = ws
+        .file_lister()
+        .list()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(openable, ["link 🙂.pdf", "real/讲义.pdf"]);
+}

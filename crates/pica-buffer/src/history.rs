@@ -236,6 +236,18 @@ impl UndoHistory {
         self.step_open = false;
     }
 
+    /// Records that the text of `revision` (not necessarily the current one)
+    /// has been written to disk. Revisions are never reused, so edits made
+    /// since stay unsaved, and returning to `revision` by undo is clean again.
+    /// An unknown future revision is ignored.
+    pub fn mark_saved_at(&mut self, revision: Revision) {
+        if revision == self.current.revision {
+            self.mark_saved();
+        } else if revision.get() < self.next_revision {
+            self.saved = revision;
+        }
+    }
+
     /// Returns the number of steps that can be undone.
     #[must_use]
     pub fn undo_depth(&self) -> usize {

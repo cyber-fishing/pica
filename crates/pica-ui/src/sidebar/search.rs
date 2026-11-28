@@ -2,20 +2,23 @@
 //!
 //! Capturing the immutable workspace snapshot is cheap; directory traversal,
 //! disk reads and matching run on the background executor. A generation token
-//! prevents an older query from replacing newer results. Open-document
-//! revisions are rechecked before publication; a stale result triggers a fresh
-//! snapshot rather than exposing old buffer offsets.
+//! prevents an older query from replacing newer results, and a cancellation
+//! flag stops the older scan itself between documents and matches. Open-document
+//! revisions are rechecked before publication; a stale result is searched again
+//! after a fresh debounce rather than exposing old buffer offsets or spinning.
+
+mod preview;
 
 use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, Window, div, px, uniform_list,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, HighlightStyle, IntoElement,
+    ParentElement, Render, Styled, StyledText, Subscription, Task, Window, div, px, uniform_list,
 };
 use pica_buffer::BufferOffset;
 use pica_editor::FindOptions;
-use pica_workspace::{SearchQuery, SearchResults, WorkspacePath};
+use pica_workspace::{SearchCancel, SearchQuery, SearchResults, WorkspacePath};
 
 use crate::components::{
     CountBadge, EmptyState, Icon, ListRow, SectionHeader, TextInput, TextInputEvent, icon_button,
@@ -23,6 +26,8 @@ use crate::components::{
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 use crate::theme::Theme;
+
+pub use preview::HitPreview;
 
 /// Quiet time after the last keystroke before the search runs.
 pub const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -48,8 +53,8 @@ pub enum SearchRow {
         range: Range<BufferOffset>,
         /// The 1-based line of the match.
         line: u32,
-        /// The matching line.
-        preview: String,
+        /// The matching line, with the range to highlight.
+        preview: HitPreview,
     },
 }
 
@@ -77,7 +82,7 @@ pub fn group_hits(results: &SearchResults) -> Vec<SearchRow> {
             path: hit.path.clone(),
             range: hit.range.clone(),
             line: hit.line.saturating_add(1),
-            preview: hit.preview.clone(),
+            preview: HitPreview::of(hit),
         });
     }
     rows
@@ -114,10 +119,44 @@ enum Summary {
         files: usize,
         /// Whether the hit limit cut the list short.
         truncated: bool,
+        /// Files that could not be read or are not valid UTF-8.
+        skipped: usize,
     },
 }
 
 impl Summary {
+    /// The truncation and skipped-file warnings under the counts.
+    fn notices(&self) -> Vec<String> {
+        let Self::Results {
+            truncated, skipped, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let mut notices = Vec::new();
+        if *truncated {
+            notices.push(
+                i18n::text(
+                    "search_notice.truncated",
+                    &[("limit".to_owned(), HIT_LIMIT.to_string())],
+                    &format!("Showing the first {HIT_LIMIT} matches; refine the query"),
+                )
+                .to_string(),
+            );
+        }
+        if *skipped > 0 {
+            notices.push(
+                i18n::text(
+                    "search_notice.skipped",
+                    &[("count".to_owned(), skipped.to_string())],
+                    &format!("{skipped} files could not be read and were skipped"),
+                )
+                .to_string(),
+            );
+        }
+        notices
+    }
+
     fn message(&self) -> String {
         match self {
             Self::Idle => String::new(),
@@ -127,6 +166,7 @@ impl Summary {
                 hits,
                 files,
                 truncated,
+                ..
             } => {
                 let more = if *truncated { "+" } else { "" };
                 i18n::text(
@@ -153,6 +193,7 @@ pub struct SearchPanel {
     summary: Summary,
     debounce: Option<Task<()>>,
     generation: u64,
+    cancel: Option<SearchCancel>,
     _field_events: Subscription,
     _locale: Subscription,
 }
@@ -180,6 +221,7 @@ impl SearchPanel {
             summary: Summary::default(),
             debounce: None,
             generation: 0,
+            cancel: None,
             _field_events: events,
             _locale: cx.observe_global_in::<Locale>(window, |this, window, cx| {
                 let placeholder = i18n::tr("search.in_workspace");
@@ -230,7 +272,22 @@ impl SearchPanel {
         });
     }
 
+    /// Whether a background scan is still allowed to run.
+    #[must_use]
+    pub fn is_scanning(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| !cancel.is_cancelled())
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+
     fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.cancel_scan();
         self.generation = self.generation.wrapping_add(1);
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
@@ -241,6 +298,7 @@ impl SearchPanel {
     /// Runs the search for the current query and options right now.
     pub fn run(&mut self, cx: &mut Context<Self>) {
         self.debounce = None;
+        self.cancel_scan();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let pattern = self.field.read(cx).value(cx).to_string();
@@ -256,18 +314,21 @@ impl SearchPanel {
             limit: HIT_LIMIT,
         };
         let snapshot = self.model.read(cx).session().snapshot();
+        let cancel = SearchCancel::new();
+        self.cancel = Some(cancel.clone());
         self.rows.clear();
         self.summary = Summary::Searching;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { snapshot.search(&query) })
+                .spawn(async move { snapshot.search_cancellable(&query, &cancel) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
+                this.cancel = None;
                 match result {
                     Ok(results) => {
                         let stale = {
@@ -278,8 +339,8 @@ impl SearchPanel {
                                     .is_none_or(|document| document.revision() != *revision)
                             })
                         };
-                        if stale {
-                            this.run(cx);
+                        if stale || results.cancelled {
+                            this.schedule(cx);
                             return;
                         }
                         this.rows = group_hits(&results);
@@ -319,6 +380,24 @@ impl SearchPanel {
     }
 }
 
+/// The hit line with the match highlighted, clipped to the row width.
+fn hit_text(preview: &HitPreview, theme: &Theme) -> AnyElement {
+    let highlight = HighlightStyle {
+        background_color: Some(theme.selection),
+        font_weight: Some(FontWeight::BOLD),
+        ..HighlightStyle::default()
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .child(
+            StyledText::new(preview.text.clone())
+                .with_highlights([(preview.highlight.clone(), highlight)]),
+        )
+        .into_any_element()
+}
+
 fn summarize(results: &SearchResults) -> Summary {
     let files = results
         .hits
@@ -330,6 +409,7 @@ fn summarize(results: &SearchResults) -> Summary {
         hits: results.hits.len(),
         files,
         truncated: results.truncated,
+        skipped: results.skipped.len(),
     }
 }
 
@@ -341,8 +421,16 @@ impl Render for SearchPanel {
         let count = self.rows.len();
         let status = matches!(&self.summary, Summary::Results { .. }).then(|| {
             div()
+                .flex()
+                .flex_col()
                 .text_color(theme.text_muted)
                 .child(self.summary.message())
+                .children(
+                    self.summary
+                        .notices()
+                        .into_iter()
+                        .map(|notice| div().child(notice)),
+                )
         });
         let result_count = match &self.summary {
             Summary::Results { hits, .. } => *hits,
@@ -374,6 +462,7 @@ impl Render for SearchPanel {
                 "search-results",
                 count,
                 cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let theme = Theme::current(cx);
                     let rows: Vec<_> = range
                         .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
                         .map(|(index, row)| {
@@ -389,7 +478,8 @@ impl Render for SearchPanel {
                                     line,
                                     preview,
                                     ..
-                                } => ListRow::new(("search-row", index), preview.trim().to_owned())
+                                } => ListRow::new(("search-row", index), preview.text.clone())
+                                    .rich_content(hit_text(preview, &theme))
                                     .depth(1)
                                     .detail(line.to_string())
                                     .tooltip(format!("{}:{line}", path.as_str())),
@@ -490,6 +580,10 @@ mod tests {
             range: BufferOffset::new(0)..BufferOffset::new(1),
             line,
             preview: format!("line {line}"),
+            preview_start: 0,
+            preview_cut_end: false,
+            preview_match: 0..4,
+            revision: None,
         }
     }
 
@@ -511,7 +605,8 @@ mod tests {
             Summary::Results {
                 hits: 3,
                 files: 2,
-                truncated: false
+                truncated: false,
+                skipped: 0
             }
         );
     }
@@ -534,7 +629,8 @@ mod tests {
             Summary::Results {
                 hits: 1,
                 files: 1,
-                truncated: true
+                truncated: true,
+                skipped: 0
             }
         );
     }

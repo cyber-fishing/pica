@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use pica_buffer::BufferMetadata;
 use pica_export::{
-    AstOptions, ExportFormat, ExportRequest, ImagePolicy, PandocDocument, PandocLocator, PdfEngine,
-    probe, run_export, to_pandoc,
+    AstOptions, ExportError, ExportFormat, ExportRequest, ImagePolicy, PandocDocument,
+    PandocLocator, PdfEngine, probe, run_export, to_pandoc, validate_executable,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -63,10 +63,7 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             "--output <OUTPUT> is required for every format except json".to_owned(),
         ));
     };
-    let locator = PandocLocator {
-        configured: args.pandoc.clone(),
-    };
-    let pandoc = probe(&locator.locate()?, PROBE_TIMEOUT)?;
+    let pandoc = probe(&pandoc_path(args.pandoc.as_deref())?, PROBE_TIMEOUT)?;
     let resource_paths: Vec<_> = args
         .input
         .parent()
@@ -149,4 +146,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     temp.write_all(bytes)?;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// An explicit `--pandoc` is used as given and never silently replaced by
+/// another installation; without it the usual lookup applies.
+fn pandoc_path(explicit: Option<&Path>) -> Result<std::path::PathBuf, ExportError> {
+    match explicit {
+        Some(path) => validate_executable(path)
+            .map(|()| path.to_path_buf())
+            .map_err(|_| ExportError::PandocNotFound),
+        None => PandocLocator { configured: None }.locate(),
+    }
 }

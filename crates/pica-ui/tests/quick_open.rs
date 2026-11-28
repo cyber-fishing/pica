@@ -23,16 +23,25 @@ struct Fixture {
 
 fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let dir = tempfile::tempdir().expect("temp dir");
-    std::fs::create_dir_all(dir.path().join("读书 笔记")).expect("dir");
-    std::fs::create_dir_all(dir.path().join("target")).expect("dir");
-    std::fs::write(dir.path().join(".gitignore"), "target/\n").expect("gitignore");
-    std::fs::write(dir.path().join("target/ignored.md"), "# no").expect("ignored");
-    std::fs::write(dir.path().join("a.md"), "# Alpha\n").expect("a");
-    std::fs::write(dir.path().join("b.md"), "# Beta\n").expect("b");
-    std::fs::write(dir.path().join("c.md"), "# Gamma\n").expect("c");
-    std::fs::write(dir.path().join("读书 笔记/第一章.md"), "# 第一章\n").expect("cjk");
-    std::fs::write(dir.path().join("deck.pdf"), "%PDF-1.4").expect("pdf");
-    std::fs::write(dir.path().join("secret.txt"), "no").expect("txt");
+    populate(dir.path());
+    launch(dir, cx)
+}
+
+fn populate(root: &std::path::Path) {
+    let dir = root;
+    std::fs::create_dir_all(dir.join("读书 笔记")).expect("dir");
+    std::fs::create_dir_all(dir.join("target")).expect("dir");
+    std::fs::write(dir.join(".gitignore"), "target/\n").expect("gitignore");
+    std::fs::write(dir.join("target/ignored.md"), "# no").expect("ignored");
+    std::fs::write(dir.join("a.md"), "# Alpha\n").expect("a");
+    std::fs::write(dir.join("b.md"), "# Beta\n").expect("b");
+    std::fs::write(dir.join("c.md"), "# Gamma\n").expect("c");
+    std::fs::write(dir.join("读书 笔记/第一章.md"), "# 第一章\n").expect("cjk");
+    std::fs::write(dir.join("deck.pdf"), "%PDF-1.4").expect("pdf");
+    std::fs::write(dir.join("secret.txt"), "no").expect("txt");
+}
+
+fn launch(dir: tempfile::TempDir, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
@@ -200,14 +209,51 @@ fn a_newer_query_replaces_an_older_ranking(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_palette_shows_nothing_while_the_file_list_loads(cx: &mut TestAppContext) {
+fn the_palette_says_it_is_scanning_while_the_file_list_loads(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     fx.view
         .update_in(cx, |view, window, cx| view.show_quick_open(window, cx));
     let palette = palette(&fx, cx).expect("palette");
     assert!(palette.read_with(cx, |palette, _| palette.is_loading()));
+    assert!(
+        cx.debug_bounds("quick-open-status:quick_open.scanning")
+            .is_some()
+    );
+    cx.simulate_input("第一章");
     cx.run_until_parked();
     assert!(!palette.read_with(cx, |palette, _| palette.is_loading()));
+    assert!(
+        cx.debug_bounds("quick-open-status:quick_open.scanning")
+            .is_none()
+    );
+    assert_eq!(
+        listed(&fx, cx),
+        ["读书 笔记/第一章.md"],
+        "what was typed while scanning ranks once the list arrives"
+    );
+}
+
+#[gpui::test]
+fn an_empty_workspace_says_so(cx: &mut TestAppContext) {
+    let (fx, cx) = launch(tempfile::tempdir().expect("temp dir"), cx);
+    fx.view
+        .update_in(cx, |view, window, cx| view.show_quick_open(window, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("quick-open-status:quick_open.empty_workspace")
+            .is_some()
+    );
+
+    let (fx, cx) = fixture(cx);
+    fx.view
+        .update_in(cx, |view, window, cx| view.show_quick_open(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("zzzzqqqq");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("quick-open-status:quick_open.empty")
+            .is_some()
+    );
 }
 
 #[gpui::test]

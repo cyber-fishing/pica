@@ -7,11 +7,9 @@
 //! save/discard prompt about them is open, and while they hold a restored crash
 //! draft nobody has edited yet.
 //!
-//! The write itself is synchronous on the UI thread (about 100 ms for a 5 MB
-//! note in a debug build). Moving it off-thread needs `pica-workspace` to split
-//! `save_document` into "encode the rope to bytes under the session" and "write
-//! them atomically elsewhere, then mark the revision saved"; until then this
-//! module only decides when to call it.
+//! The write itself runs in the background (see `save_flow`): the timer, the
+//! focus sweeps and the guards before a prompt only decide when to start it,
+//! and the guards wait for it to finish.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -22,6 +20,7 @@ use pica_settings::{AutoSaveMode, FilesSettings};
 use pica_workspace::{DocumentId, WorkspaceError};
 
 use super::disk::{Reconciled, conflict_notice, save_notice};
+use super::save_flow::{Origin, Written};
 use super::{NoticeKind, NoticeSeverity, WorkbenchView};
 
 /// Per-document debounce: the latest timer armed for a document is the only
@@ -231,8 +230,8 @@ impl WorkbenchView {
         .detach();
     }
 
-    /// Saves every document with unsaved edits unless autosave is off. Used
-    /// when focus leaves, before asking about unsaved work and on quit.
+    /// Starts saving every document with unsaved edits unless autosave is off.
+    /// Used when focus leaves; the writes run in the background.
     pub(super) fn autosave_all(&mut self, cx: &mut Context<Self>) {
         if self.files_settings(cx).auto_save == AutoSaveMode::Off {
             return;
@@ -242,19 +241,34 @@ impl WorkbenchView {
         }
     }
 
+    /// Settles every write and, unless autosave is off, saves every document
+    /// with unsaved edits and waits for it. Used before asking about unsaved
+    /// work and on quit, where the answer must be final.
+    pub(super) fn autosave_all_now(&mut self, cx: &mut Context<Self>) {
+        self.wait_for_all_writes(cx);
+        if self.files_settings(cx).auto_save == AutoSaveMode::Off {
+            return;
+        }
+        for (doc, _) in self.dirty_documents(cx) {
+            self.autosave_document_now(doc, cx);
+        }
+    }
+
     /// A restored crash draft is unsaved by design: it waits for a real edit.
     pub(super) fn autosave_skip_restored(&mut self, doc: DocumentId) {
         self.autosave.restored.insert(doc, false);
     }
 
-    /// Saves `docs` before a prompt would ask about them; the prompt then only
-    /// covers what could not be saved.
+    /// Saves `docs` and waits before a prompt would ask about them; the
+    /// prompt then only covers what could not be saved.
     pub(super) fn autosave_before_prompt(&mut self, docs: &[DocumentId], cx: &mut Context<Self>) {
-        if self.files_settings(cx).auto_save == AutoSaveMode::Off {
-            return;
-        }
+        let enabled = self.files_settings(cx).auto_save != AutoSaveMode::Off;
         for doc in docs {
-            self.autosave_document(*doc, cx);
+            if enabled {
+                self.autosave_document_now(*doc, cx);
+            } else if let Some(written) = self.wait_for_write(*doc, cx) {
+                self.after_write(*doc, written, cx);
+            }
         }
     }
 
@@ -341,21 +355,89 @@ impl WorkbenchView {
             }
             return Attempt::Kept;
         }
-        match self.write_document(doc, cx) {
+        match self.launch_write(doc, Origin::Autosave, cx) {
             Ok(()) => Attempt::Done,
             Err(error) => {
-                if self.autosave.failures.is_new(doc, FailureKind::of(&error)) {
-                    self.report_document(
-                        doc,
-                        NoticeKind::Save,
-                        NoticeSeverity::Error,
-                        save_notice(&error),
-                        error.to_string(),
-                        cx,
-                    );
-                }
+                self.report_write_failure(doc, Origin::Autosave, &error, cx);
                 Attempt::Kept
             }
+        }
+    }
+
+    /// [`WorkbenchView::autosave_document`], then waits for the write.
+    fn autosave_document_now(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
+        if let Some(written) = self.wait_for_write(doc, cx) {
+            self.after_write(doc, written, cx);
+        }
+        self.autosave_document(doc, cx);
+        if let Some(written) = self.wait_for_write(doc, cx) {
+            self.after_write(doc, written, cx);
+        }
+    }
+
+    /// A background write finished: report a failure, or start what was asked
+    /// for while it ran. Edits made meanwhile are still unsaved and get their
+    /// timer back.
+    pub(super) fn after_write(
+        &mut self,
+        doc: DocumentId,
+        written: Written,
+        cx: &mut Context<Self>,
+    ) {
+        match written.result {
+            Ok(()) => {
+                let unsaved = self
+                    .dirty_documents(cx)
+                    .iter()
+                    .any(|(dirty, _)| *dirty == doc);
+                if !unsaved {
+                    return;
+                }
+                if written.again {
+                    self.save_in_background(doc, cx);
+                } else {
+                    self.arm_autosave(doc, cx);
+                }
+            }
+            Err(WorkspaceError::UnknownDocument(_)) => {}
+            Err(error) => self.report_write_failure(doc, written.origin, &error, cx),
+        }
+    }
+
+    /// Shows why `doc` was not written. A file that changed under the write is
+    /// a conflict; any other failure is a save failure, which autosave reports
+    /// once until it changes.
+    pub(super) fn report_write_failure(
+        &mut self,
+        doc: DocumentId,
+        origin: Origin,
+        error: &WorkspaceError,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.file_name(doc, cx);
+        if matches!(error, WorkspaceError::DiskChanged { .. }) {
+            if self.mark_conflict(doc, &name, cx) || origin == Origin::Explicit {
+                let notice = conflict_notice(&name);
+                self.report_document(
+                    doc,
+                    NoticeKind::Conflict,
+                    NoticeSeverity::Warning,
+                    notice.clone(),
+                    notice,
+                    cx,
+                );
+            }
+        } else if origin == Origin::Explicit
+            || self.autosave.failures.is_new(doc, FailureKind::of(error))
+        {
+            self.report_document(
+                doc,
+                NoticeKind::Save,
+                NoticeSeverity::Error,
+                save_notice(error),
+                error.to_string(),
+                cx,
+            );
         }
     }
 }

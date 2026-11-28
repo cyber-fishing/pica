@@ -15,8 +15,9 @@ const MODES: [AutoSaveMode; 3] = [
     AutoSaveMode::OnFocusChange,
 ];
 
-/// The delays offered in the page, in milliseconds. A value written by hand
-/// in the settings file between these stays valid and simply shows no choice.
+/// The delays offered in the page, in milliseconds. A valid value written by
+/// hand in the settings file between these is shown as an extra "custom"
+/// choice, so the current delay is always visible.
 const DELAYS_MS: [u32; 4] = [1_000, 2_000, 5_000, 10_000];
 
 fn mode_label(mode: AutoSaveMode) -> gpui::SharedString {
@@ -27,10 +28,25 @@ fn mode_label(mode: AutoSaveMode) -> gpui::SharedString {
     }
 }
 
+/// The delays to offer: the presets, plus `current` (in order) when it is
+/// not one of them.
+fn delay_choices(current: u32) -> Vec<u32> {
+    let mut choices = DELAYS_MS.to_vec();
+    if let Err(at) = choices.binary_search(&current) {
+        choices.insert(at, current);
+    }
+    choices
+}
+
 fn delay_label(milliseconds: u32) -> gpui::SharedString {
     let seconds = f64::from(milliseconds) / 1000.0;
+    let key = if DELAYS_MS.contains(&milliseconds) {
+        "settings.auto_save_seconds"
+    } else {
+        "settings.auto_save_custom_seconds"
+    };
     i18n::text(
-        "settings.auto_save_seconds",
+        key,
         &[("seconds".to_owned(), seconds.to_string())],
         &format!("{seconds} s"),
     )
@@ -111,17 +127,20 @@ impl SettingsPanel {
 
     fn auto_save_delay_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let changed = cx.weak_entity();
-        let selected = DELAYS_MS
+        let current = self.draft.files.auto_save_delay_ms;
+        let choices = delay_choices(current);
+        let selected = choices
             .iter()
-            .position(|delay| *delay == self.draft.files.auto_save_delay_ms)
-            .unwrap_or(usize::MAX);
+            .position(|delay| *delay == current)
+            .unwrap_or_default();
+        let on_change_choices = choices.clone();
         div()
             .pl(px(theme.shell.space_md))
             .child(choice_row(
                 "auto-save-delay",
                 i18n::tr("settings.auto_save_delay"),
                 i18n::tr("settings.auto_save_delay_description"),
-                DELAYS_MS
+                choices
                     .iter()
                     .fold(
                         SegmentedControl::new("settings-auto-save-delay"),
@@ -129,7 +148,7 @@ impl SettingsPanel {
                     )
                     .selected(selected)
                     .on_change(move |index, _, cx| {
-                        if let Some(delay) = DELAYS_MS.get(index) {
+                        if let Some(delay) = on_change_choices.get(index) {
                             let _ =
                                 changed.update(cx, |this, cx| this.set_auto_save_delay(*delay, cx));
                         }
@@ -141,5 +160,22 @@ impl SettingsPanel {
                 }),
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preset_delay_adds_no_choice() {
+        assert_eq!(delay_choices(2_000), DELAYS_MS);
+    }
+
+    #[test]
+    fn a_valid_custom_delay_is_shown_in_order() {
+        assert_eq!(delay_choices(3_000), [1_000, 2_000, 3_000, 5_000, 10_000]);
+        assert_eq!(delay_choices(500), [500, 1_000, 2_000, 5_000, 10_000]);
+        assert_eq!(delay_choices(60_000), [1_000, 2_000, 5_000, 10_000, 60_000]);
     }
 }

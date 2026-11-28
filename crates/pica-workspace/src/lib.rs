@@ -21,6 +21,7 @@ mod registry;
 mod rename;
 mod resources;
 mod sandbox;
+mod save;
 mod search;
 mod session;
 mod snapshot;
@@ -45,7 +46,8 @@ pub use recovery::{
 };
 pub use rename::{ReferenceUpdate, RenameReferences};
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
-pub use search::{SearchHit, SearchQuery, SearchResults};
+pub use save::{SavePlan, SaveReceipt};
+pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,
     WorkspaceSession,

@@ -4,12 +4,19 @@
 //! drives it and shows the active match by selecting it.
 
 mod render;
+mod search;
 pub(crate) mod shared;
 
-use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Window};
+pub use search::DEBOUNCE;
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
 use pica_buffer::{Revision, Rope, Selection, SelectionSet, Timestamp, Transaction};
 use pica_editor::{FindOptions, FindState, PaneId};
 use pica_workspace::DocumentId;
+use search::Followup;
 
 use crate::components::{TextInput, TextInputEvent};
 use crate::editor::EditorView;
@@ -37,6 +44,15 @@ pub struct FindBar {
     replacement: Entity<TextInput>,
     options: FindOptions,
     error: Option<SharedString>,
+    /// Bumped by every search request; only the newest may publish.
+    generation: u64,
+    debounce: Option<Task<()>>,
+    scan: Option<Task<()>>,
+    /// Tells the running scan to stop; replaced with each scan.
+    cancel: Arc<AtomicBool>,
+    searching: bool,
+    /// What to do once the matches are current again.
+    followup: Option<Followup>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -55,18 +71,22 @@ impl FindBar {
                 .placeholder(i18n::tr("find.placeholder_replace"), window, cx)
                 .aria_label(i18n::tr("find.placeholder_replace"))
         });
-        let on_query = cx.subscribe(&query, |this, _, event: &TextInputEvent, cx| match event {
-            TextInputEvent::Changed => this.search(true, cx),
-            TextInputEvent::Submitted { reverse: false } => this.next(cx),
-            TextInputEvent::Submitted { reverse: true } => this.previous(cx),
-            TextInputEvent::Cancelled => cx.emit(FindBarEvent::Close),
-        });
+        let on_query = cx.subscribe_in(
+            &query,
+            window,
+            |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Changed => this.schedule(window, cx),
+                TextInputEvent::Submitted { reverse: false } => this.next(cx),
+                TextInputEvent::Submitted { reverse: true } => this.previous(cx),
+                TextInputEvent::Cancelled => this.close(cx),
+            },
+        );
         let on_replace =
             cx.subscribe(
                 &replacement,
                 |this, _, event: &TextInputEvent, cx| match event {
                     TextInputEvent::Submitted { .. } => this.replace(cx),
-                    TextInputEvent::Cancelled => cx.emit(FindBarEvent::Close),
+                    TextInputEvent::Cancelled => this.close(cx),
                     TextInputEvent::Changed => {}
                 },
             );
@@ -80,6 +100,12 @@ impl FindBar {
             replacement,
             options: FindOptions::default(),
             error: None,
+            generation: 0,
+            debounce: None,
+            scan: None,
+            cancel: Arc::default(),
+            searching: false,
+            followup: None,
             _subscriptions: vec![on_query, on_replace, on_locale],
         }
     }
@@ -128,7 +154,7 @@ impl FindBar {
                 editor,
             }
         });
-        self.search(false, cx);
+        self.run(None, cx);
     }
 
     /// Focuses the query field with its text selected.
@@ -173,28 +199,6 @@ impl FindBar {
             .flatten()
     }
 
-    /// Recomputes the matches for the current query; when `select`, the first
-    /// match at or after the caret becomes the selection.
-    fn search(&mut self, select: bool, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).value(cx).to_string();
-        let options = self.options;
-        let outcome = self.with_find(cx, |find, text, revision| {
-            let result = find.set_query(&query, options);
-            if result.is_ok() {
-                find.search(text, revision);
-            }
-            result
-        });
-        self.error = match outcome {
-            Some(Err(error)) => Some(error.to_string().into()),
-            _ => None,
-        };
-        if select {
-            self.select(false, cx);
-        }
-        cx.notify();
-    }
-
     /// Activates the next match after the caret and selects it.
     pub fn next(&mut self, cx: &mut Context<Self>) {
         self.select(true, cx);
@@ -202,7 +206,14 @@ impl FindBar {
 
     /// Activates the previous match before the caret and selects it.
     pub fn previous(&mut self, cx: &mut Context<Self>) {
-        self.select_backwards(cx);
+        if !self.require_current(Followup::Previous, cx) {
+            return;
+        }
+        let Some(caret) = self.caret(cx) else { return };
+        let range = self
+            .with_find(cx, |find, _, _| find.select_previous(caret.start()))
+            .flatten();
+        self.show(range, cx);
     }
 
     fn caret(&self, cx: &mut Context<Self>) -> Option<Selection> {
@@ -214,6 +225,9 @@ impl FindBar {
     /// at the end of the current selection (so repeating moves on) instead of
     /// at its start (so typing keeps the match under the caret).
     fn select(&mut self, past_selection: bool, cx: &mut Context<Self>) {
+        if !self.require_current(Followup::Select { past_selection }, cx) {
+            return;
+        }
         let Some(caret) = self.caret(cx) else { return };
         let from = if past_selection {
             caret.end()
@@ -221,29 +235,9 @@ impl FindBar {
             caret.start()
         };
         let range = self
-            .ensure_fresh(cx)
-            .and_then(|()| self.with_find(cx, |find, _, _| find.select_next(from)))
+            .with_find(cx, |find, _, _| find.select_next(from))
             .flatten();
         self.show(range, cx);
-    }
-
-    fn select_backwards(&mut self, cx: &mut Context<Self>) {
-        let Some(caret) = self.caret(cx) else { return };
-        let from = caret.start();
-        let range = self
-            .ensure_fresh(cx)
-            .and_then(|()| self.with_find(cx, |find, _, _| find.select_previous(from)))
-            .flatten();
-        self.show(range, cx);
-    }
-
-    /// Re-searches when the document changed since the last search.
-    fn ensure_fresh(&mut self, cx: &mut Context<Self>) -> Option<()> {
-        self.with_find(cx, |find, text, revision| {
-            if find.searched_revision() != Some(revision) {
-                find.search(text, revision);
-            }
-        })
     }
 
     fn show(
@@ -262,8 +256,12 @@ impl FindBar {
     }
 
     /// Replaces the active match (selecting the first one if none is active
-    /// yet), then moves on to the next.
+    /// yet), then moves on to the next. Waits for matches that are current
+    /// for the document, so a stale one is never written.
     pub fn replace(&mut self, cx: &mut Context<Self>) {
+        if !self.require_current(Followup::Replace, cx) {
+            return;
+        }
         let replacement = self.replacement.read(cx).value(cx).to_string();
         if self.counts(cx).1.is_none() {
             self.select(false, cx);
@@ -273,19 +271,27 @@ impl FindBar {
             .with_find(cx, |find, text, _| find.replace_active(text, &replacement))
             .flatten();
         if self.commit(transaction, cx) {
-            self.search(false, cx);
-            self.select(true, cx);
+            self.run(
+                Some(Followup::Select {
+                    past_selection: true,
+                }),
+                cx,
+            );
         }
     }
 
-    /// Replaces every match in one undo step.
+    /// Replaces every match in one undo step. Waits for matches that are
+    /// current for the document, so a stale one is never written.
     pub fn replace_all(&mut self, cx: &mut Context<Self>) {
+        if !self.require_current(Followup::ReplaceAll, cx) {
+            return;
+        }
         let replacement = self.replacement.read(cx).value(cx).to_string();
         let transaction = self
             .with_find(cx, |find, text, _| find.replace_all(text, &replacement))
             .flatten();
         if self.commit(transaction, cx) {
-            self.search(false, cx);
+            self.run(None, cx);
         }
     }
 
@@ -304,9 +310,22 @@ impl FindBar {
             .unwrap_or(false)
     }
 
+    /// Asks the shell to hide the bar; a scan in flight is abandoned.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.abandon();
+        self.followup = None;
+        cx.notify();
+        cx.emit(FindBarEvent::Close);
+    }
+
     fn flip(&mut self, edit: impl FnOnce(&mut FindOptions), cx: &mut Context<Self>) {
         edit(&mut self.options);
-        self.search(true, cx);
+        self.run(
+            Some(Followup::Select {
+                past_selection: false,
+            }),
+            cx,
+        );
     }
 }
 

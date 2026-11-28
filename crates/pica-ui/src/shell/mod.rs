@@ -22,8 +22,10 @@ mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod save_flow;
 mod session_cap;
 mod session_restore;
+mod sidebar_visibility;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -71,6 +73,7 @@ pub use links::{LinkAction, heading_for_fragment, link_action};
 pub use notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 pub use position::{LineColumn, line_column};
 pub use quit::install_quit;
+pub use save_flow::DocumentSaveState;
 pub use status::{StatusBar, StatusBarEvent};
 pub use tabs::TabStrip;
 
@@ -328,6 +331,8 @@ pub struct WorkbenchView {
     pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     pub(crate) autosave: autosave::AutoSave,
+    /// Writes running in the background.
+    pub(crate) saves: save_flow::SaveFlow,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
     /// The registered-action command palette while it is showing.
@@ -428,6 +433,7 @@ impl WorkbenchView {
             recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
+            saves: save_flow::SaveFlow::default(),
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
@@ -485,6 +491,7 @@ impl WorkbenchView {
                         && open.model.read(cx).server().proposals().next().is_some()
                     {
                         open.panel = SidebarPanel::Review;
+                        this.sync_panel_visibility(cx);
                         cx.notify();
                     }
                 }
@@ -562,11 +569,13 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.sync_panel_visibility(cx);
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_scroll = ScrollHandle::new();
         self.recovery_states.clear();
         self.autosave.reset();
+        self.saves.reset();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
         self.restore_session(window, cx);
@@ -638,6 +647,7 @@ impl WorkbenchView {
     ) {
         let previous = self.layout;
         self.layout = layout;
+        self.sync_panel_visibility(cx);
         if previous.sidebar_width != layout.sidebar_width {
             if layout.sidebar_collapsed {
                 // A hidden library panel deliberately ignores resize calls.
@@ -686,6 +696,7 @@ impl WorkbenchView {
             return;
         }
         self.layout.sidebar_collapsed = collapsed;
+        self.sync_panel_visibility(cx);
         self.persist_layout(cx);
         if collapsed {
             self.focus_editor_or_self(window, cx);

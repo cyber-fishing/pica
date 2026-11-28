@@ -146,6 +146,12 @@ impl DocumentSession {
         self.history.mark_saved();
     }
 
+    /// Records that the text of `revision`, captured earlier, was written to
+    /// disk. Edits made since stay unsaved.
+    pub fn mark_saved_at(&mut self, revision: Revision) {
+        self.history.mark_saved_at(revision);
+    }
+
     /// Replaces the whole buffer with bytes already decoded from disk while
     /// preserving this session, its panes and its undo history. The replacement
     /// is one ordinary transaction, so every pane maps its selections, marked

@@ -175,6 +175,8 @@ fn find_icon_buttons_keep_field_focus_and_drive_every_action(cx: &mut TestAppCon
     cx.update(|window, cx| query.update(cx, |field, cx| field.set_text("foo", window, cx)));
     cx.update(|window, cx| replacement.update(cx, |field, cx| field.set_text("quux", window, cx)));
     cx.run_until_parked();
+    cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
+    cx.run_until_parked();
     for id in ["find-regex", "find-case", "find-word"] {
         cx.update(|window, cx| window.click(id, cx));
         frame(cx);

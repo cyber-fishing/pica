@@ -94,6 +94,26 @@ pub(crate) fn read_regular(
     Ok((bytes, metadata))
 }
 
+/// Whether the regular file at `target` still holds what `expected` describes:
+/// the same length and modification time, or else the same content. A file
+/// that is gone counts as changed. Reads only; no fingerprint is refreshed.
+pub(crate) fn file_unchanged(
+    expected: &Fingerprint,
+    target: &Path,
+    shown: &Path,
+) -> Result<bool, WorkspaceError> {
+    let metadata = match std::fs::metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(WorkspaceError::from_io(shown, error)),
+    };
+    if metadata.is_file() && expected.matches_stat(&metadata) {
+        return Ok(true);
+    }
+    let (bytes, metadata) = read_regular(target, shown)?;
+    Ok(expected.same_content(&Fingerprint::of(&bytes, Some(&metadata))))
+}
+
 /// How an open document relates to its file on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskState {
@@ -191,35 +211,8 @@ impl WorkspaceSession {
     /// [`WorkspaceError::NotAFile`] (the file was replaced by a directory or a
     /// special file), [`WorkspaceError::ReadOnly`] or [`WorkspaceError::Io`].
     pub fn save_document(&mut self, id: DocumentId) -> Result<(), WorkspaceError> {
-        match self.probe(id) {
-            Ok(Probe::Same) => {}
-            Ok(Probe::Changed { .. }) | Err(WorkspaceError::NotFound { .. }) => {
-                let open = self
-                    .registry
-                    .get(id)
-                    .ok_or(WorkspaceError::UnknownDocument(id))?;
-                return Err(WorkspaceError::DiskChanged {
-                    path: shown(&open.path),
-                });
-            }
-            Err(error) => return Err(error),
-        }
-        let open = self
-            .registry
-            .get(id)
-            .ok_or(WorkspaceError::UnknownDocument(id))?;
-        let bytes = open.session.to_bytes();
-        let target = sandbox::save_target(&self.root, &open.canonical)?;
-        write_atomic(&target, &bytes)?;
-        // The atomic replace gave the file a new inode and modification time.
-        let metadata = std::fs::metadata(&target).ok();
-        let identity = metadata.as_ref().and_then(file_id);
-        self.registry.refresh_file_id(id, identity);
-        if let Some(open) = self.registry.get_mut(id) {
-            open.fingerprint = Fingerprint::of(&bytes, metadata.as_ref());
-            open.session.mark_saved();
-        }
-        Ok(())
+        let receipt = self.begin_save(id)?.write()?;
+        self.finish_save(receipt)
     }
 
     /// Writes the current buffer to another sandboxed Markdown path without

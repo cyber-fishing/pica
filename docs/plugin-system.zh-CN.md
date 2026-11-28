@@ -1,13 +1,13 @@
 # Pica 插件系统技术设计
 
-> 文档性质：专门技术设计提案，**Proposed / 待验证**。
-> 跟踪 issue：[#157](https://github.com/shihuaidexianyu/pica/issues/157)。
+> 文档性质：专门技术设计提案，**Proposed / 待验证**（2026-11-27 起纳入所有者对生态定位与分层路线的决定，见 §1.1）。
+> 跟踪 issue：[#157](https://github.com/shihuaidexianyu/pica/issues/157)；生态路线图与分层子 issue：[#182](https://github.com/shihuaidexianyu/pica/issues/182)（#162–#181）。
 > 本文定义目标、协议语义、运行时边界、性能归因和验收标准；合入本文不代表插件 API 已冻结或功能已经实装。
 > 实现前必须根据评审和原型结果更新本文；任何实现不得把尚未验收的候选细节当成既有能力。
 
 ---
 
-## 1. 背景
+## 1. 背景与生态定位
 
 Pica 需要插件系统来承载用户命令、文档处理、工作区自动化以及未来的诊断和原生 UI 扩展。插件不应只是“能够执行的一段代码”，而应是通过稳定 Host API 与同一个编辑内核协作的受控客户端。
 
@@ -17,6 +17,36 @@ Pica 需要插件系统来承载用户命令、文档处理、工作区自动化
 2. **响应性风险**：插件死循环、大文档复制、事件风暴或昂贵的宿主操作会让用户认为 Pica 卡顿。即使插件逻辑在后台，如果最终仍在主线程执行无界提交，也依然会造成真实卡顿。
 
 因此，插件协议、安全边界、性能隔离和响应时间归因必须一起设计，不能先开放任意扩展点再补治理。
+
+### 1.1 生态定位与分层
+
+**定位（所有者决定，2026-11-27）**：Pica 核心保持闭源，插件生态公开，参照 Obsidian：公开的插件 API 文档、开源 SDK 与示例插件、公开的插件索引仓库、第三方作者。这意味着插件 API 是对外承诺的产品面，必须版本化、可兼容演进，并以最小权限为默认。
+
+**证据**：Obsidian 公开统计（2026-11-27 抓取，共 11004 个插件）。按能力类别归并，下载量单位为百万：
+
+| 能力类别 | 代表插件（下载量） | Pica 对应层 |
+| --- | --- | --- |
+| 围栏块/面板渲染 + 库级元数据查询 | Excalidraw 9.21、Dataview 5.40、Tasks 4.69、Kanban 2.86、TaskNotes 2.86、Admonition 1.03、Meta Bind 0.61 | C（Excalidraw 级画布最后） |
+| 命令、文本变换、模板与片段 | Templater 6.30、QuickAdd 2.38、Outliner 1.53、Latex Suite 0.74、Natural Language Dates 0.54、Highlightr 0.76 | A（声明式模板/片段/宏）、B |
+| 外观与界面摆放 | Style Settings 2.88、Minimal Theme Settings 1.91、Iconize 2.32、Editing Toolbar 2.24、Commander 0.86 | A |
+| 导航、日历、面板视图 | Calendar 3.31、Periodic Notes 0.81、Homepage 1.47、Notebook Navigator 1.19、Day Planner 0.93 | 部分内置，其余 C |
+| 同步、Git、网络与外部进程 | Git 3.53、Remotely Save 2.41、Self-hosted LiveSync 1.15、Zotero Integration 0.63、Importer 1.96 | Git 内置；其余 D |
+| AI 助手 | Copilot 3.99、Claudian 2.84、Smart Connections 1.28、Text Generator 0.60 | 经 MCP，不做进程内插件 |
+| 格式、表格、导出、PDF | Advanced Tables 3.41、Linter 1.32、Pandoc 0.57、PDF++ 0.91 | 内置（见下） |
+| 分发与自动化 | BRAT 1.18、Advanced URI 0.71、Local REST API with MCP 0.88 | D（beta 安装）；MCP 已有 |
+
+**关键结论**：下载量前十中的 Excalidraw、Dataview、Tasks、Calendar、Kanban 以块或面板渲染为核心，其中后四者还依赖对全库 frontmatter、任务、标签和链接的查询；它们需要的是“渲染 + 元数据查询”，而不是文本命令。早期版本把块渲染放在最后一期，与这一分布不符，因此本文把它提前到 C 层。
+
+**分层路线**（全部层次将逐步开放，顺序固定；后一层不得绕过前一层的安全与一致性契约）：
+
+| 层 | 内容 | 是否执行代码 |
+| --- | --- | --- |
+| A 声明式扩展包 | 主题包与可调样式变量、文件/文件夹图标包、模板与触发词片段、工具栏/命令摆放与命令宏、用户键位（#139）、导出预设 | 否 |
+| B Wasm 插件 v1 + SDK | 宿主切片、Wasmtime、命令、文档事务与审阅、诊断、私有存储、`workspace.index.read`，Rust SDK 与 TS/JS SDK | 是，Wasm 沙箱 |
+| C 块渲染器与面板视图 | 围栏块与侧栏面板返回声明式原生视图树，由 Pica 布局与绘制 | 是，同上 |
+| D 网络/进程与市场 | 按域名网络授权、受信任本地进程适配器、公开索引、应用内浏览与安装、更新与签名 | 是，同上 |
+
+**保持内置而不做插件**：Git 同步（#141、#142）、Format Document/Linter（#100）、表格编辑（已完成，#86）、Pandoc 导出（已完成）、MCP 与本地 API（已完成）、Quick Open（已完成）、PDF 批注（ADR 0003）、每日/周期笔记与日历视图、字数统计。理由：它们要么依赖核心内部状态（CST、PDF、文件监听），要么是每个用户都需要的基础能力，做成插件只会增加安装摩擦和一致性风险。AI 代理一律经 MCP（`expected_revision`、审阅模式），不在进程内以插件运行。
 
 ## 2. 设计目标
 
@@ -29,19 +59,22 @@ Pica 需要插件系统来承载用户命令、文档处理、工作区自动化
 7. **默认安全**：capability 默认拒绝，插件启用与工作区授权分离，文件、网络、进程和 UI 能力不随代码执行自动获得。
 8. **可无头验证**：协议 DTO、权限、生命周期、事件、写入和指标逻辑保持无 GPUI，可进行单元、属性和故障注入测试。
 
-## 3. 首版非目标
+## 3. 非目标与切片边界
 
-首版不做以下能力；它们不是永久排除，而是需要单独设计和验收：
+### 3.1 长期非目标
 
 - Rust 动态库公共 ABI；
-- 内嵌带 Node 能力的 JavaScript 运行时；
+- 带 Node 能力的 JavaScript 运行时（JS 只能作为 Wasm 沙箱内的 guest，见 §16 B 层）；
 - 同时维护 WIT 与另一套独立 JSON-RPC 公共协议；
-- 任意 shell、任意文件系统、环境变量、网络或进程创建；
+- 任意 shell、任意文件系统、环境变量、网络或进程创建（网络与进程仅在 D 层经单独授权开放）；
 - 插件直接访问 GPUI Entity、`&mut Rope`、GreenNode 指针或内部 Rust 对象；
 - 插件注入第二套 Markdown parser、改变标准文法或正则预处理 Markdown；
-- 任意自定义 Island、paint 回调、插件默认快捷键；
-- 未打开文档的批量写入、跨文件事务或任意导出产物覆盖；
-- 插件市场、自动更新和远程性能遥测。
+- 插件 paint 回调、自定义 GPUI view；
+- 远程性能遥测。
+
+### 3.2 不进入第一个 Wasm 切片（B1–B2）
+
+JS/TS SDK、块渲染器与面板视图、网络与进程、插件市场与自动更新、未打开文档的批量写入、跨文件事务、任意导出产物覆盖、插件默认快捷键。它们是路线图内容而非永久排除，各自在后续层次单独设计并验收；每个切片仍不得为等待完整生态而一次性开放所有扩展点。
 
 ## 4. 核心契约
 
@@ -152,7 +185,8 @@ title_key = "command.count-selection"
 - 插件 ID 使用全局命名空间，`pica.*` 保留给内置能力；命令完整 ID 为插件 ID + 命令 ID。
 - 安装记录至少绑定插件 ID、版本、组件内容哈希和授予的 capability。
 - manifest 声明只描述贡献和所需权限，不允许包含 shell 字符串或任意可执行路径。
-- 首版只允许本地显式安装和开发模式加载，不自动下载或更新。
+- A、B 层仅支持本地显式安装和开发模式加载，不自动下载或更新；索引安装、更新与签名属于 D 层（§16.4）。
+- 无 `entry` 的包是内容包（§6.3），与插件共用身份、版本、哈希和安装管线。
 - 包解包、资源大小、路径穿越、symlink 和内容哈希必须在安装管线中校验。
 
 ### 6.2 协议协商
@@ -165,6 +199,37 @@ title_key = "command.count-selection"
 - 宿主支持的 runtime、Live UI / Headless 能力和资源限制。
 
 同一 major 内只做兼容扩展；破坏性语义变化必须提升 major。缺少 required capability 或版本不兼容时激活失败并给出结构化原因，不能静默降级成部分可用。optional capability 必须通过显式查询处理。
+
+### 6.3 声明式扩展包（A 层）
+
+不含 `entry` 和 wasm 的包称为内容包（content pack），与 Wasm 插件使用同一个 `plugin.toml`、同一套 ID、版本、哈希与安装管线，但不执行任何代码，也没有 capability 提示之外的授权需求。
+
+```text
+my-pack/
+├── plugin.toml          # 无 entry；只含 [contributes.*]
+├── themes/ icons/ templates/ snippets/ export/   # 按贡献类型的静态文件
+└── locales/
+```
+
+贡献类型（字段名以最终协议为准）：
+
+| 贡献 | 内容 | 映射到 |
+| --- | --- | --- |
+| `themes` / `style_vars` | 主题色板与可调变量（类型、范围、默认值、分组） | `ShellTheme` token，单向派生进组件主题 |
+| `icons` | 文件、文件夹、扩展名到图标资源的映射 | 文件树与标签图标解析 |
+| `templates` / `snippets` | 带变量（日期、标题、选区、光标占位、自然语言日期）的模板；触发词展开 | 经统一事务写入，`TransactionOrigin::Plugin` |
+| `toolbar` / `macros` | 命令在工具栏、菜单、命令面板的摆放；由 ActionRegistry 命令序列构成的宏 | ActionRegistry resolver，不新增分发路径 |
+| `keybindings` | 建议键位 | 仅作建议，进入用户改键与统一冲突检查（#139） |
+| `export_presets` | Pandoc 模板与参数、HTML 导出 CSS | 统一 Pandoc 导出，不替换 JSON AST 管线 |
+
+约束：
+
+- 内容包只能引用编译进产品的 ActionRegistry 动作；宏逐步解析目标并逐步校验 enabled，任一步不可用则整体中止并给出原因，不得写入半个宏。
+- 样式变量只能改写 `ShellTheme` 声明过的 token，值经范围与格式校验；不接受任意 CSS 或脚本。
+- 模板变量求值是宿主内置的纯函数集合，没有循环、没有 I/O；展开结果是一笔 `Transaction`（一步 Undo，IME 组合期冻结）。
+- 导出预设只能选择或参数化宿主已知的 Pandoc 模板与过滤选项，不得声明可执行路径。
+- 启用范围分“应用级”和“工作区级”两档，沿用 §8.1 的“全局启用与工作区授权分离”；停用后贡献立即从各 surface 消失，不留悬空引用。
+- 加载器不依赖 Wasmtime 和 GPUI，可在无头模式下测试。
 
 ## 7. 协议语义模型
 
@@ -346,28 +411,42 @@ task_result(TaskId) -> TaskResult
 
 ## 8. Capability 与安全模型
 
-### 8.1 首版能力
+### 8.1 能力清单
 
-| Capability | 允许的操作 | 明确不包含 |
-| --- | --- | --- |
-| `editor.context.read` | 当前文档、光标、选区和可见上下文 | 任意工作区文件、修改选区 |
-| `document.read` | 已授权文档的不可变快照 | 写文档、任意绝对路径 |
-| `document.write` | 请求已打开文档事务 | 自动通过审阅、直接保存 |
-| `workspace.search` | 遵守文件树规则的搜索 | 读取 ignored/hidden 文件 |
-| `diagnostics.write` | 发布本插件命名空间的诊断 | 修改内置诊断或 CST |
-| `ui.notify` | 限频、去重的宿主原生通知 | 任意窗口、任意 GPUI 回调 |
-| `storage.self` | 插件私有键值存储 | 其他插件数据、任意路径 |
+“层”列表示该能力在哪一层引入；未到该层，宿主不得提供也不得在 manifest 中接受它。
+
+| Capability | 层 | 允许的操作 | 明确不包含 |
+| --- | --- | --- | --- |
+| `editor.context.read` | B | 当前文档、光标、选区和可见上下文 | 任意工作区文件、修改选区 |
+| `document.read` | B | 已授权文档的不可变快照 | 写文档、任意绝对路径 |
+| `document.write` | B | 请求已打开文档事务 | 自动通过审阅、直接保存 |
+| `workspace.search` | B | 遵守文件树规则的搜索 | 读取 ignored/hidden 文件 |
+| `workspace.index.read` | B | 对 `pica-workspace` 既有索引做只读结构化查询：frontmatter、任务、标签、链接、标题 | 正文（需 `document.read`）、ignored/hidden 文件、写索引、自带查询语言之外的任意计算 |
+| `diagnostics.write` | B | 发布本插件命名空间的诊断 | 修改内置诊断或 CST |
+| `ui.notify` | B | 限频、去重的宿主原生通知 | 任意窗口、任意 GPUI 回调 |
+| `storage.self` | B | 插件私有键值存储 | 其他插件数据、任意路径 |
+| `render.block` | C | 为声明的围栏块 info string 返回视图树 | GPUI、paint 回调、改写 CST |
+| `render.panel` | C | 注册侧栏面板并返回视图树 | 创建窗口、第二个 EditorView |
+| `network.fetch` | D | 对已授权域名由宿主代为发起请求 | 任意 socket、未授权域名、重定向到未授权域名 |
+| `process.local` | D（后期） | 受信任本地进程适配器 | 任意 shell 字符串、继承环境变量 |
+
+内容包（A 层）不申请 capability：其全部效果只作用于已声明的宿主贡献点。
+
+`workspace.index.read` 约束：
+
+- 结果带索引 epoch 与行数上限，大结果分页；索引尚未就绪或正在重建时返回明确状态而不是部分结果。
+- 只暴露 `pica-workspace` 已有索引，不允许插件借查询触发全库重新解析；查询在后台快照上执行，不占主线程。
+- 查询语言和字段集合是开放问题（§18），首版倾向结构化过滤而不是脚本；frontmatter 值按原始 YAML 标量/序列类型返回，路径一律为工作区相对路径。
 
 规则：
 
 - 默认全部拒绝，capability 之间不因名称相似而隐式包含。
 - “全局启用插件”和“允许插件在当前工作区运行”是两个独立决定。
-- 读取事件和读取正文分别检查权限，事件元数据不能成为越权侧信道。
+- 读取事件和读取正文分别检查权限，事件元数据不能成为越权侧信道；索引查询结果同样不能成为读取未授权正文的旁路。
 - `document.write` 不等于 `auto_apply`；默认推荐 `review_required`。
 - `read_only` / `review_required` / `auto_apply` 沿用 MCP 的语义，但插件生命周期和贡献协议独立于 MCP。
 - 私有文档内容不随性能指标、日志或错误默认外发。
-- 网络若未来开放，必须按域名单独授权并由宿主执行 SSRF、大小、隐私和超时检查。
-
+- 网络只在 D 层按域名单独授权，由宿主执行 SSRF、大小、隐私和超时检查；Wasm 组件自身永远没有 socket。
 ### 8.2 Wasm 权限边界
 
 首版组件不默认获得 WASI 文件预打开、socket、进程或环境变量能力。宿主只暴露明确 Host API。Wasm 沙箱不能替代宿主在每次敏感操作上的 capability 和路径检查，因为宿主仍须防止 confused deputy、过期句柄和跨工作区访问。
@@ -524,38 +603,63 @@ Host API 另按稳定、低基数类别记录次数和耗时，例如 `snapshot_
 
 通知沿用窗口持久通知集合和详情中心，插件错误不能只靠短暂 Toast；通知必须限频、去重并带插件身份。
 
-## 12. UI 贡献边界
+## 12. UI 贡献与声明式原生视图
 
-现有封闭产品 `ActionRegistry` 继续只包含编译进产品的描述符。插件使用独立的 **Plugin Contribution Registry**，由组合 resolver 向菜单、后续命令面板和其他 surface 提供统一视图。
+现有封闭产品 `ActionRegistry` 继续只包含编译进产品的描述符。插件和内容包使用独立的 **Plugin Contribution Registry**，由组合 resolver 向菜单、命令面板、工具栏和其他 surface 提供统一视图。
 
-首版贡献只允许：
-
-- 静态命令元数据；
-- 声明式菜单放置；
-- 经过限频的原生通知。
-
-约束：
+通用约束：
 
 - 插件动作使用插件 ID + 命令 ID，统一目标解析和 revision 捕获；
 - surface 不接收 shell、任意可执行路径或插件提供的 GPUI 回调；
 - 菜单标题、图标、visible/enabled 在展示时由宿主解析，不同步执行插件；
-- 首版插件不提供默认快捷键，未来用户改键必须进入统一冲突检查；
-- 插件不能创建第二个 EditorView、直接 paint 正文或绕过组件 facade；
-- 自定义 Island、设置页、异步渲染器必须后续采用独立、版本化的声明式原生视图协议。
+- 插件默认不带快捷键，用户键位进入统一冲突检查；
+- 插件不能创建第二个 EditorView、直接 paint 正文或绕过组件 facade。
+
+按层开放的贡献：A 层为静态命令元数据、菜单/工具栏摆放、命令宏与样式/图标/模板贡献（§6.3）；B 层增加限频原生通知；C 层增加围栏块渲染器与侧栏面板，二者都通过本节的视图协议。
+
+### 12.1 声明式原生视图协议（C 层）
+
+插件返回一棵**版本化的视图树**（数据，不是代码）；Pica 自己做布局和绘制，使用 `pica-ui` 的组件与 `ShellTheme` token。
+
+- 节点集合（v1 草案）：文本（含强调/代码/链接 run）、标题、有序/无序列表、表格、复选框、按钮、链接、图片、SVG、分隔与容器（水平/垂直/可折叠）。样式只能取语义 token（如 `muted`、`danger`），不接受任意颜色、字体文件或脚本。
+- 按钮绑定的是同插件的命令 ID（带可选的固定参数），复选框绑定一个命令加目标节点标识；视图树内不含回调。
+- 链接受 URI scheme 白名单约束；图片和 SVG 经宿主的有界、SSRF 安全解码路径，SVG 不得含脚本和外部引用。
+- 视图树有节点数、深度、文本字节与资源字节上限；超限整体拒绝并显示结构化错误占位，不做部分渲染。
+- 协议版本独立于插件 API 版本，树根携带 `view_api`；宿主不认识的更高版本节点返回 `unsupported_api` 并显示降级占位，不静默忽略。
+- 结果缓存键为“插件身份 + 输入快照身份 + 参数哈希”；输入未变不重算，输入变化时旧树保留到新树就绪（避免闪烁和高度跳变，与 `HeightSumTree`/`ScrollAnchor` 协同）。
+- 视图内的交互不直接改状态：点击按钮或勾选复选框只触发带目标 `DocumentId` 与捕获时 `expected_revision` 的命令调用，文档修改走 §7.5 的同一事务路径（审阅模式同样适用）；revision 已变则失败并刷新视图。
+
+### 12.2 面板视图（C 层）
+
+面板由 manifest 声明（ID、标题 key、图标、默认位置），内容由 `render.panel` 的视图树提供；输入可以是当前文档快照、`workspace.index.read` 结果或插件私有存储。面板数据在后台计算，只有最终视图树交给主线程；面板关闭或插件禁用时取消任务并回收缓存。
+
+复杂可编辑画布（Excalidraw 级）不在 v1 视图协议内，作为 C 层最后一项另行设计，不得借用 paint 回调。
 
 ## 13. Markdown、诊断、导出与无头模式
 
-### 13.1 Markdown
+### 13.1 Markdown 与围栏块渲染器
 
-首版不做 Markdown 语法插件。插件可以消费统一 CST 派生的大纲、诊断和语义查询，但不能注入第二套 parser 或修改解析结果。
+不做 Markdown 语法插件。插件可以消费统一 CST 派生的大纲、诊断和语义查询，但不能注入第二套 parser 或修改解析结果。
 
-未来自定义块渲染必须：
+**围栏块渲染器（C 层）**：插件在 manifest 中为一个或多个 fenced-block info string（例如 `dataview`、`kanban`）注册 `render.block`。宿主在 CST 中识别到匹配的 `FencedCode` 节点后，向插件提供：块源码文本、info string 与参数、块在 Rope 中的精确 `BufferOffset` 范围、所属文档身份与 revision，以及按需授予的只读快照/索引查询。插件返回 §12.1 的视图树。
 
-- 从同一 CST 和不可变源码快照获取输入；
-- 在后台执行，有 deadline、缓存和资源上限；
+必须满足：
+
+- 输入只来自同一 CST 和不可变源码快照，不对块内容再做第二次 Markdown 解析；
+- 在后台执行，有 deadline、缓存和资源上限，超时或失败时显示原始块与错误提示，绝不阻塞滚动和输入；
 - 不接收 paint 回调或直接操作 GPUI；
-- 同时定义 Live、Source、导出、MCP 和 Headless 的一致语义或明确降级；
-- 保留原始 Rope 字节和精确 BufferOffset 映射。
+- 保留原始 Rope 字节和精确 BufferOffset 映射：光标进入块、选区、折叠与点击定位仍按源码坐标，插件视图不改变源码文本；
+- 同一 info string 有多个候选时按显式用户设置决定，冲突时不自动择一。
+
+各模式语义：
+
+| 场景 | 行为 |
+| --- | --- |
+| Live | 块未被光标占用时显示视图树，进入编辑时回到源码；渲染中显示源码并带进度提示 |
+| Source | 永远显示源码，不调用渲染器 |
+| 导出 | 默认回退为带 info string 的原始围栏块；插件可声明“静态导出”，宿主用同一视图树生成静态 Pandoc AST 子树（表格、列表、文本、图片），不得注入原始 HTML 或 LaTeX |
+| MCP | 资源和工具读取始终返回源码；不返回渲染结果，也不经 MCP 调用渲染器 |
+| Headless | 无渲染器调用；`workspace.index.read` 等不依赖 UI 的能力仍可用，涉及视图的调用返回 `host_unavailable` |
 
 ### 13.2 插件诊断
 
@@ -569,16 +673,21 @@ Host API 另按稳定、低基数类别记录次数和耗时，例如 `snapshot_
 
 ### 13.3 Live 与 Headless
 
-协议握手明确宿主是否具有 Live UI。无头宿主可以支持快照、搜索、任务和受控文档操作，但对菜单、通知、选区或窗格能力必须返回明确的 unsupported，不得静默假装成功。
+协议握手明确宿主是否具有 Live UI。无头宿主可以支持快照、搜索、索引查询、任务和受控文档操作，但对菜单、通知、选区、窗格和视图渲染能力必须返回明确的 unsupported，不得静默假装成功。
 
-插件运行时不进入 `pica-markdown`，核心协议与宿主测试不依赖 GPUI；Wasm runtime 保持可选，不能破坏 `--no-default-features` 构建边界。
+插件运行时不进入 `pica-markdown`，核心协议与宿主测试不依赖 GPUI；Wasm runtime 保持可选，不能破坏 `--no-default-features` 构建边界。内容包加载器不依赖 Wasmtime。
 
 ## 14. 建议 crate 边界
 
 ```text
 pica-plugin-api
   版本化协议 DTO、强类型 ID、manifest、capability、错误码
+  含 view 模块：视图树 DTO、节点校验与版本（C 层）
   无 GPUI、无 Wasmtime；协议坐标经 checked conversion 进入核心新类型
+
+pica-plugin-pack            （A 层）
+  内容包加载与校验：贡献解析、样式变量范围、模板变量求值、宏展开
+  不依赖 Wasmtime，无 GPUI；可无头测试
 
 pica-plugin
   生命周期、权限、调用/任务、事件队列、host bridge、预算、追踪
@@ -588,15 +697,19 @@ pica-plugin
 pica-plugin-wasm
   实现 pica-plugin 定义的 runtime adapter
   Wasmtime、组件实例、fuel/epoch、内存限制和 trap 处理
+  JS guest（QuickJS 级引擎编译为 Wasm）作为 guest 镜像由同一 runtime 承载，不新增宿主依赖
   无 GPUI，可作为可选实现
 
 pica-ui
   组合 contribution resolver、原生通知、任务和性能管理 UI
+  视图树的布局与绘制、面板与块渲染占位（只在此处接触 GPUI）
   不把 GPUI 类型泄漏进插件 API
 
 pica-cli / apps/pica-desktop
   按 Headless / Live 场景组合 host 与 runtime
 ```
+
+SDK（Rust、TS/JS）与示例插件位于公开仓库，不进入核心 workspace 依赖图，只依赖已发布的协议 crate/WIT。核心闭源不影响协议文档、WIT 与 `pica-plugin-api` 的公开发布方式，具体发布形态见 §18。
 
 `pica-buffer` 可以在实现时增加不依赖 `pica-plugin-api` 的 `TransactionOrigin::Plugin` 数据，避免底层 crate 反向依赖插件层。正式修改 crate DAG、事务来源或宿主所有权前，必须先更新架构文档和边界检查。
 
@@ -621,47 +734,58 @@ pica-cli / apps/pica-desktop
 
 错误不得泄露未授权路径、正文、其他插件数据或内部指针。已提交操作不能因后续 UI 通知失败而假装未发生；协议必须区分提交前失败和提交后的附属服务失败。
 
-## 16. 分阶段实施
+## 16. 分阶段路线
 
-### P0：设计和一致性原型
+路线按 A→B→C→D 逐层开放。每层有独立退出标准；后一层开始前，前一层的退出标准必须已通过，且不得为赶进度放宽安全与一致性契约。每个阶段小步提交。
 
-- 完成本文评审、WIT 草案、manifest、capability 和错误模型。
-- 建立 fake runtime / fake host 协议一致性测试。
-- 明确 invocation 计时口径、事件背压和资源生命周期。
-- 建立无插件基线与故障注入性能测试框架。
+### 16.1 A 层：声明式扩展包
 
-### P1：无 Wasm 的宿主垂直切片
+内容：§6.3 的包格式与加载器、本地安装与启停（应用级/工作区级）、主题包与样式变量、图标包、模板与触发词片段、工具栏/命令摆放与宏、导出预设；用户键位由 #139 提供，内容包只贡献建议键位。
 
-- 实现 `pica-plugin-api` 和 `pica-plugin` 最小生命周期。
-- 支持当前文档上下文、O(1) 快照捕获、range/chunk 读取。
-- 支持已打开文档的 `apply_edits`、stale revision、审阅、事务来源和一步 Undo。
-- 用 fake plugin 验证权限、队列、取消、指标和资源回收。
+退出标准：
 
-### P2：Wasm 垂直切片
+- 安装管线对路径穿越、symlink、超大资源、哈希、重复 ID 和非法字段明确失败；
+- 样式变量只改写声明的 token，且 English/zh-CN × Light/Dark、520px 窄窗口有真实渲染回归；
+- 模板展开为单笔事务、一步 Undo，CJK、Emoji、CRLF 与 IME 组合期冻结有测试；
+- 宏中途不可用时整体中止，无半写入；
+- 停用后所有 surface 无悬空贡献；加载器在 `--no-default-features` 下不依赖 Wasmtime/GPUI。
 
-实现两个示例插件：
+### 16.2 B 层：Wasm 插件 v1 与 SDK
 
-1. 只读“统计当前选区”命令；
-2. 带审阅的“修改当前文档”命令。
+**B0 设计和一致性原型**：完成本文评审、WIT 草案、manifest、capability 和错误模型；建立 fake runtime / fake host 协议一致性测试；明确 invocation 计时口径、事件背压和资源生命周期；建立无插件基线与故障注入性能测试框架。
 
-验收 trap、死循环、超时、取消、内存限制、chunk 读取和指标归因，同时测量普通输入、光标和滚动。
+**B1 无 Wasm 的宿主垂直切片**：实现 `pica-plugin-api` 和 `pica-plugin` 最小生命周期；当前文档上下文、O(1) 快照捕获、range/chunk 读取；已打开文档的 `apply_edits`、stale revision、审阅、事务来源和一步 Undo；用 fake plugin 验证权限、队列、取消、指标和资源回收。
 
-### P3：事件、诊断和管理 UI
+**B2 Wasm 垂直切片与 Rust SDK**：两个示例插件——只读“统计当前选区”、带审阅的“修改当前文档”；验收 trap、死循环、超时、取消、内存限制、chunk 读取和指标归因，同时测量普通输入、光标和滚动。
 
-- 有界事件、合并、溢出重同步和事件熔断；
-- 插件诊断命名空间与 QuickFix；
-- 性能面板、任务管理、通知和插件私有存储；
-- 插件启用与工作区授权界面。
+**B3 索引查询、事件、诊断和管理 UI**：`workspace.index.read`；有界事件、合并、溢出重同步和事件熔断；插件诊断命名空间与 QuickFix；性能面板、任务管理、通知和私有存储；启用与工作区授权界面。
 
-### P4：按实测扩展
+**B4 TS/JS SDK**：JS guest 运行在同一 Wasm 沙箱内（QuickJS 级引擎编译为 Wasm 的方向，推荐但未冻结，见 §18）；提供类型声明、打包工具与示例。
 
-- 大事务 Prepare / Commit；
-- 受信任本地进程适配器；
-- 声明式 Island 和设置贡献；
-- 自定义异步渲染器；
-- JS/TS 等 guest SDK 工具链。
+退出标准：同一语义测试在 fake 与 Wasm runtime 上通过；故障注入下输入/IME/光标/滚动不突破既有预算；Rust 与 JS 示例插件通过相同验收；索引查询遵守 ignored/hidden 与授权规则，结果带 epoch 与上限。
 
-每个阶段必须小步提交，不得为等待完整插件生态而一次性开放所有扩展点。
+### 16.3 C 层：块渲染器与面板视图
+
+内容：§12.1 视图协议与校验、围栏块渲染器（§13.1）、侧栏面板（§12.2）、视图交互回写（勾选、按钮 → 带 revision 的事务）；之后评估 Excalidraw 级可编辑画布（单独设计，不在 v1）。
+
+退出标准：
+
+- 视图树超限/非法/高版本均有结构化降级占位；
+- 块渲染超时或失败不阻塞滚动与输入，源码坐标与 BufferOffset 映射对 CJK、Emoji、CRLF 精确；
+- Live/Source/导出/MCP/Headless 语义有测试，MCP 与导出不调用 UI 渲染器；
+- 交互回写在 revision 过期、多 Pane、审阅模式下行为正确；
+- 样例插件（如“任务汇总”“看板”）仅用公开 API 实现，且用 `workspace.index.read` 完成查询。
+
+### 16.4 D 层：网络/进程与插件市场
+
+内容：按域名网络授权与宿主代理请求；受信任本地进程适配器（后期）；公开索引、GitHub Releases 安装、安装时权限提示、beta/dev 安装（类 BRAT）、更新检查、哈希固定与签名；应用内插件浏览。
+
+退出标准：
+
+- 网络请求经宿主执行 SSRF、大小、重定向、隐私和超时检查，未授权域名被拒；
+- 安装的内容哈希与索引一致，被篡改或降级的包拒绝安装，更新后权限扩大需重新确认；
+- beta 安装有明确风险标识，可随时回退；
+- 受信任进程适配器先有 OS 沙箱与信任提示的专门设计再开放。
 
 ## 17. 验证与验收矩阵
 
@@ -713,6 +837,15 @@ pica-cli / apps/pica-desktop
 - 开启/关闭详细统计均有固定基准，记录观测开销。
 - 不通过放宽超时、隐藏失败、减少故障场景或缩小统计口径制造“流畅”。
 
+### 17.6 内容包与视图渲染
+
+- 内容包：非法字段、越界样式值、未知 ActionRegistry 动作、宏中途不可用、重复 ID 和停用后悬空引用均有测试；加载器无头运行。
+- 模板与片段：触发词展开、变量、选区与光标占位在 CJK、Emoji、组合字符和 CRLF 下正确，IME 组合期不展开。
+- 视图树：节点数/深度/字节超限、未知节点、高版本、非法 URI scheme 和含脚本 SVG 均被拒绝并降级。
+- 块渲染：慢/失败/超时渲染不阻塞滚动与输入；源码 BufferOffset 映射精确；Source、导出、MCP、Headless 不调用渲染器；同一输入快照命中缓存。
+- 交互回写：revision 过期、多 Pane、审阅模式下勾选/按钮只产生带 `expected_revision` 的事务，失败时视图刷新而不是盲写。
+- 索引查询：ignored/hidden、未授权文档、索引重建中状态、分页上限和 epoch 均有测试，且不能借查询读取未授权正文。
+
 ## 18. 待原型验证的细节
 
 以下事项不阻碍本文评审，但在公共 API 冻结前必须有实测或专门决策：
@@ -724,7 +857,12 @@ pica-cli / apps/pica-desktop
 - runtime 进程内与 helper process 的最终部署形态；
 - 大事务 Prepare / Commit 的具体核心 API；
 - 指标保留窗口、直方图分桶和详细 trace 默认开关；
-- guest Rust SDK 与未来 JS/TS 工具链；
-- 本地进程适配器的 OS 沙箱和信任提示。
+- Rust SDK 的发布形态，与 TS/JS 工具链（打包、类型声明、调试）；
+- JS 引擎选择（QuickJS 类或其他）、冷启动耗时、产物体积、内存上限与实例复用策略；本文只记录“Wasm 内 JS 引擎”为推荐方向，不是冻结选择；
+- 视图协议的版本化与兼容窗口：节点增删、降级占位规则，以及与插件 API 版本的关系；
+- `workspace.index.read` 的查询语言（结构化过滤 vs 受限表达式）、字段集合、分页与 epoch 语义；
+- 插件索引与签名的信任模型：谁持有索引仓库、作者身份如何验证、撤销与降级策略、beta 安装的风险边界；
+- 本地进程适配器的 OS 沙箱和信任提示；
+- SDK、WIT 与协议文档的公开发布形态（仓库、许可证、版本节奏）。
 
 这些细节必须通过文档更新、基准和回归测试冻结，不能由某个 runtime 的偶然行为隐式定义。

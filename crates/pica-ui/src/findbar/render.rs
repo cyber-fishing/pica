@@ -2,7 +2,7 @@
 
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div};
 
-use super::{FindBar, FindBarEvent, shared};
+use super::{FindBar, shared};
 use crate::components::{Icon, icon_button};
 use crate::i18n;
 use crate::theme::Theme;
@@ -12,9 +12,10 @@ impl Render for FindBar {
         let theme = Theme::current(cx);
         let options = self.options;
         let (total, active) = self.counts(cx);
-        let status = match &self.error {
-            Some(error) => error.to_string(),
-            None => shared::match_status(total, active),
+        let status = match (&self.error, self.searching) {
+            (Some(error), _) => error.to_string(),
+            (None, true) => i18n::tr("find.searching").to_string(),
+            (None, false) => shared::match_status(total, active),
         };
         shared::frame(&theme)
             .child(
@@ -60,7 +61,7 @@ impl Render for FindBar {
                     )
                     .child(
                         icon_button("find-close", Icon::Close, i18n::tr("find.close"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FindBarEvent::Close))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             )
             .child(
