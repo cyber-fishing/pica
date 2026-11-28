@@ -37,7 +37,7 @@ pub fn run(
             let workspace = std::fs::canonicalize(&args.workspace)
                 .map_err(|source| CliError::io("resolving the Live MCP workspace", source))?;
             match pica_ipc::IpcClient::connect_workspace(&endpoint, workspace) {
-                Ok(client) => {
+                Ok(mut client) => {
                     client.use_long_request_timeout()?;
                     return serve_live(client, input, output);
                 }
@@ -233,7 +233,7 @@ mod tests {
                     .expect("response");
             }
         });
-        let client = pica_ipc::IpcClient::connect_workspace(
+        let mut client = pica_ipc::IpcClient::connect_workspace(
             &endpoint,
             dir.path()
                 .join("workspace")

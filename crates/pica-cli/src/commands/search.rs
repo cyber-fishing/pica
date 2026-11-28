@@ -35,7 +35,8 @@ struct SearchOut {
     skipped: Vec<String>,
 }
 
-/// Searches the workspace and prints the hits.
+/// Searches the workspace and prints the hits. The outcome is
+/// [`Outcome::Incomplete`] when the hits were truncated or files were skipped.
 ///
 /// # Errors
 ///
@@ -82,7 +83,7 @@ pub fn run(args: &SearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
                         "{}:{}: {}",
                         escape_control(&hit.path),
                         hit.line,
-                        hit.preview
+                        escape_control(&hit.preview)
                     ),
                 )?;
             }
@@ -98,5 +99,9 @@ pub fn run(args: &SearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             }
         }
     }
-    Ok(Outcome::Success)
+    Ok(if document.truncated || !document.skipped.is_empty() {
+        Outcome::Incomplete
+    } else {
+        Outcome::Success
+    })
 }

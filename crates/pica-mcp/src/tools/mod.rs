@@ -10,6 +10,9 @@ use crate::policy;
 use crate::proposal::ProposalStore;
 use crate::server::WriteMode;
 
+/// The most text one `doc_read` page or `pica://doc/` resource returns.
+pub(crate) const MAX_READ_BYTES: usize = 1 << 20;
+
 mod doc_apply_edits;
 mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;

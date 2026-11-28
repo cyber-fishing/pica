@@ -7,7 +7,7 @@ use pica_buffer::{BufferOffset, Rope, TextSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{MAX_READ_BYTES, Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::sections::locate;
 
@@ -19,6 +19,7 @@ struct Args {
     path: String,
     line_range: Option<LineRange>,
     section_slug: Option<String>,
+    byte_offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +40,9 @@ impl Tool for DocRead {
          clamped to the document and a start past the end returns empty text. The returned \
          byte range is the slice of the document that text covers. Alternatively pass \
          section_slug (from doc_outline) to read one heading section; it cannot be combined \
-         with line_range, and an unknown slug fails with SECTION_NOT_FOUND."
+         with line_range, and an unknown slug fails with SECTION_NOT_FOUND. A response carries at \
+         most 1 MiB of text: when `truncated` is true, call again with byte_offset set to \
+         `next_offset` (same line_range or section_slug) to continue."
     }
 
     fn input_schema(&self) -> Value {
@@ -56,6 +59,11 @@ impl Tool for DocRead {
                     "additionalProperties": false,
                 },
                 "section_slug": { "type": "string", "description": "A slug from doc_outline." },
+                "byte_offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Resume a truncated read here (the previous next_offset).",
+                },
             }),
             &["path"],
         )
@@ -92,14 +100,48 @@ impl Tool for DocRead {
             (None, None) => BufferOffset::ZERO..text.end(),
             (None, Some(lines)) => line_bytes(text, lines),
         };
+        let (range, truncated) = page(text, range, args.byte_offset)?;
         Ok(json!({
             "path": opened.path.as_str(),
             "revision": opened.revision.get(),
             "text": text.slice(range.clone()),
             "range": { "start": range.start.get(), "end": range.end.get() },
             "total_lines": text.line_count(),
+            "truncated": truncated,
+            "next_offset": truncated.then(|| range.end.get()),
         }))
     }
+}
+
+/// The page of `range` to return: it starts at `offset` when given and holds at
+/// most [`MAX_READ_BYTES`], ending on a character boundary. The flag says
+/// whether more of `range` follows.
+fn page(
+    text: &Rope,
+    range: Range<BufferOffset>,
+    offset: Option<usize>,
+) -> Result<(Range<BufferOffset>, bool), ToolFailure> {
+    let start = match offset {
+        None => range.start,
+        Some(offset) => {
+            let start = BufferOffset::new(offset);
+            if start < range.start || start > range.end || !text.is_char_boundary(start) {
+                return Err(ToolFailure::new(
+                    ErrorCode::InvalidArgument,
+                    "byte_offset is outside the requested range or inside a character",
+                ));
+            }
+            start
+        }
+    };
+    if BufferOffset::range_len(&(start..range.end)) <= MAX_READ_BYTES {
+        return Ok((start..range.end, false));
+    }
+    let mut end = start + MAX_READ_BYTES;
+    while end > start && !text.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    Ok((start..end, true))
 }
 
 /// The bytes of lines `start..=end` (1-based), terminators included, clamped

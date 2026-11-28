@@ -5,6 +5,8 @@
 //! a current-user-only directory and use `0600` permissions; no TCP listener is
 //! created. This crate must remain free of GPUI dependencies.
 
+#[cfg(unix)]
+mod deadline;
 mod framing;
 mod protocol;
 mod transport;

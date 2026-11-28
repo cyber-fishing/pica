@@ -1,7 +1,7 @@
 //! Versioned local crash drafts. Drafts are recovery input, never a second
 //! runtime source of truth, and restoring one never writes the document file.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -207,9 +207,13 @@ impl RecoveryStore {
     pub fn save(&self, draft: &RecoveryDraft) -> Result<PathBuf, RecoveryError> {
         validate(draft)?;
         prepare_private_directory(&self.root)?;
+        if draft.content.len() > self.max_draft_bytes {
+            return Err(RecoveryError::TooLarge {
+                limit: self.max_draft_bytes,
+            });
+        }
         let path = self.path_for(&draft.workspace, &draft.path);
-        let existing = self.scan()?;
-        if !path.exists() && existing.drafts.len() >= self.max_drafts {
+        if !path.exists() && self.is_full()? {
             return Err(RecoveryError::TooMany {
                 limit: self.max_drafts,
             });
@@ -225,6 +229,30 @@ impl RecoveryStore {
         Ok(path)
     }
 
+    /// Whether the store already holds `max_drafts` draft files. Only names are
+    /// listed and counting stops at the limit, so a save reads no draft bodies.
+    /// Corrupt drafts count: they are kept for diagnosis, not silently dropped.
+    fn is_full(&self) -> Result<bool, RecoveryError> {
+        let entries = std::fs::read_dir(&self.root).map_err(|source| RecoveryError::Io {
+            path: self.root.clone(),
+            source,
+        })?;
+        let mut count = 0_usize;
+        for entry in entries {
+            let entry = entry.map_err(|source| RecoveryError::Io {
+                path: self.root.clone(),
+                source,
+            })?;
+            if is_draft_file(&entry.path()) {
+                count += 1;
+                if count >= self.max_drafts {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(self.max_drafts == 0)
+    }
+
     /// Loads one exact draft by identity.
     ///
     /// # Errors
@@ -236,15 +264,7 @@ impl RecoveryStore {
         path: &WorkspacePath,
     ) -> Result<RecoveryDraft, RecoveryError> {
         let file = self.path_for(workspace, path);
-        let bytes = std::fs::read(&file).map_err(|source| RecoveryError::Io {
-            path: file.clone(),
-            source,
-        })?;
-        if bytes.len() > self.max_draft_bytes {
-            return Err(RecoveryError::TooLarge {
-                limit: self.max_draft_bytes,
-            });
-        }
+        let bytes = read_bounded(&file, self.max_draft_bytes)?;
         let draft: RecoveryDraft = serde_json::from_slice(&bytes)
             .map_err(|error| RecoveryError::Corrupt(error.to_string()))?;
         validate(&draft)?;
@@ -275,17 +295,11 @@ impl RecoveryStore {
                 source,
             })?;
             let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            if !is_draft_file(&path) {
                 continue;
             }
-            match std::fs::read(&path)
-                .map_err(|error| RecoveryError::Corrupt(error.to_string()))
+            match read_bounded(&path, self.max_draft_bytes)
                 .and_then(|bytes| {
-                    if bytes.len() > self.max_draft_bytes {
-                        return Err(RecoveryError::TooLarge {
-                            limit: self.max_draft_bytes,
-                        });
-                    }
                     serde_json::from_slice::<RecoveryDraft>(&bytes)
                         .map_err(|error| RecoveryError::Corrupt(error.to_string()))
                 })
@@ -351,10 +365,21 @@ impl RecoveryStore {
             return Err(RecoveryError::DirtyDocument);
         }
         let real = session.checked_real(&draft.path)?;
-        let bytes = std::fs::read(&real).map_err(|source| RecoveryError::Io {
+        let io = |source| RecoveryError::Io {
             path: real.clone(),
             source,
-        })?;
+        };
+        let on_disk = std::fs::metadata(&real).map_err(io)?.len();
+        if on_disk != draft.base.len {
+            return Err(RecoveryError::BaseChanged);
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&real)
+            .and_then(|file| {
+                file.take(draft.base.len.saturating_add(1))
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(io)?;
         if !draft.base.same_content(&bytes) {
             return Err(RecoveryError::BaseChanged);
         }
@@ -402,6 +427,34 @@ impl RecoveryStore {
         let second = fnv64_with(second, workspace.to_string_lossy().as_bytes());
         self.root.join(format!("{first:016x}{second:016x}.json"))
     }
+}
+
+fn is_draft_file(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()) == Some("json")
+}
+
+/// Reads a draft file of at most `limit` bytes. The size is checked from
+/// metadata first and the read itself is capped, so a huge or growing file is
+/// never loaded whole.
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, RecoveryError> {
+    let io = |source| RecoveryError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let too_large = || RecoveryError::TooLarge { limit };
+    let wide_limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    let file = std::fs::File::open(path).map_err(io)?;
+    if file.metadata().map_err(io)?.len() > wide_limit {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(wide_limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 fn validate(draft: &RecoveryDraft) -> Result<(), RecoveryError> {
@@ -481,6 +534,7 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> 
         path: path.to_path_buf(),
         source: error.error,
     })?;
+    crate::atomic::sync_directory(directory);
     Ok(())
 }
 
