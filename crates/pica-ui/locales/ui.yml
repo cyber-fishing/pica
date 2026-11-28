@@ -46,6 +46,9 @@ menu:
   insert_image:
     en: "Insert Image or Media…"
     zh-CN: "插入图片或音视频…"
+  format_document:
+    en: "Format Document"
+    zh-CN: "格式化文档"
   insert_pdf_page_link:
     en: "Insert Link to Current PDF Page"
     zh-CN: "插入当前 PDF 页链接"

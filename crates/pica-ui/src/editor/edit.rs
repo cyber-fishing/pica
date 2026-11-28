@@ -196,6 +196,11 @@ impl EditorView {
         );
     }
 
+    /// Format Document: one transaction, so one Undo step.
+    pub(crate) fn format_document(&mut self, cx: &mut Context<Self>) {
+        self.run(&pica_editor::format::format_document, cx);
+    }
+
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
         self.history_step(true, cx);
     }

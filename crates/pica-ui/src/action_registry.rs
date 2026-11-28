@@ -11,7 +11,7 @@ use pica_buffer::Revision;
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use crate::components::Icon;
-use crate::editor::InsertImage;
+use crate::editor::{FormatDocument, InsertImage};
 use crate::export::Unavailable;
 use crate::i18n;
 use crate::keybindings::{Chord, KeybindingsManager, Resolution};
@@ -23,6 +23,8 @@ use crate::keymap::{
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
 /// Stable identifier of the media-import command.
 pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
+/// Stable identifier of the Format Document command.
+pub const FORMAT_DOCUMENT_ID: &str = "editor.format_document";
 /// Stable identifier of the settings command.
 pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
 /// Stable identifier of the Live/Source projection command.
@@ -588,6 +590,14 @@ fn insert_media_binding(chord: &'static str, context: Option<&'static str>) -> K
     KeyBinding::new(chord, InsertImage, context)
 }
 
+fn format_document_action() -> Box<dyn Action> {
+    Box::new(FormatDocument)
+}
+
+fn format_document_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
+    KeyBinding::new(chord, FormatDocument, context)
+}
+
 fn open_settings_action() -> Box<dyn Action> {
     Box::new(OpenSettings)
 }
@@ -665,6 +675,26 @@ const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     binding: Some(insert_media_binding),
 };
 
+const FORMAT_DOCUMENT: ActionDescriptor = ActionDescriptor {
+    id: FORMAT_DOCUMENT_ID,
+    title_key: "menu.format_document",
+    accessibility_key: "menu.format_document",
+    icon: Icon::FileText,
+    default_binding: Some(DefaultBinding {
+        mac: "shift-alt-f",
+        other: "shift-alt-f",
+        context: Some(crate::editor::KEY_CONTEXT),
+    }),
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: format_document_action,
+    binding: Some(format_document_binding),
+};
+
 const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
     id: OPEN_SETTINGS_ID,
     title_key: "menu.settings",
@@ -725,9 +755,10 @@ const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
     binding: Some(show_command_palette_binding),
 };
 
-static ACTIONS: [ActionDescriptor; 5] = [
+static ACTIONS: [ActionDescriptor; 6] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
+    FORMAT_DOCUMENT,
     OPEN_SETTINGS,
     TOGGLE_PROJECTION,
     SHOW_COMMAND_PALETTE,
@@ -927,6 +958,7 @@ mod tests {
             [
                 EXPORT_DOCUMENT_ID,
                 INSERT_MEDIA_ID,
+                FORMAT_DOCUMENT_ID,
                 OPEN_SETTINGS_ID,
                 TOGGLE_PROJECTION_ID,
             ],
@@ -958,7 +990,7 @@ mod tests {
             "Ctrl+,"
         };
         assert_eq!(settings.shortcut().as_deref(), Some(expected));
-        for id in [INSERT_MEDIA_ID, TOGGLE_PROJECTION_ID] {
+        for id in [INSERT_MEDIA_ID, FORMAT_DOCUMENT_ID, TOGGLE_PROJECTION_ID] {
             let action = registry()
                 .resolve(id, ActionSurface::CommandPalette, &ActionTarget::Pdf)
                 .expect("markdown command");
@@ -967,6 +999,12 @@ mod tests {
                 action.unavailable_message().as_deref(),
                 Some("Open a Markdown editor to use this command.")
             );
+        }
+        let format = registry()
+            .descriptor(FORMAT_DOCUMENT_ID)
+            .expect("format document");
+        for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
+            assert_eq!(format.shortcut(platform).as_deref(), Some("Shift+Alt+F"));
         }
         assert!(!ActionTarget::Pdf.same_resource(&ActionTarget::NoDocument));
         assert!(ActionTarget::Pdf.same_resource(&ActionTarget::Pdf));

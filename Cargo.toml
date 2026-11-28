@@ -52,6 +52,7 @@ toml = "0.8"
 trash = "=5.2.9"
 unicode-properties = "0.1"
 unicode-segmentation = "1"
+unicode-width = "0.2"
 
 # Interface translations. gpui-component already links rust-i18n 4.2, and its
 # locale is process-global, so one `set_locale` switches both its strings and

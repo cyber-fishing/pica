@@ -5890,12 +5890,14 @@ dependencies = [
  "html5ever 0.27.0",
  "markup5ever_rcdom",
  "pica-buffer",
+ "pica-export",
  "pica-markdown",
  "proptest",
  "regex",
  "serde_json",
  "thiserror 2.0.21",
  "toml 0.8.23",
+ "unicode-width",
  "yaml-rust2",
 ]
 

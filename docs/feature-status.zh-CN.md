@@ -33,7 +33,7 @@
 | Mermaid 图表异步渲染 | 已实装 | #87 已关闭 |
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
 | Live 模式 fenced code block 语法高亮 | 未实装 | #98；Source 模式已有 Tree-sitter 高亮 |
-| Markdown Format Document | 未实装 | #100 |
+| Markdown Format Document | 已实装（issue 仍开放） | #100；`pica_editor::format`：基于同一棵 CST 的整文档格式化，一个事务一次 Undo，菜单「编辑 → 格式化文档」与 `Shift+Alt+F`（命令面板亦可）。首版规则：行尾空白（保留 hard break）、块间多余空行折叠为一行、ATX 标题与列表标记/任务复选框后单空格、规整管道表格的单元格与分隔行按显示宽度对齐；不重编号、不改动 quote 标记与列表缩进，代码/数学/HTML/frontmatter/行内代码/链接目标/引用定义字节不变。每个提案先在副本上重解析并比对结构指纹，不一致即丢弃（含二分回退）；幂等与 Pandoc AST 等价由属性测试覆盖。不含保存时自动格式化、范围格式化、嵌入语言格式化 |
 | 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；仅 macOS（AVFoundation）可实际播放，Windows / Linux 显示占位。F6 / Shift+F6 循环聚焦可见播放器，Space 播放/暂停，方向键调整进度/音量，M 静音，Escape 返回正文；控件通过合成无障碍节点暴露名称、角色、数值与操作，尚未做原生读屏人工验收 |
 | 内容寻址资源库、`pica://asset`、远端 Provider、协作 blob 同步、PicaPack | Proposed | `managed-assets.zh-CN.md`，没有任何代码 |
 

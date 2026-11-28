@@ -339,6 +339,8 @@ fn edit_menu() -> Menu {
             MenuItem::separator(),
             MenuItem::action(tr("menu.insert_image"), crate::editor::InsertImage),
             MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
+            MenuItem::separator(),
+            MenuItem::action(tr("menu.format_document"), crate::editor::FormatDocument),
         ],
     }
 }

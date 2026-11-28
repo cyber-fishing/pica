@@ -339,7 +339,7 @@ mod tests {
             palette
                 .read_with(visual, |palette, _| palette.listed())
                 .len(),
-            4
+            5
         );
         visual.simulate_keystrokes("escape");
         assert!(
