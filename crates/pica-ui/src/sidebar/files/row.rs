@@ -20,6 +20,17 @@ impl Render for FilesPanel {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let count = self.tree.rows().len();
+        let show_gitignored = self.tree.show_gitignored();
+        let ignore_icon = if show_gitignored {
+            Icon::EyeOff
+        } else {
+            Icon::Eye
+        };
+        let ignore_tooltip = i18n::tr(if show_gitignored {
+            "files.hide_gitignored"
+        } else {
+            "files.show_gitignored"
+        });
         let toolbar = div()
             .flex_none()
             .h(px(shell.tab_height))
@@ -31,6 +42,13 @@ impl Render for FilesPanel {
             .gap(px(shell.gap))
             .border_b_1()
             .border_color(shell.border)
+            .child(
+                icon_button("files-toggle-gitignored", ignore_icon, ignore_tooltip)
+                    .toggled(show_gitignored)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_gitignore_visibility(cx);
+                    })),
+            )
             .child(
                 icon_button(
                     "files-collapse-all",

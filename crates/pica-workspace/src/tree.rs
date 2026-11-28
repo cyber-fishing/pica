@@ -72,8 +72,9 @@ pub(crate) fn list_dir(
     config: &WorkspaceConfig,
     dir: Option<&WorkspacePath>,
     real_dir: &Path,
+    show_gitignored: bool,
 ) -> Vec<TreeEntry> {
-    let visibility = Visibility::new(root, config);
+    let visibility = Visibility::new(root, config).with_gitignored(show_gitignored);
     if !visibility.admits_chain(real_dir) {
         return Vec::new();
     }
@@ -118,8 +119,8 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
     })
 }
 
-/// Every file the tree lists, of any kind, sorted by path: the files a page
-/// may link to and have published.
+/// Every file in the default listed-document set, of any kind, sorted by
+/// path: the files a page may link to and have published.
 pub(crate) fn listed_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
     files_of_kind(root, config, |_| true, |kind| kind != EntryKind::Directory)
 }
@@ -166,10 +167,10 @@ fn files_of_kind(
     files
 }
 
-/// Whether `path` would appear in the file tree: the path and every
-/// directory above it must be admitted by the visibility rules, and an
-/// existing entry must be one the tree shows. A path that does not exist yet
-/// is judged by the rules alone, as a file below directories.
+/// Whether `path` belongs to the default listed-document set: the path and
+/// every directory above it must be admitted by the visibility rules, and an
+/// existing entry must be one directory listing shows. A path that does not
+/// exist yet is judged by the rules alone, as a file below directories.
 ///
 /// A directory entry that is a symbolic link is never descended into by the
 /// tree, so nothing below one is listed.

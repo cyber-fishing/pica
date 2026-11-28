@@ -227,6 +227,12 @@ files:
   refresh:
     en: "Refresh"
     zh-CN: "刷新"
+  show_gitignored:
+    en: "Show Git-Ignored Files (Files Tree Only)"
+    zh-CN: "显示 Git 忽略的文件（仅文件树）"
+  hide_gitignored:
+    en: "Hide Git-Ignored Files (Files Tree Only)"
+    zh-CN: "隐藏 Git 忽略的文件（仅文件树）"
   markdown_file:
     en: "Markdown file"
     zh-CN: "Markdown 文件"
