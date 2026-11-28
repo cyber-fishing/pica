@@ -15,6 +15,7 @@ use pica_ui::action_registry::{
 };
 use pica_ui::command_palette::CommandPalette;
 use pica_ui::{Theme, WorkbenchView};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const PRIMARY: &str = if cfg!(target_os = "macos") {
     "cmd"
@@ -22,12 +23,19 @@ const PRIMARY: &str = if cfg!(target_os = "macos") {
     "ctrl"
 };
 
+/// rust-i18n's locale is process-wide, so every test that depends on a locale
+/// holds this lock for its whole run; parallel tests would otherwise see each
+/// other's `set_locale` calls and match queries against the wrong titles.
+static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     _dir: tempfile::TempDir,
     view: Entity<WorkbenchView>,
+    _locale: MutexGuard<'static, ()>,
 }
 
 fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let locale = LOCALE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("a.md"), "# Alpha\n").expect("a");
     std::fs::write(dir.path().join("b.md"), "# Beta\n").expect("b");
@@ -47,7 +55,14 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     });
     visual.update(|window, _| window.activate_window());
     visual.run_until_parked();
-    (Fixture { _dir: dir, view }, visual)
+    (
+        Fixture {
+            _dir: dir,
+            view,
+            _locale: locale,
+        },
+        visual,
+    )
 }
 
 fn open_file(fx: &Fixture, cx: &mut VisualTestContext, name: &str) {
