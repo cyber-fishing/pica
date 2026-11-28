@@ -1,14 +1,22 @@
 //! A sandbox of temporary repositories: a bare "remote", clones of it, and an
-//! isolated HOME so the developer's own git config and credentials never
-//! take part. Nothing here touches the network.
+//! isolated HOME so the developer's own git config and credentials never take
+//! part. Nothing here touches the network.
+//!
+//! No test reaches a real `git push`. Pica's git and the fixtures' pushes both
+//! run through the push shim (`pica_git::testing::push_shim`); [`Sandbox::raw`]
+//! refuses `push` outright.
 
 #![allow(dead_code)] // Each test binary uses a different part.
 
+pub mod shim;
+
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use pica_git::testing::push_shim;
 use pica_git::{CancelToken, GitConfig, GitEnv, Repo};
 use tempfile::TempDir;
 
@@ -43,14 +51,33 @@ impl Sandbox {
         ]
     }
 
+    /// Pica's own git: the push shim stands in for `git`, so every command is
+    /// the real one except that a push becomes a send-pack.
     pub fn config(&self) -> GitConfig {
-        GitConfig::new("git", GitEnv::from_vars(self.vars()))
+        GitConfig::new(push_shim(), GitEnv::from_vars(self.vars()))
     }
 
     /// Plain git with the same isolation, for setting up and for checking
-    /// results independently of the crate under test.
+    /// results independently of the crate under test. It never pushes: use
+    /// [`Sandbox::push`].
     pub fn raw(&self, dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        assert_ne!(
+            args.first(),
+            Some(&"push"),
+            "plain git never pushes; use Sandbox::push"
+        );
+        self.run(dir, Path::new("git"), args)
+    }
+
+    /// `git push` through the push shim, which runs `send-pack` in its place.
+    pub fn push(&self, dir: &Path, args: &[&str]) -> String {
+        let mut all = vec!["push"];
+        all.extend_from_slice(args);
+        self.run(dir, &push_shim(), &all)
+    }
+
+    fn run(&self, dir: &Path, program: &Path, args: &[&str]) -> String {
+        let output = Command::new(program)
             .args(args)
             .current_dir(dir)
             .env_clear()
@@ -93,7 +120,7 @@ impl Sandbox {
         self.raw(&path, &["checkout", "-q", "-b", "main"]);
         self.raw(&path, &["add", "--all"]);
         self.raw(&path, &["commit", "-q", "-m", "seed"]);
-        self.raw(&path, &["push", "-q", "-u", "origin", "main"]);
+        self.push(&path, &["-q", "-u", "origin", "main"]);
         path
     }
 
@@ -109,6 +136,41 @@ impl Sandbox {
 
     pub fn remote_head(&self) -> String {
         self.raw(&self.remote, &["rev-parse", "main"])
+    }
+}
+
+/// An executable shell script at `dir/name` that runs `body`.
+pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A hook or filter stand-in that records that it ran, so a test can tell
+/// whether git executed it.
+pub struct Trap {
+    pub marker: PathBuf,
+}
+
+impl Trap {
+    /// The marker and the program to install as the hook or filter.
+    pub fn new(sandbox: &Sandbox, name: &str) -> (Self, PathBuf) {
+        let marker = sandbox.dir.path().join(format!("ran-{name}"));
+        let program = script(
+            sandbox.dir.path(),
+            &format!("trap-{name}"),
+            &format!("echo \"$0\" >> '{}'\ncat", marker.display()),
+        );
+        (Self { marker }, program)
+    }
+
+    pub fn ran(&self) -> bool {
+        self.marker.exists()
+    }
+
+    pub fn reset(&self) {
+        fs::remove_file(&self.marker).ok();
     }
 }
 

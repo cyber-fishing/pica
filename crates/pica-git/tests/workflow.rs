@@ -223,7 +223,7 @@ fn a_second_clone_pushes_and_the_first_fast_forwards() {
     write(&second, "readme.md", "# 起点\n远端改\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote work"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     let repo = sandbox.repo(&first);
     let cancel = never_cancelled();
@@ -246,13 +246,13 @@ fn a_subfolder_workspace_sees_and_reports_paths_relative_to_itself() {
     write(&first, "docs/一.md", "1\n");
     sandbox.raw(&first, &["add", "--all"]);
     sandbox.raw(&first, &["commit", "-q", "-m", "docs"]);
-    sandbox.raw(&first, &["push", "-q"]);
+    sandbox.push(&first, &["-q", "origin", "main"]);
     let second = sandbox.clone_remote("second");
     write(&second, "docs/一.md", "1 改\n");
     write(&second, "elsewhere.md", "x\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "more"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "docs/二 2.md", "2\n");
     write(&first, "top.md", "outside\n");
@@ -292,7 +292,7 @@ fn diverged_branches_never_merge_and_a_push_is_rejected() {
     write(&second, "r.md", "remote\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "l.md", "local\n");
     sandbox.raw(&first, &["add", "--all"]);
@@ -329,7 +329,7 @@ fn a_pull_that_would_overwrite_local_edits_is_refused_and_leaves_them() {
     let second = sandbox.clone_remote("second");
     write(&second, "readme.md", "# 远端\n");
     sandbox.raw(&second, &["commit", "-q", "-am", "remote edit"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "readme.md", "# 本地未提交的修改\n");
     let repo = sandbox.repo(&first);
@@ -488,13 +488,13 @@ fn conflicted(sandbox: &Sandbox) -> PathBuf {
     write(&first, "c.md", "base\n");
     sandbox.raw(&first, &["add", "--all"]);
     sandbox.raw(&first, &["commit", "-q", "-m", "base"]);
-    sandbox.raw(&first, &["push", "-q"]);
+    sandbox.push(&first, &["-q", "origin", "main"]);
     let second = sandbox.clone_remote("second");
     write(&second, "冲突 a.md", "remote\n");
     write(&second, "b.md", "remote\n");
     sandbox.raw(&second, &["rm", "-q", "c.md"]);
     sandbox.raw(&second, &["commit", "-q", "-am", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "冲突 a.md", "local\n");
     write(&first, "b.md", "local\n");

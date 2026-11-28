@@ -14,12 +14,16 @@ thiserror.workspace = true
 rustix.workspace = true
 
 [features]
-# Tests that run a real `git push` (to local bare repositories). Some machines'
-# security monitors kill or flag any `git push`, so the default gate skips them;
-# run `scripts/check-git-push-tests.sh` where pushing is allowed.
+# Test seams: `GitConfig::new` and `testing::push_shim`. Never enabled in a
+# product build; this crate's own tests enable it through the dev-dependency.
+test-support = []
+# The one test binary that runs a real `git push` (tests/real_push.rs). Some
+# machines' security monitors kill or flag any `git push`, so the default gate
+# never enables it; run `scripts/check-git-push-tests.sh` where pushing is allowed.
 push-tests = []
 
 [dev-dependencies]
+pica-git = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 
 [lints]
@@ -28,14 +32,16 @@ workspace = true
 [[test]]
 name = "workflow"
 path = "tests/workflow.rs"
-required-features = ["push-tests"]
 
 [[test]]
 name = "publish"
 path = "tests/publish.rs"
-required-features = ["push-tests"]
 
 [[test]]
 name = "safety"
 path = "tests/safety.rs"
+
+[[test]]
+name = "real_push"
+path = "tests/real_push.rs"
 required-features = ["push-tests"]

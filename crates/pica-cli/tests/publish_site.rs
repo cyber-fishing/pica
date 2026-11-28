@@ -123,6 +123,10 @@ fn nothing_is_pushed_without_confirmation_and_the_plan_shows_remote_branch_and_c
 }
 
 #[test]
+#[cfg_attr(
+    not(feature = "push-tests"),
+    ignore = "runs a real git push; enable the push-tests feature where pushing is allowed"
+)]
 fn a_confirmed_publish_pushes_once_and_a_repeat_has_nothing_to_do() {
     let world = World::new();
     let result = world.publish(&["--base-url", "https://example.org/notes/"], "yes\n");

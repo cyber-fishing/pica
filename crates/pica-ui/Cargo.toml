@@ -9,8 +9,10 @@ repository.workspace = true
 
 [features]
 default = ["syntax-highlighting"]
-# Tests that run a real `git push` (see pica-git's `push-tests`).
-push-tests = []
+# Test seams: `GitPanel::set_config`, which runs git through the push shim. Never
+# enabled in a product build; this crate's own tests enable it through the
+# dev-dependency.
+test-support = []
 syntax-highlighting = [
     "dep:tree-sitter-highlight",
     "dep:tree-sitter-rust",
@@ -59,6 +61,8 @@ tree-sitter-json = { workspace = true, optional = true }
 pica-media-avf.workspace = true
 
 [dev-dependencies]
+pica-ui = { path = ".", default-features = false, features = ["test-support"] }
+pica-git = { workspace = true, features = ["test-support"] }
 pica-media = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
@@ -71,7 +75,6 @@ workspace = true
 [[test]]
 name = "git_panel"
 path = "tests/git_panel.rs"
-required-features = ["push-tests"]
 
 [[test]]
 name = "rendering"

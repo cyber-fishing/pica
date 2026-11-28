@@ -9,6 +9,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pica_git::testing::push_shim;
 use pica_git::{
     CancelToken, GitConfig, GitEnv, GitError, PublishOutcome, PublishPlan, PublishRequest,
     Publisher,
@@ -180,9 +181,7 @@ fn an_incremental_publish_removes_deleted_pages_but_never_foreign_files() {
     fixture
         .sandbox
         .raw(&other, &["commit", "-q", "-m", "cname"]);
-    fixture
-        .sandbox
-        .raw(&other, &["push", "-q", "origin", "gh-pages"]);
+    fixture.sandbox.push(&other, &["-q", "origin", "gh-pages"]);
 
     fs::write(fixture.site.path().join("a.html"), "a2").unwrap();
     fs::remove_dir_all(fixture.site.path().join("gone")).unwrap();
@@ -265,9 +264,7 @@ fn a_branch_that_moved_after_the_plan_is_rejected_and_replanning_works() {
     fixture
         .sandbox
         .raw(&other, &["commit", "-q", "-m", "outside"]);
-    fixture
-        .sandbox
-        .raw(&other, &["push", "-q", "origin", "gh-pages"]);
+    fixture.sandbox.push(&other, &["-q", "origin", "gh-pages"]);
     let moved = fixture
         .sandbox
         .raw(&fixture.sandbox.remote, &["rev-parse", "gh-pages"]);
@@ -387,9 +384,7 @@ fn a_symbolic_link_in_the_branch_cannot_redirect_a_write() {
     fixture
         .sandbox
         .raw(&hostile, &["commit", "-q", "-m", "link"]);
-    fixture
-        .sandbox
-        .raw(&hostile, &["push", "-q", "origin", "main"]);
+    fixture.sandbox.push(&hostile, &["-q", "origin", "main"]);
 
     write(fixture.site.path(), "x.html", "x");
     let url = fixture.url();
@@ -421,7 +416,7 @@ fn credentials_are_refused_and_never_written_anywhere() {
     let mut vars = fixture.sandbox.vars();
     vars.push(("GITHUB_TOKEN".into(), "canary-token-123".into()));
     vars.push(("GIT_ASKPASS".into(), "/bin/false".into()));
-    let publisher = Publisher::new(GitConfig::new("git", GitEnv::from_vars(vars)));
+    let publisher = Publisher::new(GitConfig::new(push_shim(), GitEnv::from_vars(vars)));
     let remote = fixture.url();
     let plan = publisher
         .plan(&fixture.request(&remote, "gh-pages"), &never_cancelled())

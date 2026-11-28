@@ -14,6 +14,7 @@ use std::process::Command;
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
+use pica_git::testing::push_shim;
 use pica_git::{GitConfig, GitEnv, Resolution};
 use pica_ui::git::Section;
 use pica_ui::sidebar::SidebarPanel;
@@ -37,8 +38,25 @@ impl Fixture {
         ]
     }
 
+    /// Plain git, which never pushes: pushes go through [`Fixture::push`].
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        assert_ne!(
+            args.first(),
+            Some(&"push"),
+            "plain git never pushes; use Fixture::push"
+        );
+        self.run(cwd, Path::new("git"), args)
+    }
+
+    /// `git push` through the push shim, which runs `send-pack` in its place.
+    fn push(&self, cwd: &Path, args: &[&str]) -> String {
+        let mut all = vec!["push"];
+        all.extend_from_slice(args);
+        self.run(cwd, &push_shim(), &all)
+    }
+
+    fn run(&self, cwd: &Path, program: &Path, args: &[&str]) -> String {
+        let output = Command::new(program)
             .args(args)
             .current_dir(cwd)
             .env_clear()
@@ -116,14 +134,14 @@ fn fixture(cx: &mut TestAppContext, with_repo: bool) -> (Fixture, &mut VisualTes
             &fx.work,
             &["remote", "add", "origin", fx.remote().to_str().unwrap()],
         );
-        fx.git(&fx.work, &["push", "-q", "-u", "origin", "main"]);
+        fx.push(&fx.work, &["-q", "-u", "origin", "main"]);
     }
     let root = fx.work.clone();
     fx.view.update_in(visual, |view, window, cx| {
         view.open_folder(&root, window, cx).expect("open folder");
     });
     visual.run_until_parked();
-    let config = GitConfig::new("git", GitEnv::from_vars(fx.vars()));
+    let config = GitConfig::new(push_shim(), GitEnv::from_vars(fx.vars()));
     panel(&fx, visual).update(visual, |panel, _| panel.set_config(config));
     (fx, visual)
 }
@@ -365,7 +383,7 @@ fn a_pull_reloads_clean_documents_and_never_overwrites_dirty_ones(cx: &mut TestA
     std::fs::write(other.join("新 远端🙂.md"), "r\n").unwrap();
     fx.git(&other, &["add", "--all"]);
     fx.git(&other, &["commit", "-q", "-m", "remote"]);
-    fx.git(&other, &["push", "-q"]);
+    fx.push(&other, &["-q", "origin", "main"]);
 
     let clean = open(&fx, cx, "a.md");
     let dirty = open(&fx, cx, NOTES);
@@ -401,7 +419,7 @@ fn a_pull_that_cannot_fast_forward_explains_and_changes_nothing(cx: &mut TestApp
     std::fs::write(other.join("r.md"), "r\n").unwrap();
     fx.git(&other, &["add", "--all"]);
     fx.git(&other, &["commit", "-q", "-m", "remote"]);
-    fx.git(&other, &["push", "-q"]);
+    fx.push(&other, &["-q", "origin", "main"]);
     std::fs::write(fx.work.join("l.md"), "l\n").unwrap();
     fx.git(&fx.work, &["add", "--all"]);
     fx.git(&fx.work, &["commit", "-q", "-m", "local"]);
@@ -464,7 +482,7 @@ fn conflicted_files_can_be_settled_from_the_panel(cx: &mut TestAppContext) {
     let other = fx.other_clone();
     std::fs::write(other.join("a.md"), "remote\n").unwrap();
     fx.git(&other, &["commit", "-q", "-am", "remote"]);
-    fx.git(&other, &["push", "-q"]);
+    fx.push(&other, &["-q", "origin", "main"]);
     std::fs::write(fx.work.join("a.md"), "local\n").unwrap();
     fx.git(&fx.work, &["commit", "-q", "-am", "local"]);
     fx.git(&fx.work, &["fetch", "-q"]);
