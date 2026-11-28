@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use pica_buffer::Rope;
+use pica_markdown::SyntaxTree;
 use pica_media::{
     CopyError, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MediaKind, copy_hashed,
     mark_process_start, sweep_stale_staging,
@@ -39,7 +41,7 @@ use crate::runtime::ReadyRuntime;
 
 /// The directory inside the output that holds the resources.
 pub const ASSETS_DIRECTORY: &str = "assets";
-const STAGING_PREFIX: &str = ".pica-export-";
+pub(crate) const STAGING_PREFIX: &str = ".pica-export-";
 /// Length in hex digits of the content hash in a resource's name.
 const HASH_DIGITS: usize = 32;
 
@@ -87,6 +89,8 @@ pub(crate) fn safe_extension(path: &Path) -> String {
 /// Copies resources into `<stage>/assets` under their content-hash names.
 pub(crate) struct PortableStore {
     assets: PathBuf,
+    /// Written before `assets/` in every URL: `../` for a page in a folder.
+    prefix: String,
     budget: Budget,
     placed: HashMap<PathBuf, String>,
     names: HashSet<String>,
@@ -94,9 +98,10 @@ pub(crate) struct PortableStore {
 }
 
 impl PortableStore {
-    pub(crate) fn new(stage: &Path, budget: &Budget) -> Self {
+    pub(crate) fn new(stage: &Path, budget: &Budget, prefix: &str) -> Self {
         Self {
             assets: stage.join(ASSETS_DIRECTORY),
+            prefix: prefix.to_owned(),
             budget: budget.clone(),
             placed: HashMap::new(),
             names: HashSet::new(),
@@ -109,7 +114,7 @@ impl PortableStore {
         self.names.len()
     }
 
-    /// Copies `real` once and returns its relative URL, `assets/pica-<hash>.<ext>`;
+    /// Copies `real` once and returns its relative URL, `<prefix>assets/pica-<hash>.<ext>`;
     /// `None` when it exceeds the budget of its kind.
     pub(crate) fn place(
         &mut self,
@@ -184,10 +189,25 @@ impl PortableStore {
             std::fs::remove_file(&part)
                 .map_err(|error| ExportError::io("removing a duplicate resource", error))?;
         }
-        let url = format!("{ASSETS_DIRECTORY}/{name}");
+        let url = format!("{}{ASSETS_DIRECTORY}/{name}", self.prefix);
         self.placed.insert(real.to_path_buf(), url.clone());
         Ok(Some(url))
     }
+}
+
+/// What a portable preparation reads.
+pub(crate) struct PortableInput<'a> {
+    pub tree: &'a SyntaxTree,
+    pub source: &'a Rope,
+    pub format: ExportFormat,
+    pub theme: ExportTheme,
+    /// Relative targets start here.
+    pub document_dir: &'a Path,
+    /// Local targets must resolve inside this directory.
+    pub resource_root: &'a Path,
+    /// Written before `assets/` in every resource URL: `""` for a document at
+    /// the top of the output, `"../"` one folder down, and so on.
+    pub asset_prefix: &'a str,
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -195,22 +215,31 @@ pub(crate) struct PreparedPortable {
     pub document: PandocDocument,
     /// Stylesheet URLs relative to the output directory.
     pub stylesheets: Vec<PathBuf>,
+    /// Still open so a caller can place files a link names.
+    pub images: Materializer,
+}
+
+impl PreparedPortable {
     /// Local targets that could not be exported, as written.
-    pub skipped: Vec<String>,
+    pub(crate) fn skipped(&self) -> &[String] {
+        self.images.skipped()
+    }
+
     /// Distinct files in `assets/`.
-    pub assets: usize,
+    pub(crate) fn assets(&self) -> usize {
+        self.images.assets_written()
+    }
 }
 
 /// Builds the AST and copies its resources into `stage/assets`.
 pub(crate) fn prepare_portable(
-    job: &ExportJob,
+    input: &PortableInput<'_>,
     budget: &Budget,
-    resource_root: &Path,
     stage: &Path,
 ) -> Result<PreparedPortable, ExportError> {
     budget.check()?;
-    let (tree, source) = (&job.tree, &job.source);
-    let format = job.format;
+    let (tree, source) = (input.tree, input.source);
+    let format = input.format;
     if !supports_portable_directory(format) {
         return Err(ExportError::invalid_argument(
             "a portable directory is available for HTML, Markdown, LaTeX and Typst only",
@@ -244,13 +273,13 @@ pub(crate) fn prepare_portable(
         source,
         generated.path(),
         mermaid,
-        &job.theme.mermaid(),
+        &input.theme.mermaid(),
         budget,
     )?;
-    let store = PortableStore::new(stage, budget);
+    let store = PortableStore::new(stage, budget, input.asset_prefix);
     let mut images = Materializer::portable(
-        &job.document_dir,
-        resource_root,
+        input.document_dir,
+        input.resource_root,
         generated.path(),
         store,
         html,
@@ -259,14 +288,37 @@ pub(crate) fn prepare_portable(
     rewrite_images(document.as_value_mut(), &mut images)?;
     let mut stylesheets = Vec::new();
     if html {
-        stylesheets.push(place_stylesheet(&mut images, generated.path(), job.theme)?);
+        stylesheets.push(place_stylesheet(
+            &mut images,
+            generated.path(),
+            input.theme,
+        )?);
     }
     Ok(PreparedPortable {
         document,
         stylesheets,
-        skipped: images.skipped().to_vec(),
-        assets: images.assets_written(),
+        images,
     })
+}
+
+/// Puts the theme stylesheet into `stage/assets` for a page that has no
+/// resources of its own (a generated index or error page), under the same
+/// content-hash name [`prepare_portable`] gives it.
+pub(crate) fn place_theme(
+    stage: &Path,
+    budget: &Budget,
+    theme: ExportTheme,
+    asset_prefix: &str,
+) -> Result<PathBuf, ExportError> {
+    let scratch =
+        TempDir::new().map_err(|error| ExportError::io("creating the theme directory", error))?;
+    let path = scratch.path().join("pica-theme.css");
+    std::fs::write(&path, theme.css())
+        .map_err(|error| ExportError::io("writing the export theme", error))?;
+    PortableStore::new(stage, budget, asset_prefix)
+        .place(&path, None)?
+        .map(PathBuf::from)
+        .ok_or_else(|| ExportError::invalid_argument("the export theme is too large"))
 }
 
 fn place_stylesheet(
@@ -309,7 +361,19 @@ impl ExportJob {
             .tempdir_in(parent)
             .map_err(|error| ExportError::io("creating the staging directory", error))?;
         progress(ExportStage::Preparing);
-        let prepared = prepare_portable(self, budget, target.resource_root, stage.path())?;
+        let prepared = prepare_portable(
+            &PortableInput {
+                tree: &self.tree,
+                source: &self.source,
+                format: self.format,
+                theme: self.theme,
+                document_dir: &self.document_dir,
+                resource_root: target.resource_root,
+                asset_prefix: "",
+            },
+            budget,
+            stage.path(),
+        )?;
         let timeout = budget.remaining()?;
         progress(ExportStage::Converting);
         let document = stage.path().join(target.file_name);
@@ -337,8 +401,8 @@ impl ExportJob {
             revision: self.revision,
             bytes,
             portable: true,
-            assets: prepared.assets,
-            skipped: prepared.skipped,
+            assets: prepared.assets(),
+            skipped: prepared.skipped().to_vec(),
         })
     }
 }
@@ -351,7 +415,7 @@ pub(crate) struct PortableTarget<'a> {
 
 /// A staging directory this module creates next to an output: the prefix plus
 /// the six random characters `tempfile` appends.
-fn is_export_staging(name: &str) -> bool {
+pub(crate) fn is_export_staging(name: &str) -> bool {
     name.strip_prefix(STAGING_PREFIX).is_some_and(|rest| {
         rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
     })
@@ -404,7 +468,7 @@ pub fn ensure_free(output: &Path) -> Result<(), ExportError> {
 }
 
 /// Moves the finished stage to `output`, replacing only an empty directory.
-fn publish(stage: &Path, output: &Path) -> Result<(), ExportError> {
+pub(crate) fn publish(stage: &Path, output: &Path) -> Result<(), ExportError> {
     ensure_free(output)?;
     #[cfg(unix)]
     {
@@ -421,7 +485,7 @@ fn publish(stage: &Path, output: &Path) -> Result<(), ExportError> {
     })
 }
 
-fn directory_size(directory: &Path) -> Result<u64, ExportError> {
+pub(crate) fn directory_size(directory: &Path) -> Result<u64, ExportError> {
     let io = |error| ExportError::io("measuring the export", error);
     let mut total = 0;
     for entry in std::fs::read_dir(directory).map_err(io)? {

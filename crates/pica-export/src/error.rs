@@ -43,6 +43,23 @@ pub enum ExportError {
         /// The path that is in the way.
         path: std::path::PathBuf,
     },
+    /// The chosen site output folder cannot be used even though it may be
+    /// empty: it is the workspace or holds it.
+    #[error("cannot export the site to {}: {reason}", path.display())]
+    SiteOutput {
+        /// The chosen folder.
+        path: std::path::PathBuf,
+        /// Why it is refused.
+        reason: &'static str,
+    },
+    /// A strict site export found links or resources that would be broken.
+    #[error("the site has {count} broken link(s) or missing resource(s); first: {first}")]
+    SiteBroken {
+        /// How many problems there are.
+        count: usize,
+        /// The first one, as `page: target`.
+        first: String,
+    },
     /// An I/O operation failed.
     #[error("{context}: {source}")]
     Io {

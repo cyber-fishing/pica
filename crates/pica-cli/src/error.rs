@@ -17,6 +17,9 @@ pub enum CliError {
     /// The export pipeline failed.
     #[error("{}", describe_export(.0))]
     Export(ExportError),
+    /// Git failed while publishing; the message says what to do.
+    #[error("{0}")]
+    Git(#[from] pica_git::GitError),
     /// Live-Attached IPC failed; there is no implicit disk-session fallback.
     #[error("Live MCP IPC: {0}")]
     Ipc(#[from] pica_ipc::IpcError),
@@ -97,6 +100,13 @@ fn describe_export(error: &ExportError) -> String {
         ExportError::OutputExists { path } => {
             format!("{} already exists; choose a new name", path.display())
         }
+        ExportError::SiteOutput { path, reason } => {
+            format!("cannot export the site to {}: {reason}", path.display())
+        }
+        ExportError::SiteBroken { count, first } => format!(
+            "the site has {count} broken link(s) or missing resource(s) (first: {first}); \
+             run without --strict to export anyway"
+        ),
         ExportError::Io { context, source } => format!("{context}: {source}"),
         ExportError::Mermaid { index, message } => {
             format!(

@@ -28,6 +28,7 @@ mod save_flow;
 mod session_cap;
 mod session_restore;
 mod sidebar_visibility;
+mod site_export;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -504,6 +505,7 @@ impl WorkbenchView {
                 |this, _, event: &FilesEvent, window, cx| match event {
                     FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
+                    FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::Renamed { from, to } => {
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);

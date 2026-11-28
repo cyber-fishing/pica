@@ -212,6 +212,9 @@ activity:
     zh-CN: "问题"
 
 files:
+  export_site:
+    en: "Export as Website…"
+    zh-CN: "导出为网站…"
   new_file:
     en: "New File"
     zh-CN: "新建文件"
@@ -1992,3 +1995,27 @@ git:
   err_other:
     en: "Git failed: %{detail}"
     zh-CN: "Git 出错：%{detail}"
+
+# Static site export (#140): the Files context menu entry and its results.
+site_export:
+  choose_folder:
+    en: "Choose an empty folder for the website"
+    zh-CN: "选择用于存放网站的空文件夹"
+  no_workspace:
+    en: "Open a folder to export it as a website."
+    zh-CN: "请先打开一个文件夹，再导出为网站。"
+  exporting:
+    en: "Exporting the website…"
+    zh-CN: "正在导出网站…"
+  done:
+    en: "Website exported to %{path}: %{pages} pages, %{assets} assets."
+    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，%{assets} 个资源。"
+  done_with_warnings:
+    en: "Website exported to %{path}: %{pages} pages, but %{warnings} links or resources are broken. Run pica export-site to list them."
+    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，其中 %{warnings} 处链接或资源有问题。运行 pica export-site 可查看详情。"
+  failed:
+    en: "The website export failed: %{message}"
+    zh-CN: "网站导出失败：%{message}"
+  unsaved_failed:
+    en: "Save your changes before exporting the website."
+    zh-CN: "请先保存修改，再导出网站。"

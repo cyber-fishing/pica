@@ -7,7 +7,7 @@ mod blocks;
 pub(crate) mod image;
 mod inlines;
 mod meta;
-mod node;
+pub(crate) mod node;
 mod text;
 
 use std::collections::HashMap;
@@ -112,6 +112,11 @@ impl PandocDocument {
     #[must_use]
     pub fn as_value(&self) -> &Value {
         &self.value
+    }
+
+    /// A document the crate assembled itself (a generated index page).
+    pub(crate) fn from_value(value: Value) -> Self {
+        Self { value }
     }
 
     /// Mutable AST access for the crate's resource materialization pass.

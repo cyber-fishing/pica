@@ -21,6 +21,7 @@ mod pandoc;
 mod portable;
 mod process;
 mod runtime;
+mod site;
 #[cfg(all(unix, feature = "test-support"))]
 pub mod testing;
 
@@ -36,4 +37,8 @@ pub use pandoc::{
 pub use portable::{ASSETS_DIRECTORY, OutputLayout, ensure_free, supports_portable_directory};
 pub use runtime::{
     ExportRuntime, PANDOC_VERSION, ReadyRuntime, RuntimeStatus, TYPST_VERSION, ToolInfo,
+};
+pub use site::{
+    PlannedPage, SiteFile, SiteIssue, SiteIssueKind, SiteJob, SitePage, SitePlan, SiteProgress,
+    SiteReport, collect_pages,
 };

@@ -194,6 +194,9 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
         GitError::GitNotFound
         | GitError::Cancelled
         | GitError::Io(_)
+        | GitError::CredentialsInUrl
+        | GitError::InvalidPublishTarget(_)
+        | GitError::UnsafePublishPath(_)
         | GitError::UnexpectedOutput(_) => i18n::text(
             "git.err_other",
             &arg("detail", error.to_string()),

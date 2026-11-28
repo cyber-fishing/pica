@@ -5,13 +5,15 @@
 //! and diffs, stage, commit, fast-forward pull and push for the repository
 //! around a workspace folder. It never stores or asks for credentials: SSH
 //! keys and credential helpers belong to the user's system. See
-//! `docs/adr/0007-workspace-git.zh-CN.md`. This crate must never depend on
-//! `gpui`.
+//! `docs/adr/0007-workspace-git.zh-CN.md`. [`Publisher`] also publishes a built
+//! static site to a branch through a private clone (`docs/static-site-export.zh-CN.md`).
+//! This crate must never depend on `gpui`.
 
 mod cancel;
 mod diff;
 mod env;
 mod error;
+mod publish;
 mod redact;
 mod repo;
 mod run;
@@ -24,6 +26,9 @@ pub use cancel::CancelToken;
 pub use diff::{DIFF_LIMIT, DiffLine, DiffSide, DiffText};
 pub use env::GitEnv;
 pub use error::GitError;
+pub use publish::{
+    PublishOutcome, PublishPlan, PublishRequest, Published, Publisher, github_pages_url,
+};
 pub use redact::redact_credentials;
 pub use repo::Repo;
 pub use run::{GitConfig, Timeouts};

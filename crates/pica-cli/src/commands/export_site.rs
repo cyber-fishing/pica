@@ -1,0 +1,121 @@
+//! `pica export-site`: a workspace as a deployable static website.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use pica_export::{
+    BundledEnvironment, CancelToken, ExportEnvironment, ExportTheme, SiteIssue, SiteIssueKind,
+    SiteJob, collect_pages, require_ready,
+};
+use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+
+use super::Outcome;
+use crate::cli::{ExportSiteArgs, SiteBuildArgs, SiteTheme};
+use crate::error::CliError;
+use crate::output::{escape_control, write_line};
+
+/// The job a site command builds from its shared arguments.
+///
+/// # Errors
+///
+/// The workspace-open failure or a page that cannot be read.
+pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob, CliError> {
+    let session = WorkspaceSession::open(&build.workspace, WorkspaceConfig::default())?;
+    let title = build.title.clone().unwrap_or_else(|| {
+        session.root().file_name().map_or_else(
+            || "Pica".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    });
+    Ok(SiteJob {
+        root: session.root().to_path_buf(),
+        pages: collect_pages(&session)?,
+        output,
+        title,
+        theme: match build.theme {
+            SiteTheme::Light => ExportTheme::Light,
+            SiteTheme::Dark => ExportTheme::Dark,
+        },
+        base_url: build.base_url.clone(),
+        nojekyll: !build.no_nojekyll,
+        strict: build.strict,
+        timeout: Duration::from_secs(build.timeout),
+    })
+}
+
+/// Builds `job` with the bundled Pandoc.
+///
+/// # Errors
+///
+/// A runtime or export failure.
+pub(super) fn build(job: &SiteJob) -> Result<pica_export::SiteReport, CliError> {
+    let environment = BundledEnvironment::installed();
+    let status = environment.status();
+    let runtime = require_ready(&status)?;
+    Ok(job.run(&environment, runtime, &CancelToken::new(), &mut |_| {})?)
+}
+
+/// Prints one line per problem the site build found.
+///
+/// # Errors
+///
+/// An output failure.
+pub(super) fn print_issues(out: &mut dyn Write, issues: &[SiteIssue]) -> Result<(), CliError> {
+    for issue in issues {
+        let what = match issue.kind {
+            SiteIssueKind::BrokenLink => "broken link",
+            SiteIssueKind::MissingAnchor => "missing heading",
+            SiteIssueKind::SkippedResource => "resource left out",
+        };
+        write_line(
+            out,
+            &format!(
+                "warning: {}: {what}: {}",
+                escape_control(&issue.page),
+                escape_control(&issue.target)
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Exports the workspace, or only lists the files with `--dry-run`.
+///
+/// # Errors
+///
+/// The workspace-open failure, or an export, output-folder or runtime failure.
+pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
+    let job = site_job(&args.build, args.output.clone())?;
+    if args.dry_run {
+        let plan = job.plan()?;
+        for page in &plan.pages {
+            write_line(
+                out,
+                &format!(
+                    "{} -> {}",
+                    escape_control(&page.source),
+                    escape_control(&page.output)
+                ),
+            )?;
+        }
+        for file in &plan.generated {
+            write_line(out, &format!("(generated) {file}"))?;
+        }
+        return Ok(Outcome::Success);
+    }
+    let report = build(&job)?;
+    print_issues(out, &report.issues)?;
+    write_line(
+        out,
+        &format!(
+            "wrote {} page(s), {} asset(s), {} byte(s) to {} ({} warning(s))",
+            report.pages,
+            report.assets,
+            report.bytes,
+            args.output.display(),
+            report.issues.len()
+        ),
+    )?;
+    Ok(Outcome::Success)
+}

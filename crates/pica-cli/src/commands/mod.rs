@@ -4,7 +4,9 @@ use std::process::ExitCode;
 
 pub mod check;
 pub mod export;
+pub mod export_site;
 pub mod mcp;
+pub mod publish_site;
 pub mod search;
 
 /// How a command that ran to completion ended.

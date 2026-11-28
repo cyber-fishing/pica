@@ -30,6 +30,8 @@ pub enum FilesEvent {
     OpenFile(WorkspacePath),
     /// Export the exact Markdown file chosen in the context menu.
     ExportFile(WorkspacePath),
+    /// Export the whole workspace as a static website (context menu).
+    ExportSite,
     /// A file or directory was renamed; open documents inside it now go by
     /// paths under `to`.
     Renamed {
