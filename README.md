@@ -38,7 +38,7 @@ cargo run -p pica-cli -- mcp --workspace /path/to/notes --headless --mode review
 
 ## 快速开始
 
-需要 Rust 1.85 或更新版本。仓库中的 `rust-toolchain.toml` 会固定开发工具链。
+最低支持 Rust 版本（MSRV）是 1.92（见 `Cargo.toml` 的 `rust-version`）。`rust-toolchain.toml` 只指定 `stable` 通道并附带 `rustfmt` 与 `clippy`，并不固定具体编译器版本；低于 1.92 的编译器无法构建本项目。
 
 ```bash
 git clone https://github.com/shihuaidexianyu/pica.git
