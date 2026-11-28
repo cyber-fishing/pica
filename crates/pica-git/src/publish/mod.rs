@@ -13,7 +13,8 @@
 //! never deleted: the files Pica published are listed in a `.pica-published`
 //! manifest inside the branch (or inside the sub-folder, for `docs`). Remote
 //! URLs with credentials are refused; authentication is the user's SSH agent
-//! or credential helper, and nothing is stored.
+//! or credential helper, or for an HTTPS target the askpass bridge
+//! ([`HttpsAuth`]), and nothing is stored.
 
 mod pages;
 mod tree;
@@ -21,6 +22,7 @@ mod validate;
 
 use std::path::{Path, PathBuf};
 
+use crate::auth::{Direction, HttpsAuth};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::redact::redact_credentials;
@@ -29,6 +31,7 @@ use crate::run::{Call, GitConfig, Kind, Output};
 use crate::sync::push_failure;
 
 pub use pages::github_pages_url;
+pub(crate) use validate::remote_url;
 
 /// The ref the target branch is fetched into inside the private clone.
 const FETCHED: &str = "refs/pica/remote";
@@ -132,7 +135,8 @@ impl Publisher {
 
     /// Fetches the target branch into the private clone, stages the site on
     /// top of it and reports the difference. Contacts the remote (a fetch);
-    /// writes nothing to it.
+    /// writes nothing to it. `auth` answers an HTTPS target's prompts; other
+    /// targets ignore it.
     ///
     /// # Errors
     ///
@@ -145,6 +149,7 @@ impl Publisher {
         &self,
         request: &PublishRequest<'_>,
         cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
     ) -> Result<PublishPlan, GitError> {
         validate::remote_url(request.url)?;
         validate::branch(request.branch)?;
@@ -152,7 +157,7 @@ impl Publisher {
         let files = tree::site_files(request.site)?;
         let repo = self.clone_repo(request, cancel)?;
         let _writer = repo.begin_write()?;
-        let base = self.fetch(&repo, request, cancel)?;
+        let base = self.fetch(&repo, request, cancel, auth)?;
         self.reset(&repo, base.as_deref(), cancel)?;
         let root = match &subdir {
             Some(dir) => tree::contained(&repo.root, dir)?,
@@ -206,7 +211,8 @@ impl Publisher {
     /// Commits the planned tree once and pushes it. The push is plain
     /// (fast-forward only) unless the plan replaces history, which is a force
     /// push that still fails when the remote moved after the plan. A failure
-    /// leaves the local clone as it is.
+    /// leaves the local clone as it is. `auth` answers an HTTPS target's
+    /// prompts; other targets ignore it.
     ///
     /// # Errors
     ///
@@ -218,6 +224,7 @@ impl Publisher {
         &self,
         plan: &PublishPlan,
         cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
     ) -> Result<PublishOutcome, GitError> {
         validate::remote_url(&plan.url)?;
         validate::branch(&plan.branch)?;
@@ -258,6 +265,7 @@ impl Publisher {
         push.args.push(plan.url.as_str().into());
         push.args
             .push(format!("{id}:refs/heads/{}", plan.branch).into());
+        let push = repo.apply_direct_auth(push, &plan.url, Direction::Push, auth, cancel)?;
         let output = self.config.run(&push, cancel)?;
         if !output.success() {
             return Err(push_failure(&output));
@@ -355,6 +363,7 @@ impl Publisher {
         repo: &Repo,
         request: &PublishRequest<'_>,
         cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
     ) -> Result<Option<String>, GitError> {
         let mut call = repo.call(
             Kind::Network,
@@ -363,6 +372,7 @@ impl Publisher {
         call.args.push(request.url.into());
         call.args
             .push(format!("+refs/heads/{0}:{FETCHED}", request.branch).into());
+        let call = repo.apply_direct_auth(call, request.url, Direction::Fetch, auth, cancel)?;
         let output = self.config.run(&call, cancel)?;
         if !output.success() {
             if output.stderr.contains("couldn't find remote ref") {

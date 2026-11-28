@@ -54,6 +54,7 @@ for arg do
     ,--) endopts=1 ;;
     ,-q | ,--quiet) quiet=1 ;;
     ,--no-verify) ;;
+    ,--recurse-submodules=no) ;; # send-pack never recurses, so the flag is dropped
     ,-f | ,--force) force=1 ;;
     ,-u | ,--set-upstream) upstream=1 ;;
     ,--force-with-lease=*)

@@ -18,7 +18,7 @@
 - **拒绝会执行程序的仓库配置。** 每次 status/diff/写操作前读取仓库本地配置（`git config --local --list -z`，启用 worktree 配置时再读 `--worktree`），只要出现 `filter.*.clean/smudge/process`、`credential.helper`/`credential.*.helper`、`remote.*.uploadpack/receivepack/vcs`、`core.gitProxy/sshCommand/askPass/alternateRefsCommand`、`diff.*.command/textconv`、`diff.external`、`merge.*.driver`、`gpg.program`/`gpg.*.program` 或 `include.path`/`includeIf.*.path`（include 可引入以上任何一项），即返回 `UnsafeRepoConfig{key}`（只含键名，不含值）并不再操作该仓库。用户全局与系统级的 credential helper 不受影响。测试用写标记文件的脚本验证 clean 过滤器、pre-commit/commit-msg/post-commit/post-merge/pre-push hook 与仓库级 credential helper 都不会运行（并以裸 git 作对照证明它们本来会运行）。
 - **超时与取消。** 读 30 秒、本地写 60 秒、联网 120 秒；子进程独占进程组，超时或 `CancelToken::cancel` 时整组 `SIGKILL`（连同 ssh）。stdout 有上限（diff 1 MiB，截断会标记），stderr 64 KiB。
 - **同一仓库同一时刻只有一个 Git 写操作。** 进程级注册表按仓库根路径互斥，不同 `Repo` 句柄之间也互斥，冲突返回 `GitError::Busy`；读（status、diff）不受限。
-- **不保存、不询问凭据。** 认证完全交给用户的 SSH agent 与 credential helper。认证失败（`Permission denied (publickey)`、`terminal prompts disabled` 等）映射为 `GitError::AuthenticationNeeded`，UI 提示“请先在终端里用 git 登录”。所有展示给用户的 URL 与 stderr 都经 `redact_credentials` 去掉 `user:password@` 与 http(s) token。测试验证完整流程不会在 HOME、仓库或任何位置写出凭据。
+- **不保存、不询问凭据。** 认证完全交给用户的 SSH agent 与 credential helper。认证失败（`Permission denied (publickey)`、`terminal prompts disabled` 等）映射为 `GitError::AuthenticationNeeded`，UI 提示“请先在终端里用 git 登录”。所有展示给用户的 URL 与 stderr 都经 `redact_credentials` 去掉 `user:password@` 与 http(s) token。测试验证完整流程不会在 HOME、仓库或任何位置写出凭据。唯一例外是 GitHub 账号的 HTTPS 令牌（#216）：它只经 askpass 桥（`pica` 命令行的 `PICA_GIT_ASKPASS` 模式）进入单个 git 子进程的环境变量，仅保存在内存中，子进程同时清空用户的 credential helper 与 `core.askPass`，不写入仓库配置、凭据助手或任何文件。
 
 ### 语义
 

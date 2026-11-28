@@ -39,6 +39,9 @@ pub enum GitError {
     /// The repository has no remote.
     #[error("the repository has no remote")]
     NoRemote,
+    /// `init` was asked for a folder that already has a `.git` entry.
+    #[error("{} already has a Git repository", .0.display())]
+    AlreadyRepository(PathBuf),
     /// Several remotes exist and none is called `origin`.
     #[error("several remotes exist ({0:?}); set an upstream branch first")]
     AmbiguousRemote(Vec<String>),
@@ -107,6 +110,10 @@ pub enum GitError {
     /// The remote, branch or folder of a publish cannot be used.
     #[error("cannot publish to {0}")]
     InvalidPublishTarget(String),
+    /// The repository already has an `origin`, which is not replaced without an
+    /// explicit decision. The address is shown with any secret hidden.
+    #[error("the repository already has an origin: {0}")]
+    OriginExists(String),
     /// A path of the site or of the publish branch would write or delete
     /// outside the private work tree.
     #[error("refusing to publish through {0}")]

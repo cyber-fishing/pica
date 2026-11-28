@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, IntoElement, RenderOnce, SharedString, Styled as _,
-    Window, px,
+    App, ClickEvent, ElementId, FocusHandle, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Window, px,
 };
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
 use crate::theme::Theme;
 
-use super::{Icon, Menu};
+use super::{Icon, Menu, avatar};
 
 /// What a button does, which decides how loudly it is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +58,7 @@ pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     icon: Option<Icon>,
+    avatar: Option<SharedString>,
     kind: ButtonKind,
     size: ControlSize,
     icon_role: Option<IconButtonRole>,
@@ -81,6 +82,7 @@ impl Button {
             id: id.into(),
             label: None,
             icon: None,
+            avatar: None,
             kind: ButtonKind::default(),
             size: ControlSize::default(),
             icon_role: None,
@@ -134,6 +136,14 @@ impl Button {
     #[must_use]
     pub fn ghost(self) -> Self {
         self.kind(ButtonKind::Ghost)
+    }
+
+    /// Draws `initials` in an accent circle in place of the icon, such as the
+    /// signed-in account's initials. The hit target is unchanged.
+    #[must_use]
+    pub fn avatar(mut self, initials: impl Into<SharedString>) -> Self {
+        self.avatar = Some(initials.into());
+        self
     }
 
     /// Sets the height.
@@ -294,7 +304,9 @@ impl RenderOnce for Button {
         } else if self.size == ControlSize::Small {
             button = button.small();
         }
-        if let Some(icon) = self.icon {
+        if let Some(initials) = self.avatar {
+            button = button.child(avatar::initials_circle(&shell, initials));
+        } else if let Some(icon) = self.icon {
             button = button.icon(icon.component());
         }
         if let Some(label) = self.label {

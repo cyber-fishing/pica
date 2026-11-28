@@ -238,10 +238,14 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
         });
     }
     let site_files = files.clone();
+    let publish_files = files.clone();
     menu = menu
         .separator()
         .item(i18n::tr("files.export_site"), move |_, cx| {
             site_files.update(cx, |_, cx| cx.emit(FilesEvent::ExportSite));
+        })
+        .item(i18n::tr("github.publish_docs"), move |_, cx| {
+            publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
         });
     if let Some(entry) = target.and_then(|target| target.entry) {
         if entry.is_markdown() {

@@ -13,6 +13,7 @@ use pica_workspace::{DocumentId, WorkspacePath};
 use crate::components::Icon;
 use crate::editor::{FormatDocument, InsertImage};
 use crate::export::Unavailable;
+use crate::github::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 use crate::i18n;
 use crate::keybindings::{Chord, KeybindingsManager, Resolution};
 use crate::keymap::{
@@ -31,6 +32,14 @@ pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
 pub const TOGGLE_PROJECTION_ID: &str = "editor.toggle_projection";
 /// Stable identifier of the command palette itself.
 pub const SHOW_COMMAND_PALETTE_ID: &str = "workbench.show_command_palette";
+/// Stable identifier of the GitHub sign-in command.
+pub const GITHUB_SIGN_IN_ID: &str = "github.sign_in";
+/// Stable identifier of the GitHub sign-out command.
+pub const GITHUB_SIGN_OUT_ID: &str = "github.sign_out";
+/// Stable identifier of the command that creates a GitHub repository for the workspace.
+pub const GITHUB_CREATE_REPOSITORY_ID: &str = "github.create_repository";
+/// Stable identifier of the command that publishes the workspace as a GitHub docs site.
+pub const SITE_PUBLISH_GITHUB_DOCS_ID: &str = "site.publish_github_docs";
 
 type ActionFactory = fn() -> Box<dyn Action>;
 type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
@@ -755,13 +764,97 @@ const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
     binding: Some(show_command_palette_binding),
 };
 
-static ACTIONS: [ActionDescriptor; 6] = [
+fn github_sign_in_action() -> Box<dyn Action> {
+    Box::new(SignIn)
+}
+
+fn github_sign_out_action() -> Box<dyn Action> {
+    Box::new(SignOut)
+}
+
+fn github_create_repository_action() -> Box<dyn Action> {
+    Box::new(CreateRepository)
+}
+
+fn publish_github_docs_action() -> Box<dyn Action> {
+    Box::new(PublishDocsSite)
+}
+
+const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
+    id: GITHUB_SIGN_IN_ID,
+    title_key: "github.sign_in",
+    accessibility_key: "github.sign_in",
+    icon: Icon::GitHub,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: github_sign_in_action,
+    binding: None,
+};
+
+const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
+    id: GITHUB_SIGN_OUT_ID,
+    title_key: "github.sign_out",
+    accessibility_key: "github.sign_out",
+    icon: Icon::SignOut,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: github_sign_out_action,
+    binding: None,
+};
+
+const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
+    id: GITHUB_CREATE_REPOSITORY_ID,
+    title_key: "github.create_repository",
+    accessibility_key: "github.create_repository",
+    icon: Icon::GitBranch,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: github_create_repository_action,
+    binding: None,
+};
+
+const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
+    id: SITE_PUBLISH_GITHUB_DOCS_ID,
+    title_key: "github.publish_docs",
+    accessibility_key: "github.publish_docs",
+    icon: Icon::Export,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: publish_github_docs_action,
+    binding: None,
+};
+
+static ACTIONS: [ActionDescriptor; 10] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
     OPEN_SETTINGS,
     TOGGLE_PROJECTION,
     SHOW_COMMAND_PALETTE,
+    GITHUB_SIGN_IN,
+    GITHUB_SIGN_OUT,
+    GITHUB_CREATE_REPOSITORY,
+    SITE_PUBLISH_GITHUB_DOCS,
 ];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 

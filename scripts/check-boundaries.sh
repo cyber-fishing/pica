@@ -30,7 +30,7 @@ if ! deps pica-ui | grep --quiet --extended-regexp "${gpui_crates}"; then
   status=1
 fi
 
-core_crates=(pica-buffer pica-markdown pica-editor pica-workspace pica-export pica-git pica-lark pica-mcp pica-ipc pica-settings pica-pdf pica-release pica-media pica-media-avf pica-cli)
+core_crates=(pica-buffer pica-markdown pica-editor pica-workspace pica-export pica-git pica-github pica-lark pica-mcp pica-ipc pica-settings pica-pdf pica-release pica-media pica-media-avf pica-cli)
 for crate in "${core_crates[@]}"; do
   if [[ ! -d "crates/${crate}" ]]; then
     echo "skip  ${crate} (not created yet)"

@@ -9,10 +9,11 @@ repository.workspace = true
 
 [features]
 default = ["syntax-highlighting"]
-# Test seams: `GitPanel::set_config`, which runs git through the push shim. Never
+# Test seams: `GitPanel::set_config` (runs git through the push shim) and the
+# GitHub fake server. Never
 # enabled in a product build; this crate's own tests enable it through the
 # dev-dependency.
-test-support = []
+test-support = ["pica-github/test-support"]
 syntax-highlighting = [
     "dep:tree-sitter-highlight",
     "dep:tree-sitter-rust",
@@ -31,6 +32,7 @@ pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-export.workspace = true
 pica-git.workspace = true
+pica-github.workspace = true
 pica-ipc.workspace = true
 pica-markdown.workspace = true
 pica-mcp.workspace = true
@@ -48,6 +50,7 @@ rust-i18n.workspace = true
 sys-locale.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 resvg.workspace = true
+secrecy.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
