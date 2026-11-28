@@ -8,7 +8,7 @@
 - macOS 继续由 `scripts/package-macos.sh` 生成 DMG；CLI 位于 `Pica.app/Contents/MacOS/pica`。
 - Linux 由 `scripts/package-linux.sh` 生成 `Pica-<version>-linux-<arch>.tar.gz`：`bin/pica-desktop` 与 `bin/pica` 相邻，`share/applications/pica.desktop` 和 `share/icons/hicolor/scalable/apps/pica.svg` 供安装入口使用，导出运行时位于 `share/pica/export-runtime`。
 - Windows 由 `scripts/package-windows.ps1` 生成 `Pica-<version>-windows-<arch>.zip`：`pica-desktop.exe` 与 `pica.exe` 相邻，导出运行时位于 `export-runtime`。便携包附安装/卸载脚本，用于可选的开始菜单快捷方式和 `.md` 文件关联；不强制修改系统。
-- 每个产物生成独立 SHA-256 文件。`.github/workflows/desktop-release.yml` 在 macOS、Linux、Windows 分别构建、解包检查并上传 CI artifact，可由维护者手动触发或推送 `v*.*.*` tag 触发；它不自行创建 GitHub Release。某平台未实际运行的包必须标为未验收，不能由交叉编译推断可运行。
+- 每个产物生成独立 SHA-256 文件。`.github/workflows/desktop-release.yml` 在 macOS、Linux、Windows 分别构建、解包检查并上传 CI artifact，可由维护者手动触发、桌面相关 PR 或推送 `v*.*.*` tag 触发；它不自行创建 GitHub Release。某平台未实际运行的包必须标为未验收，不能由交叉编译推断可运行。
 
 ## 导出运行时与安装边界
 
