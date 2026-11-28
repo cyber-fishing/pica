@@ -1090,3 +1090,19 @@ fn wav() -> Vec<u8> {
     out.extend(data);
     out
 }
+
+#[gpui::test]
+fn the_footer_stays_reachable_in_a_small_window(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Missing);
+    open_note(&fx, cx);
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    open_panel(&fx, cx);
+    settle(cx);
+    let footer = cx
+        .debug_bounds("export-footer")
+        .expect("the footer is rendered");
+    assert!(
+        footer.bottom() <= px(480.0),
+        "the footer ends inside the 480px window: {footer:?}"
+    );
+}

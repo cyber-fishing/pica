@@ -1005,8 +1005,8 @@ settings:
     en: "Files"
     zh-CN: "文件"
   section_files_description:
-    en: "Auto save and the folder for pasted and imported images."
-    zh-CN: "自动保存，以及粘贴、导入图片的存放位置。"
+    en: "Auto save and the folder for pasted and imported media."
+    zh-CN: "自动保存，以及粘贴、导入媒体资源的存放位置。"
   section_export:
     en: "Export"
     zh-CN: "导出"
@@ -1103,6 +1103,9 @@ settings:
   auto_save_seconds:
     en: "%{seconds} s"
     zh-CN: "%{seconds} 秒"
+  auto_save_custom_seconds:
+    en: "Custom %{seconds} s"
+    zh-CN: "自定义 %{seconds} 秒"
   state_general:
     en: "Available now: interface language."
     zh-CN: "当前可设置：界面语言。"
@@ -1116,8 +1119,8 @@ settings:
     en: "Preferences not implemented yet. The editor itself works."
     zh-CN: "偏好设置尚未实装。编辑器本身可以正常使用。"
   state_files:
-    en: "Available now: auto save and the image folder. Not configurable yet: file ignore rules."
-    zh-CN: "当前可设置：自动保存和图片目录。尚不可设置：文件忽略规则。"
+    en: "Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."
+    zh-CN: "当前可设置：自动保存和媒体资源目录。尚不可设置：文件忽略规则。"
   state_export:
     en: "Available now: Pandoc path, validation, discovery source and immediate re-checks. Individual PDF engine path settings are not implemented yet."
     zh-CN: "当前可设置：Pandoc 路径、校验、发现来源和即时重新检测。各 PDF 引擎的独立路径设置尚未实装。"
@@ -1137,8 +1140,8 @@ settings:
     en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."
     zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 只回滚本窗口的预览。缩放快捷键会直接修改并保存正文字号。"
   scope_files:
-    en: "Applies when you press Save. The image folder is relative to the workspace root and only affects images added afterwards."
-    zh-CN: "点击保存后生效。图片目录相对于工作区根目录，只影响之后添加的图片。"
+    en: "Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."
+    zh-CN: "点击保存后生效。媒体资源目录相对于工作区根目录，只影响之后添加的媒体文件。"
   scope_export:
     en: "Save validates the selected file and re-checks every open Export panel without a restart. Detection always uses the committed setting, not this window's unsaved draft."
     zh-CN: "保存时会校验所选文件，并让所有已打开的导出面板无需重启立即重新检测。检测始终读取已保存设置，不使用本窗口尚未保存的草稿。"
@@ -1374,6 +1377,12 @@ quick_open:
   empty:
     en: "No matching files"
     zh-CN: "没有匹配的文件"
+  scanning:
+    en: "Scanning the workspace…"
+    zh-CN: "正在扫描工作区…"
+  empty_workspace:
+    en: "This workspace has no Markdown or PDF files"
+    zh-CN: "此工作区里没有 Markdown 或 PDF 文件"
 
 command_palette:
   title:
@@ -1401,6 +1410,12 @@ export:
   close:
     en: "Close the export panel"
     zh-CN: "关闭导出面板"
+  close_cancels:
+    en: "Close the panel and cancel the running export"
+    zh-CN: "关闭面板并取消正在进行的导出"
+  closing_cancels_hint:
+    en: "Closing this panel cancels the export. Switching tabs lets it finish."
+    zh-CN: "关闭此面板会取消导出；切换标签页不会影响它。"
   format:
     en: "Format"
     zh-CN: "格式"

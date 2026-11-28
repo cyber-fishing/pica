@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Window, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pica_export::{ExportStage, ExportTheme, PANDOC_INSTALL_URL, PandocStatus};
 
@@ -24,7 +24,7 @@ impl Focusable for ExportPanel {
 }
 
 impl Render for ExportPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
         let mut body = div().flex().flex_col().gap(px(shell.space_md));
         match &self.target {
@@ -42,6 +42,11 @@ impl Render for ExportPanel {
         body = body
             .child(self.pandoc_section(&shell, cx))
             .children(self.outcome_section(&shell, cx));
+        // The panel hangs below the tab bar, so "full height" would push its
+        // footer past the window's bottom edge.
+        let top = shell.tab_height + shell.space_sm;
+        let max_height =
+            (f32::from(window.viewport_size().height) - top - shell.space_sm).max(shell.row_height);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -50,10 +55,10 @@ impl Render for ExportPanel {
                 this.start_export(window, cx);
             }))
             .absolute()
-            .top(px(shell.tab_height + shell.space_sm))
+            .top(px(top))
             .right(px(shell.space_lg))
             .w(px(shell.dialog_width))
-            .max_h_full()
+            .max_h(px(max_height))
             .flex()
             .flex_col()
             .gap(px(shell.space_md))
@@ -66,7 +71,14 @@ impl Render for ExportPanel {
             .shadow(shell.elevation())
             .occlude()
             .child(self.header(&shell, cx))
-            .child(body)
+            .child(
+                div()
+                    .id("export-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(self.footer(cx))
     }
 }
@@ -101,10 +113,16 @@ impl ExportPanel {
             .as_ref()
             .map(|target| target.name())
             .unwrap_or_default();
+        let close_tooltip = if self.is_running() {
+            i18n::tr("export.close_cancels")
+        } else {
+            i18n::tr("export.close")
+        };
         div()
             .flex()
             .flex_row()
             .items_center()
+            .flex_none()
             .justify_between()
             .child(
                 div()
@@ -119,7 +137,7 @@ impl ExportPanel {
                     .child(div().truncate().child(muted(shell, name))),
             )
             .child(
-                icon_button("export-close", Icon::Close, i18n::tr("export.close"))
+                icon_button("export-close", Icon::Close, close_tooltip)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Close))),
             )
             .into_any_element()
@@ -346,19 +364,25 @@ impl ExportPanel {
                     ExportStage::Preparing => "export.progress_preparing",
                     ExportStage::Converting => "export.progress_converting",
                 };
+                let progress = line(
+                    shell.text,
+                    i18n::text(
+                        key,
+                        &[
+                            ("name".to_owned(), name.clone()),
+                            ("revision".to_owned(), revision.get().to_string()),
+                        ],
+                        "Exporting…",
+                    ),
+                );
                 Some(
-                    line(
-                        shell.text,
-                        i18n::text(
-                            key,
-                            &[
-                                ("name".to_owned(), name.clone()),
-                                ("revision".to_owned(), revision.get().to_string()),
-                            ],
-                            "Exporting…",
-                        ),
-                    )
-                    .into_any_element(),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.space_xs))
+                        .child(progress)
+                        .child(muted(shell, i18n::tr("export.closing_cancels_hint")))
+                        .into_any_element(),
                 )
             }
             Run::Succeeded(report) => {
@@ -413,8 +437,10 @@ impl ExportPanel {
                 .on_click(cx.listener(|this, _, window, cx| this.start_export(window, cx)))
         };
         div()
+            .debug_selector(|| "export-footer".to_owned())
             .flex()
             .flex_row()
+            .flex_none()
             .justify_end()
             .child(action)
             .into_any_element()
