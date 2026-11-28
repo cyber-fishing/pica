@@ -15,5 +15,8 @@ path = "src/main.rs"
 pica-settings.workspace = true
 pica-ui.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [lints]
 workspace = true

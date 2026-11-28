@@ -35,6 +35,7 @@ pica-mcp.workspace = true
 pica-workspace.workspace = true
 pica-settings.workspace = true
 pica-pdf.workspace = true
+pica-release.workspace = true
 pica-media.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true

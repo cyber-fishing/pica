@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #214，基于 `main` 的 `0120405`；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-29，PR #215，基于 `main` 的 `c53ac1a`；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -85,7 +85,7 @@
 | MCP 偏好设置 | 未实装（偏好为空） | 内置 MCP 服务器本身可用；客户端配置与状态见 #78，审批协议见 #79 |
 | Export：Pandoc 可执行路径 | 已移除 | #200；只使用随包 Pandoc / Typst，不可由用户覆盖，不读取 `PANDOC`、`PATH` 或用户目录 |
 | 侧栏宽度 / 折叠状态 | 已实装（无独立设置页） | 随拖动自动持久化 |
-| About：版本、平台、本页入口 | 已实装 | 版本与平台取自当前构建 |
+| About：版本、平台、本页入口、手动更新检查 | 已实装 | 版本与平台取自当前构建；检查仅在后台读取固定 GitHub stable release 元数据，不自动下载；本地测试覆盖离线降级与安全发布页 |
 
 ## 6. AI / MCP
 
@@ -101,7 +101,8 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
-| Linux / Windows 打包、CI 矩阵、更新检查 | 未实装 | #90；随包导出运行时（#200）在这两个平台没有安装包，其包级验收未做，清单中对应目标标为 unverified |
+| Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |
+| 用户主动更新检查与新版本提示 | 已实装（真实 GitHub 响应未验收） | #90；`pica-release` 固定 HTTPS endpoint、5 秒超时、64 KiB 上限、stable SemVer 与 URL 白名单；本地 fake transport/UI 测试通过，不自动下载或执行更新 |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
 

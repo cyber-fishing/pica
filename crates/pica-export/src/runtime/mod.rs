@@ -125,7 +125,8 @@ impl RuntimeStatus {
 }
 
 /// Where the runtime of an executable at `exe` lives, first match wins: the
-/// macOS bundle's `Resources`, then next to the executable.
+/// macOS bundle's `Resources`, the Linux `bin` + `share/pica` installation,
+/// then next to the executable for portable packages and development builds.
 fn candidates(exe: &Path) -> Vec<PathBuf> {
     let Some(dir) = exe.parent() else {
         return Vec::new();
@@ -133,6 +134,9 @@ fn candidates(exe: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     if cfg!(target_os = "macos") {
         found.push(dir.join("../Resources").join(RUNTIME_DIR));
+    }
+    if cfg!(target_os = "linux") {
+        found.push(dir.join("../share/pica").join(RUNTIME_DIR));
     }
     found.push(dir.join(RUNTIME_DIR));
     found
@@ -221,24 +225,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_runtime_is_looked_for_beside_the_executable_only() {
-        let exe = Path::new("/apps/Pica.app/Contents/MacOS/pica");
+    fn the_runtime_uses_only_fixed_installation_relative_locations() {
+        let exe = Path::new("/opt/pica/bin/pica");
         let found = candidates(exe);
         assert_eq!(
             found.last().unwrap(),
-            Path::new("/apps/Pica.app/Contents/MacOS/export-runtime")
+            Path::new("/opt/pica/bin/export-runtime")
         );
         if cfg!(target_os = "macos") {
             assert_eq!(
                 found.first().unwrap(),
-                Path::new("/apps/Pica.app/Contents/MacOS/../Resources/export-runtime")
+                Path::new("/opt/pica/bin/../Resources/export-runtime")
             );
         }
-        assert!(
-            found
-                .iter()
-                .all(|path| path.starts_with(exe.parent().unwrap()))
-        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                found.first().unwrap(),
+                Path::new("/opt/pica/bin/../share/pica/export-runtime")
+            );
+            assert_eq!(
+                found.last().unwrap(),
+                &exe.parent().unwrap().join("export-runtime")
+            );
+        } else {
+            assert!(
+                found
+                    .iter()
+                    .all(|path| path.starts_with(exe.parent().unwrap()))
+            );
+        }
     }
 
     #[test]

@@ -172,3 +172,47 @@ fn about_opens_the_status_page_through_the_url_policy(cx: &mut TestAppContext) {
     assert!(panel.update(cx, |panel, cx| panel.open_status_page(cx)));
     assert_eq!(cx.opened_url().as_deref(), Some(STATUS_PAGE_URL));
 }
+
+#[gpui::test]
+fn an_available_update_is_shown_and_only_its_release_page_opens(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.select_section(About, cx));
+    assert!(!panel.update(cx, |panel, cx| panel.open_release_page(cx)));
+    panel.update(cx, |panel, cx| {
+        panel.check_for_updates_with(cx, || {
+            pica_release::evaluate(
+                "0.1.0",
+                r#"{"tag_name":"v99.0.0","html_url":"https://github.com/shihuaidexianyu/pica/releases/tag/v99.0.0","draft":false,"prerelease":false}"#,
+            )
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(shown(cx, "settings-about", "Pica 99.0.0 is available."));
+    assert!(panel.update(cx, |panel, cx| panel.open_release_page(cx)));
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/shihuaidexianyu/pica/releases/tag/v99.0.0")
+    );
+}
+
+#[gpui::test]
+fn an_offline_update_check_is_a_nonblocking_status(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.select_section(About, cx));
+    panel.update(cx, |panel, cx| {
+        panel.check_for_updates_with(cx, || {
+            Err(pica_release::UpdateError::Transport(
+                "fake offline".to_owned(),
+            ))
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(shown(
+        cx,
+        "settings-about",
+        "Updates cannot be checked right now. Editing is unaffected; try again later."
+    ));
+    assert!(!panel.update(cx, |panel, cx| panel.open_release_page(cx)));
+}

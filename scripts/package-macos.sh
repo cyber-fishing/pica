@@ -34,10 +34,14 @@ app="dist/Pica.app"
 runtime="${app}/Contents/Resources/export-runtime"
 staging="dist/dmg"
 image="dist/Pica-${version}-${arch}.dmg"
+if [[ -e "${image}" || -e "${image}.sha256" ]]; then
+  echo "refusing to replace ${image} or its checksum" >&2
+  exit 1
+fi
 
-cargo build --release --package pica-desktop --package pica-cli
+cargo build --locked --release --package pica-desktop --package pica-cli
 
-rm -rf "${app}" "${staging}" "${image}"
+rm -rf "${app}" "${staging}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp target/release/pica-desktop "${app}/Contents/MacOS/pica-desktop"
 cp target/release/pica "${app}/Contents/MacOS/pica"
@@ -79,8 +83,9 @@ codesign --verify --deep --strict "${app}"
 mkdir -p "${staging}"
 cp -R "${app}" "${staging}/Pica.app"
 ln -s /Applications "${staging}/Applications"
-hdiutil create -volname "Pica" -srcfolder "${staging}" -ov -format ULMO "${image}" >/dev/null
+hdiutil create -volname "Pica" -srcfolder "${staging}" -format ULMO "${image}" >/dev/null
 rm -rf "${staging}"
+python3 -I scripts/release_artifact.py checksum "${image}"
 
 echo "${image} ($(du -h "${image}" | cut -f1))"
 echo "installed size: app $(du -sh "${app}" | cut -f1)," \
