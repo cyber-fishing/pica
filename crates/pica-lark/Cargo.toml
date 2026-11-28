@@ -1,0 +1,26 @@
+[package]
+name = "pica-lark"
+description = "Headless Feishu native Markdown sync: safe lark-cli adaptation, verified snapshots, three-way merge and private bases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+pica-buffer.workspace = true
+pica-editor.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pica-markdown.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
