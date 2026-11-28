@@ -190,6 +190,12 @@ impl<K> RenderQueue<K> {
         std::mem::take(&mut self.cancelled)
     }
 
+    /// Test seam: gives this queue a process gate of its own, so tasks of
+    /// views that run in parallel in one test binary never delay it.
+    pub fn isolate_gate(&mut self) {
+        self.gate = Gate::new(MAX_RUNNING_PER_PROCESS);
+    }
+
     /// Takes every waiting request without starting it (test seam).
     pub fn drain_waiting(&mut self) -> Vec<K> {
         self.waiting.drain(..).collect()

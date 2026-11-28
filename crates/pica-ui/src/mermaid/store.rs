@@ -103,6 +103,12 @@ impl Default for MermaidStore {
 }
 
 impl MermaidStore {
+    /// Test seam: see [`RenderQueue::isolate_gate`].
+    #[doc(hidden)]
+    pub fn isolate_gate_for_test(&self) {
+        self.queue.borrow_mut().isolate_gate();
+    }
+
     /// Creates an empty store.
     #[must_use]
     pub fn new() -> Self {
