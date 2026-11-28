@@ -113,6 +113,7 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("shift-f6", FocusPreviousPlayer, ctx),
         KeyBinding::new(p("cmd-b", "ctrl-b"), ToggleBold, ctx),
         KeyBinding::new(p("cmd-i", "ctrl-i"), ToggleItalic, ctx),
+        KeyBinding::new(p("cmd-shift-i", "ctrl-shift-i"), InsertImage, ctx),
         KeyBinding::new(p("cmd-e", "ctrl-e"), ToggleCode, ctx),
         KeyBinding::new(p("cmd-shift-x", "ctrl-shift-x"), ToggleStrikethrough, ctx),
         KeyBinding::new(p("cmd-alt-0", "ctrl-alt-0"), Heading0, ctx),

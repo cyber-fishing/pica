@@ -278,7 +278,9 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
     if !recent_items.is_empty() {
         recent_items.push(MenuItem::separator());
     }
-    recent_items.push(MenuItem::action(tr("menu.clear_recents"), ClearRecents));
+    recent_items.push(
+        MenuItem::action(tr("menu.clear_recents"), ClearRecents).disabled(recents.is_empty()),
+    );
     let mut items = vec![
         MenuItem::action(tr("menu.new_file"), NewFile),
         MenuItem::separator(),
@@ -381,6 +383,7 @@ fn window_menu() -> Menu {
 /// Rebuilds the menu bar from the current recent places.
 pub fn refresh_menus(cx: &mut App) {
     cx.set_menus(menus(&recents(cx)));
+    crate::components::reload_window_menus(cx);
 }
 
 /// Workbench, editor and PDF bindings for one platform, so the
@@ -522,6 +525,25 @@ mod tests {
                 expected.replace("-shift", "")
             );
         }
+    }
+
+    #[test]
+    fn insert_media_uses_shift_i_in_the_editor_without_taking_italic() {
+        for (platform, expected) in [
+            (ShortcutPlatform::Mac, "cmd-shift-i"),
+            (ShortcutPlatform::Other, "ctrl-shift-i"),
+        ] {
+            assert_eq!(chord(platform, &crate::editor::InsertImage), expected);
+            assert_eq!(
+                chord(platform, &crate::editor::ToggleItalic),
+                expected.replace("-shift", "")
+            );
+        }
+        let binding = crate::editor::bindings_for(ShortcutPlatform::Other)
+            .into_iter()
+            .find(|binding| binding.action().name() == crate::editor::InsertImage.name())
+            .expect("Insert Media binding");
+        assert!(binding.predicate().is_some());
     }
 
     #[test]

@@ -27,7 +27,7 @@ mod rendering {
         InteractiveElement as _, ParentElement as _, Pixels, Render, ScrollDelta, Styled as _,
         WindowBounds, WindowOptions, div, point, px, size,
     };
-    use gpui_kit::test::{TestSupportExt as _, TestWindowExt as _};
+    use gpui_kit::test::{TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
     use image::RgbaImage;
     use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
     use pica_ui::{
@@ -437,6 +437,15 @@ mod rendering {
             );
             for (dark, theme_name) in [(false, "light"), (true, "dark")] {
                 let language_name = if locale == "en" { "en" } else { "zh-cn" };
+                let filename = format!("window-menu-{theme_name}-{language_name}.png");
+                capture_window_menu(
+                    &mut cx,
+                    window,
+                    locale,
+                    dark,
+                    screenshot_directory.as_deref(),
+                    &filename,
+                );
                 let filename = format!("accessibility-{theme_name}-{language_name}.png");
                 capture_accessibility(
                     &mut cx,
@@ -462,7 +471,7 @@ mod rendering {
         }
 
         println!(
-            "rendering: light/dark workbench and English/zh-CN recovery/notification/accessibility/icon-target safeguards rendered"
+            "rendering: light/dark workbench, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
         );
     }
 
@@ -511,6 +520,73 @@ mod rendering {
         .expect("narrow headless workbench")
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn capture_window_menu(
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+        locale: &'static str,
+        dark: bool,
+        screenshot_directory: Option<&Path>,
+        filename: &str,
+    ) {
+        cx.update(|cx| {
+            set_locale(locale, cx);
+            if dark {
+                ThemeChoice::Dark.install(cx);
+            } else {
+                ThemeChoice::Light.install(cx);
+            }
+        });
+        render_frames(cx, window);
+        cx.update_window(window, |_, window, cx| {
+            // AppMenu's facade children retain the registered menu order.
+            window.within(1usize).click("menu", cx);
+            for _ in 0..5 {
+                window.press("down", cx);
+            }
+            window.press("right", cx);
+        })
+        .expect("open File and Open Recent with the keyboard");
+        render_frames(cx, window);
+        let (clear, muted) = cx
+            .update_window(window, |_, window, cx| {
+                let clear = pica_ui::i18n::tr("menu.clear_recents");
+                let bounds = window.find_by_label(&clear).bounds();
+                let muted =
+                    gpui::Rgba::from(gpui_kit::component::Theme::global(cx).muted_foreground);
+                (bounds, muted)
+            })
+            .expect("locate the disabled Clear Menu row");
+        let image = cx.capture_screenshot(window).expect("capture window menu");
+        assert_rendered(filename, &image, 1200, 800);
+        assert_region_has_minimum_detail(filename, &image, clear, 1200.0, 3);
+        let expected = [
+            (muted.r * 255.0).round() as u8,
+            (muted.g * 255.0).round() as u8,
+            (muted.b * 255.0).round() as u8,
+        ];
+        assert_region_has_colour(filename, &image, clear, 1200.0, expected);
+        save(screenshot_directory, filename, &image);
+        cx.update_window(window, |_, window, cx| {
+            window.press("escape", cx);
+            window.press("escape", cx);
+        })
+        .expect("close the window menu");
+        render_frames(cx, window);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn capture_window_menu(
+        _: &mut HeadlessAppContext,
+        _: AnyWindowHandle,
+        _: &'static str,
+        _: bool,
+        _: Option<&Path>,
+        _: &str,
+    ) {
+        // macOS uses the native application menu rather than an in-window bar.
+    }
+
     fn capture_icon_targets(
         cx: &mut HeadlessAppContext,
         locale: &'static str,
@@ -550,16 +626,23 @@ mod rendering {
         render_frames(cx, window);
         cx.update_window(window, |_, window, cx| {
             let mut focused = false;
-            for _ in 0..12 {
+            // Non-macOS windows include their application menus in the same
+            // keyboard order before the content controls.
+            for _ in 0..24 {
                 window.press("tab", cx);
                 focused = window.find("icon-targets-search").focused() == Some(true);
                 if focused {
                     break;
                 }
             }
+            let focused_path = window
+                .elements()
+                .into_iter()
+                .find(|element| element.focused() == Some(true))
+                .map(|element| element.path().to_vec());
             assert!(
                 focused,
-                "{locale} {dark}: keyboard focuses the search action"
+                "{locale} {dark}: keyboard focuses the search action; current focus {focused_path:?}"
             );
             window.hover("icon-targets-quick-open", cx);
         })
@@ -1293,6 +1376,26 @@ mod rendering {
             colours.len() >= minimum_colours,
             "{label}: expected at least {minimum_colours} text/control colours, found {}",
             colours.len()
+        );
+    }
+
+    fn assert_region_has_colour(
+        label: &str,
+        image: &RgbaImage,
+        bounds: Bounds<Pixels>,
+        logical_width: f32,
+        expected: [u8; 3],
+    ) {
+        let (xs, ys) = device_region_in_window(image, bounds, logical_width);
+        let found = ys
+            .flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .any(|(x, y)| {
+                let pixel = image.get_pixel(x, y);
+                (0..3).all(|channel| pixel[channel].abs_diff(expected[channel]) <= 12)
+            });
+        assert!(
+            found,
+            "{label}: no pixels near expected disabled text colour {expected:?} in {bounds:?}"
         );
     }
 

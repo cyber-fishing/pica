@@ -158,6 +158,27 @@ fn open_recent_lists_places_newest_first_with_a_clear_item(cx: &mut TestAppConte
         })
         .collect();
     assert_eq!(names, ["/notes/日记 🙂.md", "/notes/笔记 本", "Clear Menu"]);
+    assert!(!recent_menu.items.last().expect("clear item").is_disabled());
+}
+
+#[gpui::test]
+fn empty_recents_disable_the_clear_action_in_menu_data() {
+    let menus = keymap::menus(&[]);
+    let file = menus
+        .iter()
+        .find(|menu| menu.name == pica_ui::i18n::tr("menu.file"))
+        .expect("file menu");
+    let recent_menu = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Submenu(menu) if menu.name == pica_ui::i18n::tr("menu.open_recent") => {
+                Some(menu)
+            }
+            _ => None,
+        })
+        .expect("open recent submenu");
+    assert!(recent_menu.items.last().expect("clear item").is_disabled());
 }
 
 #[gpui::test]
@@ -309,6 +330,153 @@ fn the_menu_bar_has_the_standard_top_level_menus() {
         .map(|menu| menu.name.to_string())
         .collect();
     assert_eq!(names, ["Pica", "File", "Edit", "View", "Go", "Window"]);
+}
+
+#[cfg(not(target_os = "macos"))]
+mod window_menu_tests {
+    use gpui::{FocusHandle, Focusable as _, Modifiers, Role, TestAppContext, VisualTestContext};
+    use gpui_kit::test::TestQueryExt as _;
+    use pica_buffer::{BufferOffset, TextSource};
+    use pica_settings::RecentKind;
+
+    use super::{Fixture, fixture};
+
+    fn click(label: &str, cx: &mut VisualTestContext) {
+        let point = cx.update(|window, _| window.find_by_label(label).bounds().center());
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn items(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, _| {
+            window
+                .find_all_by_role(Role::MenuItem)
+                .iter()
+                .filter_map(|item| item.label().map(str::to_owned))
+                .collect()
+        })
+    }
+
+    fn item(label: &str, cx: &mut VisualTestContext) -> String {
+        items(cx)
+            .into_iter()
+            .find(|candidate| candidate == label)
+            .expect("window menu item is listed")
+    }
+
+    fn editor_focus(fx: &Fixture, cx: &mut VisualTestContext) -> FocusHandle {
+        fx.view
+            .read_with(cx, |view, cx| {
+                view.active_editor()
+                    .map(|editor| editor.read(cx).focus_handle(cx))
+            })
+            .expect("active editor")
+    }
+
+    fn active_text(fx: &Fixture, cx: &mut VisualTestContext) -> String {
+        fx.view.read_with(cx, |view, cx| {
+            let document = view.active_document().expect("active document");
+            let model = view.model().expect("workspace").read(cx);
+            let document = model.document(document).expect("document");
+            document
+                .text()
+                .slice(BufferOffset::ZERO..document.text().end())
+                .into_owned()
+        })
+    }
+
+    fn png() -> Vec<u8> {
+        let pixels = image::ImageBuffer::from_pixel(8, 6, image::Rgba([20, 80, 200, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("PNG");
+        bytes.into_inner()
+    }
+
+    #[gpui::test]
+    fn the_window_menu_exposes_export_and_the_standard_menus(cx: &mut TestAppContext) {
+        let (fx, cx) = fixture(cx);
+        let menu_buttons = cx.update(|window, _| {
+            ["Pica", "File", "Edit", "View", "Go", "Window"]
+                .map(|label| window.find_by_label(label))
+        });
+        for button in menu_buttons {
+            assert!(button.visible());
+            assert!(button.bounds().origin.y < gpui::px(34.0));
+        }
+        click("File", cx);
+        item("Open Recent", cx);
+        item("Export…", cx);
+        click("Export…", cx);
+        assert!(
+            fx.view
+                .read_with(cx, |view, _| view.export_panel().is_some())
+        );
+    }
+
+    #[gpui::test]
+    fn empty_recents_expose_the_clear_action_in_the_window_menu(cx: &mut TestAppContext) {
+        let (_fx, cx) = fixture(cx);
+        click("File", cx);
+        click("Open Recent", cx);
+        item("Clear Menu", cx);
+    }
+
+    #[gpui::test]
+    fn recents_added_after_the_window_opens_reload_its_menu(cx: &mut TestAppContext) {
+        let (fx, cx) = fixture(cx);
+        let path = fx.dir.path().join("最近 笔记.md");
+        std::fs::write(&path, "# Recent\n").expect("recent note");
+        let label = cx.update(|_, cx| {
+            pica_ui::shell::record_recent(&path, RecentKind::File, cx);
+            let recents = pica_ui::shell::recents(cx);
+            pica_ui::shell::recent_label(&recents[0].path).to_string()
+        });
+        click("File", cx);
+        click("Open Recent", cx);
+        item(&label, cx);
+        item("Clear Menu", cx);
+    }
+
+    #[gpui::test]
+    fn escape_restores_the_editor_focus_captured_by_the_menu(cx: &mut TestAppContext) {
+        let (fx, cx) = fixture(cx);
+        fx.view
+            .update_in(cx, |view, window, cx| view.new_file(window, cx));
+        cx.run_until_parked();
+        let focus = editor_focus(&fx, cx);
+        click("File", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(window.focused(cx).as_ref(), Some(&focus)));
+    }
+
+    #[gpui::test]
+    fn the_insert_media_menu_action_imports_into_the_original_editor(cx: &mut TestAppContext) {
+        let (fx, cx) = fixture(cx);
+        fx.view
+            .update_in(cx, |view, window, cx| view.new_file(window, cx));
+        cx.run_until_parked();
+        let focus = editor_focus(&fx, cx);
+        let sources = tempfile::tempdir().expect("sources");
+        let source = sources.path().join("menu picked.png");
+        std::fs::write(&source, png()).expect("source PNG");
+        click("Edit", cx);
+        item("Insert Image or Media…", cx);
+        click("Insert Image or Media…", cx);
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files);
+            assert!(!options.directories);
+            assert!(options.multiple);
+            Some(vec![source])
+        });
+        cx.run_until_parked();
+        let inserted = active_text(&fx, cx);
+        assert!(inserted.starts_with("![](assets/pica-"), "{inserted}");
+        assert!(inserted.ends_with(".png)"), "{inserted}");
+        cx.update(|window, cx| assert_eq!(window.focused(cx).as_ref(), Some(&focus)));
+    }
 }
 
 #[allow(
