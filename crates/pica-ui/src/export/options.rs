@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pica_export::{ExportFormat, ExportTheme, PdfEngine, supports_portable_directory};
+use pica_export::{ExportFormat, ExportTheme, supports_portable_directory};
 
 /// The formats the panel offers, in display order, with their locale keys.
 pub(crate) const FORMATS: [(ExportFormat, &str); 11] = [
@@ -46,8 +46,6 @@ pub(crate) struct ExportOptions {
     pub standalone: bool,
     /// Embed resources into the HTML file.
     pub embed_resources: bool,
-    /// The chosen PDF engine; `None` picks the first installed one.
-    pub pdf_engine: Option<PdfEngine>,
     /// Write a directory with the document and its media instead of one file;
     /// only for formats that have that form.
     pub portable: bool,
@@ -60,7 +58,6 @@ impl Default for ExportOptions {
             theme: ExportTheme::Light,
             standalone: true,
             embed_resources: true,
-            pdf_engine: None,
             portable: false,
         }
     }
@@ -73,8 +70,6 @@ pub struct FormatControls {
     pub standalone: bool,
     /// The embed-resources switch.
     pub embed_resources: bool,
-    /// The PDF-engine choice.
-    pub pdf_engine: bool,
     /// The portable-directory switch.
     pub portable: bool,
 }
@@ -94,7 +89,6 @@ impl ExportOptions {
         FormatControls {
             standalone: source_like,
             embed_resources: self.format == ExportFormat::Html,
-            pdf_engine: self.format == ExportFormat::Pdf,
             portable: supports_portable_directory(self.format),
         }
     }
@@ -118,14 +112,6 @@ impl ExportOptions {
     /// format.
     pub(crate) fn effective_portable(&self) -> bool {
         self.portable && self.controls().portable
-    }
-
-    /// The engine to hand to the job: the chosen one if it is installed,
-    /// else the first installed one.
-    pub(crate) fn effective_engine(&self, installed: &[PdfEngine]) -> Option<PdfEngine> {
-        self.pdf_engine
-            .filter(|engine| installed.contains(engine))
-            .or_else(|| installed.first().copied())
     }
 }
 
@@ -207,11 +193,11 @@ mod tests {
     #[test]
     fn controls_follow_the_format() {
         let html = options(ExportFormat::Html).controls();
-        assert!(html.standalone && html.embed_resources && !html.pdf_engine);
+        assert!(html.standalone && html.embed_resources);
         let pdf = options(ExportFormat::Pdf).controls();
-        assert!(!pdf.standalone && !pdf.embed_resources && pdf.pdf_engine);
+        assert!(!pdf.standalone && !pdf.embed_resources);
         let docx = options(ExportFormat::Docx).controls();
-        assert!(!docx.standalone && !docx.embed_resources && !docx.pdf_engine);
+        assert!(!docx.standalone && !docx.embed_resources);
         assert!(options(ExportFormat::Latex).controls().standalone);
     }
 
@@ -236,24 +222,6 @@ mod tests {
         assert!(!fragment.effective_standalone());
         assert!(!fragment.effective_embed());
         assert!(!options(ExportFormat::Latex).effective_embed());
-    }
-
-    #[test]
-    fn the_chosen_engine_wins_only_while_installed() {
-        let installed = [PdfEngine::Typst, PdfEngine::Xelatex];
-        let chosen = ExportOptions {
-            pdf_engine: Some(PdfEngine::Xelatex),
-            ..options(ExportFormat::Pdf)
-        };
-        assert_eq!(
-            chosen.effective_engine(&installed),
-            Some(PdfEngine::Xelatex)
-        );
-        assert_eq!(
-            chosen.effective_engine(&[PdfEngine::Typst]),
-            Some(PdfEngine::Typst)
-        );
-        assert_eq!(chosen.effective_engine(&[]), None);
     }
 
     #[test]

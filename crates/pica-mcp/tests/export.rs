@@ -1,4 +1,4 @@
-//! `doc_export` sandbox checks and real Pandoc acceptance.
+//! `doc_export` sandbox checks and real bundled-runtime acceptance.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -10,15 +10,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 #[cfg(unix)]
-use std::ffi::OsString;
+use pica_export::testing::{FakeRuntime, TYPST_RECORDER};
+#[cfg(unix)]
+use pica_export::{BundledEnvironment, ExportEnvironment};
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-#[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::Mutex;
+use std::sync::Arc;
 
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -73,12 +73,17 @@ fn doc_export_rejects_unsafe_outputs_before_starting_pandoc() {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn doc_export_runs_real_pandoc_with_current_memory_and_safe_assets() {
     let mut f = fixture(
         WriteMode::ReadOnly,
         &[("a.md", b"old\n"), ("local.png", PNG)],
     );
+    f.server
+        .set_export_environment(std::sync::Arc::new(pica_export::BundledEnvironment::at(
+            std::env::var_os("PICA_TEST_EXPORT_RUNTIME")
+                .expect("PICA_TEST_EXPORT_RUNTIME names an installed export-runtime directory"),
+        )));
     let revision = f.revision("a.md");
     let replacement = "# 当前 🙂\n\n<script>alert(1)</script>\n\n\
                        <div onclick=\"evil()\">safe</div>\n\n\
@@ -347,34 +352,26 @@ fn review_submission_rechecks_a_supplied_output_fingerprint() {
 }
 
 #[cfg(unix)]
-static FAKE_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg(unix)]
 const FAKE_OUTPUT: &[u8] = b"synthetic pandoc artifact\n";
 
+/// The fake Pandoc: writes a synthetic artifact to its `--output=`, after
+/// running `mutation` (shell text baked in at build time, because the bundled
+/// tools start with an empty environment).
 #[cfg(unix)]
-const FAKE_PANDOC: &str = r#"if [ "${1:-}" = "--version" ]; then
-    printf '%s\n' 'pandoc 3.1.9'
-    exit 0
-fi
-out=""
+fn fake_pandoc(mutation: &str) -> String {
+    format!(
+        r#"out=""
 for arg in "$@"; do
     case "$arg" in
-        --output=*) out="${arg#--output=}" ;;
+        --output=*) out="${{arg#--output=}}" ;;
     esac
 done
 [ -n "$out" ] || exit 64
 cat > /dev/null
-case "${PICA_MCP_TEST_FAKE_ACTION:-}" in
-    replace|create)
-        printf '%s' "$PICA_MCP_TEST_FAKE_CONTENT" > "$PICA_MCP_TEST_FAKE_TARGET"
-        ;;
-    delete)
-        rm -f -- "$PICA_MCP_TEST_FAKE_TARGET"
-        ;;
-esac
-printf '%s\n' 'synthetic pandoc artifact' > "$out"
-"#;
+{mutation}
+printf '%s\n' 'synthetic pandoc artifact' > "$out""#
+    )
+}
 
 #[cfg(unix)]
 enum FakeMutation<'a> {
@@ -384,42 +381,37 @@ enum FakeMutation<'a> {
 }
 
 #[cfg(unix)]
-fn with_fake_pandoc<R>(mutation: Option<FakeMutation<'_>>, run: impl FnOnce() -> R) -> R {
-    let _guard = FAKE_ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let tools = tempfile::tempdir().unwrap();
-    let fake = tools.path().join("pandoc");
-    fs::write(&fake, format!("#!/bin/sh\n{FAKE_PANDOC}")).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display())
+}
 
-    let (action, target, content) = match mutation {
-        None => (None, None, None),
-        Some(FakeMutation::Replace(target, content)) => (
-            Some(OsString::from("replace")),
-            Some(target.as_os_str().to_os_string()),
-            Some(OsString::from(content)),
-        ),
-        Some(FakeMutation::Delete(target)) => (
-            Some(OsString::from("delete")),
-            Some(target.as_os_str().to_os_string()),
-            None,
-        ),
-        Some(FakeMutation::Create(target, content)) => (
-            Some(OsString::from("create")),
-            Some(target.as_os_str().to_os_string()),
-            Some(OsString::from(content)),
-        ),
+#[cfg(unix)]
+fn with_fake_pandoc<R>(
+    mutation: Option<FakeMutation<'_>>,
+    run: impl FnOnce(&Arc<dyn ExportEnvironment>) -> R,
+) -> R {
+    let script = match mutation {
+        None => String::new(),
+        Some(FakeMutation::Replace(target, content) | FakeMutation::Create(target, content)) => {
+            format!("printf '%s' '{content}' > {}", quoted(target))
+        }
+        Some(FakeMutation::Delete(target)) => format!("rm -f -- {}", quoted(target)),
     };
-    temp_env::with_vars(
-        [
-            ("PANDOC", Some(fake.into_os_string())),
-            ("PICA_MCP_TEST_FAKE_ACTION", action),
-            ("PICA_MCP_TEST_FAKE_TARGET", target),
-            ("PICA_MCP_TEST_FAKE_CONTENT", content),
-        ],
-        run,
-    )
+    let runtime = FakeRuntime::new(&fake_pandoc(&script), TYPST_RECORDER).unwrap();
+    let environment: Arc<dyn ExportEnvironment> = Arc::new(BundledEnvironment::at(&runtime.root));
+    run(&environment)
+}
+
+/// A fixture whose server exports through `environment`.
+#[cfg(unix)]
+fn fixture_in(
+    environment: &Arc<dyn ExportEnvironment>,
+    mode: WriteMode,
+    files: &[(&str, &[u8])],
+) -> Fixture {
+    let mut f = fixture(mode, files);
+    f.server.set_export_environment(environment.clone());
+    f
 }
 
 #[cfg(unix)]
@@ -437,8 +429,9 @@ fn assert_no_staging_files(root: &Path) {
 #[cfg(unix)]
 #[test]
 fn accepted_review_overwrite_exports_and_replaces_the_fingerprinted_bytes() {
-    with_fake_pandoc(None, || {
-        let mut f = fixture(
+    with_fake_pandoc(None, |environment| {
+        let mut f = fixture_in(
+            environment,
             WriteMode::ReviewRequired,
             &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
         );
@@ -463,8 +456,9 @@ fn accepted_review_overwrite_exports_and_replaces_the_fingerprinted_bytes() {
 #[cfg(unix)]
 #[test]
 fn auto_apply_overwrite_requires_a_valid_current_fingerprint() {
-    with_fake_pandoc(None, || {
-        let mut f = fixture(
+    with_fake_pandoc(None, |environment| {
+        let mut f = fixture_in(
+            environment,
             WriteMode::AutoApply,
             &[("a.md", b"# A\n"), ("out.docx", EXISTING_DOCX)],
         );
@@ -504,13 +498,17 @@ fn auto_apply_overwrite_requires_a_valid_current_fingerprint() {
 #[cfg(unix)]
 #[test]
 fn create_new_is_immediate_in_every_mode_and_allows_hidden_and_ignored_directories() {
-    with_fake_pandoc(None, || {
+    with_fake_pandoc(None, |environment| {
         for (mode, format, output) in [
             (WriteMode::ReadOnly, "html", ".隐藏/导出🙂.html"),
             (WriteMode::ReviewRequired, "docx", "ignored/审阅🙂.docx"),
             (WriteMode::AutoApply, "html", "dist/新規🙂.html"),
         ] {
-            let mut f = fixture(mode, &[("a.md", b"# A\n"), (".gitignore", b"ignored/\n")]);
+            let mut f = fixture_in(
+                environment,
+                mode,
+                &[("a.md", b"# A\n"), (".gitignore", b"ignored/\n")],
+            );
             let reply = f.ok(
                 "doc_export",
                 json!({"path": "a.md", "format": format, "output_path": output}),
@@ -537,16 +535,20 @@ fn replacement_during_export_is_detected_before_publication() {
         &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
     );
     let target = f.root.join("out.html");
-    with_fake_pandoc(Some(FakeMutation::Replace(&target, EXTERNAL)), || {
-        let expected = fingerprint(EXISTING_HTML);
-        let reply = f.fail(
-            "doc_export",
-            overwrite_args("out.html", "html", Some(&expected)),
-        );
-        assert_eq!(reply.code(), "DISK_CONFLICT");
-        assert_eq!(f.read("out.html"), EXTERNAL.as_bytes());
-        assert_no_staging_files(&f.root);
-    });
+    with_fake_pandoc(
+        Some(FakeMutation::Replace(&target, EXTERNAL)),
+        |environment| {
+            f.server.set_export_environment(environment.clone());
+            let expected = fingerprint(EXISTING_HTML);
+            let reply = f.fail(
+                "doc_export",
+                overwrite_args("out.html", "html", Some(&expected)),
+            );
+            assert_eq!(reply.code(), "DISK_CONFLICT");
+            assert_eq!(f.read("out.html"), EXTERNAL.as_bytes());
+            assert_no_staging_files(&f.root);
+        },
+    );
 }
 
 #[cfg(unix)]
@@ -557,7 +559,8 @@ fn deletion_during_export_is_detected_before_publication() {
         &[("a.md", b"# A\n"), ("out.html", EXISTING_HTML)],
     );
     let target = f.root.join("out.html");
-    with_fake_pandoc(Some(FakeMutation::Delete(&target)), || {
+    with_fake_pandoc(Some(FakeMutation::Delete(&target)), |environment| {
+        f.server.set_export_environment(environment.clone());
         let expected = fingerprint(EXISTING_HTML);
         let reply = f.fail(
             "doc_export",
@@ -575,20 +578,24 @@ fn creation_during_create_new_export_fails_atomically_and_preserves_external_byt
     const EXTERNAL: &str = "externally created first\n";
     let mut f = fixture(WriteMode::ReadOnly, &[("a.md", b"# A\n")]);
     let target = f.root.join("out.docx");
-    with_fake_pandoc(Some(FakeMutation::Create(&target, EXTERNAL)), || {
-        let reply = f.fail(
-            "doc_export",
-            json!({"path": "a.md", "format": "docx", "output_path": "out.docx"}),
-        );
-        assert_eq!(reply.code(), "ALREADY_EXISTS");
-        assert_eq!(
-            reply.content["current_output_fingerprint"],
-            fingerprint(EXTERNAL.as_bytes())
-        );
-        assert_eq!(f.read("out.docx"), EXTERNAL.as_bytes());
-        assert_eq!(f.server.proposals().count(), 0);
-        assert_no_staging_files(&f.root);
-    });
+    with_fake_pandoc(
+        Some(FakeMutation::Create(&target, EXTERNAL)),
+        |environment| {
+            f.server.set_export_environment(environment.clone());
+            let reply = f.fail(
+                "doc_export",
+                json!({"path": "a.md", "format": "docx", "output_path": "out.docx"}),
+            );
+            assert_eq!(reply.code(), "ALREADY_EXISTS");
+            assert_eq!(
+                reply.content["current_output_fingerprint"],
+                fingerprint(EXTERNAL.as_bytes())
+            );
+            assert_eq!(f.read("out.docx"), EXTERNAL.as_bytes());
+            assert_eq!(f.server.proposals().count(), 0);
+            assert_no_staging_files(&f.root);
+        },
+    );
 }
 
 #[test]

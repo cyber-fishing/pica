@@ -1,4 +1,9 @@
-//! End-to-end export through a real pandoc.
+//! End-to-end export through the real bundled Pandoc and Typst.
+//!
+//! Every test is `#[ignore]`: the packaging checks run them with
+//! `PICA_TEST_EXPORT_RUNTIME` naming an installed `export-runtime` directory.
+//! That variable exists only here, in test code; the product has no such
+//! entry point.
 
 // Tests may unwrap and panic freely.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -6,25 +11,38 @@
 use std::time::Duration;
 
 use pica_export::{
-    AstOptions, ExportFormat, ExportRequest, ExportTheme, PandocLocator, prepare_export, probe,
-    run_export, to_pandoc,
+    AstOptions, BundledEnvironment, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme,
+    ReadyRuntime, prepare_export, run_export, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
+fn environment() -> BundledEnvironment {
+    let root = std::env::var_os("PICA_TEST_EXPORT_RUNTIME")
+        .expect("PICA_TEST_EXPORT_RUNTIME names an installed export-runtime directory");
+    BundledEnvironment::at(root)
+}
+
+fn runtime() -> ReadyRuntime {
+    environment()
+        .status()
+        .ready()
+        .cloned()
+        .expect("the packaged export runtime verifies")
+}
+
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn markdown_to_html_through_real_pandoc() {
     let markdown = "---\ntitle: Real\n---\n\n# Heading\n\nSome *emphasis* and $x^2$.\n\n\
                     | a | b |\n|---|--:|\n| 1 | 2 |\n";
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
     let document = to_pandoc(&tree, markdown, &AstOptions::default());
 
-    let path = PandocLocator::default().locate().unwrap();
-    let pandoc = probe(&path, Duration::from_secs(10)).unwrap();
+    let ready = runtime();
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.html");
     run_export(
-        &pandoc,
+        &ready,
         &ExportRequest {
             document: &document,
             format: ExportFormat::Html,
@@ -33,7 +51,7 @@ fn markdown_to_html_through_real_pandoc() {
             resource_paths: &[],
             stylesheets: &[],
             embed_resources: false,
-            pdf_engine: None,
+            staging_root: None,
             metadata: &[],
             timeout: Duration::from_secs(60),
             cancel: None,
@@ -73,11 +91,10 @@ const PNG: &[u8] = &[
 fn docx_embeds_media(markdown: &str, dir: &std::path::Path) -> bool {
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
     let document = to_pandoc(&tree, markdown, &AstOptions::default());
-    let path = PandocLocator::default().locate().unwrap();
-    let pandoc = probe(&path, Duration::from_secs(10)).unwrap();
+    let ready = runtime();
     let output = dir.join("out.docx");
     run_export(
-        &pandoc,
+        &ready,
         &ExportRequest {
             document: &document,
             format: ExportFormat::Docx,
@@ -86,7 +103,7 @@ fn docx_embeds_media(markdown: &str, dir: &std::path::Path) -> bool {
             resource_paths: &[dir.to_path_buf()],
             stylesheets: &[],
             embed_resources: false,
-            pdf_engine: None,
+            staging_root: None,
             metadata: &[],
             timeout: Duration::from_secs(60),
             cancel: None,
@@ -99,7 +116,7 @@ fn docx_embeds_media(markdown: &str, dir: &std::path::Path) -> bool {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn docx_embeds_an_allowed_relative_image_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.png"), PNG).unwrap();
@@ -116,7 +133,7 @@ fn docx_embeds_an_allowed_relative_image_and_nothing_else() {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn prepared_html_is_self_contained_sanitized_and_themed() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("图 🙂.png"), PNG).unwrap();
@@ -134,11 +151,10 @@ fn prepared_html_is_self_contained_sanitized_and_themed() {
         ExportTheme::Dark,
     )
     .unwrap();
-    let pandoc_path = PandocLocator::default().locate().unwrap();
-    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
+    let ready = runtime();
     let output = dir.path().join("out.html");
     run_export(
-        &pandoc,
+        &ready,
         &ExportRequest {
             document: prepared.document(),
             format: ExportFormat::Html,
@@ -147,7 +163,7 @@ fn prepared_html_is_self_contained_sanitized_and_themed() {
             resource_paths: prepared.resource_paths(),
             stylesheets: prepared.stylesheets(),
             embed_resources: true,
-            pdf_engine: None,
+            staging_root: None,
             metadata: &[],
             timeout: Duration::from_secs(60),
             cancel: None,
@@ -193,13 +209,12 @@ fn strip_highlighting(source: &str) -> String {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn every_non_pdf_format_accepts_the_shared_ast() {
     let markdown =
         "# Export 中文 🙂\n\nSome *text* and $x^2$.\n\n```mermaid\ngraph TD; A-->B\n```\n";
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
-    let pandoc_path = PandocLocator::default().locate().unwrap();
-    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
+    let ready = runtime();
     let dir = tempfile::tempdir().unwrap();
     for format in [
         ExportFormat::Html,
@@ -219,7 +234,7 @@ fn every_non_pdf_format_accepts_the_shared_ast() {
             .path()
             .join(format!("out.{}", format.default_extension()));
         run_export(
-            &pandoc,
+            &ready,
             &ExportRequest {
                 document: prepared.document(),
                 format,
@@ -228,7 +243,7 @@ fn every_non_pdf_format_accepts_the_shared_ast() {
                 resource_paths: prepared.resource_paths(),
                 stylesheets: prepared.stylesheets(),
                 embed_resources: format == ExportFormat::Html,
-                pdf_engine: None,
+                staging_root: None,
                 metadata: &[],
                 timeout: Duration::from_secs(60),
                 cancel: None,
@@ -271,7 +286,7 @@ fn every_non_pdf_format_accepts_the_shared_ast() {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x and a PDF engine on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn real_pdf_engine_accepts_ast_and_mermaid_png() {
     let markdown = "# PDF export\n\n```mermaid\ngraph TD; A-->B\n```\n";
     let tree = SyntaxTree::parse(markdown, DialectFlags::pica());
@@ -284,14 +299,10 @@ fn real_pdf_engine_accepts_ast_and_mermaid_png() {
         ExportTheme::Light,
     )
     .unwrap();
-    let pandoc_path = PandocLocator::default().locate().unwrap();
-    let pandoc = probe(&pandoc_path, Duration::from_secs(10)).unwrap();
-    let pdf_engine = std::env::var_os("PATH")
-        .and_then(|path| pica_export::PdfEngine::detect(&path))
-        .expect("a configured PDF engine is required for this acceptance test");
+    let ready = runtime();
     let output = dir.path().join("out.pdf");
     run_export(
-        &pandoc,
+        &ready,
         &ExportRequest {
             document: prepared.document(),
             format: ExportFormat::Pdf,
@@ -300,7 +311,7 @@ fn real_pdf_engine_accepts_ast_and_mermaid_png() {
             resource_paths: prepared.resource_paths(),
             stylesheets: &[],
             embed_resources: false,
-            pdf_engine: Some(pdf_engine),
+            staging_root: Some(prepared.root()),
             metadata: &[],
             timeout: Duration::from_secs(120),
             cancel: None,
@@ -318,17 +329,20 @@ fn real_pdf_engine_accepts_ast_and_mermaid_png() {
         "suspiciously small PDF: {} bytes",
         bytes.len()
     );
+    // It must also open and render, not merely start with a header.
+    let pdf = pica_pdf::parse(std::sync::Arc::new(bytes)).unwrap();
+    assert!(pdf.page_count() >= 1);
+    pdf.render_page(0, 1.0).unwrap();
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn export_job_through_the_system_environment() {
     use pica_buffer::{Revision, Rope};
-    use pica_export::{CancelToken, ExportJob, PandocStatus, SystemEnvironment};
+    use pica_export::{CancelToken, ExportJob};
 
-    let environment = SystemEnvironment::default();
-    let status = PandocStatus::check(&environment, Duration::from_secs(10));
-    let ready = status.ready().expect("pandoc 3.x is installed");
+    let environment = environment();
+    let ready = runtime();
 
     let markdown = "# 标题 😀\n\n正文\n";
     let dir = tempfile::tempdir().unwrap();
@@ -342,13 +356,12 @@ fn export_job_through_the_system_environment() {
         theme: ExportTheme::Dark,
         standalone: true,
         embed_resources: true,
-        pdf_engine: None,
         output: output.clone(),
         layout: pica_export::OutputLayout::SingleFile,
         timeout: Duration::from_secs(60),
     };
     let report = job
-        .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+        .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
         .unwrap();
 
     assert_eq!(report.revision, Revision::new(3));
@@ -356,14 +369,13 @@ fn export_job_through_the_system_environment() {
 }
 
 #[test]
-#[ignore = "requires pandoc 3.x on PATH"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn portable_directory_through_real_pandoc() {
     use pica_buffer::{Revision, Rope};
-    use pica_export::{CancelToken, ExportJob, OutputLayout, PandocStatus, SystemEnvironment};
+    use pica_export::{CancelToken, ExportJob, OutputLayout};
 
-    let environment = SystemEnvironment::default();
-    let status = PandocStatus::check(&environment, Duration::from_secs(10));
-    let ready = status.ready().expect("pandoc 3.x is installed");
+    let environment = environment();
+    let ready = runtime();
 
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("notes")).unwrap();
@@ -392,7 +404,6 @@ fn portable_directory_through_real_pandoc() {
             theme: ExportTheme::Light,
             standalone: true,
             embed_resources: false,
-            pdf_engine: None,
             output: output.clone(),
             layout: OutputLayout::PortableDirectory {
                 file_name: name.to_owned(),
@@ -401,7 +412,7 @@ fn portable_directory_through_real_pandoc() {
             timeout: Duration::from_secs(60),
         };
         let report = job
-            .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+            .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
             .unwrap();
         assert!(report.assets >= 1);
         let text = std::fs::read_to_string(output.join(name)).unwrap();
@@ -412,23 +423,22 @@ fn portable_directory_through_real_pandoc() {
 
 /// Exports one mixed image / audio / video document to every format the
 /// issue names, with a real pandoc, and prints what each format did with the
-/// audio and video. Run with `PANDOC=/path/to/pandoc` and `--ignored
+/// audio and video. Run with `PICA_TEST_EXPORT_RUNTIME=/path/to/export-runtime` and `--ignored
 /// --nocapture`.
 #[test]
-#[ignore = "requires pandoc 3.x on PATH or PANDOC"]
+#[ignore = "requires the packaged export runtime (PICA_TEST_EXPORT_RUNTIME)"]
 fn mixed_media_degradation_matrix_through_real_pandoc() {
     use pica_buffer::{Revision, Rope};
-    use pica_export::{CancelToken, ExportJob, OutputLayout, PandocStatus, SystemEnvironment};
+    use pica_export::{CancelToken, ExportJob, OutputLayout};
 
-    let environment = SystemEnvironment::default();
-    let status = PandocStatus::check(&environment, Duration::from_secs(10));
-    let ready = status.ready().expect("pandoc 3.x is installed");
+    let environment = environment();
+    let ready = runtime();
     println!(
-        "pandoc {} at {}",
-        ready.info.version,
-        ready.info.path.display()
+        "pandoc {} at {}, typst {}",
+        ready.pandoc().version,
+        ready.pandoc().path.display(),
+        ready.typst().version
     );
-    println!("pdf engines: {:?}", ready.pdf_engines);
 
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("notes")).unwrap();
@@ -484,7 +494,6 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             theme: ExportTheme::Light,
             standalone: true,
             embed_resources: format == ExportFormat::Html,
-            pdf_engine: None,
             output: output.clone(),
             layout: OutputLayout::SingleFile,
             timeout: Duration::from_secs(60),
@@ -504,7 +513,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             source: Rope::from(single.as_str()),
             ..job
         };
-        job.run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+        job.run(&environment, &ready, &CancelToken::new(), &mut |_| {})
             .unwrap();
         let bytes = std::fs::read(&output).unwrap();
         let text = String::from_utf8_lossy(&bytes);
@@ -533,7 +542,6 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             theme: ExportTheme::Light,
             standalone: true,
             embed_resources: false,
-            pdf_engine: None,
             output: output.clone(),
             layout: OutputLayout::PortableDirectory {
                 file_name: name.to_owned(),
@@ -542,7 +550,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             timeout: Duration::from_secs(60),
         };
         let report = job
-            .run(&environment, &ready.info, &CancelToken::new(), &mut |_| {})
+            .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
             .unwrap();
         // Move the folder somewhere that has never seen the workspace.
         let elsewhere = tempfile::tempdir().unwrap();

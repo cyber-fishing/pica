@@ -41,7 +41,7 @@
 | `pica-editor`（`DocumentSession` / `PaneState` / `DisplayMap` / 命令 / 查找） | `BufferOffset ↔ DisplayPoint` 双向映射、IME 组合态冻结、多窗格选区偏移同步、嵌套容器与表格命令、跨折叠查找与原子批量替换 |
 | `pica-workspace`（工作区 / 文件树 / 全局搜索 / 双链） | `DocumentRegistry` 规范化路径去重、`.gitignore` 过滤、全局搜索内存优先、重命名更新相对链接 |
 | `pica-mcp`（内置 MCP Server） | Live-Attached 与 Headless 双模式、`expected_revision` 冲突拒绝、工作区路径沙箱（含防符号链接逃逸）、三级权限与审阅流 |
-| `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、PDF 引擎/版本探测、参数数组无 shell 插值 |
+| `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、随包运行时校验与两阶段 PDF、参数数组无 shell 插值 |
 | `pica-pdf`（PDF 只读资源 / 页面几何 / 光栅化） | 多页与旋转页几何、损坏/加密输入、文件与像素上限、无 GPUI 依赖 |
 | `pica-ui`（`EditorCanvasElement` / `DirtyFlags` / Islands / 文件 I/O） | 渲染/源码 0ms 切换、光标闪烁零 shaping、`ScrollAnchor` 防跳屏、超长单行不卡顿、Tree-sitter 超时熔断、安全图片管线、PDF 连续滚动与页码链接、URI 白名单、双格式剪贴板、原子保存与外部变更冲突 |
 
@@ -56,7 +56,7 @@
 - 不得绕过系统权限控制；
 - 私有文档、截图与个人配置不得在未获明确授权时上传或写入仓库；
 - 外部网络与导出测试一律使用本地假数据或示例域名；
-- 外部可执行程序（如 Pandoc 及其 PDF 引擎）一律以参数数组调用，禁止 shell 拼接。
+- 外部可执行程序（随包 Pandoc 与 Typst）一律以参数数组调用，禁止 shell 拼接。
 
 ## 7. PR 要求
 

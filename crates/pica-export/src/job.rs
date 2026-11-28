@@ -8,10 +8,11 @@ use pica_markdown::SyntaxTree;
 
 use crate::assets::{ExportTheme, prepare_export_within};
 use crate::budget::Budget;
-use crate::environment::PandocEnvironment;
+use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
-use crate::pandoc::{CancelToken, ExportFormat, ExportRequest, PandocInfo, PdfEngine};
+use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
 use crate::portable::{OutputLayout, PortableTarget};
+use crate::runtime::ReadyRuntime;
 
 /// A document revision frozen for export. Holding it is cheap (the rope and
 /// the syntax tree are copy-on-write), and later edits of the document never
@@ -34,16 +35,14 @@ pub struct ExportJob {
     pub standalone: bool,
     /// Embed resources into a standalone HTML file.
     pub embed_resources: bool,
-    /// The PDF engine; required for [`ExportFormat::Pdf`].
-    pub pdf_engine: Option<PdfEngine>,
     /// The file to write; it only changes when the export succeeds. For
     /// [`OutputLayout::PortableDirectory`] it is the directory.
     pub output: PathBuf,
     /// One file, or a directory with the document and its resources.
     pub layout: OutputLayout,
-    /// The deadline of the whole export, preparation and pandoc together,
-    /// counted from the start of [`ExportJob::run`]. Pandoc gets what the
-    /// preparation left over and is killed at the deadline.
+    /// The deadline of the whole export, preparation and conversion together,
+    /// counted from the start of [`ExportJob::run`]. The converters get what the
+    /// preparation left over and are killed at the deadline.
     pub timeout: Duration,
 }
 
@@ -52,7 +51,7 @@ pub struct ExportJob {
 pub enum ExportStage {
     /// Building the AST and rendering diagrams and images.
     Preparing,
-    /// Pandoc is converting.
+    /// The bundled converters are running.
     Converting,
 }
 
@@ -80,7 +79,6 @@ impl ExportJob {
     ///
     /// # Errors
     ///
-    /// [`ExportError::NoPdfEngine`] for PDF output without an engine,
     /// [`ExportError::Cancelled`] once `cancel` is set,
     /// [`ExportError::Timeout`] once `timeout` has passed, and everything
     /// preparation and the environment's `run` report. Both stops are polled
@@ -90,14 +88,11 @@ impl ExportJob {
     /// stopped (see the `mermaid` module).
     pub fn run(
         &self,
-        environment: &dyn PandocEnvironment,
-        pandoc: &PandocInfo,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(ExportStage),
     ) -> Result<ExportReport, ExportError> {
-        if self.format == ExportFormat::Pdf && self.pdf_engine.is_none() {
-            return Err(ExportError::NoPdfEngine);
-        }
         let budget = Budget::starting_now(self.timeout, cancel);
         if let OutputLayout::PortableDirectory {
             file_name,
@@ -110,7 +105,7 @@ impl ExportJob {
                     resource_root,
                 },
                 environment,
-                pandoc,
+                runtime,
                 cancel,
                 &budget,
                 progress,
@@ -128,7 +123,7 @@ impl ExportJob {
         let timeout = budget.remaining()?;
         progress(ExportStage::Converting);
         environment.run(
-            pandoc,
+            runtime,
             &ExportRequest {
                 document: prepared.document(),
                 format: self.format,
@@ -137,7 +132,7 @@ impl ExportJob {
                 resource_paths: &self.resource_paths(&prepared),
                 stylesheets: prepared.stylesheets(),
                 embed_resources: self.embed_resources,
-                pdf_engine: self.pdf_engine,
+                staging_root: (self.format == ExportFormat::Pdf).then(|| prepared.root()),
                 metadata: &[],
                 timeout,
                 cancel: Some(cancel),

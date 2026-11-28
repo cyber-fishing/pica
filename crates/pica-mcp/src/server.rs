@@ -2,6 +2,9 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::sync::Arc;
+
+use pica_export::{BundledEnvironment, ExportEnvironment};
 
 use pica_workspace::WorkspaceSession;
 use serde_json::{Value, json};
@@ -92,6 +95,7 @@ pub struct McpServer {
     pub(crate) proposals: ProposalStore,
     pub(crate) ledger: RevisionLedger,
     pub(crate) cache: DocumentCache,
+    pub(crate) export: Arc<dyn ExportEnvironment>,
     pub(crate) tools: Vec<Box<dyn Tool>>,
     pub(crate) resources: Vec<Box<dyn Resource>>,
 }
@@ -112,9 +116,17 @@ impl McpServer {
             proposals: ProposalStore::new(config.max_pending_proposals),
             ledger: RevisionLedger::default(),
             cache: DocumentCache::default(),
+            export: Arc::new(BundledEnvironment::installed()),
             tools: tools::registry(),
             resources: resources::registry(),
         }
+    }
+
+    /// Replaces the machine `doc_export` runs on. This is a test seam: the
+    /// product always uses the runtime installed with Pica.
+    #[doc(hidden)]
+    pub fn set_export_environment(&mut self, environment: Arc<dyn ExportEnvironment>) {
+        self.export = environment;
     }
 
     /// The workspace.
@@ -346,6 +358,7 @@ impl McpServer {
             workspace: &mut self.workspace,
             ledger: &mut self.ledger,
             cache: &mut self.cache,
+            export: &*self.export,
         };
         let client = proposal.client.clone();
         let mut outcome = policy::apply(&mut gate, &client, &proposal.action)?;
@@ -385,6 +398,7 @@ impl McpServer {
             workspace: &mut self.workspace,
             ledger: &mut self.ledger,
             cache: &mut self.cache,
+            export: &*self.export,
         };
         *retry = ProposalReview::capture(&mut gate, &action)
             .ok()

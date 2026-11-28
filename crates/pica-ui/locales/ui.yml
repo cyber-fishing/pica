@@ -1037,12 +1037,6 @@ settings:
   section_files_description:
     en: "Auto save and the folder for pasted and imported media."
     zh-CN: "自动保存，以及粘贴、导入媒体资源的存放位置。"
-  section_export:
-    en: "Export"
-    zh-CN: "导出"
-  section_export_description:
-    en: "User-level paths for the external programs used by the unified exporter."
-    zh-CN: "统一导出器所用外部程序的用户级路径。"
   section_agent:
     en: "Agent"
     zh-CN: "Agent"
@@ -1097,18 +1091,6 @@ settings:
   asset_directory_placeholder:
     en: "assets"
     zh-CN: "assets"
-  pandoc_path:
-    en: "Pandoc path"
-    zh-CN: "Pandoc 路径"
-  pandoc_path_description:
-    en: "Optional absolute path to an executable Pandoc 3+ file. When empty or invalid, Pica checks PANDOC, PATH and common user folders. The setting is stored only in your user configuration, never in a workspace."
-    zh-CN: "可选的 Pandoc 3+ 可执行文件绝对路径。留空或路径无效时，Pica 会依次检查 PANDOC、PATH 和常见用户目录。此设置只保存在用户配置中，不会从工作区读取。"
-  pandoc_path_placeholder:
-    en: "Automatic discovery (PANDOC, PATH, user folders)"
-    zh-CN: "自动查找（PANDOC、PATH、用户目录）"
-  choose:
-    en: "Choose…"
-    zh-CN: "选择…"
   auto_save:
     en: "Auto save"
     zh-CN: "自动保存"
@@ -1151,9 +1133,6 @@ settings:
   state_files:
     en: "Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."
     zh-CN: "当前可设置：自动保存和媒体资源目录。尚不可设置：文件忽略规则。"
-  state_export:
-    en: "Available now: Pandoc path, validation, discovery source and immediate re-checks. Individual PDF engine path settings are not implemented yet."
-    zh-CN: "当前可设置：Pandoc 路径、校验、发现来源和即时重新检测。各 PDF 引擎的独立路径设置尚未实装。"
   state_agent:
     en: "Preferences not implemented yet. Agent review itself works."
     zh-CN: "偏好设置尚未实装。Agent 审阅功能本身可以正常使用。"
@@ -1172,9 +1151,6 @@ settings:
   scope_files:
     en: "Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."
     zh-CN: "点击保存后生效。媒体资源目录相对于工作区根目录，只影响之后添加的媒体文件。"
-  scope_export:
-    en: "Save validates the selected file and re-checks every open Export panel without a restart. Detection always uses the committed setting, not this window's unsaved draft."
-    zh-CN: "保存时会校验所选文件，并让所有已打开的导出面板无需重启立即重新检测。检测始终读取已保存设置，不使用本窗口尚未保存的草稿。"
   planned_title:
     en: "Preferences planned, not available yet"
     zh-CN: "计划中的偏好设置，尚不可用"
@@ -1209,8 +1185,8 @@ settings:
     en: "Platform"
     zh-CN: "平台"
   about_status:
-    en: "Export works from the desktop Export panel, the CLI and MCP (Pandoc must be installed). The status page lists what is done, partial, missing and only proposed."
-    zh-CN: "可从桌面 Export 面板、CLI 和 MCP 导出（需已安装 Pandoc）。状态页列出了已实装、部分实装、未实装和仅为提案的能力。"
+    en: "Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."
+    zh-CN: "可从桌面 Export 面板、CLI 和 MCP 导出，使用随 Pica 安装的 Pandoc 与 Typst。状态页列出了已实装、部分实装、未实装和仅为提案的能力。"
   about_status_page:
     en: "Open the feature status page"
     zh-CN: "打开能力状态页"
@@ -1512,81 +1488,9 @@ export:
   embed:
     en: "Embed images and styles in the file"
     zh-CN: "把图片和样式嵌入文件"
-  pdf_engine:
-    en: "PDF engine"
-    zh-CN: "PDF 引擎"
-  pdf_engine_found:
-    en: "PDF engine found: %{engines}"
-    zh-CN: "已找到 PDF 引擎：%{engines}"
-  pdf_engine_missing:
-    en: "No PDF engine found. Install Typst, XeLaTeX, LuaLaTeX or WeasyPrint, then check again."
-    zh-CN: "未找到 PDF 引擎。请安装 Typst、XeLaTeX、LuaLaTeX 或 WeasyPrint，然后重新检查。"
-  status_checking:
-    en: "Checking for Pandoc…"
-    zh-CN: "正在检查 Pandoc…"
-  status_available:
-    en: "Pandoc %{version} at %{path}"
-    zh-CN: "Pandoc %{version}，位于 %{path}"
-  status_not_found:
-    en: "Pandoc is not installed."
-    zh-CN: "未安装 Pandoc。"
-  status_outdated:
-    en: "Pandoc is too old (%{found}); Pica needs 3.0 or newer."
-    zh-CN: "Pandoc 版本过旧（%{found}），Pica 需要 3.0 或更新版本。"
-  status_timed_out:
-    en: "Pandoc did not answer in time."
-    zh-CN: "Pandoc 没有及时响应。"
-  status_failed:
-    en: "Pandoc could not be started: %{message}"
-    zh-CN: "无法启动 Pandoc：%{message}"
-  detected_path:
-    en: "Detected: %{path} (source: %{source})"
-    zh-CN: "实际路径：%{path}（来源：%{source}）"
-  source_setting:
-    en: "setting"
-    zh-CN: "设置"
-  source_environment:
-    en: "PANDOC environment variable"
-    zh-CN: "PANDOC 环境变量"
-  source_path:
-    en: "PATH"
-    zh-CN: "PATH"
-  source_fallback:
-    en: "fallback folder"
-    zh-CN: "回退目录"
-  invalid_configured:
-    en: "Ignored configured Pandoc path %{path}: %{reason}. Pica used the remaining discovery sources."
-    zh-CN: "已忽略设置的 Pandoc 路径 %{path}：%{reason}。Pica 已继续检查后续来源。"
-  invalid_selection:
-    en: "Cannot use Pandoc path %{path}: %{reason}."
-    zh-CN: "无法使用 Pandoc 路径 %{path}：%{reason}。"
-  invalid_missing:
-    en: "the file does not exist"
-    zh-CN: "文件不存在"
-  invalid_not_file:
-    en: "it is not a regular file"
-    zh-CN: "它不是普通文件"
-  invalid_not_executable:
-    en: "the file is not executable"
-    zh-CN: "文件不可执行"
-  invalid_inaccessible:
-    en: "the file cannot be inspected"
-    zh-CN: "无法检查该文件"
-  pandoc_path_not_utf8:
-    en: "The selected path cannot be represented in the UTF-8 settings file."
-    zh-CN: "所选路径无法用 UTF-8 写入设置文件。"
   recheck:
     en: "Check again"
     zh-CN: "重新检查"
-  install_hint:
-    en: "Install Pandoc 3 or newer from the official page, then check again. Pica never downloads or runs installers for you."
-    zh-CN: "请从官方页面安装 Pandoc 3 或更新版本，然后重新检查。Pica 不会自动下载或运行安装程序。"
-  install_link:
-    en: "Open installation page"
-    zh-CN: "打开安装说明页面"
-  choose_pandoc:
-    en: "Choose Pandoc…"
-    zh-CN: "手动选择 Pandoc…"
   export:
     en: "Export"
     zh-CN: "导出"
@@ -1597,8 +1501,8 @@ export:
     en: "Exporting %{name}: preparing revision %{revision}…"
     zh-CN: "正在导出 %{name}：准备修订 %{revision}…"
   progress_converting:
-    en: "Exporting %{name}: converting revision %{revision} with Pandoc…"
-    zh-CN: "正在导出 %{name}：用 Pandoc 转换修订 %{revision}…"
+    en: "Exporting %{name}: converting revision %{revision}…"
+    zh-CN: "正在导出 %{name}：转换修订 %{revision}…"
   unavailable_no_document:
     en: "Open a Markdown document to export it."
     zh-CN: "请先打开一个 Markdown 文档再导出。"
@@ -1627,8 +1531,8 @@ export:
     en: "Export cancelled."
     zh-CN: "导出已取消。"
   failed_timeout:
-    en: "Pandoc took too long and was stopped."
-    zh-CN: "Pandoc 耗时过长，已被终止。"
+    en: "The export took too long and was stopped."
+    zh-CN: "导出耗时过长，已被终止。"
   failed_output_is_source:
     en: "The output cannot be the source document itself."
     zh-CN: "输出不能是源文档本身。"
@@ -1644,12 +1548,37 @@ export:
   failed_mermaid:
     en: "Mermaid diagram %{index} could not be rendered: %{message}"
     zh-CN: "无法渲染第 %{index} 个 Mermaid 图：%{message}"
-  failed_pandoc:
-    en: "Pandoc failed (status %{status}): %{stderr}"
-    zh-CN: "Pandoc 失败（状态 %{status}）：%{stderr}"
   failed_other:
     en: "The export failed: %{message}"
     zh-CN: "导出失败：%{message}"
+  # Bundled export runtime (#200): read-only health, never a path or a download.
+  runtime_checking:
+    en: "Checking the bundled export runtime…"
+    zh-CN: "正在检查随包导出运行时…"
+  runtime_ready:
+    en: "Bundled export runtime ready: Pandoc %{pandoc}, Typst %{typst}"
+    zh-CN: "随包导出运行时可用：Pandoc %{pandoc}，Typst %{typst}"
+  runtime_missing:
+    en: "The bundled export runtime is missing (%{detail})."
+    zh-CN: "随包导出运行时缺失（%{detail}）。"
+  runtime_corrupt:
+    en: "The bundled export runtime is damaged (%{detail})."
+    zh-CN: "随包导出运行时已损坏（%{detail}）。"
+  runtime_incompatible:
+    en: "The bundled export runtime does not match this version of Pica (%{detail})."
+    zh-CN: "随包导出运行时与当前 Pica 版本不匹配（%{detail}）。"
+  runtime_repair_hint:
+    en: "Pica only uses the Pandoc and Typst installed with it. It never downloads, replaces or looks for other copies. Reinstall Pica to repair this."
+    zh-CN: "Pica 只使用随它安装的 Pandoc 与 Typst，不会下载、替换或查找其他副本。请重新安装 Pica 以修复。"
+  runtime_pdf_emoji:
+    en: "This document has emoji. The bundled PDF fonts have none, so they appear as empty boxes in the PDF."
+    zh-CN: "此文档含有 emoji。随包 PDF 字体不含 emoji，它们在 PDF 中会显示为空白方框。"
+  failed_converter:
+    en: "%{tool} failed (status %{status}): %{stderr}"
+    zh-CN: "%{tool} 失败（状态 %{status}）：%{stderr}"
+  failed_runtime:
+    en: "The bundled export runtime cannot be used: %{detail}"
+    zh-CN: "无法使用随包导出运行时：%{detail}"
   overwrite_title:
     en: "Replace existing file?"
     zh-CN: "替换已有文件？"

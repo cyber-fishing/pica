@@ -1,5 +1,5 @@
-//! The export panel driven through the workbench with a fake pandoc: no test
-//! here starts a process or needs Pandoc installed.
+//! The export panel driven through the workbench with a fake export
+//! environment: no test here starts a process or needs Pandoc or Typst.
 
 #![allow(
     clippy::expect_used,
@@ -7,9 +7,8 @@
     reason = "clippy's allow-*-in-tests covers `#[cfg(test)]` modules, not integration test crates"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use gpui::{
     AppContext as _, ElementId, Entity, Modifiers, TestAppContext, VisualTestContext, px, size,
@@ -17,8 +16,7 @@ use gpui::{
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{Revision, TextEdit, Timestamp, Transaction};
 use pica_export::{
-    ExportError, ExportFormat, ExportRequest, PandocEnvironment, PandocInfo, PandocLocation,
-    PandocSource, PandocStatus, PandocVersion, PdfEngine,
+    ExportEnvironment, ExportError, ExportFormat, ExportRequest, ReadyRuntime, RuntimeStatus,
 };
 use pica_ui::components::{CONFIRM_BUTTON, close_dialog, has_dialog, toast_count};
 use pica_ui::export::{Blocker, Check, ExportPanel, Failure, Run, Unavailable};
@@ -34,27 +32,28 @@ const PRIMARY: &str = if cfg!(target_os = "macos") {
 #[derive(Clone, Copy)]
 enum Machine {
     Missing,
-    TooOld,
-    NoAnswer,
+    Corrupt,
+    Incompatible,
     Ready,
 }
 
-/// A pandoc that does not exist: it answers as told and "converts" by writing
-/// the JSON AST it was given to the output.
-struct FakePandoc {
+/// A runtime that does not exist: it answers as told and "converts" by
+/// writing the JSON AST it was given to the output.
+struct FakeEnvironment {
     machine: Mutex<Machine>,
-    engines: Mutex<Vec<PdfEngine>>,
     failure: Mutex<Option<ExportError>>,
     runs: Mutex<Vec<PathBuf>>,
+    /// How many times Retry asked for a fresh verification.
+    rechecks: Mutex<usize>,
 }
 
-impl FakePandoc {
+impl FakeEnvironment {
     fn new(machine: Machine) -> Arc<Self> {
         Arc::new(Self {
             machine: Mutex::new(machine),
-            engines: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
             runs: Mutex::new(Vec::new()),
+            rechecks: Mutex::new(0),
         })
     }
 
@@ -65,48 +64,38 @@ impl FakePandoc {
     fn runs(&self) -> usize {
         self.runs.lock().unwrap().len()
     }
+
+    fn rechecks(&self) -> usize {
+        *self.rechecks.lock().unwrap()
+    }
+
+    fn current(&self) -> RuntimeStatus {
+        match *self.machine.lock().unwrap() {
+            Machine::Missing => RuntimeStatus::Missing {
+                what: "bin/pandoc".to_owned(),
+            },
+            Machine::Corrupt => RuntimeStatus::Corrupt {
+                what: "fonts/Noto.otf does not match its digest".to_owned(),
+            },
+            Machine::Incompatible => RuntimeStatus::Incompatible {
+                what: "pandoc 3.1.9 (this Pica needs 3.14)".to_owned(),
+            },
+            Machine::Ready => RuntimeStatus::Ready(ReadyRuntime::for_tests("/opt/export-runtime")),
+        }
+    }
 }
 
-impl PandocEnvironment for FakePandoc {
-    fn locate(&self, configured: Option<&Path>) -> Result<PandocLocation, ExportError> {
-        let configured = configured.filter(|path| !path.as_os_str().is_empty());
-        match *self.machine.lock().unwrap() {
-            Machine::Missing if configured.is_none() => Err(ExportError::PandocNotFound),
-            _ => Ok(PandocLocation::new(
-                configured
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("/opt/pandoc")),
-                if configured.is_some() {
-                    PandocSource::Setting
-                } else {
-                    PandocSource::Path
-                },
-            )),
-        }
+impl ExportEnvironment for FakeEnvironment {
+    fn status(&self) -> RuntimeStatus {
+        self.current()
     }
 
-    fn probe(&self, path: &Path, _: Duration) -> Result<PandocInfo, ExportError> {
-        match *self.machine.lock().unwrap() {
-            Machine::TooOld => Err(ExportError::UnsupportedVersion {
-                found: "2.19.2".to_owned(),
-            }),
-            Machine::NoAnswer => Err(ExportError::Timeout),
-            _ => Ok(PandocInfo {
-                path: path.to_path_buf(),
-                version: PandocVersion {
-                    major: 3,
-                    minor: 1,
-                    patch: 9,
-                },
-            }),
-        }
+    fn recheck(&self) -> RuntimeStatus {
+        *self.rechecks.lock().unwrap() += 1;
+        self.current()
     }
 
-    fn pdf_engines(&self) -> Vec<PdfEngine> {
-        self.engines.lock().unwrap().clone()
-    }
-
-    fn run(&self, _: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+    fn run(&self, _: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
         if let Some(error) = self.failure.lock().unwrap().take() {
             return Err(error);
         }
@@ -126,19 +115,7 @@ struct Fixture {
     root: PathBuf,
     _dir: tempfile::TempDir,
     view: Entity<WorkbenchView>,
-    pandoc: Arc<FakePandoc>,
-}
-
-fn executable_file(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
-    std::fs::write(&path, "fake pandoc").expect("executable fixture");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("executable permissions");
-    }
-    path
+    environment: Arc<FakeEnvironment>,
 }
 
 const NOTE: &str = "笔记 📝.md";
@@ -159,7 +136,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
         pica_ui::keymap::install(cx);
         pica_ui::shell::install_app_actions(cx);
     });
-    let pandoc = FakePandoc::new(machine);
+    let fake = FakeEnvironment::new(machine);
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
         std::rc::Rc::default();
     let out = std::rc::Rc::clone(&slot);
@@ -172,9 +149,9 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
     visual.simulate_resize(size(px(1000.0), px(700.0)));
     let root = dir.path().canonicalize().expect("canonical root");
     let root_copy = root.clone();
-    let environment = pandoc.clone();
+    let environment = fake.clone();
     view.update_in(visual, |view, window, cx| {
-        view.set_export_environment(environment, cx);
+        view.set_export_environment(environment);
         view.open_folder(&root, window, cx).expect("open folder");
     });
     visual.update(|window, _| window.activate_window());
@@ -185,7 +162,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
             root: root_copy,
             _dir: dir,
             view,
-            pandoc,
+            environment: fake,
         },
         visual,
     )
@@ -626,32 +603,36 @@ fn settings_cannot_be_exported_and_say_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_pandoc_status_follows_the_machine(cx: &mut TestAppContext) {
+fn the_runtime_status_follows_the_machine_and_retry_verifies_again(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Missing);
     open_note(&fx, cx);
     let panel = open_panel(&fx, cx);
     let check = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.check().clone());
-    assert_eq!(check(cx), Check::Done(PandocStatus::NotFound));
-    assert_eq!(blocker(&panel, cx), Some(Blocker::Pandoc));
+    assert!(matches!(
+        check(cx),
+        Check::Done(RuntimeStatus::Missing { .. })
+    ));
+    assert_eq!(blocker(&panel, cx), Some(Blocker::Runtime));
+    assert_eq!(fx.environment.rechecks(), 0, "opening reuses the cache");
+    assert!(
+        cx.debug_bounds("export-runtime-status").is_some(),
+        "the status line is shown"
+    );
 
-    for (machine, expected) in [
-        (
-            Machine::TooOld,
-            PandocStatus::Outdated {
-                found: "2.19.2".to_owned(),
-            },
-        ),
-        (Machine::NoAnswer, PandocStatus::TimedOut),
-    ] {
-        fx.pandoc.set(machine);
+    for machine in [Machine::Corrupt, Machine::Incompatible] {
+        fx.environment.set(machine);
         panel.update_in(cx, |panel, window, cx| panel.recheck(window, cx));
         assert_eq!(check(cx), Check::Checking);
         settle(cx);
-        assert_eq!(check(cx), Check::Done(expected));
-        assert_eq!(blocker(&panel, cx), Some(Blocker::Pandoc));
+        let Check::Done(status) = check(cx) else {
+            panic!("the check finished");
+        };
+        assert!(status.problem().is_some(), "{status:?}");
+        assert_eq!(blocker(&panel, cx), Some(Blocker::Runtime));
     }
+    assert_eq!(fx.environment.rechecks(), 2);
 
-    fx.pandoc.set(Machine::Ready);
+    fx.environment.set(Machine::Ready);
     panel.update_in(cx, |panel, window, cx| panel.recheck(window, cx));
     settle(cx);
     assert!(panel.read_with(cx, |panel, _| panel.ready().is_some()));
@@ -659,66 +640,24 @@ fn the_pandoc_status_follows_the_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn manual_pandoc_selection_validates_persists_and_rechecks_with_its_source(
-    cx: &mut TestAppContext,
-) {
-    let (fx, cx) = fixture(cx, Machine::Missing);
+fn an_unusable_runtime_offers_retry_and_reinstall_only(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Corrupt);
     open_note(&fx, cx);
-    let panel = open_panel(&fx, cx);
-    let choices = tempfile::tempdir().expect("choices");
-    let directory = choices.path().join("not-a-file");
-    std::fs::create_dir(&directory).expect("directory choice");
-
-    cx.update(|window, cx| window.click("export-choose-pandoc", cx));
-    let picked = directory.clone();
-    cx.simulate_path_prompt_response(move |options| {
-        assert!(options.files);
-        assert!(!options.directories);
-        assert!(!options.multiple);
-        Some(vec![picked])
-    });
+    open_panel(&fx, cx);
     settle(cx);
-    assert!(
-        panel
-            .read_with(cx, |panel, _| panel.settings_error().map(str::to_owned))
-            .is_some_and(|error| error.contains("not a regular file"))
-    );
-    assert!(fx.view.read_with(cx, |view, cx| {
-        view.settings_manager()
-            .read(cx)
-            .settings()
-            .export
-            .pandoc_path
-            .is_empty()
-    }));
-
-    let executable = executable_file(choices.path(), "pandoc");
-    cx.update(|window, cx| window.click("export-choose-pandoc", cx));
-    let picked = executable.clone();
-    cx.simulate_path_prompt_response(move |_| Some(vec![picked]));
+    let before = fx.environment.rechecks();
+    cx.update(|window, cx| window.click("export-recheck", cx));
     settle(cx);
-    assert_eq!(
-        fx.view.read_with(cx, |view, cx| view
-            .settings_manager()
-            .read(cx)
-            .settings()
-            .export
-            .pandoc_path
-            .clone()),
-        executable.to_string_lossy()
-    );
-    assert_eq!(blocker(&panel, cx), None);
-    let location = panel.read_with(cx, |panel, _| {
-        panel.pandoc_details().unwrap().location().unwrap().clone()
-    });
-    assert_eq!(location.path, executable);
-    assert_eq!(location.source, PandocSource::Setting);
-    let expected = format!("Detected: {} (source: setting)", location.path.display());
-    let selector = Box::leak(format!("export-pandoc-location:{expected}").into_boxed_str());
-    assert!(
-        cx.debug_bounds(selector).is_some(),
-        "the rendered status exposes the real path and source"
-    );
+    assert_eq!(fx.environment.rechecks(), before + 1);
+    // No way to point Pica at another Pandoc, or to fetch one.
+    for control in [
+        "export-choose-pandoc",
+        "export-install",
+        "export-pandoc-location",
+        "export-pandoc-settings-error",
+    ] {
+        assert!(cx.debug_bounds(control).is_none(), "{control}");
+    }
 }
 
 #[gpui::test]
@@ -729,14 +668,14 @@ fn options_follow_the_format(cx: &mut TestAppContext) {
     let controls = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.controls());
 
     let html = controls(cx);
-    assert!(html.standalone && html.embed_resources && !html.pdf_engine);
+    assert!(html.standalone && html.embed_resources);
 
     panel.update_in(cx, |panel, window, cx| {
         panel.set_format(ExportFormat::Pdf, window, cx);
     });
     let pdf = controls(cx);
-    assert!(!pdf.standalone && !pdf.embed_resources && pdf.pdf_engine);
-    assert_eq!(blocker(&panel, cx), Some(Blocker::NoPdfEngine));
+    assert!(!pdf.standalone && !pdf.embed_resources);
+    assert_eq!(blocker(&panel, cx), None, "PDF needs no engine choice");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.output().to_path_buf()),
         fx.root.join("笔记 📝.pdf")
@@ -746,14 +685,13 @@ fn options_follow_the_format(cx: &mut TestAppContext) {
         panel.set_format(ExportFormat::Docx, window, cx);
     });
     let docx = controls(cx);
-    assert!(!docx.standalone && !docx.embed_resources && !docx.pdf_engine);
+    assert!(!docx.standalone && !docx.embed_resources);
     assert_eq!(blocker(&panel, cx), None);
 }
 
 #[gpui::test]
-fn pdf_is_exportable_once_an_engine_is_installed(cx: &mut TestAppContext) {
+fn pdf_is_exportable_with_the_bundled_runtime(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
-    *fx.pandoc.engines.lock().unwrap() = vec![PdfEngine::Typst];
     open_note(&fx, cx);
     let panel = open_panel(&fx, cx);
     panel.update_in(cx, |panel, window, cx| {
@@ -804,7 +742,7 @@ fn replacing_an_existing_output_needs_confirmation(cx: &mut TestAppContext) {
     cx.update(close_dialog);
     settle(cx);
     assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
-    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(fx.environment.runs(), 0);
 
     start(&panel, cx);
     settle(cx);
@@ -836,7 +774,7 @@ fn the_source_document_is_never_an_output(cx: &mut TestAppContext) {
         std::fs::read_to_string(&source).unwrap(),
         "# 标题\n\n正文\n"
     );
-    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(fx.environment.runs(), 0);
 }
 
 #[gpui::test]
@@ -930,7 +868,7 @@ fn confirming_a_replacement_after_a_tab_change_exports_nothing(cx: &mut TestAppC
 
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "old first");
     assert_eq!(std::fs::read_to_string(&second).unwrap(), "old second");
-    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(fx.environment.runs(), 0);
     assert!(matches!(run_of(&panel, cx), Run::Idle));
 }
 
@@ -944,7 +882,7 @@ fn only_one_export_runs_at_a_time(cx: &mut TestAppContext) {
     start(&panel, cx);
     settle(cx);
 
-    assert_eq!(fx.pandoc.runs(), 1);
+    assert_eq!(fx.environment.runs(), 1);
 }
 
 #[gpui::test]
@@ -955,7 +893,8 @@ fn a_failed_export_keeps_the_choices_and_the_existing_file(cx: &mut TestAppConte
     panel.update_in(cx, |panel, window, cx| {
         panel.set_format(ExportFormat::Docx, window, cx);
     });
-    *fx.pandoc.failure.lock().unwrap() = Some(ExportError::Failed {
+    *fx.environment.failure.lock().unwrap() = Some(ExportError::Failed {
+        tool: "pandoc",
         status: Some(64),
         stderr: "boom".to_owned(),
     });
@@ -965,7 +904,8 @@ fn a_failed_export_keeps_the_choices_and_the_existing_file(cx: &mut TestAppConte
 
     assert!(matches!(
         run_of(&panel, cx),
-        Run::Failed(Failure::Pandoc {
+        Run::Failed(Failure::Converter {
+            tool: "pandoc",
             status: Some(64),
             ..
         })
@@ -986,7 +926,7 @@ fn the_keyboard_exports_and_closes(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes(&format!("{PRIMARY}-enter"));
     settle(cx);
-    assert_eq!(fx.pandoc.runs(), 1);
+    assert_eq!(fx.environment.runs(), 1);
 
     cx.simulate_keystrokes("escape");
     settle(cx);
@@ -994,7 +934,7 @@ fn the_keyboard_exports_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn closing_the_panel_stops_the_export_before_pandoc_starts(cx: &mut TestAppContext) {
+fn closing_the_panel_stops_the_export_before_the_converter_starts(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
     open_note(&fx, cx);
     let panel = open_panel(&fx, cx);
@@ -1004,7 +944,7 @@ fn closing_the_panel_stops_the_export_before_pandoc_starts(cx: &mut TestAppConte
     settle(cx);
 
     assert!(!panel_open(&fx, cx));
-    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(fx.environment.runs(), 0);
     assert!(!default_output(&fx).exists());
 }
 
@@ -1059,7 +999,7 @@ fn a_portable_folder_that_has_content_is_never_merged_into(cx: &mut TestAppConte
         !cx.update(has_dialog),
         "no overwrite prompt: pick a new name"
     );
-    assert_eq!(fx.pandoc.runs(), 0);
+    assert_eq!(fx.environment.runs(), 0);
     assert_eq!(
         std::fs::read_to_string(folder.join("keep.txt")).unwrap(),
         "mine"
@@ -1113,5 +1053,30 @@ fn the_footer_stays_reachable_in_a_small_window(cx: &mut TestAppContext) {
     assert!(
         footer.bottom() <= px(480.0),
         "the footer ends inside the 480px window: {footer:?}"
+    );
+}
+
+#[gpui::test]
+fn a_pdf_of_a_document_with_emoji_warns_that_the_fonts_have_none(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Pdf, window, cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("export-pdf-emoji-warning").is_none());
+
+    edit(&fx, "\n好 😀\n", 5, cx);
+    settle(cx);
+    assert!(cx.debug_bounds("export-pdf-emoji-warning").is_some());
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_format(ExportFormat::Html, window, cx);
+    });
+    settle(cx);
+    assert!(
+        cx.debug_bounds("export-pdf-emoji-warning").is_none(),
+        "only PDF warns"
     );
 }

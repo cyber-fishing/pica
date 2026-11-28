@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Focusable as _, Subscription, Window};
-use pica_export::{PandocEnvironment, SystemEnvironment};
+use pica_export::{BundledEnvironment, ExportEnvironment};
 use pica_workspace::WorkspacePath;
 
 use super::{PaneTab, WorkbenchView};
 use crate::action_registry::{self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID};
 use crate::export::{ExportEvent, ExportPanel, ExportTarget, TargetState, Unavailable};
 
-/// How long quitting waits for an export's pandoc process to stop.
+/// How long quitting waits for an export's converter processes to stop.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The panel while it is open, and where focus returns when it closes.
@@ -24,25 +24,20 @@ struct Showing {
 
 /// Export state of one workbench: the machine it exports on and the panel.
 pub(crate) struct ExportHost {
-    environment: Arc<dyn PandocEnvironment>,
+    environment: Arc<dyn ExportEnvironment>,
     showing: Option<Showing>,
 }
 
 impl Default for ExportHost {
     fn default() -> Self {
         Self {
-            environment: Arc::new(SystemEnvironment::default()),
+            environment: Arc::new(BundledEnvironment::installed()),
             showing: None,
         }
     }
 }
 
 impl ExportHost {
-    /// The discovery/process environment shared with both export surfaces.
-    pub(crate) fn environment(&self) -> Arc<dyn PandocEnvironment> {
-        self.environment.clone()
-    }
-
     /// The panel's view while it shows.
     pub(crate) fn view(&self) -> Option<&Entity<ExportPanel>> {
         self.showing.as_ref().map(|showing| &showing.view)
@@ -56,17 +51,10 @@ impl WorkbenchView {
         self.export.view()
     }
 
-    /// Replaces the machine exports run on (pandoc lookup and processes).
+    /// Replaces the machine exports run on (runtime check and processes).
     /// Takes effect the next time the panel opens.
-    pub fn set_export_environment(
-        &mut self,
-        environment: Arc<dyn PandocEnvironment>,
-        cx: &mut Context<Self>,
-    ) {
-        self.export.environment = environment.clone();
-        self.settings.update(cx, |settings, cx| {
-            settings.set_export_environment(environment, cx)
-        });
+    pub fn set_export_environment(&mut self, environment: Arc<dyn ExportEnvironment>) {
+        self.export.environment = environment;
     }
 
     /// Opens the export panel for the active tab, or focuses it when it is
@@ -81,15 +69,7 @@ impl WorkbenchView {
         let target = self.export_target(cx);
         let environment = self.export.environment.clone();
         let previous_focus = window.focused(cx);
-        let view = cx.new(|cx| {
-            ExportPanel::new(
-                environment,
-                self.settings_manager.clone(),
-                target,
-                window,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| ExportPanel::new(environment, target, window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, ExportEvent::Close, window, cx| {
             this.close_export(window, cx)
         });
@@ -201,8 +181,8 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    /// Cancels the running export, if any, and waits briefly until pandoc has
-    /// stopped and its temporary file is gone. For quitting.
+    /// Cancels the running export, if any, and waits briefly until its
+    /// converters have stopped and its temporary file is gone. For quitting.
     pub(crate) fn stop_exports(&mut self, cx: &mut Context<Self>) {
         if let Some(showing) = &self.export.showing {
             showing

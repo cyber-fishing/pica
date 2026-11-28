@@ -5,18 +5,13 @@ use thiserror::Error;
 /// Why an export failed.
 #[derive(Debug, Error)]
 pub enum ExportError {
-    /// No usable `pandoc` executable was found.
-    #[error("pandoc executable not found")]
-    PandocNotFound,
-    /// The `pandoc` executable is older than 3.0 or did not report a version.
-    #[error("unsupported pandoc version: {found}")]
-    UnsupportedVersion {
-        /// The version (or first output line) that was found.
-        found: String,
+    /// The bundled export runtime is missing, damaged or not the version this
+    /// Pica build pins. Nothing else is ever tried in its place.
+    #[error("the bundled export runtime is unusable: {detail}")]
+    RuntimeUnavailable {
+        /// What is wrong with it.
+        detail: String,
     },
-    /// PDF output was requested without a PDF engine.
-    #[error("no PDF engine selected or available")]
-    NoPdfEngine,
     /// A Mermaid block could not be parsed, laid out or rasterized.
     #[error("Mermaid diagram {index} could not be rendered: {message}")]
     Mermaid {
@@ -25,18 +20,20 @@ pub enum ExportError {
         /// The renderer's structured diagnostic.
         message: String,
     },
-    /// Pandoc did not finish within the time limit and was killed.
-    #[error("pandoc timed out")]
+    /// The export did not finish within the time limit and was killed.
+    #[error("the export timed out")]
     Timeout,
-    /// The export was cancelled and pandoc was killed.
+    /// The export was cancelled and its processes were killed.
     #[error("export cancelled")]
     Cancelled,
-    /// Pandoc exited unsuccessfully.
-    #[error("pandoc failed (status {status:?}): {stderr}")]
+    /// A bundled tool exited unsuccessfully.
+    #[error("{tool} failed (status {status:?}): {stderr}")]
     Failed {
-        /// The exit code, `None` when pandoc was terminated by a signal.
+        /// Which program failed: `pandoc` or `typst`.
+        tool: &'static str,
+        /// The exit code, `None` when the tool was terminated by a signal.
         status: Option<i32>,
-        /// The first 64 KiB of pandoc's standard error.
+        /// The first 64 KiB of the tool's standard error.
         stderr: String,
     },
     /// The chosen output directory exists and is not empty (or is a file);
@@ -66,11 +63,11 @@ impl ExportError {
         }
     }
 
-    /// An `Io` error for an argument that cannot be passed to pandoc.
+    /// An `Io` error for an argument that cannot be passed to a converter.
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
         let message = message.into();
         Self::io(
-            "invalid pandoc argument",
+            "invalid converter argument",
             std::io::Error::new(std::io::ErrorKind::InvalidInput, message),
         )
     }

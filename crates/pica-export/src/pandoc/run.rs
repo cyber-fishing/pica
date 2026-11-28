@@ -4,16 +4,21 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempPath;
 
+use super::args::{TypstPaths, pandoc_args, typst_args};
 use super::feed::{MAX_JSON_BYTES, write_json};
-use super::format::{ExportFormat, PdfEngine};
-use super::probe::PandocInfo;
-use super::process::{Job, run};
+use super::format::ExportFormat;
 use crate::ast::PandocDocument;
 use crate::error::ExportError;
+use crate::process::{Job, run};
+use crate::runtime::sandbox::PrivateWorld;
+use crate::runtime::{ReadyRuntime, ToolInfo};
+
+/// The Typst source Pandoc writes inside the compile root.
+const TYPST_SOURCE: &str = "pica-document.typ";
 
 /// Distinguishes temporary files of exports started in the same process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -61,11 +66,14 @@ pub struct ExportRequest<'a> {
     pub stylesheets: &'a [PathBuf],
     /// Embed resources into a standalone output instead of linking temp files.
     pub embed_resources: bool,
-    /// The PDF engine; used for [`ExportFormat::Pdf`] only.
-    pub pdf_engine: Option<PdfEngine>,
+    /// The private directory holding every file a PDF may read (copied
+    /// images, generated diagrams); it becomes Typst's `--root`. `None`
+    /// compiles in an empty directory. Used for [`ExportFormat::Pdf`] only.
+    pub staging_root: Option<&'a Path>,
     /// Metadata passed as `--metadata=key=value`.
     pub metadata: &'a [(String, String)],
-    /// How long pandoc may run before it is killed.
+    /// How long the whole conversion (both stages of a PDF) may run before
+    /// its processes are killed.
     pub timeout: Duration,
     /// Cancels the export when set.
     pub cancel: Option<&'a CancelToken>,
@@ -168,90 +176,166 @@ fn temp_file(output: &Path) -> Result<TempPath, ExportError> {
     Ok(temp)
 }
 
-fn arguments(request: &ExportRequest<'_>, temp: &Path) -> Result<Vec<OsString>, ExportError> {
-    let mut args: Vec<OsString> = vec![
-        "--from=json".into(),
-        format!("--to={}", request.format.as_pandoc_writer()).into(),
-    ];
-    let mut output = OsString::from("--output=");
-    output.push(temp);
-    args.push(output);
-    if request.standalone {
-        args.push("--standalone".into());
+/// Runs one bundled tool to completion in the private world.
+fn run_tool(
+    world: &PrivateWorld,
+    tool: &ToolInfo,
+    name: &'static str,
+    args: &[OsString],
+    request: &ExportRequest<'_>,
+    started: Instant,
+    stdin: Option<&crate::process::Feed<'_>>,
+) -> Result<(), ExportError> {
+    let tool_dir = tool
+        .path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let captured = run(&Job {
+        program: &tool.path,
+        args,
+        env: &world.environment(&tool_dir, name == "typst"),
+        current_dir: &world.work_dir(),
+        stdin,
+        timeout: request.timeout.saturating_sub(started.elapsed()),
+        cancel: request.cancel,
+    })?;
+    if captured.status.success() {
+        Ok(())
+    } else {
+        Err(ExportError::Failed {
+            tool: name,
+            status: captured.status.code(),
+            stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
+        })
     }
-    if !request.resource_paths.is_empty() {
-        let joined = std::env::join_paths(request.resource_paths)
-            .map_err(|error| ExportError::invalid_argument(error.to_string()))?;
-        let mut argument = OsString::from("--resource-path=");
-        argument.push(joined);
-        args.push(argument);
-    }
-    if let (ExportFormat::Pdf, Some(engine)) = (request.format, request.pdf_engine) {
-        args.push(format!("--pdf-engine={}", engine.executable_name()).into());
-    }
-    for stylesheet in request.stylesheets {
-        let mut argument = OsString::from("--css=");
-        argument.push(stylesheet);
-        args.push(argument);
-    }
-    if request.embed_resources {
-        args.push("--embed-resources".into());
-    }
-    for (key, value) in request.metadata {
-        if key.is_empty() || key.contains('=') {
-            return Err(ExportError::invalid_argument(format!(
-                "metadata key {key:?} is empty or contains '='"
-            )));
-        }
-        args.push(format!("--metadata={key}={value}").into());
-    }
-    Ok(args)
 }
 
-/// Runs `pandoc --from=json` on the document and stages the result next to
+/// Runs the bundled Pandoc on the document, writing `output`.
+fn run_pandoc(
+    runtime: &ReadyRuntime,
+    world: &PrivateWorld,
+    request: &ExportRequest<'_>,
+    output: &Path,
+    started: Instant,
+) -> Result<(), ExportError> {
+    let args = pandoc_args(runtime, request, output)?;
+    run_tool(
+        world,
+        runtime.pandoc(),
+        "pandoc",
+        &args,
+        request,
+        started,
+        Some(&|out| write_json(request.document.as_value(), out, MAX_JSON_BYTES)),
+    )
+}
+
+/// Refuses a document that carries a raw Typst element.
+///
+/// Pica's converter never emits one. A hand-built AST could, and Typst would
+/// then run its source, including `#import "@preview/…"`. Code that merely
+/// shows Typst is an ordinary `CodeBlock` and is not affected. The dead proxy
+/// and the empty package directories in the child's environment remain the
+/// barrier against any package download.
+fn refuse_raw_typst(node: &serde_json::Value) -> Result<(), ExportError> {
+    if has_raw_typst(node) {
+        return Err(ExportError::invalid_argument(
+            "the document contains a raw Typst element, which is never compiled",
+        ));
+    }
+    Ok(())
+}
+
+fn has_raw_typst(node: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match node {
+        Value::Object(map) => {
+            let raw = matches!(
+                map.get("t").and_then(Value::as_str),
+                Some("RawBlock" | "RawInline")
+            );
+            (raw && map["c"][0]
+                .as_str()
+                .is_some_and(|format| format.eq_ignore_ascii_case("typst")))
+                || map.values().any(has_raw_typst)
+        }
+        Value::Array(items) => items.iter().any(has_raw_typst),
+        _ => false,
+    }
+}
+
+/// PDF in two stages: Pandoc writes Typst source into the compile root, then
+/// the bundled Typst compiles it with the bundled fonts only.
+fn run_pdf(
+    runtime: &ReadyRuntime,
+    world: &PrivateWorld,
+    request: &ExportRequest<'_>,
+    temp: &Path,
+    started: Instant,
+) -> Result<(), ExportError> {
+    let empty_root = world.empty_root();
+    let root = request.staging_root.unwrap_or(&empty_root);
+    let input = root.join(TYPST_SOURCE);
+    refuse_raw_typst(request.document.as_value())?;
+    run_pandoc(runtime, world, request, &input, started)?;
+    let args = typst_args(
+        runtime,
+        &TypstPaths {
+            root,
+            input: &input,
+            output: temp,
+            packages: &world.package_dir(),
+            package_cache: &world.package_cache_dir(),
+        },
+    );
+    run_tool(
+        world,
+        runtime.typst(),
+        "typst",
+        &args,
+        request,
+        started,
+        None,
+    )
+}
+
+/// Runs the bundled converters on the document and stages the result next to
 /// `request.output` without publishing it.
 ///
-/// Pandoc is started from an argument array (no shell). It writes to a
-/// temporary file next to the output; after a failure, timeout or cancellation
-/// the output is untouched and no temporary file is left. `--pdf-engine` is
-/// passed for [`ExportFormat::Pdf`] only.
+/// Pandoc (and for PDF, Typst) is started from an argument array with an empty
+/// environment, a private home and an empty working directory; no shell is
+/// involved. The result is written to a temporary file next to the output;
+/// after a failure, timeout or cancellation the output is untouched and no
+/// temporary file is left. `request.timeout` bounds both PDF stages together.
 ///
 /// # Errors
 ///
-/// [`ExportError::NoPdfEngine`] for PDF output without an engine (before
-/// anything is started), [`ExportError::Cancelled`], [`ExportError::Timeout`],
-/// [`ExportError::Failed`] with pandoc's standard error, and
+/// [`ExportError::Cancelled`], [`ExportError::Timeout`],
+/// [`ExportError::Failed`] with the failing tool's standard error,
+/// [`ExportError::RuntimeUnavailable`] if a bundled tool vanished, and
 /// [`ExportError::Io`].
 pub fn stage_export(
-    pandoc: &PandocInfo,
+    runtime: &ReadyRuntime,
     request: &ExportRequest<'_>,
 ) -> Result<StagedExport, ExportError> {
-    if request.format == ExportFormat::Pdf && request.pdf_engine.is_none() {
-        return Err(ExportError::NoPdfEngine);
-    }
     if request.cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(ExportError::Cancelled);
     }
+    let started = Instant::now();
+    let world = PrivateWorld::new()?;
     let temp = temp_file(request.output)?;
-    let args = arguments(request, &temp)?;
-    let captured = run(&Job {
-        program: &pandoc.path,
-        args: &args,
-        stdin: Some(&|out| write_json(request.document.as_value(), out, MAX_JSON_BYTES)),
-        timeout: request.timeout,
-        cancel: request.cancel,
-    })?;
-    if !captured.status.success() {
-        return Err(ExportError::Failed {
-            status: captured.status.code(),
-            stderr: String::from_utf8_lossy(&captured.stderr).into_owned(),
-        });
+    if request.format == ExportFormat::Pdf {
+        run_pdf(runtime, &world, request, &temp, started)?;
+    } else {
+        run_pandoc(runtime, &world, request, &temp, started)?;
     }
-    let metadata = std::fs::metadata(&temp)
-        .map_err(|error| ExportError::io("pandoc did not create its temporary output", error))?;
+    let metadata = std::fs::metadata(&temp).map_err(|error| {
+        ExportError::io("the converter did not create its temporary output", error)
+    })?;
     if !metadata.is_file() {
         return Err(ExportError::io(
-            "pandoc did not create a regular temporary output",
+            "the converter did not create a regular temporary output",
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "temporary output is not a file",
@@ -264,7 +348,7 @@ pub fn stage_export(
     })
 }
 
-/// Runs `pandoc --from=json` on the document and writes the result to
+/// Runs the bundled converters on the document and writes the result to
 /// `request.output`, atomically replacing an existing output on success.
 ///
 /// See [`stage_export`] for process execution, cancellation, and temporary
@@ -274,6 +358,30 @@ pub fn stage_export(
 ///
 /// Returns any error from [`stage_export`], or [`ExportError::Io`] if the
 /// successful temporary output cannot be published.
-pub fn run_export(pandoc: &PandocInfo, request: &ExportRequest<'_>) -> Result<(), ExportError> {
-    stage_export(pandoc, request).and_then(StagedExport::publish)
+pub fn run_export(runtime: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
+    stage_export(runtime, request).and_then(StagedExport::publish)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{has_raw_typst, refuse_raw_typst};
+
+    #[test]
+    fn only_raw_typst_elements_are_found() {
+        let raw = json!({"blocks": [{"t": "Para", "c": [
+            {"t": "RawInline", "c": ["Typst", "#import \"@preview/a:1\""]}
+        ]}]});
+        assert!(has_raw_typst(&raw));
+        assert!(refuse_raw_typst(&raw).is_err());
+        let block = json!([{"t": "RawBlock", "c": ["typst", "#x"]}]);
+        assert!(has_raw_typst(&block));
+        let shown = json!([
+            {"t": "CodeBlock", "c": [["", ["typst"], []], "#import \"@preview/cetz:0.3.0\""]},
+            {"t": "RawBlock", "c": ["html", "<p>typst</p>"]}
+        ]);
+        assert!(!has_raw_typst(&shown));
+        assert!(refuse_raw_typst(&shown).is_ok());
+    }
 }

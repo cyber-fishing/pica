@@ -1,5 +1,5 @@
 //! Review fixes of the CLI: skipped files, atomic JSON output, option
-//! ranges, PDF engine detection, bounded pandoc errors, escaped paths.
+//! ranges, the bundled PDF pipeline, bounded converter errors, escaped paths.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 #![cfg(unix)]
@@ -8,12 +8,12 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::{Command, Output};
 
 use clap::Parser;
-use common::{run, s, workspace};
+use common::{Installed, run, s, workspace};
 use pica_cli::{Cli, Outcome};
+use pica_export::testing::{FakeRuntime, TYPST_RECORDER};
 use serde_json::Value;
 
 fn pica(args: &[&str]) -> Output {
@@ -21,23 +21,6 @@ fn pica(args: &[&str]) -> Output {
         .args(args)
         .output()
         .unwrap()
-}
-
-fn script(dir: &Path, name: &str, body: &str) {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// A fake pandoc: answers `--version`, records its arguments, then runs
-/// `rest`.
-fn fake_pandoc(dir: &Path, rest: &str) {
-    let body = format!(
-        "if [ \"$1\" = \"--version\" ]; then echo 'pandoc 3.1.9'; exit 0; fi\n\
-         d=\"${{0%/*}}\"\n: > \"$d/args.txt\"\n\
-         for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"$d/args.txt\"; done\n{rest}"
-    );
-    script(dir, "pandoc", &body);
 }
 
 #[test]
@@ -114,53 +97,83 @@ fn zero_timeout_and_zero_limit_are_usage_errors() {
 }
 
 #[test]
-fn pdf_without_an_engine_detects_one_on_path() {
-    let tools = tempfile::tempdir().unwrap();
-    fake_pandoc(
-        tools.path(),
-        "out=\"\"\nfor a in \"$@\"; do case \"$a\" in --output=*) out=\"${a#--output=}\";; esac; done\ncat > \"$out\"",
-    );
-    script(tools.path(), "xelatex", "exit 0");
-    let dir = workspace(&[("a.md", b"hi\n")]);
-    let input = dir.path().join("a.md");
-    let output = dir.path().join("a.pdf");
-    let pandoc = tools.path().join("pandoc");
-    let result = Command::new(env!("CARGO_BIN_EXE_pica"))
+fn pdf_runs_the_bundled_pandoc_and_typst_and_no_other_engine() {
+    let runtime = FakeRuntime::recording().unwrap();
+    let installed = Installed::new(&runtime);
+    // Decoy engines on PATH must never be used or even looked for.
+    let decoys = tempfile::tempdir().unwrap();
+    for name in ["typst", "xelatex", "pandoc"] {
+        let path = decoys.path().join(name);
+        fs::write(&path, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let dir = workspace(&[("笔记 a.md", b"hi\n")]);
+    let input = dir.path().join("笔记 a.md");
+    let output = dir.path().join("笔记 a.pdf");
+    let result = installed
+        .command()
         .args(["export", s(&input), "--to", "pdf", "-o", s(&output)])
-        .args(["--pandoc", s(&pandoc)])
-        // `/bin` supplies `cat` to the fake pandoc; it holds
-        // no PDF engine.
-        .env("PATH", format!("{}:/bin", tools.path().display()))
+        .env("PATH", decoys.path())
+        .env("PANDOC", decoys.path().join("pandoc"))
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(0), "{result:?}");
-    let args = fs::read_to_string(tools.path().join("args.txt")).unwrap();
-    assert!(args.lines().any(|a| a == "--pdf-engine=xelatex"), "{args}");
+    assert_eq!(fs::read(&output).unwrap(), b"%PDF-fake");
+    let pandoc = fs::read_to_string(installed.bin().join("args.txt")).unwrap();
+    assert!(pandoc.lines().any(|a| a == "--to=typst"), "{pandoc}");
+    let typst = fs::read_to_string(installed.bin().join("typst-args.txt")).unwrap();
+    assert!(
+        typst.lines().any(|a| a == "--ignore-system-fonts"),
+        "{typst}"
+    );
+    assert!(
+        typst.lines().all(|a| !a.contains("--pdf-engine")),
+        "{typst}"
+    );
+    for name in ["typst", "xelatex", "pandoc"] {
+        assert!(
+            !decoys.path().join(format!("{name}.ran")).exists(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
-fn pandoc_failure_output_is_limited_to_twenty_lines() {
-    let tools = tempfile::tempdir().unwrap();
-    fake_pandoc(
-        tools.path(),
+fn the_pandoc_and_pdf_engine_flags_no_longer_exist() {
+    for flag in [["--pandoc", "/x/pandoc"], ["--pdf-engine", "typst"]] {
+        let error = Cli::try_parse_from(
+            ["pica", "export", "a.md", "--to", "pdf"]
+                .into_iter()
+                .chain(flag),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag:?}"
+        );
+    }
+}
+
+#[test]
+fn converter_failure_output_is_limited_to_twenty_lines() {
+    let runtime = FakeRuntime::new(
         "i=1; while [ $i -le 50 ]; do echo \"line$i\" >&2; i=$((i+1)); done; exit 3",
-    );
+        TYPST_RECORDER,
+    )
+    .unwrap();
+    let installed = Installed::new(&runtime);
     let dir = workspace(&[("a.md", b"hi\n")]);
     let input = dir.path().join("a.md");
     let output = dir.path().join("a.html");
-    let pandoc = tools.path().join("pandoc");
-    let out = pica(&[
-        "export",
-        s(&input),
-        "--to",
-        "html",
-        "-o",
-        s(&output),
-        "--pandoc",
-        s(&pandoc),
-    ]);
+    let out = installed
+        .command()
+        .args(["export", s(&input), "--to", "html", "-o", s(&output)])
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("pandoc failed with status 3"), "{stderr}");
     assert!(stderr.contains("line20"), "{stderr}");
     assert!(!stderr.contains("line21"), "{stderr}");
     assert!(stderr.contains("omitted"), "{stderr}");

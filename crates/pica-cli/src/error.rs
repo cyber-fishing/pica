@@ -78,22 +78,21 @@ impl From<ExportError> for CliError {
 /// A user-facing message for an export failure.
 fn describe_export(error: &ExportError) -> String {
     match error {
-        ExportError::PandocNotFound => "pandoc not found; install pandoc 3.0 or newer, point to \
-             it with --pandoc <PATH>, or set the PANDOC environment variable"
-            .to_owned(),
-        ExportError::UnsupportedVersion { found } => {
-            format!("unsupported pandoc version ({found}); pandoc 3.0 or newer is required")
-        }
-        ExportError::NoPdfEngine => "no PDF engine available; install typst, xelatex, lualatex \
-             or weasyprint, or choose one with --pdf-engine"
-            .to_owned(),
+        ExportError::RuntimeUnavailable { detail } => format!(
+            "the export runtime installed with Pica is missing, damaged or the wrong version \
+             ({detail}); reinstall Pica"
+        ),
         ExportError::Timeout => {
-            "pandoc timed out; raise the limit with --timeout <SECONDS>".to_owned()
+            "the export timed out; raise the limit with --timeout <SECONDS>".to_owned()
         }
         ExportError::Cancelled => "export cancelled".to_owned(),
-        ExportError::Failed { status, stderr } => match status {
-            Some(code) => format!("pandoc failed with status {code}: {}", head(stderr)),
-            None => format!("pandoc was terminated by a signal: {}", head(stderr)),
+        ExportError::Failed {
+            tool,
+            status,
+            stderr,
+        } => match status {
+            Some(code) => format!("{tool} failed with status {code}: {}", head(stderr)),
+            None => format!("{tool} was terminated by a signal: {}", head(stderr)),
         },
         ExportError::OutputExists { path } => {
             format!("{} already exists; choose a new name", path.display())
@@ -109,7 +108,7 @@ fn describe_export(error: &ExportError) -> String {
     }
 }
 
-/// The most lines of pandoc's output shown in an error message.
+/// The most lines of a converter's output shown in an error message.
 const OUTPUT_LINES: usize = 20;
 
 /// The first [`OUTPUT_LINES`] lines of `output`, trimmed, with a marker when

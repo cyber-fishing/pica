@@ -89,7 +89,7 @@
 
 #### 2.7.1 各格式的实际降级矩阵（真实 Pandoc 3.14.0，2026-11-27，macOS）
 
-由 `crates/pica-export/tests/real_pandoc.rs::mixed_media_degradation_matrix_through_real_pandoc`（`#[ignore]`，需 `PANDOC=…`）对同一份“图片 + 音频（WAV）+ 视频（MP4）”文档实测；音视频是最小合法样本，因此只证明导出结构，不证明播放。
+由 `crates/pica-export/tests/real_pandoc.rs::mixed_media_degradation_matrix_through_real_pandoc`（`#[ignore]`，需 `PICA_TEST_EXPORT_RUNTIME=…`，见 ADR 0006）对同一份“图片 + 音频（WAV）+ 视频（MP4）”文档实测；音视频是最小合法样本，因此只证明导出结构，不证明播放。
 
 | 格式（单文件） | 图片 | 音频 / 视频 |
 | --- | --- | --- |

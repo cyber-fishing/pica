@@ -1,11 +1,9 @@
-//! The panel's task bookkeeping: the pandoc check and the single export, each
+//! The panel's task bookkeeping: the runtime check and the single export, each
 //! guarded by a generation number so a stale result can never be written back.
 //! No window is needed to test any of it.
 
 use pica_buffer::Revision;
-use pica_export::{
-    CancelToken, ExportError, ExportFormat, ExportReport, ExportStage, PandocCheck, PandocStatus,
-};
+use pica_export::{CancelToken, ExportError, ExportReport, ExportStage, RuntimeStatus};
 
 use super::target::Unavailable;
 
@@ -14,10 +12,10 @@ use super::target::Unavailable;
 pub enum Failure {
     /// Stopped by the user.
     Cancelled,
-    /// Pandoc did not finish in time.
+    /// The export did not finish in time.
     Timeout,
-    /// PDF output without an engine.
-    NoPdfEngine,
+    /// The bundled runtime vanished or was damaged after the check.
+    Runtime(String),
     /// A Mermaid diagram could not be rendered.
     Mermaid {
         /// Zero-based index among the diagrams.
@@ -25,11 +23,13 @@ pub enum Failure {
         /// The renderer's diagnostic.
         message: String,
     },
-    /// Pandoc exited unsuccessfully.
-    Pandoc {
-        /// The exit code, `None` when pandoc was killed by a signal.
+    /// A bundled converter exited unsuccessfully.
+    Converter {
+        /// `pandoc` or `typst`.
+        tool: &'static str,
+        /// The exit code, `None` when the tool was killed by a signal.
         status: Option<i32>,
-        /// What pandoc wrote to standard error.
+        /// What the tool wrote to standard error.
         stderr: String,
     },
     /// The chosen output is the source document itself.
@@ -40,7 +40,7 @@ pub enum Failure {
     OutputOccupied,
     /// The document was closed before the export could start.
     DocumentClosed,
-    /// Anything else: pandoc disappeared, the folder is not writable, …
+    /// Anything else: the folder is not writable, …
     Other(String),
 }
 
@@ -49,13 +49,18 @@ impl From<&ExportError> for Failure {
         match error {
             ExportError::Cancelled => Self::Cancelled,
             ExportError::Timeout => Self::Timeout,
-            ExportError::NoPdfEngine => Self::NoPdfEngine,
+            ExportError::RuntimeUnavailable { detail } => Self::Runtime(detail.clone()),
             ExportError::OutputExists { .. } => Self::OutputOccupied,
             ExportError::Mermaid { index, message } => Self::Mermaid {
                 index: *index,
                 message: message.clone(),
             },
-            ExportError::Failed { status, stderr } => Self::Pandoc {
+            ExportError::Failed {
+                tool,
+                status,
+                stderr,
+            } => Self::Converter {
+                tool,
                 status: *status,
                 stderr: stderr.clone(),
             },
@@ -64,13 +69,13 @@ impl From<&ExportError> for Failure {
     }
 }
 
-/// Progress of the pandoc check.
+/// Progress of the runtime check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
-    /// Pandoc is being looked for.
+    /// The bundled runtime is being verified.
     Checking,
     /// The check finished with this result.
-    Done(PandocStatus),
+    Done(RuntimeStatus),
 }
 
 /// The export, if any.
@@ -98,12 +103,10 @@ pub enum Run {
 pub enum Blocker {
     /// There is no exportable document.
     Target(Unavailable),
-    /// Pandoc is still being checked.
+    /// The bundled runtime is still being verified.
     Checking,
-    /// Pandoc is missing, too old or broken.
-    Pandoc,
-    /// PDF output needs an engine and none is installed.
-    NoPdfEngine,
+    /// The bundled runtime is missing, damaged or the wrong version.
+    Runtime,
     /// An export is already running.
     Busy,
 }
@@ -112,7 +115,6 @@ pub(crate) struct ExportState {
     check_generation: u64,
     run_generation: u64,
     check: Check,
-    details: Option<PandocCheck>,
     run: Run,
     cancel: Option<CancelToken>,
 }
@@ -123,7 +125,6 @@ impl ExportState {
             check_generation: 0,
             run_generation: 0,
             check: Check::Checking,
-            details: None,
             run: Run::Idle,
             cancel: None,
         }
@@ -131,10 +132,6 @@ impl ExportState {
 
     pub(crate) fn check(&self) -> &Check {
         &self.check
-    }
-
-    pub(crate) fn details(&self) -> Option<&PandocCheck> {
-        self.details.as_ref()
     }
 
     pub(crate) fn run(&self) -> &Run {
@@ -149,23 +146,15 @@ impl ExportState {
     pub(crate) fn begin_check(&mut self) -> u64 {
         self.check_generation += 1;
         self.check = Check::Checking;
-        self.details = None;
         self.check_generation
     }
 
     /// Stores the result of check `generation`; `false` when it is stale.
-    #[cfg(test)]
-    pub(crate) fn finish_check(&mut self, generation: u64, status: PandocStatus) -> bool {
-        self.finish_detailed_check(generation, PandocCheck::from_status(status))
-    }
-
-    /// Stores a result with its path, source and fallback warning.
-    pub(crate) fn finish_detailed_check(&mut self, generation: u64, check: PandocCheck) -> bool {
+    pub(crate) fn finish_check(&mut self, generation: u64, status: RuntimeStatus) -> bool {
         if generation != self.check_generation {
             return false;
         }
-        self.check = Check::Done(check.status().clone());
-        self.details = Some(check);
+        self.check = Check::Done(status);
         true
     }
 
@@ -242,11 +231,7 @@ impl ExportState {
     }
 
     /// Why the Export button is disabled, if it is.
-    pub(crate) fn blocker(
-        &self,
-        target: Result<(), Unavailable>,
-        format: ExportFormat,
-    ) -> Option<Blocker> {
+    pub(crate) fn blocker(&self, target: Result<(), Unavailable>) -> Option<Blocker> {
         if let Err(reason) = target {
             return Some(Blocker::Target(reason));
         }
@@ -255,10 +240,8 @@ impl ExportState {
         }
         match &self.check {
             Check::Checking => Some(Blocker::Checking),
-            Check::Done(PandocStatus::Available(ready)) => (format == ExportFormat::Pdf
-                && ready.pdf_engines.is_empty())
-            .then_some(Blocker::NoPdfEngine),
-            Check::Done(_) => Some(Blocker::Pandoc),
+            Check::Done(RuntimeStatus::Ready(_)) => None,
+            Check::Done(_) => Some(Blocker::Runtime),
         }
     }
 }
@@ -267,22 +250,18 @@ impl ExportState {
 mod tests {
     use std::path::PathBuf;
 
-    use pica_export::{PandocInfo, PandocReady, PandocVersion, PdfEngine};
+    use pica_export::ReadyRuntime;
 
     use super::*;
 
-    fn ready(engines: &[PdfEngine]) -> PandocStatus {
-        PandocStatus::Available(PandocReady {
-            info: PandocInfo {
-                path: PathBuf::from("/opt/pandoc"),
-                version: PandocVersion {
-                    major: 3,
-                    minor: 1,
-                    patch: 9,
-                },
-            },
-            pdf_engines: engines.to_vec(),
-        })
+    fn ready() -> RuntimeStatus {
+        RuntimeStatus::Ready(ReadyRuntime::for_tests("/opt/export-runtime"))
+    }
+
+    fn missing() -> RuntimeStatus {
+        RuntimeStatus::Missing {
+            what: "bin/pandoc".to_owned(),
+        }
     }
 
     fn report(revision: u64) -> ExportReport {
@@ -301,12 +280,12 @@ mod tests {
         let mut state = ExportState::new();
         let first = state.begin_check();
         let second = state.begin_check();
-        assert!(!state.finish_check(first, PandocStatus::NotFound));
+        assert!(!state.finish_check(first, missing()));
         assert_eq!(state.check(), &Check::Checking);
-        assert!(state.finish_check(second, ready(&[])));
+        assert!(state.finish_check(second, ready()));
         assert!(matches!(
             state.check(),
-            Check::Done(PandocStatus::Available(_))
+            Check::Done(RuntimeStatus::Ready(_))
         ));
     }
 
@@ -323,10 +302,7 @@ mod tests {
                 .begin_run("b.md".to_owned(), Revision::new(2))
                 .is_none()
         );
-        assert_eq!(
-            state.blocker(Ok(()), ExportFormat::Html),
-            Some(Blocker::Busy)
-        );
+        assert_eq!(state.blocker(Ok(())), Some(Blocker::Busy));
     }
 
     #[test]
@@ -381,57 +357,42 @@ mod tests {
             Failure::OutputOccupied
         );
         assert_eq!(
-            Failure::from(&ExportError::NoPdfEngine),
-            Failure::NoPdfEngine
+            Failure::from(&ExportError::RuntimeUnavailable {
+                detail: "bin/typst".to_owned()
+            }),
+            Failure::Runtime("bin/typst".to_owned())
         );
         assert_eq!(
             Failure::from(&ExportError::Failed {
+                tool: "typst",
                 status: Some(2),
                 stderr: "bad".to_owned()
             }),
-            Failure::Pandoc {
+            Failure::Converter {
+                tool: "typst",
                 status: Some(2),
                 stderr: "bad".to_owned()
             }
         );
-        assert!(matches!(
-            Failure::from(&ExportError::PandocNotFound),
-            Failure::Other(_)
-        ));
     }
 
     #[test]
-    fn the_button_waits_for_a_usable_pandoc() {
+    fn the_button_waits_for_a_usable_runtime() {
         let mut state = ExportState::new();
-        let html = ExportFormat::Html;
-        assert_eq!(state.blocker(Ok(()), html), Some(Blocker::Checking));
+        assert_eq!(state.blocker(Ok(())), Some(Blocker::Checking));
         let generation = state.begin_check();
-        state.finish_check(generation, PandocStatus::NotFound);
-        assert_eq!(state.blocker(Ok(()), html), Some(Blocker::Pandoc));
+        state.finish_check(generation, missing());
+        assert_eq!(state.blocker(Ok(())), Some(Blocker::Runtime));
         let generation = state.begin_check();
-        state.finish_check(generation, ready(&[]));
-        assert_eq!(state.blocker(Ok(()), html), None);
-    }
-
-    #[test]
-    fn pdf_needs_an_engine() {
-        let mut state = ExportState::new();
-        let generation = state.begin_check();
-        state.finish_check(generation, ready(&[]));
-        assert_eq!(
-            state.blocker(Ok(()), ExportFormat::Pdf),
-            Some(Blocker::NoPdfEngine)
-        );
-        let generation = state.begin_check();
-        state.finish_check(generation, ready(&[PdfEngine::Typst]));
-        assert_eq!(state.blocker(Ok(()), ExportFormat::Pdf), None);
+        state.finish_check(generation, ready());
+        assert_eq!(state.blocker(Ok(())), None);
     }
 
     #[test]
     fn an_unavailable_target_blocks_first() {
         let state = ExportState::new();
         assert_eq!(
-            state.blocker(Err(Unavailable::Pdf), ExportFormat::Html),
+            state.blocker(Err(Unavailable::Pdf)),
             Some(Blocker::Target(Unavailable::Pdf))
         );
     }

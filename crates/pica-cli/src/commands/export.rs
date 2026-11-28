@@ -1,4 +1,5 @@
-//! `pica export`: Markdown to the Pandoc JSON AST, and on through pandoc.
+//! `pica export`: Markdown to the Pandoc JSON AST, and on through the Pandoc
+//! and Typst installed with Pica.
 
 use std::io::Write;
 use std::path::Path;
@@ -6,29 +7,15 @@ use std::time::Duration;
 
 use pica_buffer::BufferMetadata;
 use pica_export::{
-    AstOptions, ExportError, ExportFormat, ExportRequest, ImagePolicy, PandocDocument,
-    PandocLocator, PdfEngine, probe, run_export, to_pandoc, validate_executable,
+    AstOptions, BundledEnvironment, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme,
+    ImagePolicy, PandocDocument, prepare_export, require_ready, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 use super::Outcome;
-use crate::cli::{EngineArg, ExportArgs, TargetFormat};
+use crate::cli::{ExportArgs, TargetFormat};
 use crate::error::CliError;
 use crate::output::write_line;
-
-/// How long `pandoc --version` may take.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-
-impl From<EngineArg> for PdfEngine {
-    fn from(engine: EngineArg) -> Self {
-        match engine {
-            EngineArg::Typst => Self::Typst,
-            EngineArg::Xelatex => Self::Xelatex,
-            EngineArg::Lualatex => Self::Lualatex,
-            EngineArg::Weasyprint => Self::Weasyprint,
-        }
-    }
-}
 
 /// The pandoc format of a target, `None` for the JSON AST itself.
 fn pandoc_format(target: TargetFormat) -> Option<ExportFormat> {
@@ -54,32 +41,54 @@ fn pandoc_format(target: TargetFormat) -> Option<ExportFormat> {
 ///
 /// Returns a read, decode, output or [`pica_export::ExportError`] failure.
 pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
-    let document = load(&args.input, args.allow_remote_images)?;
+    let (tree, text) = load(&args.input)?;
     let Some(format) = pandoc_format(args.to) else {
+        let options = AstOptions {
+            images: if args.allow_remote_images {
+                ImagePolicy::AllowRemote
+            } else {
+                ImagePolicy::LocalOnly
+            },
+            ..AstOptions::default()
+        };
+        let document = to_pandoc(&tree, &text, &options);
         return write_json_ast(&document, args.output.as_deref(), out);
     };
+    if args.allow_remote_images {
+        return Err(CliError::Usage(
+            "--allow-remote-images only applies to --to json; converted formats never \
+             fetch remote images"
+                .to_owned(),
+        ));
+    }
     let Some(output) = args.output.as_deref() else {
         return Err(CliError::Usage(
             "--output <OUTPUT> is required for every format except json".to_owned(),
         ));
     };
-    let pandoc = probe(&pandoc_path(args.pandoc.as_deref())?, PROBE_TIMEOUT)?;
-    let resource_paths: Vec<_> = args
-        .input
-        .parent()
-        .map(|parent| vec![parent.to_path_buf()])
-        .unwrap_or_default();
-    run_export(
-        &pandoc,
+    let environment = BundledEnvironment::installed();
+    let status = environment.status();
+    let runtime = require_ready(&status)?;
+    // The same preparation as the desktop panel and MCP: diagrams rendered,
+    // local images contained and copied into a private directory.
+    let document_dir = match args.input.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let prepared = prepare_export(&tree, &text, document_dir, format, ExportTheme::Light)?;
+    let mut resource_paths = vec![document_dir.to_path_buf()];
+    resource_paths.extend_from_slice(prepared.resource_paths());
+    environment.run(
+        runtime,
         &ExportRequest {
-            document: &document,
+            document: prepared.document(),
             format,
             output,
             standalone: args.standalone,
             resource_paths: &resource_paths,
-            stylesheets: &[],
-            embed_resources: false,
-            pdf_engine: pdf_engine(args),
+            stylesheets: prepared.stylesheets(),
+            embed_resources: format == ExportFormat::Html && args.standalone,
+            staging_root: (format == ExportFormat::Pdf).then(|| prepared.root()),
             metadata: &[],
             timeout: Duration::from_secs(args.timeout),
             cancel: None,
@@ -88,19 +97,8 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
     Ok(Outcome::Success)
 }
 
-/// The chosen PDF engine, or for `--to pdf` the first one found on `PATH`.
-fn pdf_engine(args: &ExportArgs) -> Option<PdfEngine> {
-    match args.pdf_engine {
-        Some(engine) => Some(engine.into()),
-        None if args.to == TargetFormat::Pdf => {
-            std::env::var_os("PATH").and_then(|path| PdfEngine::detect(&path))
-        }
-        None => None,
-    }
-}
-
-/// Reads and parses `input` into a Pandoc document.
-fn load(input: &Path, allow_remote_images: bool) -> Result<PandocDocument, CliError> {
+/// Reads and parses `input`.
+fn load(input: &Path) -> Result<(SyntaxTree, String), CliError> {
     let bytes = std::fs::read(input)
         .map_err(|source| CliError::io(format!("cannot read {}", input.display()), source))?;
     let (text, _) = BufferMetadata::decode(&bytes).map_err(|source| CliError::Decode {
@@ -108,15 +106,7 @@ fn load(input: &Path, allow_remote_images: bool) -> Result<PandocDocument, CliEr
         source,
     })?;
     let tree = SyntaxTree::parse(&text, DialectFlags::pica());
-    let options = AstOptions {
-        images: if allow_remote_images {
-            ImagePolicy::AllowRemote
-        } else {
-            ImagePolicy::LocalOnly
-        },
-        ..AstOptions::default()
-    };
-    Ok(to_pandoc(&tree, &text, &options))
+    Ok((tree, text.to_string()))
 }
 
 /// Writes the JSON AST to `output` through a temporary file in the same
@@ -146,15 +136,4 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     temp.write_all(bytes)?;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
-}
-
-/// An explicit `--pandoc` is used as given and never silently replaced by
-/// another installation; without it the usual lookup applies.
-fn pandoc_path(explicit: Option<&Path>) -> Result<std::path::PathBuf, ExportError> {
-    match explicit {
-        Some(path) => validate_executable(path)
-            .map(|()| path.to_path_buf())
-            .map_err(|_| ExportError::PandocNotFound),
-        None => PandocLocator { configured: None }.locate(),
-    }
 }

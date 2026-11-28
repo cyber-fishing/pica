@@ -1,4 +1,4 @@
-//! `pica export`: the JSON AST and the missing-pandoc failure.
+//! `pica export`: the JSON AST and the missing-runtime failure.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
@@ -33,25 +33,17 @@ fn json_to_a_file_leaves_stdout_empty() {
 }
 
 #[test]
-fn missing_pandoc_is_a_helpful_runtime_error() {
+fn a_missing_runtime_fails_closed_and_says_to_reinstall() {
     let dir = workspace(&[("a.md", b"hi\n")]);
     let input = dir.path().join("a.md");
     let output = dir.path().join("a.html");
-    let missing = dir.path().join("no-such-pandoc");
-    let r = run(&[
-        "export",
-        s(&input),
-        "--to",
-        "html",
-        "-o",
-        s(&output),
-        "--pandoc",
-        s(&missing),
-    ]);
+    let r = run(&["export", s(&input), "--to", "html", "-o", s(&output)]);
     let error = r.result.unwrap_err();
     assert!(matches!(error, CliError::Export(_)));
-    assert!(error.one_line().contains("--pandoc"), "{error}");
-    assert!(error.one_line().contains("PANDOC"), "{error}");
+    let message = error.one_line();
+    assert!(message.contains("reinstall Pica"), "{message}");
+    assert!(!message.contains("PANDOC"), "{message}");
+    assert!(!message.contains("--pandoc"), "{message}");
     assert!(!output.exists());
 }
 

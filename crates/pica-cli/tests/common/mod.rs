@@ -2,7 +2,7 @@
 
 #![allow(dead_code)] // Each test binary uses a different subset of the helpers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use pica_cli::{Cli, CliError, Outcome};
@@ -47,4 +47,54 @@ pub fn run_with_stdin(args: &[&str], stdin: &str) -> Run {
 /// The path as a `&str`.
 pub fn s(path: &Path) -> &str {
     path.to_str().unwrap()
+}
+
+/// A copy of the `pica` binary with a fake export runtime installed next to
+/// it, the way a real installation is laid out. The runtime is found relative
+/// to the executable, so a test cannot reach it any other way.
+#[cfg(unix)]
+pub struct Installed {
+    dir: TempDir,
+}
+
+#[cfg(unix)]
+impl Installed {
+    /// Installs a copy of the `pica` binary beside a copy of `runtime`.
+    pub fn new(runtime: &pica_export::testing::FakeRuntime) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("pica");
+        let source = env!("CARGO_BIN_EXE_pica");
+        if std::fs::hard_link(source, &binary).is_err() {
+            std::fs::copy(source, &binary).unwrap();
+        }
+        copy_tree(&runtime.root, &dir.path().join("export-runtime"));
+        Self { dir }
+    }
+
+    /// The `pica` command of this installation with an empty environment.
+    pub fn command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(self.dir.path().join("pica"));
+        command.env_clear();
+        command
+    }
+
+    /// The installed runtime's `bin` directory, where the fakes record.
+    pub fn bin(&self) -> PathBuf {
+        self.dir.path().join("export-runtime/bin")
+    }
+}
+
+#[cfg(unix)]
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            // `fs::copy` keeps the permission bits the executables need.
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

@@ -32,6 +32,7 @@
 //! `tests/html_safety_oracle.rs` checks the principle against html5ever's
 //! tokenizer.
 
+mod images;
 mod markup;
 mod policy;
 mod values;
@@ -42,6 +43,7 @@ use std::ops::Range;
 use pica_buffer::BufferOffset;
 use serde::Serialize;
 
+pub use images::rewrite_html_images;
 use markup::{Markup, Memo, Tag, find_end_tag, is_html_whitespace, parse_markup};
 use policy::{attribute_issue, is_allowed_tag};
 pub use values::is_safe_url;
