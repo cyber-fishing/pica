@@ -112,7 +112,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 `BufferMetadata` 记录打开文件时探测到的元信息：
 
 - **编码与 BOM**：默认 UTF-8，探测并记录是否含 UTF-8 BOM；遇到非法 UTF-8 字节序列时以明确错误或只读提示拦截，绝不静默丢字；
-- **原生行尾风格**：探测文件主行尾（`Lf` / `Crlf`），所有结构化命令插入新行时自动遵循文档原生行尾；
+- **原生行尾风格**：探测文件主行尾（`Lf` / `Crlf`），结构化命令据此插入新行。需要规范化全部换行的场景共用 `LineEnding::normalize`，按输入文本将 CRLF、LF 和单独 CR 转为调用方选择的行尾；
 - **边界步进**：内部存储使用 UTF-8 字节边界，用户级光标步进与选词严格遵循 **UAX #29 Extended Grapheme Cluster**（完整保护复合 Emoji、变音组合字符、CJK 与藏文等复杂脚本）及中英文混排词边界。
 
 核心复杂度保证：

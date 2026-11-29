@@ -6,7 +6,7 @@ use pica_buffer::{Bias, BufferOffset, Selection, SelectionSet, TextEdit, Transac
 use pica_markdown::{RedNode, SyntaxKind};
 
 use super::context::{Context, single_selection, snap_selections, snapped_selections};
-use super::edit::{finish, normalize_line_endings, replace_each};
+use super::edit::{finish, replace_each};
 use super::url::{Target, classify, destination};
 use super::verify::Preview;
 use crate::syntax_query::inline_content_containing;
@@ -170,11 +170,11 @@ pub fn paste_at(
         return super::typing::insert_text(session, pane, clipboard);
     }
     let primary = selections.primary();
-    let eol = Context::new(session, primary.start()).eol();
-    let text = normalize_line_endings(clipboard, eol);
+    let line_ending = Context::new(session, primary.start()).line_ending();
+    let text = line_ending.normalize(clipboard);
     let (edits, after) = replace_each(&selections, |selection| {
         let prefix = Context::new(session, selection.start()).continuation_prefix();
-        prefix_lines(&text, eol, &prefix)
+        prefix_lines(&text, line_ending.as_str(), &prefix)
     });
     if let Some(selection) = single_selection(&selections) {
         stays_in_block(session, &edits, selection)?;

@@ -167,7 +167,11 @@ impl<'a> Context<'a> {
     /// Returns the line ending to insert at the caret: the one that
     /// terminates the caret's line, else the document's.
     pub(crate) fn eol(&self) -> &'static str {
-        line_ending_of(self.session, &self.line).as_str()
+        self.line_ending().as_str()
+    }
+
+    pub(crate) fn line_ending(&self) -> LineEnding {
+        line_ending_of(self.session, &self.line)
     }
 
     /// Returns the nodes containing the caret, outermost first.

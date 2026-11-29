@@ -7,6 +7,7 @@
 use html5ever::parse_document;
 use html5ever::tendril::TendrilSink as _;
 use markup5ever_rcdom::{Handle, NodeData};
+use pica_buffer::LineEnding;
 use pica_markdown::is_safe_url;
 
 /// Largest accepted HTML clipboard fragment (4 MiB).
@@ -475,9 +476,7 @@ fn code_block(node: &Handle, depth: usize) -> Result<String, HtmlPasteError> {
         .iter()
         .find(|child| element_name(child) == Some("code"))
         .cloned();
-    let body = text_content(code.as_ref().unwrap_or(node), depth + 1)?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let body = LineEnding::Lf.normalize(&text_content(code.as_ref().unwrap_or(node), depth + 1)?);
     let body = body.strip_prefix('\n').unwrap_or(&body);
     let body = body.strip_suffix('\n').unwrap_or(body);
     let language = code

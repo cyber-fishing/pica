@@ -7,7 +7,7 @@ mod link;
 pub use code::code_block_text;
 pub use link::{LinkTarget, link_target};
 
-use pica_buffer::TextSource;
+use pica_buffer::{LineEnding, TextSource};
 
 use crate::red::{RedElement, RedNode, RedToken};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -142,19 +142,7 @@ pub fn code_span_text(
 /// `\n`.
 #[must_use]
 pub fn normalize_newlines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    LineEnding::Lf.normalize(text)
 }
 
 /// Removes the first and last character: the brackets or quotes around a

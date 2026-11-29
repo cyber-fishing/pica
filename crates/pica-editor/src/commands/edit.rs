@@ -133,23 +133,3 @@ pub(crate) fn is_single_grapheme(text: &str) -> bool {
     let rope = Rope::from(text);
     !rope.is_empty() && rope.next_grapheme_boundary(BufferOffset::ZERO) == rope.end()
 }
-
-/// Rewrites every line break in `text` (`\r\n`, `\n` or a lone `\r`) to
-/// `eol`.
-pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                out.push_str(eol);
-            }
-            '\n' => out.push_str(eol),
-            other => out.push(other),
-        }
-    }
-    out
-}

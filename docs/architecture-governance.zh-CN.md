@@ -45,7 +45,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | --- | --- | --- |
 | UI 与设计系统 | GPUI 单 Canvas 正文、组件门面、`Palette → Theme → ShellTheme`、rust-i18n | 组件和翻译键已有测试。产品命令注册表与固定键位分开维护，按命令族审计迁移 |
 | 领域、数据流、缓存 | Rope/CST 单向投影；索引、分块布局、后台子语言渲染各自按不同身份缓存 | 文件解析、索引解析、桌面呈现的缓存生命周期分别核对。大块缓存预算已有量化缺口 |
-| 接口与契约 | 类型化 Cargo API、MCP JSON schema、版本化 IPC、Clap 入口 | `ExportFormat` 的名称列表在 MCP 和 UI 各自列举。审计命令描述、别名与实际模式 |
+| 接口与契约 | 类型化 Cargo API、MCP JSON schema、版本化 IPC、Clap 入口 | `ExportFormat` 驱动 MCP schema 与桌面选项，契约测试覆盖 CLI 的格式映射。其余工具继续按实际 schema 与调用行为审计 |
 | 文件数据、配置与环境 | 工作区规范化路径；按用途保存配置、恢复、文档和发布产物。外部程序分别定义环境白名单 | URI 编解码和 Markdown 路径已归一。原子写入的替换、权限、同步、并发要求需逐一对照。Apple FFI 和阻塞 HTTP 客户端依赖版本及 feature 已集中到 workspace |
 | 错误、重试与观测 | 核心类型化错误；CLI 格式化退出错误、MCP `ToolFailure`、桌面通知与 toast；外部操作拥有各自超时/取消策略 | 已有文档与 UI 的持久通知代际保护。架构描述的统一 tracing、崩溃日志和仓库当前实现存在落差 |
 | 权限与身份 | 工作区路径边界、MCP revision / 写策略、Git 进程边界、GitHub 凭据库、飞书快照身份 | 各信任边界与失败策略独立保留。多角色审批和插件能力模型仍按设计状态跟踪 |
@@ -61,6 +61,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
 | 归一工作区文件到资源的相对路径 | 已闭环 | 提取 `WorkspacePath` 的现成语义，迁移工作区资源、改名引用和桌面 PDF。站点链接始终面向输出文件，保留按输出目录计算的规则 |
 | 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
+| 归一完整换行规范化 | 已闭环 | `LineEnding::normalize` 供 Markdown 转换与编辑器粘贴处理 LF、CRLF 和单独 CR。MCP 章节拼接与文档行尾检测继续遵循各自的换行契约 |
 | 归一阻塞 HTTP 客户端依赖 | 已闭环 | `pica-release` 与 `pica-github` 共用 workspace 的 `ureq` 3 rustls 配置；保留各自的代理、超时、响应上限和错误映射 |
 | 防止 Workspace 直接依赖版本分叉 | 已闭环 | 在 CI 核对实际包名、解析版本与调用方。已验证依赖别名和平台专属测试依赖也会被检查 |
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
@@ -102,3 +103,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - Markdown 解析器的依赖门禁从 UI 整棵传递图例外收窄为组件库内部两条已知边，并用真实图、直接边和传递边注入测试验证拒绝路径。
 - 真正运行随包的 Pandoc 与 Typst，补齐静态站点夹具的文件目录和链接语法后，站点、便携目录和 PDF 等 9 项测试通过。
 - 依赖门禁拒绝 Workspace 自己同时直接依赖同名第三方 crate 的多个版本。注入 Windows 专属的 `ureq` 2 测试别名能触发失败，第三方传递依赖内部的版本共存仍合法。
+- `pica-buffer` 接管 Markdown 渲染、纯文本粘贴及 HTML 代码块对全部换行的替换。保留公开的 `pica_markdown::cst::normalize_newlines`，新增混合换行、CJK 与 emoji 的底层契约测试。

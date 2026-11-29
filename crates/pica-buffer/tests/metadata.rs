@@ -49,6 +49,17 @@ fn dominant_line_ending_is_detected() {
 }
 
 #[test]
+fn normalization_rewrites_mixed_line_endings_without_touching_text() {
+    let text = "\r\n甲\r🙂\n乙\r\r\n";
+    assert_eq!(LineEnding::Lf.normalize(text), "\n甲\n🙂\n乙\n\n");
+    assert_eq!(
+        LineEnding::Crlf.normalize(text),
+        "\r\n甲\r\n🙂\r\n乙\r\n\r\n"
+    );
+    assert_eq!(LineEnding::Crlf.normalize(""), "");
+}
+
+#[test]
 fn invalid_utf8_is_rejected_with_its_position() {
     assert_eq!(
         BufferMetadata::decode(b"ab\xFFcd"),

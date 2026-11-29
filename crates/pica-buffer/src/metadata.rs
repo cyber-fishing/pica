@@ -31,6 +31,24 @@ impl LineEnding {
         }
     }
 
+    /// Rewrites CRLF, LF and lone CR in `text` to this line ending.
+    #[must_use]
+    pub fn normalize(self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(character) = chars.next() {
+            match character {
+                '\r' => {
+                    chars.next_if_eq(&'\n');
+                    out.push_str(self.as_str());
+                }
+                '\n' => out.push_str(self.as_str()),
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
     /// Returns the dominant line ending of `text`: [`LineEnding::Crlf`] when
     /// strictly more line breaks are `\r\n` than bare `\n`, otherwise
     /// [`LineEnding::Lf`] (including for text without line breaks). A lone
