@@ -33,7 +33,7 @@ LaTeX、Mermaid 和本地资源是 **workspace 宿主适配层**，不是第二�
 - 同一不可变文档根另有一条完整结果缓存，保证重复查询不因有界块缓存的顺序淘汰而退化为全篇重算。
 - 属性测试继续逐字段比较增量与全量的 Green Tree、`ReferenceIndex`、`DiagnosticSet`；缓存不能改变可观察结果。
 
-文档根的顶层 children 和 `BlockMeta` 使用持久 `SumTree`。增量 reparse 只 splice 被替换区间，块定位和根拼接为 `O(log N + M)`；普通非根 GreenNode 仍保留扁平 child array。根节点的扁平 `children()` 只是按需兼容视图，诊断和编辑器同步通过持久索引访问，不先展开整篇文档。
+文档根的顶层 children 和 `BlockMeta` 使用持久 `SumTree`。增量 reparse 只 splice 被替换区间，块定位和根拼接为 `O(log N + M)`；普通非根 GreenNode 仍保留扁平 child array。#129 起 Red 遍历、Green 结构相等与 Hash 通过 `children_iter()` 直接读取持久索引；根节点的扁平 `children()` 仅是显式兼容入口，热路径不再物化重复数组。完整 RSS/VmHWM 对照见 `memory-baseline.zh-CN.md`。
 
 ## 3. 固定基准与复现
 

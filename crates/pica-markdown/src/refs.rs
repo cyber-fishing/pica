@@ -5,7 +5,8 @@
 //! document index merges those summaries in document order. See
 //! `docs/markdown-frontend.zh-CN.md` §5.2.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::mem::size_of;
 use std::sync::Arc;
 
 /// One link reference definition, as written in the source.
@@ -155,6 +156,104 @@ impl ReferenceIndex {
     #[must_use]
     pub fn footnotes(&self) -> &[FootnoteEntry] {
         &self.footnotes
+    }
+}
+
+/// The exact reference values observed while resolving one inline node.
+///
+/// Unlike an epoch, this can remain valid when unrelated definitions change.
+/// Values are compared directly rather than hashed, so a fingerprint collision
+/// cannot produce a stale syntax tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReferenceSnapshot {
+    links: Vec<(String, Option<LinkDefinition>)>,
+    /// Labels and their definition-order number; `None` records a failed lookup.
+    footnotes: Vec<(String, Option<u32>)>,
+}
+
+impl ReferenceSnapshot {
+    /// Whether every successful and failed lookup still has the same value.
+    #[must_use]
+    pub fn matches(&self, index: &ReferenceIndex) -> bool {
+        self.links.iter().all(|(label, expected)| {
+            index.links.get(label).and_then(|all| all.first()) == expected.as_ref()
+        }) && self.footnotes.iter().all(|(label, expected)| {
+            index
+                .footnote_numbers
+                .get(label)
+                .and_then(|position| index.footnotes.get(*position))
+                .map(|entry| entry.number)
+                == *expected
+        })
+    }
+
+    /// Whether this node performs no reference lookups.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty() && self.footnotes.is_empty()
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.links.capacity() * size_of::<(String, Option<LinkDefinition>)>()
+            + self.footnotes.capacity() * size_of::<(String, Option<u32>)>()
+            + self
+                .links
+                .iter()
+                .map(|(label, definition)| {
+                    label.capacity()
+                        + definition.as_ref().map_or(0, |definition| {
+                            definition.label.capacity()
+                                + definition.destination.capacity()
+                                + definition
+                                    .title
+                                    .as_ref()
+                                    .map_or(0, |title| title.capacity())
+                        })
+                })
+                .sum::<usize>()
+            + self
+                .footnotes
+                .iter()
+                .map(|(label, _)| label.capacity())
+                .sum::<usize>()
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ReferenceDependencies {
+    pub links: BTreeSet<String>,
+    pub footnotes: BTreeSet<String>,
+}
+
+impl ReferenceDependencies {
+    pub fn snapshot(&self, index: &ReferenceIndex) -> ReferenceSnapshot {
+        ReferenceSnapshot {
+            links: self
+                .links
+                .iter()
+                .map(|label| {
+                    (
+                        label.clone(),
+                        index.links.get(label).and_then(|all| all.first()).cloned(),
+                    )
+                })
+                .collect(),
+            footnotes: self
+                .footnotes
+                .iter()
+                .map(|label| {
+                    (
+                        label.clone(),
+                        index
+                            .footnote_numbers
+                            .get(label)
+                            .and_then(|position| index.footnotes.get(*position))
+                            .map(|entry| entry.number),
+                    )
+                })
+                .collect(),
+        }
     }
 }
 

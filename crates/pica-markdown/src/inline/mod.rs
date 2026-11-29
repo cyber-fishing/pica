@@ -34,12 +34,13 @@ use self::emphasis::DelimStack;
 use self::links::Bracket;
 use self::span::Span;
 pub(crate) use cache::InlineCache;
+pub use cache::InlineCacheStats;
 pub use entities::{decode_reference, unescape};
 pub(crate) use link_syntax::normalize_uri;
 
 use crate::dialect::DialectFlags;
 use crate::green::{GreenChild, GreenNode};
-use crate::refs::ReferenceIndex;
+use crate::refs::{ReferenceDependencies, ReferenceIndex, ReferenceSnapshot};
 use crate::syntax_kind::SyntaxKind;
 
 /// Resolves the inline structure of an unresolved `InlineContent` node.
@@ -57,22 +58,34 @@ pub fn parse_inline(
     references: &ReferenceIndex,
     dialect: DialectFlags,
 ) -> Arc<GreenNode> {
+    parse_inline_snapshot(source, content, base, references, dialect).0
+}
+
+pub(crate) fn parse_inline_snapshot(
+    source: &(impl TextSource + ?Sized),
+    content: &GreenNode,
+    base: BufferOffset,
+    references: &ReferenceIndex,
+    dialect: DialectFlags,
+) -> (Arc<GreenNode>, ReferenceSnapshot) {
     let unresolved =
         || GreenNode::new(content.kind(), content.flags(), content.children().to_vec());
     let Some((text, gaps)) = virtual_text(source, content, base) else {
-        return unresolved();
+        return (unresolved(), ReferenceSnapshot::default());
     };
     let mut parser = Parser::new(&text, references, dialect);
     parser.parse();
     let spans = std::mem::take(&mut parser.spans);
+    let dependencies = std::mem::take(&mut parser.dependencies);
+    let snapshot = dependencies.snapshot(references);
     let resolved = Builder::new(&text, gaps, dialect.gfm_autolinks).build(spans);
     // The builder is lossless by construction; this is the last line of
     // defence for the whole product's "one parser" invariant.
     if resolved.text_len() == content.text_len() {
-        resolved
+        (resolved, snapshot)
     } else {
         debug_assert!(false, "inline resolution changed the length");
-        unresolved()
+        (unresolved(), ReferenceSnapshot::default())
     }
 }
 
@@ -128,6 +141,7 @@ struct Parser<'a> {
     ticks: Option<code::TickIndex>,
     /// Per `$` run length, the earliest offset from which a search for a
     /// closing run found none.
+    dependencies: ReferenceDependencies,
     math_failed_from: [Option<usize>; 3],
     /// The same for `\(...\)`.
     paren_math_failed_from: Option<usize>,
@@ -173,6 +187,7 @@ impl<'a> Parser<'a> {
             math_failed_from: [None; 3],
             paren_math_failed_from: None,
             closers: CloserMemo::default(),
+            dependencies: ReferenceDependencies::default(),
             whitespace_counts: None,
         }
     }

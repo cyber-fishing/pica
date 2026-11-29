@@ -138,8 +138,7 @@ impl RedNode {
         let mut offset = self.0.offset;
         self.0
             .green
-            .children()
-            .iter()
+            .children_iter()
             .enumerate()
             .map(move |(index, child)| {
                 let start = offset;

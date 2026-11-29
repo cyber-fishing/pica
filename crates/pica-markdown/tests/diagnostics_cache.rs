@@ -30,6 +30,8 @@ fn untouched_blocks_hit_and_all_cached_coordinates_are_rebased() {
     let before = diagnostics(&tree, source);
     let initial = tree.diagnostic_cache_stats();
     assert_eq!(initial.misses, tree.top_level_count() as u64);
+    assert!(initial.bytes > 0);
+    assert!(initial.bytes <= (64 + 16) * 1024 * 1024);
     assert_eq!(diagnostics(&tree, source), before);
     assert_eq!(
         tree.diagnostic_cache_stats().entries,

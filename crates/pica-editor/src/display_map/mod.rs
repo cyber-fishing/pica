@@ -106,11 +106,11 @@ impl DisplayMap {
     /// holds.
     ///
     /// `previous` is an earlier map of the same pane. When `syntax` descends
-    /// from the tree `previous` was built from (and the reference epoch is
-    /// the same), the new map splices the blocks the reparses replaced and the
-    /// blocks the old or new `reveal` touch into `previous`, sharing every
-    /// other block with it; the cost is independent of the document size.
-    /// Otherwise every block is computed again.
+    /// from the tree `previous` was built from, the new map splices replaced
+    /// and reveal-affected blocks into `previous`. A reference-index change
+    /// additionally checks exact per-block reference snapshots, so unrelated
+    /// blocks stay shared. A different policy or an old lineage recomputes
+    /// every block.
     ///
     /// `syntax` must be the tree of `text`; when their lengths disagree the
     /// result is the identity map rather than folds at wrong places.

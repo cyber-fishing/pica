@@ -17,9 +17,9 @@ use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
 use crate::diagnostics::{DiagnosticCache, DiagnosticCacheStats};
 use crate::dialect::DialectFlags;
 use crate::green::{GreenChild, GreenNode};
-use crate::inline::{InlineCache, parse_inline};
+use crate::inline::{InlineCache, InlineCacheStats, parse_inline_snapshot};
 use crate::red::RedNode;
-use crate::refs::{BlockReferences, ReferenceIndex};
+use crate::refs::{BlockReferences, ReferenceIndex, ReferenceSnapshot};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 /// The source of reference epochs. Every new epoch comes from this one
@@ -383,32 +383,44 @@ impl SyntaxTree {
     /// from.
     ///
     /// Results are cached by the identity of the unresolved green node and
-    /// the [`reference_epoch`](Self::reference_epoch), and the cache is shared
-    /// with the trees derived by [`reparse`](Self::reparse), so a paragraph an
-    /// edit did not touch is not resolved again. A node of another kind is
-    /// returned unchanged.
+    /// the exact successful and failed reference lookups it performed. The
+    /// cache is shared with trees derived by [`reparse`](Self::reparse), so an
+    /// untouched paragraph survives unrelated definition edits. A node of
+    /// another kind is returned unchanged.
     #[must_use]
     pub fn inline(&self, source: &(impl TextSource + ?Sized), content: &RedNode) -> RedNode {
+        self.inline_with_snapshot(source, content).0
+    }
+
+    /// Resolves inline content and returns the exact reference values it used.
+    /// DisplayMap retains that snapshot so unrelated definition edits do not
+    /// invalidate the whole projection. Other callers normally use [`inline`](Self::inline).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn inline_with_snapshot(
+        &self,
+        source: &(impl TextSource + ?Sized),
+        content: &RedNode,
+    ) -> (RedNode, ReferenceSnapshot) {
         if content.kind() != SyntaxKind::InlineContent {
-            return content.clone();
+            return (content.clone(), ReferenceSnapshot::default());
         }
         let key = content.green();
-        let resolved = self
-            .inline_cache
-            .get(key, self.reference_epoch)
-            .unwrap_or_else(|| {
-                let resolved = parse_inline(
-                    source,
-                    key,
-                    content.range().start,
-                    &self.references,
-                    self.dialect,
-                );
-                self.inline_cache
-                    .insert(key, self.reference_epoch, &resolved);
-                resolved
-            });
-        content.with_green(resolved)
+        let (resolved, snapshot) =
+            self.inline_cache
+                .get(key, &self.references)
+                .unwrap_or_else(|| {
+                    let (resolved, snapshot) = parse_inline_snapshot(
+                        source,
+                        key,
+                        content.range().start,
+                        &self.references,
+                        self.dialect,
+                    );
+                    self.inline_cache.insert(key, &resolved, snapshot.clone());
+                    (resolved, snapshot)
+                });
+        (content.with_green(resolved), snapshot)
     }
 
     /// Returns the dialect the tree was parsed with.
@@ -440,8 +452,14 @@ impl SyntaxTree {
         }
     }
 
-    /// Cache activity for structural/semantic diagnostics. The counters are
-    /// shared with trees derived by [`reparse`](Self::reparse).
+    /// The current inline-cache entry and conservative byte-weight totals.
+    #[must_use]
+    pub fn inline_cache_stats(&self) -> InlineCacheStats {
+        self.inline_cache.stats()
+    }
+
+    /// Cache activity and conservative byte weight for structural/semantic
+    /// diagnostics. Byte weights are not a substitute for process RSS.
     #[must_use]
     pub fn diagnostic_cache_stats(&self) -> DiagnosticCacheStats {
         self.diagnostic_cache.stats()

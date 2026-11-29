@@ -157,6 +157,37 @@ struct DocumentChildren {
     flat: OnceLock<Arc<[GreenChild]>>,
 }
 
+enum ChildrenIter<'a> {
+    Slice(std::slice::Iter<'a, GreenChild>),
+    Document(pica_buffer::sum_tree::Iter<'a, GreenChild>),
+}
+
+impl<'a> Iterator for ChildrenIter<'a> {
+    type Item = &'a GreenChild;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Slice(children) => children.next(),
+            Self::Document(children) => children.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Slice(children) => children.size_hint(),
+            Self::Document(children) => children.size_hint(),
+        }
+    }
+}
+
+struct ChildrenDebug<'a>(&'a GreenNode);
+
+impl fmt::Debug for ChildrenDebug<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.children_iter()).finish()
+    }
+}
+
 /// An immutable interior node of the green tree.
 ///
 /// Equality is structural, so two trees built independently from the same
@@ -178,7 +209,7 @@ impl fmt::Debug for GreenNode {
             .field("kind", &self.kind)
             .field("text_len", &self.text_len)
             .field("flags", &self.flags)
-            .field("children", &self.children())
+            .field("children", &ChildrenDebug(self))
             .finish()
     }
 }
@@ -188,7 +219,7 @@ impl PartialEq for GreenNode {
         self.kind == other.kind
             && self.text_len == other.text_len
             && self.flags == other.flags
-            && self.children() == other.children()
+            && self.children_iter().eq(other.children_iter())
     }
 }
 
@@ -199,7 +230,7 @@ impl Hash for GreenNode {
         self.kind.hash(state);
         self.text_len.hash(state);
         self.flags.hash(state);
-        self.children().hash(state);
+        self.children_iter().for_each(|child| child.hash(state));
     }
 }
 
@@ -322,6 +353,10 @@ impl GreenNode {
     }
 
     /// Returns the children in source order.
+    ///
+    /// A document root materialises a compatibility flat slice on first use.
+    /// Hot traversal should use [`children_iter`](Self::children_iter), which
+    /// reads the persistent root index directly and retains no duplicate array.
     #[must_use]
     pub fn children(&self) -> &[GreenChild] {
         if let Some(document) = &self.document {
@@ -331,6 +366,15 @@ impl GreenNode {
                 .as_ref();
         }
         self.children.as_ref()
+    }
+
+    /// Iterates over children without flattening a document root.
+    pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
+        if let Some(document) = &self.document {
+            ChildrenIter::Document(document.tree.iter())
+        } else {
+            ChildrenIter::Slice(self.children.iter())
+        }
     }
 
     /// Returns one child. Document children are looked up in the persistent
@@ -387,5 +431,48 @@ mod tests {
             build(NodeFlags::MISSING_CLOSE)
         );
         assert_ne!(build(NodeFlags::MISSING_CLOSE), build(NodeFlags::empty()));
+    }
+
+    #[test]
+    fn document_traversal_does_not_retain_a_compatibility_flat() {
+        fn document() -> Arc<GreenNode> {
+            GreenNode::new_document(
+                (0..128)
+                    .map(|_| {
+                        GreenNode::new(
+                            SyntaxKind::Paragraph,
+                            NodeFlags::empty(),
+                            vec![GreenToken::new(TokenKind::Text, 1).into()],
+                        )
+                        .into()
+                    })
+                    .collect(),
+            )
+        }
+
+        let root = document();
+        let before = root.retained_bytes(&mut Default::default());
+        assert_eq!(root.children_iter().count(), 128);
+        assert_eq!(
+            crate::red::RedNode::new_root(Arc::clone(&root))
+                .children()
+                .count(),
+            128
+        );
+        let other = document();
+        assert_eq!(root, other);
+        let hash = |node: &Arc<GreenNode>| {
+            let mut state = std::collections::hash_map::DefaultHasher::new();
+            node.hash(&mut state);
+            state.finish()
+        };
+        assert_eq!(hash(&root), hash(&other));
+        assert_eq!(root.retained_bytes(&mut Default::default()), before);
+        assert!(root.document.as_ref().unwrap().flat.get().is_none());
+
+        // The old slice API remains available to non-hot compatibility users.
+        assert_eq!(root.children().len(), 128);
+        assert!(root.document.as_ref().unwrap().flat.get().is_some());
+        assert!(root.retained_bytes(&mut Default::default()) > before);
     }
 }
