@@ -1,6 +1,5 @@
-//! Media for Pica: content probing, the playback backend trait and the pure
-//! player logic (ADR 0004). This crate never depends on GPUI, so everything in
-//! it is testable headlessly; the host paints frames and routes input.
+//! Media for Pica: content probing, bounded raster decoding, the playback
+//! backend trait and pure player logic. The host paints frames and routes input.
 
 mod backend;
 mod budget;
@@ -9,6 +8,7 @@ mod copy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod probe;
+mod raster;
 
 pub use backend::{
     FramePixels, MediaBackend, MediaPlayer, MediaSource, NullBackend, OpenError, PlaybackState,
@@ -23,3 +23,6 @@ pub use copy::{
     CHUNK_BYTES, Copied, CopyError, copy_hashed, mark_process_start, sweep_stale_staging,
 };
 pub use probe::{Container, MediaKind, MediaProbe, probe_bytes, probe_reader};
+pub use raster::{
+    MAX_RASTER_DIMENSION, RasterDecodeError, RasterImage, decode_raster, is_raster_extension,
+};

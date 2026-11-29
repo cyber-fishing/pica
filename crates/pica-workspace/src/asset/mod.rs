@@ -8,7 +8,6 @@
 //! multi-gigabyte file never sits in memory. Every kind is stored as
 //! `pica-<hash>.<ext>` in the asset directory, written atomically.
 
-mod image;
 mod kind;
 mod stream;
 #[cfg(test)]
@@ -19,10 +18,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pica_media::{copy_hashed, mark_process_start, probe_reader};
+use pica_media::{RasterDecodeError, copy_hashed, decode_raster, mark_process_start, probe_reader};
 
-pub use self::image::MAX_ASSET_DIMENSION;
-use self::image::{IMPORTABLE_IMAGES, validate_image};
 pub use self::kind::{
     AssetKind, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, is_importable_media_path,
 };
@@ -32,6 +29,7 @@ use crate::session::{WorkspaceConfig, WorkspaceSession, shown};
 use crate::uri::encode_markdown_path;
 use crate::visibility::Visibility;
 use crate::{atomic, sandbox, tree};
+pub use pica_media::MAX_RASTER_DIMENSION as MAX_ASSET_DIMENSION;
 
 /// A successfully imported asset and the document-relative reference to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,11 +201,7 @@ impl AssetStore {
         bytes: &[u8],
         digest: &str,
     ) -> Result<StoredAsset, AssetError> {
-        let (format, width, height) = validate_image(bytes)?;
-        let extension = IMPORTABLE_IMAGES
-            .iter()
-            .find_map(|(known, extensions)| (*known == format).then(|| extensions[0]))
-            .ok_or(AssetError::UnsupportedFormat)?;
+        let (extension, width, height) = validate_image(bytes)?;
         let (path, real) = self.destination(digest, extension)?;
         let reused = match std::fs::metadata(&real) {
             Ok(metadata) => {
@@ -387,6 +381,18 @@ fn too_large(kind: AssetKind) -> AssetError {
         kind,
         limit: kind.max_bytes(),
     }
+}
+
+fn validate_image(bytes: &[u8]) -> Result<(&'static str, u32, u32), AssetError> {
+    let image = decode_raster(bytes).map_err(|error| match error {
+        RasterDecodeError::Read(_) | RasterDecodeError::Unsupported => {
+            AssetError::UnsupportedFormat
+        }
+        RasterDecodeError::Decode(message) => AssetError::Decode(message),
+        RasterDecodeError::Empty => AssetError::Empty,
+    })?;
+    let (width, height) = image.dimensions();
+    Ok((image.extension(), width, height))
 }
 
 /// Makes a file name safe as Markdown link text.

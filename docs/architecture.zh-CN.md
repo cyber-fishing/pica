@@ -245,7 +245,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
   - 粘贴剪贴板位图、拖入本地图片文件或通过 Edit → Insert Image 选择文件时，统一进入后台异步 **`AssetStore` 管线**（图片、音频、视频；见 #102）。多文件引用合并后只调用一次 `commands::paste_at`；完成提交捕获原选区与 `Revision`，并以 `expected_revision` 拒绝覆盖等待期间的后续编辑，全文插入始终是一笔 Undo。Undo 只撤销正文引用，不删除可能已经共享的资源文件。
 - **本地 `AssetStore`（`pica-workspace`）**：
   - `[files] asset_directory` 是工作区相对目录，默认 `assets`，支持 CJK/空格但拒绝绝对路径、反斜杠、控制字符及空/`.`/`..` 分量；目录和最终文件必须同时通过 canonical 沙箱与文件树 hidden/`.gitignore` 规则，创建父目录后、原子写入前再次检查真实路径；
-  - 当前接受 PNG、JPEG、GIF、WebP、BMP。单图编码字节上限 32 MiB，宽高各不超过 8192，解码分配上限 128 MiB且最多 3200 万像素；完整解码成功后才接受输入，SVG 或伪装脚本不会被当作图片保存；
+  - 导入与编辑器预览共用 `pica-media::decode_raster`，接受 PNG、JPEG、GIF、WebP、BMP。宽高各不超过 8192，解码分配上限 128 MiB，像素数上限 32 × 1024²。导入的编码文件上限为 64 MiB，预览为 32 MiB。导入在完整解码成功后原样存储文件，预览由 UI 转换像素后绘制；
   - 文件名采用内容 SHA-256 的前 128 bit 与真实格式扩展名，相同字节重复导入直接复用且不改写，短哈希指向不同字节则报告冲突。写入复用工作区原子写；正文使用相对当前文档、百分号编码的普通 Markdown 目的地，不引入 `pica://` 或第二份文本真相；
   - 文件/目录重命名沿用 `rename_with_references` 的 CST `Destination` 精确更新。删除资源不自动重写正文；缺失目标由相同 revision 的后台资源分析产生 `VMD203`，可在 Problems 面板查看。远程 URL 抓取、图床上传和托管资源提案仍不属于当前实现。
 

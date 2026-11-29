@@ -4,30 +4,24 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use gpui::RenderImage;
-use image::{Frame, ImageFormat, ImageReader, Limits, Rgba};
-use pica_media::{MediaKind, probe_reader};
+use image::{Frame, Rgba};
+use pica_media::{MediaKind, RasterDecodeError, decode_raster, probe_reader};
 
 pub(crate) use crate::math::Slot;
 use crate::render_queue::{Job, RenderQueue};
 
 /// Maximum encoded bytes read for one image.
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
-/// Maximum width or height accepted from a decoder.
-const MAX_DIMENSION: u32 = 8_192;
-/// Maximum decoded allocation a decoder may make.
-const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum total decoded RGBA bytes retained by one editor view.
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum finished entries, including zero-cost failures.
 const MAX_CACHE_ENTRIES: usize = 256;
-/// Maximum pixels in one decoded image.
-const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
 /// One local image. Raster decoding is independent of the display scale.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -381,38 +375,14 @@ pub fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
 }
 
 fn decode(bytes: &[u8]) -> Result<MediaImage, MediaError> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| MediaError::Io(error.to_string()))?;
-    if !matches!(
-        reader.format(),
-        Some(
-            ImageFormat::Png
-                | ImageFormat::Jpeg
-                | ImageFormat::Gif
-                | ImageFormat::WebP
-                | ImageFormat::Bmp,
-        )
-    ) {
-        return Err(MediaError::Unsupported);
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(limits);
-    let decoded = reader
-        .decode()
-        .map_err(|error| MediaError::Decode(error.to_string()))?;
-    let (width, height) = (decoded.width(), decoded.height());
-    if width == 0 || height == 0 {
-        return Err(MediaError::Empty);
-    }
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_PIXELS {
-        return Err(MediaError::Decode("pixel limit exceeded".into()));
-    }
-    let mut rgba = decoded.to_rgba8();
+    let decoded = decode_raster(bytes).map_err(|error| match error {
+        RasterDecodeError::Read(error) => MediaError::Io(error.to_string()),
+        RasterDecodeError::Unsupported => MediaError::Unsupported,
+        RasterDecodeError::Decode(message) => MediaError::Decode(message),
+        RasterDecodeError::Empty => MediaError::Empty,
+    })?;
+    let (width, height) = decoded.dimensions();
+    let mut rgba = decoded.into_rgba8();
     // GPUI expects premultiplied BGRA, while image gives straight RGBA.
     for pixel in rgba.pixels_mut() {
         let Rgba(mut channels) = *pixel;
@@ -434,7 +404,10 @@ fn decode(bytes: &[u8]) -> Result<MediaImage, MediaError> {
 
 #[cfg(test)]
 mod tests {
-    use image::{ImageBuffer, Rgba};
+    use std::io::Cursor;
+
+    use image::{ImageBuffer, ImageFormat, Rgba};
+    use pica_media::MAX_RASTER_DIMENSION;
 
     use super::*;
 
@@ -463,7 +436,7 @@ mod tests {
 
     #[test]
     fn rejects_dimensions_beyond_the_decoder_limit() {
-        let result = decode(&png(MAX_DIMENSION + 1, 1));
+        let result = decode(&png(MAX_RASTER_DIMENSION + 1, 1));
         assert!(matches!(result, Err(MediaError::Decode(_))));
     }
 

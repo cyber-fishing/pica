@@ -4,8 +4,6 @@ use std::path::Path;
 
 use pica_media::{Container, MediaKind, MediaProbe};
 
-use super::image::IMPORTABLE_IMAGES;
-
 pub use pica_media::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES};
 
 /// What an imported file is, decided by its content (ADR 0004), never by its
@@ -55,10 +53,7 @@ pub fn is_importable_media_path(path: &Path) -> bool {
         return false;
     };
     let named = |candidate: &&str| extension.eq_ignore_ascii_case(candidate);
-    IMPORTABLE_IMAGES
-        .iter()
-        .flat_map(|(_, extensions)| extensions.iter())
-        .any(named)
+    pica_media::is_raster_extension(extension)
         || AUDIO_EXTENSIONS.iter().any(named)
         || VIDEO_EXTENSIONS.iter().any(named)
 }

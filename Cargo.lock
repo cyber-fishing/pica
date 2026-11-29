@@ -6089,6 +6089,7 @@ dependencies = [
 name = "pica-media"
 version = "0.1.0"
 dependencies = [
+ "image",
  "objc2-core-foundation",
  "objc2-core-video",
  "sha2 0.11.0",

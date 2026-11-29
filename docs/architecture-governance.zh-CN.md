@@ -20,7 +20,7 @@
 | `pica-github` | `Client` 管理设备授权与 REST，`Session` 与 `TokenStore` 管理登录和凭据生命周期 | 假服务、凭据持久化、退出、生命周期与边界 |
 | `pica-lark` | `FeishuMarkdownCli`、`SyncStore`、`SyncPlan`、`SyncGate` 管理远端版本、Base/恢复及同步计划 | 假 CLI、版本竞态、三方合并、恢复与单事务应用 |
 | `pica-pdf` | PDF 文档、页几何、光栅化和文本 API 管理只读文档；页码和缓存由 UI 窗格持有 | 多页、选择/搜索、损坏数据、尺寸上限 |
-| `pica-media` / `pica-media-avf` | 媒体探测、预算、`MediaBackend` 和 `MediaPlayer`；macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、播放逻辑 fake、macOS 平台测试 |
+| `pica-media` / `pica-media-avf` | 媒体探测、栅格图解码、预算、`MediaBackend` 和 `MediaPlayer`。macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、导入与预览解码、播放逻辑 fake、macOS 平台测试 |
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
 | `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
@@ -35,7 +35,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 窗口、标签、分屏、关闭与恢复 | `pica-ui::shell` | `WorkspaceModel` 负责共享文档与事件，`pica-workspace` 负责读写计划和恢复存储，窗口持有交互确认与任务生命周期 |
 | 组件、主题、语言、快捷键 | `pica-ui::components`、`theme`、`locales/ui.yml`、`action_registry`、`keymap` | 正文 Canvas 消费编辑主题，组件门面消费 ShellTheme。设置管理器协调全局提交和预览 |
 | 工作区文件、跨文件搜索与诊断 | `pica-workspace` 的 `path`、`files`、`snapshot`、`diagnostics` | 桌面侧栏和 MCP 消费工作区模型的结果。打开文档的分析提交按 revision 校验 |
-| 资源加载和绘制 | `pica-workspace::AssetStore`、`pica-media`、`pica-pdf`、`pica-ui::render_queue` | 后台读取和资源预算由各适配层管理。UI 的 `media`、`pdf`、`math`、`mermaid` 和 `highlight` 持有呈现状态与缓存 |
+| 资源加载和绘制 | `pica-workspace::AssetStore`、`pica-media`、`pica-pdf`、`pica-ui::render_queue` | 栅格格式和解码预算由 `pica-media` 管理，导入和预览各自限制编码文件的读取量。UI 的 `media`、`pdf`、`math`、`mermaid` 和 `highlight` 持有呈现状态与缓存 |
 | 导出、静态网站、发布 | `pica-export::ExportJob`、`pica-export` 的站点 API、`pica-git::Publisher` | 正文与资源转换属导出，是否发布属工作区，Git 远端变更属发布。`pica-ui::export`、`github::docs_site` 和 CLI 负责交互及任务边界 |
 | Agent 提案与桌面接入 | `pica-mcp` 的工具、提案和 revision 契约 | Live 通过 `pica-ipc` 向窗口交接，桌面 `ReviewSession` 负责审阅进度，Server 负责提案和最终应用校验 |
 
@@ -62,6 +62,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一工作区文件到资源的相对路径 | 已闭环 | 提取 `WorkspacePath` 的现成语义，迁移工作区资源、改名引用和桌面 PDF。站点链接始终面向输出文件，保留按输出目录计算的规则 |
 | 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
 | 归一阻塞 HTTP 客户端依赖 | 已闭环 | `pica-release` 与 `pica-github` 共用 workspace 的 `ureq` 3 rustls 配置；保留各自的代理、超时、响应上限和错误映射 |
+| 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
 | 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
@@ -78,6 +79,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - URI 编解码接入已有工作区依赖，Markdown scheme 识别留在更底层的语法 crate。彻底统一格式容错会改变畸形转义与既有文件名的处理，继续各自实现会保留六套循环。共用字节扫描，并在入口保留历史行为，由差分输入和契约测试覆盖。
 - 固定键位的安装与冲突检查共用实际列表。编辑器单独安装键位的公开入口仍有独立测试宿主使用。注册更多可改键或命令面板动作会改变产品入口，后续按命令族单独立项。
 - 相对路径由 `WorkspacePath` 负责，资源导入与文件拖入无需依赖改名模块。静态站点的目标是生成的输出文件，按输出目录计算会保留该语义。
+- 栅格解码放在 `pica-media`，通过现有依赖供导入和预览使用。复用 `AssetStore` 会让预览依赖存储与命名规则，新建 crate 则增加一个依赖边界。导入与预览的编码字节上限和 I/O 错误契约各自保留。
 
 ## 进度
 
@@ -93,3 +95,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 真实 GPUI 测试先复现单标签和整窗格在下标偏移时未关闭的问题。三个关闭入口迁移身份校验后，10 项标签操作测试通过，覆盖旧确认遇到工作区替换及文档 ID 复用。
 - Apple 媒体 FFI 的六个依赖改由 workspace manifest 维护版本和 feature，两个平台 crate 不再保留平行声明。
 - 发布检查和 GitHub 账号客户端统一使用 workspace 的 `ureq` 3 rustls 依赖，删除 `ureq` 2 及其重复 TLS 依赖，并保留两个调用方各自的网络契约测试。
+- 栅格解码和导入文件名过滤使用同一格式目录。迁移导入与预览调用方后删除旧解码器，保留 `pica_workspace::MAX_ASSET_DIMENSION` 的原有入口。
