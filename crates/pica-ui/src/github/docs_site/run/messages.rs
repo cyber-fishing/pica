@@ -44,6 +44,14 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
             "Turn on GitHub Pages for %{repository}.",
         ));
     }
+    if let Some(path) = &preview.root_conflict {
+        message.push_str("\n\n");
+        message.push_str(&i18n::text(
+            "github.docs_root_foreign",
+            &site_export::args(&[("path", path.clone())]),
+            "The docs root already has your own file; no overview page was added.",
+        ));
+    }
     let issues = &preview.built.issues;
     if !issues.is_empty() {
         message.push_str("\n\n");

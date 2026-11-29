@@ -3,17 +3,20 @@
 
 use std::path::PathBuf;
 
-use pica_export::{CancelToken as ExportCancel, ExportError};
-use pica_git::CancelToken;
+use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError, SITE_SUMMARY};
+use pica_git::{CancelToken, GitError};
 
 use super::address::{pages_root, site_address};
 use super::stage::{Built, Stage};
 use super::{BuiltSite, Canceller, DocsError, DocsServices, Preview};
 use crate::github::publish::{PlanSummary, PublishTarget};
 use crate::github::service::{CreatedRepository, DOCS_NAME, DocsRepository, PAGES_BRANCH};
+use crate::i18n;
 
 /// The name of the private folder the built site is written to.
 const SITE_FOLDER: &str = "site";
+/// The name of the private folder the overview page is written to.
+const ROOT_FOLDER: &str = "root";
 
 /// One publish of the docs site, from the repository to Pages.
 pub struct DocsSitePublish {
@@ -134,7 +137,7 @@ impl DocsSitePublish {
             return Err(DocsError::OutOfOrder);
         };
         self.check_cancelled()?;
-        let (summary, enables_pages) = self.describe(&built)?;
+        let (summary, enables_pages, root_conflict) = self.describe(&built)?;
         let preview = Preview {
             built: built.site.clone(),
             plan: summary.clone(),
@@ -142,6 +145,7 @@ impl DocsSitePublish {
             repository: format!("{}/{DOCS_NAME}", built.docs.owner()),
             creates_repository: matches!(built.docs, DocsRepository::Absent { .. }),
             enables_pages,
+            root_conflict,
         };
         self.stage = Stage::Planned(built);
         Ok(preview)
@@ -167,7 +171,7 @@ impl DocsSitePublish {
                 let created = self.services.repositories.create_docs_repository()?;
                 // The new repository has no branch yet, so the site is staged
                 // on it again, as the push will see it.
-                self.stage_on(&created.clone_url)?;
+                self.stage_on(&created.clone_url, &built.docs)?;
                 created
             }
         };
@@ -194,8 +198,9 @@ impl DocsSitePublish {
         Ok(site_address(&root, &self.folder))
     }
 
-    /// The change a plan of `built` makes, and whether Pages must be turned on.
-    fn describe(&self, built: &Built) -> Result<(PlanSummary, bool), DocsError> {
+    /// The change a plan of `built` makes, whether Pages must be turned on, and
+    /// the root file that kept the overview page out, if any.
+    fn describe(&self, built: &Built) -> Result<(PlanSummary, bool, Option<String>), DocsError> {
         match &built.docs {
             DocsRepository::Present(repository) => {
                 let pages_on = self
@@ -203,25 +208,30 @@ impl DocsSitePublish {
                     .repositories
                     .pages_address(repository)?
                     .is_some();
-                let summary = self.stage_on(&repository.clone_url)?;
-                Ok((summary, !pages_on))
+                let (summary, conflict) = self.stage_on(&repository.clone_url, &built.docs)?;
+                Ok((summary, !pages_on, conflict))
             }
             DocsRepository::Absent { .. } => {
                 let files = built.site.pages + built.site.assets;
                 let summary = PlanSummary {
-                    added: files,
+                    added: files + self.new_root_file_count(built)?,
                     modified: 0,
                     removed: 0,
                 };
-                Ok((summary, true))
+                Ok((summary, true, None))
             }
         }
     }
 
-    /// Stages the built site on the Pages branch of the repository at `url` and
-    /// says what would change there. It fetches the branch and writes nothing to
-    /// the remote.
-    fn stage_on(&self, url: &str) -> Result<PlanSummary, DocsError> {
+    /// Stages the built site, and the overview page of the branch, on the Pages
+    /// branch of the repository at `url` and says what would change there, with
+    /// the root file that kept the overview page out, if any. It fetches the
+    /// branch and writes nothing to the remote.
+    fn stage_on(
+        &self,
+        url: &str,
+        docs: &DocsRepository,
+    ) -> Result<(PlanSummary, Option<String>), DocsError> {
         let target = PublishTarget {
             site: self.work.path().join(SITE_FOLDER),
             cache: self.cache.clone(),
@@ -234,7 +244,89 @@ impl DocsSitePublish {
             .services
             .publisher
             .plan(&target, auth.as_ref(), &self.canceller.git)?;
-        Ok(summary)
+        self.add_root(summary, docs)
+    }
+
+    /// Adds the overview page of the docs branch to the staged plan. A root
+    /// file of the user's own leaves the page out and is reported, and the
+    /// publish goes on without it.
+    fn add_root(
+        &self,
+        summary: PlanSummary,
+        docs: &DocsRepository,
+    ) -> Result<(PlanSummary, Option<String>), DocsError> {
+        self.check_cancelled()?;
+        let sites = self.services.publisher.sites().map_err(git_error)?;
+        let sites = sites
+            .into_iter()
+            .map(|site| DocsSite {
+                folder: site.folder,
+                summary: site.summary,
+            })
+            .collect();
+        let dir = self.fresh_root_folder()?;
+        self.services
+            .builder
+            .build_index(&dir, &self.index_title(docs), sites, &self.canceller.export)
+            .map_err(build_error)?;
+        self.check_cancelled()?;
+        match self
+            .services
+            .publisher
+            .add_root_files(&dir, &self.canceller.git)
+        {
+            Ok(with_root) => Ok((with_root, None)),
+            Err(GitError::RootFileNotOwned { path }) => Ok((summary, Some(path))),
+            Err(error) => Err(git_error(error)),
+        }
+    }
+
+    /// How many files the overview page of a branch that does not exist yet
+    /// would add: the page for this folder's own site alone.
+    fn new_root_file_count(&self, built: &Built) -> Result<usize, DocsError> {
+        self.check_cancelled()?;
+        let summary =
+            std::fs::read_to_string(self.work.path().join(SITE_FOLDER).join(SITE_SUMMARY)).ok();
+        let sites = summary
+            .map(|summary| DocsSite {
+                folder: self.folder.clone(),
+                summary,
+            })
+            .into_iter()
+            .collect();
+        let dir = self.fresh_root_folder()?;
+        let files = self
+            .services
+            .builder
+            .build_index(
+                &dir,
+                &self.index_title(&built.docs),
+                sites,
+                &self.canceller.export,
+            )
+            .map_err(build_error)?;
+        Ok(files.len())
+    }
+
+    /// An empty private folder for the overview page.
+    fn fresh_root_folder(&self) -> Result<PathBuf, DocsError> {
+        let dir = self.work.path().join(ROOT_FOLDER);
+        match std::fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    /// The heading of the overview page, in the interface language.
+    fn index_title(&self, docs: &DocsRepository) -> String {
+        i18n::text(
+            "github.docs_index_title",
+            &[("login".to_owned(), docs.owner().to_owned())],
+            "docs",
+        )
+        .to_string()
     }
 
     fn check_cancelled(&self) -> Result<(), DocsError> {
@@ -243,5 +335,21 @@ impl DocsSitePublish {
         } else {
             Ok(())
         }
+    }
+}
+
+/// A git failure of the root step; a cancel stays a cancel.
+fn git_error(error: GitError) -> DocsError {
+    match error {
+        GitError::Cancelled => DocsError::Cancelled,
+        other => DocsError::Git(other),
+    }
+}
+
+/// A build failure of the root step; a cancel stays a cancel.
+fn build_error(error: ExportError) -> DocsError {
+    match error {
+        ExportError::Cancelled => DocsError::Cancelled,
+        other => DocsError::Build(other),
     }
 }

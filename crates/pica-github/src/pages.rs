@@ -117,6 +117,21 @@ impl Client {
         let path = format!("/repos/{owner}/{name}/pages");
         self.with_session(session, |client, token| {
             let reply = client.api_post(&path, token, &body)?;
+            if reply.status == 409 {
+                // Pages is already on: GitHub turns it on by itself after a push to
+                // `gh-pages`. Read what it serves.
+                let current = client.api_get(&path, token)?;
+                if current.status == 404 {
+                    return Ok(Pages {
+                        html_url: default_address(owner, name),
+                        source: source.clone(),
+                    });
+                }
+                if !current.is_success() {
+                    return Err(current.failure());
+                }
+                return parse_pages(&current, owner, name);
+            }
             if !reply.is_success() {
                 return Err(reply.failure());
             }
@@ -134,16 +149,32 @@ fn valid_source(source: &PagesSource) -> bool {
         && matches!(source.path.as_str(), "/" | "/docs")
 }
 
-/// The site in a successful answer. When GitHub leaves out the address, the
-/// usual project-site address is used.
+/// The usual project-site address.
+fn default_address(owner: &str, name: &str) -> String {
+    format!("https://{}.github.io/{name}/", owner.to_ascii_lowercase())
+}
+
+/// The site in a successful answer. When GitHub leaves out the address, or gives
+/// one that is neither http nor https, the usual project-site address is used.
+/// An `http` github.io address is upgraded to https; an `http` custom domain is
+/// kept, since the browser opener allows http.
 fn parse_pages(reply: &Reply, owner: &str, name: &str) -> Result<Pages, GitHubError> {
     let body: PagesBody = reply.json()?;
-    let html_url = body
-        .html_url
-        .unwrap_or_else(|| format!("https://{}.github.io/{name}/", owner.to_ascii_lowercase()));
-    if !html_url.starts_with("https://") {
-        return Err(protocol("the Pages address is not https"));
-    }
+    let html_url = match body.html_url.as_deref() {
+        Some(url) if url.starts_with("https://") => url.to_owned(),
+        Some(url) if url.starts_with("http://") => {
+            let host = url["http://".len()..]
+                .split(['/', ':', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            if host.to_ascii_lowercase().ends_with(".github.io") {
+                format!("https://{}", &url["http://".len()..])
+            } else {
+                url.to_owned()
+            }
+        }
+        _ => default_address(owner, name),
+    };
     let source = match body.source {
         Some(source) => PagesSource {
             branch: source.branch.unwrap_or_default(),

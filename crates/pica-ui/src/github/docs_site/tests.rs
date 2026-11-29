@@ -119,11 +119,13 @@ fn the_preview_shows_pages_assets_warnings_the_change_and_the_address() {
     assert_eq!(
         preview.plan,
         PlanSummary {
-            added: 3,
+            added: 5,
             modified: 1,
             removed: 0,
-        }
+        },
+        "the plan with the root files in it"
     );
+    assert_eq!(preview.root_conflict, None);
     assert_eq!(preview.address, SITE);
     assert_eq!(preview.repository, "Octo-Cat/docs");
     assert!(!preview.creates_repository, "the repository exists");
@@ -141,11 +143,11 @@ fn a_missing_repository_is_previewed_as_created_with_every_file_added() {
     assert_eq!(
         preview.plan,
         PlanSummary {
-            added: 3,
+            added: 5,
             modified: 0,
             removed: 0,
         },
-        "the build's pages and assets are all additions"
+        "the build's pages and assets, and the overview page, are all additions"
     );
     assert_eq!(preview.repository, "Octo-Cat/docs");
     assert_eq!(preview.address, SITE);
@@ -203,4 +205,93 @@ fn an_existing_repository_is_planned_before_the_confirmation_and_pushed_after_it
         entries(&log),
         ["lookup", "build", "pages_address", "plan", "push", "pages"],
     );
+}
+
+#[test]
+fn the_overview_page_is_made_from_the_branch_sites_and_added_to_the_plan() {
+    let (mut flow, builder, publisher) = publish(
+        FakeRepositories::with(present(), &Arc::default()),
+        FakeBuilder::default(),
+        FakePublisher::default(),
+    );
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    let preview = flow.plan().expect("planned");
+    assert_eq!(preview.plan.added, 5, "the root files are counted");
+    assert_eq!(*lock_or_recover(&publisher.root_added), 1);
+    let indexes = lock_or_recover(&builder.indexes);
+    assert_eq!(indexes.len(), 1);
+    assert!(indexes[0].0.contains("Octo-Cat"), "{}", indexes[0].0);
+    let folders: Vec<&str> = indexes[0].1.iter().map(|s| s.folder.as_str()).collect();
+    assert_eq!(folders, ["旧 站", FOLDER]);
+}
+
+#[test]
+fn a_missing_repository_counts_the_overview_page_of_its_only_site() {
+    let (_log, mut flow, builder, _publisher) = logged(absent());
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    let preview = flow.plan().expect("planned");
+    assert_eq!(preview.plan.added, 3 + fakes::INDEX_FILES.len());
+    let indexes = lock_or_recover(&builder.indexes);
+    assert_eq!(indexes.len(), 1);
+    assert!(indexes[0].1.len() <= 1, "only this folder's own site");
+}
+
+#[test]
+fn a_foreign_root_file_is_a_warning_and_the_publish_goes_on() {
+    let (mut flow, _builder, publisher) = publish(
+        FakeRepositories::with(present(), &Arc::default()),
+        FakeBuilder::default(),
+        FakePublisher {
+            foreign_root_file: Some("index.html".to_owned()),
+            ..FakePublisher::default()
+        },
+    );
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    let preview = flow.plan().expect("planned");
+    assert_eq!(preview.root_conflict.as_deref(), Some("index.html"));
+    assert_eq!(
+        preview.plan,
+        PlanSummary {
+            added: 3,
+            modified: 1,
+            removed: 0,
+        },
+        "the plan without the root files"
+    );
+    flow.push().expect("the publish continues");
+    assert_eq!(*lock_or_recover(&publisher.pushed_with_auth), [true]);
+}
+
+#[test]
+fn cancelling_during_the_root_step_creates_and_pushes_nothing() {
+    let (log, mut flow, _builder, publisher) = logged(absent());
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    flow.canceller().cancel();
+    assert!(matches!(flow.plan(), Err(DocsError::Cancelled)));
+
+    let log2: Log = Arc::default();
+    let (mut flow, _builder, publisher2) = publish(
+        FakeRepositories::with(present(), &log2),
+        FakeBuilder {
+            cancel_index: true,
+            ..FakeBuilder::default()
+        },
+        FakePublisher {
+            log: Some(Arc::clone(&log2)),
+            ..FakePublisher::default()
+        },
+    );
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    assert!(matches!(flow.plan(), Err(DocsError::Cancelled)));
+    assert_eq!(*lock_or_recover(&publisher2.root_added), 0);
+    assert!(matches!(flow.push(), Err(DocsError::OutOfOrder)));
+    assert!(!entries(&log2).contains(&"create".to_owned()));
+    assert!(!entries(&log2).contains(&"push".to_owned()));
+    assert!(!entries(&log).contains(&"create".to_owned()));
+    assert!(lock_or_recover(&publisher.pushed_with_auth).is_empty());
 }

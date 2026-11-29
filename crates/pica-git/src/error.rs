@@ -129,6 +129,13 @@ pub enum GitError {
     /// outside the private work tree.
     #[error("refusing to publish through {0}")]
     UnsafePublishPath(String),
+    /// A file Pica would put at the branch root is already there and is not
+    /// Pica's: it was not listed in the root manifest. Nothing was written.
+    #[error("{path} already exists at the branch root and is not Pica's")]
+    RootFileNotOwned {
+        /// The path, relative to the branch root.
+        path: String,
+    },
     /// The private publish clone is not a plain repository of its own (its
     /// `.git` is a file, a link or broken, or git found a different one), so
     /// nothing was run in it.

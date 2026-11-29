@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pica_export::{CancelToken as ExportCancel, ExportError, SiteIssue, SiteIssueKind};
-use pica_git::{CancelToken, GitError, HttpsAuth};
+use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError, SiteIssue, SiteIssueKind};
+use pica_git::{CancelToken, GitError, HttpsAuth, PlannedSite};
 use secrecy::SecretString;
 
 use super::super::{BuiltSite, SiteBuilder};
@@ -118,6 +118,10 @@ pub(super) struct FakeBuilder {
     pub(super) log: Option<Log>,
     pub(super) fail: bool,
     pub(super) base_urls: Mutex<Vec<String>>,
+    /// Whether the overview page is cancelled while it is written.
+    pub(super) cancel_index: bool,
+    /// The titles and sites the overview page was asked for.
+    pub(super) indexes: Mutex<Vec<(String, Vec<DocsSite>)>>,
 }
 
 impl SiteBuilder for FakeBuilder {
@@ -151,7 +155,28 @@ impl SiteBuilder for FakeBuilder {
             }],
         })
     }
+
+    fn build_index(
+        &self,
+        output: &Path,
+        title: &str,
+        sites: Vec<DocsSite>,
+        cancel: &ExportCancel,
+    ) -> Result<Vec<String>, ExportError> {
+        assert!(
+            output.is_dir() && output.read_dir().unwrap().next().is_none(),
+            "the overview page is written to an empty folder"
+        );
+        if self.cancel_index || cancel.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        lock_or_recover(&self.indexes).push((title.to_owned(), sites));
+        Ok(INDEX_FILES.iter().map(|file| (*file).to_owned()).collect())
+    }
 }
+
+/// The files the fake overview page writes.
+pub(super) const INDEX_FILES: [&str; 2] = ["assets/pica-docs.css", "index.html"];
 
 #[derive(Default)]
 pub(super) struct FakePublisher {
@@ -162,6 +187,10 @@ pub(super) struct FakePublisher {
     pub(super) targets: Mutex<Vec<PublishTarget>>,
     pub(super) pushed_with_auth: Mutex<Vec<bool>>,
     pub(super) planned: AtomicBool,
+    /// A docs-root file that is not Pica's: adding root files fails with it.
+    pub(super) foreign_root_file: Option<String>,
+    /// How many times the root files were added.
+    pub(super) root_added: Mutex<usize>,
 }
 
 impl SitePublisher for FakePublisher {
@@ -197,6 +226,35 @@ impl SitePublisher for FakePublisher {
         self.planned.store(true, Ordering::SeqCst);
         Ok(PlanSummary {
             added: 3,
+            modified: 1,
+            removed: 0,
+        })
+    }
+
+    fn sites(&self) -> Result<Vec<PlannedSite>, GitError> {
+        Ok(vec![
+            PlannedSite {
+                folder: "旧 站".to_owned(),
+                summary: "{}".to_owned(),
+            },
+            PlannedSite {
+                folder: "笔记 本 🙂".to_owned(),
+                summary: "{}".to_owned(),
+            },
+        ])
+    }
+
+    fn add_root_files(&self, dir: &Path, cancel: &CancelToken) -> Result<PlanSummary, GitError> {
+        if cancel.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        assert!(dir.is_dir(), "the overview page is in a folder");
+        if let Some(path) = &self.foreign_root_file {
+            return Err(GitError::RootFileNotOwned { path: path.clone() });
+        }
+        *lock_or_recover(&self.root_added) += 1;
+        Ok(PlanSummary {
+            added: 5,
             modified: 1,
             removed: 0,
         })

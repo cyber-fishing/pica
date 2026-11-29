@@ -24,7 +24,7 @@ mod tests;
 use std::path::Path;
 use std::sync::Arc;
 
-use pica_export::{CancelToken as ExportCancel, ExportError, SiteIssue};
+use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError, SiteIssue};
 use pica_git::{CancelToken, GitError};
 
 pub(crate) use run::{SiteSource, start};
@@ -58,6 +58,20 @@ pub trait SiteBuilder: Send + Sync + 'static {
         base_url: &str,
         cancel: &ExportCancel,
     ) -> Result<BuiltSite, ExportError>;
+
+    /// Writes the overview page of the docs branch, with one card per site,
+    /// into `output`, an empty folder. Returns the relative paths written.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the page export, including [`ExportError::Cancelled`].
+    fn build_index(
+        &self,
+        output: &Path,
+        title: &str,
+        sites: Vec<DocsSite>,
+        cancel: &ExportCancel,
+    ) -> Result<Vec<String>, ExportError>;
 }
 
 /// The services one publish runs on.
@@ -85,6 +99,9 @@ pub struct Preview {
     pub creates_repository: bool,
     /// Whether GitHub Pages is off and is turned on after the push.
     pub enables_pages: bool,
+    /// A file of the docs root that is not Pica's, because of which no
+    /// overview page is added.
+    pub root_conflict: Option<String>,
 }
 
 /// Why a publish step failed.

@@ -24,7 +24,7 @@ fn unsafe_path(path: &Path) -> GitError {
 }
 
 /// A plain relative path: no `..`, no empty, absolute or `.git` component.
-fn is_plain(path: &str) -> bool {
+pub(super) fn is_plain(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0'])
         && path
@@ -135,7 +135,7 @@ pub(super) fn apply(root: &Path, site: &Path, files: &BTreeSet<String>) -> Resul
 }
 
 /// Removes the empty directories above `path`, up to but excluding `root`.
-fn prune_empty_parents(root: &Path, path: &Path) {
+pub(super) fn prune_empty_parents(root: &Path, path: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current.filter(|dir| *dir != root && dir.starts_with(root)) {
         if fs::remove_dir(dir).is_err() {
