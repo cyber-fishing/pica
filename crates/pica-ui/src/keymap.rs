@@ -404,22 +404,16 @@ pub fn refresh_menus(cx: &mut App) {
     crate::components::reload_window_menus(cx);
 }
 
-/// Workbench, editor and PDF bindings for one platform, so the
-/// chord-uniqueness test can check the whole set on both platforms.
+/// All Pica default bindings for one platform, in installation order.
 #[must_use]
 pub fn all_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
-    let mut all = bindings_for(platform);
-    all.extend(crate::editor::bindings_for(platform));
-    all.extend(crate::pdf::bindings_for(platform));
-    all.extend(crate::sidebar::files::bindings_for(platform));
-    all.extend(crate::quick_open::bindings());
-    all.extend(crate::command_palette::bindings());
+    let mut all = crate::action_registry::registry().key_bindings(platform);
+    all.extend(fixed_bindings_for(platform));
     all
 }
 
-/// Every binding a user cannot move: [`all_bindings_for`] without the
-/// registry's rebindable commands, plus the export panel's own keys. A chosen
-/// chord must not collide with any of them.
+/// The fixed bindings installed alongside registry commands. Their relative
+/// order also applies after rebinding and when building the conflict index.
 pub(crate) fn fixed_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let mut fixed = workbench_fixed_bindings(platform);
     fixed.extend(crate::editor::bindings_for(platform));
@@ -427,7 +421,7 @@ pub(crate) fn fixed_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> 
     fixed.extend(crate::sidebar::files::bindings_for(platform));
     fixed.extend(crate::quick_open::bindings());
     fixed.extend(crate::command_palette::bindings());
-    fixed.extend(crate::export::bindings());
+    fixed.extend(crate::export::bindings_for(platform));
     fixed
 }
 
@@ -442,8 +436,8 @@ impl Global for ForeignBindings {}
 /// The editor's own bindings go in after the workbench's: where both claim a
 /// chord inside the editor the editor wins, and the workbench chord applies
 /// everywhere else. The one deliberate overlap is the zoom chords, which the PDF
-/// view rebinds in its own key context (see the `no_chord_is_claimed_twice`
-/// test); GPUI prefers the binding of the deeper context.
+/// view rebinds in its own key context. GPUI prefers the binding of the
+/// deeper context.
 ///
 /// User overrides (#139) come from the installed
 /// [`KeybindingsManager`](crate::keybindings::KeybindingsManager); without one
@@ -469,16 +463,10 @@ pub(crate) fn apply_keymap(cx: &mut App) {
     let mut workbench = KeybindingsManager::try_global(cx).map_or_else(Vec::new, |manager| {
         crate::action_registry::registry().key_bindings_with(platform, manager.resolution(), cx)
     });
-    workbench.extend(workbench_fixed_bindings(platform));
+    workbench.extend(fixed_bindings_for(platform));
     cx.clear_key_bindings();
     cx.bind_keys(foreign);
     cx.bind_keys(workbench);
-    crate::editor::bind_keys(cx);
-    crate::pdf::bind_keys(cx);
-    crate::sidebar::files::bind_keys(cx);
-    crate::quick_open::bind_keys(cx);
-    crate::command_palette::bind_keys(cx);
-    crate::export::bind_keys(cx);
     refresh_menus(cx);
 }
 

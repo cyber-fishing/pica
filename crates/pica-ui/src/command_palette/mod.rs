@@ -20,11 +20,6 @@ use model::{Candidate, ROW_LIMIT, Row, highlight_ranges, rows_for, step};
 const KEY_CONTEXT: &str = "PicaCommandPalette";
 const VISIBLE_ROWS: f32 = 9.0;
 
-/// Binds palette-local next/previous chords without claiming file Quick Open.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings());
-}
-
 /// The command palette's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {

@@ -1,11 +1,11 @@
 //! Keyboard navigation of the tree while it has focus.
 
-use gpui::{App, Context, Div, InteractiveElement, KeyBinding, ScrollStrategy, Window};
+use gpui::{Context, Div, InteractiveElement, KeyBinding, ScrollStrategy, Window};
 
 use super::FilesPanel;
 use super::nav::{self, Nav};
 use super::tree::TreeRow;
-use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
+use crate::keymap::ShortcutPlatform;
 
 /// The key context the Files panel's root sets.
 pub(super) const KEY_CONTEXT: &str = "PicaFiles";
@@ -26,11 +26,6 @@ mod defs {
 use defs::{
     CollapseOrParent, DeleteSelected, ExpandOrChild, OpenSelected, SelectNext, SelectPrevious,
 };
-
-/// Binds the tree's keys; they apply only while the tree has focus.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings_for(CURRENT_PLATFORM));
-}
 
 /// The tree's bindings for one platform: delete is Cmd+Backspace on macOS and
 /// Ctrl+Backspace elsewhere (#37).

@@ -1,6 +1,8 @@
 //! The export panel's key context, actions and bindings.
 
-use gpui::{App, KeyBinding};
+use gpui::KeyBinding;
+
+use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
 
 pub(super) const KEY_CONTEXT: &str = "PicaExport";
 
@@ -13,20 +15,18 @@ mod defs {
 }
 pub(super) use defs::{CloseExport, StartExport};
 
-/// Binds Escape (close) and the primary modifier with Enter (export) while
-/// the panel has focus.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings());
-}
-
 /// The panel's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {
+    bindings_for(CURRENT_PLATFORM)
+}
+
+pub(crate) fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     let context = Some(KEY_CONTEXT);
     vec![
         KeyBinding::new("escape", CloseExport, context),
         KeyBinding::new(
-            if cfg!(target_os = "macos") {
+            if platform == ShortcutPlatform::Mac {
                 "cmd-enter"
             } else {
                 "ctrl-enter"

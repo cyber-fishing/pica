@@ -31,12 +31,6 @@ const KEY_CONTEXT: &str = "PicaQuickOpen";
 /// How many rows the list shows before it scrolls.
 const VISIBLE_ROWS: f32 = 9.0;
 
-/// Binds the palette's selection chords (Ctrl-N and Ctrl-P) while it has
-/// focus. The Up and Down arrows reach it through its field.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings());
-}
-
 /// The palette's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {

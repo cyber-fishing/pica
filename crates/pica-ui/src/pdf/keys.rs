@@ -1,16 +1,11 @@
 //! PDF key context, actions and default bindings.
 
-use gpui::{App, KeyBinding};
+use gpui::KeyBinding;
 
 use crate::editor::{Copy, MoveDocEnd, MoveDocStart, PageDown, PageUp, SelectAll};
-use crate::keymap::{CURRENT_PLATFORM, ShortcutPlatform};
+use crate::keymap::ShortcutPlatform;
 
 pub(super) const KEY_CONTEXT: &str = "PicaPdf";
-
-/// Binds keyboard scrolling, zoom and text copy only while a PDF has focus.
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys(bindings_for(CURRENT_PLATFORM));
-}
 
 /// The PDF scrolling and zoom bindings for one platform (#37).
 #[must_use]

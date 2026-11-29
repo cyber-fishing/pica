@@ -44,7 +44,7 @@
 3. #138：命令面板枚举同一 registry；登记 `document.export`、`editor.insert_media`、`workbench.open_settings`、`editor.toggle_projection` 与仅负责打开面板的 `workbench.show_command_palette`，迁移其默认键位并删除旧表重复项。Save、Go To File 等后续命令仍按需要逐项登记，面板 UI 不再逐条增加。
 4. #139（已实装）：用户改键只覆盖允许改键的注册项，运行冲突检查和持久化，不改变 IME 或深层 context 规则。覆盖保存在用户配置目录的 `keybindings.toml`（稳定 ID → GPUI chord，空串为解除绑定），由 `pica_ui::keybindings` 解析为“有效 chord”：冲突检测同时覆盖其他注册动作与未迁移的固定绑定（上下文重叠即冲突，多键序列按前缀比较），对注册动作的冲突须显式替换。keymap 由 `keymap::apply_keymap` 整体重建（保留其他库注册的绑定），所有入口通过 `ResolvedAction::current_shortcut` 读取同一结果；注册新动作无需改动该机制，只需 `rebindable: true`。
 
-未迁移的 Editor/PDF/Quick Open/Media 动作保持现有行为和测试，不在一个 PR 中大范围重写。
+未迁移的 Editor/PDF/Quick Open/Media 动作由各自的模块定义。`keymap::fixed_bindings_for` 为启动安装、改键冲突检测与全键位契约测试提供同一套固定键位，按 Workbench、Editor、PDF、文件树、文件 Quick Open、命令面板、Export 的顺序安装。
 
 ## 验证
 

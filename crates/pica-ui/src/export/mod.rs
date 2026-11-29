@@ -16,8 +16,8 @@ mod target;
 mod tasks;
 mod view;
 
-pub(crate) use keys::bind_keys;
 pub use keys::bindings;
+pub(crate) use keys::bindings_for;
 pub(crate) use messages::unavailable_message;
 pub use options::FormatControls;
 pub use panel::{ExportEvent, ExportPanel};

@@ -39,7 +39,6 @@ use cache::PdfCache;
 use element::PdfCanvasElement;
 use find::PdfFind;
 pub(crate) use goto::prompt_page;
-pub(crate) use keys::bind_keys;
 pub use keys::bindings_for;
 use keys::{ZoomFitPage, ZoomFitWidth, ZoomIn, ZoomOut};
 use links::LinkState;
