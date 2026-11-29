@@ -202,6 +202,7 @@ mod tests {
                     mermaid: Vec::new(),
                     grid: None,
                     table: None,
+                    frontmatter: None,
                     newline_width: 6.0,
                     at_document_end: true,
                 },

@@ -58,6 +58,13 @@ pub struct VisualLine {
 pub fn visual_lines(layout: &BlockLayout) -> Vec<VisualLine> {
     let mut lines = Vec::new();
     for (index, leaf) in layout.leaves.iter().enumerate() {
+        if let Some(frontmatter) = &leaf.frontmatter {
+            lines.push(VisualLine {
+                leaf: index,
+                top: leaf.text_top,
+                height: frontmatter.row_height,
+            });
+        }
         if let Some(grid) = &leaf.grid {
             // A rendered table: one line per table row.
             lines.extend(grid.row_edges.windows(2).filter_map(|edges| {

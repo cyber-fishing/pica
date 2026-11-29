@@ -5976,6 +5976,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
+ "toml_edit 0.25.20+spec-1.1.0",
  "unicode-width",
  "yaml-rust2",
 ]

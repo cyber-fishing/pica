@@ -10,6 +10,7 @@ mod import_insert;
 mod import_job;
 mod input;
 mod island;
+mod metadata;
 mod motion;
 mod pointer;
 mod position;
@@ -32,6 +33,7 @@ use pica_workspace::DocumentId;
 pub use actions::*;
 pub use dirty::DirtyFlags;
 pub use import_job::ImportCancel;
+pub use metadata::ToggleDraft;
 pub use motion::Motion;
 pub use position::ViewPosition;
 pub use prepare::FrameStats;
@@ -648,6 +650,7 @@ impl Render for EditorView {
             .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
+            .overflow_hidden()
             .bg(background)
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -657,6 +660,7 @@ impl Render for EditorView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(EditorCanvasElement::new(cx.entity()))
+            .children(self.frontmatter_island(cx))
             .children(self.table_toolbar(cx));
         actions::register(root, cx)
     }

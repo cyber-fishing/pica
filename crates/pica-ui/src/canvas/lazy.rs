@@ -331,6 +331,7 @@ fn placeholder(source: &LazySource<'_>, leaf: &Leaf, top: f32, height: f32) -> L
         mermaid: Vec::new(),
         grid: None,
         table: None,
+        frontmatter: None,
         newline_width: 0.0,
         at_document_end: false,
     }

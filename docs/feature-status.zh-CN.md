@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #226（fix/mcp-settings），基于 `main` 的 `5a0f3bd`（含 PR #224）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
+- **核对基线**：2026-11-29，Frontmatter Metadata Island（PR 待创建），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -34,6 +34,7 @@
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
 | Live 模式 fenced code block 语法高亮 | 已实装 | #98，PR #203；Live 与 Source 共用同一 fence 高亮缓存 |
 | Markdown Format Document | 已实装 | #100，PR #203；`pica_editor::format`：基于同一棵 CST 的整文档格式化，一个事务一次 Undo，菜单「编辑 → 格式化文档」与 `Shift+Alt+F`（命令面板亦可）。首版规则：行尾空白（保留 hard break）、块间多余空行折叠为一行、ATX 标题与列表标记/任务复选框后单空格、规整管道表格的单元格与分隔行按显示宽度对齐；不重编号、不改动 quote 标记与列表缩进，代码/数学/HTML/frontmatter/行内代码/链接目标/引用定义字节不变。每个提案先在副本上重解析并比对结构指纹，不一致即丢弃（含二分回退）；幂等与 Pandoc AST 等价由属性测试覆盖。不含保存时自动格式化、范围格式化、嵌入语言格式化 |
+| Live Frontmatter 元数据卡片与 Draft 切换 | 已实装 | `feat/frontmatter-metadata-island`；合法闭合的 YAML/TOML 文件头在文档顶部显示紧凑字段卡片，可直接切换标准 `draft` 字段，命令面板提供“切换 Draft”，无文件头时创建最小 YAML 块。草稿修改经共享 `Rope` / CST / `Transaction`，一次 Undo、分屏同步且不自动保存，保留注释、其他字段格式与 CRLF/LF；Source 始终显示原文，格式错误或未闭合时回退源码，含义不明确或无法安全保留式编辑时拒绝修改。普通字段最多显示 5 个，其余字段和任意键值仍在 Source 编辑；卡片不是通用 YAML 表单，也不提供折叠。发布提示不绕过 `.pica-site.toml` 的文件/文件夹隐藏规则 |
 | 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；仅 macOS（AVFoundation）可实际播放，Windows / Linux 显示占位。F6 / Shift+F6 循环聚焦可见播放器，Space 播放/暂停，方向键调整进度/音量，M 静音，Escape 返回正文；控件通过合成无障碍节点暴露名称、角色、数值与操作，尚未做原生读屏人工验收 |
 | 内容寻址资源库、`pica://asset`、远端 Provider、协作 blob 同步、PicaPack | Proposed | `managed-assets.zh-CN.md`，没有任何代码 |
 

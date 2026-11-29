@@ -323,41 +323,15 @@ impl SiteVisibility {
     }
 }
 
-/// A flag's value: a boolean or one of the plain words.
-fn flag(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(flag) => Some(*flag),
-        Value::String(text) => match text.trim().to_lowercase().as_str() {
-            "true" | "yes" | "on" => Some(true),
-            "false" | "no" | "off" => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// What front matter metadata says about publishing. Keys are matched
 /// ignoring case; a `publish` or `draft` whose value is not a clear yes or no
 /// is [`PageVisibility::Unclear`].
 #[must_use]
 pub fn front_matter_visibility(meta: &Map<String, Value>) -> PageVisibility {
-    let mut unclear = false;
-    for (name, value) in meta {
-        let hides_on = match name.to_lowercase().as_str() {
-            "publish" => false,
-            "draft" => true,
-            _ => continue,
-        };
-        match flag(value) {
-            Some(set) if set == hides_on => return PageVisibility::Hidden,
-            Some(_) => {}
-            None => unclear = true,
-        }
-    }
-    if unclear {
-        PageVisibility::Unclear
-    } else {
-        PageVisibility::Published
+    match pica_editor::frontmatter_publication(meta) {
+        pica_editor::FrontmatterPublication::Published => PageVisibility::Published,
+        pica_editor::FrontmatterPublication::Hidden => PageVisibility::Hidden,
+        pica_editor::FrontmatterPublication::Unclear => PageVisibility::Unclear,
     }
 }
 

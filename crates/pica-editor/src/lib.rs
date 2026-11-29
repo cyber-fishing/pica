@@ -27,7 +27,10 @@ pub use display_map::{
 };
 pub use find::{FindError, FindJob, FindOptions, FindState};
 pub use frontmatter::{
-    FrontmatterError, frontmatter_metadata, frontmatter_rewrite, has_frontmatter,
+    FRONTMATTER_SUMMARY_LIMIT, FrontmatterDraft, FrontmatterError, FrontmatterField,
+    FrontmatterPublication, FrontmatterSummary, frontmatter_draft, frontmatter_metadata,
+    frontmatter_publication, frontmatter_rewrite, frontmatter_set_draft, frontmatter_summary,
+    has_frontmatter,
 };
 pub use height::{
     BlockHeight, HEIGHT_RESOLUTION, HeightError, HeightEstimator, HeightState, HeightSumTree,

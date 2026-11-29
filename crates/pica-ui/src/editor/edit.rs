@@ -121,6 +121,83 @@ impl EditorView {
         }
     }
 
+    /// Writes the standard frontmatter `draft` field as one undoable edit.
+    /// Unlike a source replacement, this preserves unrelated YAML/TOML bytes.
+    pub fn set_draft(
+        &mut self,
+        draft: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, pica_editor::FrontmatterError> {
+        if self.marked_range(cx).is_some() {
+            return Ok(false);
+        }
+        let transaction = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return Ok(false);
+            };
+            pica_editor::frontmatter_set_draft(document.syntax(), document.text(), draft)
+        };
+        match transaction {
+            Ok(Some(transaction)) => Ok(self.commit(&transaction, cx)),
+            Ok(None) => Ok(false),
+            Err(error) => {
+                self.report_frontmatter_error(&error, cx);
+                Err(error)
+            }
+        }
+    }
+
+    fn report_frontmatter_error(
+        &self,
+        error: &pica_editor::FrontmatterError,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(EditorEvent::OperationFailed {
+            message: match error {
+                pica_editor::FrontmatterError::InvalidDraft => {
+                    crate::i18n::tr("frontmatter.invalid_draft").to_string()
+                }
+                _ => crate::i18n::tr("frontmatter.invalid_metadata").to_string(),
+            },
+        });
+    }
+
+    /// Toggles the draft state; a document without frontmatter gets a minimal
+    /// standard YAML block. Unknown existing values are never guessed away.
+    pub fn toggle_draft(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, pica_editor::FrontmatterError> {
+        let state = {
+            let Some(document) = self.model.read(cx).document(self.doc) else {
+                return Ok(false);
+            };
+            if pica_editor::has_frontmatter(document.syntax()) {
+                Some(
+                    pica_editor::frontmatter_metadata(document.syntax(), document.text())
+                        .map(|metadata| pica_editor::frontmatter_draft(&metadata))
+                        .ok_or(pica_editor::FrontmatterError::InvalidExisting),
+                )
+            } else {
+                None
+            }
+        };
+        let next = match state {
+            None | Some(Ok(pica_editor::FrontmatterDraft::Ready)) => true,
+            Some(Ok(pica_editor::FrontmatterDraft::Draft)) => false,
+            Some(Ok(pica_editor::FrontmatterDraft::Unknown)) => {
+                let error = pica_editor::FrontmatterError::InvalidDraft;
+                self.report_frontmatter_error(&error, cx);
+                return Err(error);
+            }
+            Some(Err(error)) => {
+                self.report_frontmatter_error(&error, cx);
+                return Err(error);
+            }
+        };
+        self.set_draft(next, cx)
+    }
+
     /// Applies one CST-backed structural table operation at the primary caret.
     /// The transaction is committed once and remains one Undo step.
     pub fn apply_table_op(

@@ -181,7 +181,9 @@ impl From<WorkspaceError> for ToolFailure {
 impl From<FrontmatterError> for ToolFailure {
     fn from(error: FrontmatterError) -> Self {
         let code = match error {
-            FrontmatterError::InvalidExisting => ErrorCode::InvalidEdit,
+            FrontmatterError::InvalidExisting | FrontmatterError::InvalidDraft => {
+                ErrorCode::InvalidEdit
+            }
             FrontmatterError::InvalidPatch(_)
             | FrontmatterError::Toml(_)
             | FrontmatterError::Yaml(_) => ErrorCode::InvalidArgument,

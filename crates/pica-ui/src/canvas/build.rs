@@ -14,8 +14,8 @@ use crate::canvas::decor::{
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
 use crate::canvas::layout::{
-    BlockLayout, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep, MermaidBox,
-    MermaidDep, PlayerBox,
+    BlockLayout, FrontmatterDep, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep,
+    MermaidBox, MermaidDep, PlayerBox,
 };
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, SizeRole, leaf_style};
@@ -316,13 +316,19 @@ fn layout_leaf(
         0.0
     };
     let (grid, table) = layout_table(cx, text, (origin, leaf), top, indent, deps);
-    let media_block = if live && grid.is_none() {
+    let frontmatter = if live && matches!(leaf.kind, LeafKind::Frontmatter) {
+        pica_editor::frontmatter_metadata(cx.syntax, text)
+            .map(|metadata| pica_editor::frontmatter_summary(&metadata))
+    } else {
+        None
+    };
+    let media_block = if live && grid.is_none() && frontmatter.is_none() {
         media::present(&cx.media, text, cx.syntax, origin, leaf, media_deps)
     } else {
         None
     };
     let has_media = media_block.is_some();
-    let mermaid_block = if live && grid.is_none() && !has_media {
+    let mermaid_block = if live && grid.is_none() && frontmatter.is_none() && !has_media {
         mermaid_leaf::present(&cx.mermaid, theme, text, origin, leaf, mermaid_deps)
     } else {
         None
@@ -332,7 +338,7 @@ fn layout_leaf(
         &mermaid_block,
         Some(MermaidBlock::Rendered(_) | MermaidBlock::Placeholder)
     );
-    let formulas = if grid.is_some() || has_media || has_mermaid {
+    let formulas = if grid.is_some() || frontmatter.is_some() || has_media || has_mermaid {
         Formulas::default()
     } else {
         formulas_of(cx, text, origin, leaf, font_size, deps)
@@ -386,8 +392,11 @@ fn layout_leaf(
     let text_left = indent + pad + title_offset;
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
-    let shows_text =
-        !formulas.hides_source && !mermaid_hides_source && grid.is_none() && !has_media;
+    let shows_text = !formulas.hides_source
+        && !mermaid_hides_source
+        && grid.is_none()
+        && frontmatter.is_none()
+        && !has_media;
     let tail = if last_of_document && shows_text {
         tail_range(text, leaf)
     } else {
@@ -417,6 +426,7 @@ fn layout_leaf(
     let (rows, row_top) = if formulas.rendered.is_some()
         || matches!(&mermaid_block, Some(MermaidBlock::Rendered(_)))
         || grid.is_some()
+        || frontmatter.is_some()
         || has_media
     {
         (Vec::new(), 0.0)
@@ -428,6 +438,9 @@ fn layout_leaf(
     let mut height = row_top + 2.0 * pad;
     if let Some(grid) = &grid {
         height = grid.row_edges.last().map_or(0.0, |bottom| bottom - top);
+    }
+    if let Some(summary) = &frontmatter {
+        height = crate::canvas::frontmatter::card_height(theme, summary);
     }
     let mut math = Vec::new();
     if let Some(image) = &formulas.rendered {
@@ -622,6 +635,11 @@ fn layout_leaf(
         mermaid: mermaid_images,
         grid,
         table,
+        frontmatter: frontmatter.map(|summary| FrontmatterDep {
+            summary,
+            row_height: crate::canvas::frontmatter::row_height(theme),
+            width: room.max(0.0),
+        }),
         newline_width: font_size * 0.4,
         at_document_end: last_of_document,
     };
