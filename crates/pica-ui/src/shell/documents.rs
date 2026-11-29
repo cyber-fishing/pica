@@ -7,7 +7,7 @@ use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Window};
 use pica_buffer::{BufferOffset, Selection, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
 
-use super::tab_ops::SaveChoice;
+use super::tab_ops::{PaneCloseTarget, SaveChoice};
 use super::{NoticeDraft, NoticeKind, NoticeSeverity, PdfId, ShellError, WorkbenchView};
 use crate::sidebar::SidebarPanel;
 
@@ -738,6 +738,9 @@ impl WorkbenchView {
         {
             return;
         }
+        let Some(target) = PaneCloseTarget::capture(open, pane) else {
+            return;
+        };
         open.active_pane = pane;
         self.autosave_before_prompt(&[doc], cx);
         let Some(name) = self.unsaved_name(pane, doc, cx) else {
@@ -749,12 +752,19 @@ impl WorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let choice = SaveChoice::from_answer(answer.await);
             this.update_in(cx, |this, window, cx| {
-                match choice {
-                    SaveChoice::Save if this.save(doc, window, cx) => {
-                        this.close_tab_in_pane_now(pane, doc, window, cx)
+                let Some(open) = target.workspace(this) else {
+                    return;
+                };
+                if let Some(pane) = open.pane_index(target.pane_id)
+                    && open.panes[pane].tabs.contains(doc)
+                {
+                    match choice {
+                        SaveChoice::Save if this.save(doc, window, cx) => {
+                            this.close_tab_in_pane_now(pane, doc, window, cx)
+                        }
+                        SaveChoice::Discard => this.close_tab_in_pane_now(pane, doc, window, cx),
+                        SaveChoice::Save | SaveChoice::Cancel => {}
                     }
-                    SaveChoice::Discard => this.close_tab_in_pane_now(pane, doc, window, cx),
-                    SaveChoice::Save | SaveChoice::Cancel => {}
                 }
                 this.release_autosave(&[doc], cx);
             })
@@ -827,9 +837,12 @@ impl WorkbenchView {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        if open.panes.len() <= 1 || pane >= open.panes.len() {
+        if open.panes.len() <= 1 {
             return;
         }
+        let Some(target) = PaneCloseTarget::capture(open, pane) else {
+            return;
+        };
         open.active_pane = pane;
         let unique: Vec<DocumentId> = open.panes[pane]
             .tabs
@@ -872,20 +885,25 @@ impl WorkbenchView {
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.unwrap_or(2);
+            let choice = SaveChoice::from_answer(answer.await);
             this.update_in(cx, |this, window, cx| {
-                match choice {
-                    0 => {
-                        let mut saved = true;
-                        for doc in &documents {
-                            saved = this.save(*doc, window, cx) && saved;
+                let Some(open) = target.workspace(this) else {
+                    return;
+                };
+                if let Some(pane) = open.pane_index(target.pane_id) {
+                    match choice {
+                        SaveChoice::Save => {
+                            let mut saved = true;
+                            for doc in &documents {
+                                saved = this.save(*doc, window, cx) && saved;
+                            }
+                            if saved {
+                                this.close_pane_now(pane, window, cx);
+                            }
                         }
-                        if saved {
-                            this.close_pane_now(pane, window, cx);
-                        }
+                        SaveChoice::Discard => this.close_pane_now(pane, window, cx),
+                        SaveChoice::Cancel => {}
                     }
-                    1 => this.close_pane_now(pane, window, cx),
-                    _ => {}
                 }
                 this.release_autosave(&documents, cx);
             })

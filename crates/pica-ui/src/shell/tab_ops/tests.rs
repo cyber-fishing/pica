@@ -339,3 +339,68 @@ fn splitting_a_pdf_tab_without_a_view_reports_and_leaves_no_empty_pane(cx: &mut 
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.pane_count()), 1);
 }
+
+#[gpui::test]
+fn an_individual_close_follows_its_tab_when_an_earlier_pane_closes(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = fixture(cx);
+    let docs = open_all(&view, cx);
+    dirty(&view, cx, docs[0]);
+    view.update_in(cx, |view, window, cx| {
+        view.split_right(window, cx);
+        view.move_tab(0, doc_tab(docs[0]), 1, None, window, cx);
+        view.close_tab_in_pane(1, docs[0], window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    view.update_in(cx, |view, window, cx| view.close_pane(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&view, cx, 0), vec![docs[2], docs[0]]);
+
+    cx.simulate_prompt_answer(&crate::i18n::tr("documents.dont_save"));
+    cx.run_until_parked();
+    assert_eq!(tabs(&view, cx, 0), vec![docs[2]]);
+}
+
+#[gpui::test]
+fn closing_a_pane_after_confirmation_tracks_the_pane_identity(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = fixture(cx);
+    let docs = open_all(&view, cx);
+    dirty(&view, cx, docs[0]);
+    view.update_in(cx, |view, window, cx| {
+        view.split_right(window, cx);
+        view.split_right(window, cx);
+        view.move_tab(0, doc_tab(docs[0]), 2, None, window, cx);
+        view.close_pane(2, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    view.update_in(cx, |view, window, cx| view.close_pane(0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tabs(&view, cx, 1), vec![docs[2], docs[0]]);
+
+    cx.simulate_prompt_answer(&crate::i18n::tr("documents.discard"));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.pane_count()), 1);
+    assert_eq!(tabs(&view, cx, 0), vec![docs[2]]);
+}
+
+#[gpui::test]
+fn a_tab_close_confirmation_does_not_apply_to_a_replacement_workspace(cx: &mut TestAppContext) {
+    let (dir, view, cx) = fixture(cx);
+    let first = open_all(&view, cx)[0];
+    dirty(&view, cx, first);
+    view.update_in(cx, |view, window, cx| {
+        view.close_tab_in_pane(0, first, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+
+    let replacement = view.update_in(cx, |view, window, cx| {
+        view.open_folder(dir.path(), window, cx).expect("reopen");
+        view.open_file_named(NAMES[0], window, cx).expect("open")
+    });
+    assert_eq!(replacement, first, "the new registry reuses document IDs");
+    cx.simulate_prompt_answer(&crate::i18n::tr("documents.dont_save"));
+    cx.run_until_parked();
+    assert_eq!(tabs(&view, cx, 0), vec![replacement]);
+}

@@ -3,10 +3,33 @@
 //! path-based context menu actions.
 
 use futures::channel::oneshot::{self, Canceled};
-use gpui::{App, ClipboardItem, Context, PromptLevel, Window};
+use gpui::{App, ClipboardItem, Context, EntityId, PromptLevel, Window};
 use pica_workspace::{DocumentId, WorkspacePath};
 
-use super::{PaneTab, WorkbenchView};
+use super::{Open, PaneTab, WorkbenchView};
+
+/// The pane a pending close was authorized to affect. The pane index can
+/// change before the user answers, and another workspace can reuse its ID.
+#[derive(Clone, Copy)]
+pub(super) struct PaneCloseTarget {
+    workspace: EntityId,
+    pub(super) pane_id: u64,
+}
+
+impl PaneCloseTarget {
+    pub(super) fn capture(open: &Open, index: usize) -> Option<Self> {
+        Some(Self {
+            workspace: open.model.entity_id(),
+            pane_id: open.panes.get(index)?.id,
+        })
+    }
+
+    pub(super) fn workspace(self, view: &WorkbenchView) -> Option<&Open> {
+        view.open
+            .as_ref()
+            .filter(|open| open.model.entity_id() == self.workspace)
+    }
+}
 
 /// The answer to "Save changes to X?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,19 +122,18 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane_id) = self
+        let Some(target) = self
             .open
             .as_ref()
-            .and_then(|open| open.panes.get(pane))
-            .map(|pane| pane.id)
+            .and_then(|open| PaneCloseTarget::capture(open, pane))
         else {
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
             for tab in tabs {
                 let Ok(step) = this.update_in(cx, |this, window, cx| {
-                    let open = this.open.as_ref()?;
-                    let pane = open.pane_index(pane_id)?;
+                    let open = target.workspace(this)?;
+                    let pane = open.pane_index(target.pane_id)?;
                     if !open.panes[pane].all_tabs.contains(tab) {
                         return Some(None);
                     }
@@ -147,12 +169,17 @@ impl WorkbenchView {
                 let choice = SaveChoice::from_answer(answer.await);
                 let proceed = this
                     .update_in(cx, |this, window, cx| {
-                        let Some(pane) =
-                            this.open.as_ref().and_then(|open| open.pane_index(pane_id))
-                        else {
+                        let Some(open) = target.workspace(this) else {
+                            return false;
+                        };
+                        let Some(pane) = open.pane_index(target.pane_id) else {
                             this.release_autosave(&[doc], cx);
                             return false;
                         };
+                        if !open.panes[pane].tabs.contains(doc) {
+                            this.release_autosave(&[doc], cx);
+                            return choice != SaveChoice::Cancel;
+                        }
                         let go = match choice {
                             SaveChoice::Save => this.save(doc, window, cx),
                             SaveChoice::Discard => true,

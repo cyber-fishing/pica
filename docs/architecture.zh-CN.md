@@ -89,6 +89,8 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 
 ### 3.1 持久状态、多窗格同步与瞬态严格分离
 
+等待关闭确认的操作绑定工作区模型和窗格身份。对话完成后重新查找目标窗格和标签，再执行保存或关闭。窗格排序和工作区替换期间，原确认只适用于原目标。
+
 - 只有提交到 `DocumentSession` 的 `Transaction`（可携带 `TransactionOrigin::User | Agent`）才能改变文档内容并压入 Undo 栈。
 - **精确脏态追踪**：`DocumentSession` 维护 `saved_revision: u64`，与当前 `Rope` 版本号直接比对决定 `dirty`——用户输入后撤销回已保存版本时，`dirty` 与窗口未保存指示自动清零。
 - **多窗格偏移同步**：当某一窗格或 MCP Agent 向 `DocumentSession` 提交 `Transaction` 时，其 `Vec<TextEdit>` 会广播给挂载在该文档上的所有其他 `PaneState`，自动修正其余窗格的 `SelectionSet` 与 `ScrollAnchor`（Anchor Adjustment），确保分屏或多窗下光标永不越界或落入 UTF-8 字符中间。
