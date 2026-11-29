@@ -151,7 +151,7 @@ impl RenameReferences {
                 if new_source == *document.path() && new_target == link.target {
                     continue;
                 }
-                let relative = relative_path(new_source.parent().as_ref(), new_target.as_ref());
+                let relative = new_source.relative_path_to(new_target.as_ref());
                 let replacement = format!("{}{}", encode_markdown_path(&relative), link.raw_suffix);
                 if replacement != link.raw {
                     edits.push(TextEdit::replace(link.edit_span.clone(), replacement));
@@ -244,28 +244,4 @@ fn session_error(path: &WorkspacePath, error: SessionError) -> WorkspaceError {
             reason: other.to_string(),
         },
     }
-}
-
-pub(crate) fn relative_path(
-    source_parent: Option<&WorkspacePath>,
-    target: Option<&WorkspacePath>,
-) -> String {
-    let parent: Vec<&str> = source_parent
-        .map(WorkspacePath::components)
-        .into_iter()
-        .flatten()
-        .collect();
-    let target: Vec<&str> = target
-        .map(WorkspacePath::components)
-        .into_iter()
-        .flatten()
-        .collect();
-    let common = parent
-        .iter()
-        .zip(&target)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let mut parts = vec![".."; parent.len() - common];
-    parts.extend_from_slice(&target[common..]);
-    parts.join("/")
 }

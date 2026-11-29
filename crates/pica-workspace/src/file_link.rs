@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use crate::path::WorkspacePath;
-use crate::rename::relative_path;
 use crate::session::WorkspaceSession;
 use crate::uri::encode_markdown_path;
 
@@ -19,7 +18,7 @@ impl WorkspaceSession {
             return None;
         }
         let target = self.resolve(source.to_str()?).ok()?;
-        let relative = relative_path(document.parent().as_ref(), Some(&target));
+        let relative = document.relative_path_to(Some(&target));
         let label = escape_label(target.file_name());
         Some(format!("[{label}]({})", encode_markdown_path(&relative)))
     }

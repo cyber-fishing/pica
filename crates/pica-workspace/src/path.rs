@@ -55,6 +55,28 @@ impl WorkspacePath {
             .map(|(parent, _)| Self::from_normalized(parent.to_owned()))
     }
 
+    /// Builds a slash-separated path from this file's directory to `target`.
+    /// `None` means the workspace root. The result is unescaped and empty
+    /// when the target is the file's own directory.
+    #[must_use]
+    pub fn relative_path_to(&self, target: Option<&Self>) -> String {
+        let mut source = self.components().peekable();
+        let mut target = target.into_iter().flat_map(Self::components).peekable();
+        // The last source component is the file, so only its parent folders
+        // can be removed as a common prefix or turned into `..`.
+        let source_dirs = self.normalized.matches('/').count();
+        let mut shared = 0;
+        while shared < source_dirs && source.peek() == target.peek() {
+            source.next();
+            target.next();
+            shared += 1;
+        }
+        std::iter::repeat_n("..", source_dirs - shared)
+            .chain(target)
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     /// Appends one already validated child name.
     pub(crate) fn join(&self, name: &str) -> Self {
         Self {
@@ -130,6 +152,23 @@ mod tests {
             path("目录-other/a.md").rebase(&path("目录"), &path("new")),
             None
         );
+    }
+
+    #[test]
+    fn link_paths_start_in_the_source_directory() {
+        let source = path("目录/一层/🙂.md");
+        for (target, expected) in [
+            ("目录/一层/x.pdf", "x.pdf"),
+            ("目录/外层/文档.md", "../外层/文档.md"),
+            ("目录/一层", ""),
+            ("目录", ".."),
+            ("目录-备份/a.md", "../../目录-备份/a.md"),
+            ("目录/一层/🙂.md", "🙂.md"),
+        ] {
+            assert_eq!(source.relative_path_to(Some(&path(target))), expected);
+        }
+        assert_eq!(source.relative_path_to(None), "../..");
+        assert_eq!(path("a.md").relative_path_to(None), "");
     }
 
     #[test]

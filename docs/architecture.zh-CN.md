@@ -429,6 +429,8 @@ pub struct BlockLayoutKey {
 
 Markdown 正文编辑、浏览器 HTML 净化、桌面导航及导出图片策略共用 `pica_markdown::uri_scheme` 识别 URI scheme。公开链接的 `http`、`https`、`mailto` 和 `tel` 名单由 `pica-markdown` 持有。HTML 保留属性规范化和特定 data image 策略，工作区资源诊断、站点旧路径及附件保留各自的兼容规则。
 
+拖入的文件和媒体、引用随改名更新、以及插入页码链接，都用 `WorkspacePath::relative_path_to` 从源文档所在目录计算工作区链接。各入口用相同的路径计算结果和各自的编码策略。
+
 工作区资源链接、桌面导航、MCP 文档 URI 与站点共用 `pica_workspace::uri` 的百分号编解码。接入方保留各自的格式兼容、UTF-8 和 NUL 处理，以及 scheme、路径范围、文件类型、资源可见性检查。写入 Markdown 源码的工作区链接保留 CJK 和 Emoji，面向发布的 URL 按 UTF-8 字节编码。
 
 - **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。

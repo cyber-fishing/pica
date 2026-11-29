@@ -11,7 +11,7 @@
 | `pica-buffer` | `Rope`、`BufferMetadata`、`Transaction`、`UndoHistory` 和 `Revision` 负责文本、坐标和版本 | Unicode、BOM、换行、事务和 Undo 属性测试 |
 | `pica-markdown` | `SyntaxTree`、`DialectFlags`、`ReferenceIndex`、诊断与 QuickFix 负责结构事实 | CommonMark/GFM、无损与增量全量等价测试 |
 | `pica-editor` | `DocumentSession` 持有共享 Rope/Undo/CST。`PaneState` 持有选区、投影、查找和滚动。`commands` 产生事务 | 多窗格同步、坐标映射、编辑命令与格式化 |
-| `pica-workspace` | `WorkspaceSession` 持有规范路径、文档注册表、打开文档磁盘状态、文件树及索引。`SavePlan`、`WorkspaceSnapshot`、`SiteConfigSnapshot` 是操作或分析边界 | 单实例、落盘冲突、监听、改名、工作区索引和发布范围 |
+| `pica-workspace` | `WorkspaceSession` 持有工作区根、配置、文档注册表与文件监听。注册表记录打开文档的磁盘状态，文件树和索引由工作区按需生成。`SavePlan`、`WorkspaceSnapshot`、`SiteConfigSnapshot` 是操作或分析边界 | 单实例、落盘冲突、监听、改名、工作区索引和发布范围 |
 | `pica-export` | `ExportJob`、`ExportRequest`、`ExportFormat`、站点接口与随包运行时验证。站点逐任务生成页面映射和发布清单 | AST、假运行时、产物发布、站点相对链接和可见性。真实 Pandoc 独立验收 |
 | `pica-mcp` | `McpServer` 负责工具协议、客户端范围、revision 校验和进程内提案；`WriteMode` 控制写入策略 | stdio/Live、三种写权限、工具模式、审阅、revision 和导出契约 |
 | `pica-ipc` | `Handshake`、`Request`、`Response`、版本化帧和本机单用户传输 | 截断/超长帧、用户和次实例语义 |
@@ -26,6 +26,18 @@
 | `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
 
 Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。
+
+## 大模块的变更入口
+
+| 要更改的行为 | 首选入口 | 调用边界 |
+| --- | --- | --- |
+| 编辑、IME、表格与 Markdown 投影 | `pica-editor::commands`、`DocumentSession`、`PaneState` | `pica-ui::editor` 把平台事件换成命令或事务，`canvas` 从投影和测量结果绘制。正文语义来源是 CST |
+| 窗口、标签、分屏、关闭与恢复 | `pica-ui::shell` | `WorkspaceModel` 负责共享文档与事件，`pica-workspace` 负责读写计划和恢复存储，窗口持有交互确认与任务生命周期 |
+| 组件、主题、语言、快捷键 | `pica-ui::components`、`theme`、`locales/ui.yml`、`action_registry`、`keymap` | 正文 Canvas 消费编辑主题，组件门面消费 ShellTheme。设置管理器协调全局提交和预览 |
+| 工作区文件、跨文件搜索与诊断 | `pica-workspace` 的 `path`、`files`、`snapshot`、`diagnostics` | 桌面侧栏和 MCP 消费工作区模型的结果。打开文档的分析提交按 revision 校验 |
+| 资源加载和绘制 | `pica-workspace::AssetStore`、`pica-media`、`pica-pdf`、`pica-ui::render_queue` | 后台读取和资源预算由各适配层管理。UI 的 `media`、`pdf`、`math`、`mermaid` 和 `highlight` 持有呈现状态与缓存 |
+| 导出、静态网站、发布 | `pica-export::ExportJob`、`pica-export` 的站点 API、`pica-git::Publisher` | 正文与资源转换属导出，是否发布属工作区，Git 远端变更属发布。`pica-ui::export`、`github::docs_site` 和 CLI 负责交互及任务边界 |
+| Agent 提案与桌面接入 | `pica-mcp` 的工具、提案和 revision 契约 | Live 通过 `pica-ipc` 向窗口交接，桌面 `ReviewSession` 负责审阅进度，Server 负责提案和最终应用校验 |
 
 ## 实现与约束审计
 
@@ -47,6 +59,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一导出格式契约 | 已闭环 | 用 `ExportFormat` 生成桌面下拉与 MCP schema。保留 CLI `TargetFormat` 作为含 `json` 的公开选择类型，通过契约测试核对映射。MCP 的既有 schema 声明 `plain`，执行也应接受该名称 |
 | 归一 Workspace Markdown 文件名判断 | 已闭环 | 树、工作区路径和桌面命名表单使用同一个扩展名解析器 |
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
+| 归一工作区文件到资源的相对路径 | 已闭环 | 提取 `WorkspacePath` 的现成语义，迁移工作区资源、改名引用和桌面 PDF。站点链接始终面向输出文件，保留按输出目录计算的规则 |
 | 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
 | 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
@@ -56,6 +69,13 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 文档与实际边界的偏离 | 已闭环 | 用代码中的设置、导出与同步入口替换旧称谓，链接到权威的依赖和 PR 文档，标注尚在设计的崩溃观测能力 |
 | 统一诊断日志或改变默认落盘策略 | 待决策 | 持久化位置、内容和保留期限涉及产品与隐私约束。现有用户可见错误通道继续按各自契约运行 |
 | 插件运行时、MCP 多角色、资源包 schema | 待决策 | 分别沿各功能设计推进，需要协议或数据迁移决策 |
+
+## 方案取舍
+
+- 导出格式采用一个目录生成 UI 选项和 MCP schema。CLI 的 `TargetFormat` 是含 `json` 的既有公开类型，保留它及其命令行为，并用测试检查目录覆盖。把 UI 译文放进核心目录会使导出层承担界面语言职责。
+- URI 编解码接入已有工作区依赖，Markdown scheme 识别留在更底层的语法 crate。彻底统一格式容错会改变畸形转义与既有文件名的处理，继续各自实现会保留六套循环。共用字节扫描，并在入口保留历史行为，由差分输入和契约测试覆盖。
+- 固定键位的安装与冲突检查共用实际列表。编辑器单独安装键位的公开入口仍有独立测试宿主使用。注册更多可改键或命令面板动作会改变产品入口，后续按命令族单独立项。
+- 相对路径由 `WorkspacePath` 负责，资源导入与文件拖入无需依赖改名模块。静态站点的目标是生成的输出文件，按输出目录计算会保留该语义。
 
 ## 进度
 
@@ -67,3 +87,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - Markdown 文件名拆分集中到工作区。文件树创建、重命名和工作区文件分类复用同一规则，保留无主文件名时的提示。工作区与桌面两组单元测试通过。
 - Markdown 编辑、HTML 净化、桌面导航和图片导出共用 scheme 解析，公开链接名单统一。链接命令与 HTML 安全测试合计 27 项通过，87,318 组 URL 与策略组合和旧实现的判断一致。
 - 架构文档中的状态名称与代码入口对齐。贡献指南成为能力页核对基线流程的唯一来源，Cargo 依赖政策由 ADR 和机器校验共同维护。
+- 工作区相对路径迁移完全部调用方。与旧实现对照 159,600 对源与目标路径，结果一致。工作区改名、资源诊断与 PDF 链接回归通过。

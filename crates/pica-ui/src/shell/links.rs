@@ -218,23 +218,11 @@ fn relative_pdf_link(
     if page == 0 {
         return None;
     }
-    let folder: Vec<&str> = note
-        .as_str()
-        .rsplit_once('/')
-        .map(|(folder, _)| folder.split('/').collect())
-        .unwrap_or_default();
-    let target: Vec<&str> = pdf.as_str().split('/').collect();
-    let common = folder
-        .iter()
-        .zip(&target)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let mut parts = vec![".."; folder.len() - common];
-    parts.extend_from_slice(&target[common..]);
-    if parts.is_empty() {
+    let relative = note.relative_path_to(Some(pdf));
+    if relative.is_empty() {
         return None;
     }
-    let path = encode_path(&parts.join("/"));
+    let path = encode_path(&relative);
     let label = crate::i18n::text(
         "pdf.page_link_label",
         &[
