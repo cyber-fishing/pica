@@ -15,7 +15,7 @@
 | `pica-export` | `ExportJob`、`ExportRequest`、`ExportFormat`、站点接口与随包运行时验证。站点逐任务生成页面映射和发布清单 | AST、假运行时、产物发布、站点相对链接和可见性。真实 Pandoc 独立验收 |
 | `pica-mcp` | `McpServer` 负责工具协议、客户端范围、revision 校验和进程内提案；`WriteMode` 控制写入策略 | stdio/Live、三种写权限、工具模式、审阅、revision 和导出契约 |
 | `pica-ipc` | `Handshake`、`Request`、`Response`、版本化帧和本机单用户传输 | 截断/超长帧、用户和次实例语义 |
-| `pica-settings` | `ConfigStore` 管理版本化用户设置，`AppState` 管理最近项，`SessionState` 管理工作区恢复，`KeybindingsStore` 管理用户键位 | 默认值、迁移、损坏文件、原子持久化和跨平台路径 |
+| `pica-settings` | `SettingsStore` 管理版本化用户设置，`AppState` 管理最近项，`SessionState` 管理工作区恢复，`KeybindingsStore` 管理用户键位 | 默认值、迁移、损坏文件、原子持久化和跨平台路径 |
 | `pica-git` | `Repo` 管理操作与单写者，外部 Git 持有仓库状态。`Publisher` 持有暂存与待确认发布计划 | 本地裸仓库、进程边界、确认/取消和非快进 |
 | `pica-github` | `Client` 管理设备授权与 REST，`Session` 与 `TokenStore` 管理登录和凭据生命周期 | 假服务、凭据持久化、退出、生命周期与边界 |
 | `pica-lark` | `FeishuMarkdownCli`、`SyncStore`、`SyncPlan`、`SyncGate` 管理远端版本、Base/恢复及同步计划 | 假 CLI、版本竞态、三方合并、恢复与单事务应用 |
@@ -23,7 +23,7 @@
 | `pica-media` / `pica-media-avf` | 媒体探测、预算、`MediaBackend` 和 `MediaPlayer`；macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、播放逻辑 fake、macOS 平台测试 |
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
-| `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 桥接工作区和事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
+| `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
 
 Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。
 
@@ -47,6 +47,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一导出格式契约 | 已闭环 | 用 `ExportFormat` 生成桌面下拉与 MCP schema。保留 CLI `TargetFormat` 作为含 `json` 的公开选择类型，通过契约测试核对映射。MCP 的既有 schema 声明 `plain`，执行也应接受该名称 |
 | 归一 Workspace Markdown 文件名判断 | 已闭环 | 树、工作区路径和桌面命名表单使用同一个扩展名解析器 |
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
+| 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
 | 区分原子替换与持久化策略 | 调查中 | Workspace、Settings、CLI、Lark 和导出均使用同目录临时文件，但权限保留、同步、确认和错误契约不同 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
@@ -63,3 +64,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 工作区 URI 模块接管六个解码器和三个编码器。对 `55cb7ea` 的旧实现进行 16,640 组输入对照，各调用方的编解码结果一致。新增策略契约测试通过。
 - 固定键位从同一列表安装并执行冲突检查，删除五个无其他调用方的安装转发。真实命令面板、导出、用户改键和 Shell 接线集成测试合计 59 项通过。
 - Markdown 文件名拆分集中到工作区。文件树创建、重命名和工作区文件分类复用同一规则，保留无主文件名时的提示。工作区与桌面两组单元测试通过。
+- Markdown 编辑、HTML 净化、桌面导航和图片导出共用 scheme 解析，公开链接名单统一。链接命令与 HTML 安全测试合计 27 项通过，87,318 组 URL 与策略组合和旧实现的判断一致。

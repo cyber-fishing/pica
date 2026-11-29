@@ -3,6 +3,7 @@
 //! Pandoc reads local files and fetches URLs for every `Image` node it is
 //! given, so a destination must be vetted here, before it is emitted.
 
+use pica_markdown::uri_scheme;
 use pica_workspace::uri::decode_link_component_lossy;
 
 use super::ImagePolicy;
@@ -15,7 +16,7 @@ pub(super) fn is_allowed(destination: &str, policy: ImagePolicy) -> bool {
     if destination.is_empty() || destination.chars().any(char::is_control) {
         return false;
     }
-    match scheme(destination) {
+    match uri_scheme(destination) {
         Some(scheme) => {
             policy == ImagePolicy::AllowRemote
                 && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
@@ -23,16 +24,6 @@ pub(super) fn is_allowed(destination: &str, policy: ImagePolicy) -> bool {
         }
         None => is_relative_path(destination, policy == ImagePolicy::WorkspaceRelative),
     }
-}
-
-/// The URL scheme of `destination`, if it starts with one. A drive letter
-/// (`C:`) counts as a scheme, which keeps Windows paths out.
-fn scheme(destination: &str) -> Option<&str> {
-    let (scheme, _) = destination.split_once(':')?;
-    let mut chars = scheme.chars();
-    (chars.next()?.is_ascii_alphabetic()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
-    .then_some(scheme)
 }
 
 /// A relative path. Unless `may_climb`, it never climbs above its starting

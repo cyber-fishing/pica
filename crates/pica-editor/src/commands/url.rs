@@ -1,7 +1,6 @@
 //! Link destination policy: the scheme allowlist and destination escaping.
 
-/// The URI schemes a link may use (docs §7.4 link allowlist).
-const ALLOWED_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
+use pica_markdown::{is_link_scheme_allowed, uri_scheme};
 
 /// What a destination points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,27 +11,14 @@ pub(crate) enum Target {
     Relative,
 }
 
-/// Returns the scheme of `url` when it starts with one: letters, digits, `+`,
-/// `-` or `.` starting with a letter, then `:` before any `/`, `?` or `#`.
-fn scheme(url: &str) -> Option<&str> {
-    let (head, _) = url.split_once(':')?;
-    let mut chars = head.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    valid.then_some(head)
-}
-
 /// Classifies `url`, or returns `None` when it must not become a link: it is
 /// empty, holds a control character, or has a scheme outside the allowlist.
 pub(crate) fn classify(url: &str) -> Option<Target> {
     if url.is_empty() || url.chars().any(char::is_control) {
         return None;
     }
-    match scheme(url) {
-        Some(scheme) => ALLOWED_SCHEMES
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(scheme))
-            .then_some(Target::Absolute),
+    match uri_scheme(url) {
+        Some(scheme) => is_link_scheme_allowed(scheme).then_some(Target::Absolute),
         None => Some(Target::Relative),
     }
 }

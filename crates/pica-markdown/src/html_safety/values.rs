@@ -1,7 +1,6 @@
 //! The policy for attribute values: URLs and inline styles.
 
-/// URL schemes that links and resources may use.
-const ALLOWED_SCHEMES: &[&str] = &["http", "https", "mailto", "tel"];
+use crate::uri::{is_link_scheme_allowed, uri_scheme};
 
 /// `data:` image types that `img src` may use.
 const ALLOWED_DATA_PREFIXES: &[&str] = &[
@@ -121,33 +120,23 @@ fn is_safe_decoded_url(decoded: &str, allow_data_image: bool) -> bool {
         .chars()
         .filter(|c| !c.is_ascii_control() && *c != ' ')
         .collect();
-    let colon = cleaned.find([':', '/', '?', '#']);
-    let prefix = cleaned.get(..colon.unwrap_or(cleaned.len()));
-    if prefix.is_none_or(|prefix| prefix.contains(OPAQUE)) {
+    let prefix = cleaned
+        .split([':', '/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if prefix.contains(OPAQUE) {
         return false;
     }
-    let Some(colon) = colon else {
+    let Some(scheme) = uri_scheme(&cleaned) else {
         return true;
     };
-    if !cleaned
-        .get(colon..)
-        .is_some_and(|rest| rest.starts_with(':'))
-    {
-        return true;
-    }
-    let scheme = cleaned.get(..colon).unwrap_or_default();
-    let mut chars = scheme.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    if !valid {
-        return true;
-    }
-    let lower = cleaned.to_ascii_lowercase();
-    ALLOWED_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str())
+    is_link_scheme_allowed(scheme)
         || (allow_data_image
-            && ALLOWED_DATA_PREFIXES
-                .iter()
-                .any(|prefix| lower.starts_with(prefix)))
+            && ALLOWED_DATA_PREFIXES.iter().any(|prefix| {
+                cleaned
+                    .get(..prefix.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            }))
 }
 
 /// Returns `true` when every candidate URL of a `srcset` value is safe.

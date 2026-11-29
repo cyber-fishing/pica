@@ -24,6 +24,7 @@ mod refs;
 mod syntax_kind;
 mod text;
 mod tree;
+mod uri;
 
 pub use debug::debug_tree;
 pub use diagnostics::{
@@ -48,3 +49,4 @@ pub use red::{RedElement, RedNode, RedToken};
 pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, ReferenceSnapshot, normalize_label};
 pub use syntax_kind::{SyntaxKind, TokenKind};
 pub use tree::{BlockChange, SyntaxId, SyntaxTree};
+pub use uri::{is_link_scheme_allowed, uri_scheme};

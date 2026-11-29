@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use pica_buffer::{BufferOffset, Rope};
 use pica_editor::{Leaf, LeafKind};
 use pica_markdown::cst::link_target;
-use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind, uri_scheme};
 use pica_workspace::uri::decode_component;
 
 use super::store::{MediaKey, Slot};
@@ -141,7 +141,7 @@ fn local_path(root: &Path, document: &str, destination: &str) -> Option<PathBuf>
     // A scheme, query and fragment are URL concerns, not local file names.
     // Percent-encoded path bytes are decoded below.
     let path = destination.split(['#', '?']).next().unwrap_or(destination);
-    if path.is_empty() || has_scheme(path) {
+    if path.is_empty() || uri_scheme(path).is_some() {
         return None;
     }
     let decoded = decode_component(path).ok()?;
@@ -170,18 +170,6 @@ fn local_path(root: &Path, document: &str, destination: &str) -> Option<PathBuf>
             .iter()
             .fold(root.to_path_buf(), |path, part| path.join(part)),
     )
-}
-
-/// Distinguishes a URI scheme from an ordinary colon in a file name.
-fn has_scheme(path: &str) -> bool {
-    let Some((scheme, _)) = path.split_once(':') else {
-        return false;
-    };
-    !scheme.is_empty()
-        && scheme.chars().enumerate().all(|(at, ch)| {
-            ch.is_ascii_alphabetic()
-                || (at > 0 && (ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')))
-        })
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 
 use gpui::Context;
 use pica_buffer::BufferOffset;
-use pica_markdown::OutlineItem;
+use pica_markdown::{OutlineItem, uri_scheme};
 use pica_workspace::uri::{decode_link_component, encode_path};
 use pica_workspace::{WorkspacePath, WorkspaceSession};
 
@@ -63,7 +63,7 @@ fn screened(destination: &str) -> Result<&str, &'static str> {
 #[must_use]
 pub fn pdf_uri_action(uri: &str) -> LinkAction {
     match screened(uri) {
-        Ok(uri) if has_scheme(uri) => LinkAction::OpenUrl(uri.to_owned()),
+        Ok(uri) if uri_scheme(uri).is_some() => LinkAction::OpenUrl(uri.to_owned()),
         Ok(_) => LinkAction::Refuse("links.reason_kind".to_owned()),
         Err(reason) => LinkAction::Refuse(reason.to_owned()),
     }
@@ -88,7 +88,7 @@ pub fn link_action(
         Ok(destination) => destination,
         Err(reason) => return refuse(reason),
     };
-    if has_scheme(destination) {
+    if uri_scheme(destination).is_some() {
         return LinkAction::OpenUrl(destination.to_owned());
     }
     if destination.starts_with("//") {
@@ -167,16 +167,6 @@ fn pdf_page(fragment: Option<&str>) -> Result<Option<usize>, &'static str> {
         page = Some(parsed);
     }
     Ok(page)
-}
-
-/// Whether the destination starts with a URI scheme (`name:`).
-fn has_scheme(destination: &str) -> bool {
-    let Some((scheme, _)) = destination.split_once(':') else {
-        return false;
-    };
-    let mut chars = scheme.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// The workspace-relative spelling of a link path: absolute paths stay as
