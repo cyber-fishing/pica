@@ -5,12 +5,15 @@ use std::collections::{HashMap, VecDeque};
 use gpui::{Context, EventEmitter};
 use pica_buffer::{Revision, SelectionSet};
 use pica_editor::{DocumentSession, PaneId, PaneState};
-use pica_markdown::DiagnosticSet;
+use pica_markdown::{CodeActionKind, Diagnostic, DiagnosticSet};
 use pica_mcp::{
     LiveMessage, McpError, McpServer, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
     ProposalPreviewPage, ServerConfig,
 };
-use pica_workspace::{AsyncDiagnostics, DocumentId, WorkspacePath, WorkspaceSession};
+use pica_workspace::{
+    AsyncDiagnostics, DocumentId, WorkspaceDiagnosticFile, WorkspaceFixError, WorkspaceFixOutcome,
+    WorkspaceFixReport, WorkspacePath, WorkspaceSession,
+};
 
 /// What a [`WorkspaceModel`] announces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +359,11 @@ impl WorkspaceModel {
         response
     }
 
+    /// Publishes a completed background scan through the current Live gate.
+    pub fn complete_live_diagnostics(&mut self, report: pica_mcp::LiveDiagnosticsReport) -> String {
+        self.server.complete_live_diagnostics(report)
+    }
+
     /// Releases a disconnected client's lifecycle state without discarding any
     /// proposal that still awaits human review.
     pub fn end_live_session(&mut self, session: u64) {
@@ -525,6 +533,55 @@ impl WorkspaceModel {
         cx.emit(ModelEvent::DocumentChanged(id));
         cx.notify();
         Ok(id)
+    }
+
+    /// Applies stable per-file workspace fixes and announces only changed open
+    /// documents. Disk-only successes were atomically saved by the workspace.
+    #[must_use]
+    pub fn apply_workspace_fixes(
+        &mut self,
+        files: &[WorkspaceDiagnosticFile],
+        cx: &mut Context<Self>,
+    ) -> WorkspaceFixReport {
+        let report = self
+            .server
+            .workspace_mut()
+            .apply_safe_workspace_fixes_report(files);
+        self.announce_fixed_documents(report.changed_documents(), cx);
+        report
+    }
+
+    /// Applies one fresh structured action to a scanned open or disk-only file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the workspace's source/revision, action or atomic-save failure.
+    pub fn apply_workspace_quickfix(
+        &mut self,
+        file: &WorkspaceDiagnosticFile,
+        diagnostic: &Diagnostic,
+        action: CodeActionKind,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceFixOutcome, WorkspaceFixError> {
+        let result = self
+            .server
+            .workspace_mut()
+            .apply_workspace_quickfix(file, diagnostic, action);
+        if let Ok(outcome) = &result {
+            self.announce_fixed_documents(outcome.document.into_iter().collect(), cx);
+        }
+        result
+    }
+
+    fn announce_fixed_documents(&mut self, documents: Vec<DocumentId>, cx: &mut Context<Self>) {
+        if documents.is_empty() {
+            return;
+        }
+        for id in documents {
+            self.local_diagnostics.remove(&id);
+            cx.emit(ModelEvent::DocumentChanged(id));
+        }
+        cx.notify();
     }
 
     /// Runs `edit` on an open document, then emits

@@ -44,9 +44,9 @@ impl WorkbenchView {
         let Some(tab) = open.active().all_tabs.active() else {
             return;
         };
-        // The settings draft is a single window-level tab; splitting it would
-        // only show the same form twice.
-        if tab == PaneTab::Settings {
+        // Window-level pages each own one entity; splitting would only paint
+        // the same state twice. They can still move between existing panes.
+        if tab.is_window_page() {
             return;
         }
         if !open.can_split() {
@@ -55,7 +55,7 @@ impl WorkbenchView {
         }
         let pdf_path = match tab {
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
-            PaneTab::Document(_) | PaneTab::Settings => None,
+            PaneTab::Document(_) | PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
         };
         let source = open.active_pane;
         let Some(pane) = self.insert_pane(source, Side::Right, cx) else {
@@ -72,8 +72,8 @@ impl WorkbenchView {
                     reason: "the PDF is no longer open".to_owned(),
                 }),
             },
-            // Returned above; the settings tab is never split.
-            PaneTab::Settings => return,
+            // Returned above; window-level pages are never split.
+            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => return,
         };
         if let Err(error) = result {
             self.discard_pane(pane, cx);

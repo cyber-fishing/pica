@@ -1,12 +1,18 @@
-//! The Problems panel: structured diagnostics, details, navigation and guarded
-//! QuickFix transactions for the active document.
+//! Workspace-wide structured diagnostics, navigation and guarded QuickFixes.
+//!
+//! The full scan runs against an immutable workspace snapshot off the UI
+//! thread. The small active-document API remains for editor/status integration
+//! and regression tests; the main page renders the workspace report.
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
 };
 use pica_buffer::{BufferOffset, Revision, Timestamp, Transaction};
 use pica_editor::{DocumentSession, SessionError};
@@ -14,16 +20,19 @@ use pica_markdown::{
     Diagnostic, DiagnosticCode, DiagnosticSeverity, LintConfig, LintFixError,
     diagnostics_with_lints, preferred_lint_edits,
 };
-use pica_workspace::DocumentId;
-
-use crate::components::{
-    BadgeTone, Button, CountBadge, EmptyState, Icon, ListRow, SectionHeader, icon_button,
+use pica_workspace::{
+    DocumentId, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
+    WorkspaceFixError, WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath,
 };
+
+use crate::components::{BadgeTone, Button, CountBadge, EmptyState, Icon, ListRow, icon_button};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
-/// One diagnostic and the revision from which it was computed.
+const RESCAN_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// One active-document diagnostic and the revision from which it was computed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProblemRow {
     /// The structured diagnostic; the panel never reparses display text.
@@ -32,11 +41,18 @@ pub struct ProblemRow {
     pub revision: Revision,
 }
 
-/// What the Problems panel asks the workbench to do.
+/// What the Problems page asks the workbench to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProblemsEvent {
-    /// Select and reveal this exact buffer range in the active editor.
+    /// Select and reveal this exact range in the active editor, when one exists.
     Reveal(Range<BufferOffset>),
+    /// Open the diagnostic's workspace file and reveal its exact source range.
+    RevealIn {
+        /// The file containing the diagnostic.
+        path: WorkspacePath,
+        /// Exact buffer coordinates from the same document snapshot.
+        range: Range<BufferOffset>,
+    },
 }
 
 /// Why a QuickFix was not applied.
@@ -64,7 +80,74 @@ pub enum QuickFixError {
     Session(#[from] SessionError),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Which workspace diagnostics the page displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProblemFilter {
+    /// Every diagnostic.
+    #[default]
+    All,
+    /// Only errors.
+    Errors,
+    /// Diagnostics with at least one structured CodeAction.
+    Fixable,
+}
+
+impl ProblemFilter {
+    fn admits(self, diagnostic: &Diagnostic) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errors => diagnostic.severity == DiagnosticSeverity::Error,
+            Self::Fixable => !diagnostic.fixes.is_empty(),
+        }
+    }
+}
+
+/// Persistent result of the last explicit workspace fix operation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceFixNotice {
+    /// Successfully changed files.
+    pub changed: usize,
+    /// Files rejected by freshness, action, transaction or save gates.
+    pub failed: usize,
+    /// Per-file errors; no content is copied into this notice.
+    pub failures: Vec<(WorkspacePath, String)>,
+}
+
+impl WorkspaceFixNotice {
+    fn from_report(report: &WorkspaceFixReport) -> Self {
+        Self {
+            changed: report.changed_files(),
+            failed: report.failed_files(),
+            failures: report
+                .files
+                .iter()
+                .filter_map(|file| {
+                    file.result
+                        .as_ref()
+                        .err()
+                        .map(|error| (file.path.clone(), error.to_string()))
+                })
+                .collect(),
+        }
+    }
+
+    fn one(path: &WorkspacePath, result: &Result<WorkspaceFixOutcome, WorkspaceFixError>) -> Self {
+        match result {
+            Ok(_) => Self {
+                changed: 1,
+                failed: 0,
+                failures: Vec::new(),
+            },
+            Err(error) => Self {
+                changed: 0,
+                failed: 1,
+                failures: vec![(path.clone(), error.to_string())],
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ProblemKey {
     code: DiagnosticCode,
     start: BufferOffset,
@@ -81,14 +164,29 @@ impl ProblemKey {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WorkspaceProblemKey {
+    path: WorkspacePath,
+    problem: ProblemKey,
+}
+
+impl WorkspaceProblemKey {
+    fn of(path: &WorkspacePath, diagnostic: &Diagnostic) -> Self {
+        Self {
+            path: path.clone(),
+            problem: ProblemKey::of(diagnostic),
+        }
+    }
+}
+
 struct PreparedFix {
     transaction: Transaction,
     revision: Revision,
     target: BufferOffset,
 }
 
-/// Resolves a visible row against the current CST. Edits are always taken from
-/// the fresh diagnostic, never copied from a potentially stale row.
+/// Resolves a visible active-document row against the current CST. Edits are
+/// always taken from the fresh diagnostic, never copied from a stale row.
 fn prepare_quickfix(
     document: &DocumentSession,
     config: &LintConfig,
@@ -131,7 +229,7 @@ struct PreparedLintFixes {
     revision: Revision,
 }
 
-/// Recomputes all preferred lint fixes at the revision shown by the panel.
+/// Recomputes all preferred lint fixes at the active document revision.
 fn prepare_lint_fixes(
     document: &DocumentSession,
     config: &LintConfig,
@@ -152,7 +250,7 @@ fn prepare_lint_fixes(
     })
 }
 
-/// The Problems panel view.
+/// The workspace Problems page and active-document diagnostic cache.
 pub struct ProblemsPanel {
     model: Entity<WorkspaceModel>,
     doc: Option<DocumentId>,
@@ -162,13 +260,23 @@ pub struct ProblemsPanel {
     error: Option<SharedString>,
     gate: PanelGate,
     hidden_count: Option<usize>,
+    page_focus: FocusHandle,
+    workspace: Option<WorkspaceDiagnosticReport>,
+    workspace_expanded: HashSet<WorkspaceProblemKey>,
+    filter: ProblemFilter,
+    scan_generation: u64,
+    scan_cancel: Option<WorkspaceDiagnosticsCancel>,
+    rescan: Option<Task<()>>,
+    workspace_scroll: ScrollHandle,
+    last_fix: Option<WorkspaceFixNotice>,
     _model_events: Subscription,
 }
 
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
 
 impl ProblemsPanel {
-    /// Creates an empty panel; the workbench points it at the active document.
+    /// Creates the page and starts its first background workspace scan so the
+    /// activity badge is global even before the page is opened.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
             let (ModelEvent::DocumentChanged(id) | ModelEvent::DiagnosticsChanged(id)) = event
@@ -178,8 +286,9 @@ impl ProblemsPanel {
             if this.doc == Some(*id) {
                 this.document_changed(cx);
             }
+            this.schedule_workspace_scan(cx);
         });
-        Self {
+        let mut panel = Self {
             model,
             doc: None,
             revision: None,
@@ -188,11 +297,22 @@ impl ProblemsPanel {
             error: None,
             gate: PanelGate::new(),
             hidden_count: None,
+            page_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            workspace: None,
+            workspace_expanded: HashSet::new(),
+            filter: ProblemFilter::All,
+            scan_generation: 0,
+            scan_cancel: None,
+            rescan: None,
+            workspace_scroll: ScrollHandle::new(),
+            last_fix: None,
             _model_events: events,
-        }
+        };
+        panel.scan_workspace(cx);
+        panel
     }
 
-    /// Shows diagnostics for `doc`, or a clear empty state when there is none.
+    /// Shows cached active-document diagnostics for `doc`.
     pub fn set_document(&mut self, doc: Option<DocumentId>, cx: &mut Context<Self>) {
         if self.doc == doc {
             return;
@@ -204,24 +324,70 @@ impl ProblemsPanel {
         self.document_changed(cx);
     }
 
-    /// Tells the panel whether it is on screen. A hidden panel keeps its last
-    /// rows and catches up once when shown again.
+    /// The active document retained while the Problems page itself has focus.
+    #[must_use]
+    pub fn document(&self) -> Option<DocumentId> {
+        self.doc
+    }
+
+    /// Tells the page whether it is on screen. Opening it refreshes active rows
+    /// and starts a fresh whole-workspace scan.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let was_visible = self.gate.is_visible();
         if self.gate.set_visible(visible).is_some() {
             self.recompute(cx);
         }
+        if visible && !was_visible {
+            self.scan_workspace(cx);
+        }
     }
 
-    /// How many times the rows were rebuilt (collected, sorted and compared).
+    /// Focuses the page rather than leaving focus in a hidden editor/sidebar.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.page_focus, cx);
+    }
+
+    /// Focus handle for keyboard navigation after leaving another panel.
+    #[must_use]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.page_focus.clone()
+    }
+
+    /// How many times the active-document rows were rebuilt.
     #[must_use]
     pub fn rebuilds(&self) -> usize {
         self.gate.runs()
     }
 
-    /// The number the activity bar badge shows. A visible panel reports its
-    /// rows; a hidden one only counts the model's cached diagnostics, without
-    /// sorting or building rows, and remembers the count until the next change.
+    /// The global activity-bar count after a scan. Before the first result it
+    /// falls back to the active document's cached diagnostics.
     pub fn badge_count(&mut self, cx: &mut Context<Self>) -> usize {
+        if let Some(report) = &self.workspace {
+            if !self.is_scanning() {
+                return report.problem_count();
+            }
+            // While a rescan is debounced/running, do not show the previous
+            // revision's active-document count. Other files keep their latest
+            // completed report; the open document is cheap to refresh already.
+            let Some(doc) = self.doc else {
+                return report.problem_count();
+            };
+            let model = self.model.clone();
+            let path = model.read(cx).session().document_path(doc).cloned();
+            let other = report
+                .files
+                .iter()
+                .filter(|file| {
+                    file.document != Some(doc)
+                        && path.as_ref().is_none_or(|path| file.path != *path)
+                })
+                .map(|file| file.diagnostics.len())
+                .sum::<usize>();
+            let current = model
+                .update(cx, |model, cx| model.diagnostics(doc, cx))
+                .map_or(0, |set| set.len());
+            return other + current;
+        }
         if self.gate.is_visible() {
             return self.rows.len();
         }
@@ -234,7 +400,7 @@ impl ProblemsPanel {
                 self.model
                     .update(cx, |model, cx| model.diagnostics(doc, cx))
             })
-            .map_or(0, |set| set.as_slice().len());
+            .map_or(0, |set| set.len());
         self.hidden_count = Some(count);
         count
     }
@@ -251,19 +417,47 @@ impl ProblemsPanel {
         }
     }
 
-    /// The current rows, ordered by severity, code and exact buffer range.
+    /// The current active-document rows, ordered by severity/code/range.
     #[must_use]
     pub fn rows(&self) -> &[ProblemRow] {
         &self.rows
     }
 
-    /// The revision represented by the current rows.
+    /// The revision represented by the active-document rows.
     #[must_use]
     pub fn revision(&self) -> Option<Revision> {
         self.revision
     }
 
-    /// Whether the diagnostic's full details are expanded.
+    /// The latest complete or partially skipped workspace scan.
+    #[must_use]
+    pub fn workspace_report(&self) -> Option<&WorkspaceDiagnosticReport> {
+        self.workspace.as_ref()
+    }
+
+    /// Whether a background scan or debounced rescan is pending.
+    #[must_use]
+    pub fn is_scanning(&self) -> bool {
+        self.rescan.is_some()
+            || self
+                .scan_cancel
+                .as_ref()
+                .is_some_and(|cancel| !cancel.is_cancelled())
+    }
+
+    /// The active workspace filter.
+    #[must_use]
+    pub fn filter(&self) -> ProblemFilter {
+        self.filter
+    }
+
+    /// The last explicit workspace fix outcome.
+    #[must_use]
+    pub fn last_fix_notice(&self) -> Option<&WorkspaceFixNotice> {
+        self.last_fix.as_ref()
+    }
+
+    /// Whether active-document details are expanded.
     #[must_use]
     pub fn is_expanded(&self, index: usize) -> bool {
         self.rows
@@ -271,13 +465,30 @@ impl ProblemsPanel {
             .is_some_and(|row| self.expanded.contains(&ProblemKey::of(&row.diagnostic)))
     }
 
-    /// A QuickFix rejection shown by the panel.
+    /// Whether a workspace diagnostic's full details are expanded.
+    #[must_use]
+    pub fn is_workspace_expanded(&self, file: usize, diagnostic: usize) -> bool {
+        let Some(file) = self
+            .workspace
+            .as_ref()
+            .and_then(|report| report.files.get(file))
+        else {
+            return false;
+        };
+        let Some(diagnostic) = file.diagnostics.as_slice().get(diagnostic) else {
+            return false;
+        };
+        self.workspace_expanded
+            .contains(&WorkspaceProblemKey::of(&file.path, diagnostic))
+    }
+
+    /// An active-document QuickFix rejection.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(SharedString::as_ref)
     }
 
-    /// Recomputes only when the focused document's revision changed.
+    /// Recomputes active-document rows only when its revision changed.
     pub fn recompute(&mut self, cx: &mut Context<Self>) {
         self.gate.ran();
         self.hidden_count = None;
@@ -331,14 +542,24 @@ impl ProblemsPanel {
         cx.notify();
     }
 
-    /// Selects and reveals the diagnostic's exact source range.
+    /// Selects and reveals an active-document diagnostic's exact source range.
     pub fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(index) {
-            cx.emit(ProblemsEvent::Reveal(row.diagnostic.span.clone()));
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let range = row.diagnostic.span.clone();
+        if let Some(path) = self
+            .doc
+            .and_then(|doc| self.model.read(cx).session().document_path(doc))
+            .cloned()
+        {
+            cx.emit(ProblemsEvent::RevealIn { path, range });
+        } else {
+            cx.emit(ProblemsEvent::Reveal(range));
         }
     }
 
-    /// Expands or collapses full details and CodeActions.
+    /// Expands or collapses active-document details and CodeActions.
     pub fn toggle_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index) else {
             return;
@@ -350,8 +571,7 @@ impl ProblemsPanel {
         cx.notify();
     }
 
-    /// Applies one fresh CodeAction as an atomic, undoable transaction guarded
-    /// by the row's revision. The editor reveals the resulting source position.
+    /// Applies one fresh active-document CodeAction as an atomic transaction.
     pub fn apply_quickfix(
         &mut self,
         index: usize,
@@ -410,8 +630,7 @@ impl ProblemsPanel {
         Ok(committed.revision)
     }
 
-    /// Applies every preferred lint fix as one explicit, undoable transaction.
-    /// Structural diagnostics and files other than the focused document are not touched.
+    /// Applies every preferred active-document lint fix as one transaction.
     pub fn apply_lint_fixes(&mut self, cx: &mut Context<Self>) -> Result<Revision, QuickFixError> {
         let result = self.apply_lint_fixes_inner(cx);
         if let Err(error) = &result {
@@ -450,9 +669,179 @@ impl ProblemsPanel {
         self.recompute(cx);
         Ok(committed.revision)
     }
+
+    /// Changes the workspace display filter without changing the report.
+    pub fn set_filter(&mut self, filter: ProblemFilter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        cx.notify();
+    }
+
+    /// Starts a fresh background scan, cancelling the previous generation.
+    pub fn scan_workspace(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_scan();
+        let generation = self.scan_generation;
+        let snapshot = self.model.read(cx).session().diagnostics_snapshot();
+        let cancel = WorkspaceDiagnosticsCancel::new();
+        self.scan_cancel = Some(cancel.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { snapshot.scan(&cancel) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.scan_generation != generation {
+                    return;
+                }
+                this.scan_cancel = None;
+                let stale = {
+                    let model = this.model.read(cx);
+                    report.files.iter().any(|file| {
+                        file.document.is_some_and(|id| {
+                            model
+                                .document(id)
+                                .is_none_or(|document| document.revision() != file.revision)
+                        })
+                    })
+                };
+                if stale {
+                    this.schedule_workspace_scan(cx);
+                    return;
+                }
+                this.workspace = Some(report);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Cancels the running or debounced scan and discards its eventual result.
+    pub fn cancel_workspace_scan(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_scan();
+        cx.notify();
+    }
+
+    fn invalidate_scan(&mut self) {
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.cancel();
+        }
+        self.rescan = None;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+    }
+
+    fn schedule_workspace_scan(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_scan();
+        self.rescan = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESCAN_DEBOUNCE).await;
+            this.update(cx, |this, cx| this.scan_workspace(cx)).ok();
+        }));
+    }
+
+    /// Opens a workspace diagnostic in its document at the exact range.
+    pub fn click_workspace_row(&mut self, file: usize, diagnostic: usize, cx: &mut Context<Self>) {
+        if let Some((path, range)) = self.workspace_location(file, diagnostic) {
+            cx.emit(ProblemsEvent::RevealIn { path, range });
+        }
+    }
+
+    fn workspace_location(
+        &self,
+        file: usize,
+        diagnostic: usize,
+    ) -> Option<(WorkspacePath, Range<BufferOffset>)> {
+        let file = self.workspace.as_ref()?.files.get(file)?;
+        let diagnostic = file.diagnostics.as_slice().get(diagnostic)?;
+        Some((file.path.clone(), diagnostic.span.clone()))
+    }
+
+    /// Expands/collapses one workspace diagnostic.
+    pub fn toggle_workspace_row(&mut self, file: usize, diagnostic: usize, cx: &mut Context<Self>) {
+        let Some(file) = self
+            .workspace
+            .as_ref()
+            .and_then(|report| report.files.get(file))
+        else {
+            return;
+        };
+        let Some(diagnostic) = file.diagnostics.as_slice().get(diagnostic) else {
+            return;
+        };
+        let key = WorkspaceProblemKey::of(&file.path, diagnostic);
+        if !self.workspace_expanded.remove(&key) {
+            self.workspace_expanded.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// Applies all stable fixes to one scanned file.
+    pub fn apply_workspace_file_fixes(
+        &mut self,
+        file: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<WorkspaceFixOutcome, WorkspaceFixError>> {
+        let file = self.workspace.as_ref()?.files.get(file)?.clone();
+        let path = file.path.clone();
+        let mut report = self.model.update(cx, |model, cx| {
+            model.apply_workspace_fixes(std::slice::from_ref(&file), cx)
+        });
+        let result = report.files.pop()?.result;
+        self.last_fix = Some(WorkspaceFixNotice::one(&path, &result));
+        self.scan_workspace(cx);
+        Some(result)
+    }
+
+    /// Applies stable fixes independently to every fixable scanned file.
+    pub fn apply_workspace_fixes(&mut self, cx: &mut Context<Self>) -> WorkspaceFixReport {
+        let files = self
+            .workspace
+            .as_ref()
+            .map(|report| report.files.clone())
+            .unwrap_or_default();
+        let report = self
+            .model
+            .update(cx, |model, cx| model.apply_workspace_fixes(&files, cx));
+        self.last_fix = Some(WorkspaceFixNotice::from_report(&report));
+        self.scan_workspace(cx);
+        report
+    }
+
+    /// Applies one current structured action to any scanned open/disk file.
+    pub fn apply_workspace_quickfix(
+        &mut self,
+        file: usize,
+        diagnostic: usize,
+        action: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<WorkspaceFixOutcome, WorkspaceFixError>> {
+        let file = self.workspace.as_ref()?.files.get(file)?.clone();
+        let diagnostic = file.diagnostics.as_slice().get(diagnostic)?.clone();
+        let action = diagnostic.fixes.get(action)?.kind;
+        let path = file.path.clone();
+        let result = self.model.update(cx, |model, cx| {
+            model.apply_workspace_quickfix(&file, &diagnostic, action, cx)
+        });
+        self.last_fix = Some(WorkspaceFixNotice::one(&path, &result));
+        if let Ok(outcome) = &result {
+            cx.emit(ProblemsEvent::RevealIn {
+                path: path.clone(),
+                range: outcome.target..outcome.target,
+            });
+        }
+        self.scan_workspace(cx);
+        Some(result)
+    }
 }
 
-fn severity_label(severity: DiagnosticSeverity) -> gpui::SharedString {
+impl Drop for ProblemsPanel {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+fn severity_label(severity: DiagnosticSeverity) -> SharedString {
     match severity {
         DiagnosticSeverity::Error => crate::i18n::tr("problems.severity_error"),
         DiagnosticSeverity::Warning => crate::i18n::tr("problems.severity_warning"),
@@ -464,95 +853,407 @@ impl Render for ProblemsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
-        let tone = if self
-            .rows
-            .iter()
-            .any(|row| row.diagnostic.severity == DiagnosticSeverity::Error)
-        {
+        let problem_count = self.workspace.as_ref().map_or(0, |report| {
+            report
+                .files
+                .iter()
+                .flat_map(|file| file.diagnostics.iter())
+                .filter(|diagnostic| self.filter.admits(diagnostic))
+                .count()
+        });
+        let tone = if self.workspace.as_ref().is_some_and(|report| {
+            report.files.iter().any(|file| {
+                file.diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            })
+        }) {
             BadgeTone::Danger
-        } else if self
-            .rows
-            .iter()
-            .any(|row| row.diagnostic.severity == DiagnosticSeverity::Warning)
-        {
+        } else if problem_count > 0 {
             BadgeTone::Warning
         } else {
             BadgeTone::Neutral
         };
-        let empty = match (&self.doc, self.rows.is_empty()) {
-            (None, true) => Some(
-                EmptyState::new(Icon::FileText, crate::i18n::tr("problems.no_document"))
-                    .description(crate::i18n::tr("problems.no_document_description")),
-            ),
-            (Some(_), true) => Some(
-                EmptyState::new(Icon::Success, crate::i18n::tr("problems.none"))
-                    .description(crate::i18n::tr("problems.none_description")),
-            ),
-            _ => None,
-        };
-        let has_lint_fixes = self
-            .rows
-            .iter()
-            .any(|row| row.diagnostic.code.is_lint() && !row.diagnostic.fixes.is_empty());
-        let rows = self.rows.iter().enumerate().map(|(index, row)| {
-            let diagnostic = &row.diagnostic;
-            let expanded = self.is_expanded(index);
-            let severity_color = match diagnostic.severity {
-                DiagnosticSeverity::Error => theme.math_error,
-                DiagnosticSeverity::Warning => theme.callout_warning,
-                DiagnosticSeverity::Info => theme.link,
-            };
-            let severity_icon = match diagnostic.severity {
-                DiagnosticSeverity::Error => Icon::Error,
-                DiagnosticSeverity::Warning => Icon::Warning,
-                DiagnosticSeverity::Info => Icon::Info,
-            };
-            let jump = ListRow::new(
-                ("problem-jump", index),
-                crate::i18n::diagnostic_message(diagnostic),
+        let scanning = self.is_scanning();
+        let fixable = self
+            .workspace
+            .as_ref()
+            .is_some_and(|report| report.fixable_file_count() > 0);
+
+        let header = div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(shell.gap))
+            .p(px(shell.panel_padding))
+            .border_b_1()
+            .border_color(shell.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(shell.gap))
+                    .child(
+                        div()
+                            .text_size(px(shell.ui_font_size + 4.0))
+                            .child(crate::i18n::tr("problems.workspace_title")),
+                    )
+                    .child(CountBadge::new(problem_count).tone(tone)),
             )
-            .icon(severity_icon)
-            .icon_color(severity_color)
-            .detail(diagnostic.code.as_str())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.click_row(index, cx);
-            }));
-            let disclosure = icon_button(
-                ("problem-expand", index),
-                if expanded {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                if expanded {
-                    crate::i18n::tr("problems.collapse_details")
-                } else {
-                    crate::i18n::tr("problems.expand_details")
-                },
+            .child(
+                div()
+                    .text_color(theme.text_muted)
+                    .whitespace_normal()
+                    .child(crate::i18n::tr("problems.workspace_description")),
             )
-            .inline_icon()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_row(index, cx);
-            }));
-            let mut item = div()
-                .flex()
-                .flex_col()
-                .border_b_1()
-                .border_color(shell.border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(disclosure)
-                        .child(div().flex_1().min_w_0().child(jump)),
-                );
-            if expanded {
-                let args = diagnostic
-                    .args
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(shell.gap))
+                    .child(
+                        Button::new("workspace-scan")
+                            .label(crate::i18n::tr("problems.scan"))
+                            .icon(Icon::Refresh)
+                            .small()
+                            .loading(scanning)
+                            .disabled(scanning)
+                            .on_click(cx.listener(|this, _, _, cx| this.scan_workspace(cx))),
+                    )
+                    .when(scanning, |row| {
+                        row.child(
+                            Button::new("workspace-cancel-scan")
+                                .label(crate::i18n::tr("problems.cancel_scan"))
+                                .ghost()
+                                .small()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_workspace_scan(cx)),
+                                ),
+                        )
+                    })
+                    .child(
+                        Button::new("workspace-fix-all")
+                            .label(crate::i18n::tr("problems.fix_safe_all"))
+                            .primary()
+                            .small()
+                            .disabled(scanning || !fixable)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.apply_workspace_fixes(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(shell.space_xs))
+                    .children(
+                        [
+                            (ProblemFilter::All, "problems.filter_all"),
+                            (ProblemFilter::Errors, "problems.filter_errors"),
+                            (ProblemFilter::Fixable, "problems.filter_fixable"),
+                        ]
+                        .into_iter()
+                        .map(|(filter, label)| {
+                            Button::new(match filter {
+                                ProblemFilter::All => "problems-filter-all",
+                                ProblemFilter::Errors => "problems-filter-errors",
+                                ProblemFilter::Fixable => "problems-filter-fixable",
+                            })
+                            .label(crate::i18n::tr(label))
+                            .ghost()
+                            .small()
+                            .selected(self.filter == filter)
+                            .toggled(self.filter == filter)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)),
+                            )
+                        }),
+                    ),
+            );
+
+        let summary = self.workspace.as_ref().map(|report| {
+            crate::i18n::text(
+                "problems.scan_summary",
+                &[
+                    ("files".to_owned(), report.files.len().to_string()),
+                    ("problems".to_owned(), report.problem_count().to_string()),
+                    ("skipped".to_owned(), report.skipped.len().to_string()),
+                ],
+                &format!(
+                    "{} files scanned · {} problems · {} skipped",
+                    report.files.len(),
+                    report.problem_count(),
+                    report.skipped.len()
+                ),
+            )
+        });
+
+        let mut body = div()
+            .id("workspace-problems-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.workspace_scroll)
+            .flex()
+            .flex_col();
+        if let Some(report) = &self.workspace {
+            let mut visible = 0;
+            for (file_index, file) in report.files.iter().enumerate() {
+                let diagnostics = file
+                    .diagnostics
                     .iter()
-                    .map(|(name, value)| div().child(format!("{name}: {value}")));
-                item = item.child(
+                    .enumerate()
+                    .filter(|(_, diagnostic)| self.filter.admits(diagnostic))
+                    .collect::<Vec<_>>();
+                if diagnostics.is_empty() {
+                    continue;
+                }
+                visible += diagnostics.len();
+                body = body.child(self.render_file(file_index, file, diagnostics, cx));
+            }
+            if visible == 0 {
+                body = body.child(
+                    div()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .p(px(shell.panel_padding))
+                        .child(
+                            EmptyState::new(
+                                if report.problem_count() == 0 {
+                                    Icon::Success
+                                } else {
+                                    Icon::Search
+                                },
+                                if report.problem_count() == 0 {
+                                    crate::i18n::tr("problems.workspace_none")
+                                } else {
+                                    crate::i18n::tr("problems.no_filter_results")
+                                },
+                            )
+                            .description(crate::i18n::tr(
+                                if report.problem_count() == 0 {
+                                    "problems.workspace_none_description"
+                                } else {
+                                    "problems.no_filter_results_description"
+                                },
+                            )),
+                        ),
+                );
+            }
+            if !report.skipped.is_empty() {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.space_xs))
+                        .p(px(shell.panel_padding))
+                        .border_t_1()
+                        .border_color(shell.border)
+                        .text_color(theme.callout_warning)
+                        .child(crate::i18n::tr("problems.skipped_title"))
+                        .children(report.skipped.iter().map(|path| {
+                            div()
+                                .text_color(theme.text_muted)
+                                .child(path.as_str().to_owned())
+                        })),
+                );
+            }
+        } else {
+            body = body.child(
+                div()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p(px(shell.panel_padding))
+                    .child(
+                        EmptyState::new(Icon::TextSearch, crate::i18n::tr("problems.scanning"))
+                            .description(crate::i18n::tr("problems.scanning_description")),
+                    ),
+            );
+        }
+
+        div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .track_focus(&self.page_focus)
+            .child(header)
+            .children(summary.map(|summary| {
+                div()
+                    .flex_none()
+                    .px(px(shell.panel_padding))
+                    .py(px(shell.space_xs))
+                    .text_color(theme.text_muted)
+                    .child(summary)
+            }))
+            .children(self.last_fix.clone().map(|notice| {
+                let mut result = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.space_xs))
+                    .px(px(shell.panel_padding))
+                    .pb(px(shell.gap))
+                    .child(crate::i18n::text(
+                        "problems.fix_summary",
+                        &[
+                            ("changed".to_owned(), notice.changed.to_string()),
+                            ("failed".to_owned(), notice.failed.to_string()),
+                        ],
+                        &format!(
+                            "Fix result: {} files changed, {} failed",
+                            notice.changed, notice.failed
+                        ),
+                    ));
+                for (path, error) in notice.failures {
+                    result = result.child(
+                        div()
+                            .whitespace_normal()
+                            .text_color(theme.math_error)
+                            .child(format!("{}: {error}", path.as_str())),
+                    );
+                }
+                result
+            }))
+            .child(crate::components::test_target(body))
+    }
+}
+
+impl ProblemsPanel {
+    fn render_file(
+        &self,
+        file_index: usize,
+        file: &WorkspaceDiagnosticFile,
+        diagnostics: Vec<(usize, &Diagnostic)>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(shell.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(shell.gap))
+                    .px(px(shell.panel_padding))
+                    .py(px(shell.gap))
+                    .bg(shell.sidebar_background)
+                    .child(Icon::FileText.element().size(shell.ui_font_size))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(file.path.as_str().to_owned()),
+                    )
+                    .child(CountBadge::new(file.diagnostics.len()))
+                    .when(file.has_safe_fixes(), |row| {
+                        row.child(
+                            Button::new(format!("workspace-fix-file-{file_index}"))
+                                .label(crate::i18n::tr("problems.fix_safe_file"))
+                                .ghost()
+                                .small()
+                                .disabled(self.is_scanning())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.apply_workspace_file_fixes(file_index, cx);
+                                })),
+                        )
+                    }),
+            )
+            .children(
+                diagnostics
+                    .into_iter()
+                    .map(|(diagnostic_index, diagnostic)| {
+                        self.render_workspace_row(file_index, diagnostic_index, diagnostic, cx)
+                    }),
+            )
+    }
+
+    fn render_workspace_row(
+        &self,
+        file_index: usize,
+        diagnostic_index: usize,
+        diagnostic: &Diagnostic,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        let expanded = self.is_workspace_expanded(file_index, diagnostic_index);
+        let severity_color = match diagnostic.severity {
+            DiagnosticSeverity::Error => theme.math_error,
+            DiagnosticSeverity::Warning => theme.callout_warning,
+            DiagnosticSeverity::Info => theme.link,
+        };
+        let severity_icon = match diagnostic.severity {
+            DiagnosticSeverity::Error => Icon::Error,
+            DiagnosticSeverity::Warning => Icon::Warning,
+            DiagnosticSeverity::Info => Icon::Info,
+        };
+        let jump = ListRow::new(
+            format!("problem-jump-{file_index}-{diagnostic_index}"),
+            crate::i18n::diagnostic_message(diagnostic),
+        )
+        .icon(severity_icon)
+        .icon_color(severity_color)
+        .detail(diagnostic.code.as_str())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.click_workspace_row(file_index, diagnostic_index, cx);
+        }));
+        let disclosure = icon_button(
+            format!("problem-expand-{file_index}-{diagnostic_index}"),
+            if expanded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            },
+            if expanded {
+                crate::i18n::tr("problems.collapse_details")
+            } else {
+                crate::i18n::tr("problems.expand_details")
+            },
+        )
+        .inline_icon()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_workspace_row(file_index, diagnostic_index, cx);
+        }));
+        let mut item = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(shell.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(disclosure)
+                    .child(div().flex_1().min_w_0().child(jump)),
+            );
+        if expanded {
+            let args = diagnostic
+                .args
+                .iter()
+                .map(|(name, value)| div().child(format!("{name}: {value}")));
+            item =
+                item.child(
                     div()
                         .px(px(shell.panel_padding + shell.indent_step))
                         .pb(px(shell.panel_padding))
@@ -583,57 +1284,27 @@ impl Render for ProblemsPanel {
                         .children(args)
                         .children(diagnostic.fixes.iter().enumerate().map(
                             |(action_index, action)| {
-                                let id = gpui::ElementId::from(("quickfix", index));
-                                Button::new((id, action_index.to_string()))
-                                    .label(crate::i18n::fix_title(diagnostic, action))
-                                    .ghost()
-                                    .small()
-                                    .selected(action.is_preferred)
-                                    .toggled(action.is_preferred)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let _ = this.apply_quickfix(index, action_index, cx);
-                                    }))
+                                Button::new(format!(
+                                "workspace-quickfix-{file_index}-{diagnostic_index}-{action_index}"
+                            ))
+                            .label(crate::i18n::fix_title(diagnostic, action))
+                            .ghost()
+                            .small()
+                            .selected(action.is_preferred)
+                            .toggled(action.is_preferred)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.apply_workspace_quickfix(
+                                    file_index,
+                                    diagnostic_index,
+                                    action_index,
+                                    cx,
+                                );
+                            }))
                             },
                         )),
                 );
-            }
-            item
-        });
-        let mut header = SectionHeader::new(crate::i18n::tr("panels.problems"))
-            .count(CountBadge::new(self.rows.len()).tone(tone));
-        if has_lint_fixes {
-            header = header.action(
-                Button::new("fix-all-lints")
-                    .label(crate::i18n::tr("problems.fix_all_lints"))
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.apply_lint_fixes(cx);
-                    })),
-            );
         }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .children(self.error.clone().map(|error| {
-                div()
-                    .flex_none()
-                    .px(px(shell.panel_padding))
-                    .pb(px(shell.gap))
-                    .text_color(theme.math_error)
-                    .child(error)
-            }))
-            .child(
-                div()
-                    .id("problems-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(empty)
-                    .children(rows),
-            )
+        item
     }
 }
 

@@ -7,6 +7,7 @@
 mod asset;
 mod atomic;
 mod changes;
+mod diagnostics;
 mod disk;
 mod embedded;
 mod error;
@@ -38,6 +39,11 @@ pub use asset::{
     MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, StoredAsset, is_importable_media_path,
 };
 pub use changes::FileChanges;
+pub use diagnostics::{
+    WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
+    WorkspaceDiagnosticsSnapshot, WorkspaceFixError, WorkspaceFixFileResult, WorkspaceFixOutcome,
+    WorkspaceFixReport, safe_workspace_fix_edits,
+};
 pub use disk::DiskState;
 pub use error::WorkspaceError;
 pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};

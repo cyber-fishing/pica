@@ -75,6 +75,25 @@ pub struct AsyncDiagnostics {
 }
 
 impl AnalysisSnapshot {
+    /// Builds the same immutable job from a detached whole-workspace scan.
+    pub(crate) fn from_parts(
+        root: PathBuf,
+        config: WorkspaceConfig,
+        document: WorkspacePath,
+        revision: Revision,
+        text: Rope,
+        syntax: SyntaxTree,
+    ) -> Self {
+        Self {
+            root,
+            config,
+            document,
+            revision,
+            text,
+            syntax,
+        }
+    }
+
     /// The document revision this job was captured from.
     #[must_use]
     pub fn revision(&self) -> Revision {

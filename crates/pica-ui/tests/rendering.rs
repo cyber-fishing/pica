@@ -309,7 +309,7 @@ mod rendering {
         .expect("sample note");
         std::fs::write(
             workspace.path().join("release.md"),
-            "# Release Notes\n\nCross-platform chrome uses semantic tokens in both themes.\n",
+            "# Release Notes\n\nCross-platform chrome uses semantic tokens in both themes.🙂 \n\n```rust\nfn main() {}\n",
         )
         .expect("release note");
         let root = workspace.path().to_path_buf();
@@ -480,10 +480,144 @@ mod rendering {
             }
         }
         capture_narrow_command_palette(&mut cx, &root, screenshot_directory.as_deref());
+        capture_workspace_pages(&mut cx, window, &workbench, screenshot_directory.as_deref());
 
         println!(
-            "rendering: light/dark workbench, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
+            "rendering: light/dark workbench, Review/Workspace Problems, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
         );
+    }
+
+    fn capture_workspace_pages(
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+        workbench: &Entity<WorkbenchView>,
+        screenshot_directory: Option<&Path>,
+    ) {
+        cx.update(|cx| {
+            ThemeChoice::Light.install(cx);
+            set_locale("en", cx);
+        });
+
+        // Build one real pending proposal through the same Live MCP boundary as
+        // an Agent. No proposal text or private workspace is involved.
+        cx.update_window(window, |_, _, cx| {
+            let model = workbench
+                .read(cx)
+                .model()
+                .cloned()
+                .expect("workspace model");
+            model.update(cx, |model, cx| {
+                model.set_mcp_mode(pica_mcp::WriteMode::ReviewRequired);
+                let initialize = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "clientInfo": {"name": "offscreen-review"}
+                    }
+                })
+                .to_string();
+                let response = model
+                    .handle_live_message(&initialize, cx)
+                    .expect("initialize response");
+                assert!(response.contains("\"result\""), "{response}");
+                let read = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "doc_read", "arguments": {"path": "release.md"}}
+                })
+                .to_string();
+                let response = model.handle_live_message(&read, cx).expect("read response");
+                let response: serde_json::Value =
+                    serde_json::from_str(&response).expect("read JSON");
+                let revision = response["result"]["structuredContent"]["revision"]
+                    .as_u64()
+                    .expect("document revision");
+                let apply = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "doc_apply_edits",
+                        "arguments": {
+                            "path": "release.md",
+                            "expected_revision": revision,
+                            "edits": [{
+                                "range": {"start": 0, "end": 0},
+                                "replacement": "Agent proposal 🙂\n\n"
+                            }]
+                        }
+                    }
+                })
+                .to_string();
+                let response = model
+                    .handle_live_message(&apply, cx)
+                    .expect("apply response");
+                assert!(response.contains("pending_review"), "{response}");
+            });
+        })
+        .expect("create synthetic review proposal");
+
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |view, cx| {
+                view.show_panel(pica_ui::sidebar::SidebarPanel::Review, window, cx);
+            });
+        })
+        .expect("open Review page");
+        cx.run_until_parked();
+        render_frames(cx, window);
+        let diff = cx
+            .update_window(window, |_, window, _| {
+                let diff = window.find("agent-diff");
+                assert!(diff.visible(), "Review diff is visible");
+                assert!(diff.bounds().size.width > px(400.0), "{:?}", diff.bounds());
+                assert!(diff.bounds().size.height > px(200.0), "{:?}", diff.bounds());
+                let accept = window.find("agent-accept");
+                assert!(accept.visible(), "fixed Accept control is visible");
+                assert_inside_window("Review Accept", accept.bounds(), 1200.0, 800.0);
+                diff.bounds()
+            })
+            .expect("inspect Review page");
+        assert_inside_window("Review diff", diff, 1200.0, 800.0);
+        let review = cx.capture_screenshot(window).expect("capture Review page");
+        assert_rendered("Review", &review, 1200, 800);
+        assert_region_has_minimum_detail("Review diff", &review, diff, 1200.0, 20);
+        save(screenshot_directory, "review-center.png", &review);
+
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |view, cx| {
+                view.show_panel(pica_ui::sidebar::SidebarPanel::Problems, window, cx);
+            });
+        })
+        .expect("open Workspace Problems page");
+        cx.run_until_parked();
+        render_frames(cx, window);
+        let list = cx
+            .update_window(window, |_, window, _| {
+                let list = window.find("workspace-problems-list");
+                assert!(list.visible(), "workspace diagnostic list is visible");
+                assert!(list.bounds().size.width > px(500.0), "{:?}", list.bounds());
+                assert!(list.bounds().size.height > px(200.0), "{:?}", list.bounds());
+                let fix = window.find("workspace-fix-all");
+                assert!(fix.visible(), "global safe-fix control is visible");
+                assert_ne!(
+                    fix.disabled(),
+                    Some(true),
+                    "synthetic diagnostics have safe fixes"
+                );
+                assert_inside_window("workspace fix all", fix.bounds(), 1200.0, 800.0);
+                list.bounds()
+            })
+            .expect("inspect Workspace Problems page");
+        assert_inside_window("Workspace Problems list", list, 1200.0, 800.0);
+        let problems = cx
+            .capture_screenshot(window)
+            .expect("capture Workspace Problems page");
+        assert_rendered("Workspace Problems", &problems, 1200, 800);
+        assert_region_has_minimum_detail("Workspace Problems list", &problems, list, 1200.0, 20);
+        save(screenshot_directory, "workspace-problems.png", &problems);
     }
 
     fn set_locale(locale: &'static str, cx: &mut gpui::App) {

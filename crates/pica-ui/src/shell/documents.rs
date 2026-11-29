@@ -444,7 +444,12 @@ impl WorkbenchView {
         }
         open.active_pane = pane;
         self.retarget(window, cx);
-        if self.active_editor().is_none() && self.active_pdf().is_none() && !self.settings_open() {
+        if self.active_editor().is_none()
+            && self.active_pdf().is_none()
+            && !self.settings_open()
+            && !self.review_open()
+            && !self.problems_open()
+        {
             window.focus(&self.focus_handle, cx);
         }
     }
@@ -465,7 +470,12 @@ impl WorkbenchView {
         }
         open.active_pane = pane;
         self.retarget_panels(cx);
-        if self.active_editor().is_none() && self.active_pdf().is_none() && !self.settings_open() {
+        if self.active_editor().is_none()
+            && self.active_pdf().is_none()
+            && !self.settings_open()
+            && !self.review_open()
+            && !self.problems_open()
+        {
             window.focus(&self.focus_handle, cx);
         }
     }
@@ -492,6 +502,27 @@ impl WorkbenchView {
         }
     }
 
+    /// Activates an existing review/problems tab in `pane`, or opens the one
+    /// window-level page in the active pane when it is not open yet.
+    pub(super) fn activate_workspace_page_in_pane(
+        &mut self,
+        pane: usize,
+        tab: super::PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if pane < open.panes.len() && open.panes[pane].all_tabs.contains(tab) {
+            open.active_pane = pane;
+            open.panes[pane].all_tabs.activate(tab);
+            self.retarget(window, cx);
+        } else {
+            self.open_workspace_page(tab, window, cx);
+        }
+    }
+
     /// Points the panels, the find bar and the status bar at the active tab
     /// and focuses its editor, PDF view or settings page.
     pub(super) fn retarget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -503,6 +534,16 @@ impl WorkbenchView {
         } else if self.settings_open() {
             let settings = self.settings.clone();
             settings.update(cx, |settings, cx| settings.focus(window, cx));
+        } else if self.review_open()
+            && let Some(open) = &self.open
+        {
+            open.review
+                .update(cx, |review, cx| review.focus(window, cx));
+        } else if self.problems_open()
+            && let Some(open) = &self.open
+        {
+            open.problems
+                .update(cx, |problems, cx| problems.focus(window, cx));
         }
     }
 
@@ -512,7 +553,9 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let active = open.active_document();
+        let active = open
+            .active_document()
+            .or_else(|| open.problems.read(cx).document());
         let editor = open.active_editor().cloned();
         let pdf = open.active_pdf().map(|(_, pdf)| pdf.clone());
         open.files
@@ -525,6 +568,7 @@ impl WorkbenchView {
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
         open.status
             .update(cx, |status, cx| status.set_targets(editor, pdf, cx));
+        self.sync_panel_visibility(cx);
         self.schedule_session_save(cx);
         self.on_active_tab_changed(cx);
         cx.notify();
@@ -584,8 +628,22 @@ impl WorkbenchView {
         }
     }
 
-    /// Shows a sidebar panel; the Search panel also takes keyboard focus.
+    /// Shows a sidebar panel, or opens Review/Problems as a main-content page.
     pub fn show_panel(&mut self, panel: SidebarPanel, window: &mut Window, cx: &mut Context<Self>) {
+        match panel {
+            SidebarPanel::Review => {
+                self.open_review(window, cx);
+                return;
+            }
+            SidebarPanel::Problems => {
+                self.open_problems(window, cx);
+                return;
+            }
+            SidebarPanel::Files
+            | SidebarPanel::Outline
+            | SidebarPanel::Search
+            | SidebarPanel::Git => {}
+        }
         if self.layout.sidebar_collapsed {
             self.set_sidebar_collapsed(false, window, cx);
         }
@@ -745,6 +803,9 @@ impl WorkbenchView {
             Some(super::PaneTab::Document(doc)) => self.close_tab(doc, window, cx),
             Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
             Some(super::PaneTab::Settings) => self.close_settings(window, cx),
+            Some(tab @ (super::PaneTab::Review | super::PaneTab::Problems)) => {
+                self.close_workspace_page(tab, window, cx)
+            }
             None => {}
         }
     }

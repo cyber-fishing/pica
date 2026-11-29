@@ -193,10 +193,28 @@ fn leaving_the_search_panel_gives_focus_back_to_the_editor(cx: &mut TestAppConte
         let doc = open(&fx, cx, "note.md");
         edit(&fx, cx, doc, "改");
         leave_search_for(&fx, cx, panel);
-        assert!(
-            active_editor_focused(&fx, cx),
-            "{panel:?}: the editor has focus again"
-        );
+        match panel {
+            SidebarPanel::Problems | SidebarPanel::Review => {
+                let focus = fx
+                    .view
+                    .read_with(cx, |view, cx| {
+                        if panel == SidebarPanel::Problems {
+                            view.problems().map(|page| page.read(cx).focus_handle())
+                        } else {
+                            view.review().map(|page| page.read(cx).focus_handle())
+                        }
+                    })
+                    .expect("workspace page");
+                assert!(
+                    cx.update(|window, _| focus.is_focused(window)),
+                    "{panel:?}: the main page takes focus from the hidden Search field"
+                );
+            }
+            _ => assert!(
+                active_editor_focused(&fx, cx),
+                "{panel:?}: the editor has focus again"
+            ),
+        }
         quit(cx);
         assert!(cx.has_pending_prompt(), "{panel:?}: Quit asks first");
         assert_eq!(fx.exits.get(), 0, "{panel:?}: nothing quit yet");

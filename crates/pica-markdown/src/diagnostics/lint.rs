@@ -271,13 +271,28 @@ fn finding(
     diagnostic
 }
 
+/// The preferred edits for every diagnostic in `set`, as one sorted,
+/// non-overlapping transaction. Callers can first filter the set to the action
+/// kinds their interaction allows. A whole-line deletion subsumes whitespace
+/// deletions inside it; any other overlap is rejected rather than hidden by a
+/// fallback.
+pub fn preferred_diagnostic_edits(set: &DiagnosticSet) -> Result<Vec<TextEdit>, LintFixError> {
+    preferred_edits(set, |_| true)
+}
+
 /// The preferred edits for every lint in `set`, as one sorted, non-overlapping
-/// transaction. A whole-line deletion subsumes whitespace deletions inside it;
-/// any other overlap is rejected rather than hidden by a fallback.
+/// transaction.
 pub fn preferred_lint_edits(set: &DiagnosticSet) -> Result<Vec<TextEdit>, LintFixError> {
+    preferred_edits(set, |diagnostic| diagnostic.code.is_lint())
+}
+
+fn preferred_edits(
+    set: &DiagnosticSet,
+    include: impl Fn(&Diagnostic) -> bool,
+) -> Result<Vec<TextEdit>, LintFixError> {
     let mut edits: Vec<TextEdit> = set
         .iter()
-        .filter(|diagnostic| diagnostic.code.is_lint())
+        .filter(|diagnostic| include(diagnostic))
         .filter_map(|diagnostic| diagnostic.fixes.iter().find(|fix| fix.is_preferred))
         .flat_map(|fix| fix.edits.clone())
         .collect();

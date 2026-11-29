@@ -284,7 +284,10 @@ impl WorkbenchView {
     fn activity_bar(&self, open: &Open, cx: &mut Context<Self>) -> ActivityBar {
         let active = SidebarPanel::ALL
             .iter()
-            .position(|panel| *panel == open.panel)
+            .position(|panel| {
+                *panel == open.panel
+                    && !matches!(panel, SidebarPanel::Review | SidebarPanel::Problems)
+            })
             .filter(|_| !self.layout.sidebar_collapsed);
         let review_count = open.model.read(cx).server().proposals().count();
         let problem_count = open
@@ -321,6 +324,10 @@ impl WorkbenchView {
                 let _ = owner.update(cx, |this, cx| match index {
                     index if index < panels => {
                         let panel = SidebarPanel::ALL[index];
+                        if matches!(panel, SidebarPanel::Review | SidebarPanel::Problems) {
+                            this.show_panel(panel, window, cx);
+                            return;
+                        }
                         let current = this.open.as_ref().is_some_and(|open| open.panel == panel);
                         if current && !this.layout.sidebar_collapsed {
                             this.set_sidebar_collapsed(true, window, cx);
@@ -543,8 +550,10 @@ impl WorkbenchView {
             SidebarPanel::Files => open.files.clone().into_any_element(),
             SidebarPanel::Outline => open.outline.clone().into_any_element(),
             SidebarPanel::Search => open.search.clone().into_any_element(),
-            SidebarPanel::Review => open.review.clone().into_any_element(),
-            SidebarPanel::Problems => open.problems.clone().into_any_element(),
+            // Review and Problems are main-pane pages. `show_panel` never
+            // selects these sidebar variants; keep a safe fallback for old
+            // restored/in-memory state rather than mounting the page twice.
+            SidebarPanel::Review | SidebarPanel::Problems => open.files.clone().into_any_element(),
             SidebarPanel::Git => open.git.clone().into_any_element(),
         };
         div()
@@ -599,6 +608,14 @@ impl WorkbenchView {
             Some(super::PaneTab::Settings) => div()
                 .size_full()
                 .child(self.settings.clone())
+                .into_any_element(),
+            Some(super::PaneTab::Review) => div()
+                .size_full()
+                .child(open.review.clone())
+                .into_any_element(),
+            Some(super::PaneTab::Problems) => div()
+                .size_full()
+                .child(open.problems.clone())
                 .into_any_element(),
             None => empty_pane(theme),
         };

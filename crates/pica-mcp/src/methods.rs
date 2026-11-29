@@ -108,6 +108,40 @@ impl McpServer {
         }
     }
 
+    pub(crate) fn prepare_live_diagnostics(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        if !self.initialized {
+            return crate::live::LiveMessage::Response(Some(crate::protocol::failure(
+                Some(&id),
+                &RpcError::new(SERVER_ERROR, "server not initialized"),
+            )));
+        }
+        let params: CallParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return crate::live::LiveMessage::Response(Some(crate::protocol::failure(
+                    Some(&id),
+                    &error,
+                )));
+            }
+        };
+        let arguments = params.arguments.unwrap_or_else(|| json!({}));
+        match tools::validate_payload(&arguments, self.config.max_payload_bytes)
+            .and_then(|()| tools::prepare_workspace_diagnostics(arguments))
+        {
+            Ok(()) => crate::live::LiveMessage::Diagnostics(crate::live::LiveDiagnostics::new(
+                id,
+                self.workspace.diagnostics_snapshot(),
+            )),
+            Err(error) => {
+                crate::live::LiveMessage::Response(Some(crate::live::complete_tool(id, Err(error))))
+            }
+        }
+    }
+
     pub(crate) fn tools_call(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
         let params: CallParams = parse_params(params)?;
         let tool = self

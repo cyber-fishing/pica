@@ -84,7 +84,7 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
                         None,
                         &Transaction::new(vec![TextEdit::insert(
                             document.text().end(),
-                            "未保存🙂\n",
+                            "未保存🙂\n```rust\nlet x = 1;\n",
                         )]),
                         None,
                         Timestamp::from_millis(1),
@@ -203,6 +203,25 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
                 search["result"]["structuredContent"]["hits"][0]["path"],
                 "笔记🙂.md"
             );
+            let Response::Mcp {
+                message: Some(diagnostics),
+            } = mcp
+                .request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace_diagnostics\",\"arguments\":{}}}".to_owned(),
+                })
+                .expect("deferred workspace diagnostics")
+            else {
+                panic!("diagnostics response");
+            };
+            let diagnostics: serde_json::Value =
+                serde_json::from_str(&diagnostics).expect("diagnostics JSON");
+            assert_eq!(diagnostics["id"], 4);
+            assert_eq!(diagnostics["result"]["isError"], false);
+            let report = &diagnostics["result"]["structuredContent"];
+            assert_eq!(report["files"][0]["path"], "笔记🙂.md");
+            assert!(report["files"][0]["revision"].is_u64());
+            assert_eq!(report["files"][0]["diagnostics"][0]["code"], "VMD001");
+            assert_eq!(report["stale"].as_array().expect("stale list").len(), 0);
             assert_eq!(
                 std::fs::read_to_string(workspace.join("笔记🙂.md")).expect("disk note"),
                 "# Live 中文🙂\n"

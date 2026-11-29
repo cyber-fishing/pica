@@ -488,6 +488,60 @@ problems:
   fix_all_lints:
     en: "Fix all lint problems"
     zh-CN: "修复所有 lint 问题"
+  workspace_title:
+    en: "Workspace problems"
+    zh-CN: "工作区问题"
+  workspace_description:
+    en: "Scan every listed Markdown file. Open documents use their current in-memory text; safe fixes are validated again before each per-file transaction."
+    zh-CN: "扫描所有列出的 Markdown 文件。打开的文档使用当前内存文本；安全修复会在每个文件事务前重新校验。"
+  scan:
+    en: "Scan workspace"
+    zh-CN: "扫描工作区"
+  cancel_scan:
+    en: "Cancel scan"
+    zh-CN: "取消扫描"
+  scanning:
+    en: "Scanning workspace…"
+    zh-CN: "正在扫描工作区…"
+  scanning_description:
+    en: "Reading, parsing and resource checks run in the background."
+    zh-CN: "读取、解析和资源检查正在后台运行。"
+  scan_summary:
+    en: "%{files} files scanned · %{problems} problems · %{skipped} skipped"
+    zh-CN: "已扫描 %{files} 个文件 · %{problems} 个问题 · 跳过 %{skipped} 个"
+  skipped_title:
+    en: "These files could not be read as UTF-8 Markdown, so the scan is incomplete:"
+    zh-CN: "以下文件无法作为 UTF-8 Markdown 读取，因此本次扫描不完整："
+  workspace_none:
+    en: "No workspace problems"
+    zh-CN: "工作区没有发现问题"
+  workspace_none_description:
+    en: "Every successfully scanned file is clean. Skipped files, if any, remain listed below."
+    zh-CN: "所有成功扫描的文件都没有问题。若有跳过的文件，仍会列在下方。"
+  no_filter_results:
+    en: "No diagnostics match this filter"
+    zh-CN: "没有符合此筛选条件的诊断"
+  no_filter_results_description:
+    en: "Other diagnostics remain in the workspace report. Choose All to see them."
+    zh-CN: "工作区报告中仍有其他诊断，可选择“全部”查看。"
+  filter_all:
+    en: "All"
+    zh-CN: "全部"
+  filter_errors:
+    en: "Errors"
+    zh-CN: "错误"
+  filter_fixable:
+    en: "Fixable"
+    zh-CN: "可修复"
+  fix_safe_all:
+    en: "Apply safe fixes"
+    zh-CN: "应用安全修复"
+  fix_safe_file:
+    en: "Fix this file"
+    zh-CN: "修复此文件"
+  fix_summary:
+    en: "Fix result: %{changed} files changed, %{failed} failed"
+    zh-CN: "修复结果：%{changed} 个文件已更改，%{failed} 个失败"
 
 review:
   ready:
@@ -511,6 +565,9 @@ review:
   empty:
     en: "No Agent changes are waiting for review."
     zh-CN: "没有等待审阅的 Agent 更改。"
+  page_description:
+    en: "Select a proposal, inspect every diff page, then accept or reject it. Stale or incompletely reviewed changes cannot be accepted."
+    zh-CN: "选择提案并逐页检查完整差异后再接受或拒绝。已过期或未完整审阅的更改不能被接受。"
   at_byte:
     en: "%{kind} @ byte %{offset}"
     zh-CN: "%{kind} @ 字节 %{offset}"

@@ -182,6 +182,8 @@ fn every_tool_declares_a_closed_object_schema() {
         names,
         [
             "workspace_search",
+            "workspace_diagnostics",
+            "workspace_apply_safe_fixes",
             "workspace_list",
             "doc_read",
             "doc_apply_edits",
