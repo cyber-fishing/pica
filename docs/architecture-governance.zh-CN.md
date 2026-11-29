@@ -48,11 +48,12 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一 Workspace Markdown 文件名判断 | 已闭环 | 树、工作区路径和桌面命名表单使用同一个扩展名解析器 |
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
 | 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
-| 区分原子替换与持久化策略 | 调查中 | Workspace、Settings、CLI、Lark 和导出均使用同目录临时文件，但权限保留、同步、确认和错误契约不同 |
+| 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
-| Shell 模块所有权与异步适配 | 调查中 | `shell/mod.rs` 与 `shell/documents.rs` 的状态和事件跨面较大。以保存、文档打开、导航、窗口恢复的共享契约为切片 |
-| 文档与实际边界的偏离 | 可实施 | 架构状态表中 `MarkdownSyncSession`、`ExportPipeline` 等是设计称谓。按真实入口核对，保留设计目标的明确标注 |
+| Shell 模块所有权与异步适配 | 待进一步验证 | `shell/mod.rs` 与 `shell/documents.rs` 同时协调任务、关闭确认和恢复。逐个证明可以收拢任务所有权且保留 GPUI 对 stale completion 的防护后再迁移 |
+| Desktop 工作区与 `McpServer` 的所有权 | 待决策 | `WorkspaceModel` 经 Server 持有 `WorkspaceSession`，Headless 也由 Server 持有。借用式调度可弱化 Desktop 对协议对象的耦合，需要先确定 Live/Headless 可共享的提案与 revision 生命周期，避免出现第二份可变工作区 |
+| 文档与实际边界的偏离 | 已闭环 | 用代码中的设置、导出与同步入口替换旧称谓，链接到权威的依赖和 PR 文档，标注尚在设计的崩溃观测能力 |
 | 统一诊断日志或改变默认落盘策略 | 待决策 | 持久化位置、内容和保留期限涉及产品与隐私约束。现有用户可见错误通道继续按各自契约运行 |
 | 插件运行时、MCP 多角色、资源包 schema | 待决策 | 分别沿各功能设计推进，需要协议或数据迁移决策 |
 
@@ -65,3 +66,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 固定键位从同一列表安装并执行冲突检查，删除五个无其他调用方的安装转发。真实命令面板、导出、用户改键和 Shell 接线集成测试合计 59 项通过。
 - Markdown 文件名拆分集中到工作区。文件树创建、重命名和工作区文件分类复用同一规则，保留无主文件名时的提示。工作区与桌面两组单元测试通过。
 - Markdown 编辑、HTML 净化、桌面导航和图片导出共用 scheme 解析，公开链接名单统一。链接命令与 HTML 安全测试合计 27 项通过，87,318 组 URL 与策略组合和旧实现的判断一致。
+- 架构文档中的状态名称与代码入口对齐。贡献指南成为能力页核对基线流程的唯一来源，Cargo 依赖政策由 ADR 和机器校验共同维护。
