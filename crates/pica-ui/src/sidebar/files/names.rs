@@ -1,7 +1,7 @@
 //! Name rules and readable errors for the Files panel's create and rename forms.
 
 use gpui::SharedString;
-use pica_workspace::{WorkspaceError, WorkspacePath};
+use pica_workspace::{WorkspaceError, WorkspacePath, markdown_name_parts};
 
 use super::CreateKind;
 use crate::i18n;
@@ -10,12 +10,9 @@ use crate::i18n;
 /// Markdown, the whole name for directories and other files.
 pub(super) fn rename_selection(from: &WorkspacePath) -> std::ops::Range<usize> {
     let name = from.file_name();
-    let end = if from.is_markdown() {
-        name.rsplit_once('.')
-            .map_or(name.len(), |(stem, _)| stem.len())
-    } else {
-        name.len()
-    };
+    let end = markdown_name_parts(name)
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or(name.len(), |(stem, _)| stem.len());
     0..end
 }
 
@@ -25,20 +22,15 @@ pub(super) fn markdown_extension_warning(
     from: &WorkspacePath,
     new_name: &str,
 ) -> Option<SharedString> {
-    if !from.is_markdown() {
+    let (stem, before) = markdown_name_parts(from.file_name())?;
+    if stem.is_empty() {
         return None;
     }
-    fn extension(name: &str) -> Option<&str> {
-        name.rsplit_once('.')
-            .and_then(|(stem, extension)| (!stem.is_empty()).then_some(extension))
-    }
-    let before = extension(from.file_name());
-    let after = extension(new_name.trim());
-    let changed = match (before, after) {
-        (Some(before), Some(after)) => !before.eq_ignore_ascii_case(after),
-        (Some(_), None) => true,
-        _ => false,
-    };
+    let after = new_name
+        .trim()
+        .rsplit_once('.')
+        .and_then(|(stem, extension)| (!stem.is_empty()).then_some(extension));
+    let changed = after.is_none_or(|after| !before.eq_ignore_ascii_case(after));
     changed.then(|| i18n::tr("files.rename_extension_warning"))
 }
 
@@ -94,17 +86,11 @@ pub(super) fn validated_name(name: &str, kind: CreateKind) -> Result<String, &'s
     if kind == CreateKind::Directory {
         return Ok(name.to_owned());
     }
-    let markdown = name.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty() && matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
-    });
-    if name.eq_ignore_ascii_case(".md") || name.eq_ignore_ascii_case(".markdown") {
-        return Err("files.missing_stem");
+    match markdown_name_parts(name) {
+        Some(("", _)) => Err("files.missing_stem"),
+        Some(_) => Ok(name.to_owned()),
+        None => Ok(format!("{name}.md")),
     }
-    Ok(if markdown {
-        name.to_owned()
-    } else {
-        format!("{name}.md")
-    })
 }
 
 #[cfg(test)]
@@ -135,6 +121,15 @@ mod tests {
                 "{invalid:?}"
             );
         }
-        assert!(validated_name(".md", CreateKind::MarkdownFile).is_err());
+        for missing_stem in [".md", " .mArKdOwN "] {
+            assert_eq!(
+                validated_name(missing_stem, CreateKind::MarkdownFile),
+                Err("files.missing_stem")
+            );
+        }
+        assert_eq!(
+            validated_name("  笔记.🙂  ", CreateKind::MarkdownFile).as_deref(),
+            Ok("笔记.🙂.md")
+        );
     }
 }

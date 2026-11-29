@@ -51,7 +51,7 @@ pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};
 pub use import::{ImportOutcome, ImportPlan, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use media::{MediaProbeError, MediaProber, ResolvedMedia};
-pub use path::WorkspacePath;
+pub use path::{WorkspacePath, markdown_name_parts};
 pub use recovery::{
     RECOVERY_VERSION, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryReport, RecoveryStore,
     RecoveryWarning,

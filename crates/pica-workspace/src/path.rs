@@ -84,12 +84,18 @@ impl WorkspacePath {
     }
 }
 
-/// Whether `name` has a Markdown extension.
+/// Splits one file name into its stem and a `.md` or `.markdown` extension.
+/// Matching is ASCII case-insensitive. An empty stem is returned so entry
+/// forms can report a missing file name separately.
+#[must_use]
+pub fn markdown_name_parts(name: &str) -> Option<(&str, &str)> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
+        .then_some((stem, extension))
+}
+
 pub(crate) fn is_markdown_name(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty()
-            && (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
-    })
+    markdown_name_parts(name).is_some_and(|(stem, _)| !stem.is_empty())
 }
 
 /// Whether `name` has a PDF extension.
@@ -106,7 +112,7 @@ impl fmt::Display for WorkspacePath {
 
 #[cfg(test)]
 mod tests {
-    use super::WorkspacePath;
+    use super::{WorkspacePath, markdown_name_parts};
 
     fn path(path: &str) -> WorkspacePath {
         WorkspacePath::from_normalized(path.to_owned())
@@ -128,6 +134,14 @@ mod tests {
 
     #[test]
     fn resource_extensions_require_a_stem_and_ignore_ascii_case() {
+        assert_eq!(
+            markdown_name_parts("笔记 🙂.MARKDOWN"),
+            Some(("笔记 🙂", "MARKDOWN"))
+        );
+        assert_eq!(markdown_name_parts(".mD"), Some(("", "mD")));
+        assert_eq!(markdown_name_parts("deck.md.pdf"), None);
+        assert!(!path(".markDOWN").is_markdown());
+        assert!(path("笔记/你好.MD").is_markdown());
         assert!(path("slides/课件 🙂.PDF").is_pdf());
         assert!(path("deck.pdf").is_pdf());
         assert!(!path(".pdf").is_pdf());

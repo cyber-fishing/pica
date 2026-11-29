@@ -425,6 +425,8 @@ pub struct BlockLayoutKey {
 
 ### 10.2 零拷贝大纲（Outline）、链接安全与工作区导航
 
+`pica_workspace::markdown_name_parts` 定义 Markdown 文件名的扩展名识别规则。工作区树和路径分类要求存在主文件名。桌面新建表单用同一规则识别缺少主文件名的输入，再给出对应提示。
+
 工作区资源链接、桌面导航、MCP 文档 URI 与站点共用 `pica_workspace::uri` 的百分号编解码。接入方保留各自的格式兼容、UTF-8 和 NUL 处理，以及 scheme、路径范围、文件类型、资源可见性检查。写入 Markdown 源码的工作区链接保留 CJK 和 Emoji，面向发布的 URL 按 UTF-8 字节编码。
 
 - **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。

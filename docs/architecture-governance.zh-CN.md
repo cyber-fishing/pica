@@ -45,7 +45,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | --- | --- | --- |
 | 在 CI 执行 Cargo 依赖边界检查 | 已闭环 | Cargo 解析图自动发现成员，校验正常、构建和测试边，并打印可复审图 |
 | 归一导出格式契约 | 已闭环 | 用 `ExportFormat` 生成桌面下拉与 MCP schema。保留 CLI `TargetFormat` 作为含 `json` 的公开选择类型，通过契约测试核对映射。MCP 的既有 schema 声明 `plain`，执行也应接受该名称 |
-| 归一 Workspace Markdown 文件名判断 | 可实施 | 文件树命名提示复制 `pica-workspace/src/path.rs` 规则。对照独立文件名与已解析路径的行为 |
+| 归一 Workspace Markdown 文件名判断 | 已闭环 | 树、工作区路径和桌面命名表单使用同一个扩展名解析器 |
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
 | 区分原子替换与持久化策略 | 调查中 | Workspace、Settings、CLI、Lark 和导出均使用同目录临时文件，但权限保留、同步、确认和错误契约不同 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
@@ -62,3 +62,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 导出格式目录驱动桌面、MCP schema 与命名解析。CLI 静态选项保留公开类型，通过目录契约测试验证。格式名和别名测试、桌面导出面板用例以及 MCP `plain` 假运行时端到端测试通过。
 - 工作区 URI 模块接管六个解码器和三个编码器。对 `55cb7ea` 的旧实现进行 16,640 组输入对照，各调用方的编解码结果一致。新增策略契约测试通过。
 - 固定键位从同一列表安装并执行冲突检查，删除五个无其他调用方的安装转发。真实命令面板、导出、用户改键和 Shell 接线集成测试合计 59 项通过。
+- Markdown 文件名拆分集中到工作区。文件树创建、重命名和工作区文件分类复用同一规则，保留无主文件名时的提示。工作区与桌面两组单元测试通过。
