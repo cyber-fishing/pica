@@ -4,7 +4,6 @@
 //! latest-release endpoint, compares SemVer and returns a validated release
 //! page. Network errors are values, not panics, so a caller can stay offline.
 
-use std::io::Read as _;
 use std::time::Duration;
 
 use semver::Version;
@@ -130,41 +129,39 @@ fn fetch_latest() -> Result<String, UpdateError> {
 }
 
 fn fetch_latest_from(endpoint: &str) -> Result<String, UpdateError> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(REQUEST_TIMEOUT)
-        .redirects(0)
-        .build();
-    let response = agent
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(REQUEST_TIMEOUT))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        // The release checker has always made a direct connection.
+        .proxy(None)
+        .build()
+        .into();
+    let mut response = agent
         .get(endpoint)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", concat!("Pica/", env!("CARGO_PKG_VERSION")))
-        .set("X-GitHub-Api-Version", "2022-11-28")
-        .call();
-    let response = match response {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status, _)) => return Err(UpdateError::HttpStatus(status)),
-        Err(ureq::Error::Transport(error)) => {
-            return Err(UpdateError::Transport(error.to_string()));
-        }
-    };
-    if !(200..300).contains(&response.status()) {
-        return Err(UpdateError::HttpStatus(response.status()));
-    }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_RESPONSE_BYTES + 1)
-        .read_to_end(&mut bytes)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", concat!("Pica/", env!("CARGO_PKG_VERSION")))
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
         .map_err(|error| UpdateError::Transport(error.to_string()))?;
-    if bytes.len() > MAX_RESPONSE_BYTES as usize {
-        return Err(UpdateError::ResponseTooLarge);
+    if !response.status().is_success() {
+        return Err(UpdateError::HttpStatus(response.status().as_u16()));
     }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_RESPONSE_BYTES)
+        .read_to_vec()
+        .map_err(|error| match error {
+            ureq::Error::BodyExceedsLimit(_) => UpdateError::ResponseTooLarge,
+            error => UpdateError::Transport(error.to_string()),
+        })?;
     String::from_utf8(bytes).map_err(|error| UpdateError::InvalidMetadata(error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::thread;
 
@@ -197,8 +194,14 @@ mod tests {
                 }
                 assert!(request.len() <= 16 * 1024, "request headers too large");
             }
+            write!(stream, "HTTP/1.1 {status} Test\r\n").expect("write status");
+            if status == 302 {
+                stream
+                    .write_all(b"Location: /redirected\r\n")
+                    .expect("write redirect");
+            }
             let header = format!(
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(header.as_bytes());
@@ -297,10 +300,27 @@ mod tests {
 
     #[test]
     fn responses_stop_at_the_fixed_size_limit() {
+        let (endpoint, server) = serve_once(200, vec![b' '; MAX_RESPONSE_BYTES as usize]);
+        assert_eq!(
+            fetch_latest_from(&endpoint).unwrap().len() as u64,
+            MAX_RESPONSE_BYTES
+        );
+        server.join().expect("local test server");
+
         let (endpoint, server) = serve_once(200, vec![b' '; MAX_RESPONSE_BYTES as usize + 1]);
         assert!(matches!(
             fetch_latest_from(&endpoint),
             Err(UpdateError::ResponseTooLarge)
+        ));
+        server.join().expect("local test server");
+    }
+
+    #[test]
+    fn non_utf8_bodies_are_invalid_metadata() {
+        let (endpoint, server) = serve_once(200, vec![0xff]);
+        assert!(matches!(
+            fetch_latest_from(&endpoint),
+            Err(UpdateError::InvalidMetadata(_))
         ));
         server.join().expect("local test server");
     }

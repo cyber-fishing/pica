@@ -17,9 +17,7 @@ secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# ureq 3 (rustls only). The workspace pins ureq 2 for pica-release; align both
-# on one major version when pica-release moves to ureq 3.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq.workspace = true
 
 [lints]
 workspace = true

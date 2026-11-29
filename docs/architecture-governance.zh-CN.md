@@ -46,7 +46,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | UI 与设计系统 | GPUI 单 Canvas 正文、组件门面、`Palette → Theme → ShellTheme`、rust-i18n | 组件和翻译键已有测试。产品命令注册表与固定键位分开维护，按命令族审计迁移 |
 | 领域、数据流、缓存 | Rope/CST 单向投影；索引、分块布局、后台子语言渲染各自按不同身份缓存 | 文件解析、索引解析、桌面呈现的缓存生命周期分别核对。大块缓存预算已有量化缺口 |
 | 接口与契约 | 类型化 Cargo API、MCP JSON schema、版本化 IPC、Clap 入口 | `ExportFormat` 的名称列表在 MCP 和 UI 各自列举。审计命令描述、别名与实际模式 |
-| 文件数据、配置与环境 | 工作区规范化路径；按用途保存配置、恢复、文档和发布产物。外部程序分别定义环境白名单 | URI 编解码和 Markdown 路径已归一。原子写入的替换、权限、同步、并发要求需逐一对照。Apple FFI 依赖版本和 feature 已集中到 workspace |
+| 文件数据、配置与环境 | 工作区规范化路径；按用途保存配置、恢复、文档和发布产物。外部程序分别定义环境白名单 | URI 编解码和 Markdown 路径已归一。原子写入的替换、权限、同步、并发要求需逐一对照。Apple FFI 和阻塞 HTTP 客户端依赖版本及 feature 已集中到 workspace |
 | 错误、重试与观测 | 核心类型化错误；CLI 格式化退出错误、MCP `ToolFailure`、桌面通知与 toast；外部操作拥有各自超时/取消策略 | 已有文档与 UI 的持久通知代际保护。架构描述的统一 tracing、崩溃日志和仓库当前实现存在落差 |
 | 权限与身份 | 工作区路径边界、MCP revision / 写策略、Git 进程边界、GitHub 凭据库、飞书快照身份 | 各信任边界与失败策略独立保留。多角色审批和插件能力模型仍按设计状态跟踪 |
 | 模块与工具链 | Rust Workspace、Clippy、Rustfmt、Bash/Python 启动与打包脚本、三平台发布矩阵 | 已有组件门面和单 parser 检查。补上 Cargo 依赖方向的结构化门禁。文档中仍有若干 crate 名单和旧能力断言 |
@@ -61,6 +61,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
 | 归一工作区文件到资源的相对路径 | 已闭环 | 提取 `WorkspacePath` 的现成语义，迁移工作区资源、改名引用和桌面 PDF。站点链接始终面向输出文件，保留按输出目录计算的规则 |
 | 归一 Markdown URI scheme | 已闭环 | 共用 RFC scheme 识别与公开链接名单。站点旧路径和资源诊断继续各自识别路径 |
+| 归一阻塞 HTTP 客户端依赖 | 已闭环 | `pica-release` 与 `pica-github` 共用 workspace 的 `ureq` 3 rustls 配置；保留各自的代理、超时、响应上限和错误映射 |
 | 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
@@ -91,3 +92,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 工作区相对路径迁移完全部调用方。与旧实现对照 159,600 对源与目标路径，结果一致。工作区改名、资源诊断与 PDF 链接回归通过。
 - 真实 GPUI 测试先复现单标签和整窗格在下标偏移时未关闭的问题。三个关闭入口迁移身份校验后，10 项标签操作测试通过，覆盖旧确认遇到工作区替换及文档 ID 复用。
 - Apple 媒体 FFI 的六个依赖改由 workspace manifest 维护版本和 feature，两个平台 crate 不再保留平行声明。
+- 发布检查和 GitHub 账号客户端统一使用 workspace 的 `ureq` 3 rustls 依赖，删除 `ureq` 2 及其重复 TLS 依赖，并保留两个调用方各自的网络契约测试。

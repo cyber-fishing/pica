@@ -11,7 +11,7 @@ Pica 要让用户不离开应用就能用 GitHub 账号：新建远端仓库、�
 
 ### 新 crate `pica-github`（无 GPUI）
 
-`crates/pica-github` 只依赖 `ureq` 3（仅 `rustls`，关闭默认的 `gzip`，不启用 `cookies`、`native-tls`、`json`）、`keyring` 3（`apple-native`、`windows-native`、`sync-secret-service`、`crypto-rust`）、`secrecy` 0.10、`serde`、`serde_json` 与 `thiserror`，并加入 `scripts/check-boundaries.sh` 的无 GPUI 列表。`keyring` 3 在本机可以构建，因此没有改用 `security-framework` 的备选实现。Linux 构建需要 libdbus-1 开发包（`sync-secret-service` 依赖 `libdbus-sys`）。
+`crates/pica-github` 只依赖 workspace 统一声明的 `ureq` 3（仅 `rustls`，关闭默认的 `gzip`，不启用 `cookies`、`native-tls`、`json`）、`keyring` 3（`apple-native`、`windows-native`、`sync-secret-service`、`crypto-rust`）、`secrecy` 0.10、`serde`、`serde_json` 与 `thiserror`，并加入 `scripts/check-boundaries.sh` 的无 GPUI 列表。发布检查 crate `pica-release` 复用同一 `ureq` 配置，避免两个阻塞 HTTP 客户端版本并存。`keyring` 3 在本机可以构建，因此没有改用 `security-framework` 的备选实现。Linux 构建需要 libdbus-1 开发包（`sync-secret-service` 依赖 `libdbus-sys`）。
 
 公开 API（`pica_github`）：
 
