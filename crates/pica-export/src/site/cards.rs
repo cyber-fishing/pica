@@ -134,6 +134,20 @@ pub(super) fn grid(cards: Vec<Value>) -> Value {
 mod tests {
     use super::*;
 
+    /// Whether `value` holds a `Str` node whose text is `text`, whatever order
+    /// the JSON keys come in.
+    fn has_str(value: &Value, text: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                (map.get("t").and_then(Value::as_str) == Some("Str")
+                    && map.get("c").and_then(Value::as_str) == Some(text))
+                    || map.values().any(|child| has_str(child, text))
+            }
+            Value::Array(items) => items.iter().any(|child| has_str(child, text)),
+            _ => false,
+        }
+    }
+
     fn sheet(title: &str) -> Paper {
         Paper {
             title: title.to_owned(),
@@ -157,13 +171,18 @@ mod tests {
         assert!(card.contains("pica-paper-3"));
         assert!(!card.contains("页 3"));
         assert!(card.contains("\"loading\",\"lazy\""));
+        let value = folder("笔记 🙂", "5 items", "笔记/index.html", &papers);
         assert!(
-            card.contains("{\"c\":\"摘要 <b>不是标签</b>\",\"t\":\"Str\"}"),
+            has_str(&value, "摘要 <b>不是标签</b>"),
             "text stays a Str: {card}"
         );
-        assert!(card.starts_with("{\"c\":[[\"\",[\"pica-card\""), "{card}");
-        assert!(
-            card.contains("pica-card-hit"),
+        assert_eq!(
+            value.pointer("/c/0/1/0").and_then(Value::as_str),
+            Some("pica-card")
+        );
+        assert_eq!(
+            value.pointer("/c/1/0/c/0/1/0").and_then(Value::as_str),
+            Some("pica-card-hit"),
             "the link comes first: {card}"
         );
     }

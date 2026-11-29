@@ -265,14 +265,28 @@ fn a_multi_folder_workspace_becomes_a_linked_site() {
         "the weekly note's picture is its card's image: {folder:?}"
     );
 
-    let titled = std::fs::read_to_string(site.join("笔记/x y.html")).unwrap();
-    assert!(
-        titled.contains("\"title\"],[]],[{\"c\":\"Titled\""),
-        "the front-matter title heads the article: {titled}"
+    let titled: Value =
+        serde_json::from_str(&std::fs::read_to_string(site.join("笔记/x y.html")).unwrap())
+            .unwrap();
+    let article = find_div(&titled, "pica-article").expect("an article");
+    let heading = article.pointer("/c/1/0").expect("a first block");
+    assert_eq!(
+        heading["t"], "Header",
+        "the front-matter title heads the article: {heading}"
+    );
+    assert_eq!(
+        heading.pointer("/c/1/1/0"),
+        Some(&Value::from("title")),
+        "{heading}"
+    );
+    assert_eq!(
+        heading.pointer("/c/2/0/c"),
+        Some(&Value::from("Titled")),
+        "{heading}"
     );
     assert!(
-        !titled.contains("\"title\":{"),
-        "no Pandoc title block outside the frame: {titled}"
+        titled["meta"].get("title").is_none(),
+        "no Pandoc title block outside the frame"
     );
 
     let summary: Value =
