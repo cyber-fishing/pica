@@ -208,6 +208,8 @@ pub(crate) struct PortableInput<'a> {
     /// Written before `assets/` in every resource URL: `""` for a document at
     /// the top of the output, `"../"` one folder down, and so on.
     pub asset_prefix: &'a str,
+    /// Files that are never copied into the output.
+    pub deny: Option<crate::materialize::Deny>,
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -284,7 +286,8 @@ pub(crate) fn prepare_portable(
         store,
         html,
         budget.clone(),
-    )?;
+    )?
+    .deny(input.deny.clone());
     rewrite_images(document.as_value_mut(), &mut images)?;
     let mut stylesheets = Vec::new();
     if html {
@@ -381,6 +384,7 @@ impl ExportJob {
                 document_dir: &self.document_dir,
                 resource_root: target.resource_root,
                 asset_prefix: "",
+                deny: None,
             },
             budget,
             stage.path(),

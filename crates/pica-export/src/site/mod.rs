@@ -42,7 +42,8 @@ use std::time::Duration;
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
 use pica_media::{mark_process_start, sweep_stale_staging};
-use pica_workspace::{SiteVisibility, page_hidden_by_front_matter};
+use pica_workspace::{PageVisibility, SiteVisibility, page_front_matter_visibility};
+use std::sync::Arc;
 
 use self::base::BaseUrl;
 use self::paths::PageMap;
@@ -56,7 +57,9 @@ use crate::runtime::ReadyRuntime;
 
 pub use self::docs_index::{DocsIndexJob, DocsSite};
 pub use self::summary::SITE_SUMMARY;
-pub use self::workspace::{collect_listed_files, collect_pages, collect_visibility};
+pub use self::workspace::{
+    collect_listed_files, collect_pages, collect_visibility, visibility_digest,
+};
 
 /// One Markdown file of the site.
 #[derive(Clone, Debug)]
@@ -109,9 +112,14 @@ pub enum SiteIssueKind {
     /// A link to a page or file that does not exist, leaves the workspace or
     /// is hidden. The link stays as written.
     BrokenLink,
-    /// A link to a page that is not published (hidden by `.pica-site.toml` or
-    /// by its front matter). The link becomes plain text.
+    /// A link, image or file that is not published (hidden by
+    /// `.pica-site.toml` or by its front matter). A link becomes plain text,
+    /// an image its description, and the file is not copied.
     HiddenTarget,
+    /// A page whose front matter has a `publish` or `draft` that is not a clear
+    /// yes or no, or cannot be read. The page is left out; the target names the
+    /// reason.
+    UnclearVisibility,
     /// A link to a heading the target page does not have.
     MissingAnchor,
     /// A local image or media file that was left out (missing, outside the
@@ -148,7 +156,12 @@ pub struct SitePlan {
     /// The generated files besides the pages and `assets/`.
     pub generated: Vec<String>,
     /// The workspace-relative sources of the pages left out as hidden, sorted.
+    /// Pages whose front matter is unclear are among them.
     pub hidden: Vec<String>,
+    /// The hidden pages whose front matter is unclear, sorted.
+    pub unclear: Vec<String>,
+    /// Entries of the visibility list that name nothing in the workspace.
+    pub unmatched: Vec<String>,
 }
 
 /// One file of a finished site.
@@ -180,6 +193,8 @@ pub struct SiteReport {
     pub pages: usize,
     /// Pages left out as hidden.
     pub hidden: usize,
+    /// Entries of the visibility list that name nothing in the workspace.
+    pub unmatched: Vec<String>,
     /// Files in `assets/`.
     pub assets: usize,
     /// The size of the whole site in bytes.
@@ -195,6 +210,8 @@ pub struct SitePreview {
     pub pages: usize,
     /// The sources of the pages left out as hidden, sorted.
     pub hidden: Vec<String>,
+    /// Entries of the visibility list that name nothing in the workspace.
+    pub unmatched: Vec<String>,
     /// Files its `assets/` folder would hold.
     pub assets: usize,
     /// Broken links and left-out resources, in page order.
@@ -209,30 +226,62 @@ struct Model {
     base: Option<BaseUrl>,
     /// The sources of the hidden pages, sorted.
     hidden: Vec<String>,
-    hidden_set: HashSet<String>,
+    /// The hidden pages whose front matter is unclear, sorted.
+    unclear: Vec<String>,
+    /// The list plus every hidden page: everything the site must not copy.
+    effective: Arc<SiteVisibility>,
+    unmatched: Vec<String>,
 }
 
 impl SiteJob {
     fn model(&self) -> Result<Model, ExportError> {
         let base = self.base_url.as_deref().map(BaseUrl::parse).transpose()?;
-        let (shown, mut hidden): (Vec<&SitePage>, Vec<&SitePage>) =
-            self.pages.iter().partition(|page| !self.is_hidden(page));
-        let map = PageMap::new(shown.iter().map(|page| page.path.as_str()))?;
-        hidden.sort_by(|a, b| a.path.cmp(&b.path));
-        let hidden: Vec<String> = hidden.iter().map(|page| page.path.clone()).collect();
+        let mut shown = Vec::new();
+        let mut hidden = Vec::new();
+        let mut unclear = Vec::new();
+        for page in &self.pages {
+            let verdict = page_front_matter_visibility(&page.tree, &page.source);
+            if self.visibility.is_hidden(&page.path) || verdict.is_hidden() {
+                hidden.push(page.path.clone());
+                if verdict == PageVisibility::Unclear {
+                    unclear.push(page.path.clone());
+                }
+            } else {
+                shown.push(page.path.as_str());
+            }
+        }
+        let map = PageMap::new(shown)?;
+        hidden.sort();
+        unclear.sort();
+        let mut effective = self.visibility.clone();
+        for path in &hidden {
+            effective.set_file_hidden(path, true);
+        }
+        let known = self
+            .listed_files
+            .iter()
+            .map(String::as_str)
+            .chain(self.pages.iter().map(|page| page.path.as_str()));
         Ok(Model {
             map,
             base,
-            hidden_set: hidden.iter().cloned().collect(),
             hidden,
+            unclear,
+            unmatched: self.visibility.unmatched(known),
+            effective: Arc::new(effective),
         })
     }
 
-    /// Whether the configuration or the page's front matter keeps it off the
-    /// site.
-    fn is_hidden(&self, page: &SitePage) -> bool {
-        self.visibility.is_hidden(&page.path)
-            || page_hidden_by_front_matter(&page.tree, &page.source)
+    /// The issues of the pages left out because their front matter is unclear.
+    fn unclear_issues(unclear: &[String]) -> Vec<SiteIssue> {
+        unclear
+            .iter()
+            .map(|page| SiteIssue {
+                page: page.clone(),
+                kind: SiteIssueKind::UnclearVisibility,
+                target: "publish / draft".to_owned(),
+            })
+            .collect()
     }
 
     /// The files [`run`](Self::run) would write, without writing any.
@@ -265,6 +314,8 @@ impl SiteJob {
                 .collect(),
             generated,
             hidden: model.hidden,
+            unclear: model.unclear,
+            unmatched: model.unmatched,
         })
     }
 
@@ -292,7 +343,7 @@ impl SiteJob {
         let build = pages::Build {
             job: self,
             map: &model.map,
-            hidden: &model.hidden_set,
+            hidden: &model.effective,
             base: model.base.as_ref(),
             environment,
             runtime,
@@ -301,7 +352,8 @@ impl SiteJob {
             stage: stage.path(),
             dry_run: true,
         };
-        let issues = build.write_site(&mut |_| {})?;
+        let mut issues = Self::unclear_issues(&model.unclear);
+        issues.extend(build.write_site(&mut |_| {})?);
         let assets = list_files(stage.path())?
             .iter()
             .filter(|file| file.path.starts_with("assets/"))
@@ -309,6 +361,7 @@ impl SiteJob {
         Ok(SitePreview {
             pages: model.map.entries().len(),
             hidden: model.hidden,
+            unmatched: model.unmatched,
             assets,
             issues,
             replaces_previous: existing == output::Existing::Marked,
@@ -350,7 +403,7 @@ impl SiteJob {
         let build = pages::Build {
             job: self,
             map: &model.map,
-            hidden: &model.hidden_set,
+            hidden: &model.effective,
             base: model.base.as_ref(),
             environment,
             runtime,
@@ -359,10 +412,16 @@ impl SiteJob {
             stage: stage.path(),
             dry_run: false,
         };
-        let issues = build.write_site(progress)?;
+        let mut issues = Self::unclear_issues(&model.unclear);
+        issues.extend(build.write_site(progress)?);
         let broken: Vec<&SiteIssue> = issues
             .iter()
-            .filter(|issue| issue.kind != SiteIssueKind::HiddenTarget)
+            .filter(|issue| {
+                !matches!(
+                    issue.kind,
+                    SiteIssueKind::HiddenTarget | SiteIssueKind::UnclearVisibility
+                )
+            })
             .collect();
         if self.strict
             && let Some(first) = broken.first()
@@ -381,6 +440,7 @@ impl SiteJob {
             output: self.output.clone(),
             pages: model.map.entries().len(),
             hidden: model.hidden.len(),
+            unmatched: model.unmatched,
             assets: files
                 .iter()
                 .filter(|file| file.path.starts_with("assets/"))

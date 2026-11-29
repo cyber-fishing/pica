@@ -170,6 +170,33 @@ fn a_corrupt_list_is_never_overwritten_by_the_toggle(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_corrupt_list_is_shown_as_an_error_not_as_everything_published(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    assert!(files.read_with(cx, |files, _| files.site_config_error().is_none()));
+    std::fs::write(fx.dir.path().join(LIST), "hidden = [").expect("corrupt");
+    files.update(cx, |files, cx| files.refresh(cx));
+    assert!(files.read_with(cx, |files, _| files.site_config_error().is_some()));
+    std::fs::write(fx.dir.path().join(LIST), "hidden = []\n").expect("fixed");
+    files.update(cx, |files, cx| files.refresh(cx));
+    assert!(files.read_with(cx, |files, _| files.site_config_error().is_none()));
+}
+
+#[gpui::test]
+fn unclear_front_matter_marks_a_document_as_not_published(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(
+        fx.dir.path().join("不清.md"),
+        "---\npublish: maybe\n---\nx\n",
+    )
+    .expect("page");
+    let files = files(&fx, cx);
+    files.update(cx, |files, cx| files.refresh(cx));
+    let page = path(&files, cx, "不清.md");
+    assert!(hidden(&files, cx, &page, EntryKind::Markdown));
+}
+
+#[gpui::test]
 fn the_command_hides_and_shows_the_active_document_without_editing_it(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     fx.view

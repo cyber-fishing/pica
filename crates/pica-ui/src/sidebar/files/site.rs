@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, SharedString, Window};
 use pica_workspace::{
     EntryKind, SiteVisibility, WorkspacePath, WorkspaceSession, page_hidden_by_front_matter,
 };
@@ -22,15 +22,23 @@ pub(super) struct SiteMarks {
     /// Whether the front matter of a document on disk hides it, until the
     /// next refresh.
     front_matter: HashMap<WorkspacePath, bool>,
+    /// Why the list could not be read; while it is set the panel cannot say
+    /// what is hidden and shows this instead of pretending nothing is.
+    error: Option<String>,
 }
 
 impl SiteMarks {
-    /// Reads `.pica-site.toml`. A corrupt file marks nothing here; the export
-    /// and publish refuse it with the reason.
+    /// Reads `.pica-site.toml`. A corrupt file is kept as an error state; the
+    /// export and publish refuse it too.
     pub(super) fn load(session: &WorkspaceSession) -> Self {
+        let (list, error) = match session.site_visibility() {
+            Ok(list) => (list, None),
+            Err(error) => (SiteVisibility::default(), Some(error.to_string())),
+        };
         Self {
-            list: session.site_visibility().unwrap_or_default(),
+            list,
             front_matter: HashMap::new(),
+            error,
         }
     }
 }
@@ -39,6 +47,17 @@ impl FilesPanel {
     /// Reads `.pica-site.toml` again and forgets the cached front matter.
     pub(super) fn reload_site_marks(&mut self, cx: &App) {
         self.site = SiteMarks::load(self.model.read(cx).session());
+    }
+
+    /// The banner text while `.pica-site.toml` cannot be read.
+    #[must_use]
+    pub fn site_config_error(&self) -> Option<SharedString> {
+        let message = self.site.error.clone()?;
+        Some(i18n::text(
+            "site_visibility.config_error",
+            &args(&[("message", message)]),
+            ".pica-site.toml cannot be read.",
+        ))
     }
 
     /// Whether the website leaves out the entry at `path`, by its front
@@ -107,11 +126,13 @@ impl FilesPanel {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(i18n::text(
+                let message = i18n::text(
                     "site_visibility.write_failed",
                     &args(&[("message", error.to_string())]),
                     "The website list could not be saved.",
-                ));
+                );
+                components::toast(window, cx, ToastKind::Error, message.clone());
+                self.error = Some(message);
             }
         }
         cx.notify();

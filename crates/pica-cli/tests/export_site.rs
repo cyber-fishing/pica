@@ -72,6 +72,34 @@ fn a_dry_run_lists_the_pages_that_are_not_published() {
 }
 
 #[test]
+fn a_dry_run_warns_about_unmatched_entries_and_unclear_front_matter() {
+    let dir = workspace(&[
+        ("a.md", b"# A\n"),
+        ("不清 🙂.md", b"---\npublish: maybe\n---\n# x\n"),
+        (".pica-site.toml", "hidden = [\"拼错 🙂.md\"]\n".as_bytes()),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[
+        "export-site",
+        "--workspace",
+        s(dir.path()),
+        "-o",
+        s(&out.path().join("site")),
+        "--dry-run",
+    ]);
+    r.result.unwrap();
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(
+        lines.contains(&"(hidden) 不清 🙂.md (front matter unclear)"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"warning: .pica-site.toml: 拼错 🙂.md matches nothing in the workspace"),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn a_corrupt_site_config_refuses_the_export() {
     let dir = workspace(&[("a.md", b"# A\n"), (".pica-site.toml", b"hidden = [")]);
     let out = tempfile::tempdir().unwrap();

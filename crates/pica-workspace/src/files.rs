@@ -194,8 +194,16 @@ impl WorkspaceSession {
         } else {
             std::fs::canonicalize(&plan.from_abs).ok()
         };
+        // A hidden document must not become public by moving: the website list
+        // names the new path before the entry moves. If that cannot be written,
+        // nothing moves.
+        let is_dir = plan.from_meta.is_dir();
+        let listed = self.protect_site_move(from, to, is_dir)?;
         std::fs::rename(&plan.from_abs, &plan.to_abs)
             .map_err(|error| WorkspaceError::from_io(shown(from), error))?;
+        if listed {
+            self.finish_site_move(from, to, is_dir);
+        }
         let to_real = from_real
             .as_ref()
             .and_then(|_| std::fs::canonicalize(&plan.to_abs).ok());

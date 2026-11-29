@@ -166,13 +166,15 @@ impl DocsSitePublish {
     /// # Errors
     ///
     /// [`DocsError::Cancelled`], [`DocsError::OutOfOrder`],
-    /// [`DocsError::Account`] (a name that is taken, for one) and
-    /// [`DocsError::Git`].
+    /// [`DocsError::VisibilityChanged`], [`DocsError::Build`] (the list can no
+    /// longer be read), [`DocsError::Account`] (a name that is taken, for one)
+    /// and [`DocsError::Git`].
     pub fn push(&mut self) -> Result<CreatedRepository, DocsError> {
         let Stage::Planned(built) = self.stage.clone() else {
             return Err(DocsError::OutOfOrder);
         };
         self.check_cancelled()?;
+        self.ensure_visibility_unchanged(&built)?;
         let repository = match built.docs {
             DocsRepository::Present(repository) => repository,
             DocsRepository::Absent { .. } => {
@@ -189,6 +191,22 @@ impl DocsSitePublish {
             .push(auth.as_ref(), &self.canceller.git)?;
         self.stage = Stage::Pushed(repository.clone());
         Ok(repository)
+    }
+
+    /// Refuses to push a site built before the user changed which pages it
+    /// shows (a page hidden while "building…" ran would otherwise go public).
+    fn ensure_visibility_unchanged(&self, built: &Built) -> Result<(), DocsError> {
+        let (Some(before), Some(now)) = (
+            built.site.visibility_digest.as_ref(),
+            self.services.builder.visibility_digest(),
+        ) else {
+            return Ok(());
+        };
+        if now.map_err(DocsError::Build)? == *before {
+            Ok(())
+        } else {
+            Err(DocsError::VisibilityChanged)
+        }
     }
 
     /// Step 5: turns Pages on for the docs repository, unless it is on already,

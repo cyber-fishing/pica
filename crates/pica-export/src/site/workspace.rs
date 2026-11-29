@@ -81,3 +81,33 @@ impl SitePage {
         })
     }
 }
+
+/// A fingerprint of everything that decides which pages the site leaves out:
+/// the entries of `.pica-site.toml` and each Markdown page's front matter
+/// verdict. Two equal fingerprints mean the same pages are published; compare
+/// one taken at build time with one taken just before pushing.
+///
+/// # Errors
+///
+/// A corrupt visibility list or a directory that cannot be listed.
+pub fn visibility_digest(session: &WorkspaceSession) -> Result<String, ExportError> {
+    use sha2::{Digest as _, Sha256};
+
+    let list = collect_visibility(session)?;
+    let files = session
+        .markdown_files()
+        .map_err(|error| ExportError::io("listing the workspace", std::io::Error::other(error)))?;
+    let mut hash = Sha256::new();
+    for entry in list.entries() {
+        hash.update(format!("list\t{entry}\n"));
+    }
+    for file in files {
+        let verdict = session.front_matter_visibility(&file);
+        hash.update(format!("page\t{}\t{verdict:?}\n", file.as_str()));
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}

@@ -70,6 +70,7 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
             "Pica could not add the overview page; the site is published without it.",
         ));
     }
+    message.push_str(&site_export::unmatched_lines(&preview.built.unmatched));
     let issues = &preview.built.issues;
     if !issues.is_empty() {
         message.push_str("\n\n");
@@ -112,6 +113,10 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
     clear_toasts(window, cx);
     let (kind, message) = match &error {
         DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
+        DocsError::VisibilityChanged => (
+            ToastKind::Warning,
+            i18n::tr("site_visibility.changed_while_building"),
+        ),
         other => (
             ToastKind::Error,
             i18n::text(
@@ -145,6 +150,8 @@ mod tests {
             built: BuiltSite {
                 pages: 4,
                 hidden,
+                unmatched: vec!["拼错 🙂.md".to_owned()],
+                visibility_digest: None,
                 assets: 2,
                 issues: Vec::new(),
             },
@@ -169,6 +176,10 @@ mod tests {
         assert!(first.contains('3'), "the warning leads: {text}");
         assert!(text.contains('5'), "the hidden count: {text}");
         assert!(text.contains("笔记 🙂"), "{text}");
+        assert!(
+            text.contains("拼错 🙂.md"),
+            "unmatched entries are listed: {text}"
+        );
     }
 
     #[test]

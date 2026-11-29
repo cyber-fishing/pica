@@ -38,11 +38,40 @@ pub(crate) enum Lock {
     Folder(String),
 }
 
+/// For every row, the index after its last descendant (its own index plus one
+/// for a document). Rows are sorted so that a folder is followed by its
+/// contents.
+fn descendant_ends(rows: &[ManageRow]) -> Vec<usize> {
+    let mut ends = vec![0; rows.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        while let Some(&top) = open.last() {
+            if row.path.starts_with(&format!("{}/", rows[top].path)) {
+                break;
+            }
+            ends[top] = index;
+            open.pop();
+        }
+        if row.folder {
+            open.push(index);
+        } else {
+            ends[index] = index + 1;
+        }
+    }
+    for top in open {
+        ends[top] = rows.len();
+    }
+    ends
+}
+
 /// The documents and folders of a workspace with a working copy of the
 /// visibility list.
 #[derive(Clone, Debug)]
 pub(crate) struct ManageTree {
     rows: Vec<ManageRow>,
+    /// For a folder row, the index after its last descendant: what it holds
+    /// is the rows in between, which the sort order keeps together.
+    ends: Vec<usize>,
     visibility: SiteVisibility,
     front: HashSet<String>,
 }
@@ -62,22 +91,27 @@ impl ManageTree {
                 paths.insert(parts[..end].to_vec());
             }
         }
-        let rows = paths
+        let folders: HashSet<String> = paths
+            .iter()
+            .filter(|parts| parts.len() > 1)
+            .flat_map(|parts| (1..parts.len()).map(|end| parts[..end].join("/")))
+            .collect();
+        let rows: Vec<ManageRow> = paths
             .into_iter()
             .map(|parts| {
                 let path = parts.join("/");
                 ManageRow {
-                    folder: files
-                        .iter()
-                        .any(|file| file.starts_with(&format!("{path}/"))),
+                    folder: folders.contains(&path),
                     name: parts.last().copied().unwrap_or_default().to_owned(),
                     depth: parts.len() - 1,
                     path,
                 }
             })
             .collect();
+        let ends = descendant_ends(&rows);
         Self {
             rows,
+            ends,
             visibility,
             front,
         }
@@ -108,14 +142,11 @@ impl ManageTree {
         if self.visibility.is_hidden(&row.path) {
             return Check::Hidden;
         }
-        let below = format!("{}/", row.path);
         // A document hidden by its front matter cannot be changed here, so it
         // does not decide what the folder's box shows.
-        let files: Vec<bool> = self
-            .rows
+        let files: Vec<bool> = self.rows[index + 1..self.ends[index]]
             .iter()
-            .filter(|other| !other.folder && other.path.starts_with(&below))
-            .filter(|other| !self.front.contains(&other.path))
+            .filter(|other| !other.folder && !self.front.contains(&other.path))
             .map(|other| self.visibility.is_hidden(&other.path))
             .collect();
         match (
@@ -268,6 +299,43 @@ mod tests {
         tree.toggle(folder);
         assert_eq!(tree.check(folder), Check::Hidden);
         assert_eq!(tree.visibility().to_toml(), "hidden = [\n  \"笔记/\",\n]\n");
+    }
+
+    #[test]
+    fn a_workspace_of_tens_of_thousands_of_documents_builds_and_answers_at_once() {
+        let files: Vec<String> = (0..30_000)
+            .map(|n| format!("文件夹 {}/子 {}/页 {n}.md", n % 300, n % 7))
+            .collect();
+        let started = std::time::Instant::now();
+        let tree = ManageTree::new(&files, SiteVisibility::default(), HashSet::new());
+        let hidden = (0..tree.rows().len())
+            .filter(|index| tree.check(*index) == Check::Hidden)
+            .count();
+        assert_eq!(hidden, 0);
+        assert_eq!(tree.hidden_count(), 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_folder_holds_exactly_the_rows_after_it_that_are_inside_it() {
+        let files = ["a/b.md", "a/c/d.md", "a.md", "ab/e.md", "z.md"].map(str::to_owned);
+        let tree = ManageTree::new(&files, SiteVisibility::default(), HashSet::new());
+        let ends: Vec<(&str, usize)> = tree
+            .rows()
+            .iter()
+            .zip(&tree.ends)
+            .filter(|(row, _)| row.folder)
+            .map(|(row, end)| (row.path.as_str(), *end))
+            .collect();
+        let index = |path: &str| tree.rows().iter().position(|row| row.path == path).unwrap();
+        assert_eq!(
+            ends,
+            [
+                ("a", index("a/c/d.md") + 1),
+                ("a/c", index("a/c/d.md") + 1),
+                ("ab", index("ab/e.md") + 1)
+            ]
+        );
     }
 
     #[test]

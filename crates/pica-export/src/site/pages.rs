@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pica_markdown::outline;
+use pica_workspace::SiteVisibility;
 use serde_json::Value;
 
 use super::base::BaseUrl;
@@ -38,8 +40,8 @@ struct Facts {
 pub(super) struct Build<'a> {
     pub job: &'a SiteJob,
     pub map: &'a PageMap,
-    /// The sources of the pages that are not published.
-    pub hidden: &'a HashSet<String>,
+    /// What the site leaves out: listed paths and hidden pages.
+    pub hidden: &'a Arc<SiteVisibility>,
     pub base: Option<&'a BaseUrl>,
     pub environment: &'a dyn ExportEnvironment,
     pub runtime: &'a ReadyRuntime,
@@ -108,6 +110,7 @@ impl Build<'_> {
     ) -> Result<(Prepared, PageInfo, Vec<SiteIssue>), ExportError> {
         let entry = &self.map.entries()[index];
         let prefix = root_prefix(&entry.output);
+        let hidden = Arc::clone(self.hidden);
         let PreparedPortable {
             mut document,
             mut stylesheets,
@@ -121,13 +124,14 @@ impl Build<'_> {
                 document_dir: &self.job.root.join(parent_dir(&entry.source)),
                 resource_root: &self.job.root,
                 asset_prefix: &prefix,
+                deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
             },
             self.budget,
             self.stage,
         )?;
         let mut rewriter = LinkRewriter {
             pages: self.map,
-            hidden: self.hidden,
+            hidden: self.hidden.as_ref(),
             anchors,
             current: index,
             images: &mut images,
@@ -137,11 +141,24 @@ impl Build<'_> {
         };
         rewriter.rewrite(document.as_value_mut())?;
         let mut issues = rewriter.issues;
-        issues.extend(images.skipped().iter().map(|target| SiteIssue {
+        let issue = |kind, target: &String| SiteIssue {
             page: entry.source.clone(),
-            kind: SiteIssueKind::SkippedResource,
+            kind,
             target: target.clone(),
-        }));
+        };
+        issues.extend(
+            images
+                .skipped()
+                .iter()
+                .filter(|target| !images.withheld().contains(target))
+                .map(|target| issue(SiteIssueKind::SkippedResource, target)),
+        );
+        issues.extend(
+            images
+                .withheld()
+                .iter()
+                .map(|target| issue(SiteIssueKind::HiddenTarget, target)),
+        );
         let title = document
             .title()
             .map(str::to_owned)

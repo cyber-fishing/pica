@@ -26,6 +26,10 @@ use crate::portable::PortableStore;
 
 pub(crate) const GENERATED_PREFIX: &str = ".pica-generated/";
 
+/// Says whether a workspace-relative path (`/`-separated, from the real file)
+/// must never be copied, such as a file the site's list hides.
+pub(crate) type Deny = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// What the target writer does with local files.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
@@ -60,6 +64,10 @@ pub(crate) struct Materializer {
     embedding: Embedding,
     /// Local targets that could not be exported, as written.
     skipped: Vec<String>,
+    /// Targets that exist but are never copied, as written.
+    withheld: Vec<String>,
+    /// Paths that are never copied.
+    deny: Option<Deny>,
     /// Polled before every image.
     budget: Budget,
 }
@@ -97,6 +105,8 @@ impl Materializer {
             },
             embedding,
             skipped: Vec::new(),
+            withheld: Vec::new(),
+            deny: None,
             budget,
         })
     }
@@ -130,13 +140,28 @@ impl Materializer {
                 Embedding::Copies
             },
             skipped: Vec::new(),
+            withheld: Vec::new(),
+            deny: None,
             budget,
         })
+    }
+
+    /// Never copies a file for which `deny` says so; such targets are
+    /// reported by [`Materializer::withheld`], not as missing.
+    pub(crate) fn deny(mut self, deny: Option<Deny>) -> Self {
+        self.deny = deny;
+        self
     }
 
     /// Local targets that were left out, as written in the document.
     pub(crate) fn skipped(&self) -> &[String] {
         &self.skipped
+    }
+
+    /// Existing local targets that were refused because the site hides them,
+    /// as written in the document.
+    pub(crate) fn withheld(&self) -> &[String] {
+        &self.withheld
     }
 
     /// How many distinct files the portable store wrote.
@@ -149,7 +174,7 @@ impl Materializer {
 
     /// The canonical file a destination names, when it is a regular file
     /// inside the root.
-    fn resolve(&self, url: &str) -> Option<PathBuf> {
+    fn resolve(&mut self, url: &str) -> Option<PathBuf> {
         let raw_path = url.split(['?', '#']).next().unwrap_or_default();
         if raw_path.is_empty() {
             return None;
@@ -159,7 +184,30 @@ impl Materializer {
             .join(percent_decode(raw_path))
             .canonicalize()
             .ok()?;
-        (real.starts_with(&self.root) && real.is_file()).then_some(real)
+        if !(real.starts_with(&self.root) && real.is_file()) {
+            return None;
+        }
+        if self.denies(&real) {
+            self.withheld.push(url.to_owned());
+            return None;
+        }
+        Some(real)
+    }
+
+    /// Whether the deny rule covers `real`, judged by the real file's place in
+    /// the workspace, so a link spelled differently cannot get around it.
+    fn denies(&self, real: &Path) -> bool {
+        let Some(deny) = &self.deny else {
+            return false;
+        };
+        let Ok(relative) = real.strip_prefix(&self.root) else {
+            return false;
+        };
+        let parts: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        deny(&parts.join("/"))
     }
 
     /// Puts `real` where the writer can reach it and returns the path to

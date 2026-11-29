@@ -7,6 +7,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use pica_workspace::SiteVisibility;
+
 use serde_json::Value;
 
 use super::paths::{PageMap, href, parent_dir, resolve_destination};
@@ -18,8 +20,8 @@ use crate::materialize::Materializer;
 /// Rewrites the links of the page `current` and collects what is broken.
 pub(super) struct LinkRewriter<'a> {
     pub pages: &'a PageMap,
-    /// The sources of the pages that are not published.
-    pub hidden: &'a HashSet<String>,
+    /// What the site leaves out: listed paths and hidden pages.
+    pub hidden: &'a SiteVisibility,
     /// The heading slugs of every page, indexed like `pages.entries()`.
     pub anchors: &'a [HashSet<String>],
     pub current: usize,
@@ -120,7 +122,7 @@ impl LinkRewriter<'_> {
                 href(&entries[self.current].output, &entries[target].output) + rest,
             ));
         }
-        if self.hidden.contains(&normalized) {
+        if self.hidden.is_hidden(&normalized) {
             self.report(SiteIssueKind::HiddenTarget, url);
             return Ok(Destination::Hidden);
         }
@@ -136,6 +138,11 @@ impl LinkRewriter<'_> {
         }
         match self.images.place_linked_file(url)? {
             Some(placed) => Ok(Destination::To(placed + rest)),
+            // Refused because the site hides the real file: reported with the
+            // other withheld targets of the page.
+            None if self.images.withheld().iter().any(|target| target == url) => {
+                Ok(Destination::Hidden)
+            }
             None => {
                 self.broken(url);
                 Ok(Destination::Keep)

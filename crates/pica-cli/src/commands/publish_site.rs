@@ -13,7 +13,7 @@ use pica_git::{
 };
 
 use super::Outcome;
-use super::export_site::{build, print_issues, site_job};
+use super::export_site::{build, print_issues, print_unmatched, site_job};
 use crate::cli::PublishSiteArgs;
 use crate::error::CliError;
 use crate::output::{escape_control, write_line};
@@ -66,6 +66,7 @@ pub fn run(
     let job = site_job(&build_args, site_dir)?;
     let report = build(&job)?;
     print_issues(out, &report.issues)?;
+    print_unmatched(out, &report.unmatched)?;
 
     let plan = publisher.plan(
         &PublishRequest {

@@ -66,6 +66,15 @@ impl Render for FilesPanel {
         let root = div().size_full().flex().flex_col();
         handle_keys(root, cx)
             .child(toolbar)
+            .children(self.site_config_error().map(|error| {
+                div()
+                    .debug_selector(|| "files-site-config-error".to_owned())
+                    .flex_none()
+                    .px(px(shell.panel_padding))
+                    .py(px(shell.gap))
+                    .text_color(theme.shell.danger)
+                    .child(error)
+            }))
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()

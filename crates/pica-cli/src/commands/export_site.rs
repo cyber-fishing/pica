@@ -67,7 +67,10 @@ pub(super) fn print_issues(out: &mut dyn Write, issues: &[SiteIssue]) -> Result<
     for issue in issues {
         let what = match issue.kind {
             SiteIssueKind::BrokenLink => "broken link",
-            SiteIssueKind::HiddenTarget => "link to an unpublished page, kept as text",
+            SiteIssueKind::HiddenTarget => "unpublished target, link kept as text or not copied",
+            SiteIssueKind::UnclearVisibility => {
+                "front matter publish/draft is unclear, page left out"
+            }
             SiteIssueKind::MissingAnchor => "missing heading",
             SiteIssueKind::SkippedResource => "resource left out",
         };
@@ -77,6 +80,24 @@ pub(super) fn print_issues(out: &mut dyn Write, issues: &[SiteIssue]) -> Result<
                 "warning: {}: {what}: {}",
                 escape_control(&issue.page),
                 escape_control(&issue.target)
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Warns about `.pica-site.toml` entries that name nothing in the workspace.
+///
+/// # Errors
+///
+/// An output failure.
+pub(super) fn print_unmatched(out: &mut dyn Write, unmatched: &[String]) -> Result<(), CliError> {
+    for entry in unmatched {
+        write_line(
+            out,
+            &format!(
+                "warning: .pica-site.toml: {} matches nothing in the workspace",
+                escape_control(entry)
             ),
         )?;
     }
@@ -106,8 +127,17 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
             write_line(out, &format!("(generated) {file}"))?;
         }
         for source in &plan.hidden {
-            write_line(out, &format!("(hidden) {}", escape_control(source)))?;
+            let unclear = if plan.unclear.contains(source) {
+                " (front matter unclear)"
+            } else {
+                ""
+            };
+            write_line(
+                out,
+                &format!("(hidden) {}{unclear}", escape_control(source)),
+            )?;
         }
+        print_unmatched(out, &plan.unmatched)?;
         if !plan.hidden.is_empty() {
             write_line(out, &format!("{} page(s) not published", plan.hidden.len()))?;
         }
@@ -115,6 +145,7 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
     }
     let report = build(&job)?;
     print_issues(out, &report.issues)?;
+    print_unmatched(out, &report.unmatched)?;
     write_line(
         out,
         &format!(

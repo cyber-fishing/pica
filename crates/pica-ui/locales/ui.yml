@@ -2237,8 +2237,11 @@ site_export:
     en: "left out (not published)"
     zh-CN: "已略过（不会发布）"
   issue_hidden_target:
-    en: "links to a page that is not published (shown as plain text)"
-    zh-CN: "指向未发布的文档（已改为普通文字）"
+    en: "refers to something that is not published (a link becomes text; the file is not copied)"
+    zh-CN: "引用了不会发布的内容（链接改为普通文字，文件不会复制）"
+  issue_unclear_visibility:
+    en: "has a publish or draft setting that is unclear or unreadable, so it is kept off the site"
+    zh-CN: "front matter 里的 publish 或 draft 不明确或无法读取，所以不会发布"
 
 # Which documents the website shows (#231).
 site_visibility:
@@ -2255,8 +2258,8 @@ site_visibility:
     en: "Not published: hidden in .pica-site.toml"
     zh-CN: "不发布：已在 .pica-site.toml 中隐藏"
   hidden_front_matter:
-    en: "Not published: its front matter sets publish: false or draft: true"
-    zh-CN: "不发布：front matter 里设置了 publish: false 或 draft: true"
+    en: "Not published: its front matter says publish: false or draft: true, or is unclear"
+    zh-CN: "不发布：front matter 里是 publish: false 或 draft: true，或者写得不明确"
   hidden_folder:
     en: "Not published: the folder %{folder} is hidden"
     zh-CN: "不发布：所在文件夹 %{folder} 已隐藏"
@@ -2293,6 +2296,15 @@ site_visibility:
   cancel:
     en: "Cancel"
     zh-CN: "取消"
+  unmatched:
+    en: "Warning: %{count} entries of .pica-site.toml match nothing in the workspace, so they hide nothing: %{entries}"
+    zh-CN: "注意：.pica-site.toml 里有 %{count} 个条目在工作区里找不到对应的文件，不会隐藏任何内容：%{entries}"
+  changed_while_building:
+    en: "What the site shows changed while it was being built. Nothing was published. Building it again so you can review the change."
+    zh-CN: "构建期间网站的发布范围变了，未发布任何内容。正在重新构建，请再确认一次。"
+  config_error:
+    en: ".pica-site.toml cannot be read, so the Files panel cannot show what is hidden: %{message}"
+    zh-CN: "无法读取 .pica-site.toml，文件树无法显示哪些内容被隐藏：%{message}"
   not_published:
     en: "%{count} documents will not be published."
     zh-CN: "有 %{count} 篇不会发布。"

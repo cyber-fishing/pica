@@ -221,3 +221,26 @@ fn an_unreachable_push_transport_stops_at_lookup_before_building_or_creating() {
         "stage did not advance past Started"
     );
 }
+
+#[test]
+fn hiding_a_page_while_the_site_builds_stops_the_push_and_creates_nothing() {
+    let (log, mut flow, builder, publisher) = logged(absent());
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    flow.plan().expect("planned");
+    *lock_or_recover(&builder.digest) = "a page was hidden after the build".to_owned();
+    assert!(matches!(flow.push(), Err(DocsError::VisibilityChanged)));
+    let entries = entries(&log);
+    assert!(!entries.contains(&"create".to_owned()), "{entries:?}");
+    assert!(!entries.contains(&"push".to_owned()), "{entries:?}");
+    assert!(lock_or_recover(&publisher.pushed_with_auth).is_empty());
+}
+
+#[test]
+fn an_unchanged_list_lets_the_push_go_ahead() {
+    let (_log, mut flow, _builder, _publisher) = logged(present());
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    flow.plan().expect("planned");
+    flow.push().expect("pushed");
+}

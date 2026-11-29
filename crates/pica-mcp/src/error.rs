@@ -171,6 +171,7 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::Search(_)
             | WorkspaceError::InvalidLintConfig { .. }
             | WorkspaceError::InvalidSiteConfig { .. }
+            | WorkspaceError::SiteConfigChanged { .. }
             | WorkspaceError::IncompleteRenamePlan { .. } => ErrorCode::InvalidArgument,
         };
         Self::new(code, error.to_string())

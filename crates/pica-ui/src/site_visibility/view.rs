@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px, uniform_list,
 };
-use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspaceSession};
+use pica_workspace::{SiteConfigSnapshot, WorkspaceConfig, WorkspaceError, WorkspaceSession};
 
 use super::model::{Check, Lock, ManageTree};
 use crate::components::{self, Button, Checkbox, ToastKind};
@@ -39,7 +39,7 @@ pub(crate) fn open(
     if components::has_dialog(window, cx) {
         return;
     }
-    let (session, tree) = match load(root, config) {
+    let (session, snapshot, tree) = match load(root, config) {
         Ok(loaded) => loaded,
         Err(error) => {
             let message = i18n::text(
@@ -54,6 +54,7 @@ pub(crate) fn open(
     let on_saved: AfterSave = Rc::new(on_saved);
     let view = cx.new(|_| ManageView {
         session,
+        snapshot,
         tree,
         error: None,
         on_saved,
@@ -72,9 +73,9 @@ pub(crate) fn open(
 fn load(
     root: &Path,
     config: WorkspaceConfig,
-) -> Result<(WorkspaceSession, ManageTree), WorkspaceError> {
+) -> Result<(WorkspaceSession, SiteConfigSnapshot, ManageTree), WorkspaceError> {
     let session = WorkspaceSession::open(root, config)?;
-    let visibility = session.site_visibility()?;
+    let snapshot = session.site_config()?;
     let paths = session.markdown_files()?;
     let front: HashSet<String> = paths
         .iter()
@@ -82,11 +83,15 @@ fn load(
         .map(|path| path.as_str().to_owned())
         .collect();
     let files: Vec<String> = paths.iter().map(|path| path.as_str().to_owned()).collect();
-    Ok((session, ManageTree::new(&files, visibility, front)))
+    let tree = ManageTree::new(&files, snapshot.visibility.clone(), front);
+    Ok((session, snapshot, tree))
 }
 
 struct ManageView {
     session: WorkspaceSession,
+    /// The list as it was when the dialog opened: saving refuses to overwrite a
+    /// file that changed since.
+    snapshot: SiteConfigSnapshot,
     tree: ManageTree,
     error: Option<SharedString>,
     on_saved: AfterSave,
@@ -99,7 +104,10 @@ impl ManageView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.session.write_site_visibility(self.tree.visibility()) {
+        match self
+            .session
+            .save_site_visibility(&self.snapshot, self.tree.visibility())
+        {
             Ok(()) => {
                 components::close_dialog(window, cx);
                 let after = Rc::clone(&self.on_saved);
@@ -233,7 +241,8 @@ mod tests {
         )
         .expect("list");
         std::fs::write(dir.path().join("top.md"), "# top\n").expect("top");
-        let (session, mut tree) = load(dir.path(), WorkspaceConfig::default()).expect("load");
+        let (session, snapshot, mut tree) =
+            load(dir.path(), WorkspaceConfig::default()).expect("load");
         assert_eq!(tree.hidden_count(), 2);
         let folder = tree
             .rows()
@@ -247,10 +256,20 @@ mod tests {
         );
         tree.toggle(folder);
         session
-            .write_site_visibility(tree.visibility())
+            .save_site_visibility(&snapshot, tree.visibility())
             .expect("write");
         let text = std::fs::read_to_string(dir.path().join(".pica-site.toml")).expect("file");
-        assert_eq!(text, "hidden = [\n  \"top.md\",\n  \"笔记 本/\",\n]\n");
+        let saved = pica_workspace::SiteVisibility::parse(&text).expect("valid");
+        assert_eq!(saved.entries().collect::<Vec<_>>(), ["top.md", "笔记 本/"]);
+        std::fs::write(
+            dir.path().join(".pica-site.toml"),
+            "hidden = [\"other.md\"]\n",
+        )
+        .expect("changed elsewhere");
+        assert!(matches!(
+            session.save_site_visibility(&snapshot, tree.visibility()),
+            Err(WorkspaceError::SiteConfigChanged { .. })
+        ));
     }
 
     #[test]

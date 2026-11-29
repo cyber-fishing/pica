@@ -77,6 +77,17 @@ impl SiteRequest {
         work(&job, self.environment.as_ref(), runtime)
     }
 
+    /// The fingerprint of what decides which pages the site leaves out, for
+    /// the GitHub docs publish to compare before it pushes.
+    pub(crate) fn visibility_digest(&self) -> Result<String, ExportError> {
+        let session =
+            WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
+                context: "opening the workspace".to_owned(),
+                source: std::io::Error::other(error),
+            })?;
+        pica_export::visibility_digest(&session)
+    }
+
     fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
         self.with_job(|job, environment, runtime| job.preview(environment, runtime, cancel))
     }
@@ -282,6 +293,7 @@ fn preview_message(output: &Path, preview: &SitePreview) -> SharedString {
     .to_string();
     message.push('\n');
     message.push_str(&hidden_line(preview.hidden.len()));
+    message.push_str(&unmatched_lines(&preview.unmatched));
     if preview.replaces_previous {
         message.push('\n');
         message.push_str(&i18n::tr("site_export.preview_replaces"));
@@ -312,6 +324,23 @@ fn preview_message(output: &Path, preview: &SitePreview) -> SharedString {
     message.into()
 }
 
+/// A warning line for `.pica-site.toml` entries that name nothing, or nothing
+/// when all of them do. Shared with the GitHub docs publish.
+pub(crate) fn unmatched_lines(unmatched: &[String]) -> String {
+    if unmatched.is_empty() {
+        return String::new();
+    }
+    let text = i18n::text(
+        "site_visibility.unmatched",
+        &args(&[
+            ("count", unmatched.len().to_string()),
+            ("entries", unmatched.join(", ")),
+        ]),
+        "Some entries of .pica-site.toml match nothing.",
+    );
+    format!("\n{text}")
+}
+
 /// "N documents will not be published." Shared with the GitHub docs publish.
 pub(crate) fn hidden_line(count: usize) -> String {
     i18n::text(
@@ -329,6 +358,7 @@ pub(crate) fn issue_line(issue: &SiteIssue) -> String {
         SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
         SiteIssueKind::SkippedResource => "site_export.issue_skipped",
         SiteIssueKind::HiddenTarget => "site_export.issue_hidden_target",
+        SiteIssueKind::UnclearVisibility => "site_export.issue_unclear_visibility",
     };
     format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
 }
@@ -394,6 +424,7 @@ mod tests {
             files: Vec::new(),
             pages: 3,
             hidden: 0,
+            unmatched: Vec::new(),
             assets: 1,
             bytes: 10,
             issues,
@@ -440,6 +471,7 @@ mod tests {
         let preview = SitePreview {
             pages: 7,
             hidden: vec!["私人/秘密 🙂.md".to_owned(); 2],
+            unmatched: vec!["拼错 🙂.md".to_owned()],
             assets: 3,
             issues: (0..7).map(issue).collect(),
             replaces_previous: true,
@@ -462,6 +494,10 @@ mod tests {
             text.lines()
                 .any(|line| line.contains('2') && !line.contains('/')),
             "{text}"
+        );
+        assert!(
+            text.contains("拼错 🙂.md"),
+            "unmatched entries are listed: {text}"
         );
         let clean = SitePreview {
             issues: Vec::new(),

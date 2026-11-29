@@ -57,9 +57,10 @@ pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,
     WorkspaceSession,
 };
-pub use site_config::SITE_CONFIG_FILE;
+pub use site_config::{SITE_CONFIG_FILE, SiteConfigSnapshot};
 pub use site_visibility::{
-    HiddenBy, SiteConfigError, SiteVisibility, front_matter_hides, page_hidden_by_front_matter,
+    HiddenBy, PageVisibility, SiteConfigError, SiteVisibility, front_matter_visibility,
+    page_front_matter_visibility, page_hidden_by_front_matter,
 };
 pub use snapshot::WorkspaceSnapshot;
 pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};

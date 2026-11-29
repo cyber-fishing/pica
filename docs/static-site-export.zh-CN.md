@@ -48,26 +48,37 @@
 
 站点只是静态页面，所以"哪些文档出现在网站上"由工作区里的文件决定，在 Pica 里设置，对 `pica export-site`、`pica publish-site`、"导出为网站…"和"发布 GitHub 文档站"同样生效。以下两种方式，任一种标记了隐藏，就不发布：
 
-- **单篇**：front matter 写 `publish: false`，或 `draft: true`（都按布尔值；字符串 `"false"` 不算）。读取的是 `pica-editor` 对同一份 CST 的 front matter 元数据（`pica_workspace::page_hidden_by_front_matter`），没有另写解析器；front matter 缺失或格式有误时按"不隐藏"处理。
+- **单篇**：front matter 写 `publish: false`，或 `draft: true`。读取的是 `pica-editor` 对同一份 CST 的 front matter 元数据，没有另写解析器。判定**宁可不发布**：
+  - 键名不分大小写（`Publish`、`DRAFT`）；值接受布尔，以及字符串 `true/false/yes/no/on/off`（不分大小写）。
+  - `publish` 或 `draft` 取了其他值（`maybe`、`0`、空值…），或 front matter 存在却读不出来（YAML/TOML 有错、不是映射、没有闭合），页面一律不发布，并在预览和 CLI 里报告为 `UnclearVisibility`（front matter 里的 publish 或 draft 不明确或无法读取）。它不是断链，`--strict` 不把它算作失败。
+  - 只有完全没有 front matter 的页面，或没有这两个键的页面，才按发布处理。
 - **集中管理**：工作区根目录的 `.pica-site.toml`：
 
   ```toml
   hidden = ["笔记/草稿 🙂.md", "私人 文件夹/"]
   ```
 
-  路径是工作区相对路径，`/` 分隔，大小写敏感；以 `/` 结尾表示整个文件夹。除 `hidden` 之外的键、不是字符串列表的 `hidden`、空路径、绝对路径、含 `..`、`.`、空段、反斜杠或控制字符的条目都算格式不认识。**文件损坏或格式不认识时，导出和发布都拒绝（`ExportError::SiteConfig`，CLI 退出码非 0，桌面端弹出原因），不会悄悄当作"全部可见"。** 文件属于 `.pica-*` 约定，本身不会被导出。
+  路径是工作区相对路径，`/` 分隔；以 `/` 结尾表示整个文件夹，**不写 `/` 的条目如果恰好是文件夹名，同样隐藏整个文件夹**（任何一级上层目录命中条目，其下全部隐藏）。匹配时路径先规范化为 Unicode NFC（NFD 文件名也能被 NFC 条目命中），在 macOS 和 Windows 上还忽略大小写；其他系统区分大小写。除 `hidden` 之外的键、不是字符串列表的 `hidden`、空路径、绝对路径、含 `..`、`.`、空段、反斜杠或控制字符的条目都算格式不认识。**文件损坏或格式不认识时，导出和发布都拒绝（`ExportError::SiteConfig`，CLI 退出码非 0，桌面端弹出原因），不会悄悄当作全部可见。** 文件属于 `.pica-*` 约定，本身不会被导出。**没有匹配到任何文件的条目**（拼写错误、文档已被改名或删除）不会隐藏任何东西，导出预览、发布预览和 CLI 都会逐条警告。
 
 实现分工：
 
 - `pica-workspace::SiteVisibility`（`site_visibility.rs`）是 GPUI-free 的模型：解析、`is_hidden`、`hidden_by`、改动与确定性序列化（条目排序后写出，同一集合总是同样的字节）。`WorkspaceSession::{site_visibility, write_site_visibility, set_site_hidden}`（`site_config.rs`）读写文件，写入走与保存相同的原子替换（同目录临时文件 + `fsync` + 重命名）和沙箱检查；损坏的文件不会被覆盖。
-- `SiteJob.visibility` 加上每页的 front matter 决定隐藏页集合，**先于 `PageMap`** 过滤：隐藏页不生成 HTML，不出现在侧边栏、卡片、`sitemap.xml`、`site.json`；只含隐藏页的文件夹不生成文件夹页；隐藏页独有的图片和附件没人引用，所以不会被复制。`SitePlan.hidden`、`SitePreview.hidden`、`SiteReport.hidden` 给出隐藏页（预览与 CLI `--dry-run` 据此显示“N 篇不会发布”）。
+- `SiteJob.visibility` 加上每页的 front matter 决定隐藏页集合，**先于 `PageMap`** 过滤：隐藏页不生成 HTML，不出现在侧边栏、卡片、`sitemap.xml`、`site.json`；只含隐藏页的文件夹不生成文件夹页；隐藏页独有的图片和附件没人引用，所以不会被复制。可见页指向被隐藏文件夹或被隐藏文件（如 `a.pdf`、图片）的链接、图片和原始 HTML `src`，同样不复制：判断依据是真实文件在工作区里的位置（`Materializer` 的拒绝规则），拼写方式绕不过去；链接变文字，图片变成它的描述文字，并报告 `HiddenTarget`。`SitePlan.hidden`、`SitePreview.hidden`、`SiteReport.hidden` 给出隐藏页（预览与 CLI `--dry-run` 据此显示“N 篇不会发布”）。
 - 其他页面里指向隐藏页的链接，在 AST 上换成链接文字本身（去掉 `Link` 节点），并报告 `SiteIssueKind::HiddenTarget`（"指向未发布的文档"）；它不是断链，`--strict` 不把它算作失败。
 - 重新发布时，之前发布过、现在被隐藏的页面不在新站点里，`pica-git` 的发布计划自然把它们列入"删除"；GitHub 文档站的确认框在有删除时把"将从已发布的网站中删除 N 个文件"放在最前面，并把确认按钮改为危险样式，默认焦点在取消上。
+
+重命名或移动：`WorkspaceSession::rename`（文件树拖放、重命名、MCP 都经过它）会同步改写 `.pica-site.toml` 里相应的条目（精确路径和文件夹前缀），改写走同一套原子写入：先把新路径写进列表（旧条目暂留），文件才移动，移动后再清掉旧条目；写不进去时整个移动被拒绝并报错，文档不会因此变成公开。把文档从被隐藏的文件夹移到别处，会为它的新路径单独加一条。损坏的配置不阻止移动（导出本来就会拒绝）。
+
+写入 `.pica-site.toml` 用 `toml_edit` 只改 `hidden` 数组，保留用户写的注释和其余格式；写入前核对磁盘上的文本仍是读取时的文本，否则放弃写入，重新读取后重试一次，再冲突就报错（管理对话框保存时遇到冲突直接报错，要求重新打开）。
+
+发布 GitHub 文档站时，构建开始前记录一份指纹（列表条目加每个页面的 front matter 判定），推送前重新计算，不一致就放弃推送（什么都不创建、不推送），提示构建期间网站的发布范围变了，并自动重新构建、重新计划，让用户再确认一次。
+
+注意：已经发布过的页面被隐藏后，新提交会把它们从分支上删除，但它们仍留在该分支的 git 历史里，任何人都能从历史里读到；真正泄露过的内容需要另外清理历史（例如 `--replace-history` 强推，或重建仓库）。
 
 桌面端：
 
 - 文件树右键菜单对 Markdown 文档和文件夹提供"在网站中隐藏"/"在网站中显示"，按当前状态二选一，只改 `.pica-site.toml`，不改文档、不进撤销栈。front matter 隐藏的文档，或所在文件夹已隐藏的条目，也显示这一项，点击只弹出原因（`.pica-site.toml` 改不了它们）。
-- 被隐藏的文档和文件夹在文件树里淡色，并带一个眼睛划线图标；悬停说明是 front matter、`.pica-site.toml` 还是上层文件夹造成的。打开着的文档按编辑器里的当前文本判断 front matter，其余按磁盘文件开头 16 KiB 判断。
+- 被隐藏的文档和文件夹在文件树里淡色，并带一个眼睛划线图标（`.pica-site.toml` 读不出来时，文件树顶部改为显示错误，而不是当作全部发布）；悬停说明是 front matter、`.pica-site.toml` 还是上层文件夹造成的。打开着的文档按编辑器里的当前文本判断 front matter，其余按磁盘文件开头 16 KiB 判断。
 - 命令面板有"在网站中隐藏/显示当前文档"（`site.toggle_visibility`，作用于当前标签页的 Markdown 文档，经 `ActionRegistry` 注册）。
 - “导出为网站…”和“发布 GitHub 文档站”的预览写出"有 N 篇不会发布"，确认框多一个"管理…"按钮：打开带勾选框的文件树（勾选 = 发布；文件夹为全选、全不选或半选；front matter 隐藏的文档和被隐藏文件夹里的条目置灰并说明原因），保存后写回 `.pica-site.toml` 并重新预览（GitHub 文档站则重新构建并重新计划）。
 

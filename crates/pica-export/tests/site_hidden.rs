@@ -7,7 +7,8 @@
 mod site_support;
 
 use pica_export::{
-    CancelToken, ExportError, SiteIssue, SiteIssueKind, SiteJob, collect_visibility,
+    CancelToken, ExportError, SiteIssue, SiteIssueKind, SiteJob, SiteReport, collect_visibility,
+    visibility_digest,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use site_support::{Fake, article_urls, job, run, runtime, urls, workspace};
@@ -204,4 +205,200 @@ fn strict_mode_does_not_count_a_link_to_an_unpublished_page_as_broken() {
     let report = run(&strict).unwrap();
     assert_eq!(report.issues.len(), 1);
     assert_eq!(report.issues[0].kind, SiteIssueKind::HiddenTarget);
+}
+
+fn resource_notes(config: &str) -> tempfile::TempDir {
+    workspace(&[
+        (
+            "入口.md",
+            concat!(
+                "# 入口\n\n[文件](<私人 文件夹/表 🙂.pdf>) ![图](<私人 文件夹/图.png>) ",
+                "[根文件](a.pdf) <img src=\"私人 文件夹/图.png\">\n"
+            )
+            .as_bytes(),
+        ),
+        ("私人 文件夹/表 🙂.pdf", b"%PDF-1.4 secret"),
+        ("私人 文件夹/图.png", PNG),
+        ("a.pdf", b"%PDF-1.4 ROOTSECRET"),
+        (".pica-site.toml", config.as_bytes()),
+    ])
+}
+
+fn assets_of(notes: &tempfile::TempDir) -> (SiteReport, Vec<String>) {
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let report = run(&hidden_job(notes, &site)).unwrap();
+    let assets = report
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("assets/"))
+        .map(|file| file.path.clone())
+        .collect();
+    (report, assets)
+}
+
+#[test]
+fn files_and_images_under_a_hidden_folder_are_never_copied() {
+    for config in [
+        "hidden = [\"私人 文件夹/\"]\n",
+        "hidden = [\"私人 文件夹\"]\n",
+    ] {
+        let notes = resource_notes(config);
+        let (report, assets) = assets_of(&notes);
+        assert_eq!(
+            assets.len(),
+            3,
+            "{config}: theme, site css and a.pdf only: {assets:?}"
+        );
+        let hidden_targets: Vec<&str> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.kind == SiteIssueKind::HiddenTarget)
+            .map(|issue| issue.target.as_str())
+            .collect();
+        assert_eq!(
+            hidden_targets,
+            [
+                "私人 文件夹/表 🙂.pdf",
+                "私人 文件夹/图.png",
+                "私人 文件夹/图.png"
+            ],
+            "{config}: {:?}",
+            report.issues
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|issue| issue.kind != SiteIssueKind::BrokenLink),
+            "{:?}",
+            report.issues
+        );
+    }
+}
+
+#[test]
+fn a_hidden_file_is_not_copied_even_though_the_tree_lists_it() {
+    let notes = resource_notes("hidden = [\"a.pdf\"]\n");
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let report = run(&hidden_job(&notes, &site)).unwrap();
+    for file in report
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("assets/"))
+    {
+        let bytes = std::fs::read(site.join(&file.path)).unwrap();
+        assert!(
+            !bytes.windows(4).any(|w| w == b"ROOT"),
+            "a.pdf was copied as {}",
+            file.path
+        );
+    }
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.kind == SiteIssueKind::HiddenTarget && issue.target == "a.pdf")
+    );
+}
+
+#[test]
+fn entries_that_match_nothing_are_listed_in_the_plan_preview_and_report() {
+    let notes = workspace(&[
+        ("a.md", b"# A\n"),
+        ("私人/b.md", b"# B\n"),
+        (
+            ".pica-site.toml",
+            "hidden = [\"a.md\", \"typo 🙂.md\", \"私人/\", \"私人/gone.md\"]\n".as_bytes(),
+        ),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let job = hidden_job(&notes, &out.path().join("site"));
+    let expected = ["typo 🙂.md", "私人/gone.md"].map(str::to_owned).to_vec();
+    assert_eq!(job.plan().unwrap().unmatched, expected);
+    let preview = job
+        .preview(&Fake::default(), &runtime(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(preview.unmatched, expected);
+    assert_eq!(run(&job).unwrap().unmatched, expected);
+}
+
+#[test]
+fn an_nfc_entry_hides_a_page_whose_file_name_is_nfd() {
+    let nfd = "e\u{301}cole 🙂.md";
+    let nfc = "\u{e9}cole 🙂.md";
+    let notes = workspace(&[
+        (nfd, b"# secret\n"),
+        ("b.md", b"# B\n"),
+        (
+            ".pica-site.toml",
+            format!("hidden = [{nfc:?}]\n").as_bytes(),
+        ),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let job = hidden_job(&notes, &out.path().join("site"));
+    let plan = job.plan().unwrap();
+    assert_eq!(plan.pages.len(), 1);
+    assert_eq!(plan.hidden.len(), 1);
+    assert!(plan.unmatched.is_empty(), "{:?}", plan.unmatched);
+}
+
+#[test]
+fn unclear_front_matter_hides_the_page_and_is_reported() {
+    let notes = workspace(&[
+        ("好.md", b"# ok\n"),
+        ("不清.md", b"---\npublish: maybe\n---\n# x\n"),
+        ("坏.md", b"---\ndraft: [\n---\n# y\n"),
+        ("大写.md", b"---\nPublish: No\n---\n# z\n"),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let mut job = hidden_job(&notes, &out.path().join("site"));
+    job.strict = true;
+    let plan = job.plan().unwrap();
+    assert_eq!(plan.pages.len(), 1);
+    assert_eq!(plan.hidden.len(), 3);
+    assert_eq!(
+        plan.unclear,
+        ["不清.md", "坏.md"].map(str::to_owned).to_vec()
+    );
+    let report = run(&job).unwrap();
+    let unclear: Vec<&str> = report
+        .issues
+        .iter()
+        .filter(|issue| issue.kind == SiteIssueKind::UnclearVisibility)
+        .map(|issue| issue.page.as_str())
+        .collect();
+    assert_eq!(unclear, ["不清.md", "坏.md"]);
+    assert_eq!(report.hidden, 3);
+    let preview = job
+        .preview(&Fake::default(), &runtime(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(
+        preview
+            .issues
+            .iter()
+            .filter(|issue| issue.kind == SiteIssueKind::UnclearVisibility)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_digest_changes_when_the_list_or_a_front_matter_flag_changes() {
+    let notes = workspace(&[("a.md", b"# A\n"), ("b.md", b"# B\n")]);
+    let session = WorkspaceSession::open(notes.path(), WorkspaceConfig::default()).unwrap();
+    let first = visibility_digest(&session).unwrap();
+    assert_eq!(first, visibility_digest(&session).unwrap());
+    std::fs::write(
+        notes.path().join(".pica-site.toml"),
+        "hidden = [\"a.md\"]\n",
+    )
+    .unwrap();
+    let listed = visibility_digest(&session).unwrap();
+    assert_ne!(first, listed);
+    std::fs::write(notes.path().join("b.md"), "---\ndraft: true\n---\n# B\n").unwrap();
+    assert_ne!(listed, visibility_digest(&session).unwrap());
+    std::fs::write(notes.path().join(".pica-site.toml"), "hidden = [").unwrap();
+    assert!(visibility_digest(&session).is_err());
 }
