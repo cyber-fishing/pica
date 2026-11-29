@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，Frontmatter Metadata Island（PR 待创建），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
+- **核对基线**：2026-11-29，PR #234（feat/frontmatter-metadata-island），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
