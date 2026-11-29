@@ -588,6 +588,7 @@ fn a_static_site_through_real_pandoc() {
 
     let page = |path: &str, text: &str| SitePage::from_bytes(path, text.as_bytes()).unwrap();
     let notes = tempfile::tempdir().unwrap();
+    std::fs::create_dir(notes.path().join("子")).unwrap();
     let out = tempfile::tempdir().unwrap();
     let site = out.path().join("site");
     let environment = environment();
@@ -597,7 +598,7 @@ fn a_static_site_through_real_pandoc() {
         pages: vec![
             page(
                 "首页.md",
-                "# 首页\r\n\r\n[去](子/页 面.md#小节) 和 [断](nope.md)\r\n",
+                "# 首页\r\n\r\n[去](<子/页 面.md#小节>) 和 [断](nope.md)\r\n",
             ),
             page("子/页 面.md", "# 页\n\n## 小节\n\n[回](../首页.md)\n"),
         ],

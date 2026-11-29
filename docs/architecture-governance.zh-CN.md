@@ -64,6 +64,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一阻塞 HTTP 客户端依赖 | 已闭环 | `pica-release` 与 `pica-github` 共用 workspace 的 `ureq` 3 rustls 配置；保留各自的代理、超时、响应上限和错误映射 |
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
+| 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试通过。静态站点夹具补齐嵌套目录，并用合法的 Markdown 表示含空格的链接 |
 | 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
@@ -98,3 +99,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 发布检查和 GitHub 账号客户端统一使用 workspace 的 `ureq` 3 rustls 依赖，删除 `ureq` 2 及其重复 TLS 依赖，并保留两个调用方各自的网络契约测试。
 - 栅格解码和导入文件名过滤使用同一格式目录。迁移导入与预览调用方后删除旧解码器，保留 `pica_workspace::MAX_ASSET_DIMENSION` 的原有入口。
 - Markdown 解析器的依赖门禁从 UI 整棵传递图例外收窄为组件库内部两条已知边，并用真实图、直接边和传递边注入测试验证拒绝路径。
+- 真正运行随包的 Pandoc 与 Typst，补齐静态站点夹具的文件目录和链接语法后，站点、便携目录和 PDF 等 9 项测试通过。
