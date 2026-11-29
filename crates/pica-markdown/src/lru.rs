@@ -142,7 +142,11 @@ mod tests {
         assert!(cache.bytes() <= cache.byte_budget);
         assert_eq!(
             cache.bytes(),
-            cache.entries.values().map(|node| node.weight).sum()
+            cache
+                .entries
+                .values()
+                .map(|node| node.weight)
+                .sum::<usize>()
         );
         assert_eq!(cache.head.is_none(), cache.tail.is_none());
 

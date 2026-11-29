@@ -11,7 +11,10 @@ repository.workspace = true
 bitflags.workspace = true
 pica-buffer.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 unicode-properties.workspace = true
+yaml-rust2.workspace = true
 
 [lints]
 workspace = true
@@ -20,7 +23,6 @@ workspace = true
 criterion.workspace = true
 html5ever.workspace = true
 proptest.workspace = true
-serde_json.workspace = true
 
 [[bench]]
 name = "markdown"

@@ -62,6 +62,24 @@ fn crlf_frontmatter_parses() {
 }
 
 #[test]
+fn yaml_metadata_keeps_scalar_key_spelling_and_omits_complex_keys() {
+    let doc = convert("---\ntrue: bool\n3.50: real\n7: integer\n[a, b]: complex\n---\n");
+    assert_eq!(
+        doc["meta"],
+        json!({"true": ms("bool"), "3.50": ms("real"), "7": ms("integer")})
+    );
+}
+
+#[test]
+fn toml_metadata_formats_dates_and_floats_as_strings() {
+    let doc = convert("+++\npublished = 2026-11-30\nratio = 1.50\n+++\n");
+    assert_eq!(
+        doc["meta"],
+        json!({"published": ms("2026-11-30"), "ratio": ms("1.5")})
+    );
+}
+
+#[test]
 fn title_accessor_reads_plain_string_titles() {
     let md = "---\ntitle: Hello\n---\n";
     let tree = SyntaxTree::parse(md, DialectFlags::pica());

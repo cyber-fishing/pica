@@ -6,14 +6,12 @@
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Transaction};
 use pica_markdown::SyntaxKind;
 use pica_markdown::cst::{child_of_kind, text_without_prefixes};
+use pica_markdown::frontmatter::{Frontmatter, FrontmatterFormat, MAX_METADATA_DEPTH};
 use pica_markdown::{RedNode, SyntaxTree};
 use serde_json::{Map, Value};
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
 use yaml_rust2::scanner::{Marker, TScalarStyle};
 use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
-
-/// The nesting limit shared with metadata indexing and export.
-const MAX_DEPTH: usize = 64;
 
 /// Why frontmatter could not be rewritten safely.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -232,20 +230,7 @@ pub fn frontmatter_metadata(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
 ) -> Option<Map<String, Value>> {
-    let block = frontmatter_block(tree)?;
-    child_of_kind(&block, SyntaxKind::CloseFence)?;
-    let body = frontmatter_body(source, &block);
-    if is_toml(source, &block) {
-        let table: toml::Table = body.parse().ok()?;
-        Some(toml_map(&table, 0))
-    } else {
-        let documents = YamlLoader::load_from_str(&body).ok()?;
-        match documents.first() {
-            None | Some(Yaml::Null) => Some(Map::new()),
-            Some(Yaml::Hash(hash)) => Some(yaml_map(hash, 0)),
-            Some(_) => None,
-        }
-    }
+    Frontmatter::read(source, &frontmatter_block(tree)?)?.metadata()
 }
 
 /// Builds one whole-block replacement (or an insertion at byte zero) that
@@ -285,16 +270,16 @@ pub fn frontmatter_rewrite(
         "\n"
     };
     if let Some(block) = existing {
-        if child_of_kind(&block, SyntaxKind::CloseFence).is_none() {
-            return Err(FrontmatterError::InvalidExisting);
-        }
-        let toml = is_toml(source, &block);
-        let body = if toml {
-            rewrite_toml(&frontmatter_body(source, &block), patch, remove_keys)?
-        } else {
-            rewrite_yaml(&frontmatter_body(source, &block), patch, remove_keys)?
+        let frontmatter =
+            Frontmatter::read(source, &block).ok_or(FrontmatterError::InvalidExisting)?;
+        let (fence, body) = match frontmatter.format {
+            FrontmatterFormat::Toml => {
+                ("+++", rewrite_toml(&frontmatter.body, patch, remove_keys)?)
+            }
+            FrontmatterFormat::Yaml => {
+                ("---", rewrite_yaml(&frontmatter.body, patch, remove_keys)?)
+            }
         };
-        let fence = if toml { "+++" } else { "---" };
         let replacement = format!(
             "{fence}{newline}{}{fence}{newline}",
             with_newline(&body, newline)
@@ -338,10 +323,10 @@ pub fn frontmatter_set_draft(
         return Ok(frontmatter_rewrite(tree, source, &patch, &[])?
             .map(|edit| Transaction::new(vec![edit])));
     };
-    if child_of_kind(&block, SyntaxKind::CloseFence).is_none() {
-        return Err(FrontmatterError::InvalidExisting);
-    }
-    let metadata = frontmatter_metadata(tree, source).ok_or(FrontmatterError::InvalidExisting)?;
+    let frontmatter = Frontmatter::read(source, &block).ok_or(FrontmatterError::InvalidExisting)?;
+    let metadata = frontmatter
+        .metadata()
+        .ok_or(FrontmatterError::InvalidExisting)?;
     if frontmatter_draft(&metadata) == FrontmatterDraft::Unknown {
         return Err(FrontmatterError::InvalidDraft);
     }
@@ -355,8 +340,8 @@ pub fn frontmatter_set_draft(
             .filter(|(key, _)| key.eq_ignore_ascii_case("draft"))
             .all(|(_, value)| boolean_flag(value) == Some(draft));
     let body_node = child_of_kind(&block, SyntaxKind::FrontmatterBody);
-    let body = frontmatter_body(source, &block);
-    if is_toml(source, &block) {
+    let body = frontmatter.body;
+    if frontmatter.format == FrontmatterFormat::Toml {
         let mut document = body
             .parse::<toml_edit::DocumentMut>()
             .map_err(|_| FrontmatterError::InvalidExisting)?;
@@ -589,17 +574,6 @@ fn frontmatter_block(tree: &SyntaxTree) -> Option<RedNode> {
         .find(|node| node.kind() == SyntaxKind::Frontmatter)
 }
 
-fn frontmatter_body(source: &(impl TextSource + ?Sized), block: &RedNode) -> String {
-    child_of_kind(block, SyntaxKind::FrontmatterBody)
-        .map(|body| text_without_prefixes(source, &body))
-        .unwrap_or_default()
-}
-
-fn is_toml(source: &(impl TextSource + ?Sized), block: &RedNode) -> bool {
-    child_of_kind(block, SyntaxKind::OpenFence)
-        .is_some_and(|fence| text_without_prefixes(source, &fence).starts_with('+'))
-}
-
 fn rewrite_yaml(
     body: &str,
     patch: &Map<String, Value>,
@@ -640,11 +614,7 @@ fn merge_yaml(
 }
 
 fn patch_to_yaml(patch: &Map<String, Value>, depth: usize) -> Result<Yaml, FrontmatterError> {
-    if depth > MAX_DEPTH {
-        return Err(FrontmatterError::InvalidPatch(
-            "metadata nesting exceeds 64 levels".to_owned(),
-        ));
-    }
+    check_patch_depth(depth)?;
     Ok(Yaml::Hash(
         patch
             .iter()
@@ -654,11 +624,7 @@ fn patch_to_yaml(patch: &Map<String, Value>, depth: usize) -> Result<Yaml, Front
 }
 
 fn json_to_yaml(value: &Value, depth: usize) -> Result<Yaml, FrontmatterError> {
-    if depth > MAX_DEPTH {
-        return Err(FrontmatterError::InvalidPatch(
-            "metadata nesting exceeds 64 levels".to_owned(),
-        ));
-    }
+    check_patch_depth(depth)?;
     Ok(match value {
         Value::Null => Yaml::Null,
         Value::Bool(value) => Yaml::Boolean(*value),
@@ -716,11 +682,7 @@ fn merge_toml(
     patch: &Map<String, Value>,
     depth: usize,
 ) -> Result<(), FrontmatterError> {
-    if depth > MAX_DEPTH {
-        return Err(FrontmatterError::InvalidPatch(
-            "metadata nesting exceeds 64 levels".to_owned(),
-        ));
-    }
+    check_patch_depth(depth)?;
     for (key, value) in patch {
         if let (Some(toml::Value::Table(existing)), Value::Object(incoming)) =
             (target.get_mut(key), value)
@@ -736,11 +698,7 @@ fn merge_toml(
 }
 
 fn validate_patch(patch: &Map<String, Value>, depth: usize) -> Result<(), FrontmatterError> {
-    if depth > MAX_DEPTH {
-        return Err(FrontmatterError::InvalidPatch(
-            "metadata nesting exceeds 64 levels".to_owned(),
-        ));
-    }
+    check_patch_depth(depth)?;
     for (key, value) in patch {
         if key.is_empty() {
             return Err(FrontmatterError::InvalidPatch(
@@ -753,11 +711,7 @@ fn validate_patch(patch: &Map<String, Value>, depth: usize) -> Result<(), Frontm
 }
 
 fn validate_value(value: &Value, depth: usize) -> Result<(), FrontmatterError> {
-    if depth > MAX_DEPTH {
-        return Err(FrontmatterError::InvalidPatch(
-            "metadata nesting exceeds 64 levels".to_owned(),
-        ));
-    }
+    check_patch_depth(depth)?;
     match value {
         Value::Object(map) => validate_patch(map, depth + 1),
         Value::Array(items) => {
@@ -770,6 +724,15 @@ fn validate_value(value: &Value, depth: usize) -> Result<(), FrontmatterError> {
     }
 }
 
+fn check_patch_depth(depth: usize) -> Result<(), FrontmatterError> {
+    if depth > MAX_METADATA_DEPTH {
+        return Err(FrontmatterError::InvalidPatch(format!(
+            "metadata nesting exceeds {MAX_METADATA_DEPTH} levels"
+        )));
+    }
+    Ok(())
+}
+
 fn with_newline(body: &str, newline: &str) -> String {
     let normalized = body.replace("\r\n", "\n");
     let terminated = normalized.strip_suffix('\n').unwrap_or(&normalized);
@@ -777,66 +740,5 @@ fn with_newline(body: &str, newline: &str) -> String {
         format!("{terminated}\n")
     } else {
         format!("{}\r\n", terminated.replace('\n', newline))
-    }
-}
-
-fn yaml_map(hash: &yaml_rust2::yaml::Hash, depth: usize) -> Map<String, Value> {
-    hash.iter()
-        .filter_map(|(key, value)| Some((yaml_key(key)?, yaml_value(value, depth + 1))))
-        .collect()
-}
-
-fn yaml_key(key: &Yaml) -> Option<String> {
-    match key {
-        Yaml::String(text) | Yaml::Real(text) => Some(text.clone()),
-        Yaml::Integer(number) => Some(number.to_string()),
-        Yaml::Boolean(flag) => Some(flag.to_string()),
-        _ => None,
-    }
-}
-
-fn yaml_value(value: &Yaml, depth: usize) -> Value {
-    if depth > MAX_DEPTH {
-        return Value::String(String::new());
-    }
-    match value {
-        Yaml::String(text) | Yaml::Real(text) => Value::String(text.clone()),
-        Yaml::Integer(number) => Value::String(number.to_string()),
-        Yaml::Boolean(flag) => Value::Bool(*flag),
-        Yaml::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| yaml_value(item, depth + 1))
-                .collect(),
-        ),
-        Yaml::Hash(hash) => Value::Object(yaml_map(hash, depth)),
-        Yaml::Null | Yaml::Alias(_) | Yaml::BadValue => Value::String(String::new()),
-    }
-}
-
-fn toml_map(table: &toml::Table, depth: usize) -> Map<String, Value> {
-    table
-        .iter()
-        .map(|(key, value)| (key.clone(), toml_value(value, depth + 1)))
-        .collect()
-}
-
-fn toml_value(value: &toml::Value, depth: usize) -> Value {
-    if depth > MAX_DEPTH {
-        return Value::String(String::new());
-    }
-    match value {
-        toml::Value::String(text) => Value::String(text.clone()),
-        toml::Value::Integer(number) => Value::String(number.to_string()),
-        toml::Value::Float(number) => Value::String(number.to_string()),
-        toml::Value::Datetime(date) => Value::String(date.to_string()),
-        toml::Value::Boolean(flag) => Value::Bool(*flag),
-        toml::Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| toml_value(item, depth + 1))
-                .collect(),
-        ),
-        toml::Value::Table(table) => Value::Object(toml_map(table, depth)),
     }
 }

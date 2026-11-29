@@ -6001,7 +6001,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -6066,7 +6065,9 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "toml 1.2.2+spec-1.1.0",
  "unicode-properties",
+ "yaml-rust2",
 ]
 
 [[package]]

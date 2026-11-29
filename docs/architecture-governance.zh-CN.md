@@ -9,7 +9,7 @@
 | 模块 | 权威状态与对外入口 | 主要验证 |
 | --- | --- | --- |
 | `pica-buffer` | `Rope`、`BufferMetadata`、`Transaction`、`UndoHistory` 和 `Revision` 负责文本、坐标和版本 | Unicode、BOM、换行、事务和 Undo 属性测试 |
-| `pica-markdown` | `SyntaxTree`、`DialectFlags`、`ReferenceIndex`、诊断与 QuickFix 负责结构事实 | CommonMark/GFM、无损与增量全量等价测试 |
+| `pica-markdown` | `SyntaxTree`、`DialectFlags`、`ReferenceIndex`、诊断与 QuickFix 负责结构事实。`Frontmatter` 提供闭合文件头及元数据读取 | CommonMark/GFM、无损与增量全量等价测试、YAML/TOML 读取契约 |
 | `pica-editor` | `DocumentSession` 持有共享 Rope/Undo/CST。`PaneState` 持有选区、投影、查找和滚动。`commands` 产生事务 | 多窗格同步、坐标映射、编辑命令与格式化 |
 | `pica-workspace` | `WorkspaceSession` 持有工作区根、配置、文档注册表与文件监听。注册表记录打开文档的磁盘状态，文件树和索引由工作区按需生成。`SavePlan`、`WorkspaceSnapshot`、`SiteConfigSnapshot` 是操作或分析边界 | 单实例、落盘冲突、监听、改名、工作区索引和发布范围 |
 | `pica-export` | `ExportJob`、`ExportRequest`、`ExportFormat`、站点接口与随包运行时验证。站点逐任务生成页面映射和发布清单 | AST、假运行时、产物发布、站点相对链接和可见性。真实 Pandoc 独立验收 |
@@ -66,6 +66,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 防止 Workspace 直接依赖版本分叉 | 已闭环 | 在 CI 核对实际包名、解析版本与调用方。已验证依赖别名和平台专属测试依赖也会被检查 |
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
 | 归一工作区媒体复制预算 | 已闭环 | 导入和便携导出从 `MediaKind` 获取预算。保留 `AssetKind::max_bytes` 和预算常量的公开入口，测试覆盖未知资源采用图片预算 |
+| 归一 Frontmatter 读取 | 已闭环 | Markdown CST 层提供闭合检查、格式识别及 YAML/TOML 到元数据的投影。Editor 保留修改接口和事务，Export 只生成 Pandoc `Meta` |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -88,6 +89,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 相对路径由 `WorkspacePath` 负责，资源导入与文件拖入无需依赖改名模块。静态站点的目标是生成的输出文件，按输出目录计算会保留该语义。
 - 栅格解码放在 `pica-media`，通过现有依赖供导入和预览使用。复用 `AssetStore` 会让预览依赖存储与命名规则，新建 crate 则增加一个依赖边界。导入与预览的编码字节上限和 I/O 错误契约各自保留。
 - 复制预算的类别映射放在 `MediaKind`，复用导入和导出已有的内容分类。单文件导出的临时物化仍对每份副本采用图片预算。该路径整份读取，便携导出和媒体导入支持分块复制。
+- Frontmatter 读取属于 Markdown 元数据语义。将两种数据格式的读取依赖放入 `pica-markdown`，既能共用 CST 边界，又能保留原有的 crate 依赖方向。保留编辑器面向源码的 YAML/TOML 改写和导出面向 Pandoc 的类型转换。
 
 ## 进度
 
@@ -111,3 +113,5 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 删除 Rust 中重复的 Pandoc 和 Typst 版本字面量。用临时清单验证两个新版本均被读入，缺少版本会让构建失败。运行时状态、CLI、MCP 和随包导出共 45 项测试通过。
 - 命令注册表从一个类型生成 GPUI 的静态绑定和装箱动作，移除各动作独立的构造函数。默认键位与分发一致性测试覆盖所有已注册动作和两种平台键位。
 - 媒体复制预算迁移前后验证了超预算的音频、视频和未知资源。媒体、工作区和导出测试合计 491 项通过、9 项忽略。全目标 Clippy 和 Cargo 边界检查通过。
+- 工作区全量测试在 `6af6680` 完成，3050 项通过、15 项忽略。
+- Frontmatter 迁移前后比较 YAML 标量键、复杂键、TOML 日期与浮点数的 Pandoc 输出。迁移后集成测试共 48 项通过，覆盖编辑事务、Live 卡片、站点可见性和导出。

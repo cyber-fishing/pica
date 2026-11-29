@@ -12,6 +12,7 @@ pub mod cst;
 mod debug;
 mod diagnostics;
 mod dialect;
+pub mod frontmatter;
 mod green;
 mod html;
 mod html_safety;

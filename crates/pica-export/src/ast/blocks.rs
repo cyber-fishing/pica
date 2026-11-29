@@ -5,6 +5,7 @@ use pica_markdown::cst::{
     child_of_kind, code_block_text, collect_text, first_token, normalize_newlines,
     text_without_prefixes,
 };
+use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{NodeFlags, RedNode, SyntaxKind, TokenKind, sanitize_html, unescape};
 use serde_json::Value;
 
@@ -146,23 +147,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     /// A leading metadata block becomes `meta`; one that cannot be parsed is
     /// kept as a `CodeBlock` with class `frontmatter`.
     fn frontmatter(&mut self, block: &RedNode, out: &mut Vec<Value>) {
-        let closed = child_of_kind(block, SyntaxKind::CloseFence).is_some();
-        let toml = child_of_kind(block, SyntaxKind::OpenFence)
-            .is_some_and(|fence| text_without_prefixes(self.source, &fence).starts_with('+'));
-        let body = child_of_kind(block, SyntaxKind::FrontmatterBody)
-            .map(|body| text_without_prefixes(self.source, &body))
-            .unwrap_or_default();
-        let parsed = closed
-            .then(|| {
-                if toml {
-                    meta::from_toml(&body)
-                } else {
-                    meta::from_yaml(&body)
-                }
-            })
-            .flatten();
+        let parsed =
+            Frontmatter::read(self.source, block).and_then(|frontmatter| frontmatter.metadata());
         match parsed {
-            Some(map) => self.meta = map,
+            Some(map) => self.meta = meta::to_pandoc(map),
             None => {
                 let text = normalize_newlines(&text_without_prefixes(self.source, block));
                 out.push(node::code_block(
