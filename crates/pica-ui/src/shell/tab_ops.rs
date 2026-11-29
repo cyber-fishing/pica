@@ -82,6 +82,9 @@ impl WorkbenchView {
             PaneTab::Document(doc) => self.close_tab_in_pane(pane, doc, window, cx),
             PaneTab::Pdf(id) => self.close_pdf_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.close_settings(window, cx),
+            tab @ (PaneTab::Review | PaneTab::Problems) => {
+                self.close_workspace_page(tab, window, cx)
+            }
         }
     }
 
@@ -114,7 +117,10 @@ impl WorkbenchView {
                     }
                     let doc = match tab {
                         PaneTab::Document(doc) => doc,
-                        PaneTab::Pdf(_) | PaneTab::Settings => {
+                        PaneTab::Pdf(_)
+                        | PaneTab::Settings
+                        | PaneTab::Review
+                        | PaneTab::Problems => {
                             this.close_pane_tab(pane, tab, window, cx);
                             return Some(None);
                         }
@@ -173,7 +179,7 @@ impl WorkbenchView {
         match tab {
             PaneTab::Document(doc) => open.model.read(cx).session().document_path(doc).cloned(),
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
-            PaneTab::Settings => None,
+            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
         }
     }
 
@@ -283,7 +289,7 @@ impl WorkbenchView {
                     }
                 }
             }
-            PaneTab::Settings => {}
+            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {}
         }
         if let Some(open) = self.open.as_mut() {
             open.panes[to].open_tab_before(tab, before);
@@ -307,10 +313,10 @@ impl WorkbenchView {
                     open.panes[from].close_pdf(id);
                 }
             }
-            PaneTab::Settings => {
+            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {
                 if let Some(open) = self.open.as_mut() {
                     let pane = &mut open.panes[from];
-                    pane.all_tabs.close(PaneTab::Settings);
+                    pane.all_tabs.close(tab);
                     pane.sync_markdown_active();
                 }
             }

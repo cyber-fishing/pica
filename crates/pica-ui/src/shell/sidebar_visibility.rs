@@ -1,22 +1,28 @@
-//! Tells the derived sidebar panels whether they are on screen, so hidden
-//! ones skip their rebuilds until shown.
+//! Tells the derived panels whether they are on screen, so hidden ones skip
+//! rebuilds until shown. Review and Problems are main-pane pages, not sidebars.
 
 use gpui::Context;
 
-use super::WorkbenchView;
+use super::{PaneTab, WorkbenchView};
 use crate::sidebar::SidebarPanel;
 
 impl WorkbenchView {
-    /// Applies the current panel choice and sidebar collapse to the Outline,
-    /// Problems, Review and Git panels. Call it after either changes.
+    /// Applies sidebar visibility to Outline/Git and main-pane visibility to
+    /// Review/Problems. A page in a split pane refreshes even when its pane is
+    /// not the keyboard-active one.
     pub(super) fn sync_panel_visibility(&self, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
         let shown = |panel| !self.layout.sidebar_collapsed && open.panel == panel;
+        let page_shown = |tab| {
+            open.panes
+                .iter()
+                .any(|pane| pane.all_tabs.active() == Some(tab))
+        };
         let outline = shown(SidebarPanel::Outline);
-        let problems = shown(SidebarPanel::Problems);
-        let review = shown(SidebarPanel::Review);
+        let problems = page_shown(PaneTab::Problems);
+        let review = page_shown(PaneTab::Review);
         let git = shown(SidebarPanel::Git);
         open.outline
             .update(cx, |panel, cx| panel.set_visible(outline, cx));

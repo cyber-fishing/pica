@@ -33,6 +33,7 @@ pub struct ReviewPanel {
     selected: Option<ProposalId>,
     review: ReviewSession,
     proposal_focus: HashMap<ProposalId, FocusHandle>,
+    page_focus: FocusHandle,
     error: Option<SharedString>,
     list_scroll: ScrollHandle,
     manifest_scroll: ScrollHandle,
@@ -61,6 +62,7 @@ impl ReviewPanel {
             selected: None,
             review: ReviewSession::default(),
             proposal_focus: HashMap::new(),
+            page_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             error: None,
             list_scroll: ScrollHandle::new(),
             manifest_scroll: ScrollHandle::new(),
@@ -78,6 +80,21 @@ impl ReviewPanel {
         if self.gate.set_visible(visible).is_some() {
             self.refresh(cx);
         }
+    }
+
+    /// Focuses the selected proposal when possible, otherwise the page itself.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self
+            .selected
+            .and_then(|id| self.proposal_focus.get(&id))
+            .unwrap_or(&self.page_focus);
+        window.focus(handle, cx);
+    }
+
+    /// Focus handle used when no proposal is selected.
+    #[must_use]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.page_focus.clone()
     }
 
     /// How many times the proposal list was reloaded.
@@ -521,8 +538,9 @@ fn render_hunk(
 }
 
 impl Render for ReviewPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
+        let wide = window.viewport_size().width >= px(720.0);
         let shell = theme.shell;
         let selected = self
             .selected
@@ -794,41 +812,33 @@ impl Render for ReviewPanel {
             .min_w_0()
             .flex()
             .flex_col()
+            .track_focus(&self.page_focus)
             .child(
                 div()
                     .flex_none()
                     .w_full()
                     .min_w_0()
-                    .whitespace_normal()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.space_xs))
                     .p(px(shell.panel_padding))
-                    .child(crate::i18n::text(
-                        "review.title",
-                        &[("count".to_owned(), self.manifests.len().to_string())],
-                        &format!("Agent review · {} pending", self.manifests.len()),
-                    )),
+                    .border_b_1()
+                    .border_color(shell.border)
+                    .child(
+                        div()
+                            .text_size(px(shell.ui_font_size + 4.0))
+                            .child(crate::i18n::text(
+                                "review.title",
+                                &[("count".to_owned(), self.manifests.len().to_string())],
+                                &format!("Agent review · {} pending", self.manifests.len()),
+                            )),
+                    )
+                    .children(wide.then(|| {
+                        div()
+                            .text_color(theme.text_muted)
+                            .child(crate::i18n::tr("review.page_description"))
+                    })),
             )
-            .when(self.manifests.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .p(px(shell.panel_padding))
-                        .text_color(theme.text_muted)
-                        .child(crate::i18n::tr("review.empty")),
-                )
-            })
-            .when(!self.manifests.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .flex_none()
-                        .h(px(176.0))
-                        .min_h_0()
-                        .w_full()
-                        .min_w_0()
-                        .border_b_1()
-                        .border_color(shell.border)
-                        .child(list),
-                )
-            })
-            .children(details)
             .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
@@ -840,5 +850,58 @@ impl Render for ReviewPanel {
                     .text_color(shell.notice_text)
                     .child(error)
             }))
+            .when(self.manifests.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .items_center()
+                        .justify_center()
+                        .p(px(shell.panel_padding))
+                        .text_color(theme.text_muted)
+                        .child(crate::i18n::tr("review.empty")),
+                )
+            })
+            .when(!self.manifests.is_empty(), |panel| {
+                let body = if wide {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .child(
+                            div()
+                                .w(px(300.0))
+                                .max_w(px(360.0))
+                                .h_full()
+                                .flex_none()
+                                .border_r_1()
+                                .border_color(shell.border)
+                                .child(list),
+                        )
+                        .children(details)
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(128.0))
+                                .w_full()
+                                .flex_none()
+                                .border_b_1()
+                                .border_color(shell.border)
+                                .child(list),
+                        )
+                        .children(details)
+                };
+                panel.child(body)
+            })
     }
 }

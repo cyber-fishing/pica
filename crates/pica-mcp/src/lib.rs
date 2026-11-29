@@ -27,7 +27,7 @@ mod tools;
 mod views;
 
 pub use error::{ErrorCode, McpError, ToolFailure};
-pub use live::{LiveMessage, LiveSearch, RevealRequest};
+pub use live::{LiveDiagnosticsReport, LiveMessage, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
     ExportAction, PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome,

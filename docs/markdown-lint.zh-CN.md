@@ -55,7 +55,8 @@ max_consecutive_blank_lines = 1   # 1..=16
 
 - `pica-markdown::diagnostics` 保持既有结构/语义诊断；`diagnostics_with_lints` 在同一排序后的 `DiagnosticSet` 中追加配置化 lint。
 - `WorkspaceSession` 打开时读取并校验 `.pica-lint.toml`，之后向 UI、CLI、MCP 提供同一配置。固定路径也经过工作区 sandbox，符号链接不能逃逸。
-- Problems 面板、`pica check`、`doc_diagnostics` 和 `doc_apply_quickfix` 均使用该配置。lint code、severity、UTF-8 byte range、message 与 CodeAction 的表示和既有诊断一致。
+- Problems 主页面（当前文档与工作区扫描）、`pica check`、`doc_diagnostics`、`workspace_diagnostics` 和 QuickFix 工具均使用该配置。lint code、severity、UTF-8 byte range、message 与 CodeAction 的表示和既有诊断一致。
 - 单项修复在应用前按当前 revision 重算并匹配 code/span/action。批量 lint 修复只选择每条 lint 的首选 action，合成排序、互不重叠的 `TextEdit` 列表，并以一次 `Transaction` 提交。
 - UI 的批量按钮是显式操作并可通过一次 Undo 撤回；MCP 批量工具要求 `expected_revision`，继续走 `read_only` / `review_required` / `auto_apply` 和 `TransactionOrigin::Agent`。
+- 工作区扫描通过不可变 `WorkspaceSnapshot` 组合打开文档的内存 Rope/CST 与未打开文档的磁盘源。GUI 与 `workspace_apply_safe_fixes` 共用 `safe_workspace_fix_edits` 稳定白名单，逐文件重算诊断、校验 revision/source 并独立提交；语义性 `DisableOpeningFence` 等 action 不进入批量白名单，剩余问题交给 Agent 的精确结构编辑工具。
 - 所有修复测试必须比较增量与全量 CST/ReferenceIndex/诊断结果，并覆盖 LF、CRLF、CJK、emoji、hard break、literal 内容、配置错误及过期 revision。

@@ -33,7 +33,7 @@ pub use config::{
     LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintLevel, LintOptions, LintRules,
     MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES,
 };
-pub use lint::{LintFixError, preferred_lint_edits};
+pub use lint::{LintFixError, preferred_diagnostic_edits, preferred_lint_edits};
 
 /// The stable identifier of a diagnostic rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]

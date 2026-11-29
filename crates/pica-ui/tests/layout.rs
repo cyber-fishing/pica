@@ -294,9 +294,21 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     ] {
         cx.update(|window, cx| window.click(ActivityBar::item_id(index), cx));
         settle(cx);
-        assert_eq!(fx.view.read_with(cx, |view, _| view.panel()), Some(panel));
+        if panel == SidebarPanel::Problems {
+            assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
+            assert_eq!(
+                fx.view.read_with(cx, |view, _| view.panel()),
+                Some(SidebarPanel::Outline),
+                "opening the page does not replace the sidebar selection"
+            );
+        } else {
+            assert_eq!(fx.view.read_with(cx, |view, _| view.panel()), Some(panel));
+        }
     }
 
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click(ActivityBar::item_id(0), cx));
     settle(cx);
     assert!(
@@ -305,14 +317,16 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     );
     cx.update(|window, cx| window.click("status-errors", cx));
     settle(cx);
-    assert_eq!(
-        fx.view.read_with(cx, |view, _| view.panel()),
-        Some(SidebarPanel::Problems)
-    );
+    assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
     assert!(
-        !fx.view
-            .read_with(cx, |view, _| view.layout().sidebar_collapsed)
+        fx.view
+            .read_with(cx, |view, _| view.layout().sidebar_collapsed),
+        "the status entry opens a main page without expanding a sidebar"
     );
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    settle(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.problems_open()));
 
     let source = fx.view.read_with(cx, |view, cx| {
         view.active_editor()
@@ -336,7 +350,7 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("status-sidebar", cx));
     settle(cx);
     assert!(
-        fx.view
+        !fx.view
             .read_with(cx, |view, _| view.layout().sidebar_collapsed)
     );
     cx.update(|window, cx| window.click("status-sidebar", cx));

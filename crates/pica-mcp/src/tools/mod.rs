@@ -32,6 +32,8 @@ mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
 mod proposal_get;
+mod workspace_apply_safe_fixes;
+mod workspace_diagnostics;
 mod workspace_list;
 mod workspace_search;
 
@@ -83,6 +85,8 @@ pub(crate) trait Tool {
 pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(workspace_search::WorkspaceSearch),
+        Box::new(workspace_diagnostics::WorkspaceDiagnostics),
+        Box::new(workspace_apply_safe_fixes::WorkspaceApplySafeFixes),
         Box::new(workspace_list::WorkspaceList),
         Box::new(doc_read::DocRead),
         Box::new(doc_apply_edits::DocApplyEdits),
@@ -147,6 +151,20 @@ pub(crate) fn run_workspace_search(
     query: &pica_workspace::SearchQuery,
 ) -> Result<Value, ToolError> {
     workspace_search::WorkspaceSearch::execute(snapshot, query)
+}
+
+/// Validates the empty diagnostics argument object before a Live disk scan.
+pub(crate) fn prepare_workspace_diagnostics(args: Value) -> Result<(), ToolError> {
+    workspace_diagnostics::validate_args(args)
+}
+
+/// Executes a completed diagnostics scan through the current foreground gate.
+pub(crate) fn publish_workspace_diagnostics(
+    gate: &mut DocGate<'_>,
+    report: pica_workspace::WorkspaceDiagnosticReport,
+    stale: std::collections::BTreeSet<pica_workspace::WorkspacePath>,
+) -> Result<Value, ToolError> {
+    workspace_diagnostics::publish_report(gate, report, &stale)
 }
 
 /// The total size of all strings in `value`: content, replacements, cell
@@ -216,6 +234,10 @@ mod tests {
     fn valid_args(name: &str) -> Value {
         match name {
             "workspace_search" => json!({ "query": "text" }),
+            "workspace_diagnostics" => json!({}),
+            "workspace_apply_safe_fixes" => json!({
+                "files": [{ "path": "a.md", "expected_revision": 0 }]
+            }),
             "workspace_list" => json!({}),
             "doc_read" => json!({ "path": "a.md" }),
             "doc_apply_edits" => json!({ "path": "a.md", "expected_revision": 0,

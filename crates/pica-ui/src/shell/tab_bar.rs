@@ -137,10 +137,12 @@ impl WorkbenchView {
                         false,
                     ),
                     PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
+                    PaneTab::Review => (crate::i18n::tr("panels.agent").to_string(), false),
+                    PaneTab::Problems => (crate::i18n::tr("panels.problems").to_string(), false),
                 };
                 let save = match tab {
                     PaneTab::Document(doc) => self.document_save_state(doc, cx),
-                    PaneTab::Pdf(_) | PaneTab::Settings => None,
+                    _ => None,
                 };
                 TabEntry {
                     tab,
@@ -273,6 +275,8 @@ impl WorkbenchView {
                 .children(match tab {
                     PaneTab::Pdf(_) => Some(Icon::File.element().size(shell.ui_font_size)),
                     PaneTab::Settings => Some(Icon::Settings.element().size(shell.ui_font_size)),
+                    PaneTab::Review => Some(Icon::Bot.element().size(shell.ui_font_size)),
+                    PaneTab::Problems => Some(Icon::Error.element().size(shell.ui_font_size)),
                     PaneTab::Document(_) => None,
                 })
                 .child(div().min_w_0().truncate().child(entry.name.clone()))
@@ -382,6 +386,8 @@ impl WorkbenchView {
                     PaneTab::Document(_) => Icon::FileText,
                     PaneTab::Pdf(_) => Icon::File,
                     PaneTab::Settings => Icon::Settings,
+                    PaneTab::Review => Icon::Bot,
+                    PaneTab::Problems => Icon::Error,
                 };
                 menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
                     let _ = owner.update(cx, |this, cx| {
@@ -470,6 +476,9 @@ impl WorkbenchView {
                 }
             }
             PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
+            tab @ (PaneTab::Review | PaneTab::Problems) => {
+                self.activate_workspace_page_in_pane(pane, tab, window, cx)
+            }
         }
     }
 }

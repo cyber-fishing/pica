@@ -156,7 +156,7 @@ impl WorkbenchView {
                 .unwrap_or(ActionTarget::NoDocument),
             Some(PaneTab::Pdf(_)) => ActionTarget::Pdf,
             Some(PaneTab::Settings) => ActionTarget::Settings,
-            None => ActionTarget::NoDocument,
+            Some(PaneTab::Review | PaneTab::Problems) | None => ActionTarget::NoDocument,
         }
     }
 
@@ -218,7 +218,7 @@ impl WorkbenchView {
             }
             Some(PaneTab::Pdf(_)) => Err(Unavailable::Pdf),
             Some(PaneTab::Settings) => Err(Unavailable::Settings),
-            None => Err(Unavailable::NoDocument),
+            Some(PaneTab::Review | PaneTab::Problems) | None => Err(Unavailable::NoDocument),
         }
     }
 

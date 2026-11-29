@@ -132,6 +132,17 @@ pub(crate) enum PaneTab {
     Pdf(PdfId),
     /// The window's settings draft, a regular tab in one editor pane.
     Settings,
+    /// The window-level Agent proposal review center.
+    Review,
+    /// Diagnostics for the whole workspace, not only the focused document.
+    Problems,
+}
+
+impl PaneTab {
+    /// Window-level pages share one entity and are never duplicated by Split.
+    pub(crate) fn is_window_page(self) -> bool {
+        matches!(self, Self::Settings | Self::Review | Self::Problems)
+    }
 }
 
 /// The tabs, editors and subscriptions owned by one horizontal editor pane.
@@ -216,7 +227,7 @@ impl EditorPane {
             .skip(1)
             .find_map(|other| match other {
                 PaneTab::Document(next) => Some(*next),
-                PaneTab::Pdf(_) | PaneTab::Settings => None,
+                PaneTab::Pdf(_) | PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
             });
         self.tabs.move_before(doc, next_document);
     }
@@ -515,16 +526,9 @@ impl WorkbenchView {
                     this.schedule_recovery(*id, cx);
                     this.schedule_autosave(*id, cx);
                 }
-                ModelEvent::ReviewChanged => {
-                    if let Some(open) = &mut this.open
-                        && open.model.read(cx).server().proposals().next().is_some()
-                    {
-                        open.panel = SidebarPanel::Review;
-                        this.sync_panel_visibility(cx);
-                        cx.notify();
-                    }
-                }
-                ModelEvent::DiagnosticsChanged(_) => {}
+                // A proposal updates the activity badge without interrupting the
+                // document the person is editing. The review center opens on demand.
+                ModelEvent::ReviewChanged | ModelEvent::DiagnosticsChanged(_) => {}
             }),
             cx.subscribe_in(
                 &files,
@@ -552,9 +556,13 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &problems,
                 window,
-                |this, _, event: &ProblemsEvent, window, cx| {
-                    let ProblemsEvent::Reveal(range) = event;
-                    this.select_in_active(range.clone(), window, cx);
+                |this, _, event: &ProblemsEvent, window, cx| match event {
+                    ProblemsEvent::Reveal(range) => {
+                        this.select_in_active(range.clone(), window, cx);
+                    }
+                    ProblemsEvent::RevealIn { path, range } => {
+                        this.open_or_report(path, Some(range.clone()), window, cx);
+                    }
                 },
             ),
             cx.subscribe_in(
@@ -643,6 +651,59 @@ impl WorkbenchView {
         if newly_opened {
             self.settings
                 .update(cx, |settings, cx| settings.reload(window, cx));
+        }
+        self.retarget(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the Agent review center as a full editor-pane page.
+    pub fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace_page(PaneTab::Review, window, cx);
+    }
+
+    /// Opens the workspace-wide diagnostics page as a full editor-pane page.
+    pub fn open_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workspace_page(PaneTab::Problems, window, cx);
+    }
+
+    /// Activates the one window-level page entity wherever its tab already
+    /// lives, rather than cloning its state into another pane.
+    fn open_workspace_page(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
+        debug_assert!(matches!(tab, PaneTab::Review | PaneTab::Problems));
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if let Some(index) = open
+            .panes
+            .iter()
+            .position(|pane| pane.all_tabs.contains(tab))
+        {
+            open.active_pane = index;
+            open.panes[index].all_tabs.activate(tab);
+        } else {
+            open.active_mut().all_tabs.open(tab);
+        }
+        self.retarget(window, cx);
+        cx.notify();
+    }
+
+    /// Closes a review/problems page without touching any document buffer.
+    fn close_workspace_page(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
+        debug_assert!(matches!(tab, PaneTab::Review | PaneTab::Problems));
+        let mut emptied = None;
+        if let Some(open) = self.open.as_mut() {
+            for pane in &mut open.panes {
+                if pane.all_tabs.contains(tab) {
+                    pane.all_tabs.close(tab);
+                    if pane.all_tabs.is_empty() {
+                        emptied = Some(pane.id);
+                    }
+                }
+            }
+            open.active_mut().sync_markdown_active();
+        }
+        if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
+            self.close_pane_if_empty(index, window, cx);
         }
         self.retarget(window, cx);
         cx.notify();
@@ -792,6 +853,19 @@ impl WorkbenchView {
             window.focus(&editor.read(cx).focus().clone(), cx);
         } else if let Some(pdf) = self.active_pdf() {
             window.focus(&pdf.read(cx).focus().clone(), cx);
+        } else if self.settings_open() {
+            self.settings
+                .update(cx, |settings, cx| settings.focus(window, cx));
+        } else if let Some(open) = &self.open
+            && self.review_open()
+        {
+            open.review
+                .update(cx, |review, cx| review.focus(window, cx));
+        } else if let Some(open) = &self.open
+            && self.problems_open()
+        {
+            open.problems
+                .update(cx, |problems, cx| problems.focus(window, cx));
         } else {
             window.focus(&self.focus_handle, cx);
         }
@@ -862,6 +936,24 @@ impl WorkbenchView {
                 .open
                 .as_ref()
                 .is_some_and(|open| open.active().all_tabs.active() == Some(PaneTab::Settings))
+    }
+
+    /// Whether the Agent review center is the active page of the active pane.
+    #[must_use]
+    pub fn review_open(&self) -> bool {
+        self.workspace_page_open(PaneTab::Review)
+    }
+
+    /// Whether workspace diagnostics are the active page of the active pane.
+    #[must_use]
+    pub fn problems_open(&self) -> bool {
+        self.workspace_page_open(PaneTab::Problems)
+    }
+
+    fn workspace_page_open(&self, tab: PaneTab) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.active().all_tabs.active() == Some(tab))
     }
 
     /// The workspace model, while a folder is open.
@@ -944,6 +1036,12 @@ impl WorkbenchView {
     #[must_use]
     pub fn outline(&self) -> Option<&Entity<OutlinePanel>> {
         self.open.as_ref().map(|open| &open.outline)
+    }
+
+    /// The Review page.
+    #[must_use]
+    pub fn review(&self) -> Option<&Entity<ReviewPanel>> {
+        self.open.as_ref().map(|open| &open.review)
     }
 
     /// The Problems panel.

@@ -1,11 +1,15 @@
 //! Live-only editor context and navigation effects. This module is GPUI-free:
 //! the desktop captures plain buffer state and executes the returned reveal.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, SelectionSet, TextSource};
 use pica_markdown::outline;
-use pica_workspace::{DocumentId, SearchQuery, WorkspacePath, WorkspaceSnapshot};
+use pica_workspace::{
+    DocumentId, SearchQuery, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
+    WorkspaceDiagnosticsSnapshot, WorkspacePath, WorkspaceSnapshot,
+};
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
@@ -21,6 +25,47 @@ pub enum LiveMessage {
     Response(Option<String>),
     /// A disk-scanning workspace search over a stable snapshot.
     Search(LiveSearch),
+    /// A whole-workspace diagnostics scan whose result must be published
+    /// through the foreground document/revision gate.
+    Diagnostics(LiveDiagnostics),
+}
+
+/// An immutable diagnostics job. Only the background scan runs off the UI
+/// thread; freshness checks and opaque revision tokens are foreground work.
+#[derive(Debug)]
+pub struct LiveDiagnostics {
+    id: RequestId,
+    snapshot: WorkspaceDiagnosticsSnapshot,
+}
+
+impl LiveDiagnostics {
+    pub(crate) fn new(id: RequestId, snapshot: WorkspaceDiagnosticsSnapshot) -> Self {
+        Self { id, snapshot }
+    }
+
+    /// Reads and parses all listed Markdown files without touching shared state.
+    #[must_use]
+    pub fn run(self) -> LiveDiagnosticsReport {
+        let report = self.snapshot.scan(&WorkspaceDiagnosticsCancel::new());
+        let stale = self
+            .snapshot
+            .stale_disk_sources(&report)
+            .into_iter()
+            .collect();
+        LiveDiagnosticsReport {
+            id: self.id,
+            report,
+            stale,
+        }
+    }
+}
+
+/// A completed background scan awaiting foreground revision-token publication.
+#[derive(Debug)]
+pub struct LiveDiagnosticsReport {
+    pub(crate) id: RequestId,
+    pub(crate) report: WorkspaceDiagnosticReport,
+    pub(crate) stale: BTreeSet<WorkspacePath>,
 }
 
 /// A prepared search. Capturing it clones only CoW document state; [`Self::run`]
@@ -76,6 +121,23 @@ pub struct RevealRequest {
 }
 
 impl McpServer {
+    /// Publishes a background diagnostics scan at current document revisions.
+    /// Stale rows are returned explicitly rather than presented as current.
+    #[must_use]
+    pub fn complete_live_diagnostics(&mut self, completed: LiveDiagnosticsReport) -> String {
+        let outcome = {
+            let mut gate = crate::gate::DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+                export: &*self.export,
+            };
+            tools::publish_workspace_diagnostics(&mut gate, completed.report, completed.stale)
+        };
+        self.tidy();
+        complete_tool(completed.id, outcome)
+    }
+
     /// Marks this server as hosted by a desktop. A headless server never calls
     /// this, so Live-only tools and resources are not advertised there.
     pub fn enable_live(&mut self) {

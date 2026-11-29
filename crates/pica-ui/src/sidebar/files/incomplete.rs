@@ -109,7 +109,18 @@ mod tests {
         assert_eq!(summary.lines().count(), 11);
         assert!(summary.contains("坏 9 🙂.md"));
         assert!(!summary.contains("坏 10 🙂.md"));
-        assert!(summary.ends_with("3 more"), "{summary}");
+        // Locale selection is process-wide and other unit tests change it.
+        // Check the exact translated line for every shipped locale instead of
+        // assuming this parallel test happens to observe English.
+        let expected = i18n::LOCALES.map(|locale| {
+            let template = crate::_rust_i18n_try_translate(locale, "files.rename_incomplete_more")
+                .expect("shipped translation");
+            i18n::fill(&template, &[("count".to_owned(), "3".to_owned())])
+        });
+        assert!(
+            expected.iter().any(|line| summary.ends_with(line)),
+            "{summary}"
+        );
     }
 
     #[test]

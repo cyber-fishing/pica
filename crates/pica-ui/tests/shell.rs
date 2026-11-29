@@ -12,6 +12,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_markdown::{CodeActionKind, DiagnosticCode, DiagnosticSeverity};
+use pica_ui::components::ActivityBar;
 use pica_ui::keymap::{Save, ToggleTheme};
 use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
@@ -489,17 +490,21 @@ fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppConte
     assert!(scroll_top > 500.0, "diagnostic was revealed: {scroll_top}");
 
     insert(&fx, cx, doc, 0, "New 中文 🙂\r\n\r\n");
+    show(&fx, cx, SidebarPanel::Problems);
     let refreshed = problems.read_with(cx, |p, _| p.rows()[0].clone());
     assert_ne!(refreshed.revision, row.revision);
     assert_ne!(refreshed.diagnostic.span, row.diagnostic.span);
 
     let clean = open_doc(&fx, cx, "c.md");
+    show(&fx, cx, SidebarPanel::Problems);
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
     fx.view
         .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
+    show(&fx, cx, SidebarPanel::Problems);
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
     fx.view
         .update_in(cx, |v, window, cx| v.activate(clean, window, cx));
+    show(&fx, cx, SidebarPanel::Problems);
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
 }
 
@@ -557,6 +562,7 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
     cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), source);
+    show(&fx, cx, SidebarPanel::Problems);
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
     assert_eq!(
         problems.read_with(cx, |p, _| p.rows()[0].diagnostic.code),
@@ -627,6 +633,7 @@ fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestA
     cx.simulate_keystrokes("secondary-z");
     cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), source);
+    show(&fx, cx, SidebarPanel::Problems);
     assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), count);
 }
 
@@ -716,6 +723,261 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
         .expect("configured lint QuickFix");
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
     assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
+}
+
+#[gpui::test]
+fn workspace_problems_page_scans_filters_reveals_and_fixes_open_and_disk_files(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("a.md"), "old\n").expect("open base");
+    let disk_source = "磁盘🙂 \r\n";
+    std::fs::write(fx.dir.path().join("notes/b.md"), disk_source).expect("disk source");
+    std::fs::write(fx.dir.path().join("c.md"), "未打开🙂 \r\n").expect("unopened source");
+    let open = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, open, 4, "中文🙂 \n\n```rust\nfn main() {}\n");
+
+    // The activity item opens a real main-area page; its badge covers both the
+    // dirty open buffer and a file that has never been opened.
+    cx.update(|window, cx| window.click(ActivityBar::item_id(4), cx));
+    settle_ui(cx);
+    assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
+    let problems = fx
+        .view
+        .read_with(cx, |view, _| view.problems().cloned())
+        .expect("problems");
+    let report = problems
+        .read_with(cx, |panel, _| panel.workspace_report().cloned())
+        .expect("completed scan");
+    assert!(report.is_complete(), "{report:?}");
+    assert!(!problems.read_with(cx, |panel, _| panel.is_scanning()));
+    let open_file = report
+        .files
+        .iter()
+        .position(|file| file.document == Some(open))
+        .expect("open file report");
+    let disk_file = report
+        .files
+        .iter()
+        .position(|file| file.path.as_str() == "notes/b.md")
+        .expect("disk file report");
+    assert_eq!(report.files[open_file].path.as_str(), "a.md");
+    assert!(report.files[disk_file].document.is_none());
+    assert!(
+        report.files[open_file]
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::Vmd001),
+        "the scan used disk instead of the unsaved in-memory fence"
+    );
+    assert_eq!(
+        problems.update(cx, |panel, cx| panel.badge_count(cx)),
+        report.problem_count()
+    );
+
+    let open_error = report.files[open_file]
+        .diagnostics
+        .iter()
+        .position(|diagnostic| diagnostic.code == DiagnosticCode::Vmd001)
+        .expect("open fence error");
+    let disk_warning = report.files[disk_file]
+        .diagnostics
+        .iter()
+        .position(|diagnostic| diagnostic.code == DiagnosticCode::Vml001)
+        .expect("disk lint warning");
+    let error_id = format!("problem-jump-{open_file}-{open_error}");
+    let warning_id = format!("problem-jump-{disk_file}-{disk_warning}");
+    assert!(cx.update(|window, _| window.try_find(error_id.clone()).is_some()));
+    assert!(cx.update(|window, _| window.try_find(warning_id.clone()).is_some()));
+    cx.update(|window, cx| window.click("problems-filter-errors", cx));
+    settle_ui(cx);
+    assert!(cx.update(|window, _| window.try_find(error_id.clone()).is_some()));
+    assert!(cx.update(|window, _| window.try_find(warning_id.clone()).is_none()));
+    cx.update(|window, cx| window.click("problems-filter-all", cx));
+    settle_ui(cx);
+    assert!(cx.update(|window, _| window.try_find(warning_id.clone()).is_some()));
+
+    let expected_range = report.files[disk_file].diagnostics.as_slice()[disk_warning]
+        .span
+        .clone();
+    cx.update(|window, cx| window.click(warning_id.clone(), cx));
+    settle_ui(cx);
+    let revealed = fx.view.read_with(cx, |view, cx| {
+        let document = view.active_document()?;
+        let editor = view.active_editor()?;
+        Some((
+            view.model()?
+                .read(cx)
+                .session()
+                .document_path(document)?
+                .as_str()
+                .to_owned(),
+            editor.read(cx).selections(cx).primary().range(),
+        ))
+    });
+    assert_eq!(
+        revealed,
+        Some(("notes/b.md".to_owned(), expected_range)),
+        "a workspace row opens its file and exact byte range"
+    );
+
+    show(&fx, cx, SidebarPanel::Problems);
+    cx.update(|window, cx| window.click("workspace-fix-all", cx));
+    settle_ui(cx);
+    let notice = problems
+        .read_with(cx, |panel, _| panel.last_fix_notice().cloned())
+        .expect("fix notice");
+    assert_eq!((notice.changed, notice.failed), (3, 0), "{notice:?}");
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("fixed unopened disk"),
+        "未打开🙂\r\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("notes/b.md")).expect("revealed open disk"),
+        disk_source,
+        "a file opened by Reveal is now an unsaved shared buffer too"
+    );
+    assert!(dirty(&fx, cx, open), "open fixes stay explicit and unsaved");
+    let fixed_open = text(&fx, cx, open);
+    assert!(!fixed_open.contains("中文🙂 \n"), "{fixed_open:?}");
+    assert!(fixed_open.contains("fn main() {}\n```"), "{fixed_open:?}");
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("a.md")).expect("open disk"),
+        "old\n",
+        "fixing an open document does not silently save it"
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    settle_ui(cx);
+    let after = problems
+        .read_with(cx, |panel, _| panel.workspace_report().cloned())
+        .expect("rescan");
+    assert_eq!(after.problem_count(), 0, "{after:?}");
+}
+
+#[gpui::test]
+fn workspace_problem_buttons_apply_one_quickfix_and_one_file_without_hidden_sessions(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("c.md"), "单项🙂 \r\n").expect("QuickFix source");
+    std::fs::write(fx.dir.path().join("notes/b.md"), "单文件🙂 \r\n").expect("file source");
+    show(&fx, cx, SidebarPanel::Problems);
+    let problems = fx
+        .view
+        .read_with(cx, |view, _| view.problems().cloned())
+        .expect("problems");
+    let report = problems
+        .read_with(cx, |panel, _| panel.workspace_report().cloned())
+        .expect("scan");
+    let file = report
+        .files
+        .iter()
+        .position(|file| file.path.as_str() == "c.md")
+        .expect("disk-only QuickFix file");
+    let diagnostic = report.files[file]
+        .diagnostics
+        .iter()
+        .position(|diagnostic| diagnostic.code == DiagnosticCode::Vml001)
+        .unwrap_or_else(|| panic!("missing trailing-space diagnostic: {report:?}"));
+    cx.update(|window, cx| window.click(format!("problem-expand-{file}-{diagnostic}"), cx));
+    settle_ui(cx);
+    assert!(problems.read_with(cx, |panel, _| panel.is_workspace_expanded(file, diagnostic)));
+    cx.update(|window, cx| window.click(format!("workspace-quickfix-{file}-{diagnostic}-0"), cx));
+    settle_ui(cx);
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).expect("QuickFixed disk"),
+        "单项🙂\r\n"
+    );
+    let quickfixed = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .expect("QuickFix reveals its disk-only file");
+    assert!(!dirty(&fx, cx, quickfixed));
+    assert_eq!(text(&fx, cx, quickfixed), "单项🙂\r\n");
+
+    show(&fx, cx, SidebarPanel::Problems);
+    let report = problems
+        .read_with(cx, |panel, _| panel.workspace_report().cloned())
+        .expect("fresh scan");
+    let file = report
+        .files
+        .iter()
+        .position(|file| file.path.as_str() == "notes/b.md")
+        .expect("single-file fix target");
+    assert!(report.files[file].document.is_none());
+    cx.update(|window, cx| window.click(format!("workspace-fix-file-{file}"), cx));
+    settle_ui(cx);
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("notes/b.md")).expect("fixed file"),
+        "单文件🙂\r\n"
+    );
+    let notice = problems
+        .read_with(cx, |panel, _| panel.last_fix_notice().cloned())
+        .expect("single-file result");
+    assert_eq!((notice.changed, notice.failed), (1, 0));
+    let model = model(&fx, cx);
+    model.read_with(cx, |model, _| {
+        let path = model.session().resolve("notes/b.md").expect("resolve");
+        assert!(
+            model.session().find_open(&path).is_none(),
+            "a disk-only file fix leaves no hidden temporary session"
+        );
+    });
+}
+
+#[gpui::test]
+fn workspace_problems_reports_skipped_files_and_rejects_stale_fixes(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("a.md"), "old\n").expect("open base");
+    std::fs::write(fx.dir.path().join("bad.md"), [0xff, 0xfe, 0x00]).expect("invalid UTF-8");
+    let open = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, open, 4, "待修复🙂 \n");
+    show(&fx, cx, SidebarPanel::Problems);
+    let problems = fx
+        .view
+        .read_with(cx, |view, _| view.problems().cloned())
+        .expect("problems");
+    let before = problems
+        .read_with(cx, |panel, _| panel.workspace_report().cloned())
+        .expect("scan");
+    assert_eq!(
+        before
+            .skipped
+            .iter()
+            .map(|path| path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["bad.md"]
+    );
+    assert!(!before.is_complete());
+
+    problems.update(cx, |panel, cx| {
+        panel.scan_workspace(cx);
+        panel.cancel_workspace_scan(cx);
+    });
+    settle_ui(cx);
+    assert!(!problems.read_with(cx, |panel, _| panel.is_scanning()));
+    assert_eq!(
+        problems.read_with(cx, |panel, _| {
+            panel.workspace_report().map(|report| report.skipped.len())
+        }),
+        Some(1),
+        "cancelling a replacement scan does not erase the last honest report"
+    );
+
+    let end = text(&fx, cx, open).len();
+    insert(&fx, cx, open, end, "新的编辑🙂");
+    let report = problems.update(cx, |panel, cx| panel.apply_workspace_fixes(cx));
+    assert_eq!(report.changed_files(), 0);
+    assert_eq!(report.failed_files(), 1);
+    assert!(matches!(
+        report.files[0].result,
+        Err(pica_workspace::WorkspaceFixError::SourceChanged)
+    ));
+    assert!(
+        text(&fx, cx, open).contains("新的编辑🙂"),
+        "a stale report never overwrites a later edit"
+    );
 }
 
 #[gpui::test]

@@ -59,7 +59,8 @@ fn read_only_rejects_every_write_tool() {
             "doc_edit_table",
             "doc_export",
             "doc_rename",
-            "doc_update_frontmatter"
+            "doc_update_frontmatter",
+            "workspace_apply_safe_fixes"
         ]
     );
 
@@ -86,6 +87,10 @@ fn read_only_rejects_every_write_tool() {
     calls.push((
         "doc_update_frontmatter",
         json!({ "path": "a.md", "expected_revision": 0, "patch": { "title": "x" } }),
+    ));
+    calls.push((
+        "workspace_apply_safe_fixes",
+        json!({ "files": [{ "path": "a.md", "expected_revision": 0 }] }),
     ));
     for (name, args) in calls {
         let reply = f.fail(name, args);

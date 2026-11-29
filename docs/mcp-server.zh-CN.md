@@ -60,6 +60,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 - **Live-Attached 模式（主形态）**：通过与 Single-Instance 共用的本机 IPC 通道接入运行中的桌面端。传输由纯 Rust `pica-ipc` 提供版本握手、权限检查、长度/超时上限与有界 JSON 帧；桌面端的 `WorkspaceModel` 直接拥有同一个 `McpServer`，由后者拥有唯一 `WorkspaceSession`，避免 UI 与 MCP 各自打开独立会话：
   - 读取的是实时 `Rope`（包含未保存改动）以及当前活跃窗格上下文（文件路径、光标/选区、当前章节、实时诊断）；
   - 写入转为带来源标记的 `Transaction { origin: TransactionOrigin::Agent { .. } }`，自动广播给所有关联窗格修正光标与锚点；提交后由 UI 模型统一失效各 Pane，socket/后台线程只传输请求，不直接触碰 GPUI Entity 或另建可变工作区；
+  - `workspace_search` 与 `workspace_diagnostics` 在前台仅捕获不可变快照，目录遍历、磁盘读取、解析和诊断在后台执行；诊断任务结束前在后台重读磁盘源，避免前台为干净文件逐个打开文档。返回前台后仅为含诊断的文件经同一 `DocGate` 重新打开/对账并签发 opaque revision；打开文档按 revision 复核，扫描后 source 或 revision 已变化的文件进入 `stale`，不得把缓存诊断当作当前结果；
 - **Headless 模式**：无桌面端时通过 `pica mcp --workspace <dir>` 独立运行，共用同一套 `pica-workspace`、`pica-markdown` 与 `pica-export` 代码，所有写操作依然通过原子写入落盘。
 
 CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 socket 已存在时进入 Live；`--live` 强制连接桌面，握手失败、工作区不符或连接中断都会直接报错，不会另开磁盘会话；`--headless` 即使桌面正在运行也打开独立的 Headless 工作区。`--mode` 只配置 Headless，Live 始终使用桌面持有的唯一写策略。每个 Live socket 连接在 MCP stdio 生命周期内保持复用，分别保存 `initialize` / client-info 状态，可同时服务多个客户端；断连只清理该客户端生命周期，不删除仍待人工审阅的提案。请求与响应均使用有界帧，stdio 超长行、非法 UTF-8 和 notification 无响应的规则与 Headless 一致。
@@ -97,6 +98,7 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 | `doc_backlinks` | `path` | 返回入链与出链及断链状态 |
 | `proposal_get` | `proposal_id` | 只读：返回**自己**提交的提案状态（`pending` / `accepted` / `partially_applied` / `rejected`）、基线 revision、`plan_hash` 与时间戳，不含 diff；他人提案与未知 id 均返回 `NOT_FOUND`。历史为有界内存记录（1024 条，优先淘汰最旧的已结束项） |
 | `doc_diagnostics` | `path` | 返回同一工作区 `.pica-lint.toml` 下的 `VMD001–VMD204`、子语言/沙箱资源检查与 `VML001–VML003` 风格 lint，以及实际存在的 `CodeAction`；CLI/MCP 在同一不可变 revision 快照上同步检查，未提供修复的子语言/资源诊断不得伪造 action |
+| `workspace_diagnostics` | 无 | 扫描所有 listed Markdown 文档；打开文档优先使用未保存的内存 `Rope`/CST，其余读取磁盘。仅列出含诊断的文件，每项带 opaque `revision`、精确 UTF-8 span、1-based line、实际 CodeAction 与 `has_safe_fixes`；读取/UTF-8 失败进入 `skipped`，Live 后台扫描后发生变化的文件进入 `stale`，其他发布时闸门对账失败进入 `errors`，均不得伪装为干净结果 |
 | `editor_get_context` | 无 | Live 模式下返回当前活跃文件、选中文本、光标所在章节与可见行范围 |
 | `editor_reveal` | `path`, `section_slug?` / `offset?` | Live 模式下在桌面端打开/切换文件并平滑滚动高亮目标位置，引导用户视线 |
 
@@ -106,7 +108,7 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 
 **`revision` 是不透明的服务器级令牌**：会话内部的 `Revision` 是“每次打开从 0 计数”的数字，文件改名后重建、关闭再打开、外部修改后重载都会复用数字，因此协议中出现的每个 `revision`（工具结果、资源、提案）与每个 `expected_revision` 都是服务器全局严格递增的令牌（从 1 起；同一文档同一版本取同一令牌，`DocumentId` 永不复用，故重开/重载/重建的文档必得新令牌）。客户端只能原样回传，不得做算术假设。
 
-**文档闸门**：所有 `doc_*` 工具与 `pica://doc/...` 资源走同一入口——路径必须是 Markdown 文件（否则 `INVALID_PATH`），且必须是默认工作区文档清单会列出的文件（隐藏项、`.gitignore` 忽略项与 `.git/` 一律按“不存在”处理，返回 `NOT_FOUND`，不泄露其存在）；Files 面板的 ignored 可见性开关只是交互式展示选项，不改变这里的 listed-document 语义。`doc_create` / `doc_rename` 的目标同样必须是 Markdown 且被列出；`workspace_search` 只搜索被列出的文件。
+**文档闸门**：所有 `doc_*` 工具与 `pica://doc/...` 资源走同一入口——路径必须是 Markdown 文件（否则 `INVALID_PATH`），且必须是默认工作区文档清单会列出的文件（隐藏项、`.gitignore` 忽略项与 `.git/` 一律按“不存在”处理，返回 `NOT_FOUND`，不泄露其存在）；Files 面板的 ignored 可见性开关只是交互式展示选项，不改变这里的 listed-document 语义。`doc_create` / `doc_rename` 的目标同样必须是 Markdown 且被列出；`workspace_search` 与 `workspace_diagnostics` 只访问被列出的文件。
 
 **磁盘对账**：文档在加载与每次保存后记录磁盘指纹（长度、修改时间、字节哈希）。每次经闸门访问先对账：文件被外部改动且文档干净、无窗格 → 重新加载（新 `DocumentId`、新令牌）；文档有未保存改动或挂有窗格 → 返回 `DISK_CONFLICT`，由用户在编辑器中处理；保存前再次对账，文件已变或已消失则拒绝写入（`DiskChanged`），绝不覆盖他人的改动。
 
@@ -122,8 +124,11 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 | `doc_edit_table` | `path`, `expected_revision`, `table_index`, `op(set_cell\|insert_row\|delete_row\|insert_col\|delete_col)` | 复用 `pica-editor` 纯函数 `table_rewrite`，自动转义管道符与 `<br>`，绝不破坏表格对齐 |
 | `doc_apply_quickfix` | `path`, `expected_revision`, `diagnostic_code`, `span`, `action_kind` | 执行 `doc_diagnostics` 返回的结构化修复（如补全闭合围栏、补齐表格列、单项 lint 修复） |
 | `doc_apply_lint_fixes` | `path`, `expected_revision` | 显式将当前全部兼容 lint 首选修复合并为一次原子事务；继续走审阅/自动应用策略，不触及其他文件或保存时自动修复 |
+| `workspace_apply_safe_fixes` | `files: [{ path, expected_revision }]` | 对扫描选定文件应用当前稳定、首选、非破坏性的结构化 QuickFix；逐文件重新经文档闸门、磁盘对账和诊断计算，绝不重放缓存 edits。每文件独立事务/结果，失败隔离；`review_required` 为每文件生成独立提案，`auto_apply` 才提交保存，不承诺跨文件整体回滚 |
 | `doc_create` | `path`, `content`, `overwrite=false`, `expected_revision?` | 新建 Markdown 文档并原子落盘（只创建新文件）。目标已存在时必须 `overwrite=true` 且携带 `expected_revision`（缺失为 `INVALID_ARGUMENT`），此时按 `doc_apply_edits` 同一路径整文替换（同一闸门、同为一次可撤回事务，对已打开文档同样适用）；目标不存在时 `overwrite` 无意义 |
 | `doc_rename` | `from_path`, `to_path`, `update_links=true` | 重命名文档并默认更新全部入链及移动文档的出链；完整引用计划进入同一审阅提案，接受前逐文件重新对账。每篇打开文档是一次可撤销事务，但跨文件写入不承诺整体回滚 |
+
+工作区修复的推荐 Agent 流程是：`workspace_diagnostics` → 选择带 `has_safe_fixes=true` 的文件并原样回传其 revision 调用 `workspace_apply_safe_fixes` → 再扫描。单项备选 action 继续用 `doc_apply_quickfix`；没有安全结构化修复或修复后仍存在的语义问题，由 Agent 根据诊断 span 使用 `doc_apply_edits`、`doc_edit_section`、`doc_edit_table`、`doc_update_frontmatter` 等精确工具处理。批量白名单默认排除 `DisableOpeningFence` 等改变语义的选项；批量结果中的每个 `failed` 都带独立 `code`/`message`，不会掩盖已成功的其他文件。
 
 ### 5.3 `doc_export`：独立的 `ArtifactWrite`
 
@@ -155,7 +160,7 @@ CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 s
 
 ### 6.1 三级工作区写入策略（可按工作区配置）
 1. **`read_only`**：开放查询、大纲与诊断，拦截文档写入；`doc_export` 仅允许立即新建产物，覆盖已有非 Markdown 目标返回 `WRITE_FORBIDDEN`（见 §5.3）；
-2. **`review_required`（推荐默认）**：Agent 提交的文档写入生成 **待审提案（`PendingAgentProposal`）**，在编辑器侧栏/行内以轻量 Diff 高亮展示，用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；`doc_export` 新建产物仍立即导出，仅已有非 Markdown 目标的覆盖生成文件操作提案；
+2. **`review_required`（推荐默认）**：Agent 提交的文档写入生成 **待审提案（`PendingAgentProposal`）**，在编辑器主内容区的 **Review Center** 页面以完整 Diff 分页展示，活动栏只显示待审计数；用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；`doc_export` 新建产物仍立即导出，仅已有非 Markdown 目标的覆盖生成文件操作提案；
 3. **`auto_apply`**：Agent 文档写入直接作为原子 `Transaction`（标记 `TransactionOrigin::Agent`）生效，界面短暂提示变更行槽并支持一步 `Cmd+Z` 完整撤回整次 Agent 事务；`doc_export` 按 §5.3 的独立 `ArtifactWrite` 与输出指纹规则应用。
 
 ### 6.2 完整、精确且可分页的本地审阅协议

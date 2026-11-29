@@ -397,6 +397,28 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                 match result.ok()? {
                     Err(response) => response,
                     Ok(LiveMessage::Response(message)) => Response::Mcp { message },
+                    Ok(LiveMessage::Diagnostics(scan)) => {
+                        let report = cx
+                            .background_executor()
+                            .spawn(async move { scan.run() })
+                            .await;
+                        let message = match window.update(cx, |view, _, cx| {
+                            let Some(model) = view.model() else {
+                                return Err(failure("live_mcp_failed", ShellError::NoWorkspace));
+                            };
+                            Ok(
+                                model
+                                    .update(cx, |model, _| model.complete_live_diagnostics(report)),
+                            )
+                        }) {
+                            Ok(Ok(message)) => message,
+                            Ok(Err(response)) => return Some(response),
+                            Err(error) => return Some(failure("live_mcp_failed", error)),
+                        };
+                        Response::Mcp {
+                            message: Some(message),
+                        }
+                    }
                     Ok(LiveMessage::Search(search)) => {
                         let message = cx
                             .background_executor()

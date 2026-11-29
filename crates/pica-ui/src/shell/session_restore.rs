@@ -165,7 +165,9 @@ impl WorkbenchView {
                             view: Saved::Pdf(pdf.view_position()),
                         }
                     }),
-                    PaneTab::Settings => None,
+                    // Window-level pages are intentionally not restored as
+                    // documents; their live state is cheap to reopen on demand.
+                    PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
                 };
                 if let Some(saved) = saved {
                     if pane.all_tabs.active() == Some(tab) {

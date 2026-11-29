@@ -189,16 +189,6 @@ impl McpServer {
         self.with_live_client(session, |server| {
             let incoming = protocol::parse(line);
             match incoming {
-                Incoming::Request { id, method, params }
-                    if method == "tools/call"
-                        && params
-                            .as_ref()
-                            .and_then(|params| params.get("name"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("workspace_search") =>
-                {
-                    server.prepare_live_search(id, params)
-                }
                 Incoming::Notification | Incoming::Ignored => {
                     crate::live::LiveMessage::Response(None)
                 }
@@ -206,12 +196,23 @@ impl McpServer {
                     crate::live::LiveMessage::Response(Some(protocol::failure(id.as_ref(), &error)))
                 }
                 Incoming::Request { id, method, params } => {
-                    let response = match server.dispatch(&method, params) {
-                        Ok(result) => protocol::success(&id, result),
-                        Err(error) => protocol::failure(Some(&id), &error),
-                    };
-                    server.tidy();
-                    crate::live::LiveMessage::Response(Some(response))
+                    let name = (method == "tools/call")
+                        .then(|| params.as_ref()?.get("name")?.as_str())
+                        .flatten();
+                    match name {
+                        Some("workspace_search") => server.prepare_live_search(id, params),
+                        Some("workspace_diagnostics") => {
+                            server.prepare_live_diagnostics(id, params)
+                        }
+                        _ => {
+                            let response = match server.dispatch(&method, params) {
+                                Ok(result) => protocol::success(&id, result),
+                                Err(error) => protocol::failure(Some(&id), &error),
+                            };
+                            server.tidy();
+                            crate::live::LiveMessage::Response(Some(response))
+                        }
+                    }
                 }
             }
         })
