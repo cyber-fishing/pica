@@ -431,6 +431,33 @@ fn assert_no_staging_files(root: &Path) {
 
 #[cfg(unix)]
 #[test]
+fn the_advertised_plain_format_exports_an_artifact() {
+    with_fake_pandoc(None, |environment| {
+        let mut f = fixture_in(environment, WriteMode::ReadOnly, &[("a.md", b"# A\n")]);
+        let listed = f.rpc("tools/list", json!({}));
+        let export = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "doc_export")
+            .unwrap();
+        assert_eq!(
+            export["inputSchema"]["properties"]["format"]["enum"],
+            json!([
+                "html", "pdf", "docx", "epub", "odt", "rtf", "latex", "typst", "pptx", "plain",
+                "markdown"
+            ])
+        );
+        f.ok(
+            "doc_export",
+            json!({"path": "a.md", "format": "plain", "output_path": "out.txt"}),
+        );
+        assert_eq!(f.read("out.txt"), FAKE_OUTPUT);
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn accepted_review_overwrite_exports_and_replaces_the_fingerprinted_bytes() {
     with_fake_pandoc(None, |environment| {
         let mut f = fixture_in(

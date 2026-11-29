@@ -456,6 +456,8 @@ pub struct BlockLayoutKey {
 
 ### 11.2 全格式统一 Pandoc 导出管线
 
+`pica_export::ExportFormat` 定义可转换格式的目录、规范名称、扩展名、Pandoc writer 和命名别名。桌面下拉和 MCP `doc_export` schema 从目录获取格式，桌面各 locale 提供对应的标签。CLI 额外提供不依赖 Pandoc 运行时的 `json` AST 模式，并用契约测试核对其余选项与目录的映射。
+
 所有文档文件导出格式（HTML、PDF、DOCX、EPUB、ODT、RTF、LaTeX、Typst、PPTX 等）全部通过 **单一管线** 完成，彻底消除多套导出渲染器与 Markdown 语法分叉：
 
 ```text

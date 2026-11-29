@@ -9,32 +9,9 @@ use std::path::{Path, PathBuf};
 
 use pica_export::{ExportFormat, ExportTheme, supports_portable_directory};
 
-/// The formats the panel offers, in display order, with their locale keys.
-pub(crate) const FORMATS: [(ExportFormat, &str); 11] = [
-    (ExportFormat::Html, "export.format_html"),
-    (ExportFormat::Pdf, "export.format_pdf"),
-    (ExportFormat::Docx, "export.format_docx"),
-    (ExportFormat::Epub, "export.format_epub"),
-    (ExportFormat::Odt, "export.format_odt"),
-    (ExportFormat::Rtf, "export.format_rtf"),
-    (ExportFormat::Latex, "export.format_latex"),
-    (ExportFormat::Typst, "export.format_typst"),
-    (ExportFormat::Pptx, "export.format_pptx"),
-    (ExportFormat::Plain, "export.format_plain"),
-    (ExportFormat::Markdown, "export.format_markdown"),
-];
-
-/// The value a format's drop-down entry stores.
-pub(crate) fn format_value(format: ExportFormat) -> &'static str {
-    format.as_pandoc_writer()
-}
-
-/// The format whose drop-down value is `value`.
-pub(crate) fn format_from_value(value: &str) -> Option<ExportFormat> {
-    FORMATS
-        .iter()
-        .map(|(format, _)| *format)
-        .find(|format| format_value(*format) == value)
+/// The language-pack key for the format's label in the export panel.
+pub(crate) fn format_label_key(format: ExportFormat) -> String {
+    format!("export.format_{}", format.name())
 }
 
 /// The user's choices.
@@ -225,11 +202,16 @@ mod tests {
     }
 
     #[test]
-    fn every_format_round_trips_through_its_value() {
-        for (format, _) in FORMATS {
-            assert_eq!(format_from_value(format_value(format)), Some(format));
+    fn all_export_formats_have_localized_labels() {
+        for &format in ExportFormat::ALL {
+            let key = format_label_key(format);
+            for locale in ["en", "zh-CN"] {
+                assert!(
+                    crate::_rust_i18n_try_translate(locale, &key).is_some(),
+                    "{locale} lacks {key}"
+                );
+            }
         }
-        assert_eq!(format_from_value("nonsense"), None);
     }
 
     #[test]

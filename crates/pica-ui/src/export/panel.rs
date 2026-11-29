@@ -12,8 +12,8 @@ use pica_export::{ExportEnvironment, ExportFormat, ReadyRuntime, RuntimeStatus};
 use pica_workspace::DocumentId;
 
 use super::options::{
-    ExportOptions, FORMATS, FormatControls, default_output, format_from_value, format_value,
-    normalize_output, retarget_output,
+    ExportOptions, FormatControls, default_output, format_label_key, normalize_output,
+    retarget_output,
 };
 use super::output::{OutputCheck, inspect, inspect_directory};
 use super::state::{Blocker, Check, ExportState, Failure, Run};
@@ -71,10 +71,10 @@ impl ExportPanel {
         let options = ExportOptions::default();
         let format_select = cx.new(|cx| {
             Select::new(
-                FORMATS
+                ExportFormat::ALL
                     .iter()
-                    .map(|(format, key)| (format_value(*format).into(), i18n::tr(key))),
-                Some(format_value(options.format)),
+                    .map(|&format| (format.name().into(), i18n::tr(&format_label_key(format)))),
+                Some(options.format.name()),
                 window,
                 cx,
             )
@@ -83,7 +83,7 @@ impl ExportPanel {
             &format_select,
             window,
             |this, _, SelectEvent::Changed(value), _, cx| {
-                if let Some(format) = format_from_value(value) {
+                if let Some(format) = ExportFormat::from_name(value) {
                     this.apply_format(format, cx);
                 }
             },
@@ -134,7 +134,7 @@ impl ExportPanel {
         cx: &mut Context<Self>,
     ) {
         self.format_select.update(cx, |select, cx| {
-            select.set_selected(format_value(format), window, cx)
+            select.set_selected(format.name(), window, cx)
         });
         self.apply_format(format, cx);
     }

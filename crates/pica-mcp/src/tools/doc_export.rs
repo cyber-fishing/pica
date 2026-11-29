@@ -65,10 +65,14 @@ impl Tool for DocExport {
     }
 
     fn input_schema(&self) -> Value {
+        let format_names: Vec<_> = ExportFormat::ALL
+            .iter()
+            .map(|format| format.name())
+            .collect();
         object_schema(
             json!({
                 "path": { "type": "string" },
-                "format": { "type": "string", "enum": ["html", "pdf", "docx", "epub", "odt", "rtf", "latex", "typst", "pptx", "plain", "markdown"] },
+                "format": { "type": "string", "enum": format_names },
                 "output_path": { "type": "string" },
                 "standalone": { "type": "boolean", "default": true },
                 "theme": { "type": "string", "enum": ["light", "dark"], "default": "light" },
