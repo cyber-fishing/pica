@@ -95,6 +95,20 @@ pub enum WorkspaceError {
         /// The TOML, schema, version, or parameter error.
         reason: String,
     },
+    /// The site visibility file `.pica-site.toml` is corrupt or unknown.
+    #[error("invalid site configuration {}: {reason}", path.display())]
+    InvalidSiteConfig {
+        /// The workspace-relative configuration path.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// `.pica-site.toml` changed while it was being edited; nothing was written.
+    #[error("{} changed on disk; review the list and try again", path.display())]
+    SiteConfigChanged {
+        /// The workspace-relative configuration path.
+        path: PathBuf,
+    },
     /// An I/O operation failed.
     #[error("i/o error on {}: {source}", path.display())]
     Io {

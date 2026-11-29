@@ -25,6 +25,7 @@ use crate::shell::site_export::{self, SiteRequest};
 use messages::{finish_error, preview_message, published};
 
 /// The workspace a site is built from.
+#[derive(Clone)]
 pub(crate) struct SiteSource {
     /// The workspace folder.
     pub(crate) root: PathBuf,
@@ -44,6 +45,19 @@ struct WorkspaceSiteBuilder {
     title: String,
 }
 
+impl WorkspaceSiteBuilder {
+    fn request(&self, output: &Path, base_url: Option<&str>) -> SiteRequest {
+        SiteRequest {
+            root: self.source.root.clone(),
+            config: self.source.config,
+            output: output.to_path_buf(),
+            title: self.title.clone(),
+            environment: Arc::clone(&self.source.environment),
+            base_url: base_url.map(str::to_owned),
+        }
+    }
+}
+
 impl SiteBuilder for WorkspaceSiteBuilder {
     fn build(
         &self,
@@ -51,25 +65,33 @@ impl SiteBuilder for WorkspaceSiteBuilder {
         base_url: &str,
         cancel: &pica_export::CancelToken,
     ) -> Result<BuiltSite, ExportError> {
-        let request = SiteRequest {
-            root: self.source.root.clone(),
-            config: self.source.config,
-            output: output.to_path_buf(),
-            title: self.title.clone(),
-            environment: Arc::clone(&self.source.environment),
-            base_url: Some(base_url.to_owned()),
-        };
+        let request = self.request(output, Some(base_url));
+        // Taken before the build: a change made while it runs differs from it.
+        let visibility_digest = request.visibility_digest()?;
         let SiteReport {
             pages,
+            hidden,
+            unmatched,
             assets,
             issues,
             ..
         } = request.run(cancel)?;
         Ok(BuiltSite {
             pages,
+            hidden,
+            unmatched,
+            visibility_digest: Some(visibility_digest),
             assets,
             issues,
         })
+    }
+
+    fn visibility_digest(&self) -> Option<Result<String, ExportError>> {
+        Some(self.request(Path::new(""), None).visibility_digest())
+    }
+
+    fn source(&self) -> Option<SiteSource> {
+        Some(self.source.clone())
     }
 
     fn build_index(
@@ -133,6 +155,8 @@ struct Step<T> {
     key: &'static str,
     cancellable: bool,
     work: fn(&mut DocsSitePublish) -> Result<T, DocsError>,
+    /// Where to start over when the step finds the build stale.
+    restart: Option<SiteSource>,
 }
 
 /// Runs `step` on the background executor behind its progress toast. `next` runs
@@ -146,6 +170,7 @@ fn run_step<T: Send + 'static>(
 ) {
     clear_toasts(window, cx);
     announce(window, cx, &flow, &step);
+    let restart = step.restart.clone();
     let handle = window.window_handle();
     let work = cx.background_spawn(async move {
         let outcome = (step.work)(&mut flow);
@@ -159,6 +184,12 @@ fn run_step<T: Send + 'static>(
                     Ok(value) => {
                         github::show_pending_notices(window, cx);
                         next(flow, value, window, cx);
+                    }
+                    Err(DocsError::VisibilityChanged) => {
+                        finish_error(DocsError::VisibilityChanged, window, cx);
+                        if let Some(source) = restart {
+                            start(window, cx, source);
+                        }
                     }
                     Err(error) => finish_error(error, window, cx),
                 })
@@ -184,6 +215,7 @@ fn lookup_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
         key: "github.docs_checking",
         cancellable: true,
         work: DocsSitePublish::lookup,
+        restart: None,
     };
     run_step(window, cx, flow, step, |flow, _docs, window, cx| {
         build_step(flow, window, cx);
@@ -195,6 +227,7 @@ fn build_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
         key: "github.docs_building",
         cancellable: true,
         work: DocsSitePublish::build,
+        restart: None,
     };
     run_step(window, cx, flow, step, |flow, _site, window, cx| {
         plan_step(flow, window, cx);
@@ -206,6 +239,7 @@ fn plan_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
         key: "github.docs_planning",
         cancellable: true,
         work: DocsSitePublish::plan,
+        restart: None,
     };
     run_step(window, cx, flow, step, |flow, preview, window, cx| {
         confirm(flow, preview, window, cx);
@@ -217,14 +251,30 @@ fn plan_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
 fn confirm(flow: DocsSitePublish, preview: Preview, window: &mut Window, cx: &mut App) {
     clear_toasts(window, cx);
     let message = preview_message(&preview);
+    let source = flow.source();
     let waiting = Rc::new(RefCell::new(Some(flow)));
-    ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
-        .confirm_label(i18n::tr("github.docs_confirm"))
-        .open(window, cx, move |window, cx| {
-            if let Some(flow) = waiting.borrow_mut().take() {
-                push_step(flow, window, cx);
-            }
+    let dropped = Rc::clone(&waiting);
+    let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
+        .confirm_label(i18n::tr("github.docs_confirm"));
+    if preview.plan.removed > 0 {
+        dialog = dialog.danger();
+    }
+    if let Some(source) = source {
+        dialog = dialog.extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
+            // The build is stale once the list changes: drop it and start over.
+            dropped.borrow_mut().take();
+            let source = source.clone();
+            let (root, config) = (source.root.clone(), source.config);
+            crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
+                start(window, cx, source.clone());
+            });
         });
+    }
+    dialog.open(window, cx, move |window, cx| {
+        if let Some(flow) = waiting.borrow_mut().take() {
+            push_step(flow, window, cx);
+        }
+    });
 }
 
 /// Creates the repository when it is missing, then pushes. Creating the
@@ -234,6 +284,7 @@ fn push_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
         key: "github.docs_publishing",
         cancellable: true,
         work: DocsSitePublish::push,
+        restart: flow.source(),
     };
     run_step(window, cx, flow, step, |flow, _repository, window, cx| {
         pages_step(flow, window, cx);
@@ -247,6 +298,7 @@ fn pages_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
         key: "github.docs_enabling_pages",
         cancellable: false,
         work: DocsSitePublish::ensure_pages,
+        restart: None,
     };
     run_step(window, cx, flow, step, |_, address, window, cx| {
         published(&address, window, cx);

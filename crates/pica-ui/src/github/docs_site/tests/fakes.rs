@@ -122,6 +122,9 @@ pub(super) struct FakeBuilder {
     pub(super) cancel_index: bool,
     /// The titles and sites the overview page was asked for.
     pub(super) indexes: Mutex<Vec<(String, Vec<DocsSite>)>>,
+    /// What decides the hidden pages right now; a test changes it to hide a
+    /// page while the site is being built.
+    pub(super) digest: Mutex<String>,
 }
 
 impl SiteBuilder for FakeBuilder {
@@ -147,6 +150,9 @@ impl SiteBuilder for FakeBuilder {
         }
         Ok(BuiltSite {
             pages: 2,
+            hidden: 1,
+            unmatched: Vec::new(),
+            visibility_digest: Some(lock_or_recover(&self.digest).clone()),
             assets: 1,
             issues: vec![SiteIssue {
                 page: "a.md".to_owned(),
@@ -154,6 +160,10 @@ impl SiteBuilder for FakeBuilder {
                 target: "missing.md".to_owned(),
             }],
         })
+    }
+
+    fn visibility_digest(&self) -> Option<Result<String, ExportError>> {
+        Some(Ok(lock_or_recover(&self.digest).clone()))
     }
 
     fn build_index(

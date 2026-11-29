@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, SyntaxTree};
-use pica_workspace::WorkspaceSession;
+use pica_workspace::{SiteVisibility, WorkspaceError, WorkspaceSession};
 
 use super::SitePage;
 use crate::error::ExportError;
@@ -30,6 +30,21 @@ pub fn collect_pages(session: &WorkspaceSession) -> Result<Vec<SitePage>, Export
             SitePage::from_bytes(file.as_str(), &bytes)
         })
         .collect()
+}
+
+/// The documents `.pica-site.toml` keeps off the site.
+///
+/// # Errors
+///
+/// [`ExportError::SiteConfig`] when the file is corrupt or unknown, so that a
+/// site is never built as if nothing were hidden; an I/O error otherwise.
+pub fn collect_visibility(session: &WorkspaceSession) -> Result<SiteVisibility, ExportError> {
+    session.site_visibility().map_err(|error| match error {
+        WorkspaceError::InvalidSiteConfig { path, reason } => {
+            ExportError::SiteConfig { path, reason }
+        }
+        other => ExportError::io("reading .pica-site.toml", std::io::Error::other(other)),
+    })
 }
 
 /// Every file the workspace tree lists, as `/`-separated relative paths: what
@@ -65,4 +80,34 @@ impl SitePage {
             tree,
         })
     }
+}
+
+/// A fingerprint of everything that decides which pages the site leaves out:
+/// the entries of `.pica-site.toml` and each Markdown page's front matter
+/// verdict. Two equal fingerprints mean the same pages are published; compare
+/// one taken at build time with one taken just before pushing.
+///
+/// # Errors
+///
+/// A corrupt visibility list or a directory that cannot be listed.
+pub fn visibility_digest(session: &WorkspaceSession) -> Result<String, ExportError> {
+    use sha2::{Digest as _, Sha256};
+
+    let list = collect_visibility(session)?;
+    let files = session
+        .markdown_files()
+        .map_err(|error| ExportError::io("listing the workspace", std::io::Error::other(error)))?;
+    let mut hash = Sha256::new();
+    for entry in list.entries() {
+        hash.update(format!("list\t{entry}\n"));
+    }
+    for file in files {
+        let verdict = session.front_matter_visibility(&file);
+        hash.update(format!("page\t{}\t{verdict:?}\n", file.as_str()));
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }

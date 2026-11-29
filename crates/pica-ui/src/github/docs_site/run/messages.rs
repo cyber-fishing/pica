@@ -14,7 +14,16 @@ use crate::shell::site_export;
 /// The confirmation text: the pages and assets, the address, the change on the
 /// branch, what gets created or turned on, and the first problems the build found.
 pub(super) fn preview_message(preview: &Preview) -> SharedString {
-    let mut message = i18n::text(
+    let mut message = String::new();
+    if preview.plan.removed > 0 {
+        message.push_str(&i18n::text(
+            "site_visibility.removed_warning",
+            &site_export::args(&[("count", preview.plan.removed.to_string())]),
+            "Published files will be removed.",
+        ));
+        message.push_str("\n\n");
+    }
+    message.push_str(&i18n::text(
         "github.docs_preview",
         &site_export::args(&[
             ("pages", preview.built.pages.to_string()),
@@ -26,8 +35,9 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
             ("removed", preview.plan.removed.to_string()),
         ]),
         "The site will be published.",
-    )
-    .to_string();
+    ));
+    message.push('\n');
+    message.push_str(&site_export::hidden_line(preview.built.hidden));
     if preview.creates_repository {
         message.push_str("\n\n");
         message.push_str(&i18n::text(
@@ -60,6 +70,7 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
             "Pica could not add the overview page; the site is published without it.",
         ));
     }
+    message.push_str(&site_export::unmatched_lines(&preview.built.unmatched));
     let issues = &preview.built.issues;
     if !issues.is_empty() {
         message.push_str("\n\n");
@@ -102,6 +113,10 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
     clear_toasts(window, cx);
     let (kind, message) = match &error {
         DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
+        DocsError::VisibilityChanged => (
+            ToastKind::Warning,
+            i18n::tr("site_visibility.changed_while_building"),
+        ),
         other => (
             ToastKind::Error,
             i18n::text(
@@ -121,5 +136,59 @@ fn failure_text(error: &DocsError) -> String {
         DocsError::Build(error) => site_export::failure_toast(error).1.to_string(),
         DocsError::Git(error) => git::describe(error).to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::docs_site::BuiltSite;
+    use crate::github::publish::PlanSummary;
+
+    fn preview(removed: usize, hidden: usize) -> Preview {
+        Preview {
+            built: BuiltSite {
+                pages: 4,
+                hidden,
+                unmatched: vec!["拼错 🙂.md".to_owned()],
+                visibility_digest: None,
+                assets: 2,
+                issues: Vec::new(),
+            },
+            plan: PlanSummary {
+                added: 1,
+                modified: 2,
+                removed,
+            },
+            address: "https://例子.github.io/docs/笔记 🙂/".to_owned(),
+            repository: "例子/docs".to_owned(),
+            creates_repository: false,
+            enables_pages: false,
+            root_conflict: None,
+            root_skipped: None,
+        }
+    }
+
+    #[test]
+    fn removals_come_first_and_the_hidden_count_is_stated() {
+        let text = preview_message(&preview(3, 5)).to_string();
+        let first = text.split("\n\n").next().unwrap_or_default();
+        assert!(first.contains('3'), "the warning leads: {text}");
+        assert!(text.contains('5'), "the hidden count: {text}");
+        assert!(text.contains("笔记 🙂"), "{text}");
+        assert!(
+            text.contains("拼错 🙂.md"),
+            "unmatched entries are listed: {text}"
+        );
+    }
+
+    #[test]
+    fn without_removals_there_is_no_warning_paragraph() {
+        let with = preview_message(&preview(3, 0)).to_string();
+        let without = preview_message(&preview(0, 0)).to_string();
+        assert_eq!(
+            with.matches("\n\n").count(),
+            without.matches("\n\n").count() + 1
+        );
     }
 }

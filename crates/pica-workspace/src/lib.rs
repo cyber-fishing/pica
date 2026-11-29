@@ -25,6 +25,8 @@ mod sandbox;
 mod save;
 mod search;
 mod session;
+mod site_config;
+mod site_visibility;
 mod snapshot;
 mod staged_open;
 mod tree;
@@ -54,6 +56,11 @@ pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,
     WorkspaceSession,
+};
+pub use site_config::{SITE_CONFIG_FILE, SiteConfigSnapshot};
+pub use site_visibility::{
+    HiddenBy, PageVisibility, SiteConfigError, SiteVisibility, front_matter_visibility,
+    page_front_matter_visibility, page_hidden_by_front_matter,
 };
 pub use snapshot::WorkspaceSnapshot;
 pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};

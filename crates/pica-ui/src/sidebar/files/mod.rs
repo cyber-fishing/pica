@@ -10,6 +10,7 @@ mod names;
 mod nav;
 mod plan;
 mod row;
+mod site;
 mod tree;
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window};
@@ -104,6 +105,8 @@ pub struct FilesPanel {
     /// The collapsed folder a drag is resting on, about to open.
     hover_expand: Option<dnd::HoverExpand>,
     error: Option<SharedString>,
+    /// The website's list and what hides each document (#231).
+    site: site::SiteMarks,
     /// Scrolls the tree to a newly created entry (#33).
     scroll_handle: gpui::UniformListScrollHandle,
     _model_changed: Subscription,
@@ -124,6 +127,7 @@ impl FilesPanel {
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
         let mut tree = FileTree::new();
         tree.refresh(model.read(cx).session());
+        let site = site::SiteMarks::load(model.read(cx).session());
         let locale = cx.observe_global_in::<Locale>(window, |this, window, cx| {
             let placeholder = i18n::tr("files.name_placeholder");
             let label = i18n::tr("files.name_label");
@@ -147,6 +151,7 @@ impl FilesPanel {
             context_menu: None,
             hover_expand: None,
             error: None,
+            site,
             scroll_handle: gpui::UniformListScrollHandle::new(),
             _model_changed: model_changed,
             _locale: locale,
@@ -219,6 +224,7 @@ impl FilesPanel {
     /// Re-reads the directories from disk.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.tree.refresh(self.model.read(cx).session());
+        self.reload_site_marks(cx);
         cx.notify();
     }
 
@@ -226,6 +232,7 @@ impl FilesPanel {
     pub fn refresh_changes(&mut self, changes: &FileChanges, cx: &mut Context<Self>) {
         self.tree
             .apply_changes(changes, self.model.read(cx).session());
+        self.reload_site_marks(cx);
         cx.notify();
     }
 

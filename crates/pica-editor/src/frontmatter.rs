@@ -30,6 +30,12 @@ pub enum FrontmatterError {
     Yaml(String),
 }
 
+/// Whether the document opens with a front matter block, closed or not.
+#[must_use]
+pub fn has_frontmatter(tree: &SyntaxTree) -> bool {
+    frontmatter_block(tree).is_some()
+}
+
 /// The parsed closed YAML/TOML metadata map of the leading frontmatter block.
 /// Missing, open, malformed and non-map blocks all return `None`.
 #[must_use]

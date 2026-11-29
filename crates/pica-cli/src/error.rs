@@ -104,6 +104,7 @@ fn describe_export(error: &ExportError) -> String {
             format!("cannot export the site to {}: {reason}", path.display())
         }
         ExportError::SiteOutputModified { .. } => error.to_string(),
+        ExportError::SiteConfig { .. } => error.to_string(),
         ExportError::SiteBroken { count, first } => format!(
             "the site has {count} broken link(s) or missing resource(s) (first: {first}); \
              run without --strict to export anyway"

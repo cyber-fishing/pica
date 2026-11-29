@@ -2236,6 +2236,81 @@ site_export:
   issue_skipped:
     en: "left out (not published)"
     zh-CN: "已略过（不会发布）"
+  issue_hidden_target:
+    en: "refers to something that is not published (a link becomes text; the file is not copied)"
+    zh-CN: "引用了不会发布的内容（链接改为普通文字，文件不会复制）"
+  issue_unclear_visibility:
+    en: "has a publish or draft setting that is unclear or unreadable, so it is kept off the site"
+    zh-CN: "front matter 里的 publish 或 draft 不明确或无法读取，所以不会发布"
+
+# Which documents the website shows (#231).
+site_visibility:
+  hide:
+    en: "Hide on Website"
+    zh-CN: "在网站中隐藏"
+  show:
+    en: "Show on Website"
+    zh-CN: "在网站中显示"
+  toggle:
+    en: "Hide/Show Current Document on Website"
+    zh-CN: "在网站中隐藏/显示当前文档"
+  hidden_listed:
+    en: "Not published: hidden in .pica-site.toml"
+    zh-CN: "不发布：已在 .pica-site.toml 中隐藏"
+  hidden_front_matter:
+    en: "Not published: its front matter says publish: false or draft: true, or is unclear"
+    zh-CN: "不发布：front matter 里是 publish: false 或 draft: true，或者写得不明确"
+  hidden_folder:
+    en: "Not published: the folder %{folder} is hidden"
+    zh-CN: "不发布：所在文件夹 %{folder} 已隐藏"
+  blocked_front_matter:
+    en: "This document's front matter sets publish: false (or draft: true), so it stays off the website. Edit the front matter to show it."
+    zh-CN: "该文档在 front matter 里设置了 publish: false（或 draft: true），所以不会发布。请修改文档的 front matter。"
+  blocked_folder:
+    en: "The folder %{folder} is hidden, so everything in it stays off the website. Show the folder instead."
+    zh-CN: "所在文件夹 %{folder} 已隐藏，其中的内容都不会发布。请改为显示该文件夹。"
+  write_failed:
+    en: "The website list could not be saved: %{message}"
+    zh-CN: "无法保存网站发布范围：%{message}"
+  manage:
+    en: "Manage…"
+    zh-CN: "管理…"
+  manage_title:
+    en: "Choose what the website shows"
+    zh-CN: "选择网站显示的内容"
+  manage_failed:
+    en: "The website list could not be read: %{message}"
+    zh-CN: "无法读取网站发布范围：%{message}"
+  summary:
+    en: "%{count} documents will not be published. Tick the ones the website shows."
+    zh-CN: "有 %{count} 篇不会发布。勾选的文档会出现在网站上。"
+  locked_front_matter:
+    en: "Its front matter sets publish: false or draft: true. Edit the document to change it."
+    zh-CN: "front matter 里设置了 publish: false 或 draft: true，请修改文档本身。"
+  locked_folder:
+    en: "The folder %{folder} is hidden."
+    zh-CN: "所在文件夹 %{folder} 已隐藏。"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  unmatched:
+    en: "Warning: %{count} entries of .pica-site.toml match nothing in the workspace, so they hide nothing: %{entries}"
+    zh-CN: "注意：.pica-site.toml 里有 %{count} 个条目在工作区里找不到对应的文件，不会隐藏任何内容：%{entries}"
+  changed_while_building:
+    en: "What the site shows changed while it was being built. Nothing was published. Building it again so you can review the change."
+    zh-CN: "构建期间网站的发布范围变了，未发布任何内容。正在重新构建，请再确认一次。"
+  config_error:
+    en: ".pica-site.toml cannot be read, so the Files panel cannot show what is hidden: %{message}"
+    zh-CN: "无法读取 .pica-site.toml，文件树无法显示哪些内容被隐藏：%{message}"
+  not_published:
+    en: "%{count} documents will not be published."
+    zh-CN: "有 %{count} 篇不会发布。"
+  removed_warning:
+    en: "%{count} files already published will be REMOVED from the site."
+    zh-CN: "将从已发布的网站中删除 %{count} 个文件。"
 
 github:
   sign_in:

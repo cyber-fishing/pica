@@ -19,6 +19,7 @@ use crate::keybindings::{Chord, KeybindingsManager, Resolution};
 use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
+use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
@@ -40,6 +41,10 @@ pub const GITHUB_SIGN_OUT_ID: &str = "github.sign_out";
 pub const GITHUB_CREATE_REPOSITORY_ID: &str = "github.create_repository";
 /// Stable identifier of the command that publishes the workspace as a GitHub docs site.
 pub const SITE_PUBLISH_GITHUB_DOCS_ID: &str = "site.publish_github_docs";
+
+/// Stable identifier of the command that hides or shows the current document
+/// on the published website.
+pub const SITE_TOGGLE_VISIBILITY_ID: &str = "site.toggle_visibility";
 
 type ActionFactory = fn() -> Box<dyn Action>;
 type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
@@ -780,6 +785,10 @@ fn publish_github_docs_action() -> Box<dyn Action> {
     Box::new(PublishDocsSite)
 }
 
+fn toggle_site_visibility_action() -> Box<dyn Action> {
+    Box::new(ToggleSiteVisibility)
+}
+
 const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     id: GITHUB_SIGN_IN_ID,
     title_key: "github.sign_in",
@@ -844,7 +853,23 @@ const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
     binding: None,
 };
 
-static ACTIONS: [ActionDescriptor; 10] = [
+const SITE_TOGGLE_VISIBILITY: ActionDescriptor = ActionDescriptor {
+    id: SITE_TOGGLE_VISIBILITY_ID,
+    title_key: "site_visibility.toggle",
+    accessibility_key: "site_visibility.toggle",
+    icon: Icon::EyeOff,
+    default_binding: None,
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: toggle_site_visibility_action,
+    binding: None,
+};
+
+static ACTIONS: [ActionDescriptor; 11] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
@@ -855,6 +880,7 @@ static ACTIONS: [ActionDescriptor; 10] = [
     GITHUB_SIGN_OUT,
     GITHUB_CREATE_REPOSITORY,
     SITE_PUBLISH_GITHUB_DOCS,
+    SITE_TOGGLE_VISIBILITY,
 ];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 

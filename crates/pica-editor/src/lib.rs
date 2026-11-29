@@ -26,7 +26,9 @@ pub use display_map::{
     Direction, DisplayMap, DisplayMapError, DisplayOffset, DisplayPoint, Fold, FoldKind, caret_step,
 };
 pub use find::{FindError, FindJob, FindOptions, FindState};
-pub use frontmatter::{FrontmatterError, frontmatter_metadata, frontmatter_rewrite};
+pub use frontmatter::{
+    FrontmatterError, frontmatter_metadata, frontmatter_rewrite, has_frontmatter,
+};
 pub use height::{
     BlockHeight, HEIGHT_RESOLUTION, HeightError, HeightEstimator, HeightState, HeightSumTree,
     MAX_TOTAL_HEIGHT,

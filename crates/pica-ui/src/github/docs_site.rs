@@ -38,6 +38,14 @@ use super::service::{AccountError, RepositoryService};
 pub struct BuiltSite {
     /// Pages written.
     pub pages: usize,
+    /// Pages left out because the site hides them.
+    pub hidden: usize,
+    /// Entries of the visibility list that name nothing in the workspace.
+    pub unmatched: Vec<String>,
+    /// A fingerprint of what decided the hidden pages when the build started,
+    /// to be compared with the current one before pushing; `None` when the
+    /// builder cannot tell.
+    pub visibility_digest: Option<String>,
     /// Files in the `assets/` folder.
     pub assets: usize,
     /// Broken links and left-out resources.
@@ -58,6 +66,24 @@ pub trait SiteBuilder: Send + Sync + 'static {
         base_url: &str,
         cancel: &ExportCancel,
     ) -> Result<BuiltSite, ExportError>;
+
+    /// The fingerprint of what decides which pages the site leaves out right
+    /// now (see [`BuiltSite::visibility_digest`]); `None` when the builder
+    /// has no workspace of its own.
+    ///
+    /// # Errors
+    ///
+    /// A corrupt visibility list or a workspace that cannot be read.
+    fn visibility_digest(&self) -> Option<Result<String, ExportError>> {
+        None
+    }
+
+    /// The workspace the site is built from, so that "Manage…" can change what
+    /// the site shows and the publish can start over. `None` when the builder
+    /// has no workspace of its own.
+    fn source(&self) -> Option<SiteSource> {
+        None
+    }
 
     /// Writes the overview page of the docs branch, with one card per site,
     /// into `output`, an empty folder. Returns the relative paths written.
@@ -130,6 +156,10 @@ pub enum DocsError {
     /// The docs repository's address is not one GitHub Pages serves.
     #[error("GitHub Pages has no address for the docs repository")]
     NoPagesAddress,
+    /// Which pages the site shows changed after the site was built, so the
+    /// built site is stale. Nothing was pushed.
+    #[error("what the site shows changed while it was being built; nothing was pushed")]
+    VisibilityChanged,
 }
 
 /// Cancels a publish from another thread: the git and the export operations
