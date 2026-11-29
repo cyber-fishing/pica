@@ -64,6 +64,15 @@ pub enum ExportError {
         /// A few of the unknown entries, ready to show.
         entries: String,
     },
+    /// `.pica-site.toml` is corrupt or has a shape Pica does not know; nothing
+    /// is published rather than everything.
+    #[error("{} cannot be read, so no site is built: {reason}", path.display())]
+    SiteConfig {
+        /// The workspace-relative file.
+        path: std::path::PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// A strict site export found links or resources that would be broken.
     #[error("the site has {count} broken link(s) or missing resource(s); first: {first}")]
     SiteBroken {

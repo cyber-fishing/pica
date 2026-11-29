@@ -46,6 +46,46 @@ fn a_dry_run_lists_pages_and_generated_files_and_writes_nothing() {
 }
 
 #[test]
+fn a_dry_run_lists_the_pages_that_are_not_published() {
+    let dir = workspace(&[
+        ("笔记/周报 🙂.md", b"# W\n"),
+        ("草稿 1.md", b"---\ndraft: true\n---\n# D\n"),
+        ("私人/a.md", b"# P\n"),
+        ("a.md", b"# A\n"),
+        (".pica-site.toml", "hidden = [\"私人/\"]\n".as_bytes()),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[
+        "export-site",
+        "--workspace",
+        s(dir.path()),
+        "-o",
+        s(&out.path().join("site")),
+        "--dry-run",
+    ]);
+    r.result.unwrap();
+    let lines: Vec<&str> = r.stdout.lines().collect();
+    assert!(lines.contains(&"(hidden) 草稿 1.md"), "{lines:?}");
+    assert!(lines.contains(&"(hidden) 私人/a.md"), "{lines:?}");
+    assert_eq!(lines.last(), Some(&"2 page(s) not published"));
+    assert!(!lines.iter().any(|line| line.starts_with("私人/a.md ->")));
+}
+
+#[test]
+fn a_corrupt_site_config_refuses_the_export() {
+    let dir = workspace(&[("a.md", b"# A\n"), (".pica-site.toml", b"hidden = [")]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    for extra in [&["--dry-run"][..], &[][..]] {
+        let mut args = vec!["export-site", "--workspace", s(dir.path()), "-o", s(&site)];
+        args.extend_from_slice(extra);
+        let error = run(&args).result.unwrap_err();
+        assert!(error.one_line().contains(".pica-site.toml"), "{error}");
+    }
+    assert!(!site.exists());
+}
+
+#[test]
 fn a_missing_runtime_fails_closed_and_writes_nothing() {
     let dir = workspace(&[("a.md", b"# A\n")]);
     let out = tempfile::tempdir().unwrap();

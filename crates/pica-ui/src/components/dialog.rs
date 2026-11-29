@@ -21,6 +21,9 @@ use crate::theme::Theme;
 /// The element id of a dialog's cancel button.
 pub const CANCEL_BUTTON: &str = "close";
 
+/// The element id of a confirmation's extra button.
+pub const EXTRA_BUTTON: &str = "pica-dialog-extra";
+
 /// The element id of a dialog's confirm button.
 pub const CONFIRM_BUTTON: &str = "pica-dialog-confirm";
 
@@ -32,6 +35,24 @@ pub struct ConfirmDialog {
     confirm_label: Option<SharedString>,
     cancel_label: Option<SharedString>,
     danger: bool,
+    extra: Option<ExtraAction>,
+}
+
+/// A third button between Cancel and the confirm button: it closes the dialog
+/// and runs its handler, for a choice that leads elsewhere ("Manage…").
+#[derive(Clone)]
+struct ExtraAction {
+    label: SharedString,
+    run: CancelHandler,
+}
+
+impl std::fmt::Debug for ExtraAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExtraAction")
+            .field("label", &self.label)
+            .finish()
+    }
 }
 
 impl ConfirmDialog {
@@ -44,7 +65,22 @@ impl ConfirmDialog {
             confirm_label: None,
             cancel_label: None,
             danger: false,
+            extra: None,
         }
+    }
+
+    /// Adds a button that closes the dialog and runs `run`.
+    #[must_use]
+    pub fn extra_action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.extra = Some(ExtraAction {
+            label: label.into(),
+            run: Rc::new(run),
+        });
+        self
     }
 
     /// Names the confirm button; defaults to OK, or Delete when
@@ -84,6 +120,7 @@ impl ConfirmDialog {
         });
         let cancel = self.cancel_label.unwrap_or(strings.cancel);
         let (title, message, danger) = (self.title, self.message, self.danger);
+        let extra = self.extra;
         let on_confirm = Rc::new(on_confirm);
         let first_render = Rc::new(Cell::new(true));
         let cancel_focus = danger.then(|| cx.focus_handle());
@@ -131,6 +168,7 @@ impl ConfirmDialog {
                     false,
                     cancel_focus.clone(),
                     explicit_confirm.clone(),
+                    extra.clone(),
                 ))
         });
     }
@@ -425,6 +463,7 @@ impl PromptDialog {
                     confirm_disabled,
                     None,
                     None,
+                    None,
                 ))
         });
         input
@@ -439,6 +478,7 @@ fn footer(
     confirm_disabled: bool,
     cancel_focus: Option<FocusHandle>,
     explicit_confirm: Option<Rc<Cell<bool>>>,
+    extra: Option<ExtraAction>,
 ) -> DialogFooter {
     let confirm_button = ComponentButton::new(CONFIRM_BUTTON)
         .label(confirm)
@@ -453,16 +493,23 @@ fn footer(
     } else {
         confirm_button.primary()
     };
-    DialogFooter::new()
-        .child(DialogClose::new().trigger(move |button| {
-            let button = button.label(cancel);
-            if let Some(focus) = cancel_focus {
-                button.track_focus(&focus)
-            } else {
-                button
-            }
-        }))
-        .child(DialogAction::new().child(confirm_button))
+    let mut footer = DialogFooter::new().child(DialogClose::new().trigger(move |button| {
+        let button = button.label(cancel);
+        if let Some(focus) = cancel_focus {
+            button.track_focus(&focus)
+        } else {
+            button
+        }
+    }));
+    if let Some(ExtraAction { label, run }) = extra {
+        footer = footer.child(ComponentButton::new(EXTRA_BUTTON).label(label).on_click(
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                run(window, cx);
+            },
+        ));
+    }
+    footer.child(DialogAction::new().child(confirm_button))
 }
 
 /// Closes the topmost dialog of `window`, as Cancel would.

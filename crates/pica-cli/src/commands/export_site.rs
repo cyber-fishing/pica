@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use pica_export::{
     BundledEnvironment, CancelToken, ExportEnvironment, ExportTheme, SiteIssue, SiteIssueKind,
-    SiteJob, collect_listed_files, collect_pages, require_ready,
+    SiteJob, collect_listed_files, collect_pages, collect_visibility, require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
@@ -31,6 +31,7 @@ pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob
     Ok(SiteJob {
         root: session.root().to_path_buf(),
         pages: collect_pages(&session)?,
+        visibility: collect_visibility(&session)?,
         listed_files: collect_listed_files(&session)?,
         output,
         title,
@@ -66,6 +67,7 @@ pub(super) fn print_issues(out: &mut dyn Write, issues: &[SiteIssue]) -> Result<
     for issue in issues {
         let what = match issue.kind {
             SiteIssueKind::BrokenLink => "broken link",
+            SiteIssueKind::HiddenTarget => "link to an unpublished page, kept as text",
             SiteIssueKind::MissingAnchor => "missing heading",
             SiteIssueKind::SkippedResource => "resource left out",
         };
@@ -103,6 +105,12 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
         for file in &plan.generated {
             write_line(out, &format!("(generated) {file}"))?;
         }
+        for source in &plan.hidden {
+            write_line(out, &format!("(hidden) {}", escape_control(source)))?;
+        }
+        if !plan.hidden.is_empty() {
+            write_line(out, &format!("{} page(s) not published", plan.hidden.len()))?;
+        }
         return Ok(Outcome::Success);
     }
     let report = build(&job)?;
@@ -110,12 +118,13 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
     write_line(
         out,
         &format!(
-            "wrote {} page(s), {} asset(s), {} byte(s) to {} ({} warning(s))",
+            "wrote {} page(s), {} asset(s), {} byte(s) to {} ({} warning(s), {} page(s) not published)",
             report.pages,
             report.assets,
             report.bytes,
             args.output.display(),
-            report.issues.len()
+            report.issues.len(),
+            report.hidden
         ),
     )?;
     Ok(Outcome::Success)

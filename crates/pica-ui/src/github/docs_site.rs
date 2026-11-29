@@ -38,6 +38,8 @@ use super::service::{AccountError, RepositoryService};
 pub struct BuiltSite {
     /// Pages written.
     pub pages: usize,
+    /// Pages left out because the site hides them.
+    pub hidden: usize,
     /// Files in the `assets/` folder.
     pub assets: usize,
     /// Broken links and left-out resources.
@@ -58,6 +60,13 @@ pub trait SiteBuilder: Send + Sync + 'static {
         base_url: &str,
         cancel: &ExportCancel,
     ) -> Result<BuiltSite, ExportError>;
+
+    /// The workspace the site is built from, so that "Manage…" can change what
+    /// the site shows and the publish can start over. `None` when the builder
+    /// has no workspace of its own.
+    fn source(&self) -> Option<SiteSource> {
+        None
+    }
 
     /// Writes the overview page of the docs branch, with one card per site,
     /// into `output`, an empty folder. Returns the relative paths written.

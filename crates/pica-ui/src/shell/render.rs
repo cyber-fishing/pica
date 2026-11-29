@@ -19,6 +19,7 @@ use crate::keymap::{
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
+use crate::site_visibility::ToggleSiteVisibility;
 use crate::theme::Theme;
 
 impl Render for WorkbenchView {
@@ -53,6 +54,9 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
             this.publish_github_docs(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
+            this.toggle_active_site_visibility(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
             this.show_command_palette(window, cx);

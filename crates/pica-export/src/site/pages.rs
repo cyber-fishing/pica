@@ -38,6 +38,8 @@ struct Facts {
 pub(super) struct Build<'a> {
     pub job: &'a SiteJob,
     pub map: &'a PageMap,
+    /// The sources of the pages that are not published.
+    pub hidden: &'a HashSet<String>,
     pub base: Option<&'a BaseUrl>,
     pub environment: &'a dyn ExportEnvironment,
     pub runtime: &'a ReadyRuntime,
@@ -125,6 +127,7 @@ impl Build<'_> {
         )?;
         let mut rewriter = LinkRewriter {
             pages: self.map,
+            hidden: self.hidden,
             anchors,
             current: index,
             images: &mut images,

@@ -25,6 +25,7 @@ use crate::shell::site_export::{self, SiteRequest};
 use messages::{finish_error, preview_message, published};
 
 /// The workspace a site is built from.
+#[derive(Clone)]
 pub(crate) struct SiteSource {
     /// The workspace folder.
     pub(crate) root: PathBuf,
@@ -61,15 +62,21 @@ impl SiteBuilder for WorkspaceSiteBuilder {
         };
         let SiteReport {
             pages,
+            hidden,
             assets,
             issues,
             ..
         } = request.run(cancel)?;
         Ok(BuiltSite {
             pages,
+            hidden,
             assets,
             issues,
         })
+    }
+
+    fn source(&self) -> Option<SiteSource> {
+        Some(self.source.clone())
     }
 
     fn build_index(
@@ -217,14 +224,30 @@ fn plan_step(flow: DocsSitePublish, window: &mut Window, cx: &mut App) {
 fn confirm(flow: DocsSitePublish, preview: Preview, window: &mut Window, cx: &mut App) {
     clear_toasts(window, cx);
     let message = preview_message(&preview);
+    let source = flow.source();
     let waiting = Rc::new(RefCell::new(Some(flow)));
-    ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
-        .confirm_label(i18n::tr("github.docs_confirm"))
-        .open(window, cx, move |window, cx| {
-            if let Some(flow) = waiting.borrow_mut().take() {
-                push_step(flow, window, cx);
-            }
+    let dropped = Rc::clone(&waiting);
+    let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
+        .confirm_label(i18n::tr("github.docs_confirm"));
+    if preview.plan.removed > 0 {
+        dialog = dialog.danger();
+    }
+    if let Some(source) = source {
+        dialog = dialog.extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
+            // The build is stale once the list changes: drop it and start over.
+            dropped.borrow_mut().take();
+            let source = source.clone();
+            let (root, config) = (source.root.clone(), source.config);
+            crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
+                start(window, cx, source.clone());
+            });
         });
+    }
+    dialog.open(window, cx, move |window, cx| {
+        if let Some(flow) = waiting.borrow_mut().take() {
+            push_step(flow, window, cx);
+        }
+    });
 }
 
 /// Creates the repository when it is missing, then pushes. Creating the

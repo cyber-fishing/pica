@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, SyntaxTree};
-use pica_workspace::WorkspaceSession;
+use pica_workspace::{SiteVisibility, WorkspaceError, WorkspaceSession};
 
 use super::SitePage;
 use crate::error::ExportError;
@@ -30,6 +30,21 @@ pub fn collect_pages(session: &WorkspaceSession) -> Result<Vec<SitePage>, Export
             SitePage::from_bytes(file.as_str(), &bytes)
         })
         .collect()
+}
+
+/// The documents `.pica-site.toml` keeps off the site.
+///
+/// # Errors
+///
+/// [`ExportError::SiteConfig`] when the file is corrupt or unknown, so that a
+/// site is never built as if nothing were hidden; an I/O error otherwise.
+pub fn collect_visibility(session: &WorkspaceSession) -> Result<SiteVisibility, ExportError> {
+    session.site_visibility().map_err(|error| match error {
+        WorkspaceError::InvalidSiteConfig { path, reason } => {
+            ExportError::SiteConfig { path, reason }
+        }
+        other => ExportError::io("reading .pica-site.toml", std::io::Error::other(other)),
+    })
 }
 
 /// Every file the workspace tree lists, as `/`-separated relative paths: what

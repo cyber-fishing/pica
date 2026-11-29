@@ -36,6 +36,7 @@ pub mod render_queue;
 pub mod settings;
 pub mod shell;
 pub mod sidebar;
+mod site_visibility;
 pub mod table;
 pub mod theme;
 
@@ -54,4 +55,5 @@ pub use shell::{
     line_column, resolve_target,
 };
 pub use sidebar::{FilesPanel, OutlinePanel, ReviewPanel, SearchPanel, SidebarPanel};
+pub use site_visibility::ToggleSiteVisibility;
 pub use theme::{Palette, ShellTheme, Theme};

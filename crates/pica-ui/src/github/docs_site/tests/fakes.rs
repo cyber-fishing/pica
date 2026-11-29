@@ -147,6 +147,7 @@ impl SiteBuilder for FakeBuilder {
         }
         Ok(BuiltSite {
             pages: 2,
+            hidden: 1,
             assets: 1,
             issues: vec![SiteIssue {
                 page: "a.md".to_owned(),

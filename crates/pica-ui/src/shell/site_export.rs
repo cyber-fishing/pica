@@ -18,7 +18,7 @@ use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{
     CancelToken, ExportEnvironment, ExportError, ExportTheme, ReadyRuntime, SiteIssue,
     SiteIssueKind, SiteJob, SitePreview, SiteReport, collect_listed_files, collect_pages,
-    require_ready,
+    collect_visibility, require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
@@ -64,6 +64,7 @@ impl SiteRequest {
         let job = SiteJob {
             root: session.root().to_path_buf(),
             pages: collect_pages(&session)?,
+            visibility: collect_visibility(&session)?,
             listed_files: collect_listed_files(&session)?,
             output: self.output.clone(),
             title: self.title.clone(),
@@ -133,11 +134,25 @@ impl WorkbenchView {
                 environment,
                 base_url: None,
             });
-            let cancel = CancelToken::new();
-            this.update_in(cx, |_, window, cx| {
-                cancellable_toast(window, cx, "site_export.checking", &cancel);
+            this.update_in(cx, |this, window, cx| {
+                this.preview_site(request, window, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Runs the dry run behind a progress toast and shows its result. Also
+    /// the refresh after the user changed what the website shows.
+    fn preview_site(
+        &mut self,
+        request: Arc<SiteRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = CancelToken::new();
+        cancellable_toast(window, cx, "site_export.checking", &cancel);
+        cx.spawn_in(window, async move |this, cx| {
             let preview = {
                 let (request, cancel) = (Arc::clone(&request), cancel.clone());
                 cx.background_executor()
@@ -171,8 +186,19 @@ impl WorkbenchView {
         };
         let message = preview_message(&request.output, &preview);
         let view = cx.weak_entity();
+        let manage_view = view.clone();
+        let manage_request = Arc::clone(&request);
         ConfirmDialog::new(i18n::tr("site_export.confirm_title"), message)
             .confirm_label(i18n::tr("site_export.confirm_export"))
+            .extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
+                let (view, request) = (manage_view.clone(), Arc::clone(&manage_request));
+                let (root, config) = (request.root.clone(), request.config);
+                crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
+                    let request = Arc::clone(&request);
+                    view.update(cx, |this, cx| this.preview_site(request, window, cx))
+                        .ok();
+                });
+            })
             .open(window, cx, move |window, cx| {
                 let request = Arc::clone(&request);
                 view.update(cx, |this, cx| this.write_site(request, window, cx))
@@ -254,6 +280,8 @@ fn preview_message(output: &Path, preview: &SitePreview) -> SharedString {
         "The website will be written.",
     )
     .to_string();
+    message.push('\n');
+    message.push_str(&hidden_line(preview.hidden.len()));
     if preview.replaces_previous {
         message.push('\n');
         message.push_str(&i18n::tr("site_export.preview_replaces"));
@@ -284,12 +312,23 @@ fn preview_message(output: &Path, preview: &SitePreview) -> SharedString {
     message.into()
 }
 
+/// "N documents will not be published." Shared with the GitHub docs publish.
+pub(crate) fn hidden_line(count: usize) -> String {
+    i18n::text(
+        "site_visibility.not_published",
+        &args(&[("count", count.to_string())]),
+        "Some documents will not be published.",
+    )
+    .to_string()
+}
+
 /// One broken link or left-out resource, as a sentence.
 pub(crate) fn issue_line(issue: &SiteIssue) -> String {
     let key = match issue.kind {
         SiteIssueKind::BrokenLink => "site_export.issue_broken_link",
         SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
         SiteIssueKind::SkippedResource => "site_export.issue_skipped",
+        SiteIssueKind::HiddenTarget => "site_export.issue_hidden_target",
     };
     format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
 }
@@ -354,6 +393,7 @@ mod tests {
             output: PathBuf::from("/out"),
             files: Vec::new(),
             pages: 3,
+            hidden: 0,
             assets: 1,
             bytes: 10,
             issues,
@@ -399,6 +439,7 @@ mod tests {
         };
         let preview = SitePreview {
             pages: 7,
+            hidden: vec!["私人/秘密 🙂.md".to_owned(); 2],
             assets: 3,
             issues: (0..7).map(issue).collect(),
             replaces_previous: true,
@@ -416,6 +457,11 @@ mod tests {
         assert!(
             !text.contains("表 5.xlsx"),
             "only the first problems: {text}"
+        );
+        assert!(
+            text.lines()
+                .any(|line| line.contains('2') && !line.contains('/')),
+            "{text}"
         );
         let clean = SitePreview {
             issues: Vec::new(),

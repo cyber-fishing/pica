@@ -50,6 +50,12 @@ impl DocsSitePublish {
         })
     }
 
+    /// The workspace the site is built from, when the builder knows it.
+    #[must_use]
+    pub(crate) fn source(&self) -> Option<super::SiteSource> {
+        self.services.builder.source()
+    }
+
     /// A handle that cancels this publish from elsewhere.
     #[must_use]
     pub fn canceller(&self) -> Canceller {

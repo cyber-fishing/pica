@@ -2236,6 +2236,69 @@ site_export:
   issue_skipped:
     en: "left out (not published)"
     zh-CN: "已略过（不会发布）"
+  issue_hidden_target:
+    en: "links to a page that is not published (shown as plain text)"
+    zh-CN: "指向未发布的文档（已改为普通文字）"
+
+# Which documents the website shows (#231).
+site_visibility:
+  hide:
+    en: "Hide on Website"
+    zh-CN: "在网站中隐藏"
+  show:
+    en: "Show on Website"
+    zh-CN: "在网站中显示"
+  toggle:
+    en: "Hide/Show Current Document on Website"
+    zh-CN: "在网站中隐藏/显示当前文档"
+  hidden_listed:
+    en: "Not published: hidden in .pica-site.toml"
+    zh-CN: "不发布：已在 .pica-site.toml 中隐藏"
+  hidden_front_matter:
+    en: "Not published: its front matter sets publish: false or draft: true"
+    zh-CN: "不发布：front matter 里设置了 publish: false 或 draft: true"
+  hidden_folder:
+    en: "Not published: the folder %{folder} is hidden"
+    zh-CN: "不发布：所在文件夹 %{folder} 已隐藏"
+  blocked_front_matter:
+    en: "This document's front matter sets publish: false (or draft: true), so it stays off the website. Edit the front matter to show it."
+    zh-CN: "该文档在 front matter 里设置了 publish: false（或 draft: true），所以不会发布。请修改文档的 front matter。"
+  blocked_folder:
+    en: "The folder %{folder} is hidden, so everything in it stays off the website. Show the folder instead."
+    zh-CN: "所在文件夹 %{folder} 已隐藏，其中的内容都不会发布。请改为显示该文件夹。"
+  write_failed:
+    en: "The website list could not be saved: %{message}"
+    zh-CN: "无法保存网站发布范围：%{message}"
+  manage:
+    en: "Manage…"
+    zh-CN: "管理…"
+  manage_title:
+    en: "Choose what the website shows"
+    zh-CN: "选择网站显示的内容"
+  manage_failed:
+    en: "The website list could not be read: %{message}"
+    zh-CN: "无法读取网站发布范围：%{message}"
+  summary:
+    en: "%{count} documents will not be published. Tick the ones the website shows."
+    zh-CN: "有 %{count} 篇不会发布。勾选的文档会出现在网站上。"
+  locked_front_matter:
+    en: "Its front matter sets publish: false or draft: true. Edit the document to change it."
+    zh-CN: "front matter 里设置了 publish: false 或 draft: true，请修改文档本身。"
+  locked_folder:
+    en: "The folder %{folder} is hidden."
+    zh-CN: "所在文件夹 %{folder} 已隐藏。"
+  save:
+    en: "Save"
+    zh-CN: "保存"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  not_published:
+    en: "%{count} documents will not be published."
+    zh-CN: "有 %{count} 篇不会发布。"
+  removed_warning:
+    en: "%{count} files already published will be REMOVED from the site."
+    zh-CN: "将从已发布的网站中删除 %{count} 个文件。"
 
 github:
   sign_in:

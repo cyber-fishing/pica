@@ -170,6 +170,7 @@ impl From<WorkspaceError> for ToolFailure {
             WorkspaceError::UnknownDocument(_) => ErrorCode::Internal,
             WorkspaceError::Search(_)
             | WorkspaceError::InvalidLintConfig { .. }
+            | WorkspaceError::InvalidSiteConfig { .. }
             | WorkspaceError::IncompleteRenamePlan { .. } => ErrorCode::InvalidArgument,
         };
         Self::new(code, error.to_string())

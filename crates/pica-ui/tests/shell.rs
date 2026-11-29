@@ -2031,6 +2031,7 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
             "Folder",
             "Export as Website…",
             "Publish GitHub docs site…",
+            "Hide on Website",
             "Rename (F2)",
             "Copy Relative Path",
             "Show in File Manager",

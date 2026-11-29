@@ -4,7 +4,7 @@ use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div, px, uniform_list,
 };
-use pica_workspace::EntryKind;
+use pica_workspace::{EntryKind, WorkspacePath};
 
 use super::dnd::{DragPreview, DraggedEntry, accepting_drops, watching_hover};
 use super::keys::{KEY_CONTEXT, handle_keys};
@@ -13,6 +13,7 @@ use crate::action_registry::{self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_
 use crate::components::{ContextMenuExt as _, Icon, ListRow, Menu, icon_button, test_target};
 use crate::i18n;
 use crate::shell::widgets::dirty_dot;
+use crate::site_visibility::Reason;
 use crate::theme::Theme;
 
 impl Render for FilesPanel {
@@ -91,13 +92,25 @@ impl Render for FilesPanel {
                                 count,
                                 cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                                     let theme = Theme::current(cx);
+                                    let start = range.start;
+                                    let shown: Vec<TreeRow> = range
+                                        .filter_map(|index| this.tree.rows().get(index).cloned())
+                                        .collect();
+                                    let reasons: Vec<Option<Reason>> = shown
+                                        .iter()
+                                        .map(|row| {
+                                            this.site_reason(&row.entry.path, row.entry.kind, cx)
+                                        })
+                                        .collect();
                                     let model = this.model.read(cx);
                                     let active_path = this
                                         .active
                                         .and_then(|doc| model.session().document_path(doc));
-                                    let rows: Vec<_> = range
-                                        .filter_map(|index| {
-                                            let row = this.tree.rows().get(index)?.clone();
+                                    let rows: Vec<_> = shown
+                                        .into_iter()
+                                        .zip(reasons)
+                                        .enumerate()
+                                        .map(|(offset, (row, hidden))| {
                                             let open = model
                                                 .session()
                                                 .find_open(&row.entry.path)
@@ -107,14 +120,14 @@ impl Render for FilesPanel {
                                             let is_active = active_path == Some(&row.entry.path);
                                             let is_selected =
                                                 this.selected.as_ref() == Some(&row.entry.path);
-                                            Some(file_row(
+                                            file_row(
                                                 cx.entity(),
-                                                index,
+                                                start + offset,
                                                 row,
-                                                dirty,
+                                                RowState { dirty, hidden },
                                                 is_active || is_selected,
                                                 theme.clone(),
-                                            ))
+                                            )
                                         })
                                         .collect();
                                     rows
@@ -136,16 +149,25 @@ impl Render for FilesPanel {
     }
 }
 
+/// What a row shows besides its entry.
+struct RowState {
+    /// The document has unsaved edits.
+    dirty: bool,
+    /// Why the website leaves the entry out, if it does (#231).
+    hidden: Option<Reason>,
+}
+
 /// One row of the tree, with its right-click menu attached around it so the
 /// menu never takes part in the tree's layout (#33).
 fn file_row(
     files: Entity<FilesPanel>,
     index: usize,
     row: TreeRow,
-    dirty: bool,
+    state: RowState,
     is_active: bool,
     theme: Theme,
 ) -> impl IntoElement {
+    let RowState { dirty, hidden } = state;
     let directory = row.entry.kind == EntryKind::Directory;
     let disclosure = directory.then(|| {
         let icon = if row.expanded {
@@ -167,7 +189,7 @@ fn file_row(
         (EntryKind::Markdown, _) => Icon::FileText,
         (EntryKind::Pdf | EntryKind::Other, _) => Icon::File,
     };
-    let muted = row.entry.kind == EntryKind::Other;
+    let muted = row.entry.kind == EntryKind::Other || hidden.is_some();
     let name = row.entry.name.clone();
     let mut item = ListRow::new(("file-row", index), row.entry.name.clone())
         .leading(leading)
@@ -175,7 +197,10 @@ fn file_row(
         .depth(row.depth)
         .active(is_active)
         .muted(muted)
-        .tooltip(row.entry.path.to_string())
+        .tooltip(match &hidden {
+            Some(reason) => format!("{}\n{}", row.entry.path, reason.tooltip()),
+            None => row.entry.path.to_string(),
+        })
         .on_click({
             let files = files.clone();
             move |_, window, cx| {
@@ -185,8 +210,8 @@ fn file_row(
                 });
             }
         });
-    if dirty {
-        item = item.detail(dirty_dot(&theme));
+    if dirty || hidden.is_some() {
+        item = item.detail(row_marks(dirty, hidden.is_some(), &theme));
     }
     let drop_target = if directory {
         Some(row.entry.path.clone())
@@ -219,6 +244,24 @@ fn file_row(
     })
 }
 
+/// The marks at the end of a row: the unsaved dot and the "not published"
+/// eye.
+fn row_marks(dirty: bool, hidden: bool, theme: &Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(theme.shell.gap))
+        .children(dirty.then(|| dirty_dot(theme).into_any_element()))
+        .children(hidden.then(|| {
+            Icon::EyeOff
+                .element()
+                .size(theme.shell.inline_icon_size)
+                .color(theme.text_muted)
+                .into_any_element()
+        }))
+}
+
 /// The floating menu of a row or of blank space: creation in the target
 /// directory, then entry operations captured for the exact row (#33/#34).
 fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut App) -> Menu {
@@ -247,6 +290,7 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
         });
     if let Some(entry) = target.and_then(|target| target.entry) {
+        menu = site_visibility_item(menu, files, &entry, cx);
         if entry.is_markdown() {
             let target = files.update(cx, |this, cx| {
                 let model = this.model.read(cx);
@@ -309,4 +353,40 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             });
     }
     menu
+}
+
+/// "Hide on Website" or "Show on Website" for a Markdown file or a folder,
+/// whichever its state calls for.
+fn site_visibility_item(
+    menu: Menu,
+    files: &Entity<FilesPanel>,
+    entry: &WorkspacePath,
+    cx: &mut App,
+) -> Menu {
+    let kind = files.update(cx, |this, _| {
+        this.tree
+            .rows()
+            .iter()
+            .find(|row| &row.entry.path == entry)
+            .map(|row| row.entry.kind)
+    });
+    let Some(kind @ (EntryKind::Markdown | EntryKind::Directory)) = kind else {
+        return menu;
+    };
+    let hidden = files.update(cx, |this, cx| this.site_reason(entry, kind, cx).is_some());
+    let label = i18n::tr(if hidden {
+        "site_visibility.show"
+    } else {
+        "site_visibility.hide"
+    });
+    let (files, entry) = (files.clone(), entry.clone());
+    menu.separator().item_with_icon(
+        if hidden { Icon::Eye } else { Icon::EyeOff },
+        label,
+        move |window, cx| {
+            files.update(cx, |this, cx| {
+                this.toggle_site_visibility(&entry, kind, window, cx)
+            });
+        },
+    )
 }

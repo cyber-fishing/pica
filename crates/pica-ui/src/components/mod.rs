@@ -51,7 +51,8 @@ pub use button::{Button, ButtonKind, ControlSize, icon_button};
 pub use content_dialog::open_content_dialog;
 pub(crate) use dialog::PromptDecision;
 pub use dialog::{
-    CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog,
+    CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, EXTRA_BUTTON, PromptDialog, close_dialog,
+    has_dialog,
 };
 pub use icon::{Icon, IconElement};
 #[cfg(test)]
@@ -69,7 +70,7 @@ pub use slider::{Slider, SliderEvent};
 pub use strings::UiStrings;
 pub use theme::sync_theme;
 pub use toast::{ToastKind, clear_toasts, toast, toast_count, toast_with_action};
-pub use toggle::{SegmentedControl, Switch};
+pub use toggle::{Checkbox, SegmentedControl, Switch};
 pub use tooltip::tooltip;
 
 /// The root view every Pica window must have so dialogs, menus, tooltips and

@@ -30,6 +30,7 @@ mod session_cap;
 mod session_restore;
 mod sidebar_visibility;
 pub(crate) mod site_export;
+mod site_visibility;
 mod split;
 mod split_drop;
 mod split_zones;

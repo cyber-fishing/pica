@@ -42,6 +42,7 @@ use std::time::Duration;
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
 use pica_media::{mark_process_start, sweep_stale_staging};
+use pica_workspace::{SiteVisibility, page_hidden_by_front_matter};
 
 use self::base::BaseUrl;
 use self::paths::PageMap;
@@ -55,7 +56,7 @@ use crate::runtime::ReadyRuntime;
 
 pub use self::docs_index::{DocsIndexJob, DocsSite};
 pub use self::summary::SITE_SUMMARY;
-pub use self::workspace::{collect_listed_files, collect_pages};
+pub use self::workspace::{collect_listed_files, collect_pages, collect_visibility};
 
 /// One Markdown file of the site.
 #[derive(Clone, Debug)]
@@ -75,6 +76,9 @@ pub struct SiteJob {
     pub root: PathBuf,
     /// The pages. Those with a hidden path component are left out.
     pub pages: Vec<SitePage>,
+    /// The documents the site leaves out besides those whose front matter
+    /// says `publish: false` or `draft: true`.
+    pub visibility: SiteVisibility,
     /// The workspace-relative files the workspace tree lists (`/`-separated).
     /// A page may link to a file only when it is listed here, so `.gitignore`d
     /// and hidden files are never copied into the site.
@@ -92,7 +96,7 @@ pub struct SiteJob {
     /// Write a `.nojekyll` file so GitHub Pages serves the files as they are.
     pub nojekyll: bool,
     /// Fail instead of writing a site that has broken links or missing
-    /// resources.
+    /// resources. A link to an unpublished page is not broken.
     pub strict: bool,
     /// The deadline of the whole export, counted from the start of
     /// [`SiteJob::run`].
@@ -105,6 +109,9 @@ pub enum SiteIssueKind {
     /// A link to a page or file that does not exist, leaves the workspace or
     /// is hidden. The link stays as written.
     BrokenLink,
+    /// A link to a page that is not published (hidden by `.pica-site.toml` or
+    /// by its front matter). The link becomes plain text.
+    HiddenTarget,
     /// A link to a heading the target page does not have.
     MissingAnchor,
     /// A local image or media file that was left out (missing, outside the
@@ -140,6 +147,8 @@ pub struct SitePlan {
     pub pages: Vec<PlannedPage>,
     /// The generated files besides the pages and `assets/`.
     pub generated: Vec<String>,
+    /// The workspace-relative sources of the pages left out as hidden, sorted.
+    pub hidden: Vec<String>,
 }
 
 /// One file of a finished site.
@@ -169,6 +178,8 @@ pub struct SiteReport {
     pub files: Vec<SiteFile>,
     /// Pages written.
     pub pages: usize,
+    /// Pages left out as hidden.
+    pub hidden: usize,
     /// Files in `assets/`.
     pub assets: usize,
     /// The size of the whole site in bytes.
@@ -182,6 +193,8 @@ pub struct SiteReport {
 pub struct SitePreview {
     /// Pages the site would have.
     pub pages: usize,
+    /// The sources of the pages left out as hidden, sorted.
+    pub hidden: Vec<String>,
     /// Files its `assets/` folder would hold.
     pub assets: usize,
     /// Broken links and left-out resources, in page order.
@@ -194,13 +207,32 @@ pub struct SitePreview {
 struct Model {
     map: PageMap,
     base: Option<BaseUrl>,
+    /// The sources of the hidden pages, sorted.
+    hidden: Vec<String>,
+    hidden_set: HashSet<String>,
 }
 
 impl SiteJob {
     fn model(&self) -> Result<Model, ExportError> {
         let base = self.base_url.as_deref().map(BaseUrl::parse).transpose()?;
-        let map = PageMap::new(self.pages.iter().map(|page| page.path.as_str()))?;
-        Ok(Model { map, base })
+        let (shown, mut hidden): (Vec<&SitePage>, Vec<&SitePage>) =
+            self.pages.iter().partition(|page| !self.is_hidden(page));
+        let map = PageMap::new(shown.iter().map(|page| page.path.as_str()))?;
+        hidden.sort_by(|a, b| a.path.cmp(&b.path));
+        let hidden: Vec<String> = hidden.iter().map(|page| page.path.clone()).collect();
+        Ok(Model {
+            map,
+            base,
+            hidden_set: hidden.iter().cloned().collect(),
+            hidden,
+        })
+    }
+
+    /// Whether the configuration or the page's front matter keeps it off the
+    /// site.
+    fn is_hidden(&self, page: &SitePage) -> bool {
+        self.visibility.is_hidden(&page.path)
+            || page_hidden_by_front_matter(&page.tree, &page.source)
     }
 
     /// The files [`run`](Self::run) would write, without writing any.
@@ -232,6 +264,7 @@ impl SiteJob {
                 })
                 .collect(),
             generated,
+            hidden: model.hidden,
         })
     }
 
@@ -259,6 +292,7 @@ impl SiteJob {
         let build = pages::Build {
             job: self,
             map: &model.map,
+            hidden: &model.hidden_set,
             base: model.base.as_ref(),
             environment,
             runtime,
@@ -274,6 +308,7 @@ impl SiteJob {
             .count();
         Ok(SitePreview {
             pages: model.map.entries().len(),
+            hidden: model.hidden,
             assets,
             issues,
             replaces_previous: existing == output::Existing::Marked,
@@ -315,6 +350,7 @@ impl SiteJob {
         let build = pages::Build {
             job: self,
             map: &model.map,
+            hidden: &model.hidden_set,
             base: model.base.as_ref(),
             environment,
             runtime,
@@ -324,11 +360,15 @@ impl SiteJob {
             dry_run: false,
         };
         let issues = build.write_site(progress)?;
+        let broken: Vec<&SiteIssue> = issues
+            .iter()
+            .filter(|issue| issue.kind != SiteIssueKind::HiddenTarget)
+            .collect();
         if self.strict
-            && let Some(first) = issues.first()
+            && let Some(first) = broken.first()
         {
             return Err(ExportError::SiteBroken {
-                count: issues.len(),
+                count: broken.len(),
                 first: format!("{}: {}", first.page, first.target),
             });
         }
@@ -340,6 +380,7 @@ impl SiteJob {
         Ok(SiteReport {
             output: self.output.clone(),
             pages: model.map.entries().len(),
+            hidden: model.hidden.len(),
             assets: files
                 .iter()
                 .filter(|file| file.path.starts_with("assets/"))

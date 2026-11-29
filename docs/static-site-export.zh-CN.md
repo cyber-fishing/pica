@@ -44,6 +44,33 @@
 - **预览数据**：标题来自 front matter、首个标题或文件名；摘要取第一段，截到 180 个字符；首图只取已暂存到 `assets/` 的本地图片。这些都从导出用的同一份 AST 读取，不另外解析 Markdown。
 - **`site.json`**：每个站点在根目录写一份摘要，内容包括 `schema`、`generator: "Pica"`、标题、页数、文件夹数，以及前三页的 paper（标题/摘要/图片）。键的顺序固定，所以两次导出字节一致。docs 总览页读回这些摘要时会做校验：长度有上限，去掉控制字符，图片路径必须是 `assets/` 下的普通相对路径，`schema` 或 `generator` 不对的摘要整个忽略。
 
+### 2.2 哪些文档会发布（#231）
+
+站点只是静态页面，所以"哪些文档出现在网站上"由工作区里的文件决定，在 Pica 里设置，对 `pica export-site`、`pica publish-site`、"导出为网站…"和"发布 GitHub 文档站"同样生效。以下两种方式，任一种标记了隐藏，就不发布：
+
+- **单篇**：front matter 写 `publish: false`，或 `draft: true`（都按布尔值；字符串 `"false"` 不算）。读取的是 `pica-editor` 对同一份 CST 的 front matter 元数据（`pica_workspace::page_hidden_by_front_matter`），没有另写解析器；front matter 缺失或格式有误时按"不隐藏"处理。
+- **集中管理**：工作区根目录的 `.pica-site.toml`：
+
+  ```toml
+  hidden = ["笔记/草稿 🙂.md", "私人 文件夹/"]
+  ```
+
+  路径是工作区相对路径，`/` 分隔，大小写敏感；以 `/` 结尾表示整个文件夹。除 `hidden` 之外的键、不是字符串列表的 `hidden`、空路径、绝对路径、含 `..`、`.`、空段、反斜杠或控制字符的条目都算格式不认识。**文件损坏或格式不认识时，导出和发布都拒绝（`ExportError::SiteConfig`，CLI 退出码非 0，桌面端弹出原因），不会悄悄当作"全部可见"。** 文件属于 `.pica-*` 约定，本身不会被导出。
+
+实现分工：
+
+- `pica-workspace::SiteVisibility`（`site_visibility.rs`）是 GPUI-free 的模型：解析、`is_hidden`、`hidden_by`、改动与确定性序列化（条目排序后写出，同一集合总是同样的字节）。`WorkspaceSession::{site_visibility, write_site_visibility, set_site_hidden}`（`site_config.rs`）读写文件，写入走与保存相同的原子替换（同目录临时文件 + `fsync` + 重命名）和沙箱检查；损坏的文件不会被覆盖。
+- `SiteJob.visibility` 加上每页的 front matter 决定隐藏页集合，**先于 `PageMap`** 过滤：隐藏页不生成 HTML，不出现在侧边栏、卡片、`sitemap.xml`、`site.json`；只含隐藏页的文件夹不生成文件夹页；隐藏页独有的图片和附件没人引用，所以不会被复制。`SitePlan.hidden`、`SitePreview.hidden`、`SiteReport.hidden` 给出隐藏页（预览与 CLI `--dry-run` 据此显示“N 篇不会发布”）。
+- 其他页面里指向隐藏页的链接，在 AST 上换成链接文字本身（去掉 `Link` 节点），并报告 `SiteIssueKind::HiddenTarget`（"指向未发布的文档"）；它不是断链，`--strict` 不把它算作失败。
+- 重新发布时，之前发布过、现在被隐藏的页面不在新站点里，`pica-git` 的发布计划自然把它们列入"删除"；GitHub 文档站的确认框在有删除时把"将从已发布的网站中删除 N 个文件"放在最前面，并把确认按钮改为危险样式，默认焦点在取消上。
+
+桌面端：
+
+- 文件树右键菜单对 Markdown 文档和文件夹提供"在网站中隐藏"/"在网站中显示"，按当前状态二选一，只改 `.pica-site.toml`，不改文档、不进撤销栈。front matter 隐藏的文档，或所在文件夹已隐藏的条目，也显示这一项，点击只弹出原因（`.pica-site.toml` 改不了它们）。
+- 被隐藏的文档和文件夹在文件树里淡色，并带一个眼睛划线图标；悬停说明是 front matter、`.pica-site.toml` 还是上层文件夹造成的。打开着的文档按编辑器里的当前文本判断 front matter，其余按磁盘文件开头 16 KiB 判断。
+- 命令面板有"在网站中隐藏/显示当前文档"（`site.toggle_visibility`，作用于当前标签页的 Markdown 文档，经 `ActionRegistry` 注册）。
+- “导出为网站…”和“发布 GitHub 文档站”的预览写出"有 N 篇不会发布"，确认框多一个"管理…"按钮：打开带勾选框的文件树（勾选 = 发布；文件夹为全选、全不选或半选；front matter 隐藏的文档和被隐藏文件夹里的条目置灰并说明原因），保存后写回 `.pica-site.toml` 并重新预览（GitHub 文档站则重新构建并重新计划）。
+
 ## 3. 输出安全
 
 - 输出目录必须不存在、为空，或带 `.pica-site` 标记（上一次站点导出写入）；其他目录（笔记、仓库检出）一律拒绝，永不合并覆盖。标记是 JSON，逐一列出 Pica 生成的每个文件：重新导出前文件夹里若出现任何不在清单里的文件（`CNAME`、`netlify.toml` 等）或任何 `.git`，一律拒绝并列出几个陌生条目，什么都不删；替换时先把旧目录整体挪开、再核对一遍清单，发现新来的文件就原样还回去。
@@ -61,11 +88,11 @@ pica export-site --workspace <DIR> -o <OUT> [--base-url https://user.github.io/r
                  [--title 名称] [--theme light|dark] [--no-nojekyll] [--strict] [--dry-run]
 ```
 
-`--dry-run` 只列出将写入的文件。警告（`broken link`、`missing heading`、`resource left out`）逐行打印，默认不影响退出码；`--strict` 在有任何警告时失败且不写任何内容。桌面端在文件树右键菜单提供“导出为网站…”：先保存未保存的文档，选择文件夹，后台导出，完成后以 toast 报告页数、资源数与警告数。
+`--dry-run` 只列出将写入的文件，再列出不会发布的页面（`(hidden) 路径`）和它们的数量。警告（`broken link`、`missing heading`、`resource left out`、`link to an unpublished page, kept as text`）逐行打印，默认不影响退出码；`--strict` 在有任何警告时失败且不写任何内容。桌面端在文件树右键菜单提供“导出为网站…”：先保存未保存的文档，选择文件夹，后台导出，完成后以 toast 报告页数、资源数与警告数。
 
 ## 5. 测试
 
-`crates/pica-export/tests/site.rs` 用假 `ExportEnvironment`（把 AST JSON 写到 Pandoc 应写的位置）覆盖：CJK/emoji/空格文件名、CRLF、子文件夹链接、断链与缺失锚点（只报告）、`--strict`、资源越界/隐藏/被忽略、预览（dry run）、`.gitignore`/隐藏/`.pica-*`、字节确定性、输出安全、取消。`crates/pica-cli/tests/export_site.rs` 通过假的随包运行时跑真实二进制。`crates/pica-export/tests/real_pandoc.rs::a_static_site_through_real_pandoc` 为 `#[ignore]`，需要 `PICA_TEST_EXPORT_RUNTIME`。
+`crates/pica-export/tests/site.rs` 用假 `ExportEnvironment`（把 AST JSON 写到 Pandoc 应写的位置）覆盖：CJK/emoji/空格文件名、CRLF、子文件夹链接、断链与缺失锚点（只报告）、`--strict`、资源越界/隐藏/被忽略、预览（dry run）、`.gitignore`/隐藏/`.pica-*`、字节确定性、输出安全、取消。`crates/pica-export/tests/site_hidden.rs` 覆盖 #231：`.pica-site.toml` 的文件/文件夹规则、`publish: false` 与 `draft: true`（路径含 CJK、emoji、空格），隐藏页不出现在 HTML、侧边栏、卡片、`sitemap.xml`、`site.json`，指向它的链接变文字并报告，独有资源不复制，损坏的配置拒绝导出，隐藏后再发布旧页面消失；`pica-workspace` 与 `pica-ui` 的单元/集成测试覆盖模型、原子写入、右键菜单与命令面板的开关、管理对话框的勾选树。`crates/pica-cli/tests/export_site.rs` 通过假的随包运行时跑真实二进制。`crates/pica-export/tests/real_pandoc.rs::a_static_site_through_real_pandoc` 为 `#[ignore]`，需要 `PICA_TEST_EXPORT_RUNTIME`。
 
 ## 6. 发布到 Git（#142）
 

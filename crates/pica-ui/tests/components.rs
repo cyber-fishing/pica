@@ -19,8 +19,8 @@ use gpui::{
 use gpui_kit::test::{TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
 use pica_ui::Theme;
 use pica_ui::components::{
-    self, CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, ContextMenuExt as _, Menu, PromptDialog,
-    SegmentedControl, Select, SelectEvent, Switch, TextInput, ToastKind, UiStrings,
+    self, CANCEL_BUTTON, CONFIRM_BUTTON, Checkbox, ConfirmDialog, ContextMenuExt as _, Menu,
+    PromptDialog, SegmentedControl, Select, SelectEvent, Switch, TextInput, ToastKind, UiStrings,
 };
 
 /// Everything the host view's controls reported.
@@ -28,6 +28,7 @@ use pica_ui::components::{
 struct Log {
     menu: Vec<&'static str>,
     switch: Vec<bool>,
+    checkbox: Vec<bool>,
     segment: Vec<usize>,
     select: Vec<SharedString>,
 }
@@ -36,6 +37,7 @@ struct Host {
     focus: FocusHandle,
     log: Rc<RefCell<Log>>,
     wrap: bool,
+    ticked: bool,
     segment: usize,
     select: Entity<Select>,
 }
@@ -63,6 +65,7 @@ impl Host {
             focus: cx.focus_handle(),
             log,
             wrap: false,
+            ticked: false,
             segment: 0,
             select,
         }
@@ -73,6 +76,7 @@ impl Render for Host {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let that = this.clone();
+        let ticking = this.clone();
         let log = Rc::clone(&self.log);
         div()
             .id("host")
@@ -116,6 +120,20 @@ impl Render for Host {
                             cx.notify();
                         })
                         .ok();
+                    }),
+            )
+            .child(
+                Checkbox::new("tick")
+                    .label("Publish")
+                    .checked(self.ticked)
+                    .on_change(move |checked, _, cx| {
+                        ticking
+                            .update(cx, |host, cx| {
+                                host.ticked = checked;
+                                host.log.borrow_mut().checkbox.push(checked);
+                                cx.notify();
+                            })
+                            .ok();
                     }),
             )
             .child(
@@ -226,6 +244,28 @@ fn confirming_runs_the_action_once_and_gives_focus_back(cx: &mut TestAppContext)
     assert!(!has_dialog(cx));
     settle(cx, TRANSITION);
     assert!(host_focused(&view, cx), "focus returns to the opener");
+}
+
+#[gpui::test]
+fn the_extra_action_closes_the_dialog_and_runs_without_confirming(cx: &mut TestAppContext) {
+    let (_, _, cx) = host(cx);
+    let confirmed = Rc::new(Cell::new(0));
+    let extra = Rc::new(Cell::new(0));
+    let (confirm_counter, extra_counter) = (Rc::clone(&confirmed), Rc::clone(&extra));
+    cx.update(|window, cx| {
+        ConfirmDialog::new("Export?", "有 2 篇不会发布。")
+            .extra_action("管理…", move |_, _| {
+                extra_counter.set(extra_counter.get() + 1)
+            })
+            .open(window, cx, move |_, _| {
+                confirm_counter.set(confirm_counter.get() + 1);
+            });
+    });
+    frame(cx);
+    cx.update(|window, cx| window.click(components::EXTRA_BUTTON, cx));
+    frame(cx);
+    assert_eq!((confirmed.get(), extra.get()), (0, 1));
+    assert!(!has_dialog(cx));
 }
 
 #[gpui::test]
@@ -465,6 +505,17 @@ fn switches_and_segments_report_the_requested_value(cx: &mut TestAppContext) {
     frame(cx);
     assert_eq!(log.borrow().segment, [2]);
     assert_eq!(view.read_with(cx, |host, _| host.segment), 2);
+}
+
+#[gpui::test]
+fn a_checkbox_reports_the_value_it_asks_for(cx: &mut TestAppContext) {
+    let (view, log, cx) = host(cx);
+    cx.update(|window, cx| window.click("tick", cx));
+    frame(cx);
+    cx.update(|window, cx| window.click("tick", cx));
+    frame(cx);
+    assert_eq!(log.borrow().checkbox, [true, false]);
+    assert!(!view.read_with(cx, |host, _| host.ticked));
 }
 
 #[gpui::test]

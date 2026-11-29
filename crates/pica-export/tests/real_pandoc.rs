@@ -601,6 +601,7 @@ fn a_static_site_through_real_pandoc() {
             ),
             page("子/页 面.md", "# 页\n\n## 小节\n\n[回](../首页.md)\n"),
         ],
+        visibility: Default::default(),
         listed_files: Default::default(),
         output: site.clone(),
         title: "笔记".to_owned(),

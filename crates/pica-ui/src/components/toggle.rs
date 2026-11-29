@@ -1,9 +1,11 @@
-//! Binary and one-of-few choices: [`Switch`] and [`SegmentedControl`].
+//! Binary and one-of-few choices: [`Switch`], [`Checkbox`] and
+//! [`SegmentedControl`].
 
 use std::rc::Rc;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Styled as _, Window};
 use gpui_kit::component::button::{Button as ComponentButton, ButtonGroup};
+use gpui_kit::component::checkbox::Checkbox as ComponentCheckbox;
 use gpui_kit::component::switch::Switch as ComponentSwitch;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
@@ -78,6 +80,98 @@ impl RenderOnce for Switch {
             switch = switch.on_change(move |checked, window, cx| handler(*checked, window, cx));
         }
         switch
+    }
+}
+
+/// A checkbox, optionally drawn as mixed for a group that is partly checked.
+/// It is controlled like [`Switch`]: activating it requests a value that the
+/// owner writes.
+#[derive(IntoElement)]
+pub struct Checkbox {
+    id: ElementId,
+    checked: bool,
+    mixed: bool,
+    label: Option<SharedString>,
+    tooltip: Option<SharedString>,
+    disabled: bool,
+    on_change: Option<ToggleHandler>,
+}
+
+impl Checkbox {
+    /// An unchecked checkbox without a label.
+    #[must_use]
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            checked: false,
+            mixed: false,
+            label: None,
+            tooltip: None,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    /// Sets the value drawn.
+    #[must_use]
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    /// Draws a dash instead of a check: some of what the box stands for is
+    /// checked and some is not.
+    #[must_use]
+    pub fn mixed(mut self, mixed: bool) -> Self {
+        self.mixed = mixed;
+        self
+    }
+
+    /// Sets the text beside the box, which is also its accessible name.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Sets the tooltip.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Greys the box out and ignores input.
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Runs `handler` with the requested value on click, Space or Enter.
+    #[must_use]
+    pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Checkbox {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut checkbox = ComponentCheckbox::new(self.id)
+            .checked(self.checked)
+            .indeterminate(self.mixed)
+            .disabled(self.disabled);
+        if let Some(label) = self.label {
+            checkbox = checkbox.label(label);
+        }
+        if let Some(tooltip) = self.tooltip {
+            checkbox = checkbox.tooltip(tooltip);
+        }
+        if let Some(handler) = self.on_change {
+            checkbox = checkbox.on_change(move |checked, window, cx| handler(*checked, window, cx));
+        }
+        checkbox
     }
 }
 
