@@ -319,10 +319,13 @@ fn each_kind_has_its_own_budget_checked_before_any_copy() {
         .expect("open")
         .set_len(MAX_AUDIO_BYTES + 1)
         .expect("sparse length");
-    for (path, expected) in [(video, AssetKind::Video), (audio, AssetKind::Audio)] {
+    for (path, expected, budget) in [
+        (video, AssetKind::Video, MAX_VIDEO_BYTES),
+        (audio, AssetKind::Audio, MAX_AUDIO_BYTES),
+    ] {
         match store.import_file(&document, &path) {
             Err(AssetError::TooLarge { kind, limit }) => {
-                assert_eq!((kind, limit), (expected, expected.max_bytes()));
+                assert_eq!((kind, limit), (expected, budget));
             }
             other => panic!("expected TooLarge, got {other:?}"),
         }

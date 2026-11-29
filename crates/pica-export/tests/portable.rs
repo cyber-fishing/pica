@@ -470,17 +470,28 @@ fn an_oversized_resource_leaves_no_partial_file_in_the_published_assets() {
         .unwrap()
         .set_len(pica_media::MAX_VIDEO_BYTES + 1)
         .unwrap();
+    ws.write("媒体 🙂/unknown.bin", b"unrecognised content");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(ws.root().join("媒体 🙂/unknown.bin"))
+        .unwrap()
+        .set_len(pica_media::MAX_IMAGE_BYTES + 1)
+        .unwrap();
     ws.write("媒体 🙂/ok.png", &png());
     let output = ws.out("budget");
-    run(
+    let report = run(
         &Fake::default(),
         &ws.job(
-            "![](../媒体%20🙂/huge.mp4)\n\n![](../媒体%20🙂/ok.png)\n",
+            "![](../媒体%20🙂/huge.mp4)\n\n![](../媒体%20🙂/unknown.bin)\n\n![](../媒体%20🙂/ok.png)\n",
             ExportFormat::Markdown,
             output.clone(),
         ),
     )
     .unwrap();
+    assert_eq!(
+        report.skipped,
+        ["../媒体%20🙂/huge.mp4", "../媒体%20🙂/unknown.bin"]
+    );
     assert_eq!(names(&output.join("assets")).len(), 1);
     assert!(
         names(&output.join("assets"))

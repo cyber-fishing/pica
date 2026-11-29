@@ -20,7 +20,7 @@
 | `pica-github` | `Client` 管理设备授权与 REST，`Session` 与 `TokenStore` 管理登录和凭据生命周期 | 假服务、凭据持久化、退出、生命周期与边界 |
 | `pica-lark` | `FeishuMarkdownCli`、`SyncStore`、`SyncPlan`、`SyncGate` 管理远端版本、Base/恢复及同步计划 | 假 CLI、版本竞态、三方合并、恢复与单事务应用 |
 | `pica-pdf` | PDF 文档、页几何、光栅化和文本 API 管理只读文档；页码和缓存由 UI 窗格持有 | 多页、选择/搜索、损坏数据、尺寸上限 |
-| `pica-media` / `pica-media-avf` | 媒体探测、栅格图解码、预算、`MediaBackend` 和 `MediaPlayer`。macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、导入与预览解码、播放逻辑 fake、macOS 平台测试 |
+| `pica-media` / `pica-media-avf` | 媒体探测、栅格图解码、`MediaKind::max_copy_bytes`、`MediaBackend` 和 `MediaPlayer`。macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、导入和便携导出预算、预览解码、播放逻辑 fake、macOS 平台测试 |
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
 | `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
@@ -65,6 +65,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一阻塞 HTTP 客户端依赖 | 已闭环 | `pica-release` 与 `pica-github` 共用 workspace 的 `ureq` 3 rustls 配置；保留各自的代理、超时、响应上限和错误映射 |
 | 防止 Workspace 直接依赖版本分叉 | 已闭环 | 在 CI 核对实际包名、解析版本与调用方。已验证依赖别名和平台专属测试依赖也会被检查 |
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
+| 归一工作区媒体复制预算 | 已闭环 | 导入和便携导出从 `MediaKind` 获取预算。保留 `AssetKind::max_bytes` 和预算常量的公开入口，测试覆盖未知资源采用图片预算 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -86,6 +87,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 固定键位的安装与冲突检查共用实际列表。编辑器单独安装键位的公开入口仍有独立测试宿主使用。注册更多可改键或命令面板动作会改变产品入口，后续按命令族单独立项。
 - 相对路径由 `WorkspacePath` 负责，资源导入与文件拖入无需依赖改名模块。静态站点的目标是生成的输出文件，按输出目录计算会保留该语义。
 - 栅格解码放在 `pica-media`，通过现有依赖供导入和预览使用。复用 `AssetStore` 会让预览依赖存储与命名规则，新建 crate 则增加一个依赖边界。导入与预览的编码字节上限和 I/O 错误契约各自保留。
+- 复制预算的类别映射放在 `MediaKind`，复用导入和导出已有的内容分类。单文件导出的临时物化仍对每份副本采用图片预算。该路径整份读取，便携导出和媒体导入支持分块复制。
 
 ## 进度
 
@@ -108,3 +110,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - `pica-buffer` 接管 Markdown 渲染、纯文本粘贴及 HTML 代码块对全部换行的替换。保留公开的 `pica_markdown::cst::normalize_newlines`，新增混合换行、CJK 与 emoji 的底层契约测试。
 - 删除 Rust 中重复的 Pandoc 和 Typst 版本字面量。用临时清单验证两个新版本均被读入，缺少版本会让构建失败。运行时状态、CLI、MCP 和随包导出共 45 项测试通过。
 - 命令注册表从一个类型生成 GPUI 的静态绑定和装箱动作，移除各动作独立的构造函数。默认键位与分发一致性测试覆盖所有已注册动作和两种平台键位。
+- 媒体复制预算迁移前后验证了超预算的音频、视频和未知资源。媒体、工作区和导出测试合计 491 项通过、9 项忽略。全目标 Clippy 和 Cargo 边界检查通过。

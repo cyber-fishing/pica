@@ -22,11 +22,12 @@ impl AssetKind {
     /// The import size budget for this kind, in bytes.
     #[must_use]
     pub const fn max_bytes(self) -> u64 {
-        match self {
-            Self::Image => MAX_IMAGE_BYTES,
-            Self::Audio => MAX_AUDIO_BYTES,
-            Self::Video => MAX_VIDEO_BYTES,
-        }
+        let kind = match self {
+            Self::Image => MediaKind::Image,
+            Self::Audio => MediaKind::Audio,
+            Self::Video => MediaKind::Video,
+        };
+        kind.max_copy_bytes()
     }
 }
 

@@ -185,7 +185,7 @@ impl AssetStore {
         let digest = copy_hashed(
             &mut &bytes[..],
             &mut std::io::sink(),
-            MAX_IMAGE_BYTES,
+            AssetKind::Image.max_bytes(),
             &|| false,
             &mut |_| {},
         )
@@ -297,7 +297,7 @@ impl AssetStore {
             let copied = copy_hashed(
                 &mut file,
                 &mut bytes,
-                MAX_IMAGE_BYTES,
+                kind.max_bytes(),
                 &|| hooks.is_cancelled(),
                 &mut |done| hooks.report(done, metadata.len()),
             )

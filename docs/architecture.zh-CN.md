@@ -246,6 +246,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 - **本地 `AssetStore`（`pica-workspace`）**：
   - `[files] asset_directory` 是工作区相对目录，默认 `assets`，支持 CJK/空格但拒绝绝对路径、反斜杠、控制字符及空/`.`/`..` 分量；目录和最终文件必须同时通过 canonical 沙箱与文件树 hidden/`.gitignore` 规则，创建父目录后、原子写入前再次检查真实路径；
   - 导入与编辑器预览共用 `pica-media::decode_raster`，接受 PNG、JPEG、GIF、WebP、BMP。宽高各不超过 8192，解码分配上限 128 MiB，像素数上限 32 × 1024²。导入的编码文件上限为 64 MiB，预览为 32 MiB。导入在完整解码成功后原样存储文件，预览由 UI 转换像素后绘制；
+  - 导入与便携导出用 `pica_media::MediaKind::max_copy_bytes` 取得按内容类别划分的复制预算。便携导出的未知资源和单文件导出的临时副本采用图片预算；
   - 文件名采用内容 SHA-256 的前 128 bit 与真实格式扩展名，相同字节重复导入直接复用且不改写，短哈希指向不同字节则报告冲突。写入复用工作区原子写；正文使用相对当前文档、百分号编码的普通 Markdown 目的地，不引入 `pica://` 或第二份文本真相；
   - 文件/目录重命名沿用 `rename_with_references` 的 CST `Destination` 精确更新。删除资源不自动重写正文；缺失目标由相同 revision 的后台资源分析产生 `VMD203`，可在 Problems 面板查看。远程 URL 抓取、图床上传和托管资源提案仍不属于当前实现。
 

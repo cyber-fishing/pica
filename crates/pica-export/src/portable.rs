@@ -22,10 +22,7 @@ use std::path::{Path, PathBuf};
 
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
-use pica_media::{
-    CopyError, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MediaKind, copy_hashed,
-    mark_process_start, sweep_stale_staging,
-};
+use pica_media::{CopyError, MediaKind, copy_hashed, mark_process_start, sweep_stale_staging};
 use tempfile::TempDir;
 
 use crate::assets::ExportTheme;
@@ -132,11 +129,7 @@ impl PortableStore {
             .metadata()
             .map_err(|error| io("inspecting", error))?
             .len();
-        let budget = match kind {
-            Some(MediaKind::Audio) => MAX_AUDIO_BYTES,
-            Some(MediaKind::Video) => MAX_VIDEO_BYTES,
-            Some(MediaKind::Image) | None => MAX_IMAGE_BYTES,
-        };
+        let budget = kind.unwrap_or(MediaKind::Image).max_copy_bytes();
         if length > budget {
             return Ok(None);
         }
