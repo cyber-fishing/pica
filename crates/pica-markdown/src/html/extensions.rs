@@ -5,7 +5,7 @@ use pica_buffer::TextSource;
 
 use super::Renderer;
 use super::escape::{escape_into, normalize_newlines};
-use crate::cst::{child_of_kind, collect_text, text_without_prefixes};
+use crate::cst::{child_of_kind, collect_text, footnote_id, text_without_prefixes};
 use crate::red::RedNode;
 use crate::syntax_kind::SyntaxKind;
 
@@ -166,7 +166,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     /// Renders the footnote references of a `[^id]` node and returns `false`
     /// when the id is unknown.
     pub(super) fn footnote_reference(&mut self, node: &RedNode) -> bool {
-        let label = footnote_label(self.source, node);
+        let label = footnote_id(self.source, node).unwrap_or_default();
         let Some(number) = self.footnote_number(&label) else {
             return false;
         };
@@ -198,7 +198,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
                 break;
             }
             for node in pending {
-                let label = footnote_label(self.source, &node);
+                let label = footnote_id(self.source, &node).unwrap_or_default();
                 let Some(number) = self.footnote_number(&label) else {
                     continue;
                 };
@@ -241,17 +241,4 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         self.out.cr();
         std::mem::replace(&mut self.out, outer).finish()
     }
-}
-
-/// The label, as written, of a footnote definition or reference node.
-fn footnote_label(source: &(impl TextSource + ?Sized), node: &RedNode) -> String {
-    let marker = if node.kind() == SyntaxKind::FootnoteMarker {
-        Some(node.clone())
-    } else {
-        child_of_kind(node, SyntaxKind::FootnoteMarker)
-    };
-    marker
-        .and_then(|marker| child_of_kind(&marker, SyntaxKind::FootnoteId))
-        .map(|id| text_without_prefixes(source, &id))
-        .unwrap_or_default()
 }

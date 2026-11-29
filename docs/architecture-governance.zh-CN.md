@@ -68,6 +68,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一工作区媒体复制预算 | 已闭环 | 导入和便携导出从 `MediaKind` 获取预算。保留 `AssetKind::max_bytes` 和预算常量的公开入口，测试覆盖未知资源采用图片预算 |
 | 归一 Frontmatter 读取 | 已闭环 | Markdown CST 层提供闭合检查、格式识别及 YAML/TOML 到元数据的投影。Editor 保留修改接口和事务，Export 只生成 Pandoc `Meta` |
 | 归一 Live 与 Headless MCP stdio 分帧 | 已闭环 | `pica-mcp::stdio` 持有默认输入预算、UTF-8 判定、JSON-RPC 解析错误和输出刷新。Headless 可配置预算，Live 在 stdio 之上转发本机 IPC |
+| 归一脚注 ID 和代码围栏语言读取 | 已闭环 | `pica-markdown::cst` 提供脚注 ID 和渲染用的围栏语言。编辑器与嵌入语言诊断对围栏使用既有的原始词法规则 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -118,3 +119,5 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 工作区全量测试在 `6af6680` 完成，3050 项通过、15 项忽略。
 - Frontmatter 迁移前后比较 YAML 标量键、复杂键、TOML 日期与浮点数的 Pandoc 输出。迁移后集成测试共 48 项通过，覆盖编辑事务、Live 卡片、站点可见性和导出。
 - MCP 和 CLI 测试共 243 项通过、2 项忽略。Live 用例在迁移前后覆盖 CRLF、空白行、非法 UTF-8、无终止符的尾行及 notification，Headless 用例覆盖恰好达到上限和超长行后继续服务。
+- 脚注 ID 的编辑投影、诊断、HTML 和 Pandoc 调用方已迁移。HTML 和 Pandoc 共用渲染用的围栏语言读取，Mermaid 输出与 AST 的用例在迁移前后覆盖实体解码与附加信息。相关测试共 267 项通过。
+- Frontmatter 调整后 9 项真实随包导出测试通过。后续工作区全量复跑在桌面测试期间中断，最后一批以受影响模块的测试和 Clippy 验证。

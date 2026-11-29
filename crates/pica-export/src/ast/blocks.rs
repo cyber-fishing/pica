@@ -2,11 +2,11 @@
 
 use pica_buffer::TextSource;
 use pica_markdown::cst::{
-    child_of_kind, code_block_text, collect_text, first_token, normalize_newlines,
-    text_without_prefixes,
+    child_of_kind, code_block_text, collect_text, fenced_code_language, first_token,
+    normalize_newlines, text_without_prefixes,
 };
 use pica_markdown::frontmatter::Frontmatter;
-use pica_markdown::{NodeFlags, RedNode, SyntaxKind, TokenKind, sanitize_html, unescape};
+use pica_markdown::{NodeFlags, RedNode, SyntaxKind, TokenKind, sanitize_html};
 use serde_json::Value;
 
 use super::node::{self, Align};
@@ -97,17 +97,13 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     }
 
     fn fenced_code(&mut self, block: &RedNode) -> Value {
-        let info = child_of_kind(block, SyntaxKind::InfoString)
-            .map(|info| unescape(text_without_prefixes(self.source, &info).trim()))
-            .unwrap_or_default();
-        let language = info.split(char::is_whitespace).next().unwrap_or_default();
-        let classes: Vec<&str> = if language.is_empty() {
-            Vec::new()
-        } else {
-            vec![language]
-        };
+        let language = fenced_code_language(self.source, block);
         let body = code_block_text(self.source, block);
-        if language.eq_ignore_ascii_case("mermaid") && self.mermaid != MermaidPolicy::Code {
+        if language
+            .as_ref()
+            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
+            && self.mermaid != MermaidPolicy::Code
+        {
             let index = self.mermaid_index;
             self.mermaid_index += 1;
             let extension = if self.mermaid == MermaidPolicy::Svg {
@@ -123,6 +119,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 "",
             )]);
         }
+        let classes: Vec<&str> = language.as_deref().into_iter().collect();
         node::code_block(node::attr("", &classes, &[]), strip_final_newline(&body))
     }
 

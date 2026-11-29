@@ -12,8 +12,9 @@ use std::ops::Range;
 
 use pica_buffer::{BufferOffset, TextEdit, TextSource};
 
-use super::facts::{Ctx, Facts, footnote_id, key_of, text_of};
+use super::facts::{Ctx, Facts, key_of};
 use super::{CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, html};
+use crate::cst::{footnote_id, text_without_prefixes};
 use crate::red::{RedElement, RedNode};
 use crate::refs::normalize_label;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -202,7 +203,7 @@ fn inner_text<S: TextSource + ?Sized>(
     {
         match element {
             RedElement::Token(token) => text.push_str(&ctx.source.slice(token.range())),
-            RedElement::Node(node) => text.push_str(&text_of(ctx.source, node)),
+            RedElement::Node(node) => text.push_str(&text_without_prefixes(ctx.source, node)),
         }
     }
     text

@@ -19,8 +19,8 @@ use mermaid_rs_renderer::{
     parse_mermaid_strict, render_svg,
 };
 use pica_buffer::TextSource;
-use pica_markdown::cst::{child_of_kind, code_block_text, text_without_prefixes};
-use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, unescape};
+use pica_markdown::cst::{code_block_text, fenced_code_language};
+use pica_markdown::{RedNode, SyntaxKind, SyntaxTree};
 use resvg::{tiny_skia, usvg};
 
 use crate::ast::MermaidPolicy;
@@ -132,7 +132,10 @@ fn mermaid_bodies(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec
     let mut out = Vec::new();
     let mut stack = vec![tree.root()];
     while let Some(node) = stack.pop() {
-        if node.kind() == SyntaxKind::FencedCodeBlock && is_mermaid(source, &node) {
+        if node.kind() == SyntaxKind::FencedCodeBlock
+            && fenced_code_language(source, &node)
+                .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
+        {
             out.push(code_block_text(source, &node));
         }
         let mut children: Vec<RedNode> = node.child_nodes().collect();
@@ -140,15 +143,6 @@ fn mermaid_bodies(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec
         stack.extend(children);
     }
     out
-}
-
-fn is_mermaid(source: &(impl TextSource + ?Sized), block: &RedNode) -> bool {
-    child_of_kind(block, SyntaxKind::InfoString).is_some_and(|info| {
-        unescape(text_without_prefixes(source, &info).trim())
-            .split(char::is_whitespace)
-            .next()
-            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
-    })
 }
 
 #[cfg(test)]
@@ -192,8 +186,7 @@ mod tests {
             .count())
     }
 
-    const TWO: &str =
-        "```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nflowchart LR\n  C --> D\n```\n";
+    const TWO: &str = "```mermaid\nflowchart LR\n  A --> B\n```\n\n```merm&#97;id extra\nflowchart LR\n  C --> D\n```\n";
 
     #[test]
     fn every_diagram_is_written_within_budget() {

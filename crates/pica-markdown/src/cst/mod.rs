@@ -4,7 +4,7 @@
 mod code;
 mod link;
 
-pub use code::code_block_text;
+pub use code::{code_block_text, fenced_code_language};
 pub use link::{LinkTarget, link_target};
 
 use pica_buffer::{LineEnding, TextSource};
@@ -66,6 +66,19 @@ pub fn collect_text(
 /// keeps between the lines of a block.
 pub fn text_without_prefixes(source: &(impl TextSource + ?Sized), node: &RedNode) -> String {
     collect_text(source, node, |kind| kind == SyntaxKind::ContainerPrefix)
+}
+
+/// The source spelling of the ID inside a footnote definition, reference, or
+/// marker, excluding brackets and container prefixes.
+#[must_use]
+pub fn footnote_id(source: &(impl TextSource + ?Sized), node: &RedNode) -> Option<String> {
+    let marker = if node.kind() == SyntaxKind::FootnoteMarker {
+        node.clone()
+    } else {
+        child_of_kind(node, SyntaxKind::FootnoteMarker)?
+    };
+    let id = child_of_kind(&marker, SyntaxKind::FootnoteId)?;
+    Some(text_without_prefixes(source, &id))
 }
 
 /// One piece of a run of inline elements: the text of a token, or a node

@@ -6,10 +6,7 @@ use std::ops::Range;
 
 use pica_buffer::{BufferOffset, TextSource};
 
-use crate::cst::{child_of_kind, collect_text};
-use crate::red::RedNode;
 use crate::refs::normalize_label;
-use crate::syntax_kind::SyntaxKind;
 use crate::tree::SyntaxTree;
 
 /// The inputs every per-block analyser reads.
@@ -61,18 +58,6 @@ impl Facts {
             definition.owning = super::cache::shift_range(&definition.owning, delta);
         }
     }
-}
-
-/// The text of `node` without the container prefixes between its lines.
-pub(super) fn text_of<S: TextSource + ?Sized>(source: &S, node: &RedNode) -> String {
-    collect_text(source, node, |kind| kind == SyntaxKind::ContainerPrefix)
-}
-
-/// The id inside the `FootnoteMarker` of a footnote reference or definition.
-pub(super) fn footnote_id<S: TextSource + ?Sized>(source: &S, node: &RedNode) -> Option<String> {
-    let marker = child_of_kind(node, SyntaxKind::FootnoteMarker)?;
-    let id = child_of_kind(&marker, SyntaxKind::FootnoteId)?;
-    Some(text_of(source, &id))
 }
 
 /// Normalises a label that is known to be non-empty after trimming.

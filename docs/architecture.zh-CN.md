@@ -159,6 +159,8 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 1. **Span-based 无损词法**：连续普通文本合并为单个 Span Token，叶子长度之和精确等于 `Rope` 长度，内存开销压至 ~2–4 B/char。
 2. **Open-Container Stack 增量块解析**：严格实现 CommonMark Appendix A 容器栈，并集成 GFM 与 Pica 块级扩展（含文档首行 YAML/TOML Frontmatter）；采用不可变相对长度 `GreenNode`（`Arc` 共享），编辑时仅重算受影响的顶层块并在干净同步点复用其余全部子树。文档根 children 与顶层块元数据以持久 `SumTree` 保存，增量 splice 为 `O(log N + M)`，不在每次按键时重建全量数组。
 3. **文档级 `ReferenceIndex` + 懒加载行内 CST**：块级解析同步提取引用/脚注定义并维护 `reference_epoch`；段落/标题/表格单元格的行内 CST 按 Green 身份与精确引用快照懒计算，使用 byte-weighted LRU 加一个会被新超大值替换的 oversized 槽位缓存，打开 10 MB 文件只解析视口内可见块。
+
+   编辑投影、诊断、HTML 与 Pandoc 都通过 `pica_markdown::cst::footnote_id` 从 CST 读取脚注 ID。HTML、Pandoc 和导出的 Mermaid 发现共用 `fenced_code_language`，按渲染规则解码围栏的 info string，再取首词。
 4. **原生无损覆盖**：CST 完整表达所有标准与扩展节点及其开闭定界符；嵌套强调、任意起始序号的有序列表、嵌套子块、行内图片、引用内标题等合法 CommonMark 结构均可直接呈现与编辑。
 
 ---

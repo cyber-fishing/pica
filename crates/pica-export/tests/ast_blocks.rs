@@ -144,8 +144,7 @@ fn fenced_code_uses_first_info_word_as_class() {
 
 #[test]
 fn mermaid_asset_projection_is_explicit_and_ordered() {
-    let source =
-        "```MERMAID\ngraph TD; A-->B\n```\n\n```mermaid\nsequenceDiagram\n A->>B: 你好 🙂\n```\n";
+    let source = "```MERMAID\ngraph TD; A-->B\n```\n\n```merm&#97;id extra\nsequenceDiagram\n A->>B: 你好 🙂\n```\n";
     for (policy, extension) in [(MermaidPolicy::Svg, "svg"), (MermaidPolicy::Png, "png")] {
         let doc = convert_options(
             source,

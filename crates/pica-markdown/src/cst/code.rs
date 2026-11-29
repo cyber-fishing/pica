@@ -10,6 +10,7 @@
 use pica_buffer::{BufferOffset, TextSource};
 
 use super::{child_of_kind, collect_text, normalize_newlines, text_without_prefixes, token_text};
+use crate::inline::unescape;
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
@@ -24,6 +25,18 @@ const FOOTNOTE_INDENT: usize = 4;
 const MAX_MARKER_PADDING: usize = 5;
 /// The initial number of bytes `line_column` looks back for a line ending.
 const LINE_WINDOW: usize = 128;
+
+/// The language class for rendering a fenced code block. The info string is
+/// trimmed, unescaped, and split at the first whitespace.
+#[must_use]
+pub fn fenced_code_language(source: &(impl TextSource + ?Sized), node: &RedNode) -> Option<String> {
+    let info = child_of_kind(node, SyntaxKind::InfoString)?;
+    let mut decoded = unescape(text_without_prefixes(source, &info).trim());
+    if let Some(end) = decoded.find(char::is_whitespace) {
+        decoded.truncate(end);
+    }
+    (!decoded.is_empty()).then_some(decoded)
+}
 
 /// One line of a code block's text, without its container prefix.
 struct CodeLine {

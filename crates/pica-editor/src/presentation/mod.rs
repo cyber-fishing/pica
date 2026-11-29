@@ -10,7 +10,6 @@
 mod flatten;
 mod link;
 mod runs;
-mod text;
 mod types;
 mod walk;
 

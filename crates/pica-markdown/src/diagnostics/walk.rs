@@ -3,9 +3,9 @@
 use pica_buffer::TextSource;
 
 use super::cache::{BlockAnalysis, NewlineStyle};
-use super::facts::{Ctx, Definition, Facts, footnote_id, key_of, text_of};
+use super::facts::{Ctx, Definition, Facts, key_of};
 use super::{Diagnostic, duplicates, html, inline, table, unclosed};
-use crate::cst::child_of_kind;
+use crate::cst::{child_of_kind, footnote_id, text_without_prefixes};
 use crate::red::RedNode;
 use crate::syntax_kind::SyntaxKind;
 use crate::tree::SyntaxTree;
@@ -107,7 +107,7 @@ fn record_link_definition<S: TextSource + ?Sized>(
     let Some(label_node) = child_of_kind(node, SyntaxKind::RefLabel) else {
         return;
     };
-    let text = text_of(ctx.source, &label_node);
+    let text = text_without_prefixes(ctx.source, &label_node);
     let label = text
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
@@ -130,7 +130,7 @@ fn record_footnote_definition<S: TextSource + ?Sized>(
     let Some(marker) = child_of_kind(node, SyntaxKind::FootnoteMarker) else {
         return;
     };
-    let Some(id) = footnote_id(ctx.source, node) else {
+    let Some(id) = footnote_id(ctx.source, &marker) else {
         return;
     };
     if let Some(key) = key_of(&id) {

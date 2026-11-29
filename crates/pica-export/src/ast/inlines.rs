@@ -10,10 +10,10 @@ use serde_json::Value;
 use super::image::is_allowed;
 use super::node;
 use super::text::{safe_url, words};
-use super::{Converter, MAX_DEPTH, Note, RawHtmlPolicy, footnote_label};
+use super::{Converter, MAX_DEPTH, Note, RawHtmlPolicy};
 use pica_markdown::cst::{
-    child_of_kind, code_span_text, link_target, normalize_newlines, text_without_prefixes,
-    token_text,
+    child_of_kind, code_span_text, footnote_id, link_target, normalize_newlines,
+    text_without_prefixes, token_text,
 };
 
 /// Collects inlines, merging adjacent text into one `Str` per word.
@@ -260,7 +260,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     /// emitted note content past the budget, becomes a plain superscript
     /// marker.
     fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc) {
-        let label = footnote_label(self.source, inline);
+        let label = footnote_id(self.source, inline).unwrap_or_default();
         let key = normalize_label(&label);
         let Some(definition) = self.footnotes.get(&key).cloned() else {
             acc.text(&format!("[^{label}]"));

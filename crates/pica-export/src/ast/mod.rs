@@ -16,7 +16,7 @@ use pica_buffer::TextSource;
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, normalize_label, outline};
 use serde_json::{Map, Value};
 
-use pica_markdown::cst::{child_of_kind, text_without_prefixes};
+use pica_markdown::cst::footnote_id;
 
 /// Nesting depth (blocks and inlines together) beyond which content degrades
 /// to plain text.
@@ -252,7 +252,7 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             };
             match node.kind() {
                 SyntaxKind::FootnoteDefinition => {
-                    let label = footnote_label(self.source, &node);
+                    let label = footnote_id(self.source, &node).unwrap_or_default();
                     self.footnotes
                         .entry(normalize_label(&label))
                         .or_insert_with(|| node.clone());
@@ -268,17 +268,4 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             }
         }
     }
-}
-
-/// The label, as written, of a footnote definition or reference node.
-fn footnote_label(source: &(impl TextSource + ?Sized), node: &RedNode) -> String {
-    let marker = if node.kind() == SyntaxKind::FootnoteMarker {
-        Some(node.clone())
-    } else {
-        child_of_kind(node, SyntaxKind::FootnoteMarker)
-    };
-    marker
-        .and_then(|marker| child_of_kind(&marker, SyntaxKind::FootnoteId))
-        .map(|id| text_without_prefixes(source, &id))
-        .unwrap_or_default()
 }

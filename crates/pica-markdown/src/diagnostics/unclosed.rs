@@ -7,9 +7,10 @@
 
 use pica_buffer::{BufferOffset, TextEdit, TextSource};
 
-use super::facts::{Ctx, text_of};
+use super::facts::Ctx;
 use super::prefix::continuation_prefix;
 use super::{CodeAction, CodeActionKind, Diagnostic, DiagnosticCode};
+use crate::cst::text_without_prefixes;
 use crate::green::NodeFlags;
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
@@ -62,7 +63,7 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
     let RedElement::Node(opener) = elements.get(opener_index)? else {
         return None;
     };
-    let fence = text_of(ctx.source, opener);
+    let fence = text_without_prefixes(ctx.source, opener);
     // The indentation of the fence that is part of the block, not of a
     // container.
     let indent: String = elements

@@ -8,8 +8,7 @@
 
 use pica_buffer::TextSource;
 
-use super::facts::text_of;
-use crate::cst::child_of_kind;
+use crate::cst::{child_of_kind, text_without_prefixes};
 use crate::red::{RedElement, RedNode};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
@@ -44,7 +43,7 @@ pub(super) fn continuation_prefix<S: TextSource + ?Sized>(source: &S, block: &Re
                 base + &" ".repeat(width)
             }
             _ => {
-                let mut marker_text = text_of(source, &marker);
+                let mut marker_text = text_without_prefixes(source, &marker);
                 if !marker_text.ends_with(char::is_whitespace) {
                     marker_text.push(' ');
                 }
@@ -69,7 +68,7 @@ fn leading_text<S: TextSource + ?Sized>(
             RedElement::Node(node) if node.kind() == marker_kind => break,
             RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
                 records_line = true;
-                text.push_str(&text_of(source, &node));
+                text.push_str(&text_without_prefixes(source, &node));
             }
             RedElement::Token(token) if token.kind() == TokenKind::Whitespace => {
                 text.push_str(&source.slice(token.range()));
@@ -90,7 +89,7 @@ fn list_item_width<S: TextSource + ?Sized>(
     marker: &RedNode,
     start: usize,
 ) -> usize {
-    let marker_width = text_of(source, marker).chars().count();
+    let marker_width = text_without_prefixes(source, marker).chars().count();
     let mut after = item
         .children()
         .skip_while(|element| !matches!(element, RedElement::Node(node) if node == marker))

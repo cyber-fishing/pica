@@ -8,12 +8,21 @@ mod finish;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_markdown::cst::footnote_id;
 use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, TokenKind};
 
-use super::text::{node_text, tokens_text};
 use super::types::{Container, Leaf, LeafKind, ListMarker, RunStyle, TokenClass};
 use super::walk::{Span, Walk};
 use crate::DisplayMap;
+
+/// The text of tokens from the same syntax tree.
+fn tokens_text(text: &Rope, tokens: &[RedToken]) -> String {
+    let mut out = String::new();
+    for token in tokens {
+        out.push_str(&text.slice(token.range()));
+    }
+    out
+}
 
 enum Work {
     /// Visits a node; `ordinal` is the number of an item of an ordered list.
@@ -178,7 +187,7 @@ impl Flattener<'_> {
                 );
             }
             SyntaxKind::FootnoteDefinition => {
-                let id = self.footnote_id(&node);
+                let id = footnote_id(self.text, &node).unwrap_or_default();
                 self.open(node, Container::Footnote { id, first: true }, stack);
             }
             SyntaxKind::Paragraph => self.leaf(&node, LeafKind::Paragraph, RunStyle::empty(), true),
@@ -286,19 +295,6 @@ impl Flattener<'_> {
             (None, Some(number)) => ListMarker::Ordered { number },
             (None, None) => ListMarker::Bullet,
         }
-    }
-
-    fn footnote_id(&self, definition: &RedNode) -> String {
-        definition
-            .child_nodes()
-            .find(|child| child.kind() == SyntaxKind::FootnoteMarker)
-            .and_then(|marker| {
-                marker
-                    .child_nodes()
-                    .find(|child| child.kind() == SyntaxKind::FootnoteId)
-            })
-            .map(|id| node_text(self.text, &id))
-            .unwrap_or_default()
     }
 
     /// The lowercased type of a callout, from the text between `[!` and `]`.
