@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #220（feat/lark-markdown-sync）合并 `main` 的 `007dcae`（含 PR #215）；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-29，本分支基于 `main` 的 `5a0f3bd`（含 PR #224）；本页同时校正 #98、#100、#79 的过时状态。合并后请把这一行改成对应 PR 与合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -12,7 +12,7 @@
   - **未达性能目标**：功能存在，但文档中记录的性能预算没有达到。
   - **已知缺陷**：功能存在，但有已确认、尚未修复的 bug，见对应 issue。
 - 状态以合并到 `main` 的代码为准；某行写“本轮合并（feat/round4）”表示它随同一个 PR 合入。
-- 区分四种“没有”：**功能不存在**（未实装）、**功能存在但桌面 UI 未接入**（见导出）、**功能存在但偏好设置为空**（见设置页 Editor / Agent / MCP）、**仅有提案**（Proposed）。
+- 区分四种“没有”：**功能不存在**（未实装）、**功能存在但桌面 UI 未接入**（见导出）、**功能存在但没有独立偏好参数**（见设置页 Editor）、**仅有提案**（Proposed）。
 
 ## 1. 编辑与文档
 
@@ -32,8 +32,8 @@
 | 表格单元格编辑、行列操作 | 已实装 | #86；#214 改进 Live 表格工具栏：正常宽度显示 Rows / Columns / Column Alignment 分组，操作明确作用于当前行、当前列，表头与最后一列删除说明禁用原因，对齐菜单标记当前列的当前值；窄于 520px 时改用完整文本动作菜单，保留 ARIA、中英文、同一 CST / `BufferOffset` / 最小 `TextEdit` / 单事务单 Undo 语义 |
 | Mermaid 图表异步渲染 | 已实装 | #87 已关闭 |
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
-| Live 模式 fenced code block 语法高亮 | 未实装 | #98；Source 模式已有 Tree-sitter 高亮 |
-| Markdown Format Document | 已实装（issue 仍开放） | #100；`pica_editor::format`：基于同一棵 CST 的整文档格式化，一个事务一次 Undo，菜单「编辑 → 格式化文档」与 `Shift+Alt+F`（命令面板亦可）。首版规则：行尾空白（保留 hard break）、块间多余空行折叠为一行、ATX 标题与列表标记/任务复选框后单空格、规整管道表格的单元格与分隔行按显示宽度对齐；不重编号、不改动 quote 标记与列表缩进，代码/数学/HTML/frontmatter/行内代码/链接目标/引用定义字节不变。每个提案先在副本上重解析并比对结构指纹，不一致即丢弃（含二分回退）；幂等与 Pandoc AST 等价由属性测试覆盖。不含保存时自动格式化、范围格式化、嵌入语言格式化 |
+| Live 模式 fenced code block 语法高亮 | 已实装 | #98，PR #203；Live 与 Source 共用同一 fence 高亮缓存 |
+| Markdown Format Document | 已实装 | #100，PR #203；`pica_editor::format`：基于同一棵 CST 的整文档格式化，一个事务一次 Undo，菜单「编辑 → 格式化文档」与 `Shift+Alt+F`（命令面板亦可）。首版规则：行尾空白（保留 hard break）、块间多余空行折叠为一行、ATX 标题与列表标记/任务复选框后单空格、规整管道表格的单元格与分隔行按显示宽度对齐；不重编号、不改动 quote 标记与列表缩进，代码/数学/HTML/frontmatter/行内代码/链接目标/引用定义字节不变。每个提案先在副本上重解析并比对结构指纹，不一致即丢弃（含二分回退）；幂等与 Pandoc AST 等价由属性测试覆盖。不含保存时自动格式化、范围格式化、嵌入语言格式化 |
 | 音频 / 视频嵌入与本地播放器 | 部分实装 | #101；仅 macOS（AVFoundation）可实际播放，Windows / Linux 显示占位。F6 / Shift+F6 循环聚焦可见播放器，Space 播放/暂停，方向键调整进度/音量，M 静音，Escape 返回正文；控件通过合成无障碍节点暴露名称、角色、数值与操作，尚未做原生读屏人工验收 |
 | 内容寻址资源库、`pica://asset`、远端 Provider、协作 blob 同步、PicaPack | Proposed | `managed-assets.zh-CN.md`，没有任何代码 |
 
@@ -84,9 +84,9 @@
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
 | Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，不改变默认文档清单、Quick Open、搜索、索引、普通链接、导出、媒体资源或 MCP 权限，hidden 规则不变且 `.git` 永远隐藏。ignored Markdown 可直接打开，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
 | Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
-| Editor 偏好设置 | 未实装（偏好为空） | 编辑器本身可用；计划项见 #98、#100 |
-| Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅功能本身可用；计划项见 #78、#79 |
-| MCP 偏好设置 | 未实装（偏好为空） | 内置 MCP 服务器本身可用；客户端配置与状态见 #78，审批协议见 #79 |
+| Editor：高亮与格式化能力说明 | 已实装（无独立偏好参数） | 设置页不再把 #98/#100 错列为计划功能；Live 代码块高亮与 CST Format Document 均已实装，格式化规则自定义仍未实装 |
+| Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅功能本身可用；实时编辑标注与多角色审阅设置见 #78、#79 |
+| MCP 偏好设置 | 部分实装 | 设置页提供 Live 启停、三级写权限、工作区/CLI/平台状态与 Live/Headless stdio 配置复制；保存后立即作用于当前桌面，Headless 进程独立。连接诊断与实时 Agent 标注仍见 #78，Reviewer 设置见 #79 |
 | Export：Pandoc 可执行路径 | 已移除 | #200；只使用随包 Pandoc / Typst，不可由用户覆盖，不读取 `PANDOC`、`PATH` 或用户目录 |
 | 侧栏宽度 / 折叠状态 | 已实装（无独立设置页） | 随拖动自动持久化 |
 | About：版本、平台、本页入口、手动更新检查 | 已实装 | 版本与平台取自当前构建；检查仅在后台读取固定 GitHub stable release 元数据，不自动下载；本地测试覆盖离线降级与安全发布页 |
@@ -96,8 +96,8 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
-| MCP 客户端配置入口与实时编辑标注 | 未实装 | #78 |
-| 多角色审批协议 | 未实装 | #79 |
+| MCP 客户端配置入口与实时编辑标注 | 部分实装 | #78；设置页已有 Live 启停、权限、状态与配置复制，用户指南见 `mcp-client.zh-CN.md`。Agent origin/range 反馈、瞬态 decoration、活动状态与完整连接诊断尚未完成 |
+| 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |
 | 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
 
 ## 7. 外部同步

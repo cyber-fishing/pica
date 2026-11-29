@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -23,6 +25,7 @@ mod about;
 mod auto_save;
 mod guidance;
 mod keybindings;
+mod mcp;
 mod push_command;
 mod states;
 
@@ -30,6 +33,7 @@ use keybindings::KeybindingsState;
 use states::guidance_lines;
 
 pub use guidance::{BuildInfo, STATUS_PAGE_URL};
+pub use mcp::MCP_GUIDE_URL;
 
 /// What the settings page asks its workbench to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +229,8 @@ enum DraftField {
     AutoSave,
     AutoSaveDelay,
     PushCommand,
+    McpEnabled,
+    McpWriteMode,
 }
 
 impl DraftField {
@@ -245,6 +251,8 @@ impl DraftField {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
             }
             Self::PushCommand => draft.git.push_command == committed.git.push_command,
+            Self::McpEnabled => draft.mcp.enabled == committed.mcp.enabled,
+            Self::McpWriteMode => draft.mcp.write_mode == committed.mcp.write_mode,
         }
     }
 }
@@ -348,6 +356,10 @@ pub struct SettingsPanel {
     status: Option<SharedString>,
     update: about::UpdateState,
     update_task: Option<Task<()>>,
+    /// Canonical workspace used by this window's MCP client configurations.
+    mcp_workspace: Option<PathBuf>,
+    /// The packaged CLI resolved beside this desktop executable.
+    mcp_cli: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -480,6 +492,8 @@ impl SettingsPanel {
             status: None,
             update: about::UpdateState::Idle,
             update_task: None,
+            mcp_workspace: None,
+            mcp_cli: mcp::discover_cli(),
             _subscriptions: subscriptions,
         };
         let settings = panel.base.clone();
@@ -893,11 +907,26 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
-        // Schema and currently empty sections have no independent UI draft.
+        merge_draft_value(
+            DraftField::McpEnabled,
+            &self.base.mcp.enabled,
+            &committed.mcp.enabled,
+            &mut self.draft.mcp.enabled,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
+            DraftField::McpWriteMode,
+            &self.base.mcp.write_mode,
+            &committed.mcp.write_mode,
+            &mut self.draft.mcp.write_mode,
+            false,
+            &mut self.conflicts,
+        );
+        // Schema and the remaining empty sections have no independent UI draft.
         self.draft.version = committed.version;
         self.draft.editor = committed.editor;
         self.draft.agent = committed.agent;
-        self.draft.mcp = committed.mcp;
         self.base = committed;
 
         for (index, field) in NumericField::ALL.into_iter().enumerate() {
@@ -978,10 +1007,8 @@ impl SettingsPanel {
             }
             SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
-            SettingsSection::Editor
-            | SettingsSection::Agent
-            | SettingsSection::Mcp
-            | SettingsSection::About => false,
+            SettingsSection::Mcp => self.mcp_matches(&query),
+            SettingsSection::Editor | SettingsSection::Agent | SettingsSection::About => false,
         }
     }
 
@@ -1311,9 +1338,9 @@ impl Render for SettingsPanel {
                 SettingsSection::Git => self.git_section(cx),
                 SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
-                SettingsSection::Editor | SettingsSection::Agent | SettingsSection::Mcp => {
-                    self.planned_section(section, cx)
-                }
+                SettingsSection::Editor => self.editor_section(cx),
+                SettingsSection::Mcp => self.mcp_section(cx),
+                SettingsSection::Agent => self.planned_section(section, cx),
             }
         };
         div()

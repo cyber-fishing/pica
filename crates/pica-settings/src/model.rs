@@ -382,11 +382,41 @@ empty_section!(
     "agent",
     "Agent collaboration behaviour, separate from transport configuration."
 );
-empty_section!(
-    McpSettings,
-    "mcp",
-    "Built-in MCP server behaviour, separate from agent review preferences."
-);
+/// How a Live-Attached MCP server handles agent document writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpWriteMode {
+    /// Refuse document writes.
+    ReadOnly,
+    /// Keep each write as a proposal until a local human accepts it.
+    #[default]
+    ReviewRequired,
+    /// Apply and save each valid write immediately.
+    AutoApply,
+}
+
+/// Built-in Live MCP behaviour, separate from independent Headless processes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpSettings {
+    /// Whether the desktop accepts and serves Live MCP requests.
+    pub enabled: bool,
+    /// The write policy shared by every Live client of the desktop.
+    pub write_mode: McpWriteMode,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            write_mode: McpWriteMode::default(),
+        }
+    }
+}
+
+impl SettingsSectionModel for McpSettings {
+    const KEY: &'static str = "mcp";
+}
 
 /// The interface language. The UI resolves [`Language::System`] against the
 /// operating system's preferred languages.
@@ -730,6 +760,30 @@ mod tests {
             "mcp",
         ] {
             assert!(encoded.contains(&format!("[{section}]")), "{encoded}");
+        }
+    }
+
+    #[test]
+    fn mcp_defaults_and_every_write_mode_round_trip() {
+        let defaults = Settings::from_toml("version = 7\n[mcp]\n").expect("default MCP section");
+        assert!(defaults.mcp.enabled);
+        assert_eq!(defaults.mcp.write_mode, McpWriteMode::ReviewRequired);
+
+        for (mode, written) in [
+            (McpWriteMode::ReadOnly, "read_only"),
+            (McpWriteMode::ReviewRequired, "review_required"),
+            (McpWriteMode::AutoApply, "auto_apply"),
+        ] {
+            let mut settings = Settings::default();
+            settings.mcp.enabled = false;
+            settings.mcp.write_mode = mode;
+            let encoded = settings.to_toml().expect("serialize MCP settings");
+            assert!(encoded.contains("enabled = false"), "{encoded}");
+            assert!(
+                encoded.contains(&format!("write_mode = \"{written}\"")),
+                "{encoded}"
+            );
+            assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
         }
     }
 

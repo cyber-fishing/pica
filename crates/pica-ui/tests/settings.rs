@@ -1183,3 +1183,127 @@ fn git_push_command_switches_saves_reloads_and_resets(cx: &mut TestAppContext) {
         pica_settings::PushCommand::Push,
     );
 }
+
+#[gpui::test]
+fn mcp_permissions_apply_on_save_to_current_and_new_workspaces(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let settings_path = directory.path().join("settings.toml");
+    let workspace = directory.path().join("笔记 🙂");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let (view, cx) = app(cx, SettingsStore::load(&settings_path));
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(&workspace, window, cx).expect("folder");
+    });
+    let model = view.read_with(cx, |view, _| view.model().cloned().expect("model"));
+    assert_eq!(
+        model.read_with(cx, |model, _| model.server().mode()),
+        pica_mcp::WriteMode::ReviewRequired
+    );
+
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Mcp, cx);
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, cx| window.click("settings-mcp-enabled", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    let viewport = cx
+        .debug_bounds("settings-content")
+        .expect("settings content");
+    let auto_apply =
+        cx.update(|window, _| window.find(pica_ui::components::SegmentedControl::option_id(2)));
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(viewport.left() + px(5.0), viewport.center().y),
+        delta: ScrollDelta::Pixels(point(
+            px(0.0),
+            viewport.center().y - auto_apply.bounds().center().y,
+        )),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    let auto_apply =
+        cx.update(|window, _| window.find(pica_ui::components::SegmentedControl::option_id(2)));
+    assert!(auto_apply.visible(), "{auto_apply:?}");
+    cx.update(|window, cx| window.click(pica_ui::components::SegmentedControl::option_id(2), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        model.read_with(cx, |model, _| model.server().mode()),
+        pica_mcp::WriteMode::ReviewRequired,
+        "an unsaved draft must not change the live policy"
+    );
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(
+        model.read_with(cx, |model, _| model.server().mode()),
+        pica_mcp::WriteMode::AutoApply,
+        "Save changes the existing desktop server"
+    );
+    let saved = SettingsStore::load(&settings_path);
+    assert!(!saved.settings().mcp.enabled);
+    assert_eq!(
+        saved.settings().mcp.write_mode,
+        pica_settings::McpWriteMode::AutoApply
+    );
+
+    let second = directory.path().join("第二个工作区");
+    std::fs::create_dir(&second).expect("second workspace");
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(&second, window, cx)
+            .expect("second folder");
+    });
+    let second_model = view.read_with(cx, |view, _| view.model().cloned().expect("new model"));
+    assert_eq!(
+        second_model.read_with(cx, |model, _| model.server().mode()),
+        pica_mcp::WriteMode::AutoApply,
+        "a workspace opened after Save starts with the persisted policy"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn mcp_client_configs_escape_real_paths_and_copy_to_the_clipboard(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let workspace = directory.path().join("笔记 🙂/quoted \"inbox\"");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let workspace = workspace.canonicalize().expect("canonical workspace");
+    let cli = directory.path().join("Pica \"测试\"/pica");
+    let (view, cx) = app(cx, SettingsStore::in_memory());
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.set_mcp_workspace(Some(workspace.clone()), cx);
+        panel.set_mcp_cli_path(Some(cli.clone()), cx);
+        panel.set_mcp_write_mode(pica_settings::McpWriteMode::AutoApply, cx);
+    });
+
+    let live = panel.read_with(cx, |panel, _| panel.live_mcp_config().expect("Live config"));
+    let live: serde_json::Value = serde_json::from_str(&live).expect("Live JSON");
+    assert_eq!(live["command"], cli.to_str().expect("UTF-8 CLI"));
+    let live_args = live["args"].as_array().expect("Live args");
+    assert_eq!(live_args[2], workspace.to_str().expect("UTF-8 workspace"));
+    assert!(live_args.iter().any(|arg| arg == "--live"));
+    assert!(!live_args.iter().any(|arg| arg == "--mode"));
+    assert!(panel.update(cx, |panel, cx| panel.copy_live_mcp_config(cx)));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        panel.read_with(cx, |panel, _| panel.live_mcp_config())
+    );
+
+    let headless = panel.read_with(cx, |panel, _| {
+        panel.headless_mcp_config().expect("Headless config")
+    });
+    let headless: serde_json::Value = serde_json::from_str(&headless).expect("Headless JSON");
+    let headless_args = headless["args"].as_array().expect("Headless args");
+    assert!(headless_args.iter().any(|arg| arg == "--headless"));
+    assert!(!headless_args.iter().any(|arg| arg == "--live"));
+    assert!(
+        headless_args
+            .windows(2)
+            .any(|pair| pair[0] == "--mode" && pair[1] == "auto-apply")
+    );
+    assert!(panel.update(cx, |panel, cx| panel.copy_headless_mcp_config(cx)));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        panel.read_with(cx, |panel, _| panel.headless_mcp_config())
+    );
+}

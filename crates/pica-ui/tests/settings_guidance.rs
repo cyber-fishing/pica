@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_settings::SettingsStore;
-use pica_ui::settings::{BuildInfo, STATUS_PAGE_URL, SettingsSection};
+use pica_ui::settings::{BuildInfo, MCP_GUIDE_URL, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
 use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Git, Mcp, Typography};
@@ -48,14 +48,14 @@ fn sections_for(
 }
 
 #[gpui::test]
-fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
+fn search_matches_status_scope_and_feature_texts(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let cases: [(&str, &[SettingsSection]); 15] = [
-        ("preferences not implemented", &[Editor, Agent, Mcp]),
+        ("preferences not implemented", &[Agent]),
         ("installed with pica", &[About]),
-        ("issue #98", &[Editor]),
-        ("permission mode", &[Agent]),
-        ("server status", &[Mcp]),
+        ("fenced-code", &[Editor]),
+        ("write permission", &[Mcp]),
+        ("Live availability", &[Mcp]),
         ("rolls back only", &[Typography]),
         ("ignore rules", &[Files]),
         ("cancels only this window's preview", &[Appearance]),
@@ -136,11 +136,11 @@ fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
         (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
         (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
-        (Editor, vec![r#"Preferences not implemented yet. The editor itself works."#.to_owned()]),
+        (Editor, vec![r#"Available now: fenced-code syntax highlighting in Live mode and CST-driven Format Document."#.to_owned()]),
         (Files, vec![r#"Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."#.to_owned()]),
         (Git, vec![r#"Available now: push command."#.to_owned(), r#"Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."#.to_owned()]),
         (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
-        (Mcp, vec![r#"Preferences not implemented yet. The built-in MCP server itself works."#.to_owned()]),
+        (Mcp, vec![r#"Available now: Live MCP enablement, write permissions, local status and copyable Live / Headless stdio configurations."#.to_owned(), r#"Save applies Live enablement and permissions immediately to this desktop and every connected client. Pending proposals are preserved. Independent Headless processes keep their own --mode."#.to_owned()]),
         (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),
     ];
     for (section, texts) in expected {
@@ -156,16 +156,33 @@ fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn planned_preferences_are_a_labelled_list(cx: &mut TestAppContext) {
+fn editor_features_replace_the_stale_planned_list(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     panel.update(cx, |panel, cx| panel.select_section(Editor, cx));
     cx.update(|window, cx| window.render_frame(cx));
     for item in [
-        "Code block syntax highlighting in Live mode (issue #98)",
-        "Format Document rules (issue #100)",
+        "Live mode highlights fenced code blocks with the existing asynchronous syntax highlighter.",
+        "Format Document is available from Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction.",
     ] {
-        assert!(shown(cx, "settings-planned-item", item), "{item}");
+        assert!(shown(cx, "settings-editor-capability", item), "{item}");
     }
+    assert!(cx.debug_bounds("settings-planned").is_none());
+}
+
+#[gpui::test]
+fn mcp_has_real_controls_and_opens_the_user_guide(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.select_section(Mcp, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(cx.debug_bounds("settings-mcp").is_some());
+    assert!(shown(
+        cx,
+        "settings-mcp-live-status",
+        "Enabled, but a workspace must be opened first"
+    ));
+    assert!(cx.debug_bounds("settings-planned").is_none());
+    assert!(panel.update(cx, |panel, cx| panel.open_mcp_guide(cx)));
+    assert_eq!(cx.opened_url().as_deref(), Some(MCP_GUIDE_URL));
 }
 
 #[gpui::test]

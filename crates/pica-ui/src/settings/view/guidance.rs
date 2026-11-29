@@ -67,8 +67,9 @@ impl SettingsSection {
             Self::Typography => "settings.scope_typography",
             Self::Files => "settings.scope_files",
             Self::Git => "settings.scope_git",
+            Self::Mcp => "settings.scope_mcp",
             Self::Keybindings => "keybindings.scope",
-            Self::Editor | Self::Agent | Self::Mcp | Self::About => return None,
+            Self::Editor | Self::Agent | Self::About => return None,
         };
         Some(i18n::tr(key))
     }
@@ -77,16 +78,8 @@ impl SettingsSection {
     /// the issue that tracks it. `None` for categories with real controls.
     pub(super) fn planned(self) -> Option<Vec<SharedString>> {
         let keys: &[&str] = match self {
-            Self::Editor => &[
-                "settings.planned_editor_code",
-                "settings.planned_editor_format",
-            ],
             Self::Agent => &[
-                "settings.planned_agent_mode",
                 "settings.planned_agent_feedback",
-            ],
-            Self::Mcp => &[
-                "settings.planned_mcp_client",
                 "settings.planned_mcp_approval",
             ],
             _ => return None,
@@ -140,19 +133,21 @@ mod tests {
     }
 
     #[test]
-    fn only_categories_without_controls_list_planned_preferences() {
+    fn only_categories_without_real_content_list_planned_preferences() {
         for section in SettingsSection::ALL {
-            let has_controls = matches!(
+            let has_content = matches!(
                 section,
                 SettingsSection::General
                     | SettingsSection::Appearance
                     | SettingsSection::Typography
+                    | SettingsSection::Editor
                     | SettingsSection::Files
                     | SettingsSection::Git
                     | SettingsSection::Keybindings
+                    | SettingsSection::Mcp
                     | SettingsSection::About
             );
-            assert_eq!(section.planned().is_none(), has_controls, "{section:?}");
+            assert_eq!(section.planned().is_none(), has_content, "{section:?}");
         }
     }
 }

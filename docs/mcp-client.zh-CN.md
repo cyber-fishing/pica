@@ -1,0 +1,62 @@
+# MCP 客户端配置指南
+
+本文面向使用 Claude Code、Codex 或通用 MCP stdio 客户端的用户。Pica 不主动改写第三方客户端配置；在 **设置 → MCP** 中选择权限并复制配置即可。
+
+## 1. Live 与 Headless 的区别
+
+| 能力 | Live-Attached | Headless |
+| --- | --- | --- |
+| 启动参数 | `pica mcp --workspace <绝对目录> --live` | `pica mcp --workspace <绝对目录> --headless --mode <模式>` |
+| 文本来源 | 桌面当前 `DocumentSession` / `Rope`，包含未保存编辑 | 独立的磁盘工作区会话 |
+| 写入后桌面刷新 | 同一原子事务立即同步到所有 Pane | 不承诺实时同步；桌面仍按外部文件变更/冲突规则处理 |
+| 活跃编辑器上下文与 `editor_reveal` | 有 | 无 |
+| 传输 | 客户端 stdio → 当前用户本地 IPC → 桌面 | 客户端 stdio → 独立进程 |
+| 权限来源 | 设置页 `[mcp] write_mode` | 该进程的 `--mode` |
+| 平台 | 当前仅 Unix 当前用户 socket | 桌面 CLI 支持的平台 |
+
+“实时”是一笔 MCP 写事务被接受或自动应用后立即刷新，不是逐 token 写入。Pica 目前不提供持续的 Agent 光标、选区或 presence，也不会把用户自己的光标冒充为 Agent 光标。
+
+## 2. 从零连接 Live
+
+1. 在 Pica 中打开笔记文件夹，进入 **设置 → MCP**。
+2. 确认“启用 Live MCP”已打开。默认权限为“需审阅”；只在明确接受 Agent 不经人工确认直接修改并保存时选择“自动应用”。
+3. 确认页面显示当前工作区、Live 可用和 `pica` CLI 的绝对路径。若 CLI 缺失，请保持桌面程序与随包 `pica` 的相对位置，或重新安装完整包。
+4. 点击“复制 Live 配置”，把 JSON 填入支持通用 stdio `command + args` 的 MCP 客户端。不要删除 `--live`；连接失败时 Pica 不会静默降级为 Headless。
+5. 启动客户端并先发起只读查询，例如读取工作区信息或文档大纲。Live 不可用时检查桌面是否打开同一工作区、设置开关是否开启，以及平台是否支持当前用户 Unix socket。
+6. 在“需审阅”模式下发起一次修改，到 Pica 的 Agent 审阅面板检查完整分页 Diff，再由人 Accept 或 Reject。
+
+保存启停或权限设置后立即影响当前桌面。关闭 Live 后，新请求及已有连接上的后续请求均被拒绝；待审提案不会删除，桌面二次启动/打开文件的 IPC 仍正常。重新开启后可继续使用 Live。此开关不管理独立 Headless 进程。
+
+## 3. 权限模式
+
+| 模式 | 文档写入 | 已有非 Markdown 导出目标覆盖 |
+| --- | --- | --- |
+| `read_only` | 拒绝 | 拒绝 |
+| `review_required` | 创建待审提案，人工 Accept 后才进入 Rope | 创建人工审阅提案 |
+| `auto_apply` | 经 `expected_revision`、路径沙箱等检查后立即提交并保存 | 必须提供目标精确 SHA-256 指纹 |
+
+新建非 Markdown 导出产物在三种模式下都可直接执行，详见 `mcp-server.zh-CN.md` §5.3。所有文档写入仍需 optimistic revision 和路径沙箱；权限模式不会绕过它们。Reviewer 多角色审批、Reviewer 凭据和禁止 self-review 属于 #79，当前尚未完整实装。
+
+## 4. 通用 stdio JSON
+
+设置页生成的是以下结构，所有路径由 JSON 序列化正确转义：
+
+```json
+{
+  "command": "/absolute/path/to/pica",
+  "args": ["mcp", "--workspace", "/absolute/path/to/notes", "--live"]
+}
+```
+
+Headless 示例使用当前页面选择的权限模式，但它是独立进程的配置：
+
+```json
+{
+  "command": "/absolute/path/to/pica",
+  "args": ["mcp", "--workspace", "/absolute/path/to/notes", "--headless", "--mode", "review-required"]
+}
+```
+
+CLI 的模式参数使用连字符（`read-only` / `review-required` / `auto-apply`）；设置文件与 MCP 工作区信息使用下划线（`read_only` / `review_required` / `auto_apply`）。不要把两种拼写混用。
+
+不同客户端容纳 `command + args` 的外层字段并不相同，请以该客户端当前版本的官方文档为准。Pica 生成并复制内部 stdio 配置，不声称已在每个第三方客户端版本上验收，也不会向客户端写入 token 或文档正文。

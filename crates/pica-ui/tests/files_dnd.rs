@@ -11,7 +11,7 @@ use gpui::{
     AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, TestAppContext,
     VisualTestContext, point, px, size,
 };
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, TextSource as _, Timestamp, Transaction};
 use pica_ui::components::{has_dialog, toast_count};
 use pica_ui::{FilesPanel, Theme, WorkbenchView};
@@ -246,6 +246,26 @@ fn an_import_failure_is_a_toast(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
+}
+
+#[gpui::test]
+fn nested_rows_keep_their_indent_without_drawing_vertical_guides(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    expand(&files, cx, "notes");
+    expand(&files, cx, "notes/deep");
+    cx.update(|window, cx| window.render_frame(cx));
+    let _ = row_center(cx, "c.md");
+    assert_eq!(
+        path(&files, cx, "notes/deep/c.md").as_str(),
+        "notes/deep/c.md"
+    );
+    for (level, selector) in [(0, "list-indent-guide:0"), (1, "list-indent-guide:1")] {
+        assert!(
+            cx.debug_bounds(selector).is_none(),
+            "file rows must not paint the old ancestor guide at level {level}"
+        );
+    }
 }
 
 #[gpui::test]

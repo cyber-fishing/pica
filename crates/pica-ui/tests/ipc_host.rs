@@ -241,3 +241,121 @@ fn desktop_socket_enforces_roles_supports_persistent_mcp_and_stops_on_close(
     assert!(cx.windows().is_empty());
     assert!(IpcClient::connect(&endpoint, ClientKind::Desktop).is_err());
 }
+
+#[gpui::test]
+fn disabling_live_mcp_rejects_an_existing_connection_and_reenabling_restores_it(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let workspace = workspace.canonicalize().expect("canonical workspace");
+    let endpoint = Endpoint::new(directory.path().join("ipc"));
+    let instance = SingleInstance::acquire(endpoint.clone())
+        .expect("acquire")
+        .expect("primary");
+
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+        manual_saving_only(cx);
+    });
+    let (window, cx) = cx.add_window_view(WorkbenchView::new);
+    window.update_in(cx, |view, window, cx| {
+        view.open_folder(&workspace, window, cx).expect("folder");
+    });
+    cx.executor().allow_parking();
+    let workbench = window.clone();
+    cx.update(|raw_window, cx| {
+        let handle = WorkbenchWindow::new(raw_window.window_handle(), workbench);
+        serve_ipc(instance, handle, cx);
+    });
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (disable_tx, disable_rx) = mpsc::channel();
+    let (disabled_tx, disabled_rx) = mpsc::channel();
+    let (enable_tx, enable_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let client_workspace = workspace.clone();
+    let worker = std::thread::spawn(move || -> Result<(), String> {
+        let mut client = IpcClient::connect_workspace(&endpoint, client_workspace)
+            .map_err(|error| error.to_string())?;
+        let Response::Mcp {
+            message: Some(initialized),
+        } = client
+            .request(&Request::Mcp {
+                message: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"switch-test\",\"version\":\"1\"}}}".to_owned(),
+            })
+            .map_err(|error| error.to_string())?
+        else {
+            return Err("initialize did not return MCP JSON".to_owned());
+        };
+        let initialized: serde_json::Value =
+            serde_json::from_str(&initialized).map_err(|error| error.to_string())?;
+        assert_eq!(initialized["id"], 1);
+        ready_tx.send(()).map_err(|error| error.to_string())?;
+
+        disable_rx.recv().map_err(|error| error.to_string())?;
+        let error = client
+            .request(&Request::Mcp {
+                message: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}".to_owned(),
+            })
+            .expect_err("the existing connection must be refused while disabled");
+        disabled_tx
+            .send(remote_code(error))
+            .map_err(|error| error.to_string())?;
+
+        enable_rx.recv().map_err(|error| error.to_string())?;
+        let Response::Mcp {
+            message: Some(pong),
+        } = client
+            .request(&Request::Mcp {
+                message: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}".to_owned(),
+            })
+            .map_err(|error| error.to_string())?
+        else {
+            return Err("the re-enabled persistent connection did not answer".to_owned());
+        };
+        let pong: serde_json::Value =
+            serde_json::from_str(&pong).map_err(|error| error.to_string())?;
+        assert_eq!(pong["id"], 3);
+        assert!(pong.get("error").is_none());
+        done_tx.send(()).map_err(|error| error.to_string())?;
+        Ok(())
+    });
+
+    let set_enabled = |cx: &mut VisualTestContext, enabled: bool| {
+        cx.update(|_, cx| {
+            let manager = pica_ui::SettingsManager::global(cx).expect("settings manager");
+            manager.update(cx, |manager, cx| {
+                let mut settings = manager.settings().clone();
+                settings.mcp.enabled = enabled;
+                manager.save(settings, cx).expect("save MCP switch");
+            });
+        });
+    };
+    drive_until(cx, || ready_rx.try_recv().is_ok(), "Live initialization");
+    set_enabled(cx, false);
+    disable_tx.send(()).expect("disable signal");
+    let disabled_code = std::cell::RefCell::new(None);
+    drive_until(
+        cx,
+        || {
+            if let Ok(code) = disabled_rx.try_recv() {
+                *disabled_code.borrow_mut() = Some(code);
+            }
+            disabled_code.borrow().is_some()
+        },
+        "disabled Live request",
+    );
+    assert_eq!(disabled_code.borrow().as_deref(), Some("mcp_disabled"));
+    set_enabled(cx, true);
+    enable_tx.send(()).expect("enable signal");
+    drive_until(cx, || done_rx.try_recv().is_ok(), "re-enabled Live ping");
+    worker
+        .join()
+        .expect("client thread")
+        .expect("client checks");
+
+    cx.update(|window, _| window.remove_window());
+}

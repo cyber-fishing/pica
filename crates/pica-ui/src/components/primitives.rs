@@ -276,6 +276,7 @@ impl RenderOnce for ListRow {
                         + shell.indent_step * level as f32
                         + shell.inline_icon_size / 2.0;
                     div()
+                        .debug_selector(move || format!("list-indent-guide:{level}"))
                         .absolute()
                         .left(px(x))
                         .top(px(0.0))

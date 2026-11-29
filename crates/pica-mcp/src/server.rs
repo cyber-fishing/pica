@@ -147,6 +147,12 @@ impl McpServer {
         self.config.mode
     }
 
+    /// Replaces the write policy for every current and future Live client.
+    /// Existing clients, pending proposals and document history are retained.
+    pub fn set_mode(&mut self, mode: WriteMode) {
+        self.config.mode = mode;
+    }
+
     /// Handles one incoming JSON-RPC message (one line). Returns the response
     /// line, or `None` for notifications.
     pub fn handle_message(&mut self, line: &str) -> Option<String> {
