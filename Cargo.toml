@@ -66,6 +66,15 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 winresource = "0.1"
 
+# Apple media backend dependencies. Features are kept here so the platform
+# FFI surface has one version and capability source across both media crates.
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVMediaFormat", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-core-foundation = "0.3"
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-core-video = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSValue", "NSGeometry", "NSObject", "NSRunLoop", "NSDate"] }
+
 # Interface translations. gpui-component already links rust-i18n 4.2, and its
 # locale is process-global, so one `set_locale` switches both its strings and
 # Pica's. sys-locale reads the operating system's preferred languages.
