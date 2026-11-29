@@ -85,6 +85,51 @@ fn run(job: &SiteJob) -> Result<SiteReport, ExportError> {
     )
 }
 
+/// The `Link` and `Image` URLs inside the article of a written page (the
+/// page's own content, without the sidebar, breadcrumbs and pager).
+fn article_urls(output: &Path, page: &str) -> Vec<String> {
+    let json: Value =
+        serde_json::from_str(&std::fs::read_to_string(output.join(page)).unwrap()).unwrap();
+    let article = find_div(&json, "pica-article").expect("an article");
+    let mut out = Vec::new();
+    collect_urls(article, &mut out);
+    out
+}
+
+fn find_div<'a>(value: &'a Value, class: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(map) => {
+            let classes = map
+                .get("c")
+                .and_then(|c| c.pointer("/0/1"))
+                .and_then(Value::as_array);
+            if map.get("t").and_then(Value::as_str) == Some("Div")
+                && classes.is_some_and(|all| all.iter().any(|c| c.as_str() == Some(class)))
+            {
+                return Some(value);
+            }
+            map.values().find_map(|child| find_div(child, class))
+        }
+        Value::Array(items) => items.iter().find_map(|child| find_div(child, class)),
+        _ => None,
+    }
+}
+
+fn collect_urls(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if matches!(map.get("t").and_then(Value::as_str), Some("Link" | "Image"))
+                && let Some(url) = map.get("c").and_then(|c| c.pointer("/2/0"))
+            {
+                out.extend(url.as_str().map(str::to_owned));
+            }
+            map.values().for_each(|child| collect_urls(child, out));
+        }
+        Value::Array(items) => items.iter().for_each(|child| collect_urls(child, out)),
+        _ => {}
+    }
+}
+
 /// Every `Link` and `Image` URL of a written page, in document order.
 fn urls(output: &Path, page: &str) -> Vec<String> {
     fn walk(value: &Value, out: &mut Vec<String>) {
@@ -155,6 +200,8 @@ fn a_multi_folder_workspace_becomes_a_linked_site() {
         ".pica-site",
         "404.html",
         "index.html",
+        "site.json",
+        "笔记/index.html",
         "首页.html",
         "笔记/x y.html",
         "笔记/周报 🙂.html",
@@ -162,28 +209,79 @@ fn a_multi_folder_workspace_becomes_a_linked_site() {
         assert!(paths.contains(&expected), "{expected} in {paths:?}");
     }
     assert!(!paths.contains(&"sitemap.xml"), "no base URL, no sitemap");
+    assert!(
+        !paths.contains(&"图片/index.html"),
+        "a folder without pages has no page"
+    );
     assert_eq!(report.pages, 3);
-    assert_eq!(report.assets, 2, "the picture and the theme");
+    assert_eq!(
+        report.assets, 3,
+        "the picture, the theme and the site stylesheet"
+    );
 
-    let home = urls(&site, "首页.html");
+    let home = article_urls(&site, "首页.html");
     assert_eq!(
         home,
         [
-            "index.html",
             "%E7%AC%94%E8%AE%B0/%E5%91%A8%E6%8A%A5%20%F0%9F%99%82.html#第二节",
             "%E7%AC%94%E8%AE%B0/%E5%91%A8%E6%8A%A5%20%F0%9F%99%82.html"
         ]
     );
-    let weekly = urls(&site, "笔记/周报 🙂.html");
-    assert_eq!(weekly[0], "../index.html");
-    assert_eq!(weekly[1], "../%E9%A6%96%E9%A1%B5.html");
-    assert_eq!(weekly[2], "x%20y.html");
+    let weekly = article_urls(&site, "笔记/周报 🙂.html");
+    assert_eq!(weekly[0], "../%E9%A6%96%E9%A1%B5.html");
+    assert_eq!(weekly[1], "x%20y.html");
     assert!(
-        weekly[3].starts_with("../assets/pica-") && weekly[3].ends_with(".png"),
+        weekly[2].starts_with("../assets/pica-") && weekly[2].ends_with(".png"),
         "{weekly:?}"
     );
+    let frame = urls(&site, "笔记/周报 🙂.html");
+    assert!(
+        frame.contains(&"../index.html".to_owned()),
+        "the sidebar links home: {frame:?}"
+    );
+    assert!(
+        frame.contains(&"index.html".to_owned()),
+        "the crumbs link the folder: {frame:?}"
+    );
+
     let index = urls(&site, "index.html");
-    assert!(index.contains(&"%E7%AC%94%E8%AE%B0/x%20y.html".to_owned()));
+    assert!(
+        index.contains(&"%E7%AC%94%E8%AE%B0/index.html".to_owned()),
+        "{index:?}"
+    );
+    assert!(
+        index.contains(&"%E7%AC%94%E8%AE%B0/x%20y.html".to_owned()),
+        "{index:?}"
+    );
+    let root = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(root.contains("pica-card-folder") && root.contains("pica-card-note"));
+
+    let folder = urls(&site, "笔记/index.html");
+    assert!(folder.contains(&"x%20y.html".to_owned()), "{folder:?}");
+    assert!(
+        folder
+            .iter()
+            .any(|url| url.starts_with("../assets/pica-") && url.ends_with(".png")),
+        "the weekly note's picture is its card's image: {folder:?}"
+    );
+
+    let titled = std::fs::read_to_string(site.join("笔记/x y.html")).unwrap();
+    assert!(
+        titled.contains("\"title\"],[]],[{\"c\":\"Titled\""),
+        "the front-matter title heads the article: {titled}"
+    );
+    assert!(
+        !titled.contains("\"title\":{"),
+        "no Pandoc title block outside the frame: {titled}"
+    );
+
+    let summary: Value =
+        serde_json::from_str(&std::fs::read_to_string(site.join("site.json")).unwrap()).unwrap();
+    assert_eq!(summary["generator"], "Pica");
+    assert_eq!(summary["title"], "我的笔记");
+    assert_eq!(summary["pages"], 3);
+    assert_eq!(summary["folders"], 1);
+    assert_eq!(summary["papers"][0]["title"], "首页");
 }
 
 #[test]

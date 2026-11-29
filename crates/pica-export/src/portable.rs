@@ -310,15 +310,26 @@ pub(crate) fn place_theme(
     theme: ExportTheme,
     asset_prefix: &str,
 ) -> Result<PathBuf, ExportError> {
-    let scratch =
-        TempDir::new().map_err(|error| ExportError::io("creating the theme directory", error))?;
-    let path = scratch.path().join("pica-theme.css");
-    std::fs::write(&path, theme.css())
-        .map_err(|error| ExportError::io("writing the export theme", error))?;
+    place_stylesheet_text(stage, budget, "pica-theme.css", theme.css(), asset_prefix)
+}
+
+/// Puts the stylesheet `css` into `stage/assets` under its content-hash name
+/// and returns its URL as written in a page `asset_prefix` below the root.
+pub(crate) fn place_stylesheet_text(
+    stage: &Path,
+    budget: &Budget,
+    file_name: &str,
+    css: &str,
+    asset_prefix: &str,
+) -> Result<PathBuf, ExportError> {
+    let scratch = TempDir::new()
+        .map_err(|error| ExportError::io("creating the stylesheet directory", error))?;
+    let path = scratch.path().join(file_name);
+    std::fs::write(&path, css).map_err(|error| ExportError::io("writing a stylesheet", error))?;
     PortableStore::new(stage, budget, asset_prefix)
         .place(&path, None)?
         .map(PathBuf::from)
-        .ok_or_else(|| ExportError::invalid_argument("the export theme is too large"))
+        .ok_or_else(|| ExportError::invalid_argument("a stylesheet is too large"))
 }
 
 fn place_stylesheet(

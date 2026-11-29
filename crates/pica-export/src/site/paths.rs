@@ -8,12 +8,14 @@ use std::collections::{HashMap, HashSet};
 use crate::error::ExportError;
 
 /// Output paths a page may never take: the generated files of the site.
-const RESERVED: [&str; 5] = [
+/// Every folder's `index.html` is reserved as well ([`folder_index`]).
+const RESERVED: [&str; 6] = [
     "index.html",
     "404.html",
     "sitemap.xml",
     ".nojekyll",
     super::output::MARKER,
+    super::summary::SITE_SUMMARY,
 ];
 
 /// One page's source and where it is written.
@@ -50,12 +52,18 @@ impl PageMap {
         sources.sort_unstable();
         sources.dedup();
         let mut taken: HashSet<String> = RESERVED.iter().map(|name| (*name).to_owned()).collect();
-        let mut entries = Vec::new();
-        for source in sources {
+        for source in &sources {
             validate(source)?;
-            if source.split('/').any(|part| part.starts_with('.')) {
-                continue;
-            }
+        }
+        let visible: Vec<&str> = sources
+            .into_iter()
+            .filter(|source| !source.split('/').any(|part| part.starts_with('.')))
+            .collect();
+        for folder in folders_of(visible.iter().copied()) {
+            taken.insert(folder_index(&folder).to_lowercase());
+        }
+        let mut entries = Vec::new();
+        for source in visible {
             let output = free_output(source, &mut taken);
             entries.push(PageEntry {
                 source: source.to_owned(),
@@ -124,6 +132,28 @@ fn free_output(source: &str, taken: &mut HashSet<String>) -> String {
         number += 1;
     }
     candidate
+}
+
+/// The folders `paths` are in, with every ancestor and the root `""`.
+fn folders_of<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut folders = std::collections::BTreeSet::from([String::new()]);
+    for path in paths {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        parts.pop();
+        for depth in 1..=parts.len() {
+            folders.insert(parts[..depth].join("/"));
+        }
+    }
+    folders.into_iter().collect()
+}
+
+/// The generated contents page of `folder` (`""` for the root).
+pub(super) fn folder_index(folder: &str) -> String {
+    if folder.is_empty() {
+        "index.html".to_owned()
+    } else {
+        format!("{folder}/index.html")
+    }
 }
 
 /// `../` once per folder `output` is below the site root.

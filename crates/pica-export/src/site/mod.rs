@@ -21,11 +21,18 @@
 //! input write byte-identical files.
 
 mod base;
+mod cards;
+mod docs_index;
 mod generated;
+mod layout;
 mod links;
+mod notes;
 mod output;
 mod pages;
 mod paths;
+mod preview;
+mod summary;
+mod tree;
 mod workspace;
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +53,8 @@ use crate::pandoc::CancelToken;
 use crate::portable::{STAGING_PREFIX, directory_size, is_export_staging};
 use crate::runtime::ReadyRuntime;
 
+pub use self::docs_index::{DocsIndexJob, DocsSite};
+pub use self::summary::SITE_SUMMARY;
 pub use self::workspace::{collect_listed_files, collect_pages};
 
 /// One Markdown file of the site.
@@ -202,7 +211,9 @@ impl SiteJob {
     /// `base_url`.
     pub fn plan(&self) -> Result<SitePlan, ExportError> {
         let model = self.model()?;
-        let mut generated = vec!["index.html".to_owned(), "404.html".to_owned()];
+        let mut generated: Vec<String> = folder_pages(&model.map);
+        generated.push("404.html".to_owned());
+        generated.push(summary::SITE_SUMMARY.to_owned());
         if model.base.is_some() {
             generated.push("sitemap.xml".to_owned());
         }
@@ -349,7 +360,25 @@ impl SiteJob {
 }
 
 /// Every file below `root`, sorted by `/`-separated relative path.
-fn list_files(root: &Path) -> Result<Vec<SiteFile>, ExportError> {
+/// The folder pages of a site: the root `index.html`, then every folder's, in
+/// the order the site writes them.
+fn folder_pages(map: &PageMap) -> Vec<String> {
+    let pages = map
+        .entries()
+        .iter()
+        .map(|entry| tree::PageInfo {
+            output: entry.output.clone(),
+            paper: summary::Paper::default(),
+        })
+        .collect();
+    tree::SiteTree::new(pages)
+        .folders()
+        .iter()
+        .map(|folder| folder.index())
+        .collect()
+}
+
+pub(super) fn list_files(root: &Path) -> Result<Vec<SiteFile>, ExportError> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<SiteFile>) -> Result<(), ExportError> {
         let io = |error| ExportError::io("listing the site", error);
         for entry in std::fs::read_dir(dir).map_err(io)? {

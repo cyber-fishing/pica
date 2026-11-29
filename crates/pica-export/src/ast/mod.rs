@@ -133,6 +133,15 @@ impl PandocDocument {
         }
     }
 
+    /// Removes the `title` metadata field, so Pandoc's template prints no
+    /// title block of its own; returns whether there was one.
+    pub(crate) fn remove_title(&mut self) -> bool {
+        match self.value.get_mut("meta") {
+            Some(Value::Object(map)) => map.remove("title").is_some(),
+            _ => false,
+        }
+    }
+
     /// The `title` metadata field, when it is a plain string.
     #[must_use]
     pub fn title(&self) -> Option<&str> {
