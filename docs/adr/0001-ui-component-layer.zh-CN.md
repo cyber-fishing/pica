@@ -69,7 +69,7 @@ Palette（亮/暗原色） → Theme（编辑器 + 外围） → ShellTheme（�
 | --- | --- |
 | `clippy.toml` `disallowed-types` / `disallowed-methods` | 禁止 §2.5 所列的具体类型与函数（包括经 `gpui_kit` 再导出的路径），`cargo clippy -- -D warnings` 下即为错误 |
 | `crates/pica-ui/tests/component_boundary.rs` | 源码扫描：`src/components/` 以外（集成测试除外）不得出现 `gpui_kit` / `gpui_component` / `gpui_base`；全 crate 与 `apps/` 不得出现 clippy 看不穿的类型别名（`EditorState`、`TextareaState` 等）与多行/代码编辑构造调用 |
-| `scripts/check-boundaries.sh` | 核心 crate（含 `pica-settings`）依赖树中不得出现任何 `gpui*` crate，也不得链接第三方 Markdown 解析器；并以 `pica-ui` 作正向对照，防止 crate 改名后检查静默失效 |
+| `scripts/check-boundaries.sh` | 在所有 crate 校验第三方 Markdown 解析器的引入边，在无头 crate 禁止 GPUI 家族依赖。桌面传递依赖的例外见 ADR 0009 |
 
 ## 4. 备选方案
 

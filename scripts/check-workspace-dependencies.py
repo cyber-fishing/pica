@@ -48,6 +48,9 @@ DEV_ONLY = {
 
 UI_HOSTS = {"pica-desktop", "pica-ui"}
 MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
+# These edges are internal to the chrome library. Pica code cannot import it
+# outside the component facade, where the Markdown views are also forbidden.
+UI_MARKDOWN_EDGES = {("gpui-base", "markdown"), ("gpui-component", "markdown")}
 
 
 def is_gpui(name):
@@ -63,7 +66,7 @@ def workspace_edges(members, nodes):
                     yield members[source], members[target], edge["kind"] or "normal", edge["target"]
 
 
-def dependency_names(root, names, nodes):
+def dependency_edges(root, nodes):
     pending = [root]
     seen = {root}
     while pending:
@@ -71,13 +74,12 @@ def dependency_names(root, names, nodes):
         for dep in nodes[source]:
             target = dep["pkg"]
             # Cargo only enables the dev dependencies of the package under test.
-            if target in seen:
-                continue
             if source != root and all(edge["kind"] == "dev" for edge in dep["dep_kinds"]):
                 continue
-            seen.add(target)
-            pending.append(target)
-    return {names[package] for package in seen}
+            yield source, target
+            if target not in seen:
+                seen.add(target)
+                pending.append(target)
 
 
 def check(members, names, nodes):
@@ -96,14 +98,16 @@ def check(members, names, nodes):
             yield f"{source} -> {target} is not an allowed {kind} dependency{on_target}"
 
     for root, name in sorted(members.items(), key=lambda member: member[1]):
-        dependencies = dependency_names(root, names, nodes)
-        gpui = {dep for dep in dependencies if is_gpui(dep)}
+        edges = {(names[source], names[target]) for source, target in dependency_edges(root, nodes)}
+        gpui = {target for _, target in edges if is_gpui(target)}
         if name == "pica-ui" and not gpui:
             yield "the GPUI check no longer recognises pica-ui's GPUI dependencies"
-        if name not in UI_HOSTS:
-            forbidden = gpui | (dependencies & MARKDOWN_PARSERS)
-            if forbidden:
-                yield f"{name} links forbidden crates: {', '.join(sorted(forbidden))}"
+        if name not in UI_HOSTS and gpui:
+            yield f"{name} links forbidden crates: {', '.join(sorted(gpui))}"
+        allowed_markdown = UI_MARKDOWN_EDGES if name in UI_HOSTS else set()
+        for source, target in sorted(edges - allowed_markdown):
+            if target in MARKDOWN_PARSERS:
+                yield f"{name} links forbidden Markdown parser via {source} -> {target}"
 
 
 def main():
