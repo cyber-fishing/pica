@@ -164,6 +164,17 @@ pub struct MermaidDep {
     pub pending: bool,
 }
 
+/// The reserved geometry and bounded model of a metadata card.
+#[derive(Clone, Debug)]
+pub struct FrontmatterDep {
+    /// The structured fields and publication state.
+    pub summary: pica_editor::FrontmatterSummary,
+    /// Height of one row, shared with the overlay.
+    pub row_height: f32,
+    /// Width of the whole atomic surface, used for selections.
+    pub width: f32,
+}
+
 /// One leaf block, laid out.
 pub struct LeafLayout {
     /// The block-relative buffer range the leaf covers (see `Leaf::range`).
@@ -200,6 +211,10 @@ pub struct LeafLayout {
     pub grid: Option<Grid>,
     /// What a table's layout assumed about the selection.
     pub table: Option<TableDep>,
+    /// A valid frontmatter block presented as a bounded metadata card. Its
+    /// source remains mapped as one atomic object while the island paints the
+    /// structured fields above this reserved surface.
+    pub frontmatter: Option<FrontmatterDep>,
     /// The width a selected line break is drawn with.
     pub newline_width: f32,
     /// `true` for the last leaf of the document, which has no line break
@@ -230,6 +245,14 @@ impl LeafLayout {
     /// The caret rectangle at `offset`, block-local, `width` wide.
     #[must_use]
     pub fn caret_rect(&self, offset: BlockOffset, width: f32) -> Option<Rect> {
+        if let Some(frontmatter) = &self.frontmatter {
+            return Some(Rect {
+                x: self.text_left,
+                y: self.text_top,
+                w: width,
+                h: frontmatter.row_height,
+            });
+        }
         if let Some(grid) = &self.grid {
             return grid.caret_rect(offset, width);
         }
@@ -260,6 +283,14 @@ impl LeafLayout {
     pub fn selection_rects(&self, selection: &Range<BlockOffset>) -> Vec<Rect> {
         if selection.end <= self.range.start || selection.start >= self.range.end {
             return Vec::new();
+        }
+        if let Some(frontmatter) = &self.frontmatter {
+            return vec![Rect {
+                x: self.box_left,
+                y: self.top,
+                w: frontmatter.width,
+                h: self.height,
+            }];
         }
         if let Some(grid) = &self.grid {
             return grid.selection_rects(selection);
@@ -344,6 +375,9 @@ impl LeafLayout {
     /// text row nearest to it, or in the nearest cell of a rendered table.
     #[must_use]
     pub fn offset_at(&self, x: f32, y: f32) -> BlockOffset {
+        if self.frontmatter.is_some() {
+            return self.range.start;
+        }
         if let Some(grid) = &self.grid {
             return grid.offset_at(x, y);
         }

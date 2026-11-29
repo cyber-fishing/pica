@@ -296,6 +296,7 @@ fn place(
         mermaid: Vec::new(),
         grid: None,
         table: None,
+        frontmatter: None,
         newline_width: cx.theme.base_font_size * 0.4,
         // A cell has no line break after it to select.
         at_document_end: true,

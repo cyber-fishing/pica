@@ -309,7 +309,7 @@ mod rendering {
         .expect("sample note");
         std::fs::write(
             workspace.path().join("release.md"),
-            "# Release Notes\n\nCross-platform chrome uses semantic tokens in both themes.🙂 \n\n```rust\nfn main() {}\n",
+            "---\ntitle: Release Notes\ndraft: true\ntags: [release, editor]\ndate: 2026-11-29\nauthor: Pica Team\n---\n# Release Notes\n\nCross-platform chrome uses semantic tokens in both themes.🙂 \n\n```rust\nfn main() {}\n",
         )
         .expect("release note");
         let root = workspace.path().to_path_buf();
@@ -360,11 +360,29 @@ mod rendering {
             })
             .expect("inspect the visible export button");
         assert_inside_window("export toolbar button", export_button, 1200.0, 800.0);
+        let frontmatter_card = cx
+            .update_window(window, |_, window, _| {
+                let card = window.find("frontmatter-card");
+                assert!(
+                    card.visible(),
+                    "valid frontmatter renders as a metadata card"
+                );
+                card.bounds()
+            })
+            .expect("inspect frontmatter card");
+        assert_inside_window("frontmatter card", frontmatter_card, 1200.0, 800.0);
         let light = cx
             .capture_screenshot(window)
             .expect("real offscreen rendering must be available");
         assert_rendered("light", &light, 1200, 800);
         assert_region_has_minimum_detail("light Export glyph", &light, export_button, 1200.0, 2);
+        assert_region_has_minimum_detail(
+            "light frontmatter card",
+            &light,
+            frontmatter_card,
+            1200.0,
+            20,
+        );
 
         cx.update(|cx| ThemeChoice::Dark.install(cx));
         render_frames(&mut cx, window);
@@ -373,6 +391,13 @@ mod rendering {
             .expect("real offscreen rendering must be available");
         assert_rendered("dark", &dark, 1200, 800);
         assert_region_has_minimum_detail("dark Export glyph", &dark, export_button, 1200.0, 2);
+        assert_region_has_minimum_detail(
+            "dark frontmatter card",
+            &dark,
+            frontmatter_card,
+            1200.0,
+            20,
+        );
         assert_ne!(
             light.as_raw(),
             dark.as_raw(),

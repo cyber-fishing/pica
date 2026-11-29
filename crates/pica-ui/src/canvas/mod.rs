@@ -6,6 +6,7 @@ mod cache;
 mod decor;
 mod element;
 mod frame;
+mod frontmatter;
 mod geometry;
 mod grid;
 mod grid_build;
@@ -41,6 +42,7 @@ pub use textmap::{BlockOffset, ShapedIndex};
 pub(crate) use build::{BuildContext, layout_block};
 pub(crate) use element::{DiagnosticUnderline, PlacedBlock, PreparedFrame};
 pub(crate) use frame::{clamp_anchor, compute, scroll_by};
+pub(crate) use frontmatter::row_height as frontmatter_row_height;
 pub(crate) use hit_test::{
     caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
 };

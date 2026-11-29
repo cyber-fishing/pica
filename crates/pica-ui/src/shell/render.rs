@@ -11,6 +11,7 @@ use crate::components::{
     ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, h_resizable, resizable_panel,
     test_target, tooltip,
 };
+use crate::editor::ToggleDraft;
 use crate::github::{CreateRepository, PublishDocsSite};
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
@@ -57,6 +58,9 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
             this.toggle_active_site_visibility(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| {
+            this.toggle_active_draft(cx);
         }))
         .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
             this.show_command_palette(window, cx);

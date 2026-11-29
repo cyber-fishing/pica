@@ -11,7 +11,7 @@ use pica_buffer::Revision;
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use crate::components::Icon;
-use crate::editor::{FormatDocument, InsertImage};
+use crate::editor::{FormatDocument, InsertImage, ToggleDraft};
 use crate::export::Unavailable;
 use crate::github::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 use crate::i18n;
@@ -45,6 +45,8 @@ pub const SITE_PUBLISH_GITHUB_DOCS_ID: &str = "site.publish_github_docs";
 /// Stable identifier of the command that hides or shows the current document
 /// on the published website.
 pub const SITE_TOGGLE_VISIBILITY_ID: &str = "site.toggle_visibility";
+/// Stable identifier of the command that toggles the standard draft field.
+pub const TOGGLE_DRAFT_ID: &str = "editor.toggle_draft";
 
 type ActionFactory = fn() -> Box<dyn Action>;
 type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
@@ -789,6 +791,10 @@ fn toggle_site_visibility_action() -> Box<dyn Action> {
     Box::new(ToggleSiteVisibility)
 }
 
+fn toggle_draft_action() -> Box<dyn Action> {
+    Box::new(ToggleDraft)
+}
+
 const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     id: GITHUB_SIGN_IN_ID,
     title_key: "github.sign_in",
@@ -869,7 +875,23 @@ const SITE_TOGGLE_VISIBILITY: ActionDescriptor = ActionDescriptor {
     binding: None,
 };
 
-static ACTIONS: [ActionDescriptor; 11] = [
+const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
+    id: TOGGLE_DRAFT_ID,
+    title_key: "frontmatter.toggle_draft",
+    accessibility_key: "frontmatter.toggle_draft",
+    icon: Icon::FileText,
+    default_binding: None,
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: toggle_draft_action,
+    binding: None,
+};
+
+static ACTIONS: [ActionDescriptor; 12] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
@@ -881,6 +903,7 @@ static ACTIONS: [ActionDescriptor; 11] = [
     GITHUB_CREATE_REPOSITORY,
     SITE_PUBLISH_GITHUB_DOCS,
     SITE_TOGGLE_VISIBILITY,
+    TOGGLE_DRAFT,
 ];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 

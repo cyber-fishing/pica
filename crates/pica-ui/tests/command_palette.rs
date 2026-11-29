@@ -13,7 +13,7 @@ use pica_editor::ProjectionPolicy;
 use pica_ui::action_registry::{
     EXPORT_DOCUMENT_ID, FORMAT_DOCUMENT_ID, GITHUB_CREATE_REPOSITORY_ID, GITHUB_SIGN_IN_ID,
     GITHUB_SIGN_OUT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SITE_PUBLISH_GITHUB_DOCS_ID,
-    SITE_TOGGLE_VISIBILITY_ID, TOGGLE_PROJECTION_ID,
+    SITE_TOGGLE_VISIBILITY_ID, TOGGLE_DRAFT_ID, TOGGLE_PROJECTION_ID,
 };
 use pica_ui::command_palette::CommandPalette;
 use pica_ui::{Theme, WorkbenchView};
@@ -166,6 +166,7 @@ fn file_and_command_palettes_have_distinct_chords_and_data(cx: &mut TestAppConte
             GITHUB_CREATE_REPOSITORY_ID,
             SITE_PUBLISH_GITHUB_DOCS_ID,
             SITE_TOGGLE_VISIBILITY_ID,
+            TOGGLE_DRAFT_ID,
         ]
     );
     assert!(!listed(&fx, cx).contains(&"a.md"));
@@ -202,6 +203,35 @@ fn fuzzy_search_arrows_and_mouse_execute_settings(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+}
+
+#[gpui::test]
+fn palette_toggles_standard_draft_in_the_active_editor(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    open_file(&fx, cx, "a.md");
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().expect("editor").clone());
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().expect("workspace").clone());
+
+    open_palette(cx);
+    cx.simulate_input("Toggle Draft Status");
+    assert_eq!(listed(&fx, cx), [TOGGLE_DRAFT_ID]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let text = model.read_with(cx, |model, cx| {
+        model
+            .document(editor.read(cx).document_id())
+            .expect("document")
+            .text()
+            .to_string()
+    });
+    assert_eq!(text, "---\ndraft: true\n---\n\n# Alpha\n");
+    assert!(palette(&fx, cx).is_none());
+    assert!(cx.update(|window, cx| editor.read(cx).focus().is_focused(window)));
 }
 
 #[gpui::test]

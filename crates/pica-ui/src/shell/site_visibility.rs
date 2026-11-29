@@ -7,6 +7,17 @@ use pica_workspace::EntryKind;
 use super::WorkbenchView;
 
 impl WorkbenchView {
+    /// Toggles the standard draft field of the active document. The editor
+    /// reports malformed or ambiguous metadata through its ordinary event.
+    pub(super) fn toggle_active_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let _ = editor.toggle_draft(cx);
+        });
+    }
+
     /// Hides the active document from the website, or shows it again.
     pub(super) fn toggle_active_site_visibility(
         &mut self,
