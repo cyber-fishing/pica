@@ -5,7 +5,8 @@
 //! (`SSH_AUTH_SOCK`) and git's credential helpers (found through `HOME` and
 //! the git config variables). Variables that would redirect git to another
 //! repository or prompt for a secret (`GIT_DIR`, `GIT_ASKPASS`,
-//! `SSH_ASKPASS`, tokens, ...) are not passed on.
+//! `SSH_ASKPASS`, tokens, ...) are not passed on. The askpass bridge adds its
+//! own variables to one HTTPS call, per call and never from the parent.
 
 use std::ffi::{OsStr, OsString};
 
@@ -55,9 +56,34 @@ pub struct GitEnv {
 
 impl GitEnv {
     /// Filters the current process environment through the allow-list.
+    /// On macOS, GUI apps launched from Finder/Dock do not inherit shell proxy
+    /// variables; when no proxy variable is set in the process environment,
+    /// active macOS System Proxy settings (`scutil --proxy`) are forwarded so
+    /// git HTTPS operations work behind a system proxy.
     #[must_use]
     pub fn from_process() -> Self {
-        Self::from_vars(std::env::vars_os())
+        let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        #[cfg(target_os = "macos")]
+        {
+            let has_proxy = vars.iter().any(|(name, value)| {
+                !value.is_empty()
+                    && matches!(
+                        name.to_str(),
+                        Some(
+                            "http_proxy"
+                                | "https_proxy"
+                                | "all_proxy"
+                                | "HTTP_PROXY"
+                                | "HTTPS_PROXY"
+                                | "ALL_PROXY"
+                        )
+                    )
+            });
+            if !has_proxy {
+                vars.extend(macos_system_proxy());
+            }
+        }
+        Self::from_vars(vars)
     }
 
     /// Filters `vars` through the allow-list, then adds the forced settings.
@@ -91,6 +117,108 @@ impl GitEnv {
     }
 }
 
+/// Reads active macOS System Proxy settings via `/usr/sbin/scutil --proxy`.
+#[cfg(target_os = "macos")]
+fn macos_system_proxy() -> Vec<(OsString, OsString)> {
+    let Ok(output) = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_scutil_proxy(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parses `scutil --proxy` output into standard `HTTP_PROXY` / `HTTPS_PROXY` /
+/// `ALL_PROXY` / `NO_PROXY` environment pairs.
+#[cfg(any(target_os = "macos", test))]
+fn parse_scutil_proxy(output: &str) -> Vec<(OsString, OsString)> {
+    let mut http_enable = false;
+    let mut http_host: Option<String> = None;
+    let mut http_port: Option<u16> = None;
+    let mut https_enable = false;
+    let mut https_host: Option<String> = None;
+    let mut https_port: Option<u16> = None;
+    let mut socks_enable = false;
+    let mut socks_host: Option<String> = None;
+    let mut socks_port: Option<u16> = None;
+    let mut exceptions: Vec<String> = Vec::new();
+    let mut in_exceptions = false;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let entry = val.trim();
+                if !entry.is_empty()
+                    && entry != "<local>"
+                    && !entry.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    exceptions.push(entry.to_owned());
+                }
+            }
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "ExceptionsList" if val.contains("<array>") => in_exceptions = true,
+            "HTTPEnable" => http_enable = val == "1",
+            "HTTPProxy" => http_host = safe_host(val),
+            "HTTPPort" => http_port = val.parse().ok(),
+            "HTTPSEnable" => https_enable = val == "1",
+            "HTTPSProxy" => https_host = safe_host(val),
+            "HTTPSPort" => https_port = val.parse().ok(),
+            "SOCKSEnable" => socks_enable = val == "1",
+            "SOCKSProxy" => socks_host = safe_host(val),
+            "SOCKSPort" => socks_port = val.parse().ok(),
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    if http_enable && let (Some(host), Some(port)) = (http_host, http_port) {
+        out.push(("HTTP_PROXY".into(), format!("http://{host}:{port}").into()));
+    }
+    if https_enable && let (Some(host), Some(port)) = (https_host, https_port) {
+        out.push(("HTTPS_PROXY".into(), format!("http://{host}:{port}").into()));
+    }
+    if out.is_empty()
+        && socks_enable
+        && let (Some(host), Some(port)) = (socks_host, socks_port)
+    {
+        out.push((
+            "ALL_PROXY".into(),
+            format!("socks5h://{host}:{port}").into(),
+        ));
+    }
+    if !out.is_empty() && !exceptions.is_empty() {
+        out.push(("NO_PROXY".into(), exceptions.join(",").into()));
+    }
+    out
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn safe_host(host: &str) -> Option<String> {
+    (!host.is_empty()
+        && !host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '@' || c == '/'))
+    .then(|| host.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +249,9 @@ mod tests {
             ("GIT_WORK_TREE", "/elsewhere"),
             ("GIT_INDEX_FILE", "/elsewhere"),
             ("AWS_SECRET_ACCESS_KEY", "canary"),
+            ("PICA_GIT_ASKPASS", "1"),
+            ("PICA_GIT_ASKPASS_USERNAME", "canary-user"),
+            ("PICA_GIT_ASKPASS_PASSWORD", "canary-password"),
         ]));
         for dropped in [
             "GITHUB_TOKEN",
@@ -130,6 +261,9 @@ mod tests {
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
             "AWS_SECRET_ACCESS_KEY",
+            "PICA_GIT_ASKPASS",
+            "PICA_GIT_ASKPASS_USERNAME",
+            "PICA_GIT_ASKPASS_PASSWORD",
         ] {
             assert!(get(&env, dropped).is_none(), "{dropped} leaked");
         }
@@ -159,5 +293,48 @@ mod tests {
         );
         let program = GitEnv::from_vars(vars(&[("GIT_SSH", "/usr/bin/ssh")]));
         assert!(get(&program, "GIT_SSH_COMMAND").is_none());
+    }
+
+    #[test]
+    fn parses_macos_scutil_proxy_output() {
+        let sample = "\
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : localhost
+    2 : <local>
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7897
+  SOCKSProxy : 127.0.0.1
+}";
+        let parsed = parse_scutil_proxy(sample);
+        assert_eq!(
+            parsed,
+            vec![
+                ("HTTP_PROXY".into(), "http://127.0.0.1:7897".into()),
+                ("HTTPS_PROXY".into(), "http://127.0.0.1:7897".into()),
+                ("NO_PROXY".into(), "127.0.0.1,localhost".into()),
+            ]
+        );
+
+        let socks_only = "\
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_scutil_proxy(socks_only),
+            vec![("ALL_PROXY".into(), "socks5h://127.0.0.1:1080".into())]
+        );
     }
 }

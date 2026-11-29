@@ -13,6 +13,27 @@ mod panel;
 mod render;
 mod view_model;
 
+use gpui::App;
+use pica_git::PushCommand;
+
 pub use diff::DiffView;
 pub use panel::{GitAction, GitEvent, GitPanel};
+pub(crate) use view_model::describe;
 pub use view_model::{FileRow, Section};
+
+/// The command Pica pushes with, as the saved Git settings say (#222): `git
+/// push` until the user picks `git send-pack`. Whatever runs a push asks for
+/// it when that work starts, so a saved change applies at once, in every
+/// window, and without a restart. Only saved settings count; a draft in the
+/// settings page changes nothing until it is saved.
+pub(crate) fn push_command(cx: &App) -> PushCommand {
+    crate::settings::SettingsManager::global(cx).map_or(PushCommand::Push, |manager| match manager
+        .read(cx)
+        .settings()
+        .git
+        .push_command
+    {
+        pica_settings::PushCommand::Push => PushCommand::Push,
+        pica_settings::PushCommand::SendPack => PushCommand::SendPack,
+    })
+}

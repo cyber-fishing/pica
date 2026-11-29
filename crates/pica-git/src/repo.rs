@@ -3,10 +3,12 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use crate::cancel::CancelToken;
 use crate::error::GitError;
+use crate::lock::lock_or_recover;
+use crate::push::PushCommand;
 use crate::redact::redact_credentials;
 use crate::run::{Call, GitConfig, Kind};
 use crate::status::{InProgress, Porcelain, Remote, RepoStatus, parse_porcelain};
@@ -22,7 +24,7 @@ pub(crate) struct WriteGuard(PathBuf);
 
 impl Drop for WriteGuard {
     fn drop(&mut self) {
-        let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut writers = lock_or_recover(&WRITERS);
         if let Some(set) = writers.as_mut() {
             set.remove(&self.0);
         }
@@ -122,6 +124,14 @@ impl Repo {
         &self.workspace
     }
 
+    /// The same repository, with every push made by `push`
+    /// ([`GitConfig::with_push`]).
+    #[must_use]
+    pub fn with_push(mut self, push: PushCommand) -> Self {
+        self.config = self.config.with_push(push);
+        self
+    }
+
     pub(crate) fn call<I, S>(&self, kind: Kind, args: I) -> Call<'_>
     where
         I: IntoIterator<Item = S>,
@@ -136,7 +146,7 @@ impl Repo {
 
     /// Takes the single write slot of this repository.
     pub(crate) fn begin_write(&self) -> Result<WriteGuard, GitError> {
-        let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut writers = lock_or_recover(&WRITERS);
         let set = writers.get_or_insert_with(HashSet::new);
         if set.insert(self.root.clone()) {
             Ok(WriteGuard(self.root.clone()))
@@ -192,7 +202,8 @@ impl Repo {
         })
     }
 
-    fn remotes(&self, cancel: &CancelToken) -> Result<Vec<Remote>, GitError> {
+    /// The remotes, with their addresses hidden of any secret.
+    pub(crate) fn remotes(&self, cancel: &CancelToken) -> Result<Vec<Remote>, GitError> {
         let call = self.call(Kind::Read, ["remote", "-v"]);
         let output = self.config.run_ok("remote", &call, cancel)?;
         Ok(output

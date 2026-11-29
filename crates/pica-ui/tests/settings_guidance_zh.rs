@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{Language, SettingsStore};
-use pica_ui::settings::SettingsSection::{About, Agent, Editor, Mcp, Typography};
+use pica_ui::settings::SettingsSection::{About, Agent, Editor, Git, Mcp, Typography};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
@@ -51,6 +51,7 @@ fn search_follows_the_saved_language(cx: &mut TestAppContext) {
     assert_eq!(sections(cx, "尚未实装"), [Editor, Agent, Mcp]);
     assert_eq!(sections(cx, "块内换行间距"), [Typography]);
     assert_eq!(sections(cx, "能力状态页"), [About]);
+    assert_eq!(sections(cx, "推送命令"), [Git]);
     assert_eq!(sections(cx, "停顿后").len(), 1);
 }
 

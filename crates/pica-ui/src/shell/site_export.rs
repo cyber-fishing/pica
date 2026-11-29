@@ -30,15 +30,22 @@ use crate::i18n;
 const DEADLINE: Duration = Duration::from_secs(600);
 
 /// How many broken links the confirmation lists before "and N more".
-const LISTED_ISSUES: usize = 5;
+pub(crate) const LISTED_ISSUES: usize = 5;
 
 /// Everything the background jobs need, owned.
-struct SiteRequest {
-    root: PathBuf,
-    config: WorkspaceConfig,
-    output: PathBuf,
-    title: String,
-    environment: Arc<dyn ExportEnvironment>,
+pub(crate) struct SiteRequest {
+    /// The workspace folder the site is built from.
+    pub(crate) root: PathBuf,
+    /// The workspace settings the folder was opened with.
+    pub(crate) config: WorkspaceConfig,
+    /// The folder the site is written to.
+    pub(crate) output: PathBuf,
+    /// The name shown on the site's contents page.
+    pub(crate) title: String,
+    /// The export runtime.
+    pub(crate) environment: Arc<dyn ExportEnvironment>,
+    /// The public address of the site, when it has one (GitHub Pages).
+    pub(crate) base_url: Option<String>,
 }
 
 impl SiteRequest {
@@ -61,7 +68,7 @@ impl SiteRequest {
             output: self.output.clone(),
             title: self.title.clone(),
             theme: ExportTheme::Light,
-            base_url: None,
+            base_url: self.base_url.clone(),
             nojekyll: true,
             strict: false,
             timeout: DEADLINE,
@@ -73,7 +80,7 @@ impl SiteRequest {
         self.with_job(|job, environment, runtime| job.preview(environment, runtime, cancel))
     }
 
-    fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
+    pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
         self.with_job(|job, environment, runtime| {
             job.run(environment, runtime, cancel, &mut |_| {})
         })
@@ -124,6 +131,7 @@ impl WorkbenchView {
                 output,
                 title,
                 environment,
+                base_url: None,
             });
             let cancel = CancelToken::new();
             this.update_in(cx, |_, window, cx| {
@@ -203,17 +211,30 @@ impl WorkbenchView {
 /// cleared.
 fn cancellable_toast(window: &mut Window, cx: &mut gpui::App, key: &str, cancel: &CancelToken) {
     let cancel = cancel.clone();
+    progress_toast(window, cx, key, move |_, _| cancel.cancel());
+}
+
+/// A progress toast with `key`'s text and a Cancel button that runs
+/// `on_cancel`. It stays until Cancel is pressed or it is cleared. Shared with
+/// the GitHub docs site publish.
+pub(crate) fn progress_toast(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    key: &str,
+    on_cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) {
     toast_with_action(
         window,
         cx,
         ToastKind::Info,
         i18n::tr(key),
         i18n::tr("site_export.cancel"),
-        move |_, _| cancel.cancel(),
+        on_cancel,
     );
 }
 
-fn args(pairs: &[(&str, String)]) -> Vec<(String, String)> {
+/// The keyword-argument list of an `i18n` template.
+pub(crate) fn args(pairs: &[(&str, String)]) -> Vec<(String, String)> {
     pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
@@ -263,7 +284,8 @@ fn preview_message(output: &Path, preview: &SitePreview) -> SharedString {
     message.into()
 }
 
-fn issue_line(issue: &SiteIssue) -> String {
+/// One broken link or left-out resource, as a sentence.
+pub(crate) fn issue_line(issue: &SiteIssue) -> String {
     let key = match issue.kind {
         SiteIssueKind::BrokenLink => "site_export.issue_broken_link",
         SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
@@ -272,7 +294,8 @@ fn issue_line(issue: &SiteIssue) -> String {
     format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
 }
 
-fn failure_toast(error: &ExportError) -> (ToastKind, SharedString) {
+/// The kind and text of the toast for a failed site export.
+pub(crate) fn failure_toast(error: &ExportError) -> (ToastKind, SharedString) {
     if matches!(error, ExportError::Cancelled) {
         return (ToastKind::Info, i18n::tr("site_export.cancelled"));
     }

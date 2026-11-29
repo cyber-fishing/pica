@@ -207,7 +207,7 @@ fn first_push_names_its_target_and_records_the_upstream() {
     assert!(plan.sets_upstream);
     assert!(plan.url.ends_with("remote 远端.git"), "{}", plan.url);
 
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
     assert_eq!(sandbox.remote_head(), sandbox.head(&work));
     let status = repo.status(&cancel).unwrap();
     assert_eq!(status.branch.upstream.as_deref(), Some("origin/main"));
@@ -223,11 +223,11 @@ fn a_second_clone_pushes_and_the_first_fast_forwards() {
     write(&second, "readme.md", "# 起点\n远端改\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote work"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     let repo = sandbox.repo(&first);
     let cancel = never_cancelled();
-    let outcome = repo.pull(&cancel).unwrap();
+    let outcome = repo.pull(&cancel, None).unwrap();
 
     let PullOutcome::FastForwarded { commits, changed } = outcome else {
         panic!("expected a fast-forward");
@@ -236,7 +236,7 @@ fn a_second_clone_pushes_and_the_first_fast_forwards() {
     assert_eq!(changed, paths(&["readme.md", "新增/远端 🙂.md"]));
     assert_eq!(read(&first, "readme.md"), "# 起点\n远端改\n");
     assert_eq!(sandbox.head(&first), sandbox.remote_head());
-    assert_eq!(repo.pull(&cancel).unwrap(), PullOutcome::UpToDate);
+    assert_eq!(repo.pull(&cancel, None).unwrap(), PullOutcome::UpToDate);
 }
 
 #[test]
@@ -246,13 +246,13 @@ fn a_subfolder_workspace_sees_and_reports_paths_relative_to_itself() {
     write(&first, "docs/一.md", "1\n");
     sandbox.raw(&first, &["add", "--all"]);
     sandbox.raw(&first, &["commit", "-q", "-m", "docs"]);
-    sandbox.raw(&first, &["push", "-q"]);
+    sandbox.push(&first, &["-q", "origin", "main"]);
     let second = sandbox.clone_remote("second");
     write(&second, "docs/一.md", "1 改\n");
     write(&second, "elsewhere.md", "x\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "more"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "docs/二 2.md", "2\n");
     write(&first, "top.md", "outside\n");
@@ -274,7 +274,7 @@ fn a_subfolder_workspace_sees_and_reports_paths_relative_to_itself() {
 
     // Pulling now diverges (a local commit); drop it to test the subfolder paths.
     sandbox.raw(&first, &["reset", "-q", "--hard", "origin/main"]);
-    let PullOutcome::FastForwarded { changed, .. } = repo.pull(&cancel).unwrap() else {
+    let PullOutcome::FastForwarded { changed, .. } = repo.pull(&cancel, None).unwrap() else {
         panic!("expected a fast-forward");
     };
     assert_eq!(
@@ -292,7 +292,7 @@ fn diverged_branches_never_merge_and_a_push_is_rejected() {
     write(&second, "r.md", "remote\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "l.md", "local\n");
     sandbox.raw(&first, &["add", "--all"]);
@@ -301,7 +301,7 @@ fn diverged_branches_never_merge_and_a_push_is_rejected() {
     let repo = sandbox.repo(&first);
     let cancel = never_cancelled();
 
-    let error = repo.pull(&cancel).unwrap_err();
+    let error = repo.pull(&cancel, None).unwrap_err();
     assert!(
         matches!(
             error,
@@ -317,7 +317,7 @@ fn diverged_branches_never_merge_and_a_push_is_rejected() {
 
     let plan = repo.push_plan(&cancel).unwrap();
     assert_eq!(plan.ahead, Some(1));
-    let error = repo.push(&plan, &cancel).unwrap_err();
+    let error = repo.push(&plan, &cancel, None).unwrap_err();
     assert!(matches!(error, GitError::PushRejected { .. }), "{error}");
     assert_ne!(sandbox.remote_head(), before);
 }
@@ -329,11 +329,11 @@ fn a_pull_that_would_overwrite_local_edits_is_refused_and_leaves_them() {
     let second = sandbox.clone_remote("second");
     write(&second, "readme.md", "# 远端\n");
     sandbox.raw(&second, &["commit", "-q", "-am", "remote edit"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "readme.md", "# 本地未提交的修改\n");
     let repo = sandbox.repo(&first);
-    let error = repo.pull(&never_cancelled()).unwrap_err();
+    let error = repo.pull(&never_cancelled(), None).unwrap_err();
     assert!(matches!(error, GitError::Failed { .. }), "{error}");
     assert_eq!(read(&first, "readme.md"), "# 本地未提交的修改\n");
 }
@@ -349,7 +349,10 @@ fn no_remote_and_no_upstream_are_explained() {
     sandbox.raw(&work, &["commit", "-q", "-m", "a"]);
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
-    assert!(matches!(repo.pull(&cancel), Err(GitError::NoUpstream)));
+    assert!(matches!(
+        repo.pull(&cancel, None),
+        Err(GitError::NoUpstream)
+    ));
     assert!(matches!(repo.push_plan(&cancel), Err(GitError::NoRemote)));
 
     sandbox.raw(&work, &["remote", "add", "one", "/nowhere/1"]);
@@ -367,7 +370,10 @@ fn a_detached_head_cannot_pull_or_push() {
     sandbox.raw(&work, &["checkout", "-q", "--detach"]);
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
-    assert!(matches!(repo.pull(&cancel), Err(GitError::DetachedHead)));
+    assert!(matches!(
+        repo.pull(&cancel, None),
+        Err(GitError::DetachedHead)
+    ));
     assert!(matches!(
         repo.push_plan(&cancel),
         Err(GitError::DetachedHead)
@@ -383,7 +389,7 @@ fn a_plan_for_another_branch_is_stale() {
     let plan = repo.push_plan(&cancel).unwrap();
     sandbox.raw(&work, &["checkout", "-q", "-b", "other"]);
     assert!(matches!(
-        repo.push(&plan, &cancel),
+        repo.push(&plan, &cancel, None),
         Err(GitError::StalePlan)
     ));
 }
@@ -404,13 +410,13 @@ fn a_plan_is_stale_once_head_moved_and_pushes_exactly_the_planned_commit() {
     repo.stage(&paths(&["later.md"]), &cancel).unwrap();
     repo.commit("two", &cancel).unwrap();
     assert!(matches!(
-        repo.push(&plan, &cancel),
+        repo.push(&plan, &cancel, None),
         Err(GitError::StalePlan)
     ));
     assert_ne!(sandbox.remote_head(), sandbox.head(&work));
 
     let fresh = repo.push_plan(&cancel).unwrap();
-    repo.push(&fresh, &cancel).unwrap();
+    repo.push(&fresh, &cancel, None).unwrap();
     assert_eq!(sandbox.remote_head(), fresh.head);
 }
 
@@ -488,13 +494,13 @@ fn conflicted(sandbox: &Sandbox) -> PathBuf {
     write(&first, "c.md", "base\n");
     sandbox.raw(&first, &["add", "--all"]);
     sandbox.raw(&first, &["commit", "-q", "-m", "base"]);
-    sandbox.raw(&first, &["push", "-q"]);
+    sandbox.push(&first, &["-q", "origin", "main"]);
     let second = sandbox.clone_remote("second");
     write(&second, "冲突 a.md", "remote\n");
     write(&second, "b.md", "remote\n");
     sandbox.raw(&second, &["rm", "-q", "c.md"]);
     sandbox.raw(&second, &["commit", "-q", "-am", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     write(&first, "冲突 a.md", "local\n");
     write(&first, "b.md", "local\n");

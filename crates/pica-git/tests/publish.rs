@@ -9,6 +9,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pica_git::testing::push_shim;
 use pica_git::{
     CancelToken, GitConfig, GitEnv, GitError, PublishOutcome, PublishPlan, PublishRequest,
     Publisher,
@@ -53,7 +54,7 @@ impl Fixture {
     fn plan(&self, branch: &str) -> PublishPlan {
         let url = self.url();
         self.publisher()
-            .plan(&self.request(&url, branch), &never_cancelled())
+            .plan(&self.request(&url, branch), &never_cancelled(), None)
             .unwrap()
     }
 
@@ -109,7 +110,12 @@ fn the_first_publish_creates_the_branch_with_one_commit_and_leaves_the_workspace
         "planning writes nothing to the remote"
     );
 
-    let done = published(fixture.publisher().push(&plan, &never_cancelled()).unwrap());
+    let done = published(
+        fixture
+            .publisher()
+            .push(&plan, &never_cancelled(), None)
+            .unwrap(),
+    );
     assert_eq!(done.counts, (3, 0, 0));
     assert_eq!(done.branch, "gh-pages");
     assert_eq!(
@@ -165,7 +171,7 @@ fn an_incremental_publish_removes_deleted_pages_but_never_foreign_files() {
     published(
         fixture
             .publisher()
-            .push(&first, &never_cancelled())
+            .push(&first, &never_cancelled(), None)
             .unwrap(),
     );
 
@@ -180,9 +186,7 @@ fn an_incremental_publish_removes_deleted_pages_but_never_foreign_files() {
     fixture
         .sandbox
         .raw(&other, &["commit", "-q", "-m", "cname"]);
-    fixture
-        .sandbox
-        .raw(&other, &["push", "-q", "origin", "gh-pages"]);
+    fixture.sandbox.push(&other, &["-q", "origin", "gh-pages"]);
 
     fs::write(fixture.site.path().join("a.html"), "a2").unwrap();
     fs::remove_dir_all(fixture.site.path().join("gone")).unwrap();
@@ -194,7 +198,7 @@ fn an_incremental_publish_removes_deleted_pages_but_never_foreign_files() {
     let done = published(
         fixture
             .publisher()
-            .push(&second, &never_cancelled())
+            .push(&second, &never_cancelled(), None)
             .unwrap(),
     );
 
@@ -221,7 +225,12 @@ fn publishing_the_same_site_again_has_nothing_to_do() {
     let fixture = Fixture::new();
     write(fixture.site.path(), "a.html", "a");
     let plan = fixture.plan("gh-pages");
-    published(fixture.publisher().push(&plan, &never_cancelled()).unwrap());
+    published(
+        fixture
+            .publisher()
+            .push(&plan, &never_cancelled(), None)
+            .unwrap(),
+    );
     let tip = fixture
         .sandbox
         .raw(&fixture.sandbox.remote, &["rev-parse", "gh-pages"]);
@@ -231,7 +240,7 @@ fn publishing_the_same_site_again_has_nothing_to_do() {
     assert!(again.message.ends_with("(+0 ~0 -0)"), "{}", again.message);
     let outcome = fixture
         .publisher()
-        .push(&again, &never_cancelled())
+        .push(&again, &never_cancelled(), None)
         .unwrap();
     assert_eq!(outcome, PublishOutcome::NothingToPublish);
     assert_eq!(
@@ -249,7 +258,7 @@ fn a_branch_that_moved_after_the_plan_is_rejected_and_replanning_works() {
     published(
         fixture
             .publisher()
-            .push(&fixture.plan("gh-pages"), &never_cancelled())
+            .push(&fixture.plan("gh-pages"), &never_cancelled(), None)
             .unwrap(),
     );
     fs::write(fixture.site.path().join("a.html"), "a2").unwrap();
@@ -265,16 +274,14 @@ fn a_branch_that_moved_after_the_plan_is_rejected_and_replanning_works() {
     fixture
         .sandbox
         .raw(&other, &["commit", "-q", "-m", "outside"]);
-    fixture
-        .sandbox
-        .raw(&other, &["push", "-q", "origin", "gh-pages"]);
+    fixture.sandbox.push(&other, &["-q", "origin", "gh-pages"]);
     let moved = fixture
         .sandbox
         .raw(&fixture.sandbox.remote, &["rev-parse", "gh-pages"]);
 
     let error = fixture
         .publisher()
-        .push(&stale, &never_cancelled())
+        .push(&stale, &never_cancelled(), None)
         .unwrap_err();
     assert!(matches!(error, GitError::PushRejected { .. }), "{error}");
     assert_eq!(
@@ -289,7 +296,7 @@ fn a_branch_that_moved_after_the_plan_is_rejected_and_replanning_works() {
     published(
         fixture
             .publisher()
-            .push(&fresh, &never_cancelled())
+            .push(&fresh, &never_cancelled(), None)
             .unwrap(),
     );
     assert!(
@@ -306,7 +313,7 @@ fn replacing_history_is_a_leased_force_push_of_one_commit() {
     published(
         fixture
             .publisher()
-            .push(&fixture.plan("gh-pages"), &never_cancelled())
+            .push(&fixture.plan("gh-pages"), &never_cancelled(), None)
             .unwrap(),
     );
     fs::write(fixture.site.path().join("a.html"), "a2").unwrap();
@@ -317,10 +324,15 @@ fn replacing_history_is_a_leased_force_push_of_one_commit() {
     };
     let plan = fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap();
     assert!(plan.replaces_history);
-    published(fixture.publisher().push(&plan, &never_cancelled()).unwrap());
+    published(
+        fixture
+            .publisher()
+            .push(&plan, &never_cancelled(), None)
+            .unwrap(),
+    );
     let remote = &fixture.sandbox.remote;
     assert_eq!(
         fixture
@@ -346,11 +358,16 @@ fn a_folder_publish_leaves_the_rest_of_the_branch_alone() {
     };
     let plan = fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap();
     assert_eq!(plan.added, ["index.html"]);
     assert!(plan.base.is_some());
-    published(fixture.publisher().push(&plan, &never_cancelled()).unwrap());
+    published(
+        fixture
+            .publisher()
+            .push(&plan, &never_cancelled(), None)
+            .unwrap(),
+    );
     assert_eq!(
         fixture.files("main"),
         ["docs/.pica-published", "docs/index.html", "readme.md"]
@@ -368,7 +385,7 @@ fn a_plan_that_no_longer_matches_the_clone_is_stale() {
     let _second = fixture.plan("gh-pages");
     let error = fixture
         .publisher()
-        .push(&first, &never_cancelled())
+        .push(&first, &never_cancelled(), None)
         .unwrap_err();
     assert!(matches!(error, GitError::StalePlan), "{error}");
 }
@@ -387,9 +404,7 @@ fn a_symbolic_link_in_the_branch_cannot_redirect_a_write() {
     fixture
         .sandbox
         .raw(&hostile, &["commit", "-q", "-m", "link"]);
-    fixture
-        .sandbox
-        .raw(&hostile, &["push", "-q", "origin", "main"]);
+    fixture.sandbox.push(&hostile, &["-q", "origin", "main"]);
 
     write(fixture.site.path(), "x.html", "x");
     let url = fixture.url();
@@ -399,7 +414,7 @@ fn a_symbolic_link_in_the_branch_cannot_redirect_a_write() {
     };
     let error = fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap_err();
     assert!(matches!(error, GitError::UnsafePublishPath(_)), "{error}");
     assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
@@ -412,7 +427,7 @@ fn credentials_are_refused_and_never_written_anywhere() {
     let url = "https://user:s3cret-pw@example.invalid/o/r.git";
     let error = fixture
         .publisher()
-        .plan(&fixture.request(url, "gh-pages"), &never_cancelled())
+        .plan(&fixture.request(url, "gh-pages"), &never_cancelled(), None)
         .unwrap_err();
     assert!(matches!(error, GitError::CredentialsInUrl), "{error}");
     assert!(!error.to_string().contains("s3cret"));
@@ -421,12 +436,16 @@ fn credentials_are_refused_and_never_written_anywhere() {
     let mut vars = fixture.sandbox.vars();
     vars.push(("GITHUB_TOKEN".into(), "canary-token-123".into()));
     vars.push(("GIT_ASKPASS".into(), "/bin/false".into()));
-    let publisher = Publisher::new(GitConfig::new("git", GitEnv::from_vars(vars)));
+    let publisher = Publisher::new(GitConfig::new(push_shim(), GitEnv::from_vars(vars)));
     let remote = fixture.url();
     let plan = publisher
-        .plan(&fixture.request(&remote, "gh-pages"), &never_cancelled())
+        .plan(
+            &fixture.request(&remote, "gh-pages"),
+            &never_cancelled(),
+            None,
+        )
         .unwrap();
-    publisher.push(&plan, &never_cancelled()).unwrap();
+    publisher.push(&plan, &never_cancelled(), None).unwrap();
     for needle in ["canary-token-123", "s3cret-pw"] {
         assert!(
             !tree_contains(fixture.cache.path(), needle),
@@ -447,7 +466,7 @@ fn bad_targets_are_refused_before_git_runs() {
     for branch in ["", "-x", "a..b", "x:y"] {
         let error = fixture
             .publisher()
-            .plan(&fixture.request(&url, branch), &never_cancelled())
+            .plan(&fixture.request(&url, branch), &never_cancelled(), None)
             .unwrap_err();
         assert!(
             matches!(error, GitError::InvalidPublishTarget(_)),
@@ -461,7 +480,7 @@ fn bad_targets_are_refused_before_git_runs() {
     assert!(
         fixture
             .publisher()
-            .plan(&request, &never_cancelled())
+            .plan(&request, &never_cancelled(), None)
             .is_err()
     );
     assert!(fs::read_dir(fixture.cache.path()).unwrap().next().is_none());
@@ -493,7 +512,7 @@ fn tampered_cache(tamper: impl Fn(&Path, &Path)) -> (Fixture, PathBuf, GitError,
     };
     fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap();
     let clone = clone_dir(&cache);
     fs::remove_dir_all(clone.join(".git")).unwrap();
@@ -501,7 +520,7 @@ fn tampered_cache(tamper: impl Fn(&Path, &Path)) -> (Fixture, PathBuf, GitError,
     let before = fixture.sandbox.raw(&workspace, &["status", "--porcelain"]);
     let error = fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap_err();
     (fixture, workspace, error, before)
 }
@@ -555,7 +574,7 @@ fn the_cache_folder_is_private_to_the_user() {
     };
     fixture
         .publisher()
-        .plan(&request, &never_cancelled())
+        .plan(&request, &never_cancelled(), None)
         .unwrap();
     for dir in [cache.clone(), clone_dir(&cache)] {
         let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
@@ -571,7 +590,7 @@ fn an_unreachable_remote_says_nothing_was_published() {
     let url = missing.to_str().unwrap();
     let error = fixture
         .publisher()
-        .plan(&fixture.request(url, "gh-pages"), &CancelToken::new())
+        .plan(&fixture.request(url, "gh-pages"), &CancelToken::new(), None)
         .unwrap_err();
     assert!(matches!(error, GitError::Failed { .. }), "{error}");
 }

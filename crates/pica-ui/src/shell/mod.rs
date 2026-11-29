@@ -12,9 +12,10 @@ mod events;
 mod export_host;
 mod frame;
 mod git_host;
+mod github_host;
 mod history;
 mod launch;
-mod links;
+pub(crate) mod links;
 mod menu_commands;
 mod navigation;
 mod notices;
@@ -28,7 +29,7 @@ mod save_flow;
 mod session_cap;
 mod session_restore;
 mod sidebar_visibility;
-mod site_export;
+pub(crate) mod site_export;
 mod split;
 mod split_drop;
 mod split_zones;
@@ -506,6 +507,8 @@ impl WorkbenchView {
                     FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
                     FilesEvent::ExportSite => this.export_site(window, cx),
+                    FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
+                    FilesEvent::GitIgnoreVisibilityChanged(_) => this.schedule_session_save(cx),
                     FilesEvent::Renamed { from, to } => {
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);

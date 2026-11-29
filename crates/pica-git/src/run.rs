@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::cancel::CancelToken;
 use crate::env::GitEnv;
 use crate::error::GitError;
+use crate::push::PushCommand;
 
 /// How long a process may run, by what it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,28 +35,38 @@ impl Default for Timeouts {
     }
 }
 
-/// How to run git: which program, with which environment and budgets.
+/// How to run git: which program, with which environment and budgets, and
+/// which command pushes.
 #[derive(Clone, Debug)]
 pub struct GitConfig {
     pub(crate) program: PathBuf,
     pub(crate) env: GitEnv,
     pub(crate) timeouts: Timeouts,
+    push: PushCommand,
 }
 
 impl GitConfig {
     /// `git` from `PATH` with the filtered process environment.
     #[must_use]
     pub fn system() -> Self {
-        Self::new("git", GitEnv::from_process())
+        Self {
+            program: PathBuf::from("git"),
+            env: GitEnv::from_process(),
+            timeouts: Timeouts::default(),
+            push: PushCommand::Push,
+        }
     }
 
-    /// A specific program and environment, e.g. an isolated one for tests.
+    /// Runs `program` with `env` in place of the system `git`. Test support
+    /// only: a product build always runs the `git` on `PATH`.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn new(program: impl Into<PathBuf>, env: GitEnv) -> Self {
         Self {
             program: program.into(),
             env,
             timeouts: Timeouts::default(),
+            push: PushCommand::Push,
         }
     }
 
@@ -64,6 +75,20 @@ impl GitConfig {
     pub fn with_timeouts(mut self, timeouts: Timeouts) -> Self {
         self.timeouts = timeouts;
         self
+    }
+
+    /// The same git, with every push made by [`PushCommand`] instead of
+    /// `git push`. A configuration that does not say so pushes with `git push`.
+    #[must_use]
+    pub fn with_push(mut self, push: PushCommand) -> Self {
+        self.push = push;
+        self
+    }
+
+    /// The command every push runs.
+    #[must_use]
+    pub fn push(&self) -> PushCommand {
+        self.push
     }
 }
 
@@ -82,6 +107,8 @@ pub(crate) struct Call<'a> {
     pub(crate) kind: Kind,
     /// Variables set on top of the allow-listed environment.
     pub(crate) env: Vec<(OsString, OsString)>,
+    /// Optional bytes written to stdin before closing it.
+    pub(crate) stdin: Option<Vec<u8>>,
     /// Stdout beyond this many bytes is dropped and reported as truncated.
     pub(crate) stdout_limit: usize,
 }
@@ -97,12 +124,18 @@ impl<'a> Call<'a> {
             args: args.into_iter().map(Into::into).collect(),
             kind,
             env: Vec::new(),
+            stdin: None,
             stdout_limit: 4 * 1024 * 1024,
         }
     }
 
     pub(crate) fn with_env(mut self, env: Vec<(OsString, OsString)>) -> Self {
         self.env = env;
+        self
+    }
+
+    pub(crate) fn with_stdin(mut self, bytes: Vec<u8>) -> Self {
+        self.stdin = Some(bytes);
         self
     }
 
@@ -178,7 +211,11 @@ impl GitConfig {
             .env_clear()
             .envs(self.env.iter())
             .envs(call.env.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
+            .stdin(if call.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
@@ -191,6 +228,15 @@ impl GitConfig {
                 GitError::Io(error)
             }
         })?;
+
+        if let (Some(bytes), Some(mut pipe)) = (call.stdin.clone(), child.stdin.take()) {
+            let _ = thread::Builder::new()
+                .name("pica-git-stdin".into())
+                .spawn(move || {
+                    use std::io::Write as _;
+                    let _ = pipe.write_all(&bytes);
+                });
+        }
 
         let stdout = child
             .stdout

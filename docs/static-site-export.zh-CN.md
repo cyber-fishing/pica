@@ -63,6 +63,27 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 - **快照一致。** 计划把站点暂存进私有克隆并记录树 id；`push` 只提交该树，克隆已变（再次 plan）则 `StalePlan`。
 - **不删除非 Pica 文件。** 已发布文件清单保存在分支内的 `.pica-published`（`--subdir` 时在该文件夹内）；只有清单里列出而新站点已没有的文件会被删除，`CNAME`、README 等外部文件保留。清单是不受信输入：非规范相对路径、`..`、`.git` 一律忽略；克隆工作树中的符号链接（包括 `docs` 本身是链接）使发布失败（`UnsafePublishPath`），写入与删除都不会越出克隆。
 - **推送默认普通 fast-forward。** 目标分支在计划之后被外部更新则 `PushRejected`，重新计划即可。`--replace-history` 才会生成无父提交并 `--force-with-lease=refs/heads/<分支>:<计划时的提交>`（远端再移动仍会拒绝）；默认关闭，计划里显著标出。
+- **推送命令跟随设置（#222）。** `pica publish-site` 读取已保存的设置（`settings.toml` 的 `[git] push_command`，即桌面端设置页的 Git 分类；没有设置文件时为 `push`）：`git push` 或 `git send-pack`。`send-pack` 模式下，SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端走 `git remote-https` / `git remote-http`（均不调用 `git push`），`Publisher::plan` 先按 git 规则解析真实地址，对 FTP 或第三方 remote helper 在 fetch 之前以 `PushTransportUnsupported` 失败，**不退回 `git push`**。
 - **`.nojekyll`** 作为站点文件发布（`--no-nojekyll` 关闭）；`/docs` 发布时位于 `docs/.nojekyll`。
 - **认证交给系统 git。** 带密码/令牌的 URL 被拒绝（`CredentialsInUrl`）；子进程环境为白名单，`GITHUB_TOKEN`、`GIT_ASKPASS` 等不传入；认证失败的错误文本是“请先在终端里用 git 登录，再重试”。测试断言缓存与 HOME 内没有任何令牌字样。
-- **测试**：`crates/pica-git/tests/publish.rs`（首次发布、增量与删除页面、无变化、非快进被拒与重新计划、替换历史、`/docs`、过期计划、恶意符号链接、凭据、非法目标、不可达远端）与 `crates/pica-cli/tests/publish_site.rs` 只用本地裸仓库。桌面端没有发布入口（仅 CLI 与库 API），UI 的“确认”对话尚未实现。
+- **测试**：`crates/pica-git/tests/publish.rs`（首次发布、增量与删除页面、无变化、非快进被拒与重新计划、替换历史、`/docs`、过期计划、恶意符号链接、凭据、非法目标、不可达远端）、`crates/pica-git/tests/send_pack.rs`（`send-pack` 模式下的首次发布、替换历史、地址改写、HTTPS 目标在 fetch 之前被拒）与 `crates/pica-cli/tests/publish_site.rs` 只用本地裸仓库；后者的 `send-pack` 用例在默认测试门禁里运行真实的 `git send-pack`（本地裸仓库），并以 PATH 上拒绝 `push` 的 git 替身证明没有运行 `git push`。桌面端没有发布入口（仅 CLI 与库 API），UI 的“确认”对话尚未实现。
+
+## 7. GitHub 文档站（#216）
+
+入口：文件树右键“发布 GitHub 文档站…”、账号菜单、命令面板（`site.publish_github_docs`）。流程与 §6 一致，但目标固定：
+
+1. 未登录时先打开 GitHub 登录框，登录成功后自动继续；已登录则直接继续。
+2. 确保账号下的 `<login>/docs` 仓库存在（不存在则创建为公开仓库，描述“Pica docs”）。
+3. 在 Pica 数据目录下的私有临时目录构建站点（同 §4），基址为 `https://<owner>.github.io/docs/<文件夹>/`；文件夹名做百分号编码，`owner` 转小写。
+4. 计划发布：分支 `gh-pages`，文件夹 `<文件夹>/`，凭据经 askpass 交给 git。
+5. 确认对话列出页面与资源数、断链与略过的资源、新增/修改/删除数量与地址；取消则丢弃临时构建。
+6. 推送（一次普通的 fast-forward 提交，不替换历史，只更新 `<文件夹>/` 下由 Pica 发布的文件）。
+7. 开启 GitHub Pages：分支 `gh-pages`、路径 `/`。Pages 已存在且来源不同则只报告，不修改。成功后提示“打开网站”，并说明首次构建可能需要几分钟。
+
+**凭据。** GitHub 令牌只存在于内存（凭据库里保存的是账号会话），并且只经 askpass 桥交给这一个 git 子进程的环境变量（见 ADR 0007）。`pica` 命令行只在 git 询问时回答，找不到它时不会提供凭据，推送会要求用户改用 git 登录。
+
+**推送命令。** 推送同样跟随设置页 Git 分类（§6）。文档站仓库的地址是 HTTPS，`git send-pack` 无法连接：除非用户配置把 `https://github.com/` 改写成 SSH（例如 `url."git@github.com:".insteadOf`），否则 `send-pack` 模式下该流程在查找仓库之后、构建站点与创建 `<login>/docs` 之前停下，并说明原因；此时没有推送任何内容。改写后令牌用不上，认证交给用户的 SSH agent。
+
+**测试。** 步骤顺序、地址编码、取消、各步失败的类别由 `crates/pica-ui/src/github/docs_site/tests.rs` 用假服务、假构建与假 git 验证，其中断言 Pages 只在推送之后发生，推送只在计划之后发生。`tests/github_account.rs` 用 GPUI 验证创建仓库对话框（含 CJK、emoji、空格的文件夹名、origin 被设置、失败时对话框保持打开）。
+
+**缺口。** 没有对真实 GitHub 与 Pages 的验收；登录后继续、各步取消与确认对话尚无 GPUI 级自动化测试；`gh-pages` 分支的 `.pica-published` 清单与 §6 相同，不删除非 Pica 文件。

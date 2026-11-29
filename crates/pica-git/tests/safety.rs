@@ -8,13 +8,13 @@ mod support;
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pica_git::testing::push_shim;
 use pica_git::{CancelToken, GitConfig, GitEnv, GitError, Repo, Timeouts};
-use support::{NAME, Sandbox, never_cancelled, write};
+use support::{NAME, Sandbox, Trap, never_cancelled, script, write};
 
 const CANARY: &str = "CANARY-5f1c9e-secret";
 
@@ -27,13 +27,6 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path
 }
 
 /// A sandbox whose clone `work` talks to an "ssh" that is the script `body`.
@@ -52,7 +45,7 @@ fn with_ssh(body: &str) -> (Sandbox, PathBuf, GitConfig) {
     let ssh = script(sandbox.dir.path(), "fake-ssh", body);
     let mut vars = sandbox.vars();
     vars.push(("GIT_SSH_COMMAND".into(), ssh.into()));
-    let config = GitConfig::new("git", GitEnv::from_vars(vars));
+    let config = GitConfig::new(push_shim(), GitEnv::from_vars(vars));
     (sandbox, work, config)
 }
 
@@ -70,7 +63,7 @@ fn a_full_workflow_writes_no_credential_anywhere() {
     write(&second, "r.md", "remote\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     // Secrets and redirections in the parent environment must not reach git.
     let mut vars = sandbox.vars();
@@ -83,16 +76,16 @@ fn a_full_workflow_writes_no_credential_anywhere() {
     ] {
         vars.push((name.into(), CANARY.into()));
     }
-    let config = GitConfig::new("git", GitEnv::from_vars(vars));
+    let config = GitConfig::new(push_shim(), GitEnv::from_vars(vars));
     let repo = discover(&config, &work);
     let cancel = never_cancelled();
 
-    repo.pull(&cancel).unwrap();
+    repo.pull(&cancel, None).unwrap();
     write(&work, "local.md", "local\n");
     repo.stage(&[PathBuf::from("local.md")], &cancel).unwrap();
     repo.commit("local", &cancel).unwrap();
     let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
 
     let mut files = Vec::new();
     files_under(sandbox.dir.path(), &mut files);
@@ -123,10 +116,10 @@ fn urls_with_secrets_are_hidden_in_every_surface() {
     let plan = repo.push_plan(&cancel).unwrap();
     assert!(!plan.url.contains(CANARY), "{}", plan.url);
 
-    let error = repo.push(&plan, &cancel).unwrap_err();
+    let error = repo.push(&plan, &cancel, None).unwrap_err();
     let shown = format!("{error} / {error:?} / {plan:?} / {status:?}");
     assert!(!shown.contains(CANARY), "{shown}");
-    let pull = repo.pull(&cancel).unwrap_err();
+    let pull = repo.pull(&cancel, None).unwrap_err();
     assert!(!format!("{pull} / {pull:?}").contains(CANARY));
 
     // What the user configured stays exactly where it was; nothing else got it.
@@ -147,7 +140,7 @@ fn unavailable_credentials_say_to_sign_in_in_a_terminal() {
         with_ssh("echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255");
     let repo = discover(&config, &work);
     let cancel = never_cancelled();
-    let pull = repo.pull(&cancel).unwrap_err();
+    let pull = repo.pull(&cancel, None).unwrap_err();
     assert!(
         matches!(pull, GitError::AuthenticationNeeded { .. }),
         "{pull}"
@@ -165,7 +158,7 @@ fn a_hanging_remote_can_be_cancelled_and_times_out() {
         remote.cancel();
     });
     let started = Instant::now();
-    let error = repo.pull(&cancel).unwrap_err();
+    let error = repo.pull(&cancel, None).unwrap_err();
     canceller.join().unwrap();
     assert!(matches!(error, GitError::Cancelled), "{error}");
     assert!(started.elapsed() < Duration::from_secs(10));
@@ -175,11 +168,11 @@ fn a_hanging_remote_can_be_cancelled_and_times_out() {
         ..Timeouts::default()
     });
     let repo = discover(&impatient, &work);
-    let error = repo.pull(&never_cancelled()).unwrap_err();
+    let error = repo.pull(&never_cancelled(), None).unwrap_err();
     assert!(matches!(error, GitError::Timeout(_)), "{error}");
     // The write slot is free again after a failure.
     assert!(matches!(
-        repo.pull(&never_cancelled()),
+        repo.pull(&never_cancelled(), None),
         Err(GitError::Timeout(_))
     ));
 }
@@ -191,7 +184,7 @@ fn only_one_write_runs_per_repository_even_across_handles() {
     let other = discover(&config, &work);
     let cancel = CancelToken::new();
     let remote = cancel.clone();
-    let worker = thread::spawn(move || slow.pull(&remote));
+    let worker = thread::spawn(move || slow.pull(&remote, None));
     thread::sleep(Duration::from_millis(500));
 
     write(&work, "n.md", "n\n");
@@ -244,32 +237,6 @@ fn a_missing_git_executable_is_reported_plainly() {
     assert!(matches!(error, GitError::GitNotFound), "{error}");
 }
 
-/// Plain git run in `work` must run the hostile setting (the control), then
-/// Pica's operations must not.
-struct Trap {
-    marker: PathBuf,
-}
-
-impl Trap {
-    fn new(sandbox: &Sandbox, name: &str) -> (Self, PathBuf) {
-        let marker = sandbox.dir.path().join(format!("ran-{name}"));
-        let program = script(
-            sandbox.dir.path(),
-            &format!("trap-{name}"),
-            &format!("echo \"$0\" >> '{}'\ncat", marker.display()),
-        );
-        (Self { marker }, program)
-    }
-
-    fn ran(&self) -> bool {
-        self.marker.exists()
-    }
-
-    fn reset(&self) {
-        fs::remove_file(&self.marker).ok();
-    }
-}
-
 #[test]
 fn hooks_in_the_repository_never_run() {
     let sandbox = Sandbox::new();
@@ -295,24 +262,24 @@ fn hooks_in_the_repository_never_run() {
     for trap in &traps {
         trap.reset();
     }
-    sandbox.raw(&work, &["push", "-q"]);
-    assert!(traps[4].ran(), "the pre-push hook must be live");
-    traps[4].reset();
+    // Only a real `git push` runs the pre-push hook; its control is in
+    // real_push.rs. Here the push goes through the shim, which runs no hook.
+    sandbox.push(&work, &["-q", "origin", "main"]);
 
     let second = sandbox.clone_remote("second");
     write(&second, "r.md", "remote\n");
     sandbox.raw(&second, &["add", "--all"]);
     sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.raw(&second, &["push", "-q"]);
+    sandbox.push(&second, &["-q", "origin", "main"]);
 
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
-    repo.pull(&cancel).unwrap();
+    repo.pull(&cancel, None).unwrap();
     write(&work, "笔记 🙂.md", "n\n");
     repo.stage(&[PathBuf::from("笔记 🙂.md")], &cancel).unwrap();
     repo.commit("local", &cancel).unwrap();
     let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
     assert_eq!(sandbox.remote_head(), sandbox.head(&work));
     for trap in &traps {
         assert!(!trap.ran(), "{} ran", trap.marker.display());
@@ -371,7 +338,7 @@ fn a_repository_credential_helper_is_refused_and_never_runs() {
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
     assert!(matches!(
-        repo.pull(&cancel),
+        repo.pull(&cancel, None),
         Err(GitError::UnsafeRepoConfig { .. })
     ));
     assert!(matches!(

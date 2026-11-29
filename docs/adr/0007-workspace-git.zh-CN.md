@@ -18,7 +18,21 @@
 - **拒绝会执行程序的仓库配置。** 每次 status/diff/写操作前读取仓库本地配置（`git config --local --list -z`，启用 worktree 配置时再读 `--worktree`），只要出现 `filter.*.clean/smudge/process`、`credential.helper`/`credential.*.helper`、`remote.*.uploadpack/receivepack/vcs`、`core.gitProxy/sshCommand/askPass/alternateRefsCommand`、`diff.*.command/textconv`、`diff.external`、`merge.*.driver`、`gpg.program`/`gpg.*.program` 或 `include.path`/`includeIf.*.path`（include 可引入以上任何一项），即返回 `UnsafeRepoConfig{key}`（只含键名，不含值）并不再操作该仓库。用户全局与系统级的 credential helper 不受影响。测试用写标记文件的脚本验证 clean 过滤器、pre-commit/commit-msg/post-commit/post-merge/pre-push hook 与仓库级 credential helper 都不会运行（并以裸 git 作对照证明它们本来会运行）。
 - **超时与取消。** 读 30 秒、本地写 60 秒、联网 120 秒；子进程独占进程组，超时或 `CancelToken::cancel` 时整组 `SIGKILL`（连同 ssh）。stdout 有上限（diff 1 MiB，截断会标记），stderr 64 KiB。
 - **同一仓库同一时刻只有一个 Git 写操作。** 进程级注册表按仓库根路径互斥，不同 `Repo` 句柄之间也互斥，冲突返回 `GitError::Busy`；读（status、diff）不受限。
-- **不保存、不询问凭据。** 认证完全交给用户的 SSH agent 与 credential helper。认证失败（`Permission denied (publickey)`、`terminal prompts disabled` 等）映射为 `GitError::AuthenticationNeeded`，UI 提示“请先在终端里用 git 登录”。所有展示给用户的 URL 与 stderr 都经 `redact_credentials` 去掉 `user:password@` 与 http(s) token。测试验证完整流程不会在 HOME、仓库或任何位置写出凭据。
+- **不保存、不询问凭据。** 认证完全交给用户的 SSH agent 与 credential helper。认证失败（`Permission denied (publickey)`、`terminal prompts disabled` 等）映射为 `GitError::AuthenticationNeeded`，UI 提示“请先在终端里用 git 登录”。所有展示给用户的 URL 与 stderr 都经 `redact_credentials` 去掉 `user:password@` 与 http(s) token。测试验证完整流程不会在 HOME、仓库或任何位置写出凭据。唯一例外是 GitHub 账号的 HTTPS 令牌（#216）：它只经 askpass 桥（`pica` 命令行的 `PICA_GIT_ASKPASS` 模式）进入单个 git 子进程的环境变量，仅保存在内存中，子进程同时清空用户的 credential helper 与 `core.askPass`，不写入仓库配置、凭据助手或任何文件。
+
+### 推送命令：`git push` 或 `git send-pack`（#222）
+
+有些机器的安全监控会拦截或告警任何 `git push`。设置页的 **Git** 分类（`settings.toml` 的 `[git] push_command`，默认 `"push"`）决定 Pica 用哪个命令推送；**Pica 里的每一次推送都跟随它**：Git 面板、`pica publish-site` 与 GitHub 文档站（后两者都经 `pica-git::Publisher`）。`pica-git` 用 `GitConfig::with_push` 表达这一选择，自己不读设置；调用方在每次操作开始时取已保存的值，所以保存设置后立即生效，无需重启。
+
+`git send-pack` 是 `git push` 底层的传输命令。`SendPack` 模式的规则：
+
+- **先算出 git 真正会推送到的地址。** 配置的远端用 `git remote get-url --push -- <名称>`（`pushurl`、`insteadOf`、`pushInsteadOf` 都由 git 解析）；裸 URL（发布）按 git 的规则由 Pica 应用用户配置里的 `url.<base>.pushInsteadOf`（优先）与 `insteadOf`（最长前缀匹配）。`send-pack` 自己不做任何改写，所以必须先把地址算对，推送的目的地才与 `git push` 一致。
+- **够不着就拒绝，绝不退回 `git push`。** `send-pack` 没有 HTTP(S)、FTP 传输，也不走 remote helper。地址不是 SSH、`git://`、本地路径或 `file://` 时返回 `PushTransportUnsupported`（只带协议名，不带地址），此时还没有运行任何推送。检查发生在**计划阶段**：`Repo::push_plan` 在确认对话框之前，`Publisher::plan` 在 fetch 之前，`Publisher::check_target` 让 GitHub 文档站在查找仓库之后、构建与创建仓库之前停下。
+- **同一条约束。** `git send-pack --quiet [--force-with-lease=refs/heads/<分支>:<基线>] -- <地址> <提交>:refs/heads/<分支>`：参数数组、同一套环境白名单、`Kind::Network` 的超时与取消；它不运行 pre-push hook。远端拒绝（非快进、租约失效）的输出同样在 stderr，仍归类为 `PushRejected`。
+- **补上 `git push` 会做、`send-pack` 不做的本地簿记（仅 Git 面板）。** 推送成功后记录 upstream（原有逻辑），再把远端跟踪分支移到已推送的提交；跟踪分支由 git 自己给出（`git for-each-ref --format='%(upstream)'`），fetch refspec 映射不到时没有跟踪分支可移。与 git 一样，跟踪分支移不动不算推送失败。
+- `Push` 模式的代码路径不变，仍是 `git push --quiet --no-verify -- …`。
+
+**已知限制。** GitHub 文档站默认用 HTTPS 加令牌，`send-pack` 无法连接；除非用户配置把 `https://github.com/` 改写成 SSH（例如 `url."git@github.com:".insteadOf`），否则该流程在 `send-pack` 模式下于创建仓库之前被拒绝并说明原因。HTTPS 令牌（askpass 桥）在 `send-pack` 模式下用不上，也不会被带出。
 
 ### 语义
 

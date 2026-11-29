@@ -157,6 +157,11 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
             &error.to_string(),
         ),
         GitError::PushRejected { .. } => i18n::tr("git.err_rejected"),
+        GitError::PushTransportUnsupported { scheme } => i18n::text(
+            "git.err_push_transport",
+            &arg("scheme", scheme.clone()),
+            &error.to_string(),
+        ),
         GitError::StalePlan => i18n::tr("git.err_stale"),
         GitError::NothingToCommit => i18n::tr("git.err_nothing"),
         GitError::EmptyMessage => i18n::tr("git.err_empty_message"),
@@ -196,8 +201,10 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
         | GitError::Io(_)
         | GitError::CredentialsInUrl
         | GitError::InvalidPublishTarget(_)
+        | GitError::OriginExists(_)
         | GitError::UnsafePublishPath(_)
         | GitError::UnsafePublishCache { .. }
+        | GitError::AlreadyRepository(_)
         | GitError::UnexpectedOutput(_) => i18n::text(
             "git.err_other",
             &arg("detail", error.to_string()),

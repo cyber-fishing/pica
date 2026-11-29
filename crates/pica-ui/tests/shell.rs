@@ -224,6 +224,88 @@ fn press_enter(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn the_files_eye_is_display_only_and_hiding_does_not_close_an_open_document(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join(".gitignore"), "ignored/\r\n").expect("gitignore");
+    std::fs::create_dir(fx.dir.path().join("ignored")).expect("ignored dir");
+    let original = "# 私有 🙂\r\n\r\n仅文件树显示\r\n";
+    std::fs::write(fx.dir.path().join("ignored/笔记 🙂.md"), original).expect("ignored note");
+    fx.view
+        .read_with(cx, |v, _| v.files().cloned())
+        .expect("files")
+        .update(cx, |files, cx| files.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+    assert_eq!(
+        cx.update(|window, _| window
+            .find("files-toggle-gitignored")
+            .label()
+            .map(str::to_owned))
+            .as_deref(),
+        Some("Show Git-Ignored Files (Files Tree Only)")
+    );
+
+    cx.update(|window, cx| window.click("files-toggle-gitignored", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    assert_eq!(names(&fx, cx), ["ignored", "notes", "a.md", "c.md"]);
+    assert_eq!(
+        cx.update(|window, _| window
+            .find("files-toggle-gitignored")
+            .label()
+            .map(str::to_owned))
+            .as_deref(),
+        Some("Hide Git-Ignored Files (Files Tree Only)")
+    );
+    let query = pica_workspace::SearchQuery {
+        pattern: "仅文件树显示".to_owned(),
+        options: FindOptions::default(),
+        limit: 10,
+    };
+    let listed = model(&fx, cx).read_with(cx, |model, _| {
+        let session = model.session();
+        let path = session.resolve("ignored/笔记 🙂.md").expect("ignored path");
+        (
+            session.search(&query).expect("search").hits.len(),
+            session.file_lister().list(),
+            session.is_listed(&path).expect("document gate"),
+        )
+    });
+    assert_eq!(listed.0, 0, "showing ignored files must not expand search");
+    assert!(
+        !listed
+            .1
+            .iter()
+            .any(|path| path.as_str().starts_with("ignored/"))
+    );
+    assert!(
+        !listed.2,
+        "showing ignored files must not expand the MCP gate"
+    );
+
+    click_file(&fx, cx, "ignored");
+    let doc = open_doc(&fx, cx, "笔记 🙂.md");
+    assert_eq!(text(&fx, cx, doc), original);
+    let files = fx
+        .view
+        .read_with(cx, |view, _| view.files().cloned())
+        .expect("files");
+    let focus = files.read_with(cx, |files, cx| files.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+    focus_by_keyboard(cx, "files-toggle-gitignored");
+    press_enter(cx);
+    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    assert_eq!(text(&fx, cx, doc), original);
+}
+
+#[gpui::test]
 fn opening_a_folder_lists_its_files(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
@@ -1910,7 +1992,12 @@ fn right_clicking_blank_tree_space_creates_at_the_root(cx: &mut TestAppContext) 
     settle_ui(cx);
     assert_eq!(
         menu_labels(cx),
-        ["Markdown file", "Folder", "Export as Website…"]
+        [
+            "Markdown file",
+            "Folder",
+            "Export as Website…",
+            "Publish GitHub docs site…"
+        ]
     );
 
     let create = cx.update(|window, _| window.find_by_label("Markdown file").bounds().center());
@@ -1943,6 +2030,7 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
             "Markdown file",
             "Folder",
             "Export as Website…",
+            "Publish GitHub docs site…",
             "Rename (F2)",
             "Copy Relative Path",
             "Show in File Manager",

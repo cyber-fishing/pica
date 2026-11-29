@@ -19,7 +19,9 @@
 //! from [`UiStrings`].
 
 mod assets;
+mod avatar;
 mod button;
+mod content_dialog;
 mod dialog;
 mod icon;
 mod input;
@@ -46,6 +48,7 @@ pub fn set_locale(locale: &str) {
     gpui_kit::component::set_locale(locale);
 }
 pub use button::{Button, ButtonKind, ControlSize, icon_button};
+pub use content_dialog::open_content_dialog;
 pub(crate) use dialog::PromptDecision;
 pub use dialog::{
     CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, PromptDialog, close_dialog, has_dialog,

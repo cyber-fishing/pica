@@ -11,6 +11,7 @@ use crate::components::{
     ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, h_resizable, resizable_panel,
     test_target, tooltip,
 };
+use crate::github::{CreateRepository, PublishDocsSite};
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
     PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette,
@@ -46,6 +47,12 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
             this.open_settings(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
+            this.create_github_repository(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
+            this.publish_github_docs(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
             this.show_command_palette(window, cx);
@@ -322,6 +329,7 @@ impl WorkbenchView {
                     _ => {}
                 });
             })
+            .footer_controls(crate::github::account_control(cx))
     }
 
     fn conflict_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {

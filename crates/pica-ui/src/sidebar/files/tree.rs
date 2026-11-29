@@ -29,6 +29,7 @@ pub struct FileTree {
     expanded: HashSet<WorkspacePath>,
     listings: Listings,
     rows: Vec<TreeRow>,
+    show_gitignored: bool,
 }
 
 impl FileTree {
@@ -42,6 +43,24 @@ impl FileTree {
     #[must_use]
     pub fn rows(&self) -> &[TreeRow] {
         &self.rows
+    }
+
+    /// Whether the interactive tree displays entries matched by Git ignore rules.
+    #[must_use]
+    pub fn show_gitignored(&self) -> bool {
+        self.show_gitignored
+    }
+
+    /// Changes only the interactive directory listing and returns whether it
+    /// changed. The default listed-document set and its access gates are not
+    /// affected. Expanded directories are re-read lazily from their listings.
+    pub fn set_show_gitignored(&mut self, show: bool, session: &WorkspaceSession) -> bool {
+        if self.show_gitignored == show {
+            return false;
+        }
+        self.show_gitignored = show;
+        self.refresh(session);
+        true
     }
 
     /// Whether `dir` is expanded.
@@ -121,8 +140,11 @@ impl FileTree {
     pub fn refresh(&mut self, session: &WorkspaceSession) {
         self.listings.clear();
         self.rebuild(session);
-        self.expanded
-            .retain(|dir| session.list_dir(Some(dir)).is_ok());
+        self.expanded.retain(|dir| {
+            session
+                .list_dir_for_tree(Some(dir), self.show_gitignored)
+                .is_ok()
+        });
     }
 
     /// Applies one watcher batch: only the directories holding a changed
@@ -144,7 +166,12 @@ impl FileTree {
         let gone: Vec<WorkspacePath> = self
             .expanded
             .iter()
-            .filter(|dir| changes.affects(dir) && session.list_dir(Some(dir)).is_err())
+            .filter(|dir| {
+                changes.affects(dir)
+                    && session
+                        .list_dir_for_tree(Some(dir), self.show_gitignored)
+                        .is_err()
+            })
             .cloned()
             .collect();
         self.expanded
@@ -160,6 +187,7 @@ impl FileTree {
             &self.expanded,
             &mut self.listings,
             session,
+            self.show_gitignored,
             None,
             0,
             &mut rows,
@@ -172,13 +200,14 @@ fn collect(
     expanded: &HashSet<WorkspacePath>,
     listings: &mut Listings,
     session: &WorkspaceSession,
+    show_gitignored: bool,
     dir: Option<&WorkspacePath>,
     depth: usize,
     rows: &mut Vec<TreeRow>,
 ) {
     let key = dir.cloned();
     if !listings.contains_key(&key) {
-        let Ok(entries) = session.list_dir(dir) else {
+        let Ok(entries) = session.list_dir_for_tree(dir, show_gitignored) else {
             return;
         };
         listings.insert(key.clone(), entries);
@@ -193,7 +222,15 @@ fn collect(
             expanded: open,
         });
         if open {
-            collect(expanded, listings, session, Some(&path), depth + 1, rows);
+            collect(
+                expanded,
+                listings,
+                session,
+                show_gitignored,
+                Some(&path),
+                depth + 1,
+                rows,
+            );
         }
     }
 }
@@ -227,6 +264,45 @@ mod tests {
         let mut tree = FileTree::new();
         tree.refresh(&session);
         assert_eq!(names(&tree), [("notes".into(), 0), ("a.md".into(), 0)]);
+    }
+
+    #[test]
+    fn ignored_entries_are_lazy_and_the_display_switch_preserves_expansion() {
+        let (dir, session) = workspace();
+        std::fs::write(dir.path().join(".gitignore"), "build/\n*.log\n").expect("ignore");
+        std::fs::create_dir_all(dir.path().join("build/deep")).expect("ignored dirs");
+        std::fs::write(dir.path().join("build/隐藏 🙂.md"), "# hidden").expect("ignored file");
+        std::fs::write(dir.path().join("debug.log"), "ignored").expect("ignored file");
+        let mut tree = FileTree::new();
+        tree.refresh(&session);
+        assert_eq!(names(&tree), [("notes".into(), 0), ("a.md".into(), 0)]);
+
+        assert!(tree.set_show_gitignored(true, &session));
+        assert!(tree.show_gitignored());
+        assert_eq!(
+            names(&tree),
+            [
+                ("build".into(), 0),
+                ("notes".into(), 0),
+                ("a.md".into(), 0),
+                ("debug.log".into(), 0)
+            ]
+        );
+        assert!(
+            !names(&tree).iter().any(|(name, _)| name == "隐藏 🙂.md"),
+            "a collapsed ignored directory must not be read"
+        );
+
+        let build = session.resolve("build").expect("build");
+        tree.toggle(&build, &session);
+        tree.refresh(&session);
+        assert!(tree.is_expanded(&build));
+        assert!(names(&tree).contains(&("隐藏 🙂.md".into(), 1)));
+
+        assert!(tree.set_show_gitignored(false, &session));
+        assert!(!tree.show_gitignored());
+        assert_eq!(names(&tree), [("notes".into(), 0), ("a.md".into(), 0)]);
+        assert!(!tree.set_show_gitignored(false, &session));
     }
 
     #[test]

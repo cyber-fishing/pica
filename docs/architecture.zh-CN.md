@@ -85,6 +85,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
 | `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
 | `ExportPipeline` | `pica-export` | CST → Pandoc JSON AST → `pandoc --from=json` 统一导出管线 | 单次导出任务 | 反向修改编辑器状态 |
+| `MarkdownSyncSession` | `pica-lark` | 飞书原生 `.md` CLI 适配、可验证远端快照、Base/Local/Remote 计划、私有 Base 与恢复记录 | 显式同步任务与持续链接 | 新 ExportFormat、实时自动上传、绕过 Transaction 改写、MCP 自动同步 |
 
 ### 3.1 持久状态、多窗格同步与瞬态严格分离
 
@@ -505,10 +506,12 @@ pica/
 │   ├── pica-editor             # DocumentSession, PaneState, 多窗格同步, Commands, DisplayMap, HeightSumTree, FindState
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
+│   ├── pica-lark               # 飞书原生 .md CLI、安全远端快照、三方合并、私有 Base 与 Rope 同步计划（无 GPUI）
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
 │   ├── pica-ipc                # 有界版本化帧、本机单用户 Single-Instance 传输与次实例打开请求（无 GPUI）
 │   ├── pica-settings           # 版本化用户设置、范围校验/迁移、平台配置目录与原子持久化（无 GPUI）
 │   ├── pica-pdf                # 有界 PDF 读取、页面几何与后台 CPU 光栅化（无 GPUI；PDF 不进入 Rope）
+│   ├── pica-release            # 固定 endpoint、有界 stable release 元数据与 SemVer 更新检查（无 GPUI）
 │   ├── pica-media              # 媒体内容探测、播放后端 trait、纯播放逻辑与测试 fake（无 GPUI；ADR 0004）
 │   ├── pica-media-avf          # macOS AVFoundation 后端（唯一含平台 FFI/unsafe 的 crate）
 │   ├── pica-ui                 # 薄 GPUI 宿主: EditorView, EditorCanvasElement, 侧边栏工作区, Islands, Agent Diff UI, 外围组件门面 components
@@ -519,13 +522,13 @@ pica/
 
 **依赖禁令（由编译器强制保证）**：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-pdf`、`pica-media`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
+- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-lark`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-pdf`、`pica-release`、`pica-media`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
 - `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
 - Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
 - 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
 - 窗口通知是以 `document + kind` 为身份、带单调 `generation` 和 Info / Warning / Error 级别的持久集合，不是可被任意后台结果覆盖的单个字符串。相同身份的相同内容去重且保留 generation；保存成功只能用操作开始时的 generation 清理同文档同类型通知，过期 generation 不得清除较新的错误，不同文档或类型互不影响。状态栏只显示最新摘要，`Cmd/Ctrl+Shift+N` 或点击摘要可打开同一集合的详情中心并把键盘焦点移入其中，完整路径、换行显示的错误详情、复制、关联文档和逐条关闭不得依赖短暂 Toast；
 - `pica-markdown` 不依赖文件系统、网络与渲染器；
-- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。快捷键主修饰键按平台区分（macOS 为 `Cmd`，Linux/Windows 为 `Ctrl`，不得把主快捷键绑到 Super/Win），按词移动、行首/行尾、文档首尾与重做等习惯键位分平台定义，菜单和 tooltip 的快捷键标注随平台变化。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、原子写入平台用户配置目录；`[general]`、`[appearance]`、`[typography]`、`[layout]`、`[editor]`、`[files]`、`[agent]`、`[mcp]` 各有独立结构体、默认值和校验，缺失表取默认值，迁移只改写目标分区（v4 将旧根级 `theme` 移入 `[appearance]`，v5 增加全局侧栏宽度与折叠状态，v6 增加用户级 Pandoc 可执行路径，v7 随 #200 移除 `[export]` 与该路径，旧值被丢弃、其余字段保留）。损坏或未来版本配置只回退并报告，加载过程不得改写原文件。布局保存只更新 `[layout]`，不得重安装主题、失效正文缓存或覆盖设置页的其他未保存草稿；编辑器分屏比例只属于当前 `Open` 会话，新增或关闭窗格后重新平分。`pica-ui` 持有同一已提交设置实体；每个窗口设置面板各自维护 `base`（最近已提交快照）与独立 `draft`，收到外部提交时按字段三方合并：本地未修改字段跟随提交，同字段冲突保留本地值并显示“另一窗口已修改”警告，不得静默 `load` 覆盖。`committed` 是唯一持久化真相，`applied` 是 committed 或唯一 preview owner 的已校验预览；即时预览先整体校验再应用运行期主题/排版并刷新所有窗口，但不写文件，最新 Preview 转移 owner，Save 显式提交并替换 applied，Cancel/reload 只取消自己的 preview，不回滚其他窗口的未提交工作。只有 `SettingsManager::save` 或专用的单项分区保存方法能整体校验、原子持久化并广播保存事件；保存失败不得替换已提交值，单项/全部恢复默认也不得绕过该流程。设置以编辑器区域中的普通标签页打开，与文档标签并排、可切换和关闭，不再是编辑器旁的独立侧面板（未打开文件夹时占据整个窗口主体）；排版样例使用临时工作区中的真实 `EditorView`，与打开文档共用 CST、`DisplayMap` 和 Canvas 管线。
+- 上下文分层 `Keymap`（`Editor` / `TableCell` / `CodeBlock` / `Popover` / `FindBar` / `WorkspaceTree`）与 `ConfigStore` 均集中管理，主题 Token 与 i18n 文案严禁散落硬编码。快捷键主修饰键按平台区分（macOS 为 `Cmd`，Linux/Windows 为 `Ctrl`，不得把主快捷键绑到 Super/Win），按词移动、行首/行尾、文档首尾与重做等习惯键位分平台定义，菜单和 tooltip 的快捷键标注随平台变化。`pica-settings` 的 `ConfigStore` 使用带版本的 TOML、原子写入平台用户配置目录；`[general]`、`[appearance]`、`[typography]`、`[layout]`、`[editor]`、`[files]`、`[git]`、`[agent]`、`[mcp]` 各有独立结构体、默认值和校验，缺失表取默认值，迁移只改写目标分区（v4 将旧根级 `theme` 移入 `[appearance]`，v5 增加全局侧栏宽度与折叠状态，v6 增加用户级 Pandoc 可执行路径，v7 随 #200 移除 `[export]` 与该路径，旧值被丢弃、其余字段保留）。损坏或未来版本配置只回退并报告，加载过程不得改写原文件。布局保存只更新 `[layout]`，不得重安装主题、失效正文缓存或覆盖设置页的其他未保存草稿；编辑器分屏比例只属于当前 `Open` 会话，新增或关闭窗格后重新平分。`pica-ui` 持有同一已提交设置实体；每个窗口设置面板各自维护 `base`（最近已提交快照）与独立 `draft`，收到外部提交时按字段三方合并：本地未修改字段跟随提交，同字段冲突保留本地值并显示“另一窗口已修改”警告，不得静默 `load` 覆盖。`committed` 是唯一持久化真相，`applied` 是 committed 或唯一 preview owner 的已校验预览；即时预览先整体校验再应用运行期主题/排版并刷新所有窗口，但不写文件，最新 Preview 转移 owner，Save 显式提交并替换 applied，Cancel/reload 只取消自己的 preview，不回滚其他窗口的未提交工作。只有 `SettingsManager::save` 或专用的单项分区保存方法能整体校验、原子持久化并广播保存事件；保存失败不得替换已提交值，单项/全部恢复默认也不得绕过该流程。设置以编辑器区域中的普通标签页打开，与文档标签并排、可切换和关闭，不再是编辑器旁的独立侧面板（未打开文件夹时占据整个窗口主体）；排版样例使用临时工作区中的真实 `EditorView`，与打开文档共用 CST、`DisplayMap` 和 Canvas 管线。
 - **封闭产品 `ActionRegistry`**：菜单、直接图标、右键菜单、默认/用户键位及命令面板必须消费同一份编译期产品动作元数据（稳定 ID、双语标题、可访问名称、facade 图标、目标/revision 策略、surface 能力与不可用原因），最终分发现有 GPUI action，不接受任意 shell 或工作区注入命令。目标型入口使用准确 `DocumentId + Revision` 或待解析的 workspace Markdown 路径；后台 Export 仍在开始任务时冻结 revision。全局与深层 context 的 chord 冲突、重复 ID 和重复默认键位必须机械检查。#137 已迁移 `document.export`，#138 已登记 Insert Media、Settings、Source/Live 和面板打开命令并移除其旧默认键位；其他 Editor/PDF/Quick Open/Media 动作暂留兼容表，#139 的用户改键（`keybindings.toml`，即时生效）已基于该 registry 实装；后续动作必须按 [ADR 0005](adr/0005-action-registry.zh-CN.md) 复用并渐进迁移，而不是另建命令源。非 macOS 的每个 `WindowRoot` 通过 `pica-ui/src/components/` 内的 Root 插件渲染组件库 `AppMenuBar`，直接消费同一 GPUI 菜单数据；Recents 与语言切换必须同步刷新所有窗口菜单，菜单关闭后恢复打开前的焦点，不得在业务视图另写一套菜单项或 action 分发。
 - **文件 Quick Open 与命令面板分离**：`Cmd/Ctrl+P` 只打开工作区文件 Quick Open，`Cmd/Ctrl+Shift+P` 只打开 ActionRegistry 命令面板，两者不得共享列表或伪装数据源。命令行显示 descriptor 的标题、icon、可访问名称、当前默认键位、enabled 和不可用原因；最近命令按稳定 action ID 排序，模糊匹配针对当前 locale 标题。执行前恢复原焦点并重新 resolve 当前目标，文档身份改变则拒绝执行，旧 revision 不能成为执行授权；禁用行对 Enter 和鼠标均惰性。取消、执行与 focus loss 的焦点恢复语义一致，IME marked range 内 Enter/Escape 不得确认命令或关闭面板。
 

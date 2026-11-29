@@ -50,7 +50,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 5. **正文直绘与精确脏位**：正文视口通过单一 `EditorCanvasElement` 绕过 Taffy 直绘，配合 `DirtyFlags`、`BlockLayoutCache`、`HeightSumTree` + `ScrollAnchor` 补偿与全异步子渲染，确保 120fps 与零跳屏。
 6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。
 7. **AI 原生与安全受控**：内置 `pica-mcp` 支持 Live-Attached 与 Headless 双模式，所有写工具强制 `expected_revision` 乐观锁、工作区路径沙箱与 `read_only` / `review_required` / `auto_apply` 三级权限。
-8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-git`、`pica-mcp`、`pica-settings`、`pica-pdf`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。PDF 是工作区只读资源，不进入 `Rope` 或 `DocumentRegistry`（见 ADR 0003）。
+8. **编译期强隔离**：通过 Cargo Workspace 将纯 Rust 核心层（`pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-git`、`pica-lark`、`pica-mcp`、`pica-settings`、`pica-pdf`、`pica-release`）与薄 GPUI 宿主（`pica-ui`）彻底分离；`pica-ui` 的外围组件只能经 `pica_ui::components` 门面使用（见 ADR 0001）。PDF 是工作区只读资源，不进入 `Rope` 或 `DocumentRegistry`（见 ADR 0003）。
 
 ## 阅读顺序
 
@@ -74,10 +74,14 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
    记录 Pandoc 3.14 / Typst 0.15.1 / Noto Sans SC 的清单固定、获取脚本、macOS 打包签名、体积与真实产物验收（#200）。
 10. [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)
    记录共享 session/独立 PaneState、投影缓存、诊断波浪线、可见块/可见行虚拟化、超长行防护和 100k 行实测；首屏 `<100 ms` 仍未达到。
-11. [Pica 能力状态](feature-status.zh-CN.md)
-   面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
-12. [协作与开发指南](../CONTRIBUTING.md)
-   定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
+11. [桌面发布、打包与更新检查](desktop-release.zh-CN.md)
+    定义三平台产物布局、CLI 相对位置、校验和、可选签名/公证和用户主动触发的安全更新检查。
+12. [Pica 能力状态](feature-status.zh-CN.md)
+    面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
+13. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md)
+    定义无 GPUI 的 `pica-lark`、官方 CLI 安全适配、可验证远端版本快照、Base/Local/Remote 三方合并、私有 Base/恢复存储与单事务 Rope 集成；当前是核心垂直切片，桌面 UI 和真实账户验收尚未完成（#183）。
+14. [协作与开发指南](../CONTRIBUTING.md)
+    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）
 
@@ -86,7 +90,8 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - [ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接](adr/0003-pdf-notes.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-pdf`，PDF 不进入 `Rope`；连续滚动只光栅化可见页，宽度变化保持页内锚点；`[笔记](slides.pdf#page=3)` 是标准 Markdown 链接，可复用或自动创建相邻 PDF 窗格。
 - [ADR 0004：音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md) — **已接受**：`![说明](路径)` 为 embed，种类由内容探测决定，冲突降级为链接并给出 `VMD203`；`MediaBackend` trait，macOS 首发 AVFoundation，其他平台稳定占位；导出按格式 lowering。
 - [ADR 0005：统一产品 ActionRegistry 与渐进迁移](adr/0005-action-registry.zh-CN.md) — **已接受**：封闭的产品动作元数据统一菜单、图标、右键、默认/用户键位和命令面板；明确文档/revision 目标、不可用状态与 key-context 冲突规则；#137 迁移 Export，#138 接入独立命令面板并登记 Insert Media、Settings 与 Source/Live，后续改键和新命令复用同一注册表。
-- [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认的计划；提交与拉取前先保存，拉取后走既有外部变更流程；Agent/MCP 无 Git 写工具。
+- [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认的计划，推送命令跟随设置页 Git 分类（`git push`，或 #222 的 `git send-pack`，够不着的传输在计划阶段拒绝、不退回 `git push`）；提交与拉取前先保存，拉取后走既有外部变更流程；Agent/MCP 无 Git 写工具。
+- [ADR 0008：GitHub 账号（设备码登录、令牌存储、REST 客户端、askpass 桥）](adr/0008-github-account.zh-CN.md) — **已接受（#216）**：新增无 GPUI 的 `pica-github`：设备码登录；令牌只存系统凭据库（不可用时仅内存，并提示重启后需重新登录）；REST 只访问 `github.com` 与 `api.github.com`，HTTPS、30 秒超时、1 MiB 上限，不跟随重定向、不保存 cookie；UI 经 `AccountService` / `RepositoryService` 调用，`LiveGitHub` 为唯一真实后端；HTTPS 令牌只经 askpass 交给 git。
 ## 设计提案（未验收）
 
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。

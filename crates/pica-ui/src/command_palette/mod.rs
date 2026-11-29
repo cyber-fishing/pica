@@ -293,6 +293,12 @@ mod tests {
             crate::keymap::install(cx);
             i18n::set_locale("zh-CN", cx);
         });
+        let expected_commands = action_registry::registry()
+            .visible_actions(
+                crate::action_registry::ActionSurface::CommandPalette,
+                &ActionTarget::NoDocument,
+            )
+            .len();
         let slot = Rc::new(RefCell::new(None));
         let built = Rc::clone(&slot);
         let (_, visual) = cx.add_window_view(move |window, cx| {
@@ -339,7 +345,7 @@ mod tests {
             palette
                 .read_with(visual, |palette, _| palette.listed())
                 .len(),
-            5
+            expected_commands
         );
         visual.simulate_keystrokes("escape");
         assert!(

@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-28，本轮合并（fix/pandoc-path-settings）之后的状态；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
+- **核对基线**：2026-11-29，PR #220（feat/lark-markdown-sync）合并 `main` 的 `007dcae`（含 PR #215）；本轮之前的行引用 `main` 上的真实 commit。合并后请把这一行改成合并 commit。
 - **维护责任**：每个改变用户可见能力的 PR 必须在同一个 PR 里更新本页对应行，并把下方“核对基线”改成该 PR 合入后的 commit。评审者按 `CONTRIBUTING.md` 的 PR 检查表核对这一项。合入后超过一个里程碑未更新的行视为过期，应当重新核对而不是沿用。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -29,7 +29,7 @@
 | 重新打开工作区时恢复 Pane、标签和位置 | 已实装 | `471b5af` |
 | 自动保存：关闭（Off）/ 停顿后（After delay）/ 切换焦点时（On focus change） | 已实装 | 设置页 Files；磁盘上已被外部修改的文件不会被覆盖；本轮合并（feat/round4） |
 | 结构化持久通知与通知中心 | 已实装 | #124；保存、冲突、磁盘检查、恢复与监听通知按文档和类型共存，相同错误去重，过期保存结果不会清除新错误。`Cmd/Ctrl+Shift+N` 或点击状态栏摘要打开详情，键盘可复制完整路径和错误、打开关联文档、逐条关闭；窄窗口摘要省略，不挤掉诊断与光标位置 |
-| 表格单元格编辑、行列操作 | 已实装 | #86 已关闭 |
+| 表格单元格编辑、行列操作 | 已实装 | #86；#214 改进 Live 表格工具栏：正常宽度显示 Rows / Columns / Column Alignment 分组，操作明确作用于当前行、当前列，表头与最后一列删除说明禁用原因，对齐菜单标记当前列的当前值；窄于 520px 时改用完整文本动作菜单，保留 ARIA、中英文、同一 CST / `BufferOffset` / 最小 `TextEdit` / 单事务单 Undo 语义 |
 | Mermaid 图表异步渲染 | 已实装 | #87 已关闭 |
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
 | Live 模式 fenced code block 语法高亮 | 未实装 | #98；Source 模式已有 Tree-sitter 高亮 |
@@ -65,7 +65,10 @@
 | 桌面 Export 面板与随包运行时状态 | 已实装（运行时安装包仅 macOS 有） | #103、#200（取代 #109）；面板只读显示随包 Pandoc / Typst 版本与健康状态（Ready / Missing / Corrupt / Incompatible），只有“重新检查”与“重新安装 Pica”提示，没有路径选择、更新或下载。PDF 两阶段（Pandoc → Typst，仅随包 Noto Sans SC 与 Typst 内置字体，禁用系统字体）；随包字体没有 emoji，含 emoji 的文档导出 PDF 时面板警告，emoji 显示为空框。见 ADR 0006 |
 | 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户改键（#139）尚未实装 |
 | 静态站点导出（`pica export-site`、文件树右键“导出为网站…”） | 部分实装 | #140；`pica-export::site`：每个 Markdown 经 CST → Pandoc JSON AST → 随包 Pandoc HTML writer，另生成 `index.html`（按文件夹树）、`404.html`、`sitemap.xml`（需 `--base-url`）、`.nojekyll`、`.pica-site` 标记。相对 Markdown 链接按 AST `Link` 节点改写为对应 `.html`，锚点沿用 Pica heading slug 并报告缺失锚点；图片/音视频/被链接文件复用便携资源暂存（`assets/pica-<hash>.*`，越界、隐藏、过大者不复制，只报告）。所有链接相对，子路径部署（GitHub 项目页）无需改写；`--base-url` 只用于 sitemap 与 404 页。输出目录必须不存在、为空或带 `.pica-site` 标记（标记逐一列出生成的文件，夹带其他文件或 `.git` 即拒绝且不删任何东西），工作区本身、其父目录与工作区内部目录一律拒绝；被链接文件只复制文件树列出的（遵守 `.gitignore`），其余只报告；暂存目录 + 重命名，取消/失败/`--strict` 不留残余；两次导出字节一致。`--dry-run` 预览文件清单。缺口：Pica 解析器没有 wiki-link 语法，故无 wiki-link 映射；桌面入口为“选文件夹 → 后台 dry run → 确认对话（页面/资源数、断链与略过的资源、是否替换旧导出）→ 可取消的后台导出 → toast”，没有 baseURL 输入（CLI 有）；真实 Pandoc 验收测试为 `#[ignore]`，本地未运行（无随包运行时）。见 `static-site-export.zh-CN.md` |
-| 发布静态站点到 GitHub Pages / 通用 Git 远端（`pica publish-site`） | 部分实装 | #142；`pica-git::Publisher`：私有克隆暂存站点（`gh-pages` 或指定分支的 `/docs`），一次发布一个确定信息的提交，先显示远端/分支/新增·修改·删除再要求确认，默认仅 fast-forward，`--replace-history` 为带租约的强推（默认关）；不删除非 Pica 文件（分支内 `.pica-published` 清单），拒绝带凭据的 URL，认证交给 SSH agent/凭据助手，错误提示“在终端里用 git 登录”；不触碰工作区仓库的 HEAD/索引/工作树。测试只用本地裸仓库。缺口：桌面 UI 没有发布入口与确认对话（仅 CLI/库 API）；没有对真实 GitHub 的联网验证（本机禁止 `git push` 到网络）；没有按 `.pica-site` 之外的方式保存发布配置。见 `static-site-export.zh-CN.md` §6 |
+| 发布静态站点到 GitHub Pages / 通用 Git 远端（`pica publish-site`） | 部分实装 | #142；`pica-git::Publisher`：私有克隆暂存站点（`gh-pages` 或指定分支的 `/docs`），一次发布一个确定信息的提交，先显示远端/分支/新增·修改·删除再要求确认，默认仅 fast-forward，`--replace-history` 为带租约的强推（默认关）；不删除非 Pica 文件（分支内 `.pica-published` 清单），拒绝带凭据的 URL，认证交给 SSH agent/凭据助手，错误提示“在终端里用 git 登录”；不触碰工作区仓库的 HEAD/索引/工作树。推送命令跟随设置页 Git 分类（#222）：默认 `git push`；选 `git send-pack` 时先按 git 规则算出真实地址，HTTPS 等它够不着的传输在 fetch 之前被拒，不退回 `git push`。测试只用本地裸仓库。缺口：桌面 UI 没有发布入口与确认对话（仅 CLI/库 API）；没有对真实 GitHub 的联网验证（本机禁止 `git push` 到网络）；没有按 `.pica-site` 之外的方式保存发布配置。见 `static-site-export.zh-CN.md` §6 |
+| GitHub 账号登录（设备码）、账号菜单与 Git 凭据 | 已实装 | #216；活动栏底部账号按钮，设备码对话框可复制、取消，过期可重试；账号菜单可退出并打开 GitHub 授权管理页。令牌存系统凭据库，不可用时仅存内存并提示重启后需重新登录。拉取或推送遇到凭据提示且未登录时，Git 面板的错误栏提供“用 GitHub 登录”按钮。未在真机 GitHub 上验收；测试全部使用本地假服务 |
+| 从工作区创建 GitHub 仓库（Git 面板、账号菜单、命令面板） | 已实装 | #216；名称默认取文件夹名，GitHub 不接受的字符连成一个 `-`（如“笔记 🙂”只剩空名时为 `pica-notes`），默认公开并提示“推送的所有内容都将公开”。工作区不是仓库时先 `git init -b main`；远端只设置 `origin`，不自动提交或推送，之后仍由 Git 面板确认。未在真实 GitHub 上验收 |
+| 把工作区发布为 GitHub 文档站（文件树右键、账号菜单、命令面板） | 部分实装 | #216；使用 `<login>/docs`（不存在则创建为公开仓库），在私有临时目录构建站点，基址 `https://<owner>.github.io/docs/<文件夹>/`；先计划再确认（页面与资源、断链、新增/修改/删除、地址），确认后推送 `gh-pages` 分支的 `<文件夹>/`，最后开启 Pages。未登录时先弹出登录框，成功后继续。每一步都可取消，确认前取消会删除临时构建。缺口：未对真实 GitHub 与 Pages 做端到端验收；Pages 已从其他分支发布时只报告、不修改（`pica-github` 没有修改来源的接口）；仓库地址是 HTTPS，设置页 Git 选 `git send-pack` 时，除非用户配置把 `https://github.com/` 改写成 SSH，否则在构建站点与创建仓库之前被拒（#222）。见 `static-site-export.zh-CN.md` §7 |
 | 设置页中的 Pandoc 路径 | 已移除 | #200 取代 #109；`export.pandoc_path` 随设置 schema v7 删除，旧文件仍可加载（其余字段保留，旧路径不进入任何进程参数），Settings 的 Export 分类及其搜索与说明一并删除 |
 
 ## 5. 设置
@@ -79,13 +82,14 @@
 | Typography：字号、行高、段落间距、块内换行间距、字间距 | 已实装 | 同上；缩放快捷键直接修改并保存正文字号 |
 | 多窗口设置草稿、冲突提示与预览所有权 | 已实装 | #123；各窗口独立合并非冲突的已提交字段，同字段冲突保留本地未保存值并显示提示；Cancel / Esc 仅回滚本窗口拥有的预览 |
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
-| Files：文件忽略规则 | 未实装 | |
+| Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，不改变默认文档清单、Quick Open、搜索、索引、普通链接、导出、媒体资源或 MCP 权限，hidden 规则不变且 `.git` 永远隐藏。ignored Markdown 可直接打开，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
+| Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
 | Editor 偏好设置 | 未实装（偏好为空） | 编辑器本身可用；计划项见 #98、#100 |
 | Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅功能本身可用；计划项见 #78、#79 |
 | MCP 偏好设置 | 未实装（偏好为空） | 内置 MCP 服务器本身可用；客户端配置与状态见 #78，审批协议见 #79 |
 | Export：Pandoc 可执行路径 | 已移除 | #200；只使用随包 Pandoc / Typst，不可由用户覆盖，不读取 `PANDOC`、`PATH` 或用户目录 |
 | 侧栏宽度 / 折叠状态 | 已实装（无独立设置页） | 随拖动自动持久化 |
-| About：版本、平台、本页入口 | 已实装 | 版本与平台取自当前构建 |
+| About：版本、平台、本页入口、手动更新检查 | 已实装 | 版本与平台取自当前构建；检查仅在后台读取固定 GitHub stable release 元数据，不自动下载；本地测试覆盖离线降级与安全发布页 |
 
 ## 6. AI / MCP
 
@@ -96,12 +100,19 @@
 | 多角色审批协议 | 未实装 | #79 |
 | 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
 
-## 7. 平台、性能与发布
+## 7. 外部同步
+
+| 能力 | 状态 | 说明 / 链接 |
+| --- | --- | --- |
+| 飞书云空间原生 `.md` 手动双向同步 | 部分实装（仅无 GPUI 核心） | #183、`lark-sync.zh-CN.md`；`pica-lark` 提供固定 CLI argv/stdin/env/cwd、结构化 envelope、可验证 history→fetch→history 快照、写后直接版本链检查、三方合并、条件替换的私有 Base/恢复存储和单事务 Rope 集成。桌面创建/链接/立即同步/diff/冲突 UI、链接已有文件的初始工作流、跨窗口单写者、真实账户探测、指定版本读取和真实飞书验收尚未完成；没有可验证账户身份时高层写入 fail closed，普通测试不访问真实账户 |
+
+## 8. 平台、性能与发布
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
-| Linux / Windows 打包、CI 矩阵、更新检查 | 未实装 | #90；随包导出运行时（#200）在这两个平台没有安装包，其包级验收未做，清单中对应目标标为 unverified |
+| Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |
+| 用户主动更新检查与新版本提示 | 已实装（真实 GitHub 响应未验收） | #90；`pica-release` 固定 HTTPS endpoint、5 秒超时、64 KiB 上限、stable SemVer 与 URL 白名单；本地 fake transport/UI 测试通过，不自动下载或执行更新 |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
 | 全链路内存基线、CST 根遍历与派生缓存常驻 | 未达性能目标 | #129；已有独立进程 RSS/VmHWM/Green 基线、精确引用依赖失效、byte-weighted LRU 与根 `children_iter()`，但富 Markdown Green 仍远高于 4 B/source-byte，连续编辑同一超大 inline block 仍很慢；GPUI 数据来自固定测试字体栈，不是生产 GPU/font-stack 验收。实测与剩余项见 `memory-baseline.zh-CN.md` |

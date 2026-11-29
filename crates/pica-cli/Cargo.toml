@@ -26,10 +26,16 @@ pica-mcp.workspace = true
 pica-settings.workspace = true
 pica-workspace.workspace = true
 clap.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+[features]
+# Runs the CLI test that performs a real `git push` (see pica-git's
+# `push-tests` and scripts/check-git-push-tests.sh).
+push-tests = []
 
 [dev-dependencies]
 pica-export = { workspace = true, features = ["test-support"] }

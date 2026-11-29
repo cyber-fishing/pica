@@ -39,6 +39,9 @@ pub enum GitError {
     /// The repository has no remote.
     #[error("the repository has no remote")]
     NoRemote,
+    /// `init` was asked for a folder that already has a `.git` entry.
+    #[error("{} already has a Git repository", .0.display())]
+    AlreadyRepository(PathBuf),
     /// Several remotes exist and none is called `origin`.
     #[error("several remotes exist ({0:?}); set an upstream branch first")]
     AmbiguousRemote(Vec<String>),
@@ -58,6 +61,17 @@ pub enum GitError {
     PushRejected {
         /// The remote's own words, credentials removed.
         detail: String,
+    },
+    /// The push command cannot reach the remote: `git send-pack` has no
+    /// transport for HTTP(S), FTP or a remote helper. Nothing was run, and
+    /// Pica does not fall back to `git push`. The address is not part of the
+    /// error, only what kind of remote it is.
+    #[error(
+        "`git send-pack` cannot reach a {scheme} remote; use an SSH address, or set the push command back to `git push` in Pica's settings"
+    )]
+    PushTransportUnsupported {
+        /// The remote's scheme, such as `https`, or the remote helper's name.
+        scheme: String,
     },
     /// A push plan no longer matches the repository.
     #[error("the repository changed since the push was planned")]
@@ -107,6 +121,10 @@ pub enum GitError {
     /// The remote, branch or folder of a publish cannot be used.
     #[error("cannot publish to {0}")]
     InvalidPublishTarget(String),
+    /// The repository already has an `origin`, which is not replaced without an
+    /// explicit decision. The address is shown with any secret hidden.
+    #[error("the repository already has an origin: {0}")]
+    OriginExists(String),
     /// A path of the site or of the publish branch would write or delete
     /// outside the private work tree.
     #[error("refusing to publish through {0}")]

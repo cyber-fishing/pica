@@ -1,8 +1,8 @@
 //! Painting the Git panel.
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div, px,
-    uniform_list,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render,
+    Styled, Window, div, px, uniform_list,
 };
 use pica_git::{DiffLine, PushPlan, RepoStatus, Resolution};
 
@@ -11,6 +11,7 @@ use super::view_model::{self, FileRow, Section};
 use crate::components::{
     Button, CountBadge, EmptyState, Icon, ListRow, SectionHeader, icon_button,
 };
+use crate::github;
 use crate::i18n;
 use crate::theme::Theme;
 
@@ -113,25 +114,62 @@ impl GitPanel {
         block
     }
 
-    fn notice_line(&self, theme: &Theme) -> Option<AnyElement> {
+    fn notice_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.is_running() {
             return None;
         }
-        let Notice { text, error } = self.notice.clone()?;
+        let Notice {
+            text,
+            error,
+            offers_sign_in,
+        } = self.notice.clone()?;
         let color = if error {
             theme.shell.danger
         } else {
             theme.text_muted
         };
-        Some(
+        let line = div()
+            .px(px(theme.shell.panel_padding))
+            .py(px(theme.shell.gap))
+            .text_color(color)
+            .whitespace_normal()
+            .child(text);
+        let line = if offers_sign_in {
+            line.child(
+                div()
+                    .debug_selector(|| "git-sign-in-offer".to_owned())
+                    .child(sign_in_button(cx)),
+            )
+        } else {
+            line
+        };
+        Some(line.into_any_element())
+    }
+
+    /// The offer to create a GitHub repository for a workspace whose repository
+    /// has no remote, while an account is signed in.
+    fn repository_offer(
+        &self,
+        status: &RepoStatus,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        (status.remotes.is_empty() && github::is_signed_in(cx)).then(|| {
             div()
+                .flex()
+                .flex_col()
+                .gap(px(theme.shell.gap))
                 .px(px(theme.shell.panel_padding))
                 .py(px(theme.shell.gap))
-                .text_color(color)
-                .whitespace_normal()
-                .child(text)
-                .into_any_element(),
-        )
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .whitespace_normal()
+                        .child(i18n::tr("git.no_remote_offer")),
+                )
+                .child(create_repository_button(cx))
+                .into_any_element()
+        })
     }
 
     fn running_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -639,7 +677,8 @@ impl GitPanel {
             .child(self.branch_block(status, theme))
             .child(self.commit_block(theme, cx))
             .children(self.running_line(theme, cx))
-            .children(self.notice_line(theme))
+            .children(self.notice_line(theme, cx))
+            .children(self.repository_offer(status, theme, cx))
             .children(
                 self.pending_push
                     .as_ref()
@@ -650,6 +689,30 @@ impl GitPanel {
             .children(self.diff_view(theme, cx))
             .into_any_element()
     }
+}
+
+/// The button that opens the sign-in dialog.
+fn sign_in_button(cx: &mut Context<GitPanel>) -> Button {
+    Button::new("git-sign-in")
+        .label(i18n::tr("github.sign_in"))
+        .primary()
+        .small()
+        .on_click(cx.listener(|_, _, window, cx| github::sign_in(window, cx)))
+}
+
+/// The button that initializes a local Git repository in the workspace root.
+fn init_repository_button(cx: &mut Context<GitPanel>) -> Button {
+    Button::new("git-init-repository")
+        .label(i18n::tr("git.init_repository"))
+        .primary()
+        .on_click(cx.listener(|this, _, _, cx| this.init_repository(cx)))
+}
+
+/// The button that starts creating a repository on GitHub for the workspace.
+fn create_repository_button(cx: &mut Context<GitPanel>) -> Button {
+    Button::new("git-create-repository")
+        .label(i18n::tr("github.create_repository"))
+        .on_click(cx.listener(|this, _, window, cx| this.create_repository(window, cx)))
 }
 
 impl Render for GitPanel {
@@ -666,10 +729,21 @@ impl Render for GitPanel {
             Load::Pending => {
                 Self::centered(EmptyState::new(Icon::GitBranch, i18n::tr("git.loading")))
             }
-            Load::NoRepo => Self::centered(
-                EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))
-                    .description(i18n::tr("git.no_repo_description")),
-            ),
+            Load::NoRepo => {
+                let mut actions = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(theme.shell.gap))
+                    .child(init_repository_button(cx));
+                if github::is_signed_in(cx) {
+                    actions = actions.child(create_repository_button(cx));
+                }
+                let state = EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))
+                    .description(i18n::tr("git.no_repo_description"))
+                    .action(actions);
+                Self::centered(state)
+            }
             Load::GitMissing => Self::centered(
                 EmptyState::new(Icon::Warning, i18n::tr("git.missing_title"))
                     .description(i18n::tr("git.missing_description")),

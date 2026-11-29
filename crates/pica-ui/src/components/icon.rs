@@ -30,6 +30,10 @@ pub enum Icon {
     Copy,
     /// A magnifier: search.
     Search,
+    /// An eye: show concealed entries.
+    Eye,
+    /// A crossed-out eye: hide concealed entries.
+    EyeOff,
     /// `.*`: regular-expression matching.
     Regex,
     /// Upper- and lowercase letters: case-sensitive matching.
@@ -98,6 +102,10 @@ pub enum Icon {
     GitBranch,
     /// A list folding into its parent: collapse all tree rows.
     ListCollapse,
+    /// The GitHub mark: the GitHub account.
+    GitHub,
+    /// An arrow leaving a door: sign out.
+    SignOut,
 }
 
 impl Icon {
@@ -114,6 +122,8 @@ impl Icon {
         Self::Trash,
         Self::Copy,
         Self::Search,
+        Self::Eye,
+        Self::EyeOff,
         Self::Regex,
         Self::CaseSensitive,
         Self::WholeWord,
@@ -148,6 +158,8 @@ impl Icon {
         Self::PanelLeftOpen,
         Self::ListCollapse,
         Self::GitBranch,
+        Self::GitHub,
+        Self::SignOut,
     ];
 
     pub(super) fn name(self) -> IconName {
@@ -163,6 +175,8 @@ impl Icon {
             Self::Trash => IconName::Trash,
             Self::Copy => IconName::Copy,
             Self::Search => IconName::Search,
+            Self::Eye => IconName::Eye,
+            Self::EyeOff => IconName::EyeOff,
             Self::Regex => IconName::Regex,
             Self::CaseSensitive => IconName::CaseSensitive,
             Self::WholeWord => IconName::WholeWord,
@@ -197,6 +211,8 @@ impl Icon {
             Self::PanelLeftOpen => IconName::PanelLeftOpen,
             Self::ListCollapse => IconName::ListCollapse,
             Self::GitBranch => IconName::GitBranch,
+            Self::GitHub => IconName::Github,
+            Self::SignOut => IconName::LogOut,
         }
     }
 

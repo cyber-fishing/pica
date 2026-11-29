@@ -3,11 +3,13 @@
 
 use std::path::PathBuf;
 
+use crate::auth::HttpsAuth;
 use crate::cancel::CancelToken;
 use crate::error::GitError;
+use crate::push::{PushCommand, Target, push_failure};
 use crate::redact::redact_credentials;
 use crate::repo::Repo;
-use crate::run::{Kind, Output};
+use crate::run::Kind;
 use crate::status::is_pica_internal;
 
 /// What a pull did.
@@ -50,6 +52,7 @@ impl Repo {
     /// Fetches, then fast-forwards the current branch to its upstream. It
     /// never merges, rebases or overwrites local changes: when the branches
     /// diverged the answer is [`GitError::NotFastForward`] and nothing moves.
+    /// `auth` answers an HTTPS remote's prompts; other remotes ignore it.
     ///
     /// # Errors
     ///
@@ -57,7 +60,11 @@ impl Repo {
     /// [`GitError::NotFastForward`], [`GitError::AuthenticationNeeded`],
     /// [`GitError::Busy`], and any other [`GitError`] from running git
     /// (including git refusing because local changes would be overwritten).
-    pub fn pull(&self, cancel: &CancelToken) -> Result<PullOutcome, GitError> {
+    pub fn pull(
+        &self,
+        cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
+    ) -> Result<PullOutcome, GitError> {
         let _writer = self.begin_write()?;
         let status = self.status(cancel)?;
         if status.branch.head.is_none() {
@@ -67,6 +74,7 @@ impl Repo {
             return Err(GitError::NoUpstream);
         }
         let fetch = self.call(Kind::Network, ["fetch", "--quiet"]);
+        let fetch = self.apply_fetch_auth(fetch, auth, cancel)?;
         self.config.run_ok("fetch", &fetch, cancel)?;
         let (ahead, behind) = self.divergence(cancel)?;
         if behind == 0 {
@@ -147,6 +155,9 @@ impl Repo {
     ///
     /// [`GitError::DetachedHead`], [`GitError::NoRemote`],
     /// [`GitError::AmbiguousRemote`], and any [`GitError`] from running git.
+    /// With [`PushCommand::SendPack`], [`GitError::PushTransportUnsupported`]
+    /// for a remote `git send-pack` cannot reach, so that the plan never asks
+    /// the user to confirm a push that cannot run.
     pub fn push_plan(&self, cancel: &CancelToken) -> Result<PushPlan, GitError> {
         let status = self.status(cancel)?;
         let local_branch = status.branch.head.clone().ok_or(GitError::DetachedHead)?;
@@ -191,11 +202,10 @@ impl Repo {
             };
         check_remote_name(&remote, &local_branch)?;
         let head = self.rev_parse("HEAD", cancel)?;
-        let mut url_call = self.call(Kind::Read, ["remote", "get-url", "--push", "--"]);
-        url_call.args.push(remote.as_str().into());
-        let url = self.config.run_ok("remote", &url_call, cancel)?.text();
+        let url = self.push_address(Target::Remote(&remote), cancel)?;
+        self.config.push().check(&url)?;
         Ok(PushPlan {
-            url: redact_credentials(url.trim()),
+            url: redact_credentials(&url),
             remote,
             local_branch,
             head,
@@ -207,15 +217,29 @@ impl Repo {
 
     /// Runs exactly `plan`: a plain, non-forced push. A remote that has
     /// commits the local branch lacks refuses it, which is
-    /// [`GitError::PushRejected`].
+    /// [`GitError::PushRejected`]. `auth` answers an HTTPS remote's prompts;
+    /// other remotes ignore it.
+    ///
+    /// The command is the configured one ([`GitConfig::with_push`]) and no
+    /// other: `git push`, or `git send-pack` to the address git would push to,
+    /// which must still be the address the plan was shown with. `send-pack`
+    /// leaves the bookkeeping of `git push` to this method: the upstream, and
+    /// the remote-tracking ref, which it moves to the pushed commit.
     ///
     /// # Errors
     ///
     /// [`GitError::StalePlan`] when HEAD moved (another branch, or new
-    /// commits) since the plan was made, [`GitError::PushRejected`],
-    /// [`GitError::AuthenticationNeeded`], [`GitError::Busy`], and any other
-    /// [`GitError`] from running git.
-    pub fn push(&self, plan: &PushPlan, cancel: &CancelToken) -> Result<(), GitError> {
+    /// commits) since the plan was made, or when the remote's push address
+    /// changed since, [`GitError::PushRejected`],
+    /// [`GitError::PushTransportUnsupported`] with `git send-pack` for a
+    /// remote it cannot reach, [`GitError::AuthenticationNeeded`],
+    /// [`GitError::Busy`], and any other [`GitError`] from running git.
+    pub fn push(
+        &self,
+        plan: &PushPlan,
+        cancel: &CancelToken,
+        auth: Option<&HttpsAuth>,
+    ) -> Result<(), GitError> {
         let _writer = self.begin_write()?;
         let status = self.status(cancel)?;
         if status.branch.head.as_deref() != Some(plan.local_branch.as_str()) {
@@ -225,19 +249,36 @@ impl Repo {
             return Err(GitError::StalePlan);
         }
         check_remote_name(&plan.remote, &plan.local_branch)?;
-        let mut call = self.call(Kind::Network, ["push", "--quiet", "--no-verify", "--"]);
-        call.args.push(plan.remote.as_str().into());
-        call.args
-            .push(format!("{}:refs/heads/{}", plan.head, plan.remote_branch).into());
-        let output = self.config.run(&call, cancel)?;
-        if output.success() {
-            return if plan.sets_upstream {
-                self.record_upstream(plan, cancel)
-            } else {
-                Ok(())
-            };
+        let refspec = format!("{}:refs/heads/{}", plan.head, plan.remote_branch);
+        match self.config.push() {
+            PushCommand::Push => {
+                let mut call = self.call(Kind::Network, ["push", "--quiet", "--no-verify", "--"]);
+                call.args.push(plan.remote.as_str().into());
+                call.args.push(refspec.into());
+                let call = self.apply_push_auth(call, &plan.remote, auth, cancel)?;
+                let output = self.config.run(&call, cancel)?;
+                if !output.success() {
+                    return Err(push_failure("push", &output));
+                }
+            }
+            PushCommand::SendPack => {
+                // Resolved again, so the push goes where git would push now,
+                // and only where the plan said it would.
+                let address = self.push_address(Target::Remote(&plan.remote), cancel)?;
+                self.config.push().check(&address)?;
+                if redact_credentials(&address) != plan.url {
+                    return Err(GitError::StalePlan);
+                }
+                self.send_pack(&address, &refspec, None, Some(&plan.remote), auth, cancel)?;
+            }
         }
-        Err(push_failure(&output))
+        if plan.sets_upstream {
+            self.record_upstream(plan, cancel)?;
+        }
+        if self.config.push() == PushCommand::SendPack {
+            self.track_pushed(plan, cancel);
+        }
+        Ok(())
     }
 
     /// What `push --set-upstream` would do, which git skips when the source
@@ -256,21 +297,39 @@ impl Repo {
         }
         Ok(())
     }
-}
 
-/// What a failed push means: a remote that refuses it because it has commits
-/// the pushed one lacks (or, for a leased force push, because it moved on)
-/// is [`GitError::PushRejected`]; the rest is classified by its stderr.
-pub(crate) fn push_failure(output: &Output) -> GitError {
-    let rejected = output.stderr.contains("[rejected]")
-        || output.stderr.contains("non-fast-forward")
-        || output.stderr.contains("stale info");
-    if rejected {
-        GitError::PushRejected {
-            detail: redact_credentials(output.stderr.trim()),
-        }
-    } else {
-        GitError::from_failure("push", output.code, &output.stderr)
+    /// Moves the branch's remote-tracking ref to the commit just pushed,
+    /// which `git push` does and `git send-pack` does not. Git names the
+    /// tracking ref: there is none to move when no fetch refspec of the
+    /// remote maps the branch. As in git, a tracking ref that cannot be moved
+    /// does not make the push fail, since the push itself is done.
+    fn track_pushed(&self, plan: &PushPlan, cancel: &CancelToken) {
+        let branch = format!("refs/heads/{}", plan.local_branch);
+        let call = self.call(
+            Kind::Read,
+            [
+                "for-each-ref",
+                "--format=%(upstream)",
+                "--",
+                branch.as_str(),
+            ],
+        );
+        let Ok(output) = self.config.run(&call, cancel) else {
+            return;
+        };
+        let Some(tracking) = output
+            .success()
+            .then(|| output.text())
+            .and_then(|text| text.lines().next().map(str::to_owned))
+            .filter(|tracking| tracking.starts_with("refs/"))
+        else {
+            return;
+        };
+        let call = self.call(
+            Kind::Write,
+            ["update-ref", "--", tracking.as_str(), &plan.head],
+        );
+        drop(self.config.run(&call, cancel));
     }
 }
 
