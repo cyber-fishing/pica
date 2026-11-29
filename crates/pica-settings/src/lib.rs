@@ -17,11 +17,11 @@ pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path}
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
     AppearanceSettings, AutoSaveMode, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
-    FONT_SIZE_MIN, FilesSettings, GeneralSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
+    FONT_SIZE_MIN, FilesSettings, GeneralSettings, GitSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
     LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
-    LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, SETTINGS_VERSION,
-    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel,
-    ThemeSetting, TypographySettings,
+    LayoutSettings, McpSettings, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, PushCommand,
+    SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings,
+    SettingsSectionModel, ThemeSetting, TypographySettings,
 };
 pub use session::{
     PaneSession, PdfPosition, PdfZoom, SessionState, TabSession, TextPosition, ViewPosition,

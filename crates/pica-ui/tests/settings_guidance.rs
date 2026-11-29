@@ -15,7 +15,7 @@ use pica_settings::SettingsStore;
 use pica_ui::settings::{BuildInfo, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
-use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Mcp, Typography};
+use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Git, Mcp, Typography};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -50,7 +50,7 @@ fn sections_for(
 #[gpui::test]
 fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    let cases: [(&str, &[SettingsSection]); 13] = [
+    let cases: [(&str, &[SettingsSection]); 15] = [
         ("preferences not implemented", &[Editor, Agent, Mcp]),
         ("installed with pica", &[About]),
         ("issue #98", &[Editor]),
@@ -63,6 +63,8 @@ fn search_matches_status_scope_and_planned_texts(cx: &mut TestAppContext) {
         ("wrapped-line", &[Typography]),
         ("platform", &[About]),
         ("after delay", &[Files]),
+        ("send-pack", &[Git]),
+        ("push command", &[Git]),
         (env!("CARGO_PKG_VERSION"), &[About]),
     ];
     for (query, expected) in cases {
@@ -91,7 +93,7 @@ fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        9
+        10
     );
 }
 
@@ -123,19 +125,20 @@ fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        9
+        10
     );
 }
 
 #[gpui::test]
 fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    let expected: [(SettingsSection, Vec<String>); 8] = [
+    let expected: [(SettingsSection, Vec<String>); 9] = [
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
         (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
         (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
         (Editor, vec![r#"Preferences not implemented yet. The editor itself works."#.to_owned()]),
         (Files, vec![r#"Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."#.to_owned()]),
+        (Git, vec![r#"Available now: push command."#.to_owned(), r#"Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."#.to_owned()]),
         (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
         (Mcp, vec![r#"Preferences not implemented yet. The built-in MCP server itself works."#.to_owned()]),
         (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),

@@ -363,6 +363,7 @@ fn the_settings_page_has_no_export_category_and_no_path_controls(cx: &mut TestAp
             "Typography",
             "Editor",
             "Files",
+            "Git",
             "Keybindings",
             "Agent",
             "Mcp",
@@ -1155,4 +1156,30 @@ fn settings_text_keeps_its_size_when_the_component_rem_changes(cx: &mut TestAppC
     let (scaled_rem, scaled_height) = measure(cx);
     assert_eq!(scaled_rem, rem * 2.0, "the component root rescaled rem");
     assert_eq!(scaled_height, height, "the label kept its size");
+}
+
+#[gpui::test]
+fn git_push_command_switches_saves_reloads_and_resets(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.toml");
+    let (view, cx) = app(cx, SettingsStore::load(&path));
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Git, cx);
+        panel.set_push_command(pica_settings::PushCommand::SendPack, cx);
+    });
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(
+        SettingsStore::load(&path).settings().git.push_command,
+        pica_settings::PushCommand::SendPack,
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.set_push_command(pica_settings::PushCommand::Push, cx);
+    });
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    assert_eq!(
+        SettingsStore::load(&path).settings().git.push_command,
+        pica_settings::PushCommand::Push,
+    );
 }

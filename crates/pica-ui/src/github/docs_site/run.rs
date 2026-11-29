@@ -90,7 +90,10 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource) {
             source,
             title: title.clone(),
         }),
-        publisher: Arc::new(GitSitePublisher::new(GitConfig::system())),
+        // The push command follows the saved Git settings (#222).
+        publisher: Arc::new(GitSitePublisher::new(
+            GitConfig::system().with_push(crate::git::push_command(cx)),
+        )),
     };
     let cache = pica_settings::user_data_dir().join("github-docs");
     match DocsSitePublish::new(services, title, cache) {

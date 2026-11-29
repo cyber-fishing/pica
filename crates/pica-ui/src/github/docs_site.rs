@@ -8,6 +8,11 @@
 //! method over traits, so the order and the arguments are tested with fakes. The
 //! UI in `docs_site/run.rs` runs each step in the background and asks for the
 //! user's confirmation before anything is written.
+//!
+//! With `git send-pack` as the push command (Settings › Git, #222), which
+//! cannot reach an HTTPS repository, the lookup step asks the publisher first
+//! whether the push can reach the docs repository at all, so the publish stops
+//! before the site is built and before a missing repository is created.
 
 mod address;
 mod run;

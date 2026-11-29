@@ -595,3 +595,67 @@ fn a_row_opens_its_file_in_the_editor(cx: &mut TestAppContext) {
         .expect("opened");
     assert!(buffer_text(&fx, cx, active).contains('改'));
 }
+
+#[gpui::test]
+fn push_follows_the_saved_send_pack_setting(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true);
+    let git = show_git(&fx, cx);
+    std::fs::write(fx.work.join("a.md"), "# A\nsend-pack\n").unwrap();
+    fx.git(&fx.work, &["add", "a.md"]);
+    fx.git(&fx.work, &["commit", "-q", "-m", "via send-pack"]);
+
+    cx.update(|_, cx| {
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.git.push_command = pica_settings::PushCommand::SendPack;
+            manager.save(settings, cx).expect("valid settings");
+        });
+    });
+
+    // Local bare remote works directly with `git send-pack`.
+    git.update_in(cx, |git, window, cx| git.request_push(window, cx));
+    cx.run_until_parked();
+    assert!(git.read_with(cx, |git, _| git.pending_push().is_some()));
+    git.update_in(cx, |git, window, cx| git.confirm_push(window, cx));
+    cx.run_until_parked();
+    assert!(git.read_with(cx, |git, _| git.pending_push().is_none()));
+    assert_eq!(
+        fx.git(&fx.work, &["rev-parse", "HEAD"]),
+        fx.git(&fx.remote(), &["rev-parse", "refs/heads/main"]),
+    );
+
+    // An unsupported remote scheme (e.g. ftp) is refused at plan time without
+    // running any push.
+    fx.git(
+        &fx.work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "ftp://example.invalid/o/r.git",
+        ],
+    );
+    git.update_in(cx, |git, window, cx| git.request_push(window, cx));
+    cx.run_until_parked();
+    assert!(git.read_with(cx, |git, _| git.pending_push().is_none()));
+    let notice = git
+        .read_with(cx, |git, _| git.notice_text().map(str::to_owned))
+        .expect("transport unsupported notice");
+    assert!(notice.contains("git send-pack"), "{notice}");
+    assert!(notice.contains("ftp"), "{notice}");
+}
+
+#[gpui::test]
+fn init_repository_turns_a_plain_folder_into_a_git_repo(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, false);
+    let git = show_git(&fx, cx);
+    assert!(git.read_with(cx, |git, _| git.status().is_none()));
+    git.update(cx, |git, cx| git.init_repository(cx));
+    cx.run_until_parked();
+    assert!(fx.work.join(".git").is_dir());
+    let status = git
+        .read_with(cx, |git, _| git.status().cloned())
+        .expect("repository is now loaded");
+    assert_eq!(status.branch.head.as_deref(), Some("main"));
+}

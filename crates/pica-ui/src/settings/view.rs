@@ -23,6 +23,7 @@ mod about;
 mod auto_save;
 mod guidance;
 mod keybindings;
+mod push_command;
 mod states;
 
 use keybindings::KeybindingsState;
@@ -52,6 +53,8 @@ pub enum SettingsSection {
     Editor,
     /// File behaviour (`[files]`).
     Files,
+    /// Git behaviour (`[git]`).
+    Git,
     /// External export programs (`[export]`).
     /// User key bindings for registered commands (`keybindings.toml`).
     Keybindings,
@@ -64,12 +67,13 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::Editor,
         Self::Files,
+        Self::Git,
         Self::Keybindings,
         Self::Agent,
         Self::Mcp,
@@ -83,6 +87,7 @@ impl SettingsSection {
             Self::Typography => "settings.section_typography",
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
+            Self::Git => "settings.section_git",
             Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
@@ -97,6 +102,7 @@ impl SettingsSection {
             Self::Typography => "settings.section_typography_description",
             Self::Editor => "settings.section_editor_description",
             Self::Files => "settings.section_files_description",
+            Self::Git => "settings.section_git_description",
             Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
@@ -218,6 +224,7 @@ enum DraftField {
     AssetDirectory,
     AutoSave,
     AutoSaveDelay,
+    PushCommand,
 }
 
 impl DraftField {
@@ -237,6 +244,7 @@ impl DraftField {
             Self::AutoSaveDelay => {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
             }
+            Self::PushCommand => draft.git.push_command == committed.git.push_command,
         }
     }
 }
@@ -778,6 +786,8 @@ impl SettingsPanel {
             .is_some_and(|field| field.starts_with("files."))
         {
             self.section = SettingsSection::Files;
+        } else if error.field().is_some_and(|field| field.starts_with("git.")) {
+            self.section = SettingsSection::Git;
         }
     }
 
@@ -875,6 +885,14 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
+        merge_draft_value(
+            DraftField::PushCommand,
+            &self.base.git.push_command,
+            &committed.git.push_command,
+            &mut self.draft.git.push_command,
+            false,
+            &mut self.conflicts,
+        );
         // Schema and currently empty sections have no independent UI draft.
         self.draft.version = committed.version;
         self.draft.editor = committed.editor;
@@ -958,6 +976,7 @@ impl SettingsPanel {
                     || matches(i18n::tr("settings.asset_directory_description"))
                     || self.auto_save_matches(&query)
             }
+            SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Editor
             | SettingsSection::Agent
@@ -1289,6 +1308,7 @@ impl Render for SettingsPanel {
                 SettingsSection::Appearance => self.appearance_section(cx),
                 SettingsSection::Typography => self.typography_section(cx),
                 SettingsSection::Files => self.files_section(cx),
+                SettingsSection::Git => self.git_section(cx),
                 SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor | SettingsSection::Agent | SettingsSection::Mcp => {

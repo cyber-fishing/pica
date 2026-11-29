@@ -56,6 +56,8 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// File handling behaviour.
     pub files: FilesSettings,
+    /// How Pica works with Git repositories.
+    pub git: GitSettings,
     /// Agent collaboration behaviour.
     pub agent: AgentSettings,
     /// Built-in MCP server behaviour.
@@ -72,6 +74,7 @@ impl Default for Settings {
             layout: LayoutSettings::default(),
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
+            git: GitSettings::default(),
             agent: AgentSettings::default(),
             mcp: McpSettings::default(),
         }
@@ -90,6 +93,7 @@ impl Settings {
         self.layout.validate()?;
         self.editor.validate()?;
         self.files.validate()?;
+        self.git.validate()?;
         self.agent.validate()?;
         self.mcp.validate()
     }
@@ -348,6 +352,31 @@ impl SettingsSectionModel for FilesSettings {
     }
 }
 
+/// The git command that performs a push.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PushCommand {
+    /// `git push`.
+    #[default]
+    Push,
+    /// `git send-pack`, for a machine whose security software stops `git push`.
+    /// It reaches SSH, `git://` and local remotes only.
+    SendPack,
+}
+
+/// How Pica works with Git repositories.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitSettings {
+    /// The git command behind every push Pica makes: the Git panel, publishing
+    /// a site and publishing the GitHub docs site.
+    pub push_command: PushCommand,
+}
+
+impl SettingsSectionModel for GitSettings {
+    const KEY: &'static str = "git";
+}
+
 empty_section!(
     AgentSettings,
     "agent",
@@ -481,6 +510,47 @@ mod tests {
         assert_eq!(decoded.version, SETTINGS_VERSION);
         assert_eq!(decoded.files.asset_directory, "assets");
         assert!(!encoded.contains("[export]"), "{encoded}");
+    }
+
+    #[test]
+    fn pushes_use_git_push_until_the_user_picks_send_pack() {
+        assert_eq!(Settings::default().git, GitSettings::default());
+        assert_eq!(GitSettings::default().push_command, PushCommand::Push);
+
+        // A file written before the section existed keeps loading and gets the
+        // default for it.
+        let old =
+            Settings::from_toml("version = 7\n[files]\nauto_save = 'off'\n").expect("old file");
+        assert_eq!(old.git, GitSettings::default());
+        assert_eq!(old.files.auto_save, AutoSaveMode::Off);
+
+        let chosen = Settings::from_toml("[git]\npush_command = 'send-pack'\n").expect("send-pack");
+        assert_eq!(chosen.git.push_command, PushCommand::SendPack);
+        let encoded = chosen.to_toml().expect("serialize");
+        assert!(
+            encoded.contains("[git]\npush_command = \"send-pack\""),
+            "{encoded}"
+        );
+        assert_eq!(Settings::from_toml(&encoded).expect("parse"), chosen);
+
+        let written = Settings::from_toml("[git]\npush_command = 'push'\n").expect("push");
+        assert_eq!(written.git.push_command, PushCommand::Push);
+    }
+
+    #[test]
+    fn unknown_push_commands_and_git_fields_are_corrupt() {
+        for input in [
+            "[git]\npush_command = 'sendpack'\n",
+            "[git]\npush_command = 'SendPack'\n",
+            "[git]\npush_command = 'fetch'\n",
+            "[git]\npush_command = 1\n",
+            "[git]\nunknown = true\n",
+        ] {
+            assert!(
+                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
+                "{input}"
+            );
+        }
     }
 
     #[test]
@@ -642,6 +712,7 @@ mod tests {
         assert_eq!(decoded.general, GeneralSettings::default());
         assert_eq!(decoded.appearance, AppearanceSettings::default());
         assert_eq!(decoded.layout, LayoutSettings::default());
+        assert_eq!(decoded.git, GitSettings::default());
         assert_eq!(decoded.agent, AgentSettings::default());
         assert_eq!(decoded.mcp, McpSettings::default());
         assert_eq!(decoded.typography.font_size, 18.0);
@@ -654,6 +725,7 @@ mod tests {
             "layout",
             "editor",
             "files",
+            "git",
             "agent",
             "mcp",
         ] {

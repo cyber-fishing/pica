@@ -42,7 +42,7 @@
 | `pica-workspace`（工作区 / 文件树 / 全局搜索 / 双链） | `DocumentRegistry` 规范化路径去重、`.gitignore` 过滤、全局搜索内存优先、重命名更新相对链接 |
 | `pica-mcp`（内置 MCP Server） | Live-Attached 与 Headless 双模式、`expected_revision` 冲突拒绝、工作区路径沙箱（含防符号链接逃逸）、三级权限与审阅流 |
 | `pica-export`（统一 Pandoc 导出） | CST → Pandoc JSON AST 语义保真、安全 HTML 净化、Mermaid 临时资产与清理、随包运行时校验与两阶段 PDF、参数数组无 shell 插值 |
-| `pica-git`（工作区 Git） | 临时裸仓库端到端（提交/推送/快进拉取/拒绝非快进/冲突）、CJK/emoji/空格与子目录路径、无仓库/无远端/认证不可用、环境白名单与凭据不落盘、超时/取消/单写者、仓库配置无法执行程序 |
+| `pica-git`（工作区 Git） | 临时裸仓库端到端（提交/推送/快进拉取/拒绝非快进/冲突）、CJK/emoji/空格与子目录路径、无仓库/无远端/认证不可用、环境白名单与凭据不落盘、超时/取消/单写者、仓库配置无法执行程序、`send-pack` 推送模式（地址改写、HTTP(S)/remote helper 在计划阶段被拒、跟踪分支） |
 | `pica-lark`（飞书原生 Markdown 同步） | fake CLI argv/stdin/私有 cwd/环境白名单、结构化 envelope、超时/取消/有界输出、版本快照与分页竞态、Base/Local/Remote 三方合并、CJK/emoji/CRLF/LF、私有原子 Base/恢复存储、expected revision 单事务与多 Pane/Undo/dirty；真实账户测试独立 opt-in |
 | `pica-pdf`（PDF 只读资源 / 页面几何 / 光栅化） | 多页与旋转页几何、损坏/加密输入、文件与像素上限、无 GPUI 依赖 |
 | `pica-release` / 桌面包 | 本地 fake transport、stable SemVer、恶意 URL、超时/大小上限、无 GPUI；tar/zip 单根布局、CLI 相对位置、SHA-256 不覆盖、各平台实际解包与 CLI 冒烟 |
@@ -51,7 +51,7 @@
 ## 5. 测试与质量要求
 
 - 代码提交前必须保证 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 与相关 `cargo test --workspace` 全绿（在对应 crate 建立后启用）。
-- 默认测试不执行真实 `git push`：`pica-git` 的 `workflow`、`publish`、`safety` 与 `pica-ui` 的 `git_panel` 通过 `pica_git::testing::push_shim()`（`crates/pica-git/tests/support/git-push-shim.sh`）运行 git。shim 把 `push` 改写为 `git send-pack`（只接受本地路径与 `file://`，其他远端直接退出 2），其余命令原样交给真实 git。只有 `pica-git` 的 `real_push`（真实 `git push` 下的 pre-push 钩子与一次发布推送）放在 `push-tests` feature 之后，原因是有些机器的安全监控会拦截或告警任何 `git push`。改动推送路径时，请在允许推送的环境里运行 `scripts/check-git-push-tests.sh`。
+- 默认测试不执行真实 `git push`：`pica-git` 的 `workflow`、`publish`、`safety` 与 `pica-ui` 的 `git_panel` 通过 `pica_git::testing::push_shim()`（`crates/pica-git/tests/support/git-push-shim.sh`）运行 git。shim 把 `push` 改写为 `git send-pack`（只接受本地路径与 `file://`，其他远端直接退出 2），`send-pack`（设置页 Git 选择它时 Pica 直接运行）受同一条限制，其余命令原样交给真实 git。只有 `pica-git` 的 `real_push`（真实 `git push` 下的 pre-push 钩子与一次发布推送）放在 `push-tests` feature 之后，原因是有些机器的安全监控会拦截或告警任何 `git push`。改动推送路径时，请在允许推送的环境里运行 `scripts/check-git-push-tests.sh`。
 - 核心引擎（`pica-buffer` / `pica-markdown` / `pica-editor`）优先编写无头纯 Rust 单元测试与随机属性测试（Property Fuzzing）。
 - 绝不通过注释测试、降低断言或放宽黑盒回退来制造“通过”。
 

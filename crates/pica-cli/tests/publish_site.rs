@@ -190,3 +190,106 @@ fn credentials_in_the_remote_are_refused_before_any_git_runs() {
     assert!(stderr.contains("credentials"), "{stderr}");
     assert!(!stderr.contains("pw@"), "{stderr}");
 }
+
+#[test]
+fn send_pack_setting_publishes_to_local_remote_without_git_push() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("settings.toml"),
+        "version = 1\n\n[git]\npush_command = \"send-pack\"\n",
+    )
+    .unwrap();
+
+    // Put a `git` wrapper first on PATH that refuses `git push` and forwards
+    // every other subcommand (including `send-pack`) to the real git binary.
+    let bin_dir = tempfile::tempdir().unwrap();
+    let real_git =
+        String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout).unwrap();
+    let real_git = real_git.trim();
+    let wrapper = bin_dir.path().join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    push) echo 'git push is forbidden in this test' >&2; exit 99 ;;\n    -*) ;;\n    *) break ;;\n  esac\ndone\nexec \"{real_git}\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path_env = std::ffi::OsString::from(bin_dir.path().as_os_str());
+    path_env.push(":");
+    path_env.push(std::env::var_os("PATH").unwrap());
+
+    let run_with_config = |extra: &[&str], stdin: &str| {
+        let installed = Installed::new(&world.runtime);
+        let mut command = installed.command();
+        command
+            .env("PATH", &path_env)
+            .env("HOME", world.home.path())
+            .env("PICA_CONFIG_DIR", config_dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["publish-site", "--workspace", s(world.notes.path())])
+            .args([
+                "--remote",
+                s(&world.remote),
+                "--cache-dir",
+                s(world.cache.path()),
+            ])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let result = run_with_config(&["--yes"], "");
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    let files = world.remote_files();
+    assert!(files.iter().any(|f| f == "index.html"), "{files:?}");
+    assert!(files.iter().any(|f| f == "首页.html"), "{files:?}");
+
+    let again = run_with_config(&["--yes"], "");
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    assert!(text(&again.stdout).contains("nothing to publish"));
+}
+
+#[test]
+fn send_pack_setting_refuses_unsupported_remote_before_building() {
+    let world = World::new();
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("settings.toml"),
+        "version = 1\n\n[git]\npush_command = \"send-pack\"\n",
+    )
+    .unwrap();
+    let installed = Installed::new(&world.runtime);
+    let result = installed
+        .command()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", world.home.path())
+        .env("PICA_CONFIG_DIR", config_dir.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["publish-site", "--workspace", s(world.notes.path())])
+        .args([
+            "--remote",
+            "ftp://example.invalid/o/r.git",
+            "--yes",
+            "--cache-dir",
+            s(world.cache.path()),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    let stderr = text(&result.stderr);
+    assert!(stderr.contains("send-pack"), "{stderr}");
+    assert!(stderr.contains("ftp"), "{stderr}");
+}
