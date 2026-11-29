@@ -4,9 +4,13 @@
 # `git send-pack`. send-pack runs no pre-push hook, and pass-through never hands
 # git the subcommand `push`, so no test can reach a real `git push`.
 #
-# Only local paths and file:// remotes are accepted. Other remotes exit 2 before
-# git is asked anything, and the URL is never printed: it may hold a secret. A
-# remote name resolves as git does (remote.<name>.pushurl, then remote.<name>.url).
+# A `send-pack` the code under test asks for itself (Pica's send-pack push
+# command) runs as asked, under the same rule as a rewritten push.
+#
+# Only local paths and file:// remotes are accepted, for either command. Other
+# remotes exit 2 before git is asked anything, and the URL is never printed: it
+# may hold a secret. A remote name resolves as git does (remote.<name>.pushurl,
+# then remote.<name>.url); send-pack takes an address, which is used as it is.
 # Only the forms Pica and the fixtures build are accepted; anything else exits 2,
 # so drift is caught. --porcelain is refused because nothing reads its output.
 
@@ -30,11 +34,25 @@ for arg do
     esac
   fi
 done
-[ "$sub" = push ] || exec git "$@"
+case $sub in
+  push | send-pack) ;;
+  remote-http | remote-https)
+    # Only loopback http remotes are allowed in tests; never touch the network.
+    url=
+    for arg do
+      url=$arg
+    done
+    case $url in
+      http://127.0.0.1:* | http://localhost:*) exec git "$@" ;;
+      *) die "only loopback http remotes are used in tests" ;;
+    esac
+    ;;
+  *) exec git "$@" ;;
+esac
 
 # Drop the leading global options. -C changes the directory, as for git; -c has
 # no meaning for send-pack.
-while [ "$1" != push ]; do
+while [ "$1" != "$sub" ]; do
   case $1 in
     -C)
       cd -- "$2" || die "cannot enter $2"
@@ -47,37 +65,45 @@ done
 shift
 
 # Options may come in any order until `--`. The two words left are the remote
-# and one refspec.
+# and one refspec. send-pack takes none of push's other options: it has no hook
+# to skip, never recurses into submodules, forces only under a lease, and
+# leaves the upstream to Pica, so for it those exit 2.
 endopts= quiet= force= leased= lease= upstream= npos=0 remote= refspec=
 for arg do
   case $endopts,$arg in
     ,--) endopts=1 ;;
-    ,-q | ,--quiet) quiet=1 ;;
-    ,--no-verify) ;;
-    ,--recurse-submodules=no) ;; # send-pack never recurses, so the flag is dropped
-    ,-f | ,--force) force=1 ;;
-    ,-u | ,--set-upstream) upstream=1 ;;
+    ,--quiet) quiet=1 ;;
     ,--force-with-lease=*)
       leased=1
       lease=${arg#--force-with-lease=}
       ;;
-    ,-*) die "unsupported push option $arg" ;;
+    ,-q | ,--no-verify | ,--recurse-submodules=no | ,-f | ,--force | ,-u | ,--set-upstream)
+      [ "$sub" = push ] || die "send-pack takes no $arg"
+      case $arg in
+        -q) quiet=1 ;;
+        # send-pack never recurses, so the flag is dropped.
+        --no-verify | --recurse-submodules=no) ;;
+        -f | --force) force=1 ;;
+        -u | --set-upstream) upstream=1 ;;
+      esac
+      ;;
+    ,-*) die "unsupported $sub option $arg" ;;
     *)
       case $npos in
         0) remote=$arg ;;
         1) refspec=$arg ;;
-        *) die "push takes one remote and one refspec" ;;
+        *) die "$sub takes one remote and one refspec" ;;
       esac
       npos=$((npos + 1))
       ;;
   esac
 done
-[ "$npos" = 2 ] || die "push takes one remote and one refspec"
+[ "$npos" = 2 ] || die "$sub takes one remote and one refspec"
 
 # A configured remote name resolves to its push URL. Anything else is a URL or a
-# path, as git treats it.
+# path, as git treats it. send-pack is given an address, which stands as it is.
 named= url=$remote
-if configured=$(git config --get "remote.$remote.url" 2>/dev/null); then
+if [ "$sub" = push ] && configured=$(git config --get "remote.$remote.url" 2>/dev/null); then
   named=1
   url=$configured
   pushurl=$(git config --get "remote.$remote.pushurl" 2>/dev/null) && url=$pushurl

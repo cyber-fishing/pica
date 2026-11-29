@@ -48,13 +48,25 @@ impl Repo {
     /// [`GitError::GitNotFound`] without a `git` executable, and the usual
     /// timeout, cancellation and failure errors.
     pub fn init(path: &Path, cancel: &CancelToken) -> Result<Self, GitError> {
+        Self::init_with(&GitConfig::system(), path, cancel)
+    }
+
+    /// Creates a repository in `path` on `main` using `config`.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Repo::init`].
+    pub fn init_with(
+        config: &GitConfig,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Self, GitError> {
         if std::fs::symlink_metadata(path.join(".git")).is_ok() {
             return Err(GitError::AlreadyRepository(path.to_path_buf()));
         }
-        let config = GitConfig::system();
         let call = Call::new(path, Kind::Write, ["init", "--quiet", "-b", INITIAL_BRANCH]);
         config.run_ok("init", &call, cancel)?;
-        Self::discover(&config, path, cancel)?.ok_or_else(|| {
+        Self::discover(config, path, cancel)?.ok_or_else(|| {
             GitError::UnexpectedOutput("git init did not leave a repository".to_owned())
         })
     }

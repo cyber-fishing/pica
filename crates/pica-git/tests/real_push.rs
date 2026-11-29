@@ -59,7 +59,7 @@ fn a_real_push_runs_the_pre_push_hook_and_pica_push_does_not() {
     repo.stage(&[PathBuf::from("笔记 🙂.md")], &cancel).unwrap();
     repo.commit("local", &cancel).unwrap();
     let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel).unwrap();
+    repo.push(&plan, &cancel, None).unwrap();
     assert!(!trap.ran(), "Pica's push must not run the pre-push hook");
     assert_eq!(sandbox.remote_head(), sandbox.head(&work));
 }
@@ -81,8 +81,8 @@ fn a_publish_through_real_git_lands_one_commit_on_the_branch() {
         replace_history: false,
     };
     let cancel = never_cancelled();
-    let plan = publisher.plan(&request, &cancel).unwrap();
-    let PublishOutcome::Published(done) = publisher.push(&plan, &cancel).unwrap() else {
+    let plan = publisher.plan(&request, &cancel, None).unwrap();
+    let PublishOutcome::Published(done) = publisher.push(&plan, &cancel, None).unwrap() else {
         panic!("expected a publish");
     };
     assert_eq!(

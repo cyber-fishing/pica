@@ -8,7 +8,9 @@
 //! handed to one git child through the askpass bridge ([`HttpsAuth`]), never
 //! to a file. See `docs/adr/0007-workspace-git.zh-CN.md`. [`Publisher`] also
 //! publishes a built static site to a branch through a private clone
-//! (`docs/static-site-export.zh-CN.md`). This crate must never depend on `gpui`.
+//! (`docs/static-site-export.zh-CN.md`). Every push runs the command the caller
+//! configured, `git push` or `git send-pack` ([`PushCommand`]), and never the
+//! other. This crate must never depend on `gpui`.
 
 mod auth;
 mod cancel;
@@ -17,6 +19,7 @@ mod env;
 mod error;
 mod lock;
 mod publish;
+mod push;
 mod redact;
 mod repo;
 mod run;
@@ -38,6 +41,7 @@ pub use error::GitError;
 pub use publish::{
     PublishOutcome, PublishPlan, PublishRequest, Published, Publisher, github_pages_url,
 };
+pub use push::PushCommand;
 pub use redact::redact_credentials;
 pub use repo::Repo;
 pub use run::{GitConfig, Timeouts};
