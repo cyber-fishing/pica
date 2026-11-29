@@ -65,6 +65,8 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 
 CLI 的模式选择是显式且无隐式降级：`pica mcp` 默认仅在桌面 socket 已存在时进入 Live；`--live` 强制连接桌面，握手失败、工作区不符或连接中断都会直接报错，不会另开磁盘会话；`--headless` 即使桌面正在运行也打开独立的 Headless 工作区。`--mode` 只配置 Headless，Live 始终使用桌面持有的唯一写策略。每个 Live socket 连接在 MCP stdio 生命周期内保持复用，分别保存 `initialize` / client-info 状态，可同时服务多个客户端；断连只清理该客户端生命周期，不删除仍待人工审阅的提案。请求与响应均使用有界帧，stdio 超长行、非法 UTF-8 和 notification 无响应的规则与 Headless 一致。
 
+Live 和 Headless 共用 `pica_mcp::stdio` 的输入分帧、解析错误响应和输出刷新。Live 在此之上转发请求，Headless 在同一进程内处理请求。本机 IPC 独立校验自己的帧长度和握手。
+
 当前传输实现仅支持 Unix 当前用户 socket（私有目录 `0700`、socket/lock `0600`）；Windows Named Pipe 仍是后续平台工作，不能将文档中的目标拓扑视为已经可用。桌面每条连接的 socket 阻塞读写运行在独立 OS 线程，GPUI 前台只执行协议分发和共享文档命令；窗口关闭后监听端点被释放。
 
 ---

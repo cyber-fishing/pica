@@ -19,11 +19,10 @@ use crate::proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalReview,
     ProposalStore,
 };
-use crate::protocol::{
-    self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, PARSE_ERROR, RpcError, SERVER_ERROR,
-};
+use crate::protocol::{self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, SERVER_ERROR};
 use crate::resources::{self, Resource};
 use crate::revision::{RevisionLedger, RevisionToken};
+use crate::stdio::{self, Frame};
 use crate::tools::{self, Tool};
 
 /// Whether and how agent writes take effect (docs §6.1).
@@ -76,7 +75,7 @@ impl Default for ServerConfig {
             mode: WriteMode::default(),
             max_pending_proposals: 256,
             max_payload_bytes: 8 << 20,
-            max_line_bytes: 32 << 20,
+            max_line_bytes: stdio::DEFAULT_MAX_LINE_BYTES,
             max_cached_documents: 64,
         }
     }
@@ -253,33 +252,16 @@ impl McpServer {
         mut input: impl BufRead,
         mut output: impl Write,
     ) -> std::io::Result<()> {
-        let mut buffer = Vec::new();
+        let mut reader = stdio::Reader::new(self.config.max_line_bytes);
         loop {
-            let response = match read_line(&mut input, &mut buffer, self.config.max_line_bytes)? {
-                Line::Eof => return Ok(()),
-                Line::TooLong => Some(protocol::failure(
-                    None,
-                    &RpcError::new(
-                        PARSE_ERROR,
-                        format!(
-                            "parse error: the line is longer than {} bytes",
-                            self.config.max_line_bytes
-                        ),
-                    ),
-                )),
-                Line::Complete => match std::str::from_utf8(&buffer) {
-                    Ok(line) if line.trim().is_empty() => None,
-                    Ok(line) => self.handle_message(line.trim()),
-                    Err(_) => Some(protocol::failure(
-                        None,
-                        &RpcError::new(PARSE_ERROR, "parse error: input is not valid UTF-8"),
-                    )),
-                },
+            let response = match reader.read(&mut input)? {
+                Frame::Eof => return Ok(()),
+                Frame::Blank => None,
+                Frame::Message(message) => self.handle_message(message),
+                Frame::ParseError(response) => Some(response),
             };
             if let Some(response) = response {
-                output.write_all(response.as_bytes())?;
-                output.write_all(b"\n")?;
-                output.flush()?;
+                stdio::write_response(&mut output, &response)?;
             }
         }
     }
@@ -450,51 +432,4 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
 ) -> Result<T, RpcError> {
     serde_json::from_value(params.unwrap_or_else(|| json!({})))
         .map_err(|error| RpcError::new(INVALID_PARAMS, format!("invalid params: {error}")))
-}
-
-/// What [`read_line`] found.
-enum Line {
-    /// The input ended.
-    Eof,
-    /// A line is in the buffer.
-    Complete,
-    /// A line longer than the limit was skipped.
-    TooLong,
-}
-
-/// Reads one `\n`-terminated line into `buffer`, at most `max` bytes of it.
-/// A longer line is consumed to its end without being stored.
-fn read_line(input: &mut impl BufRead, buffer: &mut Vec<u8>, max: usize) -> std::io::Result<Line> {
-    buffer.clear();
-    let mut too_long = false;
-    loop {
-        let available = input.fill_buf()?;
-        if available.is_empty() {
-            return Ok(if too_long {
-                Line::TooLong
-            } else if buffer.is_empty() {
-                Line::Eof
-            } else {
-                Line::Complete
-            });
-        }
-        let newline = available.iter().position(|&byte| byte == b'\n');
-        let content = newline.unwrap_or(available.len());
-        if !too_long {
-            if buffer.len().saturating_add(content) > max {
-                too_long = true;
-                buffer.clear();
-            } else if let Some(chunk) = available.get(..content) {
-                buffer.extend_from_slice(chunk);
-            }
-        }
-        input.consume(newline.map_or(content, |at| at + 1));
-        if newline.is_some() {
-            return Ok(if too_long {
-                Line::TooLong
-            } else {
-                Line::Complete
-            });
-        }
-    }
 }

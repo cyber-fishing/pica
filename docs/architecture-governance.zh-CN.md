@@ -13,7 +13,7 @@
 | `pica-editor` | `DocumentSession` 持有共享 Rope/Undo/CST。`PaneState` 持有选区、投影、查找和滚动。`commands` 产生事务 | 多窗格同步、坐标映射、编辑命令与格式化 |
 | `pica-workspace` | `WorkspaceSession` 持有工作区根、配置、文档注册表与文件监听。注册表记录打开文档的磁盘状态，文件树和索引由工作区按需生成。`SavePlan`、`WorkspaceSnapshot`、`SiteConfigSnapshot` 是操作或分析边界 | 单实例、落盘冲突、监听、改名、工作区索引和发布范围 |
 | `pica-export` | `ExportJob`、`ExportRequest`、`ExportFormat`、站点接口与随包运行时验证。站点逐任务生成页面映射和发布清单 | AST、假运行时、产物发布、站点相对链接和可见性。真实 Pandoc 独立验收 |
-| `pica-mcp` | `McpServer` 负责工具协议、客户端范围、revision 校验和进程内提案；`WriteMode` 控制写入策略 | stdio/Live、三种写权限、工具模式、审阅、revision 和导出契约 |
+| `pica-mcp` | `McpServer` 负责工具协议、客户端范围、revision 校验和进程内提案。`WriteMode` 控制写入策略，`stdio` 负责 Live 与 Headless 的文本帧 | stdio/Live、三种写权限、工具模式、审阅、revision 和导出契约 |
 | `pica-ipc` | `Handshake`、`Request`、`Response`、版本化帧和本机单用户传输 | 截断/超长帧、用户和次实例语义 |
 | `pica-settings` | `SettingsStore` 管理版本化用户设置，`AppState` 管理最近项，`SessionState` 管理工作区恢复，`KeybindingsStore` 管理用户键位 | 默认值、迁移、损坏文件、原子持久化和跨平台路径 |
 | `pica-git` | `Repo` 管理操作与单写者，外部 Git 持有仓库状态。`Publisher` 持有暂存与待确认发布计划 | 本地裸仓库、进程边界、确认/取消和非快进 |
@@ -67,6 +67,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
 | 归一工作区媒体复制预算 | 已闭环 | 导入和便携导出从 `MediaKind` 获取预算。保留 `AssetKind::max_bytes` 和预算常量的公开入口，测试覆盖未知资源采用图片预算 |
 | 归一 Frontmatter 读取 | 已闭环 | Markdown CST 层提供闭合检查、格式识别及 YAML/TOML 到元数据的投影。Editor 保留修改接口和事务，Export 只生成 Pandoc `Meta` |
+| 归一 Live 与 Headless MCP stdio 分帧 | 已闭环 | `pica-mcp::stdio` 持有默认输入预算、UTF-8 判定、JSON-RPC 解析错误和输出刷新。Headless 可配置预算，Live 在 stdio 之上转发本机 IPC |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -90,6 +91,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 栅格解码放在 `pica-media`，通过现有依赖供导入和预览使用。复用 `AssetStore` 会让预览依赖存储与命名规则，新建 crate 则增加一个依赖边界。导入与预览的编码字节上限和 I/O 错误契约各自保留。
 - 复制预算的类别映射放在 `MediaKind`，复用导入和导出已有的内容分类。单文件导出的临时物化仍对每份副本采用图片预算。该路径整份读取，便携导出和媒体导入支持分块复制。
 - Frontmatter 读取属于 Markdown 元数据语义。将两种数据格式的读取依赖放入 `pica-markdown`，既能共用 CST 边界，又能保留原有的 crate 依赖方向。保留编辑器面向源码的 YAML/TOML 改写和导出面向 Pandoc 的类型转换。
+- stdio 模块只处理输入与输出帧。调用方选择本地处理或 IPC 转发，并各自保留 I/O 错误上下文。将整个循环放入通用调度器还需要为 IPC 定义跨层错误类型。
 
 ## 进度
 
@@ -115,3 +117,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 媒体复制预算迁移前后验证了超预算的音频、视频和未知资源。媒体、工作区和导出测试合计 491 项通过、9 项忽略。全目标 Clippy 和 Cargo 边界检查通过。
 - 工作区全量测试在 `6af6680` 完成，3050 项通过、15 项忽略。
 - Frontmatter 迁移前后比较 YAML 标量键、复杂键、TOML 日期与浮点数的 Pandoc 输出。迁移后集成测试共 48 项通过，覆盖编辑事务、Live 卡片、站点可见性和导出。
+- MCP 和 CLI 测试共 243 项通过、2 项忽略。Live 用例在迁移前后覆盖 CRLF、空白行、非法 UTF-8、无终止符的尾行及 notification，Headless 用例覆盖恰好达到上限和超长行后继续服务。

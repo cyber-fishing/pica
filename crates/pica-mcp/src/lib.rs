@@ -23,6 +23,7 @@ mod revision;
 mod sections;
 mod server;
 mod splice;
+pub mod stdio;
 mod tools;
 mod views;
 
