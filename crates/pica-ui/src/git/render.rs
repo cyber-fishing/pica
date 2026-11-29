@@ -700,6 +700,14 @@ fn sign_in_button(cx: &mut Context<GitPanel>) -> Button {
         .on_click(cx.listener(|_, _, window, cx| github::sign_in(window, cx)))
 }
 
+/// The button that initializes a local Git repository in the workspace root.
+fn init_repository_button(cx: &mut Context<GitPanel>) -> Button {
+    Button::new("git-init-repository")
+        .label(i18n::tr("git.init_repository"))
+        .primary()
+        .on_click(cx.listener(|this, _, _, cx| this.init_repository(cx)))
+}
+
 /// The button that starts creating a repository on GitHub for the workspace.
 fn create_repository_button(cx: &mut Context<GitPanel>) -> Button {
     Button::new("git-create-repository")
@@ -722,13 +730,18 @@ impl Render for GitPanel {
                 Self::centered(EmptyState::new(Icon::GitBranch, i18n::tr("git.loading")))
             }
             Load::NoRepo => {
+                let mut actions = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(theme.shell.gap))
+                    .child(init_repository_button(cx));
+                if github::is_signed_in(cx) {
+                    actions = actions.child(create_repository_button(cx));
+                }
                 let state = EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))
-                    .description(i18n::tr("git.no_repo_description"));
-                let state = if github::is_signed_in(cx) {
-                    state.action(create_repository_button(cx))
-                } else {
-                    state
-                };
+                    .description(i18n::tr("git.no_repo_description"))
+                    .action(actions);
                 Self::centered(state)
             }
             Load::GitMissing => Self::centered(

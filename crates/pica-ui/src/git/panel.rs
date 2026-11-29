@@ -352,8 +352,9 @@ impl GitPanel {
     }
 
     /// Runs `work` on the background executor as the one running operation,
-    /// then `done` with its value; an error becomes the notice. Reads the
-    /// repository again afterwards.
+    /// with the push command the saved settings name, then `done` with its
+    /// value; an error becomes the notice. Reads the repository again
+    /// afterwards.
     fn run<T: Send + 'static>(
         &mut self,
         work: impl FnOnce(&Repo, &CancelToken) -> Result<T, GitError> + Send + 'static,
@@ -367,7 +368,7 @@ impl GitPanel {
         if self.running.is_some() {
             return;
         }
-        let repo = (**repo).clone();
+        let repo = (**repo).clone().with_push(super::push_command(cx));
         let cancel = CancelToken::new();
         self.running = Some(cancel.clone());
         self.notice = None;
@@ -574,6 +575,34 @@ impl GitPanel {
             window,
             cx,
         );
+    }
+
+    /// Initializes a new local Git repository (`git init -b main`) in the
+    /// workspace root and reloads the panel.
+    pub fn init_repository(&mut self, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let root = self.root(cx);
+        let config = self.config.clone();
+        let cancel = CancelToken::new();
+        self.running = Some(cancel.clone());
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { Repo::init_with(&config, &root, &cancel) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.running = None;
+                match outcome {
+                    Ok(_) => this.refresh(cx),
+                    Err(error) => this.report(&error, cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Starts "Create repository on GitHub…" for the workspace. The dialog names

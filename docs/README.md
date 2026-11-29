@@ -88,7 +88,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - [ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接](adr/0003-pdf-notes.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-pdf`，PDF 不进入 `Rope`；连续滚动只光栅化可见页，宽度变化保持页内锚点；`[笔记](slides.pdf#page=3)` 是标准 Markdown 链接，可复用或自动创建相邻 PDF 窗格。
 - [ADR 0004：音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md) — **已接受**：`![说明](路径)` 为 embed，种类由内容探测决定，冲突降级为链接并给出 `VMD203`；`MediaBackend` trait，macOS 首发 AVFoundation，其他平台稳定占位；导出按格式 lowering。
 - [ADR 0005：统一产品 ActionRegistry 与渐进迁移](adr/0005-action-registry.zh-CN.md) — **已接受**：封闭的产品动作元数据统一菜单、图标、右键、默认/用户键位和命令面板；明确文档/revision 目标、不可用状态与 key-context 冲突规则；#137 迁移 Export，#138 接入独立命令面板并登记 Insert Media、Settings 与 Source/Live，后续改键和新命令复用同一注册表。
-- [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认的计划；提交与拉取前先保存，拉取后走既有外部变更流程；Agent/MCP 无 Git 写工具。
+- [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认的计划，推送命令跟随设置页 Git 分类（`git push`，或 #222 的 `git send-pack`，够不着的传输在计划阶段拒绝、不退回 `git push`）；提交与拉取前先保存，拉取后走既有外部变更流程；Agent/MCP 无 Git 写工具。
 - [ADR 0008：GitHub 账号（设备码登录、令牌存储、REST 客户端、askpass 桥）](adr/0008-github-account.zh-CN.md) — **已接受（#216）**：新增无 GPUI 的 `pica-github`：设备码登录；令牌只存系统凭据库（不可用时仅内存，并提示重启后需重新登录）；REST 只访问 `github.com` 与 `api.github.com`，HTTPS、30 秒超时、1 MiB 上限，不跟随重定向、不保存 cookie；UI 经 `AccountService` / `RepositoryService` 调用，`LiveGitHub` 为唯一真实后端；HTTPS 令牌只经 askpass 交给 git。
 ## 设计提案（未验收）
 

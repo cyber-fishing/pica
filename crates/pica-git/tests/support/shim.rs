@@ -63,6 +63,19 @@ pub fn pica_push<'a>(flags: &[&'a str], remote: &'a str, refspec: &'a str) -> Ve
     args
 }
 
+/// The arguments of a `send-pack` as Pica builds them, without the global
+/// options.
+pub fn pica_send_pack<'a>(
+    flags: &'a [&'a str],
+    address: &'a str,
+    refspec: &'a str,
+) -> Vec<&'a str> {
+    let mut args = vec!["send-pack"];
+    args.extend_from_slice(flags);
+    args.extend(["--", address, refspec]);
+    args
+}
+
 /// Pushes `source` to `branch` of `remote` with `flags`, through the shim.
 pub fn push_to(
     sandbox: &Sandbox,

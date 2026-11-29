@@ -15,6 +15,13 @@
 //! URLs with credentials are refused; authentication is the user's SSH agent
 //! or credential helper, or for an HTTPS target the askpass bridge
 //! ([`HttpsAuth`]), and nothing is stored.
+//!
+//! The push runs the configured command, `git push` or `git send-pack`
+//! ([`PushCommand`]), and never falls back from one to the other. `send-pack`
+//! reaches SSH, `git://` and local remotes only, so with it a remote it
+//! cannot reach is refused when the publish is planned
+//! ([`GitError::PushTransportUnsupported`]), or earlier by
+//! [`Publisher::check_target`].
 
 mod pages;
 mod tree;
@@ -25,10 +32,10 @@ use std::path::{Path, PathBuf};
 use crate::auth::{Direction, HttpsAuth};
 use crate::cancel::CancelToken;
 use crate::error::GitError;
+use crate::push::{Lease, PushCommand, Target, push_failure};
 use crate::redact::redact_credentials;
 use crate::repo::{Repo, pinned_env};
 use crate::run::{Call, GitConfig, Kind, Output};
-use crate::sync::push_failure;
 
 pub use pages::github_pages_url;
 pub(crate) use validate::remote_url;
@@ -87,6 +94,9 @@ pub struct PublishPlan {
     pub message: String,
     tree: String,
     url: String,
+    /// The address `git send-pack` pushes to, resolved when the plan was
+    /// made; `None` when the push runs `git push`, which resolves `url` itself.
+    address: Option<String>,
     clone: PathBuf,
 }
 
@@ -133,6 +143,55 @@ impl Publisher {
         Self { config }
     }
 
+    /// Whether a publish to `request`'s remote could be pushed at all, to ask
+    /// before anything is built, fetched or created. With `git push` the
+    /// answer is always yes. With `git send-pack` a remote it cannot reach
+    /// (HTTPS, FTP, a remote helper) is
+    /// [`GitError::PushTransportUnsupported`]; the user's `insteadOf` and
+    /// `pushInsteadOf` rules count, so an address rewritten to SSH is
+    /// reachable.
+    ///
+    /// Nothing leaves the machine. In `send-pack` mode the private clone is
+    /// created when it does not exist yet, because git resolves the rewrites
+    /// for a repository: [`Publisher::plan`] uses that same clone.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::CredentialsInUrl`] and [`GitError::InvalidPublishTarget`]
+    /// for a target that cannot be used, and
+    /// [`GitError::PushTransportUnsupported`] as described above.
+    pub fn check_target(
+        &self,
+        request: &PublishRequest<'_>,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        validate::remote_url(request.url)?;
+        if self.config.push() == PushCommand::Push {
+            return Ok(());
+        }
+        validate::branch(request.branch)?;
+        let repo = self.clone_repo(request, cancel)?;
+        let address = repo.push_address(Target::Url(request.url), cancel)?;
+        PushCommand::SendPack.check(&address)
+    }
+
+    /// The address the plan's push goes to, by push command: nothing to
+    /// resolve for `git push`; for `git send-pack` the address git would push
+    /// to, which it must be able to reach.
+    fn push_address(
+        &self,
+        repo: &Repo,
+        url: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        if self.config.push() == PushCommand::Push {
+            return Ok(None);
+        }
+        let address = repo.push_address(Target::Url(url), cancel)?;
+        PushCommand::SendPack.check(&address)?;
+        Ok(Some(address))
+    }
+
     /// Fetches the target branch into the private clone, stages the site on
     /// top of it and reports the difference. Contacts the remote (a fetch);
     /// writes nothing to it. `auth` answers an HTTPS target's prompts; other
@@ -143,6 +202,8 @@ impl Publisher {
     /// [`GitError::CredentialsInUrl`] and [`GitError::InvalidPublishTarget`]
     /// for a target that cannot be used, [`GitError::UnsafePublishPath`] for a
     /// site or branch that would write outside the clone,
+    /// [`GitError::PushTransportUnsupported`] with `git send-pack` for a
+    /// remote it cannot reach (nothing is fetched then),
     /// [`GitError::AuthenticationNeeded`] (run git in a terminal to sign in),
     /// [`GitError::Busy`], and any other [`GitError`] from running git.
     pub fn plan(
@@ -156,6 +217,7 @@ impl Publisher {
         let subdir = request.subdir.map(validate::subdir).transpose()?;
         let files = tree::site_files(request.site)?;
         let repo = self.clone_repo(request, cancel)?;
+        let address = self.push_address(&repo, request.url, cancel)?;
         let _writer = repo.begin_write()?;
         let base = self.fetch(&repo, request, cancel, auth)?;
         self.reset(&repo, base.as_deref(), cancel)?;
@@ -204,20 +266,25 @@ impl Publisher {
             message,
             tree: tree_id,
             url: request.url.to_owned(),
+            address,
             clone: repo.root,
         })
     }
 
-    /// Commits the planned tree once and pushes it. The push is plain
-    /// (fast-forward only) unless the plan replaces history, which is a force
-    /// push that still fails when the remote moved after the plan. A failure
-    /// leaves the local clone as it is. `auth` answers an HTTPS target's
-    /// prompts; other targets ignore it.
+    /// Commits the planned tree once and pushes it, with the configured
+    /// command: `git push`, or `git send-pack` to the address the plan
+    /// resolved. The push is plain (fast-forward only) unless the plan
+    /// replaces history, which is a force push that still fails when the
+    /// remote moved after the plan. A failure leaves the local clone as it
+    /// is. `auth` answers an HTTPS target's prompts, which only `git push`
+    /// can have; other targets and `git send-pack` ignore it.
     ///
     /// # Errors
     ///
     /// [`GitError::StalePlan`] when the clone no longer holds the planned tree,
     /// [`GitError::PushRejected`] when the remote moved on (plan again),
+    /// [`GitError::PushTransportUnsupported`] when the publisher pushes with
+    /// `git send-pack` and cannot reach the plan's remote,
     /// [`GitError::AuthenticationNeeded`], [`GitError::Busy`], and any other
     /// [`GitError`] from running git.
     pub fn push(
@@ -256,19 +323,42 @@ impl Publisher {
             .text()
             .trim()
             .to_owned();
-        let mut push = repo.call(Kind::Network, ["push", "--quiet", "--no-verify"]);
-        if let (Some(base), true) = (&plan.base, plan.replaces_history) {
-            push.args
-                .push(format!("--force-with-lease=refs/heads/{}:{base}", plan.branch).into());
-        }
-        push.args.push("--".into());
-        push.args.push(plan.url.as_str().into());
-        push.args
-            .push(format!("{id}:refs/heads/{}", plan.branch).into());
-        let push = repo.apply_direct_auth(push, &plan.url, Direction::Push, auth, cancel)?;
-        let output = self.config.run(&push, cancel)?;
-        if !output.success() {
-            return Err(push_failure(&output));
+        let refspec = format!("{id}:refs/heads/{}", plan.branch);
+        match self.config.push() {
+            PushCommand::Push => {
+                let mut push = repo.call(Kind::Network, ["push", "--quiet", "--no-verify"]);
+                if let (Some(base), true) = (&plan.base, plan.replaces_history) {
+                    push.args.push(
+                        format!("--force-with-lease=refs/heads/{}:{base}", plan.branch).into(),
+                    );
+                }
+                push.args.push("--".into());
+                push.args.push(plan.url.as_str().into());
+                push.args.push(refspec.into());
+                let push =
+                    repo.apply_direct_auth(push, &plan.url, Direction::Push, auth, cancel)?;
+                let output = self.config.run(&push, cancel)?;
+                if !output.success() {
+                    return Err(push_failure("push", &output));
+                }
+            }
+            PushCommand::SendPack => {
+                // A plan made for `git push` names no address: it is
+                // resolved here, as that push would resolve it.
+                let address = match &plan.address {
+                    Some(address) => address.clone(),
+                    None => repo.push_address(Target::Url(&plan.url), cancel)?,
+                };
+                PushCommand::SendPack.check(&address)?;
+                let lease = match (&plan.base, plan.replaces_history) {
+                    (Some(base), true) => Some(Lease {
+                        branch: &plan.branch,
+                        base,
+                    }),
+                    _ => None,
+                };
+                repo.send_pack(&address, &refspec, lease, None, auth, cancel)?;
+            }
         }
         Ok(PublishOutcome::Published(Published {
             commit: id,

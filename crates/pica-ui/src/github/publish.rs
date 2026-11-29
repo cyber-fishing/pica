@@ -2,6 +2,11 @@
 //! `gh-pages` branch of the docs repository, and pushing exactly what was
 //! staged. The docs-site flow runs git through [`SitePublisher`], so its steps
 //! are tested with a fake that never touches git or the network.
+//!
+//! The publisher runs git as its `GitConfig` says, push command included
+//! (#222): with `git send-pack`, a repository the command cannot reach is
+//! refused by [`SitePublisher::check_target`] before anything is built or
+//! created, and `plan` stages only where the push can go.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -40,6 +45,19 @@ pub struct PlanSummary {
 /// site on it, and writes nothing to the remote. `push` sends exactly the plan
 /// staged last.
 pub trait SitePublisher: Send + Sync + 'static {
+    /// Says whether the site can be published to `target` at all, to ask
+    /// before anything is built, fetched or created. With `git push` it is
+    /// always possible; with `git send-pack` a repository the command cannot
+    /// reach (HTTPS, unless the user's git config rewrites it to SSH) is
+    /// [`GitError::PushTransportUnsupported`]. Nothing leaves the machine.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::CredentialsInUrl`] and [`GitError::InvalidPublishTarget`]
+    /// for a target that cannot be used, and
+    /// [`GitError::PushTransportUnsupported`] as described above.
+    fn check_target(&self, target: &PublishTarget, cancel: &CancelToken) -> Result<(), GitError>;
+
     /// Stages the site described by `target` and reports what would change.
     ///
     /// # Errors
@@ -80,21 +98,31 @@ impl GitSitePublisher {
     }
 }
 
+/// The docs-site publish to `target`, in the terms of `pica_git::Publisher`:
+/// into a folder of the branch, and never replacing its history.
+fn request(target: &PublishTarget) -> PublishRequest<'_> {
+    PublishRequest {
+        site: &target.site,
+        cache: &target.cache,
+        url: &target.url,
+        branch: &target.branch,
+        subdir: Some(&target.folder),
+        replace_history: false,
+    }
+}
+
 impl SitePublisher for GitSitePublisher {
+    fn check_target(&self, target: &PublishTarget, cancel: &CancelToken) -> Result<(), GitError> {
+        self.publisher.check_target(&request(target), cancel)
+    }
+
     fn plan(
         &self,
         target: &PublishTarget,
         auth: Option<&HttpsAuth>,
         cancel: &CancelToken,
     ) -> Result<PlanSummary, GitError> {
-        let request = PublishRequest {
-            site: &target.site,
-            cache: &target.cache,
-            url: &target.url,
-            branch: &target.branch,
-            subdir: Some(&target.folder),
-            replace_history: false,
-        };
+        let request = request(target);
         let plan = self.publisher.plan(&request, cancel, auth)?;
         let summary = PlanSummary {
             added: plan.added.len(),

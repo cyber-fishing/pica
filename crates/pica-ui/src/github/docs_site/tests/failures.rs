@@ -188,3 +188,36 @@ fn the_publish_asks_for_credentials_only_when_signed_in() {
     flow.push().expect("pushed");
     assert_eq!(*lock_or_recover(&publisher.pushed_with_auth), [false]);
 }
+
+#[test]
+fn an_unreachable_push_transport_stops_at_lookup_before_building_or_creating() {
+    let log: Log = Arc::default();
+    let repositories = FakeRepositories::with(absent(), &log);
+    let builder = FakeBuilder {
+        log: Some(Arc::clone(&log)),
+        ..FakeBuilder::default()
+    };
+    let publisher = FakePublisher {
+        log: Some(Arc::clone(&log)),
+        fail_check_target: Some("https".to_owned()),
+        ..FakePublisher::default()
+    };
+    let (mut flow, builder, publisher) = publish(repositories, builder, publisher);
+    let error = flow
+        .lookup()
+        .expect_err("send-pack cannot reach https://github.com");
+    assert!(matches!(
+        error,
+        DocsError::Git(pica_git::GitError::PushTransportUnsupported { ref scheme }) if scheme == "https"
+    ));
+    assert_eq!(entries(&log), ["lookup"]);
+    assert!(
+        lock_or_recover(&builder.base_urls).is_empty(),
+        "nothing was built"
+    );
+    assert_eq!(lock_or_recover(&publisher.checked_targets).len(), 1);
+    assert!(
+        matches!(flow.build(), Err(DocsError::OutOfOrder)),
+        "stage did not advance past Started"
+    );
+}

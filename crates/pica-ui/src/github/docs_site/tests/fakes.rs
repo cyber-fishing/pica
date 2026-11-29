@@ -156,13 +156,28 @@ impl SiteBuilder for FakeBuilder {
 #[derive(Default)]
 pub(super) struct FakePublisher {
     pub(super) log: Option<Log>,
+    pub(super) fail_check_target: Option<String>,
     pub(super) fail_plan: bool,
+    pub(super) checked_targets: Mutex<Vec<PublishTarget>>,
     pub(super) targets: Mutex<Vec<PublishTarget>>,
     pub(super) pushed_with_auth: Mutex<Vec<bool>>,
     pub(super) planned: AtomicBool,
 }
 
 impl SitePublisher for FakePublisher {
+    fn check_target(&self, target: &PublishTarget, cancel: &CancelToken) -> Result<(), GitError> {
+        if cancel.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        lock_or_recover(&self.checked_targets).push(target.clone());
+        if let Some(scheme) = &self.fail_check_target {
+            return Err(GitError::PushTransportUnsupported {
+                scheme: scheme.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn plan(
         &self,
         target: &PublishTarget,

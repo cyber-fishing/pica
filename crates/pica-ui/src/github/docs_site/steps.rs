@@ -52,20 +52,42 @@ impl DocsSitePublish {
         self.canceller.clone()
     }
 
-    /// Step 1: looks up `<login>/docs`. Reads only; nothing is created.
+    /// Step 1: looks up `<login>/docs` and asks whether its push is possible
+    /// at all. Reads only; nothing is created.
     ///
     /// # Errors
     ///
-    /// [`DocsError::Cancelled`], [`DocsError::OutOfOrder`] and
-    /// [`DocsError::Account`].
+    /// [`DocsError::Cancelled`], [`DocsError::OutOfOrder`], [`DocsError::Account`]
+    /// and [`DocsError::Git`] when no push of this publish can reach the
+    /// repository (see [`DocsSitePublish::check_target`]).
     pub fn lookup(&mut self) -> Result<DocsRepository, DocsError> {
         if !matches!(self.stage, Stage::Started) {
             return Err(DocsError::OutOfOrder);
         }
         self.check_cancelled()?;
         let docs = self.services.repositories.find_docs_repository()?;
+        self.check_target(&docs)?;
         self.stage = Stage::Looked(docs.clone());
         Ok(docs)
+    }
+
+    /// Says whether the push of this publish can reach the docs repository at
+    /// all, while nothing is built and no repository is created: with
+    /// `git send-pack` (#222) a repository at an HTTPS address that the user's
+    /// git config does not rewrite to SSH is refused here, with the reason,
+    /// instead of after a missing repository was created for it.
+    fn check_target(&self, docs: &DocsRepository) -> Result<(), DocsError> {
+        let target = PublishTarget {
+            site: self.work.path().join(SITE_FOLDER),
+            cache: self.cache.clone(),
+            url: docs.clone_url(),
+            branch: PAGES_BRANCH.to_owned(),
+            folder: self.folder.clone(),
+        };
+        self.services
+            .publisher
+            .check_target(&target, &self.canceller.git)?;
+        Ok(())
     }
 
     /// Step 2: builds the site into the private folder, at the address it will

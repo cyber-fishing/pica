@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::lock::lock_or_recover;
+use crate::push::PushCommand;
 use crate::redact::redact_credentials;
 use crate::run::{Call, GitConfig, Kind};
 use crate::status::{InProgress, Porcelain, Remote, RepoStatus, parse_porcelain};
@@ -121,6 +122,14 @@ impl Repo {
     #[must_use]
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// The same repository, with every push made by `push`
+    /// ([`GitConfig::with_push`]).
+    #[must_use]
+    pub fn with_push(mut self, push: PushCommand) -> Self {
+        self.config = self.config.with_push(push);
+        self
     }
 
     pub(crate) fn call<I, S>(&self, kind: Kind, args: I) -> Call<'_>

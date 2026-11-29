@@ -62,6 +62,17 @@ pub enum GitError {
         /// The remote's own words, credentials removed.
         detail: String,
     },
+    /// The push command cannot reach the remote: `git send-pack` has no
+    /// transport for HTTP(S), FTP or a remote helper. Nothing was run, and
+    /// Pica does not fall back to `git push`. The address is not part of the
+    /// error, only what kind of remote it is.
+    #[error(
+        "`git send-pack` cannot reach a {scheme} remote; use an SSH address, or set the push command back to `git push` in Pica's settings"
+    )]
+    PushTransportUnsupported {
+        /// The remote's scheme, such as `https`, or the remote helper's name.
+        scheme: String,
+    },
     /// A push plan no longer matches the repository.
     #[error("the repository changed since the push was planned")]
     StalePlan,

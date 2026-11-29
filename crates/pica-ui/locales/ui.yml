@@ -1046,6 +1046,12 @@ settings:
   section_files_description:
     en: "Auto save and the folder for pasted and imported media."
     zh-CN: "自动保存，以及粘贴、导入媒体资源的存放位置。"
+  section_git:
+    en: "Git"
+    zh-CN: "Git"
+  section_git_description:
+    en: "How Pica pushes to Git remotes."
+    zh-CN: "Pica 向 Git 远端推送的方式。"
   section_agent:
     en: "Agent"
     zh-CN: "Agent"
@@ -1127,6 +1133,18 @@ settings:
   auto_save_custom_seconds:
     en: "Custom %{seconds} s"
     zh-CN: "自定义 %{seconds} 秒"
+  push_command:
+    en: "Push command"
+    zh-CN: "推送命令"
+  push_command_description:
+    en: "Command used for every push Pica makes: the Git panel, GitHub docs site and pica publish-site. Use git send-pack where security software blocks git push; it pushes SSH, git:// and local remotes with git send-pack and HTTP(S) remotes with git remote-https."
+    zh-CN: "Pica 所有推送使用的命令，覆盖 Git 面板、GitHub 文档站与 pica publish-site。若安全软件会拦截 git push，可改用 git send-pack；SSH、git:// 与本地远端走 git send-pack，HTTP(S) 远端走 git remote-https，全程不调用 git push。"
+  push_command_push:
+    en: "git push"
+    zh-CN: "git push"
+  push_command_send_pack:
+    en: "git send-pack"
+    zh-CN: "git send-pack"
   state_general:
     en: "Available now: interface language."
     zh-CN: "当前可设置：界面语言。"
@@ -1142,6 +1160,9 @@ settings:
   state_files:
     en: "Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."
     zh-CN: "当前可设置：自动保存和媒体资源目录。尚不可设置：文件忽略规则。"
+  state_git:
+    en: "Available now: push command."
+    zh-CN: "当前可设置：推送命令。"
   state_agent:
     en: "Preferences not implemented yet. Agent review itself works."
     zh-CN: "偏好设置尚未实装。Agent 审阅功能本身可以正常使用。"
@@ -1160,6 +1181,9 @@ settings:
   scope_files:
     en: "Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."
     zh-CN: "点击保存后生效。媒体资源目录相对于工作区根目录，只影响之后添加的媒体文件。"
+  scope_git:
+    en: "Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."
+    zh-CN: "点击保存后生效，无需重启；对 Git 面板、GitHub 文档站与 pica publish-site 的所有推送统一生效。"
   planned_title:
     en: "Preferences planned, not available yet"
     zh-CN: "计划中的偏好设置，尚不可用"
@@ -2016,6 +2040,9 @@ git:
   err_rejected:
     en: "The remote rejected the push because it has newer commits. Pull first."
     zh-CN: "远端有更新的提交，推送被拒绝。请先拉取。"
+  err_push_transport:
+    en: "`git send-pack` cannot reach a %{scheme} remote. Use an SSH or HTTPS address, or set the push command back to `git push` in Settings › Git."
+    zh-CN: "git send-pack 模式无法访问 %{scheme} 远端。请改用 SSH / HTTPS 地址，或在“设置 › Git”里把推送命令切回 git push。"
   err_stale:
     en: "The repository changed since the push was planned. Try again."
     zh-CN: "自计划推送以来仓库已变化，请重试。"
@@ -2050,6 +2077,9 @@ git:
   no_remote_offer:
     en: "This repository has no GitHub remote yet."
     zh-CN: "此仓库还没有 GitHub 远端。"
+  init_repository:
+    en: "Initialize Git repository"
+    zh-CN: "初始化 Git 仓库"
 
 # Static site export (#140): the Files context menu entry and its results.
 site_export:

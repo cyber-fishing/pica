@@ -8,8 +8,8 @@
 use std::io::{BufRead, Write};
 
 use pica_git::{
-    CancelToken, GitConfig, PublishOutcome, PublishPlan, PublishRequest, Publisher, Repo,
-    github_pages_url,
+    CancelToken, GitConfig, PublishOutcome, PublishPlan, PublishRequest, Publisher, PushCommand,
+    Repo, github_pages_url,
 };
 
 use super::Outcome;
@@ -33,27 +33,40 @@ pub fn run(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    let config = GitConfig::system();
+    let config = GitConfig::system().with_push(saved_push_command());
     let cancel = CancelToken::new();
     let remote = match &args.remote {
         Some(remote) => remote.clone(),
         None => workspace_remote(&config, args, &cancel)?,
     };
-    let mut build_args = args.build.clone();
-    if build_args.base_url.is_none() {
-        build_args.base_url = github_pages_url(&remote);
-    }
-    let scratch = tempfile::tempdir()
-        .map_err(|source| CliError::io("cannot create a scratch folder", source))?;
-    let job = site_job(&build_args, scratch.path().join("site"))?;
-    let report = build(&job)?;
-    print_issues(out, &report.issues)?;
-
     let cache = args
         .cache_dir
         .clone()
         .unwrap_or_else(|| pica_settings::user_data_dir().join("publish"));
     let publisher = Publisher::new(config);
+    let scratch = tempfile::tempdir()
+        .map_err(|source| CliError::io("cannot create a scratch folder", source))?;
+    let site_dir = scratch.path().join("site");
+    publisher.check_target(
+        &PublishRequest {
+            site: &site_dir,
+            cache: &cache,
+            url: &remote,
+            branch: &args.branch,
+            subdir: args.subdir.as_deref(),
+            replace_history: args.replace_history,
+        },
+        &cancel,
+    )?;
+
+    let mut build_args = args.build.clone();
+    if build_args.base_url.is_none() {
+        build_args.base_url = github_pages_url(&remote);
+    }
+    let job = site_job(&build_args, site_dir)?;
+    let report = build(&job)?;
+    print_issues(out, &report.issues)?;
+
     let plan = publisher.plan(
         &PublishRequest {
             site: &report.output,
@@ -97,6 +110,19 @@ pub fn run(
         }
     }
     Ok(Outcome::Success)
+}
+
+/// Reads the saved push command from user settings (#222), falling back to
+/// `git push` when the file is absent or unreadable.
+fn saved_push_command() -> PushCommand {
+    match pica_settings::SettingsStore::user()
+        .settings()
+        .git
+        .push_command
+    {
+        pica_settings::PushCommand::Push => PushCommand::Push,
+        pica_settings::PushCommand::SendPack => PushCommand::SendPack,
+    }
 }
 
 /// `origin` of the repository around the workspace.
