@@ -8,11 +8,12 @@
 //! refused by [`SitePublisher::check_target`] before anything is built or
 //! created, and `plan` stages only where the push can go.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use pica_git::{
-    CancelToken, GitConfig, GitError, HttpsAuth, PublishPlan, PublishRequest, Publisher,
+    CancelToken, GitConfig, GitError, HttpsAuth, PlannedSite, PublishPlan, PublishRequest,
+    Publisher,
 };
 
 /// Where one site publish goes.
@@ -71,6 +72,25 @@ pub trait SitePublisher: Send + Sync + 'static {
         cancel: &CancelToken,
     ) -> Result<PlanSummary, GitError>;
 
+    /// The Pica sites on the branch of the plan staged last, this folder's
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::StalePlan`] when nothing was planned, and the errors of
+    /// [`Publisher::sites_in_plan`].
+    fn sites(&self) -> Result<Vec<PlannedSite>, GitError>;
+
+    /// Adds the files of `dir` at the branch root of the plan staged last and
+    /// reports the change of the whole plan, root files included.
+    ///
+    /// # Errors
+    ///
+    /// [`GitError::StalePlan`] when nothing was planned,
+    /// [`GitError::RootFileNotOwned`] (the plan is left as it was) and the
+    /// errors of [`Publisher::add_root_files`].
+    fn add_root_files(&self, dir: &Path, cancel: &CancelToken) -> Result<PlanSummary, GitError>;
+
     /// Pushes the plan staged last, as one commit that is never forced.
     ///
     /// # Errors
@@ -111,6 +131,15 @@ fn request(target: &PublishTarget) -> PublishRequest<'_> {
     }
 }
 
+/// What `plan` changes.
+fn summary_of(plan: &PublishPlan) -> PlanSummary {
+    PlanSummary {
+        added: plan.added.len(),
+        modified: plan.modified.len(),
+        removed: plan.removed.len(),
+    }
+}
+
 impl SitePublisher for GitSitePublisher {
     fn check_target(&self, target: &PublishTarget, cancel: &CancelToken) -> Result<(), GitError> {
         self.publisher.check_target(&request(target), cancel)
@@ -124,13 +153,22 @@ impl SitePublisher for GitSitePublisher {
     ) -> Result<PlanSummary, GitError> {
         let request = request(target);
         let plan = self.publisher.plan(&request, cancel, auth)?;
-        let summary = PlanSummary {
-            added: plan.added.len(),
-            modified: plan.modified.len(),
-            removed: plan.removed.len(),
-        };
+        let summary = summary_of(&plan);
         *super::lock_or_recover(&self.staged) = Some(plan);
         Ok(summary)
+    }
+
+    fn sites(&self) -> Result<Vec<PlannedSite>, GitError> {
+        let staged = super::lock_or_recover(&self.staged);
+        let plan = staged.as_ref().ok_or(GitError::StalePlan)?;
+        self.publisher.sites_in_plan(plan)
+    }
+
+    fn add_root_files(&self, dir: &Path, cancel: &CancelToken) -> Result<PlanSummary, GitError> {
+        let mut staged = super::lock_or_recover(&self.staged);
+        let plan = staged.as_mut().ok_or(GitError::StalePlan)?;
+        self.publisher.add_root_files(plan, dir, cancel)?;
+        Ok(summary_of(plan))
     }
 
     fn push(&self, auth: Option<&HttpsAuth>, cancel: &CancelToken) -> Result<(), GitError> {

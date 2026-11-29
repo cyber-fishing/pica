@@ -39,6 +39,6 @@ pub use runtime::{
     ExportRuntime, PANDOC_VERSION, ReadyRuntime, RuntimeStatus, TYPST_VERSION, ToolInfo,
 };
 pub use site::{
-    PlannedPage, SiteFile, SiteIssue, SiteIssueKind, SiteJob, SitePage, SitePlan, SitePreview,
-    SiteProgress, SiteReport, collect_listed_files, collect_pages,
+    DocsIndexJob, DocsSite, PlannedPage, SITE_SUMMARY, SiteFile, SiteIssue, SiteIssueKind, SiteJob,
+    SitePage, SitePlan, SitePreview, SiteProgress, SiteReport, collect_listed_files, collect_pages,
 };

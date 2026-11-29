@@ -1,0 +1,352 @@
+/* Pica static site. Layout, cards and typography for exported sites; colours
+   follow the reader's light or dark setting. The folder cards follow
+   quiet-md's (MIT, (c) 2026 s1dashu). No scripts, no web fonts. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f3;
+  --sidebar: #f1f0ec;
+  --ink: #22201c;
+  --muted: #706b63;
+  --faint: #a29d94;
+  --line: rgba(20, 18, 14, 0.09);
+  --hover: rgba(20, 18, 14, 0.05);
+  --active: rgba(20, 18, 14, 0.085);
+  --accent: #2f6fd0;
+  --paper: #ffffff;
+  --code: #efeee9;
+  --back-top: #dfddd8;
+  --back-bottom: #e8e6e1;
+  --glass: 250, 249, 246;
+  --glass-edge: rgba(255, 255, 255, 0.85);
+  --shadow: rgba(20, 18, 14, 0.07);
+  --radius: 18px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #181716;
+    --sidebar: #1e1d1b;
+    --ink: #ecebe6;
+    --muted: #a5a097;
+    --faint: #6f6b64;
+    --line: rgba(255, 255, 255, 0.09);
+    --hover: rgba(255, 255, 255, 0.05);
+    --active: rgba(255, 255, 255, 0.09);
+    --accent: #79a8f3;
+    --paper: #2a2926;
+    --code: #252421;
+    --back-top: #31302d;
+    --back-bottom: #282725;
+    --glass: 37, 36, 34;
+    --glass-edge: rgba(255, 255, 255, 0.10);
+    --shadow: rgba(0, 0, 0, 0.32);
+  }
+}
+
+html { background: var(--bg); color: var(--ink); }
+body {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.68 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  hyphens: manual;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); }
+
+/* ---------- frame ---------- */
+
+.pica-shell {
+  display: grid;
+  grid-template-columns: 284px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.pica-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 18px 12px 28px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+}
+.pica-brand { margin: 0 0 10px; }
+.pica-brand-link {
+  display: block;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--active);
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 15px;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pica-tree ul { list-style: none; margin: 0; padding: 0; }
+.pica-tree ul ul { padding-left: 16px; display: none; }
+.pica-tree li:has(> a.is-open) > ul { display: block; }
+.pica-tree li { margin: 1px 0; }
+.pica-tree a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.35;
+  text-decoration: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pica-tree a::before {
+  content: "";
+  flex: none;
+  width: 17px;
+  height: 17px;
+  background: currentColor;
+  opacity: 0.72;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.pica-tree-folder {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6l2 2.2h7.4A2.5 2.5 0 0 1 21 9.7v7.8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z'/%3E%3C/svg%3E");
+}
+.pica-tree-page {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M6.5 3h7.2L19 8.3V19a2 2 0 0 1-2 2H6.5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z'/%3E%3Cpath d='M13.5 3v5.5H19M8 13h8M8 16.5h5.5'/%3E%3C/svg%3E");
+}
+.pica-tree a:hover { background: var(--hover); }
+.pica-tree a.is-current { background: var(--active); font-weight: 600; }
+.pica-tree a:focus-visible, .pica-brand-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.pica-main {
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 26px clamp(20px, 4.5vw, 64px) 72px;
+}
+.pica-crumbs { margin: 0 0 22px; font-size: 14px; color: var(--muted); }
+.pica-crumbs a { color: var(--muted); text-decoration: none; }
+.pica-crumbs a:hover { color: var(--ink); }
+.pica-crumb-sep { margin: 0 7px; color: var(--faint); }
+.pica-crumb-current { color: var(--ink); }
+
+/* ---------- article ---------- */
+
+.pica-article { max-width: 760px; }
+.pica-article > h1:first-child, .pica-article .title { margin-top: 0; }
+.pica-article h1 { font-size: 2.05em; line-height: 1.2; letter-spacing: -0.012em; margin: 0.2em 0 0.7em; }
+.pica-article h2 { font-size: 1.5em; line-height: 1.3; margin: 1.8em 0 0.6em; padding-bottom: 0.25em; border-bottom: 1px solid var(--line); }
+.pica-article h3 { font-size: 1.22em; margin: 1.5em 0 0.5em; }
+.pica-article p, .pica-article ul, .pica-article ol { margin: 0.75em 0; }
+.pica-article img { max-width: 100%; height: auto; border-radius: 10px; }
+.pica-article code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; background: var(--code); padding: 0.12em 0.36em; border-radius: 5px; }
+.pica-article pre { background: var(--code); padding: 14px 16px; border-radius: 12px; overflow: auto; line-height: 1.5; }
+.pica-article pre code { background: none; padding: 0; font-size: 0.88em; }
+.pica-article blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 3px solid var(--line); color: var(--muted); }
+.pica-article table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; font-size: 0.95em; }
+.pica-article th, .pica-article td { border: 1px solid var(--line); padding: 7px 11px; text-align: left; }
+.pica-article th { background: var(--code); }
+.pica-article hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; }
+.pica-article .footnotes { margin-top: 2.5em; font-size: 0.9em; color: var(--muted); }
+.pica-article .footnotes hr { margin: 0 0 1em; }
+.pica-article .footnote-ref { text-decoration: none; }
+.pica-article .footnote-back { text-decoration: none; }
+
+.pica-pager { display: flex; gap: 16px; justify-content: space-between; max-width: 760px; margin-top: 56px; }
+.pica-pager-prev, .pica-pager-next { flex: 1; min-width: 0; }
+.pica-pager-next { text-align: right; }
+.pica-pager-link {
+  display: block;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.pica-pager-link:hover { background: var(--hover); }
+.pica-pager-caption { display: block; font-size: 13px; color: var(--muted); }
+.pica-pager-title { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- folder pages ---------- */
+
+.pica-folder-head { margin: 0 0 28px; }
+.pica-folder-head h1 { margin: 0; font-size: 1.9em; letter-spacing: -0.012em; }
+.pica-folder-meta { margin: 4px 0 0; color: var(--muted); font-size: 14.5px; }
+.pica-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 30px 28px;
+}
+
+.pica-card { position: relative; aspect-ratio: 236 / 270; }
+.pica-card-hit { position: static; }
+.pica-card-link {
+  position: static;
+  color: transparent;
+  font-size: 0;
+  text-decoration: none;
+}
+.pica-card-link::after { content: ""; position: absolute; inset: 0; z-index: 20; border-radius: var(--radius); }
+.pica-card-link:focus-visible { outline: none; }
+.pica-card-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* the folder: back plate with a tab, papers, frosted front */
+.pica-folder-back {
+  position: absolute;
+  inset: 6% 0 0 0;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--back-top), var(--back-bottom));
+}
+.pica-folder-back::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: calc(100% - 1px);
+  width: 40%;
+  height: 7.2%;
+  border-radius: 14px 22px 0 0;
+  background: var(--back-top);
+}
+.pica-papers { position: absolute; left: 8%; right: 8%; top: 12%; height: 60%; }
+.pica-papers .pica-paper {
+  position: absolute;
+  inset: 0;
+  transition: transform 260ms cubic-bezier(.2, .8, .2, 1);
+}
+.pica-papers .pica-paper-1 { z-index: 3; inset: 9% 6% 0 6%; }
+.pica-papers .pica-paper-2 { z-index: 2; inset: 3% 12% 4% 1%; transform: rotate(-4.2deg); }
+.pica-papers .pica-paper-3 { z-index: 1; inset: 0 1% 6% 13%; transform: rotate(3.6deg); }
+.pica-papers .pica-paper-2 > *, .pica-papers .pica-paper-3 > * { visibility: hidden; }
+.pica-papers .pica-paper-2, .pica-papers .pica-paper-3 {
+  background:
+    repeating-linear-gradient(180deg, transparent 0 17px, var(--line) 17px 18px) 14px 38px / calc(100% - 28px) 60% no-repeat,
+    linear-gradient(var(--line), var(--line)) 14px 16px / 46% 6px no-repeat,
+    var(--paper);
+}
+.pica-card-folder:hover .pica-paper-1 { transform: translateY(-10%); }
+.pica-card-folder:hover .pica-paper-2 { transform: translateY(-7%) rotate(-5.4deg); }
+.pica-card-folder:hover .pica-paper-3 { transform: translateY(-5%) rotate(4.8deg); }
+
+.pica-folder-front {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 47%;
+  z-index: 5;
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(var(--glass), 0.78) 0%, rgba(var(--glass), 0.97) 44%);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  box-shadow: 0 10px 26px -6px var(--shadow), inset 0 1px 0 var(--glass-edge);
+  transition: transform 260ms cubic-bezier(.2, .8, .2, 1);
+}
+.pica-folder-front::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: calc(100% - 1px);
+  width: 44%;
+  height: 7%;
+  border-radius: 16px 26px 0 0;
+  background: rgba(var(--glass), 0.8);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+}
+.pica-card-folder:hover .pica-folder-front { transform: translateY(2%); }
+.pica-folder-front .pica-card-label { position: absolute; left: 18px; right: 16px; bottom: 15px; }
+
+/* a paper */
+.pica-paper {
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 3px 10px var(--shadow), 0 0 0 1px var(--line);
+}
+.pica-paper-title {
+  font-weight: 650;
+  font-size: 14.5px;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.pica-paper-excerpt {
+  margin-top: 7px;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.pica-paper-figure { margin-top: 8px; line-height: 0; }
+.pica-paper-image { width: 100%; height: 92px; object-fit: cover; border-radius: 6px; }
+
+/* a note card: one larger paper, the title below */
+.pica-card-note { display: flex; flex-direction: column; }
+.pica-note-sheet { position: relative; flex: 1; min-height: 0; padding: 4% 6% 0; }
+.pica-note-sheet .pica-paper { height: 100%; transition: transform 220ms ease; }
+.pica-card-note:hover .pica-paper { transform: translateY(-3%); }
+.pica-card-note .pica-paper-title { font-size: 16px; }
+.pica-card-note .pica-paper-excerpt { font-size: 10.5px; -webkit-line-clamp: 6; }
+.pica-card-note .pica-paper-image { height: 110px; }
+.pica-card-note .pica-card-label { padding: 12px 6px 0; }
+
+.pica-card-name { display: block; font-weight: 650; font-size: 16.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pica-card-count { color: var(--muted); font-size: 13.5px; margin-top: 2px; }
+
+/* ---------- docs overview ---------- */
+
+.pica-docs-home { max-width: 1240px; margin: 0 auto; padding: 56px clamp(20px, 5vw, 72px) 80px; }
+.pica-docs-head { margin: 0 0 36px; }
+.pica-docs-head h1 { margin: 0; font-size: 2.2em; letter-spacing: -0.015em; }
+
+/* ---------- not found ---------- */
+
+.pica-missing { max-width: 560px; margin: 18vh auto 0; padding: 0 24px; text-align: center; }
+.pica-missing h1 { font-size: 2em; margin: 0 0 12px; }
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 860px) {
+  .pica-shell { grid-template-columns: 1fr; }
+  .pica-sidebar {
+    position: static;
+    height: auto;
+    max-height: 34vh;
+    padding: 12px 10px 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .pica-tree a { padding: 5px 10px; font-size: 14px; }
+  .pica-main { padding: 18px 16px 56px; }
+  .pica-folder-head h1, .pica-article h1 { font-size: 1.6em; }
+  .pica-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 20px 14px; }
+  .pica-paper { padding: 10px 11px; }
+  .pica-paper-title, .pica-card-note .pica-paper-title { font-size: 12.5px; }
+  .pica-paper-excerpt { display: none; }
+  .pica-card-note .pica-paper-excerpt { display: -webkit-box; font-size: 9.5px; -webkit-line-clamp: 3; }
+  .pica-paper-image, .pica-card-note .pica-paper-image { height: 64px; }
+  .pica-folder-front .pica-card-label { left: 12px; right: 10px; bottom: 10px; }
+  .pica-card-name { font-size: 14.5px; }
+  .pica-card-count { font-size: 12px; }
+  .pica-docs-home { padding: 32px 16px 56px; }
+}
+
+@media print {
+  .pica-sidebar, .pica-pager, .pica-crumbs { display: none; }
+  .pica-shell { display: block; }
+}

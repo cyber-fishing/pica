@@ -11,7 +11,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Window};
-use pica_export::{ExportEnvironment, ExportError, SiteReport};
+use pica_export::{
+    DocsIndexJob, DocsSite, ExportEnvironment, ExportError, ExportTheme, SiteReport, require_ready,
+};
 use pica_git::GitConfig;
 
 use super::{BuiltSite, DocsError, DocsServices, DocsSitePublish, Preview, SiteBuilder};
@@ -31,6 +33,9 @@ pub(crate) struct SiteSource {
     /// The export runtime the site is built with.
     pub(crate) environment: Arc<dyn ExportEnvironment>,
 }
+
+/// The longest the overview page may take before its converter is killed.
+const INDEX_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Builds the workspace's site with the static site exporter, at the address
 /// the publish gives it.
@@ -65,6 +70,26 @@ impl SiteBuilder for WorkspaceSiteBuilder {
             assets,
             issues,
         })
+    }
+
+    fn build_index(
+        &self,
+        output: &Path,
+        title: &str,
+        sites: Vec<DocsSite>,
+        cancel: &pica_export::CancelToken,
+    ) -> Result<Vec<String>, ExportError> {
+        let environment = &self.source.environment;
+        let status = environment.status();
+        let runtime = require_ready(&status)?;
+        DocsIndexJob {
+            output: output.to_path_buf(),
+            title: title.to_owned(),
+            sites,
+            theme: ExportTheme::Light,
+            timeout: INDEX_DEADLINE,
+        }
+        .run(environment.as_ref(), runtime, cancel)
     }
 }
 

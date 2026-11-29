@@ -88,7 +88,15 @@ impl RepositoryService for LiveGitHub {
                 .with_session(|client, session| {
                     client.enable_pages(session, &repo.owner, &repo.name, &pages_source())
                 })
-                .map(|pages| pages.html_url),
+                .and_then(|pages| {
+                    // Enabling can answer with a site that already exists (a
+                    // 409 read back), and that one may be built from elsewhere.
+                    if pages.source == pages_source() {
+                        Ok(pages.html_url)
+                    } else {
+                        Err(pages_elsewhere())
+                    }
+                }),
         }
     }
 

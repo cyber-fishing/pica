@@ -128,6 +128,11 @@ pub(crate) fn image(attr: Value, alt: Vec<Value>, url: &str, title: &str) -> Val
     node("Image", json!([attr, alt, [url, title]]))
 }
 
+/// `Span attr inlines`.
+pub(crate) fn span(attr: Value, inlines: Vec<Value>) -> Value {
+    node("Span", json!([attr, inlines]))
+}
+
 /// `Note blocks`.
 pub(crate) fn note(blocks: Vec<Value>) -> Value {
     node("Note", list(blocks))

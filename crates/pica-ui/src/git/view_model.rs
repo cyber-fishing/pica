@@ -203,6 +203,7 @@ pub(crate) fn describe(error: &GitError) -> SharedString {
         | GitError::InvalidPublishTarget(_)
         | GitError::OriginExists(_)
         | GitError::UnsafePublishPath(_)
+        | GitError::RootFileNotOwned { .. }
         | GitError::UnsafePublishCache { .. }
         | GitError::AlreadyRepository(_)
         | GitError::UnexpectedOutput(_) => i18n::text(

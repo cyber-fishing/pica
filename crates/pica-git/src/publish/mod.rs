@@ -24,6 +24,7 @@
 //! [`Publisher::check_target`].
 
 mod pages;
+mod root;
 mod tree;
 mod validate;
 
@@ -38,6 +39,7 @@ use crate::repo::{Repo, pinned_env};
 use crate::run::{Call, GitConfig, Kind, Output};
 
 pub use pages::github_pages_url;
+pub use root::PlannedSite;
 pub(crate) use validate::remote_url;
 
 /// The ref the target branch is fetched into inside the private clone.
@@ -639,7 +641,7 @@ fn parse_changes(raw: &[u8], subdir: Option<&str>) -> Result<Changes, GitError> 
             .map(|field| String::from_utf8_lossy(field).into_owned())
             .ok_or_else(|| GitError::UnexpectedOutput("diff ended after a status".to_owned()))?;
         let relative = path.strip_prefix(&strip).unwrap_or(&path).to_owned();
-        if relative == tree::MANIFEST {
+        if relative == tree::MANIFEST || relative == root::MANIFEST {
             continue;
         }
         match status.first() {

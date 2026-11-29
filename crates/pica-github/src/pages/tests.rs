@@ -149,28 +149,71 @@ fn enabling_an_unknown_repository_is_not_found_before_any_request() {
     assert!(server.seen().is_empty());
 }
 
-#[test]
-fn enabling_a_site_that_is_already_on_is_a_protocol_error_with_github_s_words() {
-    let server = Server::start(vec![Canned::json(
-        409,
-        r#"{"message":"Pages is already enabled"}"#,
-    )])
-    .expect("a loopback server");
-    let error = Client::new(server.endpoints())
-        .enable_pages(&mut session(), "octo-cat", "docs", &source("gh-pages", "/"))
-        .unwrap_err();
-    assert!(error.to_string().contains("already enabled"), "{error}");
+fn pages_with_url(url: &str) -> Pages {
+    let body = format!(r#"{{"html_url":"{url}","source":null}}"#);
+    let server = Server::start(vec![Canned::json(200, &body)]).expect("a loopback server");
+    Client::new(server.endpoints())
+        .pages(&mut session(), "octo-cat", "docs")
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
-fn an_address_that_is_not_https_is_refused() {
-    let server = Server::start(vec![Canned::json(
-        200,
-        r#"{"html_url":"http://octo-cat.github.io/docs/","source":null}"#,
-    )])
+fn a_custom_domain_over_http_is_kept() {
+    assert_eq!(
+        pages_with_url("http://pku-cs-cjw.top/docs/").html_url,
+        "http://pku-cs-cjw.top/docs/"
+    );
+}
+
+#[test]
+fn an_http_github_io_address_is_upgraded() {
+    assert_eq!(
+        pages_with_url("http://octo-cat.github.io/docs/").html_url,
+        "https://octo-cat.github.io/docs/"
+    );
+}
+
+#[test]
+fn another_scheme_falls_back_to_the_computed_address() {
+    for url in ["ftp://example.com/docs/", ""] {
+        assert_eq!(
+            pages_with_url(url).html_url,
+            "https://octo-cat.github.io/docs/",
+            "{url:?}"
+        );
+    }
+}
+
+#[test]
+fn enabling_when_pages_is_already_on_reads_the_site() {
+    let server = Server::start(vec![
+        Canned::json(409, r#"{"message":"A GitHub Pages site already exists."}"#),
+        Canned::json(
+            200,
+            r#"{"html_url":"http://pku-cs-cjw.top/docs/","source":{"branch":"gh-pages","path":"/"}}"#,
+        ),
+    ])
     .expect("a loopback server");
-    let error = Client::new(server.endpoints())
-        .pages(&mut session(), "octo-cat", "docs")
-        .unwrap_err();
-    assert!(matches!(error, GitHubError::Protocol { .. }), "{error:?}");
+    let pages = Client::new(server.endpoints())
+        .enable_pages(&mut session(), "octo-cat", "docs", &source("gh-pages", "/"))
+        .unwrap();
+    assert_eq!(pages.html_url, "http://pku-cs-cjw.top/docs/");
+    let seen = server.seen();
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[1].method, "GET");
+}
+
+#[test]
+fn enabling_when_pages_is_on_but_unreadable_uses_the_computed_address() {
+    let server = Server::start(vec![
+        Canned::json(409, r#"{"message":"exists"}"#),
+        Canned::json(404, r#"{"message":"Not Found"}"#),
+    ])
+    .expect("a loopback server");
+    let pages = Client::new(server.endpoints())
+        .enable_pages(&mut session(), "octo-cat", "docs", &source("gh-pages", "/"))
+        .unwrap();
+    assert_eq!(pages.html_url, "https://octo-cat.github.io/docs/");
+    assert_eq!(pages.source, source("gh-pages", "/"));
 }

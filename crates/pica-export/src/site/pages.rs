@@ -7,17 +7,26 @@ use pica_markdown::outline;
 use serde_json::Value;
 
 use super::base::BaseUrl;
-use super::generated::{self, IndexEntry};
+use super::layout::{self, Here};
 use super::links::LinkRewriter;
 use super::paths::{PageMap, parent_dir, root_prefix};
-use super::{SiteIssue, SiteIssueKind, SiteJob, SitePage, SiteProgress};
-use crate::ast::PandocDocument;
+use super::summary::{SITE_SUMMARY, SUMMARY_PAPERS, SiteSummary};
+use super::tree::{Folder, PageInfo, SiteTree};
+use super::{
+    SiteIssue, SiteIssueKind, SiteJob, SitePage, SiteProgress, cards, generated, notes, preview,
+};
+use crate::ast::{PandocDocument, node};
 use crate::budget::Budget;
 use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
-use crate::portable::{PortableInput, PreparedPortable, place_theme, prepare_portable};
+use crate::portable::{
+    PortableInput, PreparedPortable, place_stylesheet_text, place_theme, prepare_portable,
+};
 use crate::runtime::ReadyRuntime;
+
+/// The layout, card and typography stylesheet of every site page.
+pub(super) const SITE_CSS: &str = include_str!("site.css");
 
 /// What other pages need to know about one page: its anchors and a title.
 struct Facts {
@@ -40,9 +49,19 @@ pub(super) struct Build<'a> {
     pub dry_run: bool,
 }
 
+/// A page after its links and resources were rewritten, before it is framed.
+struct Prepared {
+    document: PandocDocument,
+    stylesheets: Vec<PathBuf>,
+    /// Whether the page's metadata had a title, now taken out of the
+    /// metadata so the frame can place it.
+    had_title: bool,
+}
+
 impl Build<'_> {
     /// Writes every file of the site into the stage and returns the problems
-    /// found.
+    /// found. Every page is prepared first, so the sidebar and the folder
+    /// cards know every title and preview before the first page is written.
     pub(super) fn write_site(
         &self,
         progress: &mut dyn FnMut(SiteProgress),
@@ -58,31 +77,38 @@ impl Build<'_> {
         let anchors: Vec<HashSet<String>> = facts.iter().map(|fact| fact.anchors.clone()).collect();
         let total = pages.len();
         let mut issues = Vec::new();
-        let mut titles = Vec::with_capacity(total);
+        let mut prepared = Vec::with_capacity(total);
+        let mut infos = Vec::with_capacity(total);
         for (index, page) in pages.iter().enumerate() {
             self.budget.check()?;
-            progress(SiteProgress { done: index, total });
-            let (title, found) = self.write_page(index, page, &anchors, &facts[index])?;
-            titles.push(title);
+            let (page, info, found) = self.prepare_page(index, page, &anchors, &facts[index])?;
+            prepared.push(page);
+            infos.push(info);
             issues.extend(found);
         }
+        let tree = SiteTree::new(infos);
+        for (index, page) in prepared.into_iter().enumerate() {
+            self.budget.check()?;
+            progress(SiteProgress { done: index, total });
+            self.write_page(index, page, &tree)?;
+        }
         progress(SiteProgress { done: total, total });
-        self.write_generated(&titles)?;
+        self.write_generated(&tree)?;
         Ok(issues)
     }
 
-    fn write_page(
+    fn prepare_page(
         &self,
         index: usize,
         page: &SitePage,
         anchors: &[HashSet<String>],
         facts: &Facts,
-    ) -> Result<(String, Vec<SiteIssue>), ExportError> {
+    ) -> Result<(Prepared, PageInfo, Vec<SiteIssue>), ExportError> {
         let entry = &self.map.entries()[index];
         let prefix = root_prefix(&entry.output);
         let PreparedPortable {
             mut document,
-            stylesheets,
+            mut stylesheets,
             mut images,
         } = prepare_portable(
             &PortableInput {
@@ -113,47 +139,127 @@ impl Build<'_> {
             kind: SiteIssueKind::SkippedResource,
             target: target.clone(),
         }));
-        if let Some(Value::Array(blocks)) = document.as_value_mut().get_mut("blocks") {
-            blocks.insert(0, generated::nav_block(&self.job.title, &prefix));
-        }
         let title = document
             .title()
             .map(str::to_owned)
             .filter(|title| !title.is_empty())
             .or_else(|| facts.heading.clone())
             .unwrap_or_else(|| file_stem(&entry.source));
-        self.convert(&mut document, &entry.output, &stylesheets, &title)?;
-        Ok((title, issues))
+        let had_title = document.remove_title();
+        stylesheets.push(self.site_css(&prefix)?);
+        let paper = preview::paper_of(document.as_value(), &title, &entry.output);
+        let info = PageInfo {
+            output: entry.output.clone(),
+            paper,
+        };
+        let prepared = Prepared {
+            document,
+            stylesheets,
+            had_title,
+        };
+        Ok((prepared, info, issues))
     }
 
-    /// The index, the 404 page, the sitemap and the small marker files.
-    fn write_generated(&self, titles: &[String]) -> Result<(), ExportError> {
-        let entries: Vec<IndexEntry<'_>> = self
-            .map
-            .entries()
-            .iter()
-            .zip(titles)
-            .map(|(entry, title)| IndexEntry {
-                title,
-                output: &entry.output,
-            })
-            .collect();
+    /// Frames a prepared page — sidebar, breadcrumbs, article, previous and
+    /// next — and converts it.
+    fn write_page(&self, index: usize, page: Prepared, tree: &SiteTree) -> Result<(), ExportError> {
+        let Prepared {
+            mut document,
+            stylesheets,
+            had_title,
+        } = page;
+        let info = &tree.pages[index];
+        let here = Here {
+            site_title: &self.job.title,
+            output: &info.output,
+        };
+        let title = info.paper.title.clone();
+        let mut article = notes::inline_footnotes(take_blocks(&mut document));
+        if had_title {
+            article.insert(
+                0,
+                node::header(1, node::attr("", &["title"], &[]), vec![node::str_(&title)]),
+            );
+        }
+        let mut main = vec![
+            layout::crumbs(tree, &here, parent_dir(&info.output), Some(&title)),
+            node::div(node::attr("", &["pica-article"], &[]), article),
+        ];
+        main.extend(layout::pager(tree, &here, index));
+        set_blocks(&mut document, layout::shell(tree, &here, main));
+        self.convert(&mut document, &info.output, &stylesheets, &title)
+    }
+
+    /// The folder pages, the 404 page, the sitemap, the summary and the small
+    /// marker files.
+    fn write_generated(&self, tree: &SiteTree) -> Result<(), ExportError> {
         let site_title = &self.job.title;
-        let css = place_theme(self.stage, self.budget, self.job.theme, "")?;
-        let mut index = generated::index_document(site_title, &entries);
-        self.convert(&mut index, "index.html", &[css], site_title)?;
+        for folder in tree.folders() {
+            self.write_folder(tree, folder)?;
+        }
         let base_path = self.base.map_or("/", BaseUrl::path);
-        let css = place_theme(self.stage, self.budget, self.job.theme, base_path)?;
+        let stylesheets = vec![
+            place_theme(self.stage, self.budget, self.job.theme, base_path)?,
+            self.site_css(base_path)?,
+        ];
         let mut missing = generated::not_found_document(site_title, base_path);
-        self.convert(&mut missing, "404.html", &[css], site_title)?;
+        self.convert(&mut missing, "404.html", &stylesheets, site_title)?;
         if let Some(base) = self.base {
-            let outputs: Vec<&str> = entries.iter().map(|entry| entry.output).collect();
+            let mut outputs: Vec<String> = tree
+                .folders()
+                .iter()
+                .skip(1)
+                .map(|folder| folder.index())
+                .collect();
+            outputs.extend(tree.pages.iter().map(|page| page.output.clone()));
+            let outputs: Vec<&str> = outputs.iter().map(String::as_str).collect();
             self.write("sitemap.xml", &generated::sitemap(base, &outputs))?;
         }
+        let papers = tree
+            .papers_in(&tree.root, SUMMARY_PAPERS)
+            .into_iter()
+            .map(|page| page.paper.clone())
+            .collect();
+        let folders = tree.folders().len() - 1;
+        let summary = SiteSummary::new(site_title, tree.pages.len(), folders, papers);
+        self.write(SITE_SUMMARY, &summary.to_json())?;
         if self.job.nojekyll {
             self.write(".nojekyll", "")?;
         }
         Ok(())
+    }
+
+    /// One folder's page: breadcrumbs, its name and count, and a card for
+    /// every folder and page inside.
+    fn write_folder(&self, tree: &SiteTree, folder: &Folder) -> Result<(), ExportError> {
+        let output = folder.index();
+        let prefix = root_prefix(&output);
+        let here = Here {
+            site_title: &self.job.title,
+            output: &output,
+        };
+        let name = if folder.path.is_empty() {
+            self.job.title.as_str()
+        } else {
+            folder.name.as_str()
+        };
+        let main = vec![
+            layout::crumbs(tree, &here, &folder.path, None),
+            generated::folder_head(name, &cards::count_label(folder.items(), "item", "items")),
+            cards::grid(generated::folder_cards(tree, folder, &output)),
+        ];
+        let mut document = generated::document(layout::shell(tree, &here, main));
+        let stylesheets = vec![
+            place_theme(self.stage, self.budget, self.job.theme, &prefix)?,
+            self.site_css(&prefix)?,
+        ];
+        self.convert(&mut document, &output, &stylesheets, name)
+    }
+
+    /// The site stylesheet in `assets/`, as linked from a page `prefix` below
+    /// the root.
+    fn site_css(&self, prefix: &str) -> Result<PathBuf, ExportError> {
+        place_stylesheet_text(self.stage, self.budget, "pica-site.css", SITE_CSS, prefix)
     }
 
     fn write(&self, relative: &str, content: &str) -> Result<(), ExportError> {
@@ -196,6 +302,20 @@ impl Build<'_> {
                 cancel: Some(self.cancel),
             },
         )
+    }
+}
+
+/// The blocks of `document`, leaving it empty.
+fn take_blocks(document: &mut PandocDocument) -> Vec<Value> {
+    match document.as_value_mut().get_mut("blocks") {
+        Some(Value::Array(blocks)) => std::mem::take(blocks),
+        _ => Vec::new(),
+    }
+}
+
+fn set_blocks(document: &mut PandocDocument, blocks: Vec<Value>) {
+    if let Some(slot) = document.as_value_mut().get_mut("blocks") {
+        *slot = Value::Array(blocks);
     }
 }
 

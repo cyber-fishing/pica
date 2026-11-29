@@ -44,6 +44,22 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
             "Turn on GitHub Pages for %{repository}.",
         ));
     }
+    if let Some(path) = &preview.root_conflict {
+        message.push_str("\n\n");
+        message.push_str(&i18n::text(
+            "github.docs_root_foreign",
+            &site_export::args(&[("path", path.clone())]),
+            "The docs root already has your own file; no overview page was added.",
+        ));
+    }
+    if let Some(reason) = &preview.root_skipped {
+        message.push_str("\n\n");
+        message.push_str(&i18n::text(
+            "github.docs_root_skipped",
+            &site_export::args(&[("reason", reason.clone())]),
+            "Pica could not add the overview page; the site is published without it.",
+        ));
+    }
     let issues = &preview.built.issues;
     if !issues.is_empty() {
         message.push_str("\n\n");
@@ -74,7 +90,7 @@ pub(super) fn published(address: &str, window: &mut Window, cx: &mut App) {
         ToastKind::Success,
         message,
         i18n::tr("github.docs_open_site"),
-        move |window, cx| links::open_or_refuse(&address, window, cx),
+        move |window, cx| links::open_site_or_refuse(&address, window, cx),
     );
 }
 

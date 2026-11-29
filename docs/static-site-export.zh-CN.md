@@ -25,6 +25,24 @@
 - 资源：本地图片/媒体越界、缺失、过大只报告 `SkippedResource`；原始 HTML 图片策略同 #200。
 - baseURL：`https://user.github.io/repository/` 这类绝对地址。页面与资源链接始终是相对路径，因此根域名与子路径下都可用；baseURL 只用于 `sitemap.xml` 的 `<loc>` 与 404 页（从任意深度访问，所以用 baseURL 的路径部分作根）。没有 baseURL 时不生成 sitemap。
 - 不含 wiki-link 映射：Pica 的解析器没有 wiki-link 语法。
+- 文件夹页：根目录和每个含页面的文件夹都生成 `index.html`，这些路径都是保留名。用户自己的 `index.md` 会改名为 `index-2.html`。
+
+### 2.1 页面外观（#228）
+
+交互形态参考 [quiet-md](https://github.com/s1dashu/quiet-md)（MIT，© 2026 s1dashu）的文件夹卡片。样式由 Pica 自己实现，没有复制 quiet-md 的代码。所有结构都是 Pandoc AST 的 `Div`/`Span`/`Link`/`Image` 加 class，文字都作为 `Str` 节点由 Pandoc 转义。外观全部来自 `crates/pica-export/src/site/site.css`：不含脚本，不加载外部字体或资源，跟随系统的浅色/深色设置，窄屏下侧边栏折叠到顶部，卡片变为两列。
+
+- **框架**：每一页都分为左侧边栏和右侧内容区。
+  - 侧边栏顶部是站点名，下面是文件夹/笔记树。通往当前页的文件夹会展开，当前页高亮；收起其余文件夹依赖 CSS `:has()`，不支持该选择器的浏览器会一律收起。
+  - 内容区依次是面包屑、正文和上一篇/下一篇（按输出顺序）。
+- **笔记页**：
+  - front matter 里的 `title` 从元数据中移出，放进正文开头的 `h1.title`，这样 Pandoc 模板就不会在框架外再输出一个标题块。
+  - 脚注改写成正文里的编号引用，脚注内容作为列表放在正文末尾，保证它们都在框架内。
+- **文件夹页**：标题加"N items"，下面是卡片网格。
+  - 子文件夹卡片由三部分组成：带左上角标签的背板，最多三张叠放的纸（最前面一张显示标题、摘要和首图，后两张是只有横线的空白纸），以及磨砂前板（上面写文件夹名和条目数）。
+  - 笔记卡片是一张纸，标题写在下方。
+  - 整张卡都可以点击：卡片的第一个子元素是一个链接，用 CSS 拉伸覆盖整张卡。
+- **预览数据**：标题来自 front matter、首个标题或文件名；摘要取第一段，截到 180 个字符；首图只取已暂存到 `assets/` 的本地图片。这些都从导出用的同一份 AST 读取，不另外解析 Markdown。
+- **`site.json`**：每个站点在根目录写一份摘要，内容包括 `schema`、`generator: "Pica"`、标题、页数、文件夹数，以及前三页的 paper（标题/摘要/图片）。键的顺序固定，所以两次导出字节一致。docs 总览页读回这些摘要时会做校验：长度有上限，去掉控制字符，图片路径必须是 `assets/` 下的普通相对路径，`schema` 或 `generator` 不对的摘要整个忽略。
 
 ## 3. 输出安全
 
@@ -79,6 +97,10 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 5. 确认对话列出页面与资源数、断链与略过的资源、新增/修改/删除数量与地址；取消则丢弃临时构建。
 6. 推送（一次普通的 fast-forward 提交，不替换历史，只更新 `<文件夹>/` 下由 Pica 发布的文件）。
 7. 开启 GitHub Pages：分支 `gh-pages`、路径 `/`。Pages 已存在且来源不同则只报告，不修改。成功后提示“打开网站”，并说明首次构建可能需要几分钟。
+
+**docs 总览页（#228）。** 第 4 步计划好之后，Pica 读取分支里每个顶层文件夹的 `site.json`（`Publisher::sites_in_plan`），用 `DocsIndexJob` 经随包 Pandoc 生成 `/docs/` 根目录的 `index.html` 及其样式：每个站点一张文件夹卡片，显示站点名、页数和首页预览，点击进入 `<文件夹>/index.html`。然后用 `Publisher::add_root_files` 把这些文件写到分支根目录，确认对话里的数量包含它们。根目录文件用 `.pica-root` 清单记录归属：根目录已有不在清单里的文件（例如用户自己的 `index.html`）时，Pica 不写任何根文件，在预览里提示跳过，站点本身照常发布。
+
+**Pages 地址。** GitHub 返回的 `html_url` 可能是用户站点绑定的自定义域名，并且可能是 `http://`：`*.github.io` 的地址升级为 `https`，自定义域名原样使用，其他协议或空值退回计算出来的 `https://<owner>.github.io/<仓库>/`。开启 Pages 时收到 409（推送 `gh-pages` 后 GitHub 已经自动开启），改为读取现有设置。
 
 **凭据。** GitHub 令牌只存在于内存（凭据库里保存的是账号会话），并且只经 askpass 桥交给这一个 git 子进程的环境变量（见 ADR 0007）。`pica` 命令行只在 git 询问时回答，找不到它时不会提供凭据，推送会要求用户改用 git 登录。
 

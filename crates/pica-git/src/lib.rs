@@ -39,7 +39,8 @@ pub use diff::{DIFF_LIMIT, DiffLine, DiffSide, DiffText};
 pub use env::GitEnv;
 pub use error::GitError;
 pub use publish::{
-    PublishOutcome, PublishPlan, PublishRequest, Published, Publisher, github_pages_url,
+    PlannedSite, PublishOutcome, PublishPlan, PublishRequest, Published, Publisher,
+    github_pages_url,
 };
 pub use push::PushCommand;
 pub use redact::redact_credentials;
