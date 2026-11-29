@@ -2,6 +2,7 @@
 """Check Pica's workspace dependency policy against Cargo's resolved graph."""
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 import subprocess
@@ -82,7 +83,23 @@ def dependency_edges(root, nodes):
                 pending.append(target)
 
 
-def check(members, names, nodes):
+def direct_dependency_conflicts(members, names, versions, nodes):
+    by_name = defaultdict(lambda: defaultdict(set))
+    for member, owner in members.items():
+        for dep in nodes[member]:
+            target = dep["pkg"]
+            if target not in members:
+                by_name[names[target]][target].add(owner)
+    for name, packages in sorted(by_name.items()):
+        if len(packages) > 1:
+            details = ", ".join(
+                f"{versions[package]} ({', '.join(sorted(owners))})"
+                for package, owners in sorted(packages.items())
+            )
+            yield f"direct dependencies resolve to multiple packages for {name}: {details}"
+
+
+def check(members, names, versions, nodes):
     actual = set(members.values())
     for name in sorted(actual - PRODUCTION.keys()):
         yield f"missing dependency policy for workspace member {name}"
@@ -96,6 +113,8 @@ def check(members, names, nodes):
         if target not in allowed:
             on_target = f" on {condition}" if condition else ""
             yield f"{source} -> {target} is not an allowed {kind} dependency{on_target}"
+
+    yield from direct_dependency_conflicts(members, names, versions, nodes)
 
     for root, name in sorted(members.items(), key=lambda member: member[1]):
         edges = {(names[source], names[target]) for source, target in dependency_edges(root, nodes)}
@@ -119,6 +138,7 @@ def main():
         cwd=Path(__file__).resolve().parent.parent,
     ))
     names = {p["id"]: p["name"] for p in metadata["packages"]}
+    versions = {p["id"]: p["version"] for p in metadata["packages"]}
     members = {p: names[p] for p in metadata["workspace_members"]}
     nodes = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
     if options.graph:
@@ -127,7 +147,7 @@ def main():
             on_target = f", {condition}" if condition else ""
             print(f"{source} -> {target} [{kind}{on_target}]")
 
-    errors = list(check(members, names, nodes))
+    errors = list(check(members, names, versions, nodes))
     for error in errors:
         print(f"FAIL  {error}", file=sys.stderr)
     if errors:
