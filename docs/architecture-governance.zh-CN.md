@@ -66,7 +66,8 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 防止 Workspace 直接依赖版本分叉 | 已闭环 | 在 CI 核对实际包名、解析版本与调用方。已验证依赖别名和平台专属测试依赖也会被检查 |
 | 归一图片导入与预览的栅格解码 | 已闭环 | `pica-media` 持有格式及扩展名目录和解码预算。导入保留原始编码，预览继续由 UI 转换为 GPUI 像素布局 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
-| 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试通过。静态站点夹具补齐嵌套目录，并用合法的 Markdown 表示含空格的链接 |
+| 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
+| 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
 | 区分原子替换与持久化策略 | 保留独立策略 | Workspace 保留原文件权限并对只读拒写，Settings 写私有配置，CLI AST 只需原子替换，Lark 有 Base 记录与恢复契约，导出分开处理新增和确认覆盖。共用 tempfile 提供暂存原语 |
 | 合并固定键位的安装、冲突扫描和测试输入 | 已闭环 | `fixed_bindings_for` 共用于三条路径，覆盖 Export 面板在两个平台的默认键位。各组件仍负责自身 context 内的动作 |
 | ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
@@ -104,3 +105,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 真正运行随包的 Pandoc 与 Typst，补齐静态站点夹具的文件目录和链接语法后，站点、便携目录和 PDF 等 9 项测试通过。
 - 依赖门禁拒绝 Workspace 自己同时直接依赖同名第三方 crate 的多个版本。注入 Windows 专属的 `ureq` 2 测试别名能触发失败，第三方传递依赖内部的版本共存仍合法。
 - `pica-buffer` 接管 Markdown 渲染、纯文本粘贴及 HTML 代码块对全部换行的替换。保留公开的 `pica_markdown::cst::normalize_newlines`，新增混合换行、CJK 与 emoji 的底层契约测试。
+- 删除 Rust 中重复的 Pandoc 和 Typst 版本字面量。用临时清单验证两个新版本均被读入，缺少版本会让构建失败。运行时状态、CLI、MCP 和随包导出共 45 项测试通过。

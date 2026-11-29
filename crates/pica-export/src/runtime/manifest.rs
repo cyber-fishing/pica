@@ -1,7 +1,7 @@
 //! The installed `runtime.toml`: what a packaged export runtime promises.
 //!
-//! The pinned versions are code, not data: a manifest that names another
-//! version is refused instead of being trusted.
+//! The build embeds version pins from the repository manifest. The installed
+//! manifest must match those pins.
 
 use std::path::{Component, Path};
 
@@ -10,9 +10,9 @@ use serde::Deserialize;
 /// The only manifest schema this build understands.
 pub(crate) const SCHEMA: u32 = 1;
 /// The Pandoc version this Pica build is validated against.
-pub const PANDOC_VERSION: &str = "3.14";
+pub const PANDOC_VERSION: &str = env!("PICA_PINNED_PANDOC_VERSION");
 /// The Typst version this Pica build is validated against.
-pub const TYPST_VERSION: &str = "0.15.1";
+pub const TYPST_VERSION: &str = env!("PICA_PINNED_TYPST_VERSION");
 
 /// The runtime's directory, relative to the install location.
 pub(crate) const RUNTIME_DIR: &str = "export-runtime";

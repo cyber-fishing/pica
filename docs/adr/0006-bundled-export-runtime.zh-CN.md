@@ -22,7 +22,7 @@
 
 ### 校验与状态（fail closed）
 
-`pica-export::runtime` 校验 `runtime.toml`（schema 1）：目标平台、与代码内固定版本（`PANDOC_VERSION` / `TYPST_VERSION`）精确相等、清单路径只含普通相对分量、可执行文件位于 `bin/`、每个列出文件为普通文件（拒绝符号链接）、`bin/` 下可执行、SHA-256 相符、运行时目录中没有未列出的文件（`licenses/` 除外），最后在私有环境中运行 `--version` 并要求第二个词等于固定版本。摘要每进程只算一次并缓存（后台线程），“重试”重新校验。
+`pica-export` 构建时从仓库的 `export-runtime/manifest.toml` 读取 `PANDOC_VERSION` 和 `TYPST_VERSION`。`pica-export::runtime` 校验安装目录的 `runtime.toml`（schema 1），要求目标平台和两个固定版本精确匹配、清单路径只含普通相对分量、可执行文件位于 `bin/`、每个列出文件为普通文件（拒绝符号链接）、`bin/` 下可执行、SHA-256 相符、运行时目录中没有未列出的文件（`licenses/` 除外），最后在私有环境中运行 `--version` 并要求第二个词等于固定版本。摘要每进程只算一次并缓存（后台线程），“重试”重新校验。
 
 | 状态 | 含义 |
 | --- | --- |

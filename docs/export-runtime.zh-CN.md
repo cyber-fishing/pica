@@ -8,7 +8,7 @@ Pica 只使用随安装包分发的 Pandoc、Typst、字体与模板。仓库里
 
 | 路径 | 作用 |
 | --- | --- |
-| `export-runtime/manifest.toml` | 版本唯一事实：每个目标的官方发行资产 URL、压缩包 SHA-256 与大小、要抽取的成员及其落盘 SHA-256、许可证、`verified`/`unverified` 状态 |
+| `export-runtime/manifest.toml` | 安装脚本与 `pica-export` 构建时共用的版本来源。记录各目标的官方发行资产 URL、压缩包 SHA-256 与大小、抽取成员和落盘 SHA-256、许可证及验证状态 |
 | `export-runtime/templates/pandoc-data/templates/template.typst` | Pica 的 Typst 页面与字体设置，作为 Pandoc `template.typst` partial 随包安装到 `pandoc-data/`；只引用随包字体，不含 `@preview` |
 | `export-runtime/licenses/` | Pandoc GPL-2.0-or-later 全文与对应源码声明、Typst Apache-2.0 + NOTICE、Noto Sans SC OFL-1.1、第三方清单 |
 | `export-runtime/acceptance/` | 验收夹具（CJK、emoji、公式、表格、代码、脚注、图片、CRLF） |

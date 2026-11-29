@@ -1,8 +1,8 @@
 # Pica export runtime: the single source of truth for pinned upstream versions.
 #
-# Read by scripts/fetch-export-runtime.py. Nothing here is read at run time: the
-# app only trusts the installed `export-runtime/runtime.toml` that the fetch
-# script generates from this file. Upgrading Pandoc, Typst or a font means
+# Read by scripts/fetch-export-runtime.py and pica-export's build script.
+# The installer generates `export-runtime/runtime.toml`. The app verifies it
+# at runtime against the compiled version pins. Upgrading Pandoc, Typst or a font means
 # editing this file in a dedicated PR and re-running the export compatibility
 # matrix (docs/export-runtime.zh-CN.md).
 #
