@@ -48,8 +48,21 @@ pub const SITE_TOGGLE_VISIBILITY_ID: &str = "site.toggle_visibility";
 /// Stable identifier of the command that toggles the standard draft field.
 pub const TOGGLE_DRAFT_ID: &str = "editor.toggle_draft";
 
-type ActionFactory = fn() -> Box<dyn Action>;
-type BindingFactory = fn(&'static str, Option<&'static str>) -> KeyBinding;
+#[derive(Clone, Copy)]
+struct ActionFactory {
+    instantiate: fn() -> Box<dyn Action>,
+    bind: fn(&'static str, Option<&'static str>) -> KeyBinding,
+}
+
+impl ActionFactory {
+    /// GPUI's static binding constructor takes a concrete action type.
+    const fn of<A: Action + Default>() -> Self {
+        Self {
+            instantiate: || Box::new(A::default()),
+            bind: |chord, context| KeyBinding::new(chord, A::default(), context),
+        }
+    }
+}
 
 /// The platform-specific default chord and the key context that owns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +231,6 @@ pub struct ActionDescriptor {
     command_palette: bool,
     rebindable: bool,
     action: ActionFactory,
-    binding: Option<BindingFactory>,
 }
 
 impl ActionDescriptor {
@@ -284,8 +296,10 @@ impl ActionDescriptor {
 
     fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
         let metadata = self.default_binding?;
-        let factory = self.binding?;
-        Some(factory(metadata.chord(platform), metadata.context))
+        Some((self.action.bind)(
+            metadata.chord(platform),
+            metadata.context,
+        ))
     }
 }
 
@@ -380,7 +394,7 @@ impl ResolvedAction<'_> {
     pub fn menu_item(&self) -> Option<MenuItem> {
         self.visible.then(|| MenuItem::Action {
             name: self.title(),
-            action: (self.descriptor.action)(),
+            action: (self.descriptor.action.instantiate)(),
             os_action: None,
             checked: false,
             disabled: !self.enabled,
@@ -390,7 +404,7 @@ impl ResolvedAction<'_> {
     /// Dispatches the one existing GPUI action. Disabled commands are inert.
     pub fn execute(&self, window: &mut Window, cx: &mut App) {
         if self.enabled {
-            window.dispatch_action((self.descriptor.action)(), cx);
+            window.dispatch_action((self.descriptor.action.instantiate)(), cx);
         }
     }
 }
@@ -505,7 +519,15 @@ impl ActionRegistry {
                     .and_then(|binding| binding.context)
                     .and_then(|source| KeyBindingContextPredicate::parse(source).ok())
                     .map(Rc::new);
-                KeyBinding::load(&chord.text(), (action.action)(), context, false, None, cx).ok()
+                KeyBinding::load(
+                    &chord.text(),
+                    (action.action.instantiate)(),
+                    context,
+                    false,
+                    None,
+                    cx,
+                )
+                .ok()
             })
             .collect()
     }
@@ -519,7 +541,6 @@ impl ActionRegistry {
             if action.id.is_empty()
                 || action.title_key.is_empty()
                 || action.accessibility_key.is_empty()
-                || action.default_binding.is_some() != action.binding.is_some()
             {
                 errors.push(RegistryError::InvalidMetadata { id: action.id });
             }
@@ -562,8 +583,7 @@ fn contexts_conflict(left: Option<&str>, right: Option<&str>) -> bool {
 /// Mechanical registry validation failures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistryError {
-    /// An ID or required localization key is empty, or default-binding
-    /// metadata and its concrete GPUI binding factory disagree.
+    /// An ID or required localization key is empty.
     InvalidMetadata {
         /// Offending action ID.
         id: &'static str,
@@ -588,54 +608,6 @@ pub enum RegistryError {
         /// Second action's key context.
         second_context: Option<&'static str>,
     },
-}
-
-fn export_action() -> Box<dyn Action> {
-    Box::new(ExportDocument)
-}
-
-fn export_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, ExportDocument, context)
-}
-
-fn insert_media_action() -> Box<dyn Action> {
-    Box::new(InsertImage)
-}
-
-fn insert_media_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, InsertImage, context)
-}
-
-fn format_document_action() -> Box<dyn Action> {
-    Box::new(FormatDocument)
-}
-
-fn format_document_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, FormatDocument, context)
-}
-
-fn open_settings_action() -> Box<dyn Action> {
-    Box::new(OpenSettings)
-}
-
-fn open_settings_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, OpenSettings, context)
-}
-
-fn toggle_projection_action() -> Box<dyn Action> {
-    Box::new(ToggleProjection)
-}
-
-fn toggle_projection_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, ToggleProjection, context)
-}
-
-fn show_command_palette_action() -> Box<dyn Action> {
-    Box::new(ShowCommandPalette)
-}
-
-fn show_command_palette_binding(chord: &'static str, context: Option<&'static str>) -> KeyBinding {
-    KeyBinding::new(chord, ShowCommandPalette, context)
 }
 
 const NO_REVISION: RevisionPolicy = RevisionPolicy::NotCaptured;
@@ -667,8 +639,7 @@ const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
     menu: true,
     command_palette: true,
     rebindable: true,
-    action: export_action,
-    binding: Some(export_binding),
+    action: ActionFactory::of::<ExportDocument>(),
 };
 
 const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
@@ -687,8 +658,7 @@ const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: insert_media_action,
-    binding: Some(insert_media_binding),
+    action: ActionFactory::of::<InsertImage>(),
 };
 
 const FORMAT_DOCUMENT: ActionDescriptor = ActionDescriptor {
@@ -707,8 +677,7 @@ const FORMAT_DOCUMENT: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: format_document_action,
-    binding: Some(format_document_binding),
+    action: ActionFactory::of::<FormatDocument>(),
 };
 
 const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
@@ -727,8 +696,7 @@ const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: open_settings_action,
-    binding: Some(open_settings_binding),
+    action: ActionFactory::of::<OpenSettings>(),
 };
 
 const TOGGLE_PROJECTION: ActionDescriptor = ActionDescriptor {
@@ -747,8 +715,7 @@ const TOGGLE_PROJECTION: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: toggle_projection_action,
-    binding: Some(toggle_projection_binding),
+    action: ActionFactory::of::<ToggleProjection>(),
 };
 
 const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
@@ -767,33 +734,8 @@ const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
     menu: true,
     command_palette: false,
     rebindable: true,
-    action: show_command_palette_action,
-    binding: Some(show_command_palette_binding),
+    action: ActionFactory::of::<ShowCommandPalette>(),
 };
-
-fn github_sign_in_action() -> Box<dyn Action> {
-    Box::new(SignIn)
-}
-
-fn github_sign_out_action() -> Box<dyn Action> {
-    Box::new(SignOut)
-}
-
-fn github_create_repository_action() -> Box<dyn Action> {
-    Box::new(CreateRepository)
-}
-
-fn publish_github_docs_action() -> Box<dyn Action> {
-    Box::new(PublishDocsSite)
-}
-
-fn toggle_site_visibility_action() -> Box<dyn Action> {
-    Box::new(ToggleSiteVisibility)
-}
-
-fn toggle_draft_action() -> Box<dyn Action> {
-    Box::new(ToggleDraft)
-}
 
 const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     id: GITHUB_SIGN_IN_ID,
@@ -807,8 +749,7 @@ const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: github_sign_in_action,
-    binding: None,
+    action: ActionFactory::of::<SignIn>(),
 };
 
 const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
@@ -823,8 +764,7 @@ const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: github_sign_out_action,
-    binding: None,
+    action: ActionFactory::of::<SignOut>(),
 };
 
 const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
@@ -839,8 +779,7 @@ const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: github_create_repository_action,
-    binding: None,
+    action: ActionFactory::of::<CreateRepository>(),
 };
 
 const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
@@ -855,8 +794,7 @@ const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: publish_github_docs_action,
-    binding: None,
+    action: ActionFactory::of::<PublishDocsSite>(),
 };
 
 const SITE_TOGGLE_VISIBILITY: ActionDescriptor = ActionDescriptor {
@@ -871,8 +809,7 @@ const SITE_TOGGLE_VISIBILITY: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: toggle_site_visibility_action,
-    binding: None,
+    action: ActionFactory::of::<ToggleSiteVisibility>(),
 };
 
 const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
@@ -887,8 +824,7 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     menu: false,
     command_palette: true,
     rebindable: true,
-    action: toggle_draft_action,
-    binding: None,
+    action: ActionFactory::of::<ToggleDraft>(),
 };
 
 static ACTIONS: [ActionDescriptor; 12] = [
@@ -920,14 +856,9 @@ mod tests {
     use super::*;
 
     const fn descriptor(id: &'static str, binding: Option<DefaultBinding>) -> ActionDescriptor {
-        let binding_factory = match binding {
-            Some(_) => Some(export_binding as BindingFactory),
-            None => None,
-        };
         ActionDescriptor {
             id,
             default_binding: binding,
-            binding: binding_factory,
             ..EXPORT_DOCUMENT
         }
     }
@@ -958,12 +889,8 @@ mod tests {
         unavailable: UnavailablePolicy::Disable,
         ..EXPORT_DOCUMENT
     }];
-    static MISSING_BINDING_FACTORY: [ActionDescriptor; 1] = [ActionDescriptor {
-        binding: None,
-        ..EXPORT_DOCUMENT
-    }];
-    static UNEXPECTED_BINDING_FACTORY: [ActionDescriptor; 1] = [ActionDescriptor {
-        default_binding: None,
+    static MISSING_TITLE: [ActionDescriptor; 1] = [ActionDescriptor {
+        title_key: "",
         ..EXPORT_DOCUMENT
     }];
     static DISJOINT_CONTEXTS: [ActionDescriptor; 2] = [
@@ -1047,7 +974,10 @@ mod tests {
             assert!(action.enabled());
             assert_eq!(action.target(), &target);
             assert_eq!(action.unavailable(), None);
-            assert_eq!((action.descriptor.action)().name(), ExportDocument.name());
+            assert_eq!(
+                (action.descriptor.action.instantiate)().name(),
+                ExportDocument.name()
+            );
         }
         assert_eq!(target.document(), menu.target().document());
         assert!(target.revision().is_some());
@@ -1207,15 +1137,27 @@ mod tests {
     }
 
     #[test]
-    fn binding_metadata_and_factory_must_agree() {
-        for descriptors in [&MISSING_BINDING_FACTORY, &UNEXPECTED_BINDING_FACTORY] {
-            assert_eq!(
-                ActionRegistry::new(descriptors).validate(),
-                Err(vec![RegistryError::InvalidMetadata {
-                    id: EXPORT_DOCUMENT_ID,
-                }])
-            );
+    fn every_default_binding_matches_the_dispatched_action() {
+        for descriptor in &ACTIONS {
+            for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
+                let binding = descriptor.key_binding(platform);
+                assert_eq!(binding.is_some(), descriptor.default_binding().is_some());
+                if let Some(binding) = binding {
+                    let dispatched = (descriptor.action.instantiate)();
+                    assert!(binding.action().partial_eq(dispatched.as_ref()));
+                }
+            }
         }
+    }
+
+    #[test]
+    fn required_metadata_cannot_be_empty() {
+        assert_eq!(
+            ActionRegistry::new(&MISSING_TITLE).validate(),
+            Err(vec![RegistryError::InvalidMetadata {
+                id: EXPORT_DOCUMENT_ID,
+            }])
+        );
     }
 
     #[test]
