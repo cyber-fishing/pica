@@ -24,7 +24,7 @@
 
 代码落地进入 Cargo Workspace 后，必须严格遵守以下依赖规则：
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-git`、`pica-lark`、`pica-mcp`、`pica-settings`、`pica-pdf`、`pica-release`、`pica-cli` **不得引入任何 GPUI 家族依赖**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base`）；
+- Workspace 生产和构建依赖必须符合单向分层，测试边的例外须逐项记录。只有 `pica-ui` 和 `pica-desktop` 的依赖树允许 GPUI 家族依赖。运行 `scripts/check-boundaries.sh` 校验，规则见 [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md)。
 - `pica-ui` 的外围控件只能经 `pica_ui::components` 门面使用组件库，且不得使用其富文本/Markdown 视图、语法高亮或多行/代码编辑输入（[ADR 0001](docs/adr/0001-ui-component-layer.zh-CN.md)）；
 - `pica-markdown` 不得执行文件 IO 或网络请求；
 - 不得引入第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理；

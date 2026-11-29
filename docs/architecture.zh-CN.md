@@ -507,6 +507,8 @@ pica/
 │   ├── pica-editor             # DocumentSession, PaneState, 多窗格同步, Commands, DisplayMap, HeightSumTree, FindState
 │   ├── pica-workspace          # DocumentRegistry, 文件夹工作区, .gitignore 文件树, 全局跨文件搜索, 双链与元数据索引
 │   ├── pica-export             # CST → Pandoc JSON AST → pandoc 统一多格式导出 + 资源与安全净化
+│   ├── pica-git                # 工作区 Git 操作与站点发布计划
+│   ├── pica-github             # GitHub 设备登录、凭据存储与 REST
 │   ├── pica-lark               # 飞书原生 .md CLI、安全远端快照、三方合并、私有 Base 与 Rope 同步计划（无 GPUI）
 │   ├── pica-mcp                # 内置 MCP Server (stdio / 本地 IPC Live-Attached + Headless, 语义工具, 权限与审阅流)
 │   ├── pica-ipc                # 有界版本化帧、本机单用户 Single-Instance 传输与次实例打开请求（无 GPUI）
@@ -521,9 +523,9 @@ pica/
     └── pica-desktop            # 桌面应用入口: Single-Instance IPC 宿主, 系统菜单, 文件关联, 文件监听与更新器
 ```
 
-**依赖禁令（由编译器强制保证）**：
+**依赖边界**
 
-- `pica-buffer`、`pica-markdown`、`pica-editor`、`pica-workspace`、`pica-export`、`pica-lark`、`pica-mcp`、`pica-ipc`、`pica-settings`、`pica-pdf`、`pica-release`、`pica-media`、`pica-cli` **严禁依赖任何 GPUI 家族 crate**（`gpui-pre`、`gpui-kit`、`gpui-component`、`gpui-base` 等），也不得链接第三方 Markdown 解析器（`scripts/check-boundaries.sh` 检查）；
+- Cargo manifest 定义实际依赖。生产和测试允许边、GPUI 及 Markdown 解析器隔离由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 和 `scripts/check-boundaries.sh` 校验；运行脚本并传入 `--graph` 可查看当前的依赖图。
 - `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
 - Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
 - 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；

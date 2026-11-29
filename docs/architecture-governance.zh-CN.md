@@ -1,0 +1,60 @@
+# 架构治理记录
+
+审计基线为 `main` 的 `55cb7ea`。产品能力以 [能力状态](feature-status.zh-CN.md) 为入口，长期行为约束由 [架构文档](architecture.zh-CN.md) 与各功能设计负责。本页记录当前代码的职责分布、治理结果和待推进事项。
+
+## 模块与状态所有权
+
+运行时路径为 Desktop 或 CLI → 工作区 → 文档会话 → Rope 和 CST。Desktop 持有窗口状态，CLI 持有命令状态。Live MCP 通过本机 IPC 向 Desktop 转交工作区操作，Headless MCP 自行打开工作区。按文档 revision 冻结的快照用于分析、搜索与导出，结果应用方负责检查身份与 revision。
+
+| 模块 | 权威状态与对外入口 | 主要验证 |
+| --- | --- | --- |
+| `pica-buffer` | `Rope`、`BufferMetadata`、`Transaction`、`UndoHistory` 和 `Revision` 负责文本、坐标和版本 | Unicode、BOM、换行、事务和 Undo 属性测试 |
+| `pica-markdown` | `SyntaxTree`、`DialectFlags`、`ReferenceIndex`、诊断与 QuickFix 负责结构事实 | CommonMark/GFM、无损与增量全量等价测试 |
+| `pica-editor` | `DocumentSession` 持有共享 Rope/Undo/CST。`PaneState` 持有选区、投影、查找和滚动。`commands` 产生事务 | 多窗格同步、坐标映射、编辑命令与格式化 |
+| `pica-workspace` | `WorkspaceSession` 持有规范路径、文档注册表、打开文档磁盘状态、文件树及索引。`SavePlan`、`WorkspaceSnapshot`、`SiteConfigSnapshot` 是操作或分析边界 | 单实例、落盘冲突、监听、改名、工作区索引和发布范围 |
+| `pica-export` | `ExportJob`、`ExportRequest`、`ExportFormat`、站点接口与随包运行时验证。站点逐任务生成页面映射和发布清单 | AST、假运行时、产物发布、站点相对链接和可见性。真实 Pandoc 独立验收 |
+| `pica-mcp` | `McpServer` 负责工具协议、客户端范围、revision 校验和进程内提案；`WriteMode` 控制写入策略 | stdio/Live、三种写权限、工具模式、审阅、revision 和导出契约 |
+| `pica-ipc` | `Handshake`、`Request`、`Response`、版本化帧和本机单用户传输 | 截断/超长帧、用户和次实例语义 |
+| `pica-settings` | `ConfigStore` 管理版本化用户设置，`AppState` 管理最近项，`SessionState` 管理工作区恢复，`KeybindingsStore` 管理用户键位 | 默认值、迁移、损坏文件、原子持久化和跨平台路径 |
+| `pica-git` | `Repo` 管理操作与单写者，外部 Git 持有仓库状态。`Publisher` 持有暂存与待确认发布计划 | 本地裸仓库、进程边界、确认/取消和非快进 |
+| `pica-github` | `Client` 管理设备授权与 REST，`Session` 与 `TokenStore` 管理登录和凭据生命周期 | 假服务、凭据持久化、退出、生命周期与边界 |
+| `pica-lark` | `FeishuMarkdownCli`、`SyncStore`、`SyncPlan`、`SyncGate` 管理远端版本、Base/恢复及同步计划 | 假 CLI、版本竞态、三方合并、恢复与单事务应用 |
+| `pica-pdf` | PDF 文档、页几何、光栅化和文本 API 管理只读文档；页码和缓存由 UI 窗格持有 | 多页、选择/搜索、损坏数据、尺寸上限 |
+| `pica-media` / `pica-media-avf` | 媒体探测、预算、`MediaBackend` 和 `MediaPlayer`；macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、播放逻辑 fake、macOS 平台测试 |
+| `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
+| `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
+| `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 桥接工作区和事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
+
+Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。
+
+## 实现与约束审计
+
+| 范围 | 现行实现 | 发现或已有约束 |
+| --- | --- | --- |
+| UI 与设计系统 | GPUI 单 Canvas 正文、组件门面、`Palette → Theme → ShellTheme`、rust-i18n | 组件和翻译键已有测试。产品命令注册表与固定键位分开维护，按命令族审计迁移 |
+| 领域、数据流、缓存 | Rope/CST 单向投影；索引、分块布局、后台子语言渲染各自按不同身份缓存 | 文件解析、索引解析、桌面呈现的缓存生命周期分别核对。大块缓存预算已有量化缺口 |
+| 接口与契约 | 类型化 Cargo API、MCP JSON schema、版本化 IPC、Clap 入口 | `ExportFormat` 的名称列表在 MCP 和 UI 各自列举。审计命令描述、别名与实际模式 |
+| 文件数据、配置与环境 | 工作区规范化路径；按用途保存配置、恢复、文档和发布产物。外部程序分别定义环境白名单 | 资源 URL 解码存在六套实现，兼容和拒绝规则不同。原子写入的替换、权限、同步、并发要求需逐一对照 |
+| 错误、重试与观测 | 核心类型化错误；CLI 格式化退出错误、MCP `ToolFailure`、桌面通知与 toast；外部操作拥有各自超时/取消策略 | 已有文档与 UI 的持久通知代际保护。架构描述的统一 tracing、崩溃日志和仓库当前实现存在落差 |
+| 权限与身份 | 工作区路径边界、MCP revision / 写策略、Git 进程边界、GitHub 凭据库、飞书快照身份 | 各信任边界与失败策略独立保留。多角色审批和插件能力模型仍按设计状态跟踪 |
+| 模块与工具链 | Rust Workspace、Clippy、Rustfmt、Bash/Python 启动与打包脚本、三平台发布矩阵 | 已有组件门面和单 parser 检查。补上 Cargo 依赖方向的结构化门禁。文档中仍有若干 crate 名单和旧能力断言 |
+
+## 任务池
+
+| 事项 | 状态 | 证据与出批条件 |
+| --- | --- | --- |
+| 在 CI 执行 Cargo 依赖边界检查 | 已闭环 | Cargo 解析图自动发现成员，校验正常、构建和测试边，并打印可复审图 |
+| 归一导出格式契约 | 可实施 | `pica-export` 的格式 enum、桌面下拉与 MCP schema 重复枚举。保持顺序、扩展名、writer 和已有别名，验证消费者覆盖 |
+| 归一 Workspace Markdown 文件名判断 | 可实施 | 文件树命名提示复制 `pica-workspace/src/path.rs` 规则。对照独立文件名与已解析路径的行为 |
+| 归一 URI 百分号解码 | 调查中 | Workspace、MCP、UI、导出分别实现。先锁定 malformed、非 UTF-8、`+`、`%00` 和历史 `%+A` 的边界语义，再确定共用层 |
+| 区分原子替换与持久化策略 | 调查中 | Workspace、Settings、CLI、Lark 和导出均使用同目录临时文件，但权限保留、同步、确认和错误契约不同 |
+| ActionRegistry 固定键位和命令族 | 调查中 | ADR 0005 已声明迁移方向。先拆出固定键位与可改键命令的实际消费者，逐族验证 context、优先级和稳定 ID |
+| Shell 模块所有权与异步适配 | 调查中 | `shell/mod.rs` 与 `shell/documents.rs` 的状态和事件跨面较大。以保存、文档打开、导航、窗口恢复的共享契约为切片 |
+| 文档与实际边界的偏离 | 可实施 | 架构状态表中 `MarkdownSyncSession`、`ExportPipeline` 等是设计称谓。按真实入口核对，保留设计目标的明确标注 |
+| 统一诊断日志或改变默认落盘策略 | 待决策 | 持久化位置、内容和保留期限涉及产品与隐私约束。现有用户可见错误通道继续按各自契约运行 |
+| 插件运行时、MCP 多角色、资源包 schema | 待决策 | 分别沿各功能设计推进，需要协议或数据迁移决策 |
+
+## 进度
+
+- 从 `55cb7ea` 读取 Cargo 成员、依赖种类、功能与构建矩阵。18 个 crate 的生产依赖可解析为有向无环图；`pica-editor` 的跨层导出检查是 dev 依赖，Cargo 将它限制在测试构建目标。
+- 依赖边界改用 Cargo 解析图，启用 PR 与 `main` 的 CI 检查。真实图通过，注入反向生产边、额外测试边和未登记 crate 后均失败。

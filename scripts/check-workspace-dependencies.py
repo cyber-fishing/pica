@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Check Pica's workspace dependency policy against Cargo's resolved graph."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+# See ADR 0009. Allowed edges are an upper bound. Cargo manifests own the graph.
+PRODUCTION = {
+    "pica-buffer": set(),
+    "pica-cli": {
+        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-ipc",
+        "pica-markdown", "pica-mcp", "pica-settings", "pica-workspace",
+    },
+    "pica-desktop": {"pica-settings", "pica-ui"},
+    "pica-editor": {"pica-buffer", "pica-markdown"},
+    "pica-export": {"pica-buffer", "pica-markdown", "pica-media", "pica-workspace"},
+    "pica-git": set(),
+    "pica-github": set(),
+    "pica-ipc": set(),
+    "pica-lark": {"pica-buffer", "pica-editor"},
+    "pica-markdown": {"pica-buffer"},
+    "pica-mcp": {"pica-buffer", "pica-editor", "pica-export", "pica-markdown", "pica-workspace"},
+    "pica-media": set(),
+    "pica-media-avf": {"pica-media"},
+    "pica-pdf": set(),
+    "pica-release": set(),
+    "pica-settings": set(),
+    "pica-ui": {
+        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
+        "pica-ipc", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
+        "pica-pdf", "pica-release", "pica-settings", "pica-workspace",
+    },
+    "pica-workspace": {"pica-buffer", "pica-editor", "pica-markdown", "pica-media"},
+}
+
+# The self edges enable test-only fixtures. Cross-layer edges exercise the
+# editor's formatted AST, PDF exports, and Lark's Markdown integration.
+DEV_ONLY = {
+    "pica-editor": {"pica-export"},
+    "pica-export": {"pica-export", "pica-pdf"},
+    "pica-git": {"pica-git"},
+    "pica-lark": {"pica-markdown"},
+    "pica-ui": {"pica-ui"},
+}
+
+UI_HOSTS = {"pica-desktop", "pica-ui"}
+MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
+
+
+def is_gpui(name):
+    return name == "gpui" or name.startswith("gpui-")
+
+
+def workspace_edges(members, nodes):
+    for source in sorted(members, key=members.get):
+        for dep in sorted(nodes[source], key=lambda dep: dep["pkg"]):
+            target = dep["pkg"]
+            if target in members:
+                for edge in dep["dep_kinds"]:
+                    yield members[source], members[target], edge["kind"] or "normal", edge["target"]
+
+
+def dependency_names(root, names, nodes):
+    pending = [root]
+    seen = {root}
+    while pending:
+        source = pending.pop()
+        for dep in nodes[source]:
+            target = dep["pkg"]
+            # Cargo only enables the dev dependencies of the package under test.
+            if target in seen:
+                continue
+            if source != root and all(edge["kind"] == "dev" for edge in dep["dep_kinds"]):
+                continue
+            seen.add(target)
+            pending.append(target)
+    return {names[package] for package in seen}
+
+
+def check(members, names, nodes):
+    actual = set(members.values())
+    for name in sorted(actual - PRODUCTION.keys()):
+        yield f"missing dependency policy for workspace member {name}"
+    for name in sorted(PRODUCTION.keys() - actual):
+        yield f"dependency policy names an absent workspace member {name}"
+
+    for source, target, kind, condition in workspace_edges(members, nodes):
+        allowed = PRODUCTION.get(source, set())
+        if kind == "dev":
+            allowed = allowed | DEV_ONLY.get(source, set())
+        if target not in allowed:
+            on_target = f" on {condition}" if condition else ""
+            yield f"{source} -> {target} is not an allowed {kind} dependency{on_target}"
+
+    for root, name in sorted(members.items(), key=lambda member: member[1]):
+        dependencies = dependency_names(root, names, nodes)
+        gpui = {dep for dep in dependencies if is_gpui(dep)}
+        if name == "pica-ui" and not gpui:
+            yield "the GPUI check no longer recognises pica-ui's GPUI dependencies"
+        if name not in UI_HOSTS:
+            forbidden = gpui | (dependencies & MARKDOWN_PARSERS)
+            if forbidden:
+                yield f"{name} links forbidden crates: {', '.join(sorted(forbidden))}"
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--graph", action="store_true", help="print direct workspace edges")
+    options = args.parse_args()
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
+        cwd=Path(__file__).resolve().parent.parent,
+    ))
+    names = {p["id"]: p["name"] for p in metadata["packages"]}
+    members = {p: names[p] for p in metadata["workspace_members"]}
+    nodes = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
+    if options.graph:
+        print("Workspace members:", ", ".join(sorted(members.values())))
+        for source, target, kind, condition in workspace_edges(members, nodes):
+            on_target = f", {condition}" if condition else ""
+            print(f"{source} -> {target} [{kind}{on_target}]")
+
+    errors = list(check(members, names, nodes))
+    for error in errors:
+        print(f"FAIL  {error}", file=sys.stderr)
+    if errors:
+        return 1
+    print(f"ok    workspace dependency boundaries ({len(members)} crates)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

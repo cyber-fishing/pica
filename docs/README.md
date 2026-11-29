@@ -80,7 +80,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
     面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
 13. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md)
     定义无 GPUI 的 `pica-lark`、官方 CLI 安全适配、可验证远端版本快照、Base/Local/Remote 三方合并、私有 Base/恢复存储与单事务 Rope 集成；当前是核心垂直切片，桌面 UI 和真实账户验收尚未完成（#183）。
-14. [协作与开发指南](../CONTRIBUTING.md)
+14. [架构治理记录](architecture-governance.zh-CN.md)
+    记录代码职责、状态所有权、依赖图生成入口与治理任务池。
+15. [协作与开发指南](../CONTRIBUTING.md)
     定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
 
 ## 架构决策记录（ADR）
