@@ -10,6 +10,7 @@ use std::fs::File;
 use std::path::Path;
 
 use pica_media::{MediaKind, probe_reader};
+use pica_workspace::uri::decode_link_component_lossy;
 use serde_json::{Value, json};
 
 /// The content kind of the file at `path`, or `None` when it is not a
@@ -77,7 +78,7 @@ fn label_or_name(label: &str, destination: &str) -> String {
 fn file_name(destination: &str) -> String {
     let path = destination.split(['?', '#']).next().unwrap_or_default();
     let name = path.rsplit('/').next().unwrap_or(path);
-    crate::ast::image::percent_decode(name)
+    decode_link_component_lossy(name)
 }
 
 /// The text of an inline list, spaces and breaks as single spaces.

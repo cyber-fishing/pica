@@ -8,6 +8,7 @@ use crate::index::index_document;
 use crate::path::WorkspacePath;
 use crate::session::{DocumentId, WorkspaceSession, shown};
 use crate::snapshot::WorkspaceSnapshot;
+use crate::uri::encode_markdown_path;
 
 mod apply;
 
@@ -151,7 +152,7 @@ impl RenameReferences {
                     continue;
                 }
                 let relative = relative_path(new_source.parent().as_ref(), new_target.as_ref());
-                let replacement = format!("{}{}", encode_path(&relative), link.raw_suffix);
+                let replacement = format!("{}{}", encode_markdown_path(&relative), link.raw_suffix);
                 if replacement != link.raw {
                     edits.push(TextEdit::replace(link.edit_span.clone(), replacement));
                 }
@@ -267,42 +268,4 @@ pub(crate) fn relative_path(
     let mut parts = vec![".."; parent.len() - common];
     parts.extend_from_slice(&target[common..]);
     parts.join("/")
-}
-
-/// Percent-encode destination path delimiters and whitespace while retaining
-/// readable UTF-8 names. The index percent-decodes paths before comparison, so
-/// this encoding does not change the file identity.
-pub(crate) fn encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for character in path.chars() {
-        if !character.is_ascii()
-            || character.is_ascii_alphanumeric()
-            || matches!(character, '/' | '-' | '.' | '_' | '~')
-        {
-            out.push(character);
-        } else {
-            push_percent(&mut out, character);
-        }
-    }
-    out
-}
-
-fn push_percent(out: &mut String, character: char) {
-    let mut bytes = [0; 4];
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for byte in character.encode_utf8(&mut bytes).as_bytes() {
-        out.push('%');
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0xf)]));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::encode_path;
-
-    #[test]
-    fn destination_encoding_preserves_unicode_and_escapes_path_delimiters() {
-        assert_eq!(encode_path("../新 目录/a#b.md"), "../新%20目录/a%23b.md");
-    }
 }

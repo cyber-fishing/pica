@@ -1,9 +1,9 @@
 //! The `pica://doc/{path}` template.
 
 use pica_workspace::WorkspaceSession;
+use pica_workspace::uri::decode_component;
 
 use super::{Resource, ResourceContext, ResourceError};
-use crate::convert::percent_decode;
 use crate::tools::MAX_READ_BYTES;
 
 const PREFIX: &str = "pica://doc/";
@@ -37,7 +37,8 @@ impl Resource for Doc {
 
     fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError> {
         let encoded = uri.strip_prefix(PREFIX).unwrap_or(uri);
-        let decoded = percent_decode(encoded).map_err(ResourceError::InvalidParams)?;
+        let decoded = decode_component(encoded)
+            .map_err(|error| ResourceError::InvalidParams(error.to_string()))?;
         let opened = ctx.gate.open(&decoded)?;
         let text = ctx.gate.session(opened.id)?.text();
         if text.end().get() > MAX_READ_BYTES {

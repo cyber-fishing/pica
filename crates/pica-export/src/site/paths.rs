@@ -5,6 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pica_workspace::uri::encode_path;
+
 use crate::error::ExportError;
 
 /// Output paths a page may never take: the generated files of the site.
@@ -203,20 +205,6 @@ pub(super) fn resolve_destination(page_dir: &str, destination: &str) -> Option<S
 /// The directory of a workspace-relative file path (`""` at the root).
 pub(super) fn parent_dir(source: &str) -> &str {
     source.rsplit_once('/').map_or("", |(dir, _)| dir)
-}
-
-/// Percent-encodes every path segment, keeping `/`. Only RFC 3986 unreserved
-/// characters stay literal, so CJK, emoji and spaces are all escaped.
-pub(super) fn encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

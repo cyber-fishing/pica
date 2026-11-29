@@ -46,7 +46,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 在 CI 执行 Cargo 依赖边界检查 | 已闭环 | Cargo 解析图自动发现成员，校验正常、构建和测试边，并打印可复审图 |
 | 归一导出格式契约 | 已闭环 | 用 `ExportFormat` 生成桌面下拉与 MCP schema。保留 CLI `TargetFormat` 作为含 `json` 的公开选择类型，通过契约测试核对映射。MCP 的既有 schema 声明 `plain`，执行也应接受该名称 |
 | 归一 Workspace Markdown 文件名判断 | 可实施 | 文件树命名提示复制 `pica-workspace/src/path.rs` 规则。对照独立文件名与已解析路径的行为 |
-| 归一 URI 百分号解码 | 调查中 | Workspace、MCP、UI、导出分别实现。先锁定 malformed、非 UTF-8、`+`、`%00` 和历史 `%+A` 的边界语义，再确定共用层 |
+| 归一 URI 百分号编解码 | 已闭环 | 共用工作区层编解码，保留 malformed、非 UTF-8、`+`、`%00`、历史 `%+A` 和 Markdown 可读性的原有策略 |
 | 区分原子替换与持久化策略 | 调查中 | Workspace、Settings、CLI、Lark 和导出均使用同目录临时文件，但权限保留、同步、确认和错误契约不同 |
 | ActionRegistry 固定键位和命令族 | 调查中 | ADR 0005 已声明迁移方向。先拆出固定键位与可改键命令的实际消费者，逐族验证 context、优先级和稳定 ID |
 | Shell 模块所有权与异步适配 | 调查中 | `shell/mod.rs` 与 `shell/documents.rs` 的状态和事件跨面较大。以保存、文档打开、导航、窗口恢复的共享契约为切片 |
@@ -59,3 +59,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 从 `55cb7ea` 读取 Cargo 成员、依赖种类、功能与构建矩阵。18 个 crate 的生产依赖可解析为有向无环图；`pica-editor` 的跨层导出检查是 dev 依赖，Cargo 将它限制在测试构建目标。
 - 依赖边界改用 Cargo 解析图，启用 PR 与 `main` 的 CI 检查。真实图通过，注入反向生产边、额外测试边和未登记 crate 后均失败。
 - 导出格式目录驱动桌面、MCP schema 与命名解析。CLI 静态选项保留公开类型，通过目录契约测试验证。格式名和别名测试、桌面导出面板用例以及 MCP `plain` 假运行时端到端测试通过。
+- 工作区 URI 模块接管六个解码器和三个编码器。对 `55cb7ea` 的旧实现进行 16,640 组输入对照，各调用方的编解码结果一致。新增策略契约测试通过。

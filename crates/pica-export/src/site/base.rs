@@ -1,7 +1,7 @@
 //! The explicit public address of a site (`baseURL`).
 
-use super::paths::encode_path;
 use crate::error::ExportError;
+use pica_workspace::uri::encode_path;
 
 /// An absolute `http(s)` address with a trailing slash, such as
 /// `https://user.github.io/repository/`.

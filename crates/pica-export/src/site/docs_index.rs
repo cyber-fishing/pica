@@ -10,7 +10,6 @@ use std::time::Duration;
 use super::cards;
 use super::generated::document;
 use super::pages::SITE_CSS;
-use super::paths::encode_path;
 use super::summary::{Paper, SiteSummary};
 use crate::assets::ExportTheme;
 use crate::ast::node;
@@ -20,6 +19,7 @@ use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
 use crate::portable::{place_stylesheet_text, place_theme};
 use crate::runtime::ReadyRuntime;
+use pica_workspace::uri::encode_path;
 
 /// One site found on the branch.
 #[derive(Clone, Debug, PartialEq, Eq)]

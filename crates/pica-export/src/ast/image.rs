@@ -3,6 +3,8 @@
 //! Pandoc reads local files and fetches URLs for every `Image` node it is
 //! given, so a destination must be vetted here, before it is emitted.
 
+use pica_workspace::uri::decode_link_component_lossy;
+
 use super::ImagePolicy;
 
 /// How often percent-decoding is repeated, so `%252e%252e` cannot hide `..`.
@@ -39,7 +41,7 @@ fn scheme(destination: &str) -> Option<&str> {
 fn is_relative_path(destination: &str, may_climb: bool) -> bool {
     let mut path = destination.to_owned();
     for _ in 0..DECODE_ROUNDS {
-        let decoded = percent_decode(&path);
+        let decoded = decode_link_component_lossy(&path);
         if decoded == path {
             break;
         }
@@ -65,32 +67,6 @@ fn is_relative_path(destination: &str, may_climb: bool) -> bool {
         }
     }
     true
-}
-
-/// Decodes `%XX` escapes; invalid ones stay as written and bytes that are not
-/// UTF-8 become U+FFFD.
-pub(crate) fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        let decoded = (byte == b'%')
-            .then(|| bytes.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|pair| std::str::from_utf8(pair).ok())
-            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
-        match decoded {
-            Some(value) => {
-                out.push(value);
-                at += 3;
-            }
-            None => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]

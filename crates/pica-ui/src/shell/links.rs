@@ -7,6 +7,7 @@
 use gpui::Context;
 use pica_buffer::BufferOffset;
 use pica_markdown::OutlineItem;
+use pica_workspace::uri::{decode_link_component, encode_path};
 use pica_workspace::{WorkspacePath, WorkspaceSession};
 
 use super::WorkbenchView;
@@ -97,9 +98,9 @@ pub fn link_action(
         Some((path, fragment)) => (path, Some(fragment)),
         None => (destination, None),
     };
-    let fragment = match fragment.map(percent_decode) {
-        Some(None) => return refuse("links.reason_fragment_utf8"),
-        Some(Some(fragment)) if !fragment.is_empty() => Some(fragment),
+    let fragment = match fragment.map(decode_link_component) {
+        Some(Err(_)) => return refuse("links.reason_fragment_utf8"),
+        Some(Ok(fragment)) if !fragment.is_empty() => Some(fragment),
         _ => None,
     };
     if path_part.is_empty() {
@@ -111,7 +112,7 @@ pub fn link_action(
     if path_part.contains('?') {
         return refuse("links.reason_query");
     }
-    let Some(decoded) = percent_decode(path_part) else {
+    let Ok(decoded) = decode_link_component(path_part) else {
         return refuse("links.reason_path_utf8");
     };
     let Some(target) = target_path(&decoded, current) else {
@@ -202,32 +203,6 @@ fn target_path(path: &str, current: Option<&WorkspacePath>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Decodes `%XX` escapes; a `%` not followed by two hex digits stays as it
-/// is. `None` when the decoded bytes are not UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        let escaped = (byte == b'%')
-            .then(|| bytes.get(index + 1..index + 3))
-            .flatten()
-            .and_then(|digits| std::str::from_utf8(digits).ok())
-            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
-        match escaped {
-            Some(decoded) => {
-                out.push(decoded);
-                index += 3;
-            }
-            None => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 /// The heading a `#fragment` names: its slug matches exactly, or the slug of
 /// the fragment itself does (so `#My Heading` finds `my-heading`).
 #[must_use]
@@ -269,7 +244,7 @@ fn relative_pdf_link(
     if parts.is_empty() {
         return None;
     }
-    let path = percent_encode_path(&parts.join("/"));
+    let path = encode_path(&parts.join("/"));
     let label = crate::i18n::text(
         "pdf.page_link_label",
         &[
@@ -283,21 +258,6 @@ fn relative_pdf_link(
         .replace('[', "\\[")
         .replace(']', "\\]");
     Some(format!("[{label}]({path}#page={page})"))
-}
-
-pub(crate) fn percent_encode_path(path: &str) -> String {
-    let mut encoded = String::with_capacity(path.len());
-    for &byte in path.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            encoded.push(char::from(byte));
-        } else {
-            const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            encoded.push('%');
-            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-    }
-    encoded
 }
 
 impl WorkbenchView {
@@ -779,11 +739,11 @@ mod tests {
 
     #[test]
     fn percent_decoding_is_lenient_about_stray_percent_signs() {
-        assert_eq!(percent_decode("100%").as_deref(), Some("100%"));
-        assert_eq!(percent_decode("a%2").as_deref(), Some("a%2"));
-        assert_eq!(percent_decode("%zz").as_deref(), Some("%zz"));
-        assert_eq!(percent_decode("%F0%9F%98%80").as_deref(), Some("😀"));
-        assert_eq!(percent_decode("%C3"), None);
+        assert_eq!(decode_link_component("100%").as_deref(), Ok("100%"));
+        assert_eq!(decode_link_component("a%2").as_deref(), Ok("a%2"));
+        assert_eq!(decode_link_component("%zz").as_deref(), Ok("%zz"));
+        assert_eq!(decode_link_component("%F0%9F%98%80").as_deref(), Ok("😀"));
+        assert!(decode_link_component("%C3").is_err());
     }
 
     #[test]

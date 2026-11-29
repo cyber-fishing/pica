@@ -28,8 +28,9 @@ pub use self::kind::{
 };
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
-use crate::rename::{encode_path, relative_path};
+use crate::rename::relative_path;
 use crate::session::{WorkspaceConfig, WorkspaceSession, shown};
+use crate::uri::encode_markdown_path;
 use crate::visibility::Visibility;
 use crate::{atomic, sandbox, tree};
 
@@ -363,7 +364,7 @@ impl AssetStore {
         label: &str,
     ) -> (String, String) {
         let relative = relative_path(document.parent().as_ref(), Some(path));
-        let destination = encode_path(&relative);
+        let destination = encode_markdown_path(&relative);
         let markdown = format!("![{}]({destination})", escape_label(label));
         (destination, markdown)
     }

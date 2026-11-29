@@ -2,6 +2,7 @@
 //! read from the page's own Pandoc AST after its links and resources were
 //! rewritten. Nothing here looks at Markdown.
 
+use pica_workspace::uri::decode_preview_component;
 use serde_json::Value;
 
 use super::summary::{Paper, is_asset_path};
@@ -108,7 +109,7 @@ fn site_relative(output: &str, url: &str) -> Option<String> {
     if url.is_empty() || url.contains(':') || url.starts_with('/') {
         return None;
     }
-    let decoded = percent_decode(url)?;
+    let decoded = decode_preview_component(url).ok()?;
     let mut parts: Vec<&str> = output.split('/').collect();
     parts.pop();
     for part in decoded.split('/') {
@@ -122,24 +123,6 @@ fn site_relative(output: &str, url: &str) -> Option<String> {
     }
     let path = parts.join("/");
     is_asset_path(&path).then_some(path)
-}
-
-/// `%XX` escapes decoded; `None` for a malformed escape or invalid UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = text.get(index + 1..index + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
-        } else {
-            out.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]

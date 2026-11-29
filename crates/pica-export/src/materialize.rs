@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 
 use pica_markdown::rewrite_html_images;
 use pica_media::{MAX_IMAGE_BYTES, MediaKind};
+use pica_workspace::uri::decode_link_component_lossy;
 use serde_json::{Map, Value, json};
 
-use crate::ast::image::percent_decode;
 use crate::budget::Budget;
 use crate::error::ExportError;
 use crate::media;
@@ -181,7 +181,7 @@ impl Materializer {
         }
         let real = self
             .base
-            .join(percent_decode(raw_path))
+            .join(decode_link_component_lossy(raw_path))
             .canonicalize()
             .ok()?;
         if !(real.starts_with(&self.root) && real.is_file()) {

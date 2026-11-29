@@ -2,17 +2,17 @@
 
 use pica_editor::frontmatter_metadata;
 use pica_workspace::WorkspaceSession;
+use pica_workspace::uri::decode_component;
 use serde_json::json;
 
 use super::{Resource, ResourceContext, ResourceError};
-use crate::convert::percent_decode;
 use crate::views::{ast_value, backlinks_value};
 
 const PREFIX: &str = "pica://doc/";
 
 fn target(workspace: &WorkspaceSession, uri: &str, suffix: &str) -> Option<String> {
     let encoded = uri.strip_prefix(PREFIX)?.strip_suffix(suffix)?;
-    let decoded = percent_decode(encoded).ok()?;
+    let decoded = decode_component(encoded).ok()?;
     let path = workspace.resolve(&decoded).ok()?;
     (path.is_markdown() && workspace.absolute(&path).is_file()).then_some(decoded)
 }

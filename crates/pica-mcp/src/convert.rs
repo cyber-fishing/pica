@@ -139,47 +139,9 @@ fn splits_crlf(text: &Rope, at: BufferOffset) -> bool {
     at > BufferOffset::ZERO && text.slice(at.saturating_sub(1)..at + 1) == "\r\n"
 }
 
-/// Decodes `%XX` escapes.
-///
-/// # Errors
-///
-/// Returns a message for a malformed escape or a result that is not UTF-8.
-pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'%' {
-            let value = bytes
-                .get(index + 1..index + 3)
-                .and_then(|hex| std::str::from_utf8(hex).ok())
-                .filter(|hex| hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                .ok_or_else(|| format!("malformed percent escape at byte {index}"))?;
-            decoded.push(value);
-            index += 3;
-        } else {
-            decoded.push(byte);
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).map_err(|_| "percent-decoded path is not valid UTF-8".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn percent_decoding_handles_cjk_and_rejects_garbage() {
-        assert_eq!(
-            percent_decode("%E7%AC%94%E8%AE%B0.md").as_deref(),
-            Ok("笔记.md")
-        );
-        assert!(percent_decode("a%2").is_err());
-        assert!(percent_decode("a%zz").is_err());
-        assert!(percent_decode("%FF").is_err());
-    }
 
     #[test]
     fn line_column_uses_byte_columns_and_rejects_terminators() {

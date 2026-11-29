@@ -4,7 +4,7 @@
 use pica_git::github_pages_url;
 
 use super::DocsError;
-use crate::shell::links::percent_encode_path;
+use pica_workspace::uri::encode_path;
 
 /// The address of `folder` under a Pages root, with the folder percent-encoded:
 /// `https://octo.github.io/docs` and `笔记` give
@@ -14,7 +14,7 @@ pub fn site_address(pages_root: &str, folder: &str) -> String {
     format!(
         "{}/{}/",
         pages_root.trim_end_matches('/'),
-        percent_encode_path(folder)
+        encode_path(folder)
     )
 }
 

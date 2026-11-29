@@ -9,6 +9,7 @@ use pica_buffer::{BufferOffset, Rope};
 use pica_editor::{Leaf, LeafKind};
 use pica_markdown::cst::link_target;
 use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_workspace::uri::decode_component;
 
 use super::store::{MediaKey, Slot};
 use super::{MediaBlock, MediaContext};
@@ -143,10 +144,10 @@ fn local_path(root: &Path, document: &str, destination: &str) -> Option<PathBuf>
     if path.is_empty() || has_scheme(path) {
         return None;
     }
-    let decoded = percent_decode(path)?;
+    let decoded = decode_component(path).ok()?;
     // Decode before checking separators too: an encoded absolute path or
     // Windows separator must not change meaning after the initial checks.
-    if decoded.starts_with('/') || decoded.contains('\\') {
+    if decoded.starts_with('/') || decoded.contains(['\\', '\0']) {
         return None;
     }
     let mut parts: Vec<&str> = document
@@ -181,36 +182,6 @@ fn has_scheme(path: &str) -> bool {
             ch.is_ascii_alphabetic()
                 || (at > 0 && (ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')))
         })
-}
-
-fn percent_decode(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let high = hex(*bytes.get(at + 1)?)?;
-            let low = hex(*bytes.get(at + 2)?)?;
-            decoded.push(high * 16 + low);
-            at += 3;
-        } else {
-            decoded.push(bytes[at]);
-            at += 1;
-        }
-    }
-    if decoded.contains(&0) {
-        return None;
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

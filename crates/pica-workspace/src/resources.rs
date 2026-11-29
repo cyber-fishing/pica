@@ -334,7 +334,8 @@ pub(crate) fn resolve_target(
         .split(['#', '?'])
         .next()
         .unwrap_or_default();
-    let decoded = percent_decode(path).ok_or(TargetPathError::InvalidEncoding)?;
+    let decoded =
+        crate::uri::decode_component(path).map_err(|_| TargetPathError::InvalidEncoding)?;
     let mut parts: Vec<String> = document
         .parent()
         .map(|parent| parent.components().map(str::to_owned).collect())
@@ -439,25 +440,6 @@ fn check_embed(
         )),
         _ => None,
     }
-}
-
-fn percent_decode(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        if byte == b'%' {
-            let hex = bytes.get(at + 1..at + 3)?;
-            let high = char::from(hex[0]).to_digit(16)?;
-            let low = char::from(hex[1]).to_digit(16)?;
-            out.push(u8::try_from((high << 4) | low).ok()?);
-            at += 3;
-        } else {
-            out.push(byte);
-            at += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 fn resource_diagnostic(

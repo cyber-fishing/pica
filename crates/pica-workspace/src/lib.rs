@@ -31,6 +31,7 @@ mod site_visibility;
 mod snapshot;
 mod staged_open;
 mod tree;
+pub mod uri;
 mod visibility;
 mod watch;
 

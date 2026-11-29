@@ -8,12 +8,12 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use pica_workspace::SiteVisibility;
+use pica_workspace::uri::decode_link_component_lossy;
 
 use serde_json::Value;
 
 use super::paths::{PageMap, href, parent_dir, resolve_destination};
 use super::{SiteIssue, SiteIssueKind};
-use crate::ast::image::percent_decode;
 use crate::error::ExportError;
 use crate::materialize::Materializer;
 
@@ -108,7 +108,8 @@ impl LinkRewriter<'_> {
         let split = url.find(['?', '#']).unwrap_or(url.len());
         let (path, rest) = url.split_at(split);
         let source = &self.pages.entries()[self.current].source;
-        let Some(normalized) = resolve_destination(parent_dir(source), &percent_decode(path))
+        let Some(normalized) =
+            resolve_destination(parent_dir(source), &decode_link_component_lossy(path))
         else {
             self.broken(url);
             return Ok(Destination::Keep);
@@ -151,7 +152,7 @@ impl LinkRewriter<'_> {
     }
 
     fn check_anchor(&mut self, page: usize, fragment: &str, written: &str) {
-        let name = percent_decode(fragment);
+        let name = decode_link_component_lossy(fragment);
         if !name.is_empty() && !self.anchors[page].contains(&name) {
             self.report(SiteIssueKind::MissingAnchor, written);
         }

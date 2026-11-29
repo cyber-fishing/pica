@@ -1,9 +1,9 @@
 //! The `pica://doc/{path}/outline` template.
 
 use pica_workspace::WorkspaceSession;
+use pica_workspace::uri::decode_component;
 
 use super::{Resource, ResourceContext, ResourceError};
-use crate::convert::percent_decode;
 use crate::sections::outline_value;
 
 const PREFIX: &str = "pica://doc/";
@@ -18,7 +18,7 @@ pub(super) struct DocOutline;
 /// plain document resource serves.
 fn outline_target(workspace: &WorkspaceSession, uri: &str) -> Option<String> {
     let encoded = uri.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
-    let decoded = percent_decode(encoded).ok()?;
+    let decoded = decode_component(encoded).ok()?;
     let path = workspace.resolve(&decoded).ok()?;
     (path.is_markdown() && workspace.absolute(&path).is_file()).then_some(decoded)
 }
