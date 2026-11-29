@@ -21,10 +21,29 @@ pub(super) fn is_https_link(url: &str) -> bool {
     url.starts_with("https://") && pica_markdown::is_safe_url(url, false)
 }
 
+/// Whether the address of a published site may leave the app: http or https
+/// (a Pages site on a custom domain can answer with http), through the same
+/// safe-URL policy.
+#[must_use]
+pub(super) fn is_site_link(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && pica_markdown::is_safe_url(url, false)
+}
+
+/// Opens the address of a published site when [`is_site_link`] allows it;
+/// otherwise nothing opens and the user is told the link is refused.
+pub(super) fn open_site_or_refuse(url: &str, window: &mut Window, cx: &mut App) {
+    open_if(is_site_link(url), url, window, cx);
+}
+
 /// Opens `url` in the browser when [`is_https_link`] allows it. Otherwise it
 /// opens nothing and tells the user the link is refused.
 pub(super) fn open_or_refuse(url: &str, window: &mut Window, cx: &mut App) {
-    if is_https_link(url) {
+    open_if(is_https_link(url), url, window, cx);
+}
+
+fn open_if(allowed: bool, url: &str, window: &mut Window, cx: &mut App) {
+    if allowed {
         cx.open_url(url);
     } else {
         components::toast(
@@ -48,5 +67,19 @@ mod tests {
         assert!(!is_https_link("javascript:alert(1)"));
         assert!(!is_https_link("file:///etc/passwd"));
         assert!(!is_https_link("github.com/login/device"));
+    }
+
+    #[test]
+    fn a_published_site_may_be_http_on_a_custom_domain_but_never_a_script_or_file() {
+        assert!(is_site_link("http://pku-cs-cjw.top/docs/"));
+        assert!(is_site_link("https://octo-cat.github.io/docs/"));
+        assert!(!is_site_link("javascript:alert(1)"));
+        assert!(!is_site_link("file:///etc/passwd"));
+        assert!(!is_site_link("ftp://example.com/docs/"));
+        assert!(!is_site_link("pku-cs-cjw.top/docs/"));
+        assert!(
+            !is_https_link("http://pku-cs-cjw.top/docs/"),
+            "the sign-in links stay https"
+        );
     }
 }

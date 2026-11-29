@@ -2370,6 +2370,9 @@ github:
   docs_root_foreign:
     en: "The docs root already has your own %{path}. Pica left it alone and did not add the overview page."
     zh-CN: "文档根目录里已有您自己的 %{path}，Pica 没有改动它，也没有添加总览页。"
+  docs_root_skipped:
+    en: "Pica could not add the overview page (%{reason}). The site is published without it."
+    zh-CN: "Pica 无法添加总览页（%{reason}）。站点将不带总览页发布。"
   docs_name_taken:
     en: "A repository named docs already exists but Pica cannot access it. Make it public or rename it."
     zh-CN: "已有名为 docs 的仓库，但 Pica 无法访问它。请将其设为公开，或改名。"

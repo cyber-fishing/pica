@@ -134,21 +134,21 @@ fn root_files_join_a_fresh_branch_with_their_manifest() {
     write(fixture.site.path(), "site.json", "{}");
     let mut plan = fixture.plan("gh-pages", Some("docs"));
     assert_eq!(plan.added, ["index.html", "site.json"]);
-    let root = root_dir(&[("index.html", "root"), ("assets/x.css", "css")]);
+    let root = root_dir(&[("index.html", "root"), ("assets/pica-x.css", "css")]);
     fixture
         .publisher()
         .add_root_files(&mut plan, root.path(), &never_cancelled())
         .unwrap();
     assert_eq!(
         plan.added,
-        ["assets/x.css", "index.html", "index.html", "site.json"]
+        ["assets/pica-x.css", "index.html", "index.html", "site.json"]
     );
     fixture.push(&plan);
     assert_eq!(
         fixture.files("gh-pages"),
         [
             ".pica-root",
-            "assets/x.css",
+            "assets/pica-x.css",
             "docs/.pica-published",
             "docs/index.html",
             "docs/site.json",
@@ -159,7 +159,7 @@ fn root_files_join_a_fresh_branch_with_their_manifest() {
         fixture
             .sandbox
             .raw(&fixture.sandbox.remote, &["show", "gh-pages:.pica-root"]),
-        "pica-root 1\nassets/x.css\nindex.html"
+        "pica-root 1\nassets/pica-x.css\nindex.html"
     );
 }
 
@@ -170,8 +170,8 @@ fn refreshing_root_files_reports_modified_and_removed_ones() {
     let mut plan = fixture.plan("gh-pages", Some("docs"));
     let first = root_dir(&[
         ("index.html", "one"),
-        ("assets/x.css", "css"),
-        ("gone.txt", "g"),
+        ("assets/pica-x.css", "css"),
+        (".nojekyll", ""),
     ]);
     fixture
         .publisher()
@@ -181,13 +181,13 @@ fn refreshing_root_files_reports_modified_and_removed_ones() {
 
     let mut plan = fixture.plan("gh-pages", Some("docs"));
     assert!(plan.is_empty());
-    let second = root_dir(&[("index.html", "two"), ("assets/x.css", "css")]);
+    let second = root_dir(&[("index.html", "two"), ("assets/pica-x.css", "css")]);
     fixture
         .publisher()
         .add_root_files(&mut plan, second.path(), &never_cancelled())
         .unwrap();
     assert_eq!(plan.modified, ["index.html"]);
-    assert_eq!(plan.removed, ["gone.txt"]);
+    assert_eq!(plan.removed, [".nojekyll"]);
     assert!(plan.added.is_empty());
     let before = plan.clone();
     // A second refresh with the same files changes nothing.
@@ -201,7 +201,7 @@ fn refreshing_root_files_reports_modified_and_removed_ones() {
         fixture.files("gh-pages"),
         [
             ".pica-root",
-            "assets/x.css",
+            "assets/pica-x.css",
             "docs/.pica-published",
             "docs/site.json",
             "index.html"
@@ -220,7 +220,7 @@ fn a_foreign_root_file_stops_everything_and_changes_nothing() {
     write(fixture.site.path(), "site.json", "{}");
     let mut plan = fixture.plan("main", Some("docs"));
     let before = plan.clone();
-    let root = root_dir(&[("assets/x.css", "css"), ("index.html", "pica")]);
+    let root = root_dir(&[("assets/pica-x.css", "css"), ("index.html", "pica")]);
     let error = fixture
         .publisher()
         .add_root_files(&mut plan, root.path(), &never_cancelled())
@@ -244,16 +244,19 @@ fn cjk_emoji_and_space_names_work_as_root_files_and_site_folders() {
     let fixture = Fixture::new();
     write(fixture.site.path(), "site.json", "{}");
     let mut plan = fixture.plan("gh-pages", Some(NAME));
-    let root = root_dir(&[("资源 🙂/样式 表.css", "css"), ("index.html", "i")]);
+    let root = root_dir(&[("assets/pica-样式 🙂 表.css", "css"), ("index.html", "i")]);
     fixture
         .publisher()
         .add_root_files(&mut plan, root.path(), &never_cancelled())
         .unwrap();
-    assert!(plan.added.contains(&"资源 🙂/样式 表.css".to_owned()));
+    assert!(
+        plan.added
+            .contains(&"assets/pica-样式 🙂 表.css".to_owned())
+    );
     fixture.push(&plan);
     let files = fixture.files("gh-pages");
     assert!(
-        files.contains(&"资源 🙂/样式 表.css".to_owned()),
+        files.contains(&"assets/pica-样式 🙂 表.css".to_owned()),
         "{files:?}"
     );
     assert!(files.contains(&format!("{NAME}/site.json")), "{files:?}");
@@ -271,4 +274,150 @@ fn root_files_never_land_inside_the_site_folder() {
         .unwrap_err();
     assert!(matches!(error, GitError::UnsafePublishPath(_)), "{error:?}");
     assert!(!fixture.clone_dir().join("docs/evil.html").exists());
+}
+
+/// A branch with the given files committed to `main`, planned into `docs`.
+fn branch_with(fixture: &Fixture, files: &[(&str, &str)]) -> PublishPlan {
+    let seed = fixture.sandbox.seeded_clone("seed");
+    for (path, text) in files {
+        write(&seed, path, text);
+    }
+    fixture.sandbox.raw(&seed, &["add", "--all"]);
+    fixture.sandbox.raw(&seed, &["commit", "-q", "-m", "own"]);
+    fixture.sandbox.push(&seed, &["-q", "origin", "main"]);
+    write(fixture.site.path(), "site.json", "{}");
+    fixture.plan("main", Some("docs"))
+}
+
+#[test]
+fn a_site_folder_named_like_the_root_assets_is_refused_and_nothing_is_written() {
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "site.json", "{}");
+    let mut plan = fixture.plan("gh-pages", Some("assets"));
+    let before = plan.clone();
+    let root = root_dir(&[("index.html", "i"), ("assets/pica-a.css", "c")]);
+    let error = fixture
+        .publisher()
+        .add_root_files(&mut plan, root.path(), &never_cancelled())
+        .unwrap_err();
+    assert!(matches!(error, GitError::UnsafePublishPath(_)), "{error:?}");
+    assert_eq!(plan, before);
+    assert!(!fixture.clone_dir().join("index.html").exists());
+}
+
+#[test]
+fn a_manifest_or_stale_entry_that_is_a_directory_fails_before_any_write() {
+    let fixture = Fixture::new();
+    let mut plan = branch_with(&fixture, &[(".pica-root/inner", "x")]);
+    let before = plan.clone();
+    let root = root_dir(&[("index.html", "i")]);
+    let error = fixture
+        .publisher()
+        .add_root_files(&mut plan, root.path(), &never_cancelled())
+        .unwrap_err();
+    assert!(matches!(error, GitError::UnsafePublishPath(_)), "{error:?}");
+    assert_eq!(plan, before);
+    assert!(!fixture.clone_dir().join("index.html").exists());
+}
+
+#[test]
+fn a_stale_manifest_entry_that_is_now_a_directory_fails_before_any_write() {
+    let fixture = Fixture::new();
+    let mut plan = branch_with(
+        &fixture,
+        &[
+            (
+                ".pica-root",
+                "pica-root 1\nindex.html\nassets/pica-old.css\n",
+            ),
+            ("assets/pica-old.css", "old"),
+            ("index.html/inner", "x"),
+        ],
+    );
+    let before = plan.clone();
+    let root = root_dir(&[("assets/pica-new.css", "c")]);
+    let error = fixture
+        .publisher()
+        .add_root_files(&mut plan, root.path(), &never_cancelled())
+        .unwrap_err();
+    assert!(matches!(error, GitError::UnsafePublishPath(_)), "{error:?}");
+    assert_eq!(plan, before);
+    let clone = fixture.clone_dir();
+    assert!(
+        clone.join("assets/pica-old.css").exists(),
+        "nothing deleted"
+    );
+    assert!(
+        !clone.join("assets/pica-new.css").exists(),
+        "nothing written"
+    );
+}
+
+#[test]
+fn a_crafted_manifest_cannot_aim_a_delete_at_other_files() {
+    let fixture = Fixture::new();
+    let mut plan = branch_with(
+        &fixture,
+        &[
+            (
+                ".pica-root",
+                "pica-root 1\nCNAME\nblog/index.html\nREADME.md\nassets/pica-a.css\nnotes/x.html\n",
+            ),
+            ("CNAME", "example.org"),
+            ("README.md", "mine"),
+            ("blog/site.json", "{}"),
+            ("blog/index.html", "blog"),
+            ("notes/x.html", "n"),
+            ("assets/pica-a.css", "old"),
+        ],
+    );
+    let root = root_dir(&[("index.html", "i")]);
+    fixture
+        .publisher()
+        .add_root_files(&mut plan, root.path(), &never_cancelled())
+        .unwrap();
+    let clone = fixture.clone_dir();
+    for kept in ["CNAME", "README.md", "blog/index.html", "notes/x.html"] {
+        assert!(clone.join(kept).is_file(), "{kept} was touched");
+    }
+    assert!(!clone.join("assets/pica-a.css").exists(), "owned and stale");
+    assert_eq!(plan.removed, ["assets/pica-a.css"]);
+    let manifest = fs::read_to_string(clone.join(".pica-root")).unwrap();
+    assert_eq!(manifest, "pica-root 1\nindex.html\n");
+}
+
+#[test]
+fn files_outside_the_overview_page_are_refused() {
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "site.json", "{}");
+    let mut plan = fixture.plan("gh-pages", Some("docs"));
+    for name in ["CNAME", "blog/index.html", "assets/other.css"] {
+        let root = root_dir(&[(name, "x")]);
+        let error = fixture
+            .publisher()
+            .add_root_files(&mut plan, root.path(), &never_cancelled())
+            .unwrap_err();
+        assert!(
+            matches!(error, GitError::UnsafePublishPath(_)),
+            "{name}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn root_files_need_a_site_folder() {
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "index.html", "the root site");
+    let mut plan = fixture.plan("gh-pages", None);
+    let before = plan.clone();
+    let root = root_dir(&[("index.html", "i")]);
+    let error = fixture
+        .publisher()
+        .add_root_files(&mut plan, root.path(), &never_cancelled())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitError::InvalidPublishTarget(_)),
+        "{error:?}"
+    );
+    assert_eq!(plan, before);
 }

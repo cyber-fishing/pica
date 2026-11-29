@@ -189,6 +189,8 @@ pub(super) struct FakePublisher {
     pub(super) planned: AtomicBool,
     /// A docs-root file that is not Pica's: adding root files fails with it.
     pub(super) foreign_root_file: Option<String>,
+    /// Adding root files fails with this unsafe path.
+    pub(super) unsafe_root_file: Option<String>,
     /// How many times the root files were added.
     pub(super) root_added: Mutex<usize>,
 }
@@ -249,6 +251,9 @@ impl SitePublisher for FakePublisher {
             return Err(GitError::Cancelled);
         }
         assert!(dir.is_dir(), "the overview page is in a folder");
+        if let Some(path) = &self.unsafe_root_file {
+            return Err(GitError::UnsafePublishPath(path.clone()));
+        }
         if let Some(path) = &self.foreign_root_file {
             return Err(GitError::RootFileNotOwned { path: path.clone() });
         }

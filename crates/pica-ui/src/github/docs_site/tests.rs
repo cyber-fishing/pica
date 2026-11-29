@@ -295,3 +295,23 @@ fn cancelling_during_the_root_step_creates_and_pushes_nothing() {
     assert!(!entries(&log).contains(&"create".to_owned()));
     assert!(lock_or_recover(&publisher.pushed_with_auth).is_empty());
 }
+
+#[test]
+fn any_other_root_refusal_skips_the_overview_page_and_the_publish_goes_on() {
+    let (mut flow, _builder, publisher) = publish(
+        FakeRepositories::with(present(), &Arc::default()),
+        FakeBuilder::default(),
+        FakePublisher {
+            unsafe_root_file: Some("assets".to_owned()),
+            ..FakePublisher::default()
+        },
+    );
+    flow.lookup().expect("looked up");
+    flow.build().expect("built");
+    let preview = flow.plan().expect("planned");
+    assert_eq!(preview.root_conflict, None);
+    assert!(preview.root_skipped.is_some());
+    assert_eq!(preview.plan.added, 3, "the plan without the root files");
+    flow.push().expect("the publish continues");
+    assert_eq!(*lock_or_recover(&publisher.pushed_with_auth), [true]);
+}

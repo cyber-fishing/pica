@@ -47,8 +47,8 @@ pub struct DocsIndexJob {
 }
 
 impl DocsIndexJob {
-    /// Writes `index.html` and its stylesheets into [`Self::output`] and
-    /// returns the relative paths written, sorted.
+    /// Writes `index.html`, its stylesheets and a root `.nojekyll` into
+    /// [`Self::output`] and returns the relative paths written, sorted.
     ///
     /// # Errors
     ///
@@ -98,6 +98,11 @@ impl DocsIndexJob {
                 cancel: Some(cancel),
             },
         )?;
+        // GitHub Pages reads `.nojekyll` only at the root of the branch; the
+        // copies inside each site folder do not stop Jekyll from dropping
+        // `_`-prefixed pages.
+        std::fs::write(self.output.join(".nojekyll"), "")
+            .map_err(|error| ExportError::io("writing .nojekyll", error))?;
         let mut files: Vec<String> = super::list_files(&self.output)?
             .into_iter()
             .map(|file| file.path)

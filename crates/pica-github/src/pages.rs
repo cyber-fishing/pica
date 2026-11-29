@@ -157,7 +157,7 @@ fn default_address(owner: &str, name: &str) -> String {
 /// The site in a successful answer. When GitHub leaves out the address, or gives
 /// one that is neither http nor https, the usual project-site address is used.
 /// An `http` github.io address is upgraded to https; an `http` custom domain is
-/// kept, since the browser opener allows http.
+/// kept: the docs-site "Open site" button accepts http and https.
 fn parse_pages(reply: &Reply, owner: &str, name: &str) -> Result<Pages, GitHubError> {
     let body: PagesBody = reply.json()?;
     let html_url = match body.html_url.as_deref() {

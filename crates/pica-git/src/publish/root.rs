@@ -34,7 +34,22 @@ fn unsafe_path(path: &str) -> GitError {
     GitError::UnsafePublishPath(path.to_owned())
 }
 
-/// The root files a previous run recorded; hostile lines are dropped.
+/// Whether `path` is a file the overview page can consist of: `index.html`,
+/// `.nojekyll`, or a `assets/pica-*` stylesheet or script. Only these are ever
+/// written or deleted at the root, whatever a manifest on the branch says.
+fn is_root_file(path: &str) -> bool {
+    match path.split_once('/') {
+        None => path == "index.html" || path == ".nojekyll",
+        Some(("assets", name)) => {
+            name.starts_with("pica-") && name.len() > "pica-".len() && !name.contains('/')
+        }
+        Some(_) => false,
+    }
+}
+
+/// The root files a previous run recorded; lines that are not plain, or not
+/// overview-page files, are dropped, so a hostile branch cannot aim a delete at
+/// `CNAME`, a README or another site.
 fn read_manifest(clone: &Path) -> Result<BTreeSet<String>, GitError> {
     let path = tree::contained(clone, MANIFEST)?;
     let Ok(text) = fs::read_to_string(path) else {
@@ -45,7 +60,7 @@ fn read_manifest(clone: &Path) -> Result<BTreeSet<String>, GitError> {
         return Ok(BTreeSet::new());
     }
     Ok(lines
-        .filter(|line| tree::is_plain(line) && *line != MANIFEST && *line != tree::MANIFEST)
+        .filter(|line| tree::is_plain(line) && is_root_file(line))
         .map(str::to_owned)
         .collect())
 }
@@ -115,7 +130,20 @@ impl Publisher {
         dir: &Path,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
+        let Some(subdir) = plan.subdir.clone() else {
+            return Err(GitError::InvalidPublishTarget(
+                "root files need a site folder, or they would replace the root site".to_owned(),
+            ));
+        };
         let files = tree::site_files(dir)?;
+        if let Some(file) = files.iter().find(|file| !is_root_file(file)) {
+            return Err(unsafe_path(file));
+        }
+        let site_folders: BTreeSet<String> = self
+            .sites_in_plan(plan)?
+            .into_iter()
+            .map(|site| site.folder)
+            .collect();
         let repo = self.open_clone(&plan.clone, &super::ceiling_of_clone(&plan.clone), cancel)?;
         let _writer = repo.begin_write()?;
         let clone = &repo.root;
@@ -123,9 +151,14 @@ impl Publisher {
         let protected = |path: &str| {
             path == MANIFEST
                 || path == tree::MANIFEST
-                || plan.subdir.as_deref().is_some_and(|d| in_folder(path, d))
+                || in_folder(path, &subdir)
+                || site_folders.iter().any(|folder| in_folder(path, folder))
         };
         // Check everything before the first write.
+        let manifest = tree::contained(clone, MANIFEST)?;
+        if fs::symlink_metadata(&manifest).is_ok_and(|meta| !meta.is_file()) {
+            return Err(unsafe_path(MANIFEST));
+        }
         for file in &files {
             if protected(file) {
                 return Err(unsafe_path(file));
@@ -154,7 +187,10 @@ impl Publisher {
         }
         let stale: Vec<&String> = owned.difference(&files).filter(|p| !protected(p)).collect();
         for path in &stale {
-            tree::contained(clone, path)?;
+            let target = tree::contained(clone, path)?;
+            if fs::symlink_metadata(&target).is_ok_and(|meta| !meta.is_file()) {
+                return Err(unsafe_path(path));
+            }
         }
         for path in stale {
             let target = tree::contained(clone, path)?;

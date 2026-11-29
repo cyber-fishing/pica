@@ -165,6 +165,23 @@ fn pages_built_from_another_branch_are_reported_not_replaced() {
 }
 
 #[test]
+fn a_409_on_enabling_pages_that_reads_another_source_is_reported_not_success() {
+    let (server, github, _store) = signed_in(
+        vec![
+            no_repo(),
+            Canned::json(409, r#"{"message":"A GitHub Pages site already exists."}"#),
+            Canned::json(200, &pages_json("main", "/")),
+        ],
+        None,
+    );
+    let error = github
+        .ensure_pages(&created("octo-cat", "docs"))
+        .expect_err("another source");
+    assert_eq!(error, localised("github.error_pages_elsewhere"));
+    assert_eq!(server.seen()[4].method, "POST");
+}
+
+#[test]
 fn git_has_no_credentials_while_signed_out() {
     let server = Server::start(Vec::new()).expect("a loopback server");
     let github = backend(

@@ -9,6 +9,7 @@ use pica_git::{CancelToken, GitError};
 use super::address::{pages_root, site_address};
 use super::stage::{Built, Stage};
 use super::{BuiltSite, Canceller, DocsError, DocsServices, Preview};
+use crate::git;
 use crate::github::publish::{PlanSummary, PublishTarget};
 use crate::github::service::{CreatedRepository, DOCS_NAME, DocsRepository, PAGES_BRANCH};
 use crate::i18n;
@@ -137,7 +138,7 @@ impl DocsSitePublish {
             return Err(DocsError::OutOfOrder);
         };
         self.check_cancelled()?;
-        let (summary, enables_pages, root_conflict) = self.describe(&built)?;
+        let (summary, enables_pages, root) = self.describe(&built)?;
         let preview = Preview {
             built: built.site.clone(),
             plan: summary.clone(),
@@ -145,7 +146,8 @@ impl DocsSitePublish {
             repository: format!("{}/{DOCS_NAME}", built.docs.owner()),
             creates_repository: matches!(built.docs, DocsRepository::Absent { .. }),
             enables_pages,
-            root_conflict,
+            root_conflict: root.conflict,
+            root_skipped: root.skipped,
         };
         self.stage = Stage::Planned(built);
         Ok(preview)
@@ -200,7 +202,7 @@ impl DocsSitePublish {
 
     /// The change a plan of `built` makes, whether Pages must be turned on, and
     /// the root file that kept the overview page out, if any.
-    fn describe(&self, built: &Built) -> Result<(PlanSummary, bool, Option<String>), DocsError> {
+    fn describe(&self, built: &Built) -> Result<(PlanSummary, bool, RootNote), DocsError> {
         match &built.docs {
             DocsRepository::Present(repository) => {
                 let pages_on = self
@@ -218,7 +220,7 @@ impl DocsSitePublish {
                     modified: 0,
                     removed: 0,
                 };
-                Ok((summary, true, None))
+                Ok((summary, true, RootNote::default()))
             }
         }
     }
@@ -231,7 +233,7 @@ impl DocsSitePublish {
         &self,
         url: &str,
         docs: &DocsRepository,
-    ) -> Result<(PlanSummary, Option<String>), DocsError> {
+    ) -> Result<(PlanSummary, RootNote), DocsError> {
         let target = PublishTarget {
             site: self.work.path().join(SITE_FOLDER),
             cache: self.cache.clone(),
@@ -254,7 +256,7 @@ impl DocsSitePublish {
         &self,
         summary: PlanSummary,
         docs: &DocsRepository,
-    ) -> Result<(PlanSummary, Option<String>), DocsError> {
+    ) -> Result<(PlanSummary, RootNote), DocsError> {
         self.check_cancelled()?;
         let sites = self.services.publisher.sites().map_err(git_error)?;
         let sites = sites
@@ -275,9 +277,25 @@ impl DocsSitePublish {
             .publisher
             .add_root_files(&dir, &self.canceller.git)
         {
-            Ok(with_root) => Ok((with_root, None)),
-            Err(GitError::RootFileNotOwned { path }) => Ok((summary, Some(path))),
-            Err(error) => Err(git_error(error)),
+            Ok(with_root) => Ok((with_root, RootNote::default())),
+            Err(GitError::RootFileNotOwned { path }) => Ok((
+                summary,
+                RootNote {
+                    conflict: Some(path),
+                    skipped: None,
+                },
+            )),
+            Err(GitError::Cancelled) => Err(DocsError::Cancelled),
+            // Any other refusal (a folder that collides with the page's assets,
+            // a manifest that is a folder) leaves the plan as it was: the
+            // sites are published without the overview page.
+            Err(error) => Ok((
+                summary,
+                RootNote {
+                    conflict: None,
+                    skipped: Some(git::describe(&error).to_string()),
+                },
+            )),
         }
     }
 
@@ -352,4 +370,13 @@ fn build_error(error: ExportError) -> DocsError {
         ExportError::Cancelled => DocsError::Cancelled,
         other => DocsError::Build(other),
     }
+}
+
+/// Why the overview page is not part of a plan, if it is not.
+#[derive(Default)]
+struct RootNote {
+    /// A root file of the user's own that was left alone.
+    conflict: Option<String>,
+    /// Another reason the page was skipped, in words.
+    skipped: Option<String>,
 }

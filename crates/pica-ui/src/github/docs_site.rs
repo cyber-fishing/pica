@@ -102,6 +102,8 @@ pub struct Preview {
     /// A file of the docs root that is not Pica's, because of which no
     /// overview page is added.
     pub root_conflict: Option<String>,
+    /// Why the overview page was skipped for another reason, when it was.
+    pub root_skipped: Option<String>,
 }
 
 /// Why a publish step failed.
