@@ -34,6 +34,45 @@ pub(super) fn guidance_lines(
 }
 
 impl SettingsPanel {
+    /// Editor capabilities that were incorrectly presented as planned work.
+    /// They are real product features, not switches or formatting-rule fields.
+    pub(super) fn editor_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shell = Theme::current(cx).shell;
+        let items = [
+            i18n::tr("settings.editor_code_available"),
+            i18n::tr("settings.editor_format_available"),
+        ];
+        div()
+            .id("settings-editor-capabilities")
+            .role(gpui::Role::List)
+            .aria_label(i18n::tr("settings.editor_available_title"))
+            .flex()
+            .flex_col()
+            .gap(px(shell.space_sm))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(i18n::tr("settings.editor_available_title")),
+            )
+            .children(items.into_iter().enumerate().map(|(index, item)| {
+                div()
+                    .id(("settings-editor-capability", index))
+                    .debug_selector({
+                        let item = item.clone();
+                        move || format!("settings-editor-capability:{item}")
+                    })
+                    .role(gpui::Role::ListItem)
+                    .child(SharedString::from(format!("• {item}")))
+            }))
+            .child(
+                div()
+                    .text_size(px(shell.ui_font_size_small))
+                    .text_color(shell.text_muted)
+                    .child(i18n::tr("settings.editor_preferences_note")),
+            )
+            .into_any_element()
+    }
+
     /// The honest empty state of a category whose preferences are not built.
     pub(super) fn planned_section(
         &self,

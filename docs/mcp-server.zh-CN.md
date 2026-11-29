@@ -191,3 +191,16 @@ McpServer::accept_proposal(
 - **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；
 - **仅限本机单用户传输**：默认仅提供 `stdio`（由宿主进程直接拉起）与当前操作系统用户独占权限的本机 IPC（Unix Socket `0600` / Windows 当前用户 Named Pipe）；**禁止默认监听任何非 loopback 网络端口**；如未来提供本地 HTTP（Streamable HTTP），必须绑定 `127.0.0.1` 并强制每会话随机 Bearer Token；
 - **零隐私外泄**：`pica-mcp` 仅响应用户本地显式配置的 AI 客户端请求，Pica 自身不主动向任何第三方云端上报文档或配置。
+
+### 6.4 桌面 Live 配置、启停与运行时权限
+
+设置页 MCP 分类对应持久化 `[mcp]`：
+
+- `enabled = true` 保持现有默认可用行为；关闭后，桌面拒绝所有 Live MCP 请求（包括已有连接上的后续请求），错误码为 `mcp_disabled`。同一 Single-Instance socket 仍处理桌面激活/打开文件请求，不能为了关闭 MCP 破坏二次启动；
+- `write_mode = "read_only" | "review_required" | "auto_apply"` 默认 `review_required`。保存后当前工作区的 `McpServer` 立即更换策略，所有现有及后续 Live 客户端共享这一策略；不能只写入文件、等待下次启动；
+- 启停或切换策略不清空待审提案、已结束提案历史、文档或 Undo。已有连接可以有界报错并保持传输生命周期；重新启用后不必伪造新的 Agent 身份。人类 Accept/Reject 仍是本地 API，权限变化不赋予 Agent 审批能力；
+- 开关只管桌面 **Live-Attached**。`pica mcp --headless` 是用户显式启动、独立读写磁盘的进程，其 `--mode` 只属于该进程；桌面设置不能停止或修改已运行的 Headless 进程，也不得把 Headless 显示成桌面实时连接。
+
+设置页显示当前 canonical 工作区、Live 可用性、当前用户 Unix socket / stdio 边界和实际解析到的随包 `pica` 路径。`pica` 从桌面可执行文件旁解析（macOS `Contents/MacOS/pica`，Linux `bin/pica`，Windows 同目录 `pica.exe`），不假定 PATH 已配置；找不到时禁用复制并给出安装提示。
+
+Live 与 Headless 分别生成通用 stdio JSON，路径和参数经 JSON 序列化而不是 shell 拼接：Live 固定 `--live`，Headless 固定 `--headless --mode <read-only|review-required|auto-apply>`。复制不会改写第三方客户端配置。当前平台不支持 Live 时不得把失败描述为网络故障；非 Unix 仍可使用 Headless。操作步骤、能力矩阵与限制见 `docs/mcp-client.zh-CN.md`。

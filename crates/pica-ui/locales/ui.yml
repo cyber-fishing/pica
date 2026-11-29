@@ -1155,8 +1155,8 @@ settings:
     en: "Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."
     zh-CN: "当前可设置：正文字号、行高、段落间距、块内换行间距和字间距。"
   state_editor:
-    en: "Preferences not implemented yet. The editor itself works."
-    zh-CN: "偏好设置尚未实装。编辑器本身可以正常使用。"
+    en: "Available now: fenced-code syntax highlighting in Live mode and CST-driven Format Document."
+    zh-CN: "当前已可用：Live 模式代码块语法高亮，以及基于 CST 的格式化文档。"
   state_files:
     en: "Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."
     zh-CN: "当前可设置：自动保存和媒体资源目录。尚不可设置：文件忽略规则。"
@@ -1167,8 +1167,8 @@ settings:
     en: "Preferences not implemented yet. Agent review itself works."
     zh-CN: "偏好设置尚未实装。Agent 审阅功能本身可以正常使用。"
   state_mcp:
-    en: "Preferences not implemented yet. The built-in MCP server itself works."
-    zh-CN: "偏好设置尚未实装。内置 MCP 服务器本身可以正常使用。"
+    en: "Available now: Live MCP enablement, write permissions, local status and copyable Live / Headless stdio configurations."
+    zh-CN: "当前可设置：Live MCP 启停、写入权限，并可查看本机状态、复制 Live / Headless stdio 配置。"
   scope_general:
     en: "Applies when you press Save, in every open window. Cancel discards the change."
     zh-CN: "点击保存后在所有已打开的窗口生效；取消会放弃修改。"
@@ -1184,27 +1184,123 @@ settings:
   scope_git:
     en: "Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."
     zh-CN: "点击保存后生效，无需重启；对 Git 面板、GitHub 文档站与 pica publish-site 的所有推送统一生效。"
+  scope_mcp:
+    en: "Save applies Live enablement and permissions immediately to this desktop and every connected client. Pending proposals are preserved. Independent Headless processes keep their own --mode."
+    zh-CN: "保存后，Live 启停与权限立即作用于当前桌面及所有已连接客户端，待审提案保留。独立 Headless 进程仍使用自己的 --mode。"
+  editor_available_title:
+    en: "Available editor features"
+    zh-CN: "已实装的编辑器功能"
+  editor_code_available:
+    en: "Live mode highlights fenced code blocks with the existing asynchronous syntax highlighter."
+    zh-CN: "Live 模式使用现有异步高亮器为围栏代码块着色。"
+  editor_format_available:
+    en: "Format Document is available from Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction."
+    zh-CN: "可从“编辑”菜单、命令面板或 Shift+Alt+F 执行“格式化文档”；它使用同一棵 CST，整次修改可一步撤销。"
+  editor_preferences_note:
+    en: "These capabilities have no separate preference switches yet. Custom formatting rules, format-on-save and embedded-language formatting are not implemented."
+    zh-CN: "这些功能目前没有独立开关。自定义格式化规则、保存时格式化和嵌入语言格式化尚未实装。"
   planned_title:
     en: "Preferences planned, not available yet"
     zh-CN: "计划中的偏好设置，尚不可用"
-  planned_editor_code:
-    en: "Code block syntax highlighting in Live mode (issue #98)"
-    zh-CN: "Live 模式代码块语法高亮（issue #98）"
-  planned_editor_format:
-    en: "Format Document rules (issue #100)"
-    zh-CN: "格式化文档规则（issue #100）"
-  planned_agent_mode:
-    en: "Default permission mode: read only, review required or auto apply (issue #78)"
-    zh-CN: "默认权限模式：只读、需审阅或自动应用（issue #78）"
   planned_agent_feedback:
     en: "Live editing marks and collaboration feedback (issue #78)"
     zh-CN: "实时编辑标注与协作反馈（issue #78）"
-  planned_mcp_client:
-    en: "MCP client configuration and server status (issue #78)"
-    zh-CN: "MCP 客户端配置与服务器状态（issue #78）"
   planned_mcp_approval:
     en: "Multi-role approval flow (issue #79)"
     zh-CN: "多角色审批流程（issue #79）"
+  mcp_enabled:
+    en: "Enable Live MCP"
+    zh-CN: "启用 Live MCP"
+  mcp_enabled_description:
+    en: "Allow MCP clients to attach to this desktop workspace. Turning this off rejects requests on new and existing connections, while desktop activation, open-file IPC and pending proposals remain available."
+    zh-CN: "允许 MCP 客户端连接当前桌面工作区。关闭后，新连接和已有连接上的请求都会被拒绝；桌面激活、打开文件的 IPC 和待审提案不受影响。"
+  mcp_enabled_switch:
+    en: "Accept Live MCP requests"
+    zh-CN: "接受 Live MCP 请求"
+  mcp_write_mode:
+    en: "Live write permission"
+    zh-CN: "Live 写入权限"
+  mcp_write_mode_description:
+    en: "Read only refuses document writes. Review required keeps every write pending until a local human accepts it. Auto apply commits and saves valid writes immediately. Revision checks and the workspace sandbox always remain enforced."
+    zh-CN: "只读会拒绝文档写入；需审阅会把写入保留为提案，直到本地用户接受；自动应用会立即提交并保存合法写入。revision 校验与工作区沙箱始终有效。"
+  mcp_mode_read_only:
+    en: "Read only"
+    zh-CN: "只读"
+  mcp_mode_review_required:
+    en: "Review required"
+    zh-CN: "需审阅"
+  mcp_mode_auto_apply:
+    en: "Auto apply"
+    zh-CN: "自动应用"
+  mcp_auto_apply_warning:
+    en: "After Save, agents can modify and save documents without another confirmation. Each accepted write remains one undoable transaction."
+    zh-CN: "保存后，Agent 无需再次确认即可修改并保存文档。每笔已接受的修改仍可一步撤销。"
+  mcp_workspace:
+    en: "Current workspace"
+    zh-CN: "当前工作区"
+  mcp_no_workspace:
+    en: "No workspace is open"
+    zh-CN: "尚未打开工作区"
+  mcp_live_status:
+    en: "Live availability"
+    zh-CN: "Live 可用状态"
+  mcp_status_disabled:
+    en: "Off: all Live MCP requests are refused"
+    zh-CN: "已关闭：所有 Live MCP 请求都会被拒绝"
+  mcp_status_unsupported:
+    en: "Unavailable: this platform currently supports Headless stdio only"
+    zh-CN: "不可用：当前平台仅支持 Headless stdio"
+  mcp_status_no_workspace:
+    en: "Enabled, but a workspace must be opened first"
+    zh-CN: "已启用，但需要先打开工作区"
+  mcp_status_ready:
+    en: "Enabled: this desktop accepts Live connections"
+    zh-CN: "已启用：当前桌面接受 Live 连接"
+  mcp_transport:
+    en: "Transport"
+    zh-CN: "传输方式"
+  mcp_transport_unix:
+    en: "Client stdio plus a current-user Unix socket; no network listener"
+    zh-CN: "客户端 stdio + 当前用户 Unix socket；不监听网络端口"
+  mcp_transport_headless_only:
+    en: "Headless stdio; Live local IPC is not implemented on this platform"
+    zh-CN: "Headless stdio；当前平台尚未实现 Live 本地 IPC"
+  mcp_cli_path:
+    en: "Pica CLI"
+    zh-CN: "Pica CLI 路径"
+  mcp_cli_missing:
+    en: "Not found beside the desktop executable. Reinstall the complete package; PATH is not used as a fallback."
+    zh-CN: "未在桌面程序旁找到。请重新安装完整包；不会改用 PATH 中的其他程序。"
+  mcp_live_config:
+    en: "Live stdio configuration"
+    zh-CN: "Live stdio 配置"
+  mcp_live_config_description:
+    en: "Shares this desktop's live Rope and pending-review flow. Explicit --live never falls back to Headless."
+    zh-CN: "共享桌面当前的 Rope 与人工审阅流程。显式 --live 失败时不会降级为 Headless。"
+  mcp_headless_config:
+    en: "Headless stdio configuration"
+    zh-CN: "Headless stdio 配置"
+  mcp_headless_config_description:
+    en: "Starts an independent disk-backed process. Its --mode comes from the selected permission; this desktop switch does not manage that process."
+    zh-CN: "启动独立的磁盘工作区进程。--mode 取自当前所选权限；桌面启停开关不管理该进程。"
+  mcp_copy_live:
+    en: "Copy Live configuration"
+    zh-CN: "复制 Live 配置"
+  mcp_copy_headless:
+    en: "Copy Headless configuration"
+    zh-CN: "复制 Headless 配置"
+  mcp_live_copied:
+    en: "Live configuration copied"
+    zh-CN: "已复制 Live 配置"
+  mcp_headless_copied:
+    en: "Headless configuration copied"
+    zh-CN: "已复制 Headless 配置"
+  mcp_open_guide:
+    en: "Open MCP setup guide"
+    zh-CN: "打开 MCP 配置指南"
+  mcp_config_unavailable:
+    en: "Open a UTF-8 workspace and keep the packaged pica CLI beside the desktop executable to enable configuration copying. Live copying also requires a supported Unix transport."
+    zh-CN: "请先打开 UTF-8 路径的工作区，并保持随包 pica CLI 与桌面程序相邻，才能复制配置；复制 Live 配置还需要受支持的 Unix 传输。"
   no_results:
     en: "No settings match \"%{query}\"."
     zh-CN: "没有匹配“%{query}”的设置。"

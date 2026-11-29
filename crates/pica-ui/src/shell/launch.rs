@@ -374,6 +374,12 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                 .map_or_else(|error| failure("open_failed", error), |()| Response::Opened),
             Request::Mcp { message } if kind == ClientKind::Mcp => {
                 let result = window.update(cx, |view, window, cx| {
+                    if !view.settings_manager().read(cx).settings().mcp.enabled {
+                        return Err(failure(
+                            "mcp_disabled",
+                            "Live MCP is disabled in Settings → MCP",
+                        ));
+                    }
                     let Some(open) = view.open.as_ref() else {
                         return Err(failure("live_mcp_failed", ShellError::NoWorkspace));
                     };

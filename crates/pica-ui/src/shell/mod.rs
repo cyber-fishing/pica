@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
 };
-use pica_settings::{LayoutSettings, RecentKind};
+use pica_settings::{LayoutSettings, McpWriteMode, RecentKind};
 use pica_workspace::{
     DocumentId, RecoveryDraft, RecoveryError, RecoveryStore, WorkspaceConfig, WorkspaceError,
     WorkspacePath, WorkspaceSession,
@@ -82,6 +82,15 @@ pub use quit::install_quit;
 pub use save_flow::DocumentSaveState;
 pub use status::{StatusBar, StatusBarEvent};
 pub use tabs::TabStrip;
+
+/// Maps the persisted setting to the server's protocol-level policy.
+fn live_write_mode(mode: McpWriteMode) -> pica_mcp::WriteMode {
+    match mode {
+        McpWriteMode::ReadOnly => pica_mcp::WriteMode::ReadOnly,
+        McpWriteMode::ReviewRequired => pica_mcp::WriteMode::ReviewRequired,
+        McpWriteMode::AutoApply => pica_mcp::WriteMode::AutoApply,
+    }
+}
 
 /// Why the workbench could not do what was asked.
 #[derive(Debug, thiserror::Error)]
@@ -407,6 +416,10 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
+                    let mode = live_write_mode(change.current.mcp.write_mode);
+                    if let Some(open) = &this.open {
+                        open.model.update(cx, |model, _| model.set_mcp_mode(mode));
+                    }
                 }
                 _ => {}
             },
@@ -473,7 +486,19 @@ impl WorkbenchView {
     ) {
         self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
-        let model = cx.new(|_| WorkspaceModel::new(session));
+        let mode = live_write_mode(self.settings_manager.read(cx).settings().mcp.write_mode);
+        let server = pica_mcp::McpServer::new(
+            session,
+            pica_mcp::ServerConfig {
+                mode,
+                ..pica_mcp::ServerConfig::default()
+            },
+        );
+        let model = cx.new(|_| WorkspaceModel::with_server(server));
+        let workspace = model.read(cx).session().root().to_path_buf();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_mcp_workspace(Some(workspace), cx);
+        });
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));

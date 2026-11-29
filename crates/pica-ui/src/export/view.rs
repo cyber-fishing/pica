@@ -54,8 +54,12 @@ impl Render for ExportPanel {
         // The panel hangs below the tab bar, so "full height" would push its
         // footer past the window's bottom edge.
         let top = shell.tab_height + shell.space_sm;
+        // `max_h` constrains the content box; reserve the panel's vertical
+        // padding and two 1px borders as well as the space around the panel.
+        let vertical_chrome = shell.panel_padding * 2.0 + 2.0;
         let max_height =
-            (f32::from(window.viewport_size().height) - top - shell.space_sm).max(shell.row_height);
+            (f32::from(window.viewport_size().height) - top - shell.space_sm - vertical_chrome)
+                .max(shell.row_height);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)

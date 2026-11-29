@@ -173,7 +173,6 @@ fn file_row(
         .leading(leading)
         .icon(icon)
         .depth(row.depth)
-        .indent_guides(true)
         .active(is_active)
         .muted(muted)
         .tooltip(row.entry.path.to_string())

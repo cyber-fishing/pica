@@ -314,6 +314,12 @@ impl WorkspaceModel {
         &self.server
     }
 
+    /// Applies a saved desktop write-policy change to every Live client without
+    /// replacing the workspace, connected-client state or pending proposals.
+    pub fn set_mcp_mode(&mut self, mode: pica_mcp::WriteMode) {
+        self.server.set_mode(mode);
+    }
+
     /// Handles one Live-Attached JSON-RPC message against the very session the
     /// editor displays, then announces every changed open document. The caller
     /// must be on the GPUI foreground thread; socket threads only carry bytes.

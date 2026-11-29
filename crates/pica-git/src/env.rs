@@ -62,9 +62,10 @@ impl GitEnv {
     /// git HTTPS operations work behind a system proxy.
     #[must_use]
     pub fn from_process() -> Self {
-        let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         #[cfg(target_os = "macos")]
-        {
+        let vars = {
+            let mut vars = vars;
             let has_proxy = vars.iter().any(|(name, value)| {
                 !value.is_empty()
                     && matches!(
@@ -82,7 +83,8 @@ impl GitEnv {
             if !has_proxy {
                 vars.extend(macos_system_proxy());
             }
-        }
+            vars
+        };
         Self::from_vars(vars)
     }
 
