@@ -2,7 +2,6 @@
 //! action IDs own identity and recent-command history.
 
 use std::collections::HashSet;
-use std::ops::Range;
 
 use pica_workspace::fuzzy_match;
 
@@ -63,33 +62,6 @@ pub(super) fn rows_for(
         .collect()
 }
 
-/// The selection after one step down or up, wrapping at both ends.
-pub(super) fn step(selected: usize, len: usize, down: bool) -> usize {
-    if len == 0 {
-        0
-    } else if down {
-        (selected + 1) % len
-    } else {
-        (selected + len - 1) % len
-    }
-}
-
-/// Converts matched character positions to UTF-8 ranges for StyledText.
-pub(super) fn highlight_ranges(text: &str, positions: &[usize]) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    for (index, (byte, c)) in text.char_indices().enumerate() {
-        if positions.binary_search(&index).is_err() {
-            continue;
-        }
-        let end = byte + c.len_utf8();
-        match ranges.last_mut() {
-            Some(last) if last.end == byte => last.end = end,
-            _ => ranges.push(byte..end),
-        }
-    }
-    ranges
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,23 +96,11 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_search_matches_cjk_characters_and_reports_utf8_highlights() {
+    fn fuzzy_search_matches_cjk_characters() {
         let candidates = candidates();
         let rows = rows_for("图片", &candidates, &[], 10);
         assert_eq!(ids(&rows, &candidates), ["media"]);
         assert_eq!(rows[0].positions, [2, 3]);
-        assert_eq!(
-            highlight_ranges("插入图片或音视频…", &rows[0].positions),
-            vec![6..12]
-        );
         assert!(rows_for("不存在", &candidates, &[], 10).is_empty());
-    }
-
-    #[test]
-    fn selection_wraps_and_empty_results_stay_at_zero() {
-        assert_eq!(step(0, 3, true), 1);
-        assert_eq!(step(2, 3, true), 0);
-        assert_eq!(step(0, 3, false), 2);
-        assert_eq!(step(0, 0, true), 0);
     }
 }

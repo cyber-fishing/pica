@@ -239,6 +239,14 @@ fn workbench_fixed_bindings(platform: ShortcutPlatform) -> Vec<KeyBinding> {
     bindings
 }
 
+/// The nested input context takes precedence over global Ctrl-N and Ctrl-P.
+pub(crate) fn palette_navigation_bindings(input_context: &'static str) -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("ctrl-n", QuickOpenNext, Some(input_context)),
+        KeyBinding::new("ctrl-p", QuickOpenPrevious, Some(input_context)),
+    ]
+}
+
 /// The application menu bar; `recents` fill File > Open Recent.
 #[must_use]
 pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {

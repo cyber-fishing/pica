@@ -37,6 +37,8 @@
 
 上下键、Ctrl-N/Ctrl-P、Enter、Escape、backdrop、鼠标与 focus loss 复用 Quick Open 的交互语义；执行或取消后恢复原焦点。IME marked range 激活时，TextInput 在 action capture 阶段拦截 Enter，Escape 只结束组合，不能确认命令或关闭面板。用户改键仍属于 #139，面板中的“当前快捷键”在本里程碑是注册默认键位。
 
+两个面板共用组件层的结果选中状态、滚动与匹配高亮。固定的 Ctrl-N/Ctrl-P 由键位层为各自的输入上下文生成，文件列表与命令列表各自负责排名和执行。
+
 ## 兼容迁移顺序
 
 1. #137：迁移 `document.export` 的默认键位、File 菜单、pane 直接图标与溢出菜单、tab/file-tree 右键和统一分发；命令面板只消费 resolver 元数据，不提前实现 #138 UI。

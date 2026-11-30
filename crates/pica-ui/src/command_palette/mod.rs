@@ -4,30 +4,27 @@
 mod model;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, StyledText, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription,
+    Window, div, px,
 };
 
 use crate::action_registry::ResolvedAction;
-use crate::components::{EmptyState, ListRow, Palette, TextInput, TextInputEvent};
+use crate::components::{
+    EmptyState, ListRow, Palette, PaletteSelection, TextInput, TextInputEvent, palette_match_text,
+};
 use crate::i18n;
-use crate::keymap::{QuickOpenNext, QuickOpenPrevious};
+use crate::keymap::{QuickOpenNext, QuickOpenPrevious, palette_navigation_bindings};
 use crate::theme::Theme;
 
-use model::{Candidate, ROW_LIMIT, Row, highlight_ranges, rows_for, step};
+use model::{Candidate, ROW_LIMIT, Row, rows_for};
 
 const KEY_CONTEXT: &str = "PicaCommandPalette";
-const VISIBLE_ROWS: f32 = 9.0;
 
 /// The command palette's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {
-    let context = Some("PicaCommandPalette > Input");
-    vec![
-        KeyBinding::new("ctrl-n", QuickOpenNext, context),
-        KeyBinding::new("ctrl-p", QuickOpenPrevious, context),
-    ]
+    palette_navigation_bindings("PicaCommandPalette > Input")
 }
 
 /// What the palette asks its workbench host to do.
@@ -46,8 +43,7 @@ pub struct CommandPalette {
     candidates: Vec<Candidate>,
     recent: Vec<&'static str>,
     rows: Vec<Row>,
-    selected: usize,
-    scroll: ScrollHandle,
+    selection: PaletteSelection,
     _field_events: Subscription,
     _focus_out: Subscription,
 }
@@ -97,8 +93,7 @@ impl CommandPalette {
             candidates,
             recent,
             rows: Vec::new(),
-            selected: 0,
-            scroll: ScrollHandle::new(),
+            selection: PaletteSelection::default(),
             _field_events: field_events,
             _focus_out: focus_out,
         };
@@ -118,33 +113,31 @@ impl CommandPalette {
     /// The highlighted row index.
     #[must_use]
     pub fn selected(&self) -> usize {
-        self.selected
+        self.selection.index()
     }
 
     /// Whether the highlighted command can execute in the captured context.
     #[must_use]
     pub fn selected_enabled(&self) -> bool {
         self.rows
-            .get(self.selected)
+            .get(self.selection.index())
             .is_some_and(|row| self.actions[row.action].enabled())
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value(cx);
         self.rows = rows_for(&query, &self.candidates, &self.recent, ROW_LIMIT);
-        self.selected = 0;
-        self.scroll.scroll_to_item(0);
+        self.selection.reset();
         cx.notify();
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        self.selected = step(self.selected, self.rows.len(), down);
-        self.scroll.scroll_to_item(self.selected);
+        self.selection.step(self.rows.len(), down);
         cx.notify();
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(self.selected) else {
+        let Some(row) = self.rows.get(self.selection.index()) else {
             return;
         };
         let action = &self.actions[row.action];
@@ -158,16 +151,7 @@ impl CommandPalette {
         let action = &self.actions[row.action];
         let shell = Theme::current(cx).shell;
         let title = action.title().to_string();
-        let matched = HighlightStyle {
-            color: Some(shell.accent),
-            font_weight: Some(FontWeight::BOLD),
-            ..HighlightStyle::default()
-        };
-        let styled = StyledText::new(title.clone()).with_highlights(
-            highlight_ranges(&title, &row.positions)
-                .into_iter()
-                .map(|range| (range, matched)),
-        );
+        let styled = palette_match_text(&title, 0, &row.positions, cx);
         let reason = action.unavailable_message();
         let mut content = div()
             .flex()
@@ -191,11 +175,11 @@ impl CommandPalette {
         let mut row = ListRow::new(("command-palette-row", index), action.accessibility_name())
             .icon(action.icon())
             .rich_content(content)
-            .active(index == self.selected)
+            .active(index == self.selection.index())
             .muted(!action.enabled())
             .disabled(!action.enabled())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = index;
+                this.selection.select(index);
                 this.confirm(cx);
             }));
         if let Some(shortcut) = action.current_shortcut(cx) {
@@ -236,13 +220,8 @@ impl Render for CommandPalette {
                 .into_any_element()
         } else {
             crate::components::test_target(
-                div()
-                    .id("command-palette-rows")
-                    .max_h(px(shell.row_height * VISIBLE_ROWS))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
+                self.selection
+                    .list("command-palette-rows", cx)
                     .children(rows),
             )
             .into_any_element()
