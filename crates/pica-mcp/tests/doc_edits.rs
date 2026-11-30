@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Fixture, fixture};
+use pica_buffer::BufferOffset;
 use pica_mcp::WriteMode;
 use serde_json::{Value, json};
 
@@ -227,6 +228,7 @@ fn editing_a_missing_or_unreadable_document_fails_cleanly() {
 #[test]
 fn a_failed_save_is_a_success_with_the_commit_kept_in_memory() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", b"abc")]);
+    f.server.enable_live();
     let revision = f.revision("n.md");
     // A read-only directory: the atomic save cannot create its temporary file.
     use std::os::unix::fs::PermissionsExt;
@@ -253,4 +255,18 @@ fn a_failed_save_is_a_success_with_the_commit_kept_in_memory() {
     assert!(document.is_dirty());
     assert_eq!(document.text().to_string(), "xabc");
     assert_eq!(f.revision("n.md"), revision + 1, "the new token is stable");
+    let activity = f.server.take_agent_changes();
+    assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0].client(), Some("test-agent"));
+    assert!(!activity[0].saved);
+    assert!(
+        activity[0]
+            .save_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("IO_ERROR:"))
+    );
+    assert_eq!(
+        activity[0].edits[0].after,
+        BufferOffset::ZERO..BufferOffset::new(1)
+    );
 }

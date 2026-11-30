@@ -55,6 +55,8 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) mode: WriteMode,
     pub(crate) client: &'a str,
     pub(crate) proposals: &'a mut ProposalStore,
+    /// Range-only records of transactions this call actually committed.
+    pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
     /// The most text one call may carry.
     pub(crate) max_payload_bytes: usize,
     /// Live-only active pane snapshot, absent in Headless mode.
@@ -305,6 +307,7 @@ mod tests {
             mode,
             client: "test",
             proposals: &mut parts.proposals,
+            agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,
             editor_context: &None,
             pending_reveal: &mut None,

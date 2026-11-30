@@ -81,9 +81,9 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
 | `WorkspaceSession` | `pica-workspace` | `DocumentRegistry`、文件树、全局跨文件搜索、双链与 Frontmatter 索引、子语言/资源诊断适配 | 工作区生命周期 | 文本排版与绘制 |
 | `AnalysisSnapshot` | `pica-workspace` | 不可变 `Rope` / `SyntaxTree` 克隆、revision、资源路径 | 单次后台分析 | 把 LaTeX/Mermaid/资源 I/O 放到 UI 前台 |
-| `McpServer` | `pica-mcp` | MCP Resources/Tools、乐观锁校验、路径沙箱、待审 Agent 提案 | stdio / 本地 IPC 会话 | 绕过 `Transaction` 改写 |
+| `McpServer` | `pica-mcp` | MCP Resources/Tools、乐观锁校验、路径沙箱、待审 Agent 提案、待前台排空的 range-only `AgentChange` | stdio / 本地 IPC 会话；活动元数据仅到下一次前台广播 | 绕过 `Transaction` 改写、从 revision 猜来源、保存 replacement 副本 |
 | `ViewportState` | `pica-ui` | `DirtyFlags`、`BlockLayoutCache`、`VisibleFrameSnapshot`、展开/Popover 态 | 视图瞬态 | dirty 文档、进入 Undo |
-| `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement` | 窗格窗口生命周期 | 自行猜测 Markdown 语义 |
+| `EditorView` | `pica-ui` | 单 `FocusHandle`、单 `EntityInputHandler`、`EditorCanvasElement`、按 `DocumentSession::track` 映射的瞬时 Agent 高亮 | 窗格窗口生命周期；高亮另有超时/断连清理 | 自行猜测 Markdown 语义、伪造持续 Agent presence |
 | `ExportJob` / `ExportRequest` | `pica-export` | CST → Pandoc JSON AST → `pandoc --from=json` 统一导出管线 | 单次导出任务 | 反向修改编辑器状态 |
 | `FeishuMarkdownCli` / `SyncPlan` / `SyncStore` | `pica-lark` | 飞书原生 `.md` CLI 适配、可验证远端快照、Base/Local/Remote 计划、私有 Base 与恢复记录 | 显式同步任务与持续链接 | 新 ExportFormat、实时自动上传、绕过 Transaction 改写、MCP 自动同步 |
 
@@ -95,6 +95,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - **精确脏态追踪**：`DocumentSession` 维护 `saved_revision: u64`，与当前 `Rope` 版本号直接比对决定 `dirty`——用户输入后撤销回已保存版本时，`dirty` 与窗口未保存指示自动清零。
 - **多窗格偏移同步**：当某一窗格或 MCP Agent 向 `DocumentSession` 提交 `Transaction` 时，其 `Vec<TextEdit>` 会广播给挂载在该文档上的所有其他 `PaneState`，自动修正其余窗格的 `SelectionSet` 与 `ScrollAnchor`（Anchor Adjustment），确保分屏或多窗下光标永不越界或落入 UTF-8 字符中间。
 - 光标移动触发的定界符显露、诊断摘要展开/折叠、浮动链接/图片 Popover 开关、HTML `<details>` 展开、查找面板高亮、视口滚动与高度实测更新都属于窗格瞬态：**只置位对应 `DirtyFlags` 并刷新受影响区域，绝不产生 `Transaction`，绝不 dirty 文档，绝不污染 Undo**。
+- Live MCP 的真实提交另产生 range-only `AgentChange`，其 `ModelEvent::AgentActivity` 与普通 `DocumentChanged` 失效事件分工明确。Agent 高亮是每个 `EditorView` 独立拥有的瞬态装饰，以 `DocumentSession::track` 锚点随后续事务映射；新增、到期与断连清理只置 `DECORATIONS`，不重建 `DisplayMap`、不触发 `LAYOUT`，也不进入 Rope/Undo。没有持续 Agent 光标或逐 token 写入协议。
 
 ---
 
@@ -297,6 +298,7 @@ bitflags! {
 
 - **光标闪烁（2Hz）**：走 `CARET_ONLY`，直接复用 `VisibleFrameSnapshot`，单帧耗时 **< 0.1 ms**；
 - **鼠标移动 / Hover**：在 `VisibleFrameSnapshot` 上二分定位块 + `WrappedLine::closest_index_for_position`，仅在命中的交互目标变化时才触发 `OVERLAY_ONLY` 重绘；
+- **Agent 活动装饰**：新增/过期/断连清理走实际实现的 `DECORATIONS`（等价于目标伪码的 overlay-only 类别），只根据现有可见块重算高亮矩形；0 次 DisplayMap 重建、0 次正文 shape、0 次整篇重排。文本事务本身的 `LAYOUT` 失效独立存在，不能借闪烁提示放大其开销；
 - **单键输入**：走 `LOCAL_EDIT`，只重新 shape 1 个发生变化的 `GreenNode` 并更新 `HeightSumTree` 1 个叶子（`O(log N)`），屏幕上其余 ~30 块 100% 命中缓存。
 
 ### 8.3 `HeightSumTree` 与视口锚点补偿（Scroll Anchoring）

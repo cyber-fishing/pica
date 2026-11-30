@@ -7,9 +7,11 @@
 )]
 
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt;
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
+use pica_editor::ProjectionPolicy;
 use pica_mcp::{McpServer, PreviewStatus, ServerConfig, WriteMode};
-use pica_ui::{ReviewError, ReviewPanel, WorkbenchView, WorkspaceModel};
+use pica_ui::{DirtyFlags, ReviewError, ReviewPanel, WorkbenchView, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 use serde_json::{Value, json};
 
@@ -108,6 +110,18 @@ fn live_reads_unsaved_rope_and_auto_apply_is_one_undoable_transaction(cx: &mut T
     assert_eq!(applied["isError"], false, "{applied}");
     assert_eq!(applied["status"], "applied");
     assert_eq!(applied["saved"], true);
+    fx.model.read_with(cx, |model, _| {
+        let activity = model
+            .latest_agent_activity()
+            .expect("Agent activity status");
+        assert_eq!(activity.client(), Some("live-test"));
+        assert_eq!(activity.path.as_str(), "doc.md");
+        assert_eq!(
+            activity.edits[0].after,
+            BufferOffset::new(25)..BufferOffset::new(31)
+        );
+        assert!(activity.saved);
+    });
     fx.model.read_with(cx, |model, _| {
         assert_eq!(
             model.document(fx.doc).expect("document").text().to_string(),
@@ -238,6 +252,11 @@ fn review_previews_and_human_acceptance_keep_revision_guards(cx: &mut TestAppCon
 #[gpui::test]
 fn live_clients_have_independent_lifecycle_and_disconnect_cleanup(cx: &mut TestAppContext) {
     let fx = fixture(cx, WriteMode::ReadOnly);
+    assert_eq!(
+        fx.model
+            .read_with(cx, |model, _| model.server().live_client_count()),
+        1
+    );
     let call = |session: u64, method: &str, params: Value, cx: &mut TestAppContext| {
         let request = json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}).to_string();
         let response = fx
@@ -258,12 +277,36 @@ fn live_clients_have_independent_lifecycle_and_disconnect_cleanup(cx: &mut TestA
         cx,
     );
     assert!(initialized.get("result").is_some(), "{initialized}");
+    assert_eq!(
+        fx.model
+            .read_with(cx, |model, _| model.server().live_client_count()),
+        2
+    );
     assert!(call(2, "tools/list", json!({}), cx).get("result").is_some());
+    fx.model.update(cx, |model, cx| {
+        model.report_live_error("socket dispatch failed", cx)
+    });
+    assert_eq!(
+        fx.model
+            .read_with(cx, |model, _| model.last_live_error().map(str::to_owned)),
+        Some("socket dispatch failed".to_owned())
+    );
     assert!(call(0, "tools/list", json!({}), cx).get("result").is_some());
+    assert_eq!(
+        fx.model
+            .read_with(cx, |model, _| model.last_live_error().map(str::to_owned)),
+        None
+    );
     let duplicate = call(0, "initialize", json!({"protocolVersion":"2025-06-18"}), cx);
     assert!(duplicate.get("error").is_some());
 
-    fx.model.update(cx, |model, _| model.end_live_session(2));
+    fx.model
+        .update(cx, |model, cx| model.end_live_session(2, cx));
+    assert_eq!(
+        fx.model
+            .read_with(cx, |model, _| model.server().live_client_count()),
+        1
+    );
     let after_disconnect = call(2, "tools/list", json!({}), cx);
     assert_eq!(
         after_disconnect["error"]["message"],
@@ -287,6 +330,25 @@ fn workbench_rpc(
         .expect("Live dispatch")
         .expect("response");
     serde_json::from_str(&response).expect("JSON")
+}
+
+fn workbench_tool(
+    view: &Entity<WorkbenchView>,
+    cx: &mut VisualTestContext,
+    session: u64,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let response = workbench_rpc(
+        view,
+        cx,
+        session,
+        "tools/call",
+        json!({"name":name,"arguments":arguments}),
+    );
+    let content = response["result"]["structuredContent"].clone();
+    assert_eq!(response["result"]["isError"], false, "{content}");
+    content
 }
 
 #[gpui::test]
@@ -394,4 +456,381 @@ fn active_context_and_reveal_use_the_real_workbench_pane(cx: &mut TestAppContext
         .expect("editor");
     let head = editor.read_with(cx, |editor, cx| editor.selections(cx).primary().head);
     assert_eq!(head, BufferOffset::new(9));
+}
+
+#[gpui::test]
+fn agent_ranges_cover_documents_and_panes_remap_expire_and_release(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("first.md"), "你🙂abc\n").expect("first");
+    std::fs::write(dir.path().join("second.md"), "other\n").expect("second");
+    cx.update(pica_ui::components::init);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Default::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench");
+    let (first, second, model) = view.update_in(cx, |view, window, cx| {
+        view.open_folder(dir.path(), window, cx).expect("folder");
+        let model = view.model().expect("model").clone();
+        model.update(cx, |model, _| model.set_mcp_mode(WriteMode::AutoApply));
+        let first_path = model
+            .read(cx)
+            .session()
+            .resolve("first.md")
+            .expect("first path");
+        let first = view
+            .open_file(&first_path, None, window, cx)
+            .expect("first");
+        view.split_right(window, cx);
+        view.split_right(window, cx);
+        view.focus_pane(2, window, cx);
+        let second_path = model
+            .read(cx)
+            .session()
+            .resolve("second.md")
+            .expect("second path");
+        let second = view
+            .open_file(&second_path, None, window, cx)
+            .expect("second");
+        (first, second, model)
+    });
+    let initialized = workbench_rpc(
+        &view,
+        cx,
+        31,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"activity-agent"}}),
+    );
+    assert!(initialized.get("result").is_some(), "{initialized}");
+    let left = view
+        .read_with(cx, |view, _| view.editor_in_pane(0, first).cloned())
+        .expect("left");
+    let right = view
+        .read_with(cx, |view, _| view.editor_in_pane(1, first).cloned())
+        .expect("right");
+    let unrelated = view
+        .read_with(cx, |view, _| view.editor_in_pane(2, second).cloned())
+        .expect("unrelated");
+    left.update(cx, |editor, cx| {
+        editor.set_projection(ProjectionPolicy::RawSource, cx);
+    });
+    assert_eq!(
+        left.read_with(cx, |editor, cx| editor.projection(cx)),
+        ProjectionPolicy::RawSource
+    );
+    assert_eq!(
+        right.read_with(cx, |editor, cx| editor.projection(cx)),
+        ProjectionPolicy::LiveWysiwyg
+    );
+
+    let read = workbench_tool(&view, cx, 31, "doc_read", json!({"path":"first.md"}));
+    let revision = read["revision"].as_u64().expect("revision");
+    let applied = workbench_tool(
+        &view,
+        cx,
+        31,
+        "doc_apply_edits",
+        json!({"path":"first.md","expected_revision":revision,"edits":[
+            {"range":{"start":7,"end":10},"replacement":"好"}
+        ]}),
+    );
+    assert_eq!(applied["status"], "applied");
+    for editor in [&left, &right] {
+        let decorations = editor.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].client, "activity-agent");
+        assert_eq!(
+            decorations[0].range,
+            BufferOffset::new(7)..BufferOffset::new(10)
+        );
+    }
+    assert!(
+        unrelated
+            .read_with(cx, |editor, cx| editor.agent_decorations(cx))
+            .is_empty()
+    );
+
+    let read = workbench_tool(&view, cx, 31, "doc_read", json!({"path":"first.md"}));
+    let revision = read["revision"].as_u64().expect("revision");
+    workbench_tool(
+        &view,
+        cx,
+        31,
+        "doc_apply_edits",
+        json!({"path":"first.md","expected_revision":revision,"edits":[
+            {"range":{"start":0,"end":0},"replacement":"🙂"}
+        ]}),
+    );
+    for editor in [&left, &right] {
+        let decorations = editor.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+        assert_eq!(decorations.len(), 2);
+        assert_eq!(
+            decorations[0].range,
+            BufferOffset::new(11)..BufferOffset::new(14)
+        );
+        assert_eq!(
+            decorations[1].range,
+            BufferOffset::ZERO..BufferOffset::new(4)
+        );
+    }
+    let latest_revision = model.read_with(cx, |model, _| {
+        model
+            .latest_agent_activity()
+            .expect("latest activity")
+            .revision
+    });
+    model.update(cx, |model, cx| {
+        model
+            .update_document(first, cx, |document| {
+                document.commit(
+                    None,
+                    &Transaction::new(vec![TextEdit::insert(BufferOffset::new(4), "你")]),
+                    None,
+                    Timestamp::from_millis(99),
+                )
+            })
+            .expect("document")
+            .expect("user edit");
+    });
+    for editor in [&left, &right] {
+        let decorations = editor.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+        assert_eq!(
+            decorations.len(),
+            2,
+            "a user edit is not new Agent activity"
+        );
+        assert_eq!(
+            decorations[0].range,
+            BufferOffset::new(14)..BufferOffset::new(17)
+        );
+        assert_eq!(
+            decorations[1].range,
+            BufferOffset::ZERO..BufferOffset::new(4)
+        );
+    }
+    assert!(
+        unrelated
+            .read_with(cx, |editor, cx| editor.agent_decorations(cx))
+            .is_empty()
+    );
+    assert_eq!(
+        model.read_with(cx, |model, _| model
+            .latest_agent_activity()
+            .expect("latest")
+            .revision),
+        latest_revision,
+        "ordinary edits never replace the Agent activity status"
+    );
+
+    cx.run_until_parked();
+    for editor in [&left, &right] {
+        let dirty = editor.update(cx, |editor, cx| {
+            assert!(editor.expire_agent_decorations_at(
+                std::time::Instant::now() + std::time::Duration::from_secs(6),
+                cx,
+            ));
+            editor.dirty()
+        });
+        assert!(dirty.contains(DirtyFlags::DECORATIONS));
+        assert!(!dirty.contains(DirtyFlags::LAYOUT));
+        assert!(
+            editor
+                .read_with(cx, |editor, cx| editor.agent_decorations(cx))
+                .is_empty()
+        );
+    }
+    cx.run_until_parked();
+    for editor in [&left, &right] {
+        let stats = editor.read_with(cx, |editor, _| editor.stats());
+        assert_eq!(
+            stats.layouts, 0,
+            "decoration-only expiry shaped text: {stats:?}"
+        );
+        assert_eq!(stats.agent_decorations, 0);
+    }
+
+    model.update(cx, |model, cx| {
+        model.report_live_error("transport 🙂", cx);
+    });
+    view.update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    let settings = view.read_with(cx, |view, _| view.settings().clone());
+    settings.update(cx, |settings, cx| {
+        settings.select_section(pica_ui::settings::SettingsSection::Mcp, cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(900.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.render_frame(cx));
+    for selector in [
+        "settings-mcp-live-clients:1",
+        "settings-mcp-pending-reviews:0",
+        "settings-mcp-live-error:transport 🙂",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
+    }
+    let latest = pica_ui::i18n::text(
+        "status.agent_applied",
+        &[
+            ("client".to_owned(), "activity-agent".to_owned()),
+            ("path".to_owned(), "first.md".to_owned()),
+        ],
+        "activity-agent modified first.md",
+    );
+    let selector =
+        Box::leak(format!("settings-mcp-latest-agent-activity:{latest}").into_boxed_str());
+    assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
+}
+
+#[gpui::test]
+fn releasing_an_editor_untracks_its_agent_decorations(cx: &mut TestAppContext) {
+    let fx = fixture(cx, WriteMode::AutoApply);
+    cx.update(pica_ui::components::init);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<pica_ui::EditorView>>>> =
+        Default::default();
+    let out = std::rc::Rc::clone(&slot);
+    let model = fx.model.clone();
+    let doc = fx.doc;
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let editor = pica_ui::EditorView::open(&model, doc, window, cx).expect("editor");
+        *out.borrow_mut() = Some(editor.clone());
+        pica_ui::components::window_root(editor, window, cx)
+    });
+    let editor = slot.borrow_mut().take().expect("editor");
+    editor.update(cx, |editor, cx| {
+        editor.highlight_review_range(
+            "release-agent",
+            BufferOffset::ZERO..BufferOffset::new(5),
+            cx,
+        );
+    });
+    let tracks = editor.read_with(cx, |editor, _| editor.agent_decoration_tracks());
+    assert_eq!(tracks.len(), 1);
+    drop(editor);
+    cx.update(|_, _| {});
+    cx.run_until_parked();
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    fx.model.read_with(cx, |model, _| {
+        let document = model.document(fx.doc).expect("document");
+        for track in tracks {
+            assert!(document.tracked(track).is_none());
+        }
+    });
+}
+
+#[gpui::test]
+fn ready_hunks_navigate_and_disconnect_preserves_review_without_decorations(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("first.md"), "你🙂abc\n").expect("first");
+    cx.update(pica_ui::components::init);
+    let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Default::default();
+    let out = std::rc::Rc::clone(&slot);
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench");
+    let (doc, model) = view.update_in(cx, |view, window, cx| {
+        view.open_folder(dir.path(), window, cx).expect("folder");
+        let model = view.model().expect("model").clone();
+        model.update(cx, |model, _| model.set_mcp_mode(WriteMode::ReviewRequired));
+        let path = model.read(cx).session().resolve("first.md").expect("path");
+        let doc = view.open_file(&path, None, window, cx).expect("document");
+        (doc, model)
+    });
+    let initialized = workbench_rpc(
+        &view,
+        cx,
+        32,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"navigation-agent"}}),
+    );
+    assert!(initialized.get("result").is_some(), "{initialized}");
+    let read = workbench_tool(&view, cx, 32, "doc_read", json!({"path":"first.md"}));
+    let pending = workbench_tool(
+        &view,
+        cx,
+        32,
+        "doc_apply_edits",
+        json!({"path":"first.md","expected_revision":read["revision"],"edits":[
+            {"range":{"start":7,"end":10},"replacement":"好"}
+        ]}),
+    );
+    assert_eq!(pending["status"], "pending_review");
+    let proposal = pica_mcp::ProposalId::new(pending["proposal_id"].as_u64().expect("proposal"));
+    view.update_in(cx, |view, window, cx| view.open_review(window, cx));
+    let review = view
+        .read_with(cx, |view, _| view.review().cloned())
+        .expect("review");
+    review.update(cx, |review, cx| review.select(proposal, cx));
+    assert!(review.update(cx, |review, cx| review.reveal_hunk(0, cx)));
+    let editor = view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("editor");
+    assert_eq!(editor.read_with(cx, |editor, _| editor.document_id()), doc);
+    let decorations = editor.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+    assert_eq!(decorations.len(), 1);
+    assert_eq!(decorations[0].client, "navigation-agent");
+    assert_eq!(
+        decorations[0].range,
+        BufferOffset::new(7)..BufferOffset::new(10)
+    );
+    assert_eq!(
+        model.read_with(cx, |model, _| model
+            .session()
+            .document_path(doc)
+            .cloned()
+            .expect("path")
+            .to_string()),
+        "first.md"
+    );
+
+    model.update(cx, |model, cx| {
+        model
+            .update_document(doc, cx, |document| {
+                document.commit(
+                    None,
+                    &Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "你🙂")]),
+                    None,
+                    Timestamp::from_millis(100),
+                )
+            })
+            .expect("document")
+            .expect("user edit");
+    });
+    assert!(!review.update(cx, |review, cx| review.reveal_hunk(0, cx)));
+    assert!(review.read_with(cx, |review, _| review.error().is_some()));
+    let decorations = editor.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+    assert_eq!(decorations.len(), 1, "stale navigation added no new range");
+    assert_eq!(
+        decorations[0].range,
+        BufferOffset::new(14)..BufferOffset::new(17)
+    );
+
+    view.update(cx, |view, cx| view.end_live_ipc(999, cx));
+    assert_eq!(
+        editor
+            .read_with(cx, |editor, cx| editor.agent_decorations(cx))
+            .len(),
+        1,
+        "an unrelated desktop IPC disconnect clears nothing"
+    );
+    view.update(cx, |view, cx| view.end_live_ipc(32, cx));
+    assert!(
+        editor
+            .read_with(cx, |editor, cx| editor.agent_decorations(cx))
+            .is_empty()
+    );
+    assert_eq!(
+        model.read_with(cx, |model, _| model.server().proposals().count()),
+        1
+    );
+    assert!(model.read_with(cx, |model, _| {
+        model.document(doc).expect("document").can_undo()
+    }));
 }

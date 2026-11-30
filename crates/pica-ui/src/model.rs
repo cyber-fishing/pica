@@ -7,8 +7,8 @@ use pica_buffer::{Revision, SelectionSet};
 use pica_editor::{DocumentSession, PaneId, PaneState};
 use pica_markdown::{CodeActionKind, Diagnostic, DiagnosticSet};
 use pica_mcp::{
-    LiveMessage, McpError, McpServer, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
-    ProposalPreviewPage, ServerConfig,
+    AgentChange, LiveMessage, McpError, McpServer, PreviewStatus, ProposalId, ProposalManifest,
+    ProposalOutcome, ProposalPreviewPage, ServerConfig,
 };
 use pica_workspace::{
     AsyncDiagnostics, DocumentId, WorkspaceDiagnosticFile, WorkspaceFixError, WorkspaceFixOutcome,
@@ -16,17 +16,25 @@ use pica_workspace::{
 };
 
 /// What a [`WorkspaceModel`] announces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelEvent {
     /// The text of a document changed (commit, undo or redo, or any other
     /// mutation made through [`WorkspaceModel::update_document`]); every view
     /// of it must repaint.
     DocumentChanged(DocumentId),
+    /// A real Agent transaction committed. Ranges and origin come from the MCP
+    /// write path, never inferred from this revision comparison.
+    AgentActivity(AgentChange),
     /// A background embedded-language/resource analysis changed the diagnostics
     /// shown for the unchanged revision. Empty-to-empty completions do not emit.
     DiagnosticsChanged(DocumentId),
     /// The set of Agent proposals waiting for human review changed.
     ReviewChanged,
+    /// Initialized-client count or the latest transport error changed.
+    LiveStatusChanged,
+    /// A socket session ended. Editors clear transient Agent decorations;
+    /// pending proposals and document history deliberately remain.
+    LiveSessionEnded(u64),
 }
 
 /// A gpui entity owning the [`WorkspaceSession`].
@@ -38,11 +46,14 @@ pub struct WorkspaceModel {
     local_diagnostics: HashMap<DocumentId, (Revision, DiagnosticSet)>,
     analysis: HashMap<DocumentId, AsyncDiagnostics>,
     analysis_pending: HashMap<DocumentId, pica_buffer::Revision>,
+    latest_agent_activity: Option<AgentChange>,
+    last_live_error: Option<String>,
 }
 
 struct LiveSnapshot {
     documents: HashMap<DocumentId, (Revision, WorkspacePath)>,
     proposals: Vec<ProposalId>,
+    live_clients: usize,
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
@@ -208,6 +219,8 @@ impl WorkspaceModel {
             local_diagnostics: HashMap::new(),
             analysis: HashMap::new(),
             analysis_pending: HashMap::new(),
+            latest_agent_activity: None,
+            last_live_error: None,
         }
     }
 
@@ -317,6 +330,25 @@ impl WorkspaceModel {
         &self.server
     }
 
+    /// The most recent actual Agent transaction, including save status.
+    #[must_use]
+    pub fn latest_agent_activity(&self) -> Option<&AgentChange> {
+        self.latest_agent_activity.as_ref()
+    }
+
+    /// The latest desktop Live transport/dispatch error, if any.
+    #[must_use]
+    pub fn last_live_error(&self) -> Option<&str> {
+        self.last_live_error.as_deref()
+    }
+
+    /// Records an IPC/workspace error on the GPUI foreground thread.
+    pub fn report_live_error(&mut self, error: impl Into<String>, cx: &mut Context<Self>) {
+        self.last_live_error = Some(error.into());
+        cx.emit(ModelEvent::LiveStatusChanged);
+        cx.notify();
+    }
+
     /// Applies a saved desktop write-policy change to every Live client without
     /// replacing the workspace, connected-client state or pending proposals.
     pub fn set_mcp_mode(&mut self, mode: pica_mcp::WriteMode) {
@@ -366,8 +398,12 @@ impl WorkspaceModel {
 
     /// Releases a disconnected client's lifecycle state without discarding any
     /// proposal that still awaits human review.
-    pub fn end_live_session(&mut self, session: u64) {
-        self.server.end_live_session(session);
+    pub fn end_live_session(&mut self, session: u64, cx: &mut Context<Self>) {
+        if self.server.end_live_session(session) {
+            cx.emit(ModelEvent::LiveSessionEnded(session));
+            cx.emit(ModelEvent::LiveStatusChanged);
+            cx.notify();
+        }
     }
 
     /// Updates the Live-only active editor snapshot without touching text.
@@ -489,11 +525,14 @@ impl WorkspaceModel {
         LiveSnapshot {
             documents,
             proposals,
+            live_clients: self.server.live_client_count(),
         }
     }
 
     fn broadcast_live(&mut self, before: LiveSnapshot, cx: &mut Context<Self>) {
         let after = self.live_snapshot();
+        let agent_changes = self.server.take_agent_changes();
+        let cleared_error = self.last_live_error.take().is_some();
         let mut changed = false;
         for (id, previous) in &before.documents {
             if after.documents.get(id) != Some(previous) {
@@ -509,6 +548,18 @@ impl WorkspaceModel {
         }
         if before.proposals != after.proposals {
             cx.emit(ModelEvent::ReviewChanged);
+            changed = true;
+        }
+        for activity in agent_changes
+            .into_iter()
+            .filter(|activity| activity.client().is_some() && !activity.edits.is_empty())
+        {
+            self.latest_agent_activity = Some(activity.clone());
+            cx.emit(ModelEvent::AgentActivity(activity));
+            changed = true;
+        }
+        if before.live_clients != after.live_clients || cleared_error {
+            cx.emit(ModelEvent::LiveStatusChanged);
             changed = true;
         }
         if changed {

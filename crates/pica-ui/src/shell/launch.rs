@@ -388,24 +388,31 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             Request::Mcp { message } if kind == ClientKind::Mcp => {
                 let result = window.update(cx, |view, window, cx| {
                     if !view.settings_manager().read(cx).settings().mcp.enabled {
-                        return Err(failure(
-                            "mcp_disabled",
-                            "Live MCP is disabled in Settings → MCP",
-                        ));
+                        let message = "Live MCP is disabled in Settings → MCP";
+                        view.report_live_ipc_error(message, cx);
+                        return Err(failure("mcp_disabled", message));
                     }
                     let Some(open) = view.open.as_ref() else {
-                        return Err(failure("live_mcp_failed", ShellError::NoWorkspace));
+                        let error = ShellError::NoWorkspace;
+                        view.report_live_ipc_error(&error.to_string(), cx);
+                        return Err(failure("live_mcp_failed", error));
                     };
                     let root = open.model.read(cx).session().root();
                     if workspace.as_deref() != Some(root) {
+                        let message = "the Live MCP workspace is not the desktop workspace";
+                        view.report_live_ipc_error(message, cx);
                         return Err(Response::Error {
                             code: "workspace_mismatch".to_owned(),
-                            message: "the Live MCP workspace is not the desktop workspace"
-                                .to_owned(),
+                            message: message.to_owned(),
                         });
                     }
-                    view.defer_live_ipc(session, &message, window, cx)
-                        .map_err(|error| failure("live_mcp_failed", error))
+                    match view.defer_live_ipc(session, &message, window, cx) {
+                        Ok(message) => Ok(message),
+                        Err(error) => {
+                            view.report_live_ipc_error(&error.to_string(), cx);
+                            Err(failure("live_mcp_failed", error))
+                        }
+                    }
                 });
                 match result.ok()? {
                     Err(response) => response,

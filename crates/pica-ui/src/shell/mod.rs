@@ -66,8 +66,8 @@ use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::PdfView;
 use crate::settings::{SettingsEvent, SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
-    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewPanel,
-    SearchEvent, SearchPanel, SidebarPanel,
+    FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewEvent,
+    ReviewPanel, SearchEvent, SearchPanel, SidebarPanel,
 };
 
 pub use app_actions::install_app_actions;
@@ -519,6 +519,7 @@ impl WorkbenchView {
         let workspace = model.read(cx).session().root().to_path_buf();
         self.settings.update(cx, |settings, cx| {
             settings.set_mcp_workspace(Some(workspace), cx);
+            settings.set_mcp_model(model.clone(), cx);
         });
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
@@ -530,14 +531,52 @@ impl WorkbenchView {
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
-                ModelEvent::DocumentChanged(id) => {
-                    this.schedule_recovery(*id, cx);
-                    this.schedule_autosave(*id, cx);
+            cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
+                match event {
+                    ModelEvent::DocumentChanged(id) => {
+                        this.schedule_recovery(*id, cx);
+                        this.schedule_autosave(*id, cx);
+                    }
+                    ModelEvent::AgentActivity(activity) => {
+                        let client = activity.client().unwrap_or("Agent");
+                        let (kind, message) = if let Some(error) = &activity.save_error {
+                            (
+                                crate::components::ToastKind::Error,
+                                crate::i18n::text(
+                                    "status.agent_save_failed",
+                                    &[
+                                        ("client".to_owned(), client.to_owned()),
+                                        ("path".to_owned(), activity.path.to_string()),
+                                        ("error".to_owned(), error.clone()),
+                                    ],
+                                    &format!(
+                                        "{client} modified {}, but saving failed: {error}",
+                                        activity.path
+                                    ),
+                                ),
+                            )
+                        } else {
+                            (
+                                crate::components::ToastKind::Success,
+                                crate::i18n::text(
+                                    "status.agent_applied",
+                                    &[
+                                        ("client".to_owned(), client.to_owned()),
+                                        ("path".to_owned(), activity.path.to_string()),
+                                    ],
+                                    &format!("{client} modified {}", activity.path),
+                                ),
+                            )
+                        };
+                        crate::components::toast(window, cx, kind, message);
+                    }
+                    // A proposal updates the activity badge without interrupting the
+                    // document the person is editing. The review center opens on demand.
+                    ModelEvent::ReviewChanged
+                    | ModelEvent::DiagnosticsChanged(_)
+                    | ModelEvent::LiveStatusChanged
+                    | ModelEvent::LiveSessionEnded(_) => {}
                 }
-                // A proposal updates the activity badge without interrupting the
-                // document the person is editing. The review center opens on demand.
-                ModelEvent::ReviewChanged | ModelEvent::DiagnosticsChanged(_) => {}
             }),
             cx.subscribe_in(
                 &files,
@@ -552,6 +591,29 @@ impl WorkbenchView {
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);
                     }
+                },
+            ),
+            cx.subscribe_in(
+                &review,
+                window,
+                |this, _, event: &ReviewEvent, window, cx| match event {
+                    ReviewEvent::Resolved => {}
+                    ReviewEvent::Reveal {
+                        client,
+                        path,
+                        range,
+                    } => match this.open_file(path, Some(range.clone()), window, cx) {
+                        Ok(doc) => {
+                            if this.active_document() == Some(doc)
+                                && let Some(editor) = this.active_editor().cloned()
+                            {
+                                editor.update(cx, |editor, cx| {
+                                    editor.highlight_review_range(client, range.clone(), cx);
+                                });
+                            }
+                        }
+                        Err(error) => this.report_cannot_open(path, &error, cx),
+                    },
                 },
             ),
             cx.subscribe_in(

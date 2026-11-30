@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Font, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, ClipboardItem, Context, Entity, Font, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, div, px,
 };
 use pica_settings::{McpSettings, McpWriteMode};
 use serde_json::json;
@@ -92,6 +92,17 @@ impl SettingsPanel {
             self.mcp_workspace = workspace;
             cx.notify();
         }
+    }
+
+    /// Follows the real desktop model for Live counts, reviews and activity.
+    pub fn set_mcp_model(
+        &mut self,
+        model: Entity<crate::model::WorkspaceModel>,
+        cx: &mut Context<Self>,
+    ) {
+        self._mcp_model_events = Some(cx.observe(&model, |_, _, cx| cx.notify()));
+        self.mcp_model = Some(model);
+        cx.notify();
     }
 
     /// Overrides CLI discovery in integration tests without relying on PATH.
@@ -198,6 +209,10 @@ impl SettingsPanel {
             "settings.mcp_mode_auto_apply",
             "settings.mcp_workspace",
             "settings.mcp_live_status",
+            "settings.mcp_live_clients",
+            "settings.mcp_pending_reviews",
+            "settings.mcp_latest_activity",
+            "settings.mcp_live_error",
             "settings.mcp_transport",
             "settings.mcp_cli_path",
             "settings.mcp_copy_live",
@@ -240,113 +255,179 @@ impl SettingsPanel {
             || i18n::tr("settings.mcp_cli_missing"),
             |path| SharedString::from(path.display().to_string()),
         );
+        let (live_clients, pending_reviews, latest_activity, live_error) = self
+            .mcp_model
+            .as_ref()
+            .map(|entity| {
+                let model = entity.read(cx);
+                let activity = model.latest_agent_activity().map(|activity| {
+                    let client = activity.client().unwrap_or("Agent");
+                    if let Some(error) = &activity.save_error {
+                        i18n::text(
+                            "status.agent_save_failed",
+                            &[
+                                ("client".to_owned(), client.to_owned()),
+                                ("path".to_owned(), activity.path.to_string()),
+                                ("error".to_owned(), error.clone()),
+                            ],
+                            &format!(
+                                "{client} modified {}, but saving failed: {error}",
+                                activity.path
+                            ),
+                        )
+                    } else {
+                        i18n::text(
+                            "status.agent_applied",
+                            &[
+                                ("client".to_owned(), client.to_owned()),
+                                ("path".to_owned(), activity.path.to_string()),
+                            ],
+                            &format!("{client} modified {}", activity.path),
+                        )
+                    }
+                });
+                (
+                    model.server().live_client_count(),
+                    model.server().proposals().count(),
+                    activity,
+                    model.last_live_error().map(SharedString::from),
+                )
+            })
+            .unwrap_or((0, 0, None, None));
         let live_config = self.live_mcp_config();
         let headless_config = self.headless_mcp_config();
         let configs_unavailable = live_config.is_none() && headless_config.is_none();
 
-        let mut content = div()
-            .id("settings-mcp")
-            .debug_selector(|| "settings-mcp".to_owned())
-            .flex()
-            .flex_col()
-            .gap(px(shell.space_md))
-            .child(choice_row(
-                "mcp-enabled",
-                i18n::tr("settings.mcp_enabled"),
-                i18n::tr("settings.mcp_enabled_description"),
-                Switch::new("settings-mcp-enabled")
-                    .checked(self.draft.mcp.enabled)
-                    .label(i18n::tr("settings.mcp_enabled_switch"))
-                    .on_change(move |enabled, _, cx| {
-                        let _ = enabled_changed
-                            .update(cx, |this, cx| this.set_mcp_enabled(enabled, cx));
-                    })
-                    .into_any_element(),
-                &theme,
-                cx.listener(|this, _, _, cx| {
-                    this.set_mcp_enabled(McpSettings::default().enabled, cx);
-                }),
-            ))
-            .child(choice_row(
-                "mcp-write-mode",
-                i18n::tr("settings.mcp_write_mode"),
-                i18n::tr("settings.mcp_write_mode_description"),
-                WRITE_MODES
-                    .iter()
-                    .fold(
-                        SegmentedControl::new("settings-mcp-write-mode"),
-                        |control, mode| control.option(mode_label(*mode)),
-                    )
-                    .selected(selected)
-                    .on_change(move |index, _, cx| {
-                        if let Some(mode) = WRITE_MODES.get(index) {
-                            let _ = mode_changed
-                                .update(cx, |this, cx| this.set_mcp_write_mode(*mode, cx));
-                        }
-                    })
-                    .into_any_element(),
-                &theme,
-                cx.listener(|this, _, _, cx| {
-                    this.set_mcp_write_mode(McpSettings::default().write_mode, cx);
-                }),
-            ))
-            .children(
-                (self.draft.mcp.write_mode == McpWriteMode::AutoApply).then(|| {
+        let mut content =
+            div()
+                .id("settings-mcp")
+                .debug_selector(|| "settings-mcp".to_owned())
+                .flex()
+                .flex_col()
+                .gap(px(shell.space_md))
+                .child(choice_row(
+                    "mcp-enabled",
+                    i18n::tr("settings.mcp_enabled"),
+                    i18n::tr("settings.mcp_enabled_description"),
+                    Switch::new("settings-mcp-enabled")
+                        .checked(self.draft.mcp.enabled)
+                        .label(i18n::tr("settings.mcp_enabled_switch"))
+                        .on_change(move |enabled, _, cx| {
+                            let _ = enabled_changed
+                                .update(cx, |this, cx| this.set_mcp_enabled(enabled, cx));
+                        })
+                        .into_any_element(),
+                    &theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_mcp_enabled(McpSettings::default().enabled, cx);
+                    }),
+                ))
+                .child(choice_row(
+                    "mcp-write-mode",
+                    i18n::tr("settings.mcp_write_mode"),
+                    i18n::tr("settings.mcp_write_mode_description"),
+                    WRITE_MODES
+                        .iter()
+                        .fold(
+                            SegmentedControl::new("settings-mcp-write-mode"),
+                            |control, mode| control.option(mode_label(*mode)),
+                        )
+                        .selected(selected)
+                        .on_change(move |index, _, cx| {
+                            if let Some(mode) = WRITE_MODES.get(index) {
+                                let _ = mode_changed
+                                    .update(cx, |this, cx| this.set_mcp_write_mode(*mode, cx));
+                            }
+                        })
+                        .into_any_element(),
+                    &theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_mcp_write_mode(McpSettings::default().write_mode, cx);
+                    }),
+                ))
+                .children(
+                    (self.draft.mcp.write_mode == McpWriteMode::AutoApply).then(|| {
+                        div()
+                            .id("settings-mcp-auto-apply-warning")
+                            .text_color(shell.warning)
+                            .child(i18n::tr("settings.mcp_auto_apply_warning"))
+                    }),
+                )
+                .child(status_row(
+                    "workspace",
+                    i18n::tr("settings.mcp_workspace"),
+                    workspace,
+                ))
+                .child(status_row(
+                    "live-status",
+                    i18n::tr("settings.mcp_live_status"),
+                    live_status,
+                ))
+                .children(self.mcp_model.is_some().then(|| {
                     div()
-                        .id("settings-mcp-auto-apply-warning")
-                        .text_color(shell.warning)
-                        .child(i18n::tr("settings.mcp_auto_apply_warning"))
-                }),
-            )
-            .child(status_row(
-                "workspace",
-                i18n::tr("settings.mcp_workspace"),
-                workspace,
-            ))
-            .child(status_row(
-                "live-status",
-                i18n::tr("settings.mcp_live_status"),
-                live_status,
-            ))
-            .child(status_row(
-                "transport",
-                i18n::tr("settings.mcp_transport"),
-                transport,
-            ))
-            .child(status_row(
-                "cli-path",
-                i18n::tr("settings.mcp_cli_path"),
-                cli,
-            ))
-            .child(config_card(
-                "live",
-                i18n::tr("settings.mcp_live_config"),
-                i18n::tr("settings.mcp_live_config_description"),
-                live_config,
-                i18n::tr("settings.mcp_copy_live"),
-                cx.listener(|this, _, _, cx| {
-                    this.copy_live_mcp_config(cx);
-                }),
-                &theme,
-            ))
-            .child(config_card(
-                "headless",
-                i18n::tr("settings.mcp_headless_config"),
-                i18n::tr("settings.mcp_headless_config_description"),
-                headless_config,
-                i18n::tr("settings.mcp_copy_headless"),
-                cx.listener(|this, _, _, cx| {
-                    this.copy_headless_mcp_config(cx);
-                }),
-                &theme,
-            ))
-            .child(
-                Button::new("settings-mcp-open-guide")
-                    .label(i18n::tr("settings.mcp_open_guide"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_mcp_guide(cx);
-                    })),
-            );
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.space_md))
+                        .child(status_row(
+                            "live-clients",
+                            i18n::tr("settings.mcp_live_clients"),
+                            live_clients.to_string().into(),
+                        ))
+                        .child(status_row(
+                            "pending-reviews",
+                            i18n::tr("settings.mcp_pending_reviews"),
+                            pending_reviews.to_string().into(),
+                        ))
+                }))
+                .children(latest_activity.map(|activity| {
+                    status_row(
+                        "latest-agent-activity",
+                        i18n::tr("settings.mcp_latest_activity"),
+                        activity,
+                    )
+                }))
+                .children(live_error.map(|error| {
+                    status_row("live-error", i18n::tr("settings.mcp_live_error"), error)
+                }))
+                .child(status_row(
+                    "transport",
+                    i18n::tr("settings.mcp_transport"),
+                    transport,
+                ))
+                .child(status_row(
+                    "cli-path",
+                    i18n::tr("settings.mcp_cli_path"),
+                    cli,
+                ))
+                .child(config_card(
+                    "live",
+                    i18n::tr("settings.mcp_live_config"),
+                    i18n::tr("settings.mcp_live_config_description"),
+                    live_config,
+                    i18n::tr("settings.mcp_copy_live"),
+                    cx.listener(|this, _, _, cx| {
+                        this.copy_live_mcp_config(cx);
+                    }),
+                    &theme,
+                ))
+                .child(config_card(
+                    "headless",
+                    i18n::tr("settings.mcp_headless_config"),
+                    i18n::tr("settings.mcp_headless_config_description"),
+                    headless_config,
+                    i18n::tr("settings.mcp_copy_headless"),
+                    cx.listener(|this, _, _, cx| {
+                        this.copy_headless_mcp_config(cx);
+                    }),
+                    &theme,
+                ))
+                .child(
+                    Button::new("settings-mcp-open-guide")
+                        .label(i18n::tr("settings.mcp_open_guide"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_mcp_guide(cx);
+                        })),
+                );
         if configs_unavailable {
             content = content.child(
                 div()

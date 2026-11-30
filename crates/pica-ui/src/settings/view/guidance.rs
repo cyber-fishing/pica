@@ -78,10 +78,7 @@ impl SettingsSection {
     /// the issue that tracks it. `None` for categories with real controls.
     pub(super) fn planned(self) -> Option<Vec<SharedString>> {
         let keys: &[&str] = match self {
-            Self::Agent => &[
-                "settings.planned_agent_feedback",
-                "settings.planned_mcp_approval",
-            ],
+            Self::Agent => &["settings.planned_mcp_approval"],
             _ => return None,
         };
         Some(keys.iter().map(|key| i18n::tr(key)).collect())

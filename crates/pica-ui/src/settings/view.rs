@@ -360,6 +360,9 @@ pub struct SettingsPanel {
     mcp_workspace: Option<PathBuf>,
     /// The packaged CLI resolved beside this desktop executable.
     mcp_cli: Option<PathBuf>,
+    /// The desktop workspace whose real Live status this panel reports.
+    mcp_model: Option<Entity<crate::model::WorkspaceModel>>,
+    _mcp_model_events: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -494,6 +497,8 @@ impl SettingsPanel {
             update_task: None,
             mcp_workspace: None,
             mcp_cli: mcp::discover_cli(),
+            mcp_model: None,
+            _mcp_model_events: None,
             _subscriptions: subscriptions,
         };
         let settings = panel.base.clone();

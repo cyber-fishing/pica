@@ -151,6 +151,7 @@ impl McpServer {
             .ok_or_else(|| {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
+        let mut agent_changes = Vec::new();
         let mut context = ToolContext {
             gate: DocGate {
                 workspace: &mut self.workspace,
@@ -161,12 +162,15 @@ impl McpServer {
             mode: self.config.mode,
             client: &self.client,
             proposals: &mut self.proposals,
+            agent_changes: &mut agent_changes,
             max_payload_bytes: self.config.max_payload_bytes,
             editor_context: &self.editor_context,
             pending_reveal: &mut self.pending_reveal,
         };
         let arguments = params.arguments.unwrap_or_else(|| json!({}));
-        tools::call_result(tools::run(&**tool, &mut context, arguments)).map_err(|message| {
+        let result = tools::call_result(tools::run(&**tool, &mut context, arguments));
+        self.record_agent_changes(agent_changes);
+        result.map_err(|message| {
             RpcError::new(INVALID_PARAMS, format!("invalid arguments: {message}"))
         })
     }

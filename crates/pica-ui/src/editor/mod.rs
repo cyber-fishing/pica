@@ -1,6 +1,7 @@
 //! The editor view: one document in one pane, painted by the canvas.
 
 mod actions;
+mod activity;
 mod dirty;
 mod drop;
 mod edit;
@@ -31,6 +32,7 @@ use pica_markdown::DiagnosticSet;
 use pica_workspace::DocumentId;
 
 pub use actions::*;
+pub use activity::AgentDecorationSnapshot;
 pub use dirty::DirtyFlags;
 pub use import_job::ImportCancel;
 pub use metadata::ToggleDraft;
@@ -168,6 +170,7 @@ pub struct EditorView {
     pub(crate) link_hovered: bool,
     pub(crate) goal_x: Option<f32>,
     pub(crate) pending_reveal: Option<BufferOffset>,
+    pub(crate) agent_decorations: Vec<activity::AgentDecoration>,
     pub(crate) started: Instant,
     pub(crate) stats: FrameStats,
     _subscriptions: Vec<Subscription>,
@@ -256,10 +259,15 @@ impl EditorView {
             ModelEvent::DiagnosticsChanged(id) if *id == this.doc => {
                 this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
             }
+            ModelEvent::AgentActivity(activity) if activity.document == this.doc => {
+                this.show_agent_activity(activity, cx);
+            }
+            ModelEvent::LiveSessionEnded(_) => this.clear_agent_decorations(cx),
             _ => {}
         });
         let released = model.clone();
-        cx.on_release(move |_, cx| {
+        cx.on_release(move |this, cx| {
+            this.release_agent_decorations(cx);
             released.update(cx, |model, _| {
                 model.configure_document(doc, |document| document.detach_pane(pane));
             });
@@ -321,6 +329,7 @@ impl EditorView {
             link_hovered: false,
             goal_x: None,
             pending_reveal: None,
+            agent_decorations: Vec::new(),
             started: Instant::now(),
             stats: FrameStats::default(),
             _subscriptions: vec![subscription],
@@ -569,6 +578,7 @@ impl EditorView {
     }
 
     fn blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.expire_agent_decorations(cx);
         if self.drag_anchor.is_some() || !self.focus_handle.is_focused(window) {
             return;
         }

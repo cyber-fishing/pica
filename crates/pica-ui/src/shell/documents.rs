@@ -292,6 +292,18 @@ impl WorkbenchView {
         Ok(())
     }
 
+    /// Retains a foreground IPC failure in Settings → MCP. With no workspace
+    /// there is no model to retain it, so the empty workbench reports it.
+    pub(crate) fn report_live_ipc_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            open.model.update(cx, |model, cx| {
+                model.report_live_error(message, cx);
+            });
+        } else {
+            self.report(message, cx);
+        }
+    }
+
     /// Runs one Live-Attached MCP request against the open workbench model.
     ///
     /// # Errors
@@ -388,7 +400,7 @@ impl WorkbenchView {
     pub fn end_live_ipc(&mut self, session: u64, cx: &mut Context<Self>) {
         if let Some(open) = &self.open {
             open.model
-                .update(cx, |model, _| model.end_live_session(session));
+                .update(cx, |model, cx| model.end_live_session(session, cx));
         }
     }
 

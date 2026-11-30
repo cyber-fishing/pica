@@ -34,7 +34,7 @@ pub(crate) fn submit(
         }
         WriteMode::AutoApply => {
             let action = prepare(&mut ctx.gate)?;
-            let outcome = apply(&mut ctx.gate, ctx.client, &action)?;
+            let outcome = apply(&mut ctx.gate, ctx.client, &action, ctx.agent_changes)?;
             Ok(outcome.to_value())
         }
     }
@@ -75,6 +75,7 @@ pub(crate) fn apply(
     gate: &mut DocGate<'_>,
     client: &str,
     action: &ProposalAction,
+    agent_changes: &mut Vec<crate::AgentChange>,
 ) -> Result<ProposalOutcome, ToolFailure> {
     match action {
         ProposalAction::Edits {
@@ -96,6 +97,13 @@ pub(crate) fn apply(
                 .save_document(opened.id)
                 .err()
                 .map(ToolFailure::from);
+            agent_changes.push(crate::AgentChange::committed(
+                opened.id,
+                path.clone(),
+                &change,
+                edits,
+                crate::activity::save_error(save_error.as_ref()),
+            ));
             Ok(ProposalOutcome::Edited {
                 path: path.clone(),
                 revision,
@@ -112,7 +120,7 @@ pub(crate) fn apply(
             from,
             to,
             references,
-        } => apply_rename(gate, client, from, to, references.as_ref()),
+        } => apply_rename(gate, client, from, to, references.as_ref(), agent_changes),
     }
 }
 
@@ -125,6 +133,7 @@ fn apply_rename(
     from: &WorkspacePath,
     to: &WorkspacePath,
     references: Option<&RenameReferences>,
+    agent_changes: &mut Vec<crate::AgentChange>,
 ) -> Result<ProposalOutcome, ToolFailure> {
     let resumed = references.is_some_and(RenameReferences::is_resumed);
     if !resumed {
@@ -184,6 +193,22 @@ fn apply_rename(
                 }
                 Err(error) => outcome.save_error = Some(error),
             }
+        }
+        if update.revision.is_some()
+            && outcome.apply_error.is_none()
+            && let Some(id) = gate.workspace.find_open(&outcome.path)
+            && let Some(document) = gate.workspace.document(id)
+        {
+            agent_changes.push(crate::AgentChange::renamed(
+                id,
+                outcome.path.clone(),
+                document.revision(),
+                pica_buffer::TransactionOrigin::Agent {
+                    client: client.to_owned(),
+                },
+                &update.edits,
+                crate::activity::save_error(outcome.save_error.as_ref()),
+            ));
         }
         updates.push(outcome);
     }

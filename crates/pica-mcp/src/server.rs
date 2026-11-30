@@ -92,6 +92,8 @@ pub struct McpServer {
     pub(crate) editor_context: Option<Value>,
     pub(crate) pending_reveal: Option<crate::live::RevealRequest>,
     pub(crate) proposals: ProposalStore,
+    /// Actual Agent commits waiting for the desktop foreground to announce.
+    pub(crate) agent_changes: Vec<crate::AgentChange>,
     pub(crate) ledger: RevisionLedger,
     pub(crate) cache: DocumentCache,
     pub(crate) export: Arc<dyn ExportEnvironment>,
@@ -113,6 +115,7 @@ impl McpServer {
             editor_context: None,
             pending_reveal: None,
             proposals: ProposalStore::new(config.max_pending_proposals),
+            agent_changes: Vec::new(),
             ledger: RevisionLedger::default(),
             cache: DocumentCache::default(),
             export: Arc::new(BundledEnvironment::installed()),
@@ -150,6 +153,32 @@ impl McpServer {
     /// Existing clients, pending proposals and document history are retained.
     pub fn set_mode(&mut self, mode: WriteMode) {
         self.config.mode = mode;
+    }
+
+    /// Takes actual Agent commits since the previous desktop broadcast.
+    /// Headless servers do not retain these UI-only records.
+    pub fn take_agent_changes(&mut self) -> Vec<crate::AgentChange> {
+        std::mem::take(&mut self.agent_changes)
+    }
+
+    /// Retains only real, non-noop Agent transactions for a Live desktop.
+    pub(crate) fn record_agent_changes(&mut self, changes: Vec<crate::AgentChange>) {
+        if self.live {
+            self.agent_changes.extend(
+                changes
+                    .into_iter()
+                    .filter(|change| change.client().is_some() && !change.edits.is_empty()),
+            );
+        }
+    }
+
+    /// Number of Live socket sessions that completed `initialize`.
+    #[must_use]
+    pub fn live_client_count(&self) -> usize {
+        self.live_clients
+            .values()
+            .filter(|(initialized, _)| *initialized)
+            .count()
     }
 
     /// Handles one incoming JSON-RPC message (one line). Returns the response
@@ -234,9 +263,13 @@ impl McpServer {
     }
 
     /// Drops only the lifecycle state of a disconnected Live client. Pending
-    /// proposals deliberately remain available for human review.
-    pub fn end_live_session(&mut self, session: u64) {
-        self.live_clients.remove(&session);
+    /// proposals deliberately remain available for human review. Returns
+    /// whether an initialized client was removed, so unrelated IPC sessions do
+    /// not clear transient editor feedback.
+    pub fn end_live_session(&mut self, session: u64) -> bool {
+        self.live_clients
+            .remove(&session)
+            .is_some_and(|(initialized, _)| initialized)
     }
 
     /// Reads newline-delimited messages until EOF, writing one response line
@@ -350,7 +383,10 @@ impl McpServer {
             export: &*self.export,
         };
         let client = proposal.client.clone();
-        let mut outcome = policy::apply(&mut gate, &client, &proposal.action)?;
+        let mut agent_changes = Vec::new();
+        let result = policy::apply(&mut gate, &client, &proposal.action, &mut agent_changes);
+        self.record_agent_changes(agent_changes);
+        let mut outcome = result?;
         let state = match &outcome {
             ProposalOutcome::Renamed {
                 remaining: Some(_), ..
