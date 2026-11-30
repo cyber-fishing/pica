@@ -19,6 +19,7 @@ pub(crate) mod links;
 mod menu_commands;
 mod navigation;
 mod notices;
+mod open_urls;
 mod position;
 mod quick_open;
 mod quit;
@@ -111,6 +112,14 @@ pub enum ShellError {
     /// Crash recovery failed without changing the file on disk.
     #[error(transparent)]
     Recovery(#[from] RecoveryError),
+    /// A native URL open event does not name a usable local path.
+    #[error("cannot open URL {url:?}: {reason}")]
+    OpenUrl {
+        /// The serialized URL supplied by the platform.
+        url: String,
+        /// Why the URL is not an acceptable local file URL.
+        reason: String,
+    },
     /// A path given on the command line cannot be used.
     #[error("cannot use {}: {reason}", path.display())]
     Path {

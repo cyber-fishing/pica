@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Pica</string>
+  <key>CFBundleDisplayName</key><string>Pica</string>
+  <key>CFBundleIdentifier</key><string>io.github.shihuaidexianyu.pica</string>
+  <key>CFBundleExecutable</key><string>pica-desktop</string>
+  <key>CFBundleIconFile</key><string>pica</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>0.1.0</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Markdown</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>md</string><string>markdown</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>text/markdown</string></array>
+      <key>LSItemContentTypes</key>
+      <array><string>net.daringfireball.markdown</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Folder</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.folder</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
+      <key>UTTypeDescription</key><string>Markdown document</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>md</string><string>markdown</string></array>
+        <key>public.mime-type</key><string>text/markdown</string>
+      </dict>
+    </dict>
+  </array>
+
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Pica opens the selected Markdown file and its containing Desktop folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Pica opens the selected Markdown file and its containing Documents folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Pica opens the selected Markdown file and its containing Downloads folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Pica opens Markdown files and their containing folders on removable volumes as workspaces so it can show notes, watch for changes, and save edits.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Pica opens Markdown files and their containing folders on network volumes as workspaces so it can show notes, watch for changes, and save edits.</string>
+</dict>
+</plist>

@@ -39,6 +39,7 @@ jobs:
         run: |
           cargo test --locked -p pica-release
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
           bash scripts/test_linux_install.sh
       - name: Build the Linux tar.gz
         run: bash scripts/package-linux.sh
@@ -73,6 +74,7 @@ jobs:
         run: |
           cargo test --locked -p pica-release
           python -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          python -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Parse packaging scripts
         run: |
           $files = @("scripts/package-windows.ps1", "scripts/windows/Install-Pica.ps1", "scripts/windows/Uninstall-Pica.ps1")
@@ -128,6 +130,7 @@ jobs:
         run: |
           cargo test --locked -p pica-release
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
+          python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Build the macOS DMG
         run: bash scripts/package-macos.sh
       - name: Verify checksum and signed application bundle
@@ -141,6 +144,7 @@ jobs:
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica"
           test -x "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Resources/export-runtime/bin/pandoc"
           codesign --verify --deep --strict "$RUNNER_TEMP/pica-mount/Pica.app"
+          python3 -I scripts/check_macos_info_plist.py "$RUNNER_TEMP/pica-mount/Pica.app/Contents/Info.plist"
           "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" --help >/dev/null
           printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
           "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"

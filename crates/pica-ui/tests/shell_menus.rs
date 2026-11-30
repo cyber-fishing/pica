@@ -14,6 +14,7 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MenuItem, Render,
     TestAppContext, VisualTestContext, Window, div, px, size,
 };
+use pica_buffer::{TextEdit, Timestamp, Transaction};
 use pica_settings::{RecentKind, SettingsStore};
 use pica_ui::keymap::{self, ActualSize, ZoomIn, ZoomOut};
 use pica_ui::settings::SettingsManager;
@@ -261,6 +262,179 @@ fn a_nested_file_opens_in_the_current_workspace_by_every_route(cx: &mut TestAppC
         Some("日记 本/二〇二六/明天.md")
     );
     assert_eq!(root_of(&fx, cx), root);
+}
+
+#[gpui::test]
+fn a_native_file_url_opens_the_parent_workspace_and_target_from_an_empty_window(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("workspace");
+    let workspace = directory.path().join("冷启动 笔记🙂");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let file = workspace.join("100% 就绪.md");
+    std::fs::write(&file, "# Finder\n").expect("note");
+    let config = tempfile::tempdir().expect("config");
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+        SettingsManager::install(SettingsStore::load(config.path().join("settings.toml")), cx);
+        pica_ui::shell::install_app_state(pica_settings::AppState::default(), None, cx);
+    });
+    let (view, cx) = cx.add_window_view(WorkbenchView::new);
+    let url = url::Url::from_file_path(&file)
+        .expect("file URL")
+        .to_string();
+    view.update_in(cx, |view, window, cx| {
+        view.open_file_urls(&[url], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, cx| {
+            view.model()
+                .expect("workspace")
+                .read(cx)
+                .session()
+                .root()
+                .to_path_buf()
+        }),
+        workspace.canonicalize().expect("canonical workspace")
+    );
+    assert_eq!(
+        view.read_with(cx, |view, cx| {
+            let doc = view.active_document()?;
+            view.model()?.read(cx).session().document_path(doc).cloned()
+        })
+        .map(|path| path.to_string())
+        .as_deref(),
+        Some("100% 就绪.md")
+    );
+}
+
+#[gpui::test]
+fn a_native_url_batch_opens_every_nested_file_in_order(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let root = root_of(&fx, cx);
+    let nested = fx.dir.path().join("日记 本/🙂");
+    std::fs::create_dir_all(&nested).expect("nested");
+    let first = fx.dir.path().join("100% 完成.md");
+    let second = nested.join("会议 记录.markdown");
+    std::fs::write(&first, "# first\n").expect("first");
+    std::fs::write(&second, "# second\n").expect("second");
+    let urls = [&first, &second].map(|path| {
+        url::Url::from_file_path(path)
+            .expect("file URL")
+            .to_string()
+    });
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_urls(&urls, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(root_of(&fx, cx), root);
+    assert_eq!(
+        active_path(&fx, cx).as_deref(),
+        Some("日记 本/🙂/会议 记录.markdown"),
+        "the last item is active, not the only item opened"
+    );
+    let recents = cx.update(|_, cx| pica_ui::shell::recents(cx));
+    for file in [first, second] {
+        assert!(
+            recents
+                .iter()
+                .any(|entry| entry.path == file.canonicalize().expect("canonical file")),
+            "the batch did not open and record {}",
+            file.display()
+        );
+    }
+}
+
+#[gpui::test]
+fn a_native_folder_url_opens_that_folder_as_the_workspace(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let other = tempfile::tempdir().expect("other workspace");
+    std::fs::write(other.path().join("note.md"), "# other\n").expect("note");
+    let url = url::Url::from_directory_path(other.path())
+        .expect("folder URL")
+        .to_string();
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_urls(&[url], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        root_of(&fx, cx),
+        other.path().canonicalize().expect("canonical other")
+    );
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        None,
+        "a folder event must not invent a file target"
+    );
+}
+
+#[gpui::test]
+fn a_native_cross_workspace_url_keeps_the_unsaved_confirmation(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let original_root = root_of(&fx, cx);
+    let original = fx.dir.path().join("未保存.md");
+    std::fs::write(&original, "# disk\n").expect("original");
+    cx.update(|_, cx| {
+        let manager = SettingsManager::global(cx).expect("settings");
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            manager.save(settings, cx).expect("disable autosave");
+        });
+    });
+    let doc = fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_named("未保存.md", window, cx)
+            .expect("document")
+    });
+    let model = fx
+        .view
+        .read_with(cx, |view, _| view.model().cloned().expect("model"));
+    model.update(cx, |model, cx| {
+        model
+            .update_document(doc, cx, |document| {
+                document.commit(
+                    None,
+                    &Transaction::new(vec![TextEdit::insert(document.text().end(), "未保存🙂")]),
+                    None,
+                    Timestamp::from_millis(1),
+                )
+            })
+            .expect("document")
+            .expect("edit");
+    });
+    let other = tempfile::tempdir().expect("other workspace");
+    let target = other.path().join("外部 文件🙂.md");
+    std::fs::write(&target, "# other\n").expect("target");
+    let url = url::Url::from_file_path(&target)
+        .expect("file URL")
+        .to_string();
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_urls(std::slice::from_ref(&url), window, cx);
+    });
+    assert!(cx.has_pending_prompt(), "the native event must ask first");
+    assert_eq!(root_of(&fx, cx), original_root);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(root_of(&fx, cx), original_root);
+    assert_eq!(active_path(&fx, cx).as_deref(), Some("未保存.md"));
+
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_urls(std::slice::from_ref(&url), window, cx);
+    });
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert_eq!(
+        root_of(&fx, cx),
+        other.path().canonicalize().expect("canonical other")
+    );
+    assert_eq!(active_path(&fx, cx).as_deref(), Some("外部 文件🙂.md"));
+    assert_eq!(
+        std::fs::read_to_string(original).expect("original disk"),
+        "# disk\n",
+        "discarding the in-memory edit must not write it"
+    );
 }
 
 #[gpui::test]

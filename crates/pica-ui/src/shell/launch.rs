@@ -181,7 +181,17 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
     let instance: Option<SingleInstance> = None;
     let failure: Rc<RefCell<Option<ShellError>>> = Rc::new(RefCell::new(None));
     let sink = Rc::clone(&failure);
-    components::application().run(move |cx: &mut App| {
+    let (open_url_sender, mut open_url_receiver): (
+        super::open_urls::OpenUrlSender,
+        super::open_urls::OpenUrlReceiver,
+    ) = futures::channel::mpsc::unbounded();
+    let application = components::application();
+    // LaunchServices may deliver openURLs: while the application is finishing
+    // its launch. Registering only inside `run` would lose that native event.
+    application.on_open_urls(move |urls| {
+        let _ = open_url_sender.unbounded_send(urls);
+    });
+    application.run(move |cx: &mut App| {
         components::init(cx);
         crate::media::install_default_backend(cx);
         let state = AppState::load(&state_path);
@@ -248,6 +258,9 @@ pub fn launch(arg: Option<&Path>, store: SettingsStore) -> Result<(), ShellError
         match opened {
             Ok((window, view)) => {
                 let window = WorkbenchWindow::new(window, view);
+                let pending = super::open_urls::drain_pending(&mut open_url_receiver);
+                super::open_urls::open_batch(&window, &pending, cx);
+                super::open_urls::serve(open_url_receiver, window.clone(), cx);
                 watch_files(window.clone(), cx);
                 #[cfg(unix)]
                 if let Some(instance) = instance {

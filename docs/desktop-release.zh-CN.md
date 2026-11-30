@@ -57,6 +57,12 @@ cd Pica-<version>-linux-<arch>
 
 打开 DMG，将 `Pica.app` 拖入 Applications。未公证的 ad-hoc 签名构建首次可能被 Gatekeeper 阻止；只有确认 SHA-256 来自可信发布后才按系统提示显式打开，不应绕过来源不明的包。CLI 在 `Pica.app/Contents/MacOS/pica`，用户可另行创建指向它的 PATH 链接。macOS 的应用内更新检查同样只打开发布页，不替换应用。
 
+bundle 以 `Editor` + `Alternate` 声明 `.md` / `.markdown` 和普通文件夹。Finder 的“打开方式 → Pica”对文件使用“父目录作为工作区、目标文件作为活动标签”，对目录直接打开该工作区；冷启动事件先排队，已运行实例复用同一窗口和未保存修改确认。关联声明不会自行执行“全部更改”，也不会改变 Finder 默认打开目录的方式；是否把 Pica 设为默认 Markdown 编辑器完全由用户在 Finder 中选择。独立顶层“用 Pica 打开”Finder Sync / Quick Action 尚未交付，不能把“打开方式”子菜单宣称为该能力。
+
+当前 DMG 仍是非 App Sandbox 应用。Desktop、Documents、Downloads、可移动卷和网络卷用途说明明确告知会打开父目录、监听变化并保存编辑；拒绝目录授权会沿用工作区错误提示，不要求 Full Disk Access。打包脚本对实际 `Info.plist` 执行 `plutil` 和关联声明校验，CI 对挂载后的 DMG 再校验一次。
+
+真机验收仍需逐项执行：`.md` / `.markdown` / 普通目录的“打开方式”候选、手动“全部更改”后的冷启动、已运行实例、多选顺序、中文/空格/emoji/NFC/NFD 路径、跨工作区未保存确认，以及 Desktop/Documents/Downloads/可移动卷/网络卷的允许与拒绝授权。Linux 测试和 plist 静态检查不能替代这些 Finder/TCC 验收。
+
 ## 验证边界
 
 纯 Rust 测试覆盖 SemVer、草稿/预发布、恶意 URL、损坏 JSON、大小上限和离线错误；脚本测试覆盖布局、版本命名、CLI 相对位置和校验和。CI 负责各平台构建，真实安装、文件关联、签名、公证和更新提示仍需在对应平台验收并记录。

@@ -1,0 +1,5 @@
+"NSDesktopFolderUsageDescription" = "Pica opens the selected Markdown file and its containing Desktop folder as a workspace so it can show notes, watch for changes, and save edits.";
+"NSDocumentsFolderUsageDescription" = "Pica opens the selected Markdown file and its containing Documents folder as a workspace so it can show notes, watch for changes, and save edits.";
+"NSDownloadsFolderUsageDescription" = "Pica opens the selected Markdown file and its containing Downloads folder as a workspace so it can show notes, watch for changes, and save edits.";
+"NSRemovableVolumesUsageDescription" = "Pica opens Markdown files and their containing folders on removable volumes as workspaces so it can show notes, watch for changes, and save edits.";
+"NSNetworkVolumesUsageDescription" = "Pica opens Markdown files and their containing folders on network volumes as workspaces so it can show notes, watch for changes, and save edits.";
