@@ -5,7 +5,7 @@
 
 mod presentation_common;
 
-use presentation_common::check;
+use presentation_common::{check, check_with_reveal};
 
 #[test]
 fn heading_levels_and_closing_hashes() {
@@ -113,8 +113,10 @@ fn math_block() {
 
 #[test]
 fn thematic_break() {
-    check(
+    check_with_reveal(
         "***",
+        0..3,
+        &["- | ThematicBreak"],
         &["- | ThematicBreak | SYNTAX:\"***\""],
         &["- | ThematicBreak | SYNTAX:\"***\""],
     );
