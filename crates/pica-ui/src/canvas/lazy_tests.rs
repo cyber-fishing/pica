@@ -122,8 +122,12 @@ fn with_context<R>(
 }
 
 fn eager(build: &BuildContext<'_>, fixture: &Fixture) -> BlockLayout {
-    let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, 0).unwrap();
-    layout_block(build, &fixture.rope, BufferOffset::ZERO, &block, true, None)
+    eager_block(build, fixture, 0)
+}
+
+fn eager_block(build: &BuildContext<'_>, fixture: &Fixture, index: usize) -> BlockLayout {
+    let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, index).unwrap();
+    layout_block(build, &fixture.rope, block.range.start, &block, true, None)
 }
 
 fn windowed(
@@ -198,6 +202,22 @@ fn assert_same_leaf(lazy: &BlockLayout, eager: &BlockLayout, index: usize, dy: f
         a.rows.len(),
         (a.top, b.top, a.height, b.height)
     );
+}
+
+#[gpui::test]
+fn folded_thematic_breaks_produce_a_horizontal_rule_leaf(cx: &mut TestAppContext) {
+    for (block, source) in [(1, "\n---\n"), (0, "***\n"), (0, "* * *\r\n"), (0, "_ _ _")] {
+        let fixture = Fixture::new(source);
+        with_context(cx, &fixture, |build, fixture| {
+            let layout = eager_block(build, fixture, block);
+            let leaf = layout
+                .leaves
+                .iter()
+                .find(|leaf| leaf.rule)
+                .unwrap_or_else(|| panic!("no horizontal rule for {source:?}"));
+            assert!(leaf.height > 0.0, "the rule must remain hittable");
+        });
+    }
 }
 
 #[gpui::test]

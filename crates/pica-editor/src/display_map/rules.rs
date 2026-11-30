@@ -39,12 +39,16 @@ pub(super) fn block_candidates(
             | SyntaxKind::HtmlBlock
             | SyntaxKind::Frontmatter
             | SyntaxKind::LinkReferenceDefinition
-            | SyntaxKind::ThematicBreak
             | SyntaxKind::InlineMath
             | SyntaxKind::FootnoteRef
             | SyntaxKind::InlineHtml
             | SyntaxKind::Autolink
             | SyntaxKind::CharacterReference => Descend::None,
+            SyntaxKind::ThematicBreak => {
+                let owner = trimmed_range(&node);
+                collector.push(owner.clone(), FoldKind::BlockMarker, Some(owner));
+                Descend::None
+            }
             SyntaxKind::ContainerPrefix | SyntaxKind::QuoteMarker => {
                 collector.push(node.range(), FoldKind::BlockMarker, None);
                 Descend::None

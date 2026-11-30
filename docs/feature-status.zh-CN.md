@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #234（feat/frontmatter-metadata-island），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
+- **核对基线**：2026-11-30，PR 待创建（fix/markdown-thematic-break），基于 `main` 的 `44214e9`；合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
 - **维护责任**按 [开发指南的 PR 检查表](../CONTRIBUTING.md#7-pr-要求) 执行。超过一个里程碑未复核的行应重新核对。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -19,6 +19,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
+| Live 水平分割线 | 已实装 | `---` / `***` / `___`（含 CommonMark 允许的空格形式）在非编辑时由同一 `ThematicBreak` CST 折叠并直绘为横线，光标/选区触碰时恢复源码；保留 LF/CRLF 与坐标映射。Setext 标题、frontmatter、表格分隔行不受影响；DisplayMap reveal 和真实画布布局均有回归 |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |
 | 快速打开（cmd-p）、Activity bar 入口、标签页数字键切换 | 已实装 | `01c8bc8`、#136；Quick Open 也可从 Activity footer 打开 |
 | 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户可在设置页“键盘快捷键”改键（#139），面板显示实际生效的快捷键 |
