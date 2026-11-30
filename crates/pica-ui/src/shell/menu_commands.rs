@@ -72,6 +72,22 @@ impl WorkbenchView {
         }
     }
 
+    /// Handles one native LaunchServices batch in event order. Every local file
+    /// or folder uses [`WorkbenchView::open_place`], so a file already inside
+    /// the workspace opens as a tab and replacing a workspace keeps the normal
+    /// unsaved-document confirmation. Invalid items are reported individually.
+    pub fn open_file_urls(&mut self, urls: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        for raw in urls {
+            match super::open_urls::file_url_to_path(raw) {
+                Ok(path) => self.open_place(&path, window, cx),
+                Err(error) => self.report(error.to_string(), cx),
+            }
+        }
+        if !urls.is_empty() {
+            window.activate_window();
+        }
+    }
+
     fn open_target(&mut self, target: LaunchTarget, window: &mut Window, cx: &mut Context<Self>) {
         let root = self
             .open

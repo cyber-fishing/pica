@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #234（feat/frontmatter-metadata-island），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
+- **核对基线**：2026-11-30，PR 待创建（#229），基于 `main` 的 `44214e9`；合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
 - **维护责任**按 [开发指南的 PR 检查表](../CONTRIBUTING.md#7-pr-要求) 执行。超过一个里程碑未复核的行应重新核对。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -113,6 +113,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
+| macOS Finder 文件/目录“打开方式”与 Markdown 关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，目录使用独立 `public.folder`，均为 `Editor` + `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD 和多选仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
 | Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |
 | 用户主动更新检查与新版本提示 | 已实装（真实 GitHub 响应未验收） | #90；`pica-release` 固定 HTTPS endpoint、5 秒超时、64 KiB 上限、stable SemVer 与 URL 白名单；本地 fake transport/UI 测试通过，不自动下载或执行更新 |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |

@@ -48,27 +48,17 @@ cp target/release/pica "${app}/Contents/MacOS/pica"
 cp docs/assets/pica.icns "${app}/Contents/Resources/pica.icns"
 python3 -I scripts/fetch-export-runtime.py "${target}" "${runtime}"
 
-cat > "${app}/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Pica</string>
-  <key>CFBundleDisplayName</key><string>Pica</string>
-  <key>CFBundleIdentifier</key><string>io.github.shihuaidexianyu.pica</string>
-  <key>CFBundleExecutable</key><string>pica-desktop</string>
-  <key>CFBundleIconFile</key><string>pica</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${version}</string>
-  <key>CFBundleVersion</key><string>${version}</string>
-  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
-  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSPrincipalClass</key><string>NSApplication</string>
-</dict>
-</plist>
-PLIST
+cp apps/pica-desktop/macos/Info.plist "${app}/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "${version}" "${app}/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${version}" "${app}/Contents/Info.plist"
+for locale in en zh_CN; do
+  mkdir -p "${app}/Contents/Resources/${locale}.lproj"
+  cp "apps/pica-desktop/macos/${locale}.lproj/InfoPlist.strings" \
+    "${app}/Contents/Resources/${locale}.lproj/InfoPlist.strings"
+  plutil -lint "${app}/Contents/Resources/${locale}.lproj/InfoPlist.strings"
+done
+# Validate the generated bundle itself, before any signature seals it.
+python3 -I scripts/check_macos_info_plist.py "${app}/Contents/Info.plist"
 
 # Inside-out: nested executables first, then the app that seals them.
 for executable in "${runtime}"/bin/* "${app}/Contents/MacOS/pica" "${app}/Contents/MacOS/pica-desktop"; do
