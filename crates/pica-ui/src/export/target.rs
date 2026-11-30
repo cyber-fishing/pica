@@ -15,6 +15,8 @@ pub enum Unavailable {
     NoDocument,
     /// The active tab is a PDF.
     Pdf,
+    /// The active tab is a read-only media, image or binary resource.
+    Resource,
     /// The active tab is the settings page.
     Settings,
 }

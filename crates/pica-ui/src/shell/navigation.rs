@@ -5,6 +5,8 @@
 //! Caret offsets are not mapped through later edits; going back clamps the
 //! stored offset to the document as it is then.
 
+use std::time::Duration;
+
 use gpui::{Context, Entity, InteractiveElement, MouseButton, NavigationDirection, Window};
 use pica_buffer::{BufferOffset, Rope, SelectionSet};
 use pica_workspace::{DocumentId, WorkspacePath};
@@ -30,6 +32,9 @@ pub(super) enum Spot {
     },
     /// A one-based PDF page.
     Page(usize),
+    /// A read-only resource. Only media has a meaningful position; playback
+    /// ticks never create history entries of their own.
+    Resource { position: Option<Duration> },
 }
 
 /// A file and a position in it.
@@ -45,6 +50,7 @@ impl Place for Location {
             && match (self.spot, other.spot) {
                 (Spot::Caret { line: a, .. }, Spot::Caret { line: b, .. }) => a == b,
                 (Spot::Page(a), Spot::Page(b)) => a == b,
+                (Spot::Resource { .. }, Spot::Resource { .. }) => true,
                 _ => false,
             }
     }
@@ -59,7 +65,7 @@ pub(super) struct Navigation {
     followed: Option<WorkspacePath>,
     /// Going back or forward is moving the view; nothing it causes is a new
     /// place.
-    replaying: bool,
+    pub(super) replaying: bool,
 }
 
 impl Navigation {
@@ -150,12 +156,31 @@ impl WorkbenchView {
         })
     }
 
+    /// The place of a standalone resource. Binary and image pages retain no
+    /// position; a media page remembers its latest paused/playing position.
+    fn resource_location(
+        &self,
+        resource: &Entity<crate::resource::ResourceView>,
+        cx: &gpui::App,
+    ) -> Option<Location> {
+        let resource = resource.read(cx);
+        Some(Location {
+            path: resource.path().clone(),
+            spot: Spot::Resource {
+                position: resource.position(),
+            },
+        })
+    }
+
     /// Where the user is now: the active tab's file and position. `None` for
     /// the settings tab and when nothing is open.
     pub(super) fn current_location(&self, cx: &gpui::App) -> Option<Location> {
         let open = self.open.as_ref()?;
         if let Some(doc) = open.active_document() {
             return self.editor_location(doc, open.active_editor()?, cx);
+        }
+        if let Some((_, resource)) = open.active_resource() {
+            return self.resource_location(resource, cx);
         }
         self.pdf_location(open.active_pdf()?.1, cx)
     }
@@ -176,6 +201,15 @@ impl WorkbenchView {
             };
             if let Some(editor) = editor {
                 return self.editor_location(doc, editor, cx);
+            }
+        }
+        if let Some(id) = open.resource_paths.get(path) {
+            let resource = match pane {
+                Some(pane) => open.panes.get(pane)?.resources.get(id),
+                None => open.panes.iter().find_map(|pane| pane.resources.get(id)),
+            };
+            if let Some(resource) = resource {
+                return self.resource_location(resource, cx);
             }
         }
         let id = open.pdf_paths.get(path)?;
@@ -380,6 +414,23 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        if let Spot::Caret { offset, line } = place.spot
+            && !place.path.is_markdown()
+        {
+            let result = self.open_resource_offset_in_pane(
+                open.active_pane,
+                &place.path,
+                offset,
+                line,
+                super::resources::OpenSource::Navigation,
+                window,
+                cx,
+            );
+            if let Err(error) = result {
+                self.report_cannot_open(&place.path, &error, cx);
+            }
+            return;
+        }
         let result = match place.spot {
             Spot::Page(page) => {
                 let showing = open.pdf_paths.get(&place.path).and_then(|id| {
@@ -394,6 +445,41 @@ impl WorkbenchView {
                 });
                 let pane = showing.unwrap_or(open.active_pane);
                 self.open_pdf_in_pane(pane, &place.path, Some(page), window, cx)
+            }
+            Spot::Resource { position } => {
+                let showing = open.resource_paths.get(&place.path).and_then(|id| {
+                    let active = open.active_pane;
+                    (open.panes[active].resources.contains_key(id))
+                        .then_some(active)
+                        .or_else(|| {
+                            open.panes
+                                .iter()
+                                .position(|pane| pane.resources.contains_key(id))
+                        })
+                });
+                if let Some(pane) = showing {
+                    self.open_resource_in_pane(
+                        pane,
+                        &place.path,
+                        super::split::TabSlot::AfterActive,
+                        true,
+                        super::resources::OpenSource::Navigation,
+                        position,
+                        window,
+                        cx,
+                    )
+                } else {
+                    self.open_resource_in_pane(
+                        open.active_pane,
+                        &place.path,
+                        super::split::TabSlot::AfterActive,
+                        true,
+                        super::resources::OpenSource::Navigation,
+                        position,
+                        window,
+                        cx,
+                    )
+                }
             }
             Spot::Caret { offset, .. } => {
                 let shown = open

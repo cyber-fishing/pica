@@ -55,7 +55,20 @@ impl WorkbenchView {
         }
         let pdf_path = match tab {
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
-            PaneTab::Document(_) | PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
+            PaneTab::Document(_)
+            | PaneTab::Resource(_)
+            | PaneTab::Settings
+            | PaneTab::Review
+            | PaneTab::Problems => None,
+        };
+        let resource = match tab {
+            PaneTab::Resource(id) => open.resource_path(id, cx).map(|path| {
+                let position = open
+                    .active_resource()
+                    .and_then(|(_, view)| view.read(cx).position());
+                (path, position)
+            }),
+            _ => None,
         };
         let source = open.active_pane;
         let Some(pane) = self.insert_pane(source, Side::Right, cx) else {
@@ -70,6 +83,22 @@ impl WorkbenchView {
                 None => Err(ShellError::Path {
                     path: "PDF".into(),
                     reason: "the PDF is no longer open".to_owned(),
+                }),
+            },
+            PaneTab::Resource(_) => match resource {
+                Some((path, position)) => self.open_resource_in_pane(
+                    pane,
+                    &path,
+                    TabSlot::AfterActive,
+                    true,
+                    super::resources::OpenSource::Split,
+                    position,
+                    window,
+                    cx,
+                ),
+                None => Err(ShellError::Path {
+                    path: "resource".into(),
+                    reason: "the resource is no longer open".to_owned(),
                 }),
             },
             // Returned above; window-level pages are never split.
@@ -179,12 +208,25 @@ impl WorkbenchView {
     ) -> Result<(), ShellError> {
         if path.is_pdf() {
             self.open_pdf_in_pane(pane, path, None, window, cx)?;
-        } else {
+        } else if path.is_markdown() {
             let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
             let model = open.model.clone();
             let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
             self.attach_editor_in(pane, doc, window, cx)?;
             self.activate_in_pane(pane, doc, window, cx);
+        } else {
+            self.open_resource_in_pane(
+                pane,
+                path,
+                slot,
+                true,
+                super::resources::OpenSource::DragDrop,
+                None,
+                window,
+                cx,
+            )?;
+            cx.notify();
+            return Ok(());
         }
         if let Some(open) = self.open.as_mut()
             && let Some(target) = open.panes.get_mut(pane)

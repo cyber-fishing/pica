@@ -44,6 +44,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | 本地图片显示（有界解码、按文件版本缓存） | 已实装 | |
+| 独立普通文本、音频/视频与不支持资源页 | 部分实装（`feat/media-resource-opening`，待真机验收） | 非 Markdown 合法 UTF-8 复用 `DocumentSession` / `Rope`，强制 RawSource，禁用 Markdown 结构动作并支持 Find/Save/Save As；音频/视频按内容分类为 pane-local 只读资源，图片和二进制显示稳定不支持页，媒体失败不回退源码。文件树、Quick Open、普通链接、IPC、拖放、split、历史、最近关闭和 session v2 共用资源路由；双向外部类型变化、pending 上限/超时、旧请求隔离与多 pane 生命周期有 FakeBackend 回归。当前共享单资源 `PlayerStore`，正式 `PlayerController` 提取尚未完成；真实 AVFoundation、原生读屏、性能与 release 体积未验收 |
 | 粘贴 / 拖入 / 选择图片、音频、视频并落盘到媒体资源目录、插入相对引用 | 已实装（工作区范围） | #102；目录由设置页 Files 的“媒体资源目录”决定（键仍为 `files.asset_directory`）。按内容探测（`pica-media`）分类；音视频流式哈希与复制，上限图片 64 MiB / 音频 512 MiB / 视频 4 GiB；后台执行、大文件显示进度、关闭标签即取消，失败或取消不留半截文件；同字节去重。资源重命名更新引用、缺失/类型不符走 VMD203（#88 的引用更新部分）。插入位置由会话内跟踪的选区（`DocumentSession::track`）在导入期间随编辑、撤销、重做移动；输入法组合期间延后插入；整篇文本被替换时拒绝并提示（资源已保存）。大文件导入有“取消”按钮；取消时已保存完成的文件仍会插入其引用。异常退出遗留的 `.pica-import-*.tmp` / `.pica-export-*` 暂存会在下次导入/导出时清理；#125 增加 `Cmd/Ctrl+Shift+I` 编辑器快捷键，与 Edit → Insert Image or Media 使用同一 action，IME composition 期间不打开选择器；#138 命令面板复用同一注册 action 并有真实 picker/导入回归 |
 | 复制为 `text/plain` + `text/html`、粘贴 HTML 还原 Markdown | 已实装 | `873efab` |
 | 远程图片默认加载、隐私开关、磁盘缓存 | 未实装 | 目前只有本地图片管线 |
@@ -114,7 +115,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
-| macOS Finder 文件/目录“打开方式”与 Markdown 关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，目录使用独立 `public.folder`，均为 `Editor` + `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD 和多选仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
+| macOS Finder 文件/目录“打开方式”与文档/媒体关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本使用 `public.plain-text` / `public.utf8-plain-text`，音频/视频使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`；文本/Markdown/目录为 `Editor`，音视频为 `Viewer`，全部 `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、统一资源路由、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD、多选和真实媒体播放仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
 | Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |
 | 用户主动更新检查与新版本提示 | 已实装（真实 GitHub 响应未验收） | #90；`pica-release` 固定 HTTPS endpoint、5 秒超时、64 KiB 上限、stable SemVer 与 URL 白名单；本地 fake transport/UI 测试通过，不自动下载或执行更新 |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |

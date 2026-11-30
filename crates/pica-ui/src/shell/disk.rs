@@ -70,7 +70,7 @@ impl WorkbenchView {
                 true
             }
             changes => {
-                self.refresh_changes(changes, cx);
+                self.refresh_changes(changes, window, cx);
                 true
             }
         }
@@ -80,17 +80,23 @@ impl WorkbenchView {
     /// panel. Clean documents whose file changed are reloaded; documents with
     /// unsaved edits are left alone and reported. The workbench calls this
     /// whenever its window becomes active.
-    pub fn refresh_from_disk(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh_changes(&FileChanges::Rescan, cx);
+    pub fn refresh_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_changes(&FileChanges::Rescan, window, cx);
     }
 
-    /// Reconciles the open documents and PDFs `changes` touches and updates
-    /// the Files panel for just those paths.
-    fn refresh_changes(&mut self, changes: &FileChanges, cx: &mut Context<Self>) {
+    /// Reconciles the open documents, PDFs and resources `changes` touches and
+    /// updates the Files panel for just those paths.
+    fn refresh_changes(
+        &mut self,
+        changes: &FileChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
         let files = open.files.clone();
+        let model = open.model.clone();
         open.git.update(cx, |git, cx| git.refresh(cx));
         let pdfs: Vec<_> = open
             .panes
@@ -102,17 +108,45 @@ impl WorkbenchView {
                 pdf.update(cx, |pdf, cx| pdf.refresh(cx));
             }
         }
+        let resources: Vec<_> = open
+            .panes
+            .iter()
+            .flat_map(|pane| pane.resources.values().cloned())
+            .collect();
+        for resource in resources {
+            if changes.affects(resource.read(cx).path()) {
+                resource.update(cx, |resource, cx| resource.refresh(cx));
+            }
+        }
         let touched: Vec<DocumentId> = open
             .documents()
             .into_iter()
-            .filter(|doc| {
-                open.model
-                    .read(cx)
-                    .session()
-                    .document_touched_by(*doc, changes)
-            })
+            .filter(|doc| model.read(cx).session().document_touched_by(*doc, changes))
             .collect();
         for doc in touched {
+            let (source_text, dirty, saving, changed) = {
+                let session = model.read(cx).session();
+                (
+                    session
+                        .document_path(doc)
+                        .is_some_and(|path| !path.is_markdown()),
+                    session
+                        .document(doc)
+                        .is_some_and(|document| document.is_dirty()),
+                    session.is_saving(doc),
+                    session.document_stat_changed(doc),
+                )
+            };
+            if source_text && !dirty && !saving {
+                match changed {
+                    Ok(false) => continue,
+                    Ok(true) => {
+                        self.reclassify_document(doc, window, cx);
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
             self.refresh_document(doc, cx);
         }
         files.update(cx, |files, cx| files.refresh_changes(changes, cx));

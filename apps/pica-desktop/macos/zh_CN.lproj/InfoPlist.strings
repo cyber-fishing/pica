@@ -1,5 +1,5 @@
-"NSDesktopFolderUsageDescription" = "Pica 会打开所选 Markdown 文件，并把其在桌面上的父文件夹作为工作区，用于显示笔记、监听变化和保存编辑。";
-"NSDocumentsFolderUsageDescription" = "Pica 会打开所选 Markdown 文件，并把其在文稿中的父文件夹作为工作区，用于显示笔记、监听变化和保存编辑。";
-"NSDownloadsFolderUsageDescription" = "Pica 会打开所选 Markdown 文件，并把其在下载中的父文件夹作为工作区，用于显示笔记、监听变化和保存编辑。";
-"NSRemovableVolumesUsageDescription" = "Pica 会打开可移动卷上的 Markdown 文件，并把其父文件夹作为工作区，用于显示笔记、监听变化和保存编辑。";
-"NSNetworkVolumesUsageDescription" = "Pica 会打开网络卷上的 Markdown 文件，并把其父文件夹作为工作区，用于显示笔记、监听变化和保存编辑。";
+"NSDesktopFolderUsageDescription" = "Pica 会打开所选文档或媒体文件，并把其在桌面上的父文件夹作为工作区，用于显示文件、监听变化和保存文本编辑。";
+"NSDocumentsFolderUsageDescription" = "Pica 会打开所选文档或媒体文件，并把其在文稿中的父文件夹作为工作区，用于显示文件、监听变化和保存文本编辑。";
+"NSDownloadsFolderUsageDescription" = "Pica 会打开所选文档或媒体文件，并把其在下载中的父文件夹作为工作区，用于显示文件、监听变化和保存文本编辑。";
+"NSRemovableVolumesUsageDescription" = "Pica 会打开可移动卷上的文档或媒体文件，并把其父文件夹作为工作区，用于显示文件、监听变化和保存文本编辑。";
+"NSNetworkVolumesUsageDescription" = "Pica 会打开网络卷上的文档或媒体文件，并把其父文件夹作为工作区，用于显示文件、监听变化和保存文本编辑。";

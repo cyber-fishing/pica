@@ -37,7 +37,7 @@ def validate(info):
     require(isinstance(info, dict), "Info.plist root must be a dictionary")
     documents = info.get("CFBundleDocumentTypes")
     require(isinstance(documents, list), "CFBundleDocumentTypes is missing")
-    require(len(documents) == 2, "declare exactly Markdown and folder documents")
+    require(len(documents) == 5, "declare Markdown, plain text, audio, movie and folder documents")
 
     markdown = document_for(documents, MARKDOWN_UTI)
     require(markdown.get("CFBundleTypeRole") == "Editor", "Markdown role must be Editor")
@@ -51,6 +51,18 @@ def validate(info):
         "Markdown MIME type must be text/markdown",
     )
 
+    plain = document_for(documents, "public.plain-text")
+    require(plain.get("CFBundleTypeRole") == "Editor", "plain-text role must be Editor")
+    require(
+        set(plain.get("LSItemContentTypes", []))
+        == {"public.plain-text", "public.utf8-plain-text"},
+        "plain text must use the two narrow system UTIs, not public.text",
+    )
+    for uti in ("public.audio", "public.movie"):
+        media = document_for(documents, uti)
+        require(media.get("CFBundleTypeRole") == "Viewer", f"{uti} role must be Viewer")
+        require(media.get("LSItemContentTypes") == [uti], f"{uti} must have its own declaration")
+
     folder = document_for(documents, "public.folder")
     require(folder.get("CFBundleTypeRole") == "Editor", "folder role must be Editor")
     require(folder.get("LSHandlerRank") == "Alternate", "folder rank must be Alternate")
@@ -60,8 +72,19 @@ def validate(info):
     )
     for document in documents:
         require(
+            document.get("LSHandlerRank") == "Alternate",
+            "every document association must remain an Alternate handler",
+        )
+        require(
             "public.text" not in document.get("LSItemContentTypes", []),
             "Pica must not offer to open every plain-text file",
+        )
+    for uti in ("public.plain-text", "public.audio", "public.movie"):
+        document = document_for(documents, uti)
+        require(
+            not document.get("CFBundleTypeExtensions")
+            and not document.get("CFBundleTypeMIMETypes"),
+            f"{uti} association must be content-UTI based, not an extension/MIME allowlist",
         )
 
     imported = info.get("UTImportedTypeDeclarations")
@@ -113,7 +136,7 @@ def main():
         validate(info)
     except ValueError as error:
         raise SystemExit(f"{path}: {error}") from error
-    print(f"{path}: Markdown/folder associations and usage descriptions are valid")
+    print(f"{path}: document/media/folder associations and usage descriptions are valid")
 
 
 if __name__ == "__main__":

@@ -96,6 +96,43 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_or_report_from(
+            path,
+            selection,
+            super::resources::OpenSource::FileTree,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_or_report_from(
+        &mut self,
+        path: &WorkspacePath,
+        selection: Option<Range<BufferOffset>>,
+        source: super::resources::OpenSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !path.is_markdown() && !path.is_pdf() {
+            let Some(open) = self.open.as_ref() else {
+                self.report(ShellError::NoWorkspace.to_string(), cx);
+                return;
+            };
+            let pane = open.active_pane;
+            if let Err(error) = self.open_resource_in_pane(
+                pane,
+                path,
+                super::split::TabSlot::AfterActive,
+                true,
+                source,
+                None,
+                window,
+                cx,
+            ) {
+                self.report_cannot_open(path, &error, cx);
+            }
+            return;
+        }
         let outcome = if path.is_pdf() {
             self.open_pdf(path, window, cx)
         } else {
@@ -112,8 +149,10 @@ impl WorkbenchView {
         }
     }
 
-    /// Opens the file at the workspace-relative `path` in a tab (activating
-    /// the tab it already has) and optionally selects `selection` in it.
+    /// Opens a Markdown file at the workspace-relative `path` in a tab
+    /// (activating the tab it already has) and optionally selects `selection`.
+    /// Generic source and media files use the asynchronous Resource Router;
+    /// this synchronous `DocumentId` API deliberately rejects them.
     ///
     /// # Errors
     ///
@@ -126,6 +165,13 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<DocumentId, ShellError> {
+        if !path.is_markdown() {
+            return Err(ShellError::Path {
+                path: path.as_str().into(),
+                reason: "non-Markdown files require asynchronous resource classification"
+                    .to_owned(),
+            });
+        }
         let arrived = self
             .current_location(cx)
             .is_none_or(|here| here.path != *path);
@@ -229,8 +275,24 @@ impl WorkbenchView {
         let path = open.model.read(cx).session().resolve(relative)?;
         if path.is_pdf() {
             self.open_pdf(&path, window, cx)
-        } else {
+        } else if path.is_markdown() {
             self.open_file(&path, None, window, cx).map(|_| ())
+        } else {
+            let pane = self
+                .open
+                .as_ref()
+                .ok_or(ShellError::NoWorkspace)?
+                .active_pane;
+            self.open_resource_in_pane(
+                pane,
+                &path,
+                super::split::TabSlot::AfterActive,
+                true,
+                super::resources::OpenSource::Ipc,
+                None,
+                window,
+                cx,
+            )
         }
     }
 
@@ -458,6 +520,7 @@ impl WorkbenchView {
         self.retarget(window, cx);
         if self.active_editor().is_none()
             && self.active_pdf().is_none()
+            && self.active_resource().is_none()
             && !self.settings_open()
             && !self.review_open()
             && !self.problems_open()
@@ -484,6 +547,7 @@ impl WorkbenchView {
         self.retarget_panels(cx);
         if self.active_editor().is_none()
             && self.active_pdf().is_none()
+            && self.active_resource().is_none()
             && !self.settings_open()
             && !self.review_open()
             && !self.problems_open()
@@ -543,6 +607,8 @@ impl WorkbenchView {
             window.focus(&editor.read(cx).focus().clone(), cx);
         } else if let Some(pdf) = self.active_pdf() {
             window.focus(&pdf.read(cx).focus().clone(), cx);
+        } else if let Some(resource) = self.active_resource() {
+            window.focus(&resource.read(cx).focus().clone(), cx);
         } else if self.settings_open() {
             let settings = self.settings.clone();
             settings.update(cx, |settings, cx| settings.focus(window, cx));
@@ -562,6 +628,7 @@ impl WorkbenchView {
     /// Points the panels, the find bar and the status bar at the active tab,
     /// leaving the focus where it is.
     pub(super) fn retarget_panels(&mut self, cx: &mut Context<Self>) {
+        self.sync_resource_visibility(cx);
         let Some(open) = self.open.as_ref() else {
             return;
         };
@@ -570,16 +637,26 @@ impl WorkbenchView {
             .or_else(|| open.problems.read(cx).document());
         let editor = open.active_editor().cloned();
         let pdf = open.active_pdf().map(|(_, pdf)| pdf.clone());
+        let resource = open.active_resource().map(|(_, resource)| resource.clone());
+        let active_path = open
+            .active()
+            .all_tabs
+            .active()
+            .and_then(|tab| self.tab_path(tab, cx))
+            .or_else(|| {
+                active.and_then(|doc| open.model.read(cx).session().document_path(doc).cloned())
+            });
         open.files
-            .update(cx, |files, cx| files.set_active(active, cx));
+            .update(cx, |files, cx| files.set_active(active_path, cx));
         open.outline
             .update(cx, |outline, cx| outline.set_document(active, cx));
         open.problems
             .update(cx, |problems, cx| problems.set_document(active, cx));
         open.find
             .update(cx, |find, cx| find.set_target(editor.clone(), cx));
-        open.status
-            .update(cx, |status, cx| status.set_targets(editor, pdf, cx));
+        open.status.update(cx, |status, cx| {
+            status.set_targets(editor, pdf, resource, cx)
+        });
         self.sync_panel_visibility(cx);
         self.schedule_session_save(cx);
         self.on_active_tab_changed(cx);
@@ -824,6 +901,7 @@ impl WorkbenchView {
         match open.active().all_tabs.active() {
             Some(super::PaneTab::Document(doc)) => self.close_tab(doc, window, cx),
             Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
+            Some(super::PaneTab::Resource(id)) => self.close_resource_in_pane(pane, id, window, cx),
             Some(super::PaneTab::Settings) => self.close_settings(window, cx),
             Some(tab @ (super::PaneTab::Review | super::PaneTab::Problems)) => {
                 self.close_workspace_page(tab, window, cx)
@@ -938,6 +1016,14 @@ impl WorkbenchView {
             return;
         }
         self.remember_pane_closed(pane, cx);
+        let pane_id = self
+            .open
+            .as_ref()
+            .and_then(|open| open.panes.get(pane))
+            .map(|pane| pane.id);
+        if let Some(pane_id) = pane_id {
+            self.cancel_resource_opens_for_pane(pane_id, cx);
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };

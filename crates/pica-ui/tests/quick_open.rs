@@ -97,7 +97,7 @@ fn listed(fx: &Fixture, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 #[gpui::test]
-fn the_palette_lists_what_the_tree_lists_and_opens_a_cjk_match(cx: &mut TestAppContext) {
+fn the_palette_lists_what_the_tree_lists_and_opens_cjk_and_source_matches(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     cx.simulate_keystrokes(&format!("{PRIMARY}-p"));
     cx.run_until_parked();
@@ -106,7 +106,7 @@ fn the_palette_lists_what_the_tree_lists_and_opens_a_cjk_match(cx: &mut TestAppC
     assert!(all.contains(&"deck.pdf".to_owned()), "{all:?}");
     assert!(all.contains(&"读书 笔记/第一章.md".to_owned()), "{all:?}");
     assert!(!all.iter().any(|path| path.contains("ignored")), "{all:?}");
-    assert!(!all.iter().any(|path| path.ends_with(".txt")), "{all:?}");
+    assert!(all.contains(&"secret.txt".to_owned()), "{all:?}");
     assert!(!all.iter().any(|path| path == "读书 笔记"), "no folders");
 
     cx.simulate_input("第一章");
@@ -117,6 +117,22 @@ fn the_palette_lists_what_the_tree_lists_and_opens_a_cjk_match(cx: &mut TestAppC
 
     assert!(palette(&fx, cx).is_none(), "Enter closes the palette");
     assert_eq!(active_name(&fx, cx).as_deref(), Some("读书 笔记/第一章.md"));
+
+    cx.simulate_keystrokes(&format!("{PRIMARY}-p"));
+    cx.simulate_input("secret");
+    cx.run_until_parked();
+    assert_eq!(listed(&fx, cx), ["secret.txt"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(active_name(&fx, cx).as_deref(), Some("secret.txt"));
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("source editor");
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.projection(cx)),
+        pica_editor::ProjectionPolicy::RawSource
+    );
 }
 
 #[gpui::test]

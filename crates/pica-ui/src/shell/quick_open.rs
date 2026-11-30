@@ -76,7 +76,13 @@ impl WorkbenchView {
             |this, _, event: &QuickOpenEvent, window, cx| {
                 this.close_quick_open(window, cx);
                 if let QuickOpenEvent::Open(path) = event {
-                    this.open_or_report(path, None, window, cx);
+                    this.open_or_report_from(
+                        path,
+                        None,
+                        super::resources::OpenSource::QuickOpen,
+                        window,
+                        cx,
+                    );
                 }
             },
         );

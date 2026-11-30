@@ -301,6 +301,33 @@ pub(crate) fn register_actions(
     }
 }
 
+/// Registers assistive-technology actions for a standalone resource player.
+pub(crate) fn register_resource_actions(
+    view: &gpui::Entity<crate::resource::ResourceView>,
+    nodes: Vec<AccessibleNode>,
+    window: &mut Window,
+) {
+    for node in nodes {
+        for action in [
+            AccessibleAction::Focus,
+            AccessibleAction::Click,
+            AccessibleAction::Increment,
+            AccessibleAction::Decrement,
+            AccessibleAction::SetValue,
+        ] {
+            let view = view.clone();
+            let control = node.control;
+            window.on_a11y_action(node.id, action, move |data, window, cx: &mut App| {
+                let focus = view.read(cx).focus().clone();
+                window.focus(&focus, cx);
+                view.update(cx, |view, cx| {
+                    view.player_accessibility_action(control, action, data, cx);
+                });
+            });
+        }
+    }
+}
+
 /// Maps one assistive-technology action to the same player operations as input.
 pub(crate) fn accessibility_command(
     control: AccessibleControl,

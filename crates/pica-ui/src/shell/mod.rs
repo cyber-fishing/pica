@@ -25,6 +25,7 @@ mod quick_open;
 mod quit;
 mod recovery;
 mod render;
+mod resources;
 mod save_commands;
 mod save_flow;
 mod session_cap;
@@ -64,6 +65,7 @@ use crate::findbar::{FindBar, FindBarEvent};
 use crate::git::{GitEvent, GitPanel};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::PdfView;
+use crate::resource::ResourceView;
 use crate::settings::{SettingsEvent, SettingsManager, SettingsPanel, SettingsPanelEvent};
 use crate::sidebar::{
     FilesEvent, FilesPanel, OutlineEvent, OutlinePanel, ProblemsEvent, ProblemsPanel, ReviewEvent,
@@ -134,11 +136,16 @@ pub enum ShellError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PdfId(u64);
 
+/// A stable workspace-scoped identity for standalone media and binary pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ResourceId(u64);
+
 /// A tab in display order. Only `Document` participates in document state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaneTab {
     Document(DocumentId),
     Pdf(PdfId),
+    Resource(ResourceId),
     /// The window's settings draft, a regular tab in one editor pane.
     Settings,
     /// The window-level Agent proposal review center.
@@ -165,6 +172,8 @@ pub(crate) struct EditorPane {
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
     pub(crate) pdf_events: HashMap<PdfId, Subscription>,
+    pub(crate) resources: HashMap<ResourceId, Entity<ResourceView>>,
+    pub(crate) resource_events: HashMap<ResourceId, Subscription>,
     /// Horizontal scroll of the tab strip.
     pub(crate) tab_scroll: ScrollHandle,
     /// The active tab the strip last scrolled into view.
@@ -182,6 +191,8 @@ impl EditorPane {
             editor_events: HashMap::new(),
             pdfs: HashMap::new(),
             pdf_events: HashMap::new(),
+            resources: HashMap::new(),
+            resource_events: HashMap::new(),
             tab_scroll: ScrollHandle::new(),
             revealed_tab: Cell::new(None),
         }
@@ -204,6 +215,15 @@ impl EditorPane {
 
     fn close_pdf(&mut self, pdf: PdfId) {
         self.all_tabs.close(PaneTab::Pdf(pdf));
+        self.sync_markdown_active();
+    }
+
+    fn open_resource(&mut self, resource: ResourceId) {
+        self.all_tabs.open(PaneTab::Resource(resource));
+    }
+
+    fn close_resource(&mut self, resource: ResourceId) {
+        self.all_tabs.close(PaneTab::Resource(resource));
         self.sync_markdown_active();
     }
 
@@ -236,7 +256,11 @@ impl EditorPane {
             .skip(1)
             .find_map(|other| match other {
                 PaneTab::Document(next) => Some(*next),
-                PaneTab::Pdf(_) | PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
+                PaneTab::Pdf(_)
+                | PaneTab::Resource(_)
+                | PaneTab::Settings
+                | PaneTab::Review
+                | PaneTab::Problems => None,
             });
         self.tabs.move_before(doc, next_document);
     }
@@ -267,6 +291,10 @@ pub(crate) struct Open {
     pub(crate) active_pane: usize,
     pub(crate) pdf_paths: HashMap<WorkspacePath, PdfId>,
     pub(crate) next_pdf_id: u64,
+    pub(crate) resource_paths: HashMap<WorkspacePath, ResourceId>,
+    pub(crate) next_resource_id: u64,
+    pub(crate) generation: u64,
+    pub(crate) resource_opens: resources::ResourceOpens,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) outline: Entity<OutlinePanel>,
@@ -312,6 +340,20 @@ impl Open {
             return None;
         };
         Some((id, self.active().pdfs.get(&id)?))
+    }
+
+    pub(crate) fn active_resource(&self) -> Option<(ResourceId, &Entity<ResourceView>)> {
+        let PaneTab::Resource(id) = self.active().all_tabs.active()? else {
+            return None;
+        };
+        Some((id, self.active().resources.get(&id)?))
+    }
+
+    pub(crate) fn resource_path(&self, id: ResourceId, cx: &App) -> Option<WorkspacePath> {
+        self.panes
+            .iter()
+            .find_map(|pane| pane.resources.get(&id))
+            .map(|resource| resource.read(cx).path().clone())
     }
 
     pub(crate) fn pdf_path(&self, id: PdfId, cx: &App) -> Option<WorkspacePath> {
@@ -588,6 +630,7 @@ impl WorkbenchView {
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
                     FilesEvent::GitIgnoreVisibilityChanged(_) => this.schedule_session_save(cx),
                     FilesEvent::Renamed { from, to } => {
+                        this.rename_resources(from, to, cx);
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);
                     }
@@ -669,6 +712,13 @@ impl WorkbenchView {
             active_pane: 0,
             pdf_paths: HashMap::new(),
             next_pdf_id: 0,
+            resource_paths: HashMap::new(),
+            next_resource_id: 0,
+            generation: {
+                static NEXT_WORKSPACE_GENERATION: AtomicU64 = AtomicU64::new(1);
+                NEXT_WORKSPACE_GENERATION.fetch_add(1, Ordering::Relaxed)
+            },
+            resource_opens: resources::ResourceOpens::default(),
             panel: SidebarPanel::Files,
             files,
             outline,
@@ -694,6 +744,9 @@ impl WorkbenchView {
         self.saves.reset();
         window.focus(&self.focus_handle, cx);
         self.scan_recovery(cx);
+        // A replaced workspace may have had an unfinished asynchronous restore.
+        // Its late results are generation-scoped and must not block this one's saves.
+        self.session.restoring = false;
         self.restore_session(window, cx);
         cx.notify();
     }
@@ -924,6 +977,8 @@ impl WorkbenchView {
             window.focus(&editor.read(cx).focus().clone(), cx);
         } else if let Some(pdf) = self.active_pdf() {
             window.focus(&pdf.read(cx).focus().clone(), cx);
+        } else if let Some(resource) = self.active_resource() {
+            window.focus(&resource.read(cx).focus().clone(), cx);
         } else if self.settings_open() {
             self.settings
                 .update(cx, |settings, cx| settings.focus(window, cx));
@@ -1051,6 +1106,15 @@ impl WorkbenchView {
     #[must_use]
     pub fn active_pdf(&self) -> Option<&Entity<PdfView>> {
         self.open.as_ref()?.active_pdf().map(|(_, pdf)| pdf)
+    }
+
+    /// The standalone read-only resource view of the active tab.
+    #[must_use]
+    pub fn active_resource(&self) -> Option<&Entity<ResourceView>> {
+        self.open
+            .as_ref()?
+            .active_resource()
+            .map(|(_, resource)| resource)
     }
 
     /// The editor of the active tab.

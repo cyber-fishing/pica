@@ -331,12 +331,32 @@ fn relative_links_open_tabs_and_fragments_move_the_caret(cx: &mut TestAppContext
     emit_link(&fx, cx, "../a.md");
     assert_eq!(active(&fx, cx), a);
     // Refusals name the destination and open nothing.
-    for bad in ["../outside.md", "missing.md", "secret.txt", "/etc/passwd"] {
+    for bad in ["../outside.md", "missing.md", "/etc/passwd"] {
         emit_link(&fx, cx, bad);
         let shown = notice(&fx, cx).expect("a refusal notice");
         assert!(shown.contains(bad), "{shown}");
         assert_eq!(fx.view.read_with(cx, |view, _| view.tabs().len()), 2);
     }
+    // A listed non-Markdown link now takes the same asynchronous resource
+    // route as the tree and Quick Open, then stays a raw source document.
+    emit_link(&fx, cx, "secret.txt");
+    let secret = active(&fx, cx);
+    assert_eq!(
+        model(&fx, cx)
+            .read_with(cx, |model, _| {
+                model
+                    .session()
+                    .document_path(secret)
+                    .map(|path| path.as_str().to_owned())
+            })
+            .as_deref(),
+        Some("secret.txt")
+    );
+    assert_eq!(
+        editor(&fx, cx).read_with(cx, |editor, cx| editor.projection(cx)),
+        pica_editor::ProjectionPolicy::RawSource
+    );
+    assert_eq!(fx.view.read_with(cx, |view, _| view.tabs().len()), 3);
     assert_eq!(cx.opened_url(), None);
 }
 

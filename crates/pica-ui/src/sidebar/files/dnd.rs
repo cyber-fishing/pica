@@ -28,9 +28,9 @@ pub(crate) struct DraggedEntry {
 
 impl DraggedEntry {
     /// Whether a click on this row would open it in a tab, which is also what
-    /// a drop on an editor pane does: Markdown and PDF files.
+    /// a drop on an editor pane does: every listed regular file.
     pub(crate) fn opens_in_tab(&self) -> bool {
-        matches!(self.kind, EntryKind::Markdown | EntryKind::Pdf)
+        self.kind != EntryKind::Directory
     }
 }
 

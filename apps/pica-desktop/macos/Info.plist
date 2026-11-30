@@ -31,6 +31,27 @@
       <key>LSHandlerRank</key><string>Alternate</string>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>Plain Text</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.plain-text</string><string>public.utf8-plain-text</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.audio</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Movie</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.movie</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>Folder</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSItemContentTypes</key>
@@ -55,14 +76,14 @@
   </array>
 
   <key>NSDesktopFolderUsageDescription</key>
-  <string>Pica opens the selected Markdown file and its containing Desktop folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <string>Pica opens the selected document or media file and its containing Desktop folder as a workspace so it can show files, watch for changes, and save text edits.</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>Pica opens the selected Markdown file and its containing Documents folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <string>Pica opens the selected document or media file and its containing Documents folder as a workspace so it can show files, watch for changes, and save text edits.</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>Pica opens the selected Markdown file and its containing Downloads folder as a workspace so it can show notes, watch for changes, and save edits.</string>
+  <string>Pica opens the selected document or media file and its containing Downloads folder as a workspace so it can show files, watch for changes, and save text edits.</string>
   <key>NSRemovableVolumesUsageDescription</key>
-  <string>Pica opens Markdown files and their containing folders on removable volumes as workspaces so it can show notes, watch for changes, and save edits.</string>
+  <string>Pica opens documents and media files on removable volumes with their containing folders as workspaces so it can show files, watch for changes, and save text edits.</string>
   <key>NSNetworkVolumesUsageDescription</key>
-  <string>Pica opens Markdown files and their containing folders on network volumes as workspaces so it can show notes, watch for changes, and save edits.</string>
+  <string>Pica opens documents and media files on network volumes with their containing folders as workspaces so it can show files, watch for changes, and save text edits.</string>
 </dict>
 </plist>

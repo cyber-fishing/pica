@@ -15,10 +15,60 @@ MACOS = ROOT / "apps" / "pica-desktop" / "macos"
 
 
 class MacOSInfoPlistTests(unittest.TestCase):
-    def test_document_associations_and_usage_descriptions(self):
+    def info(self):
         with (MACOS / "Info.plist").open("rb") as source:
-            info = plistlib.load(source)
-        check.validate(info)
+            return plistlib.load(source)
+
+    def test_document_associations_and_usage_descriptions(self):
+        check.validate(self.info())
+
+    def test_new_associations_stay_narrow_and_never_become_default_handlers(self):
+        documents = self.info()["CFBundleDocumentTypes"]
+        expected = {
+            "net.daringfireball.markdown": ("Editor", ["md", "markdown"], ["text/markdown"]),
+            "public.plain-text": ("Editor", [], []),
+            "public.audio": ("Viewer", [], []),
+            "public.movie": ("Viewer", [], []),
+            "public.folder": ("Editor", [], []),
+        }
+        self.assertEqual(len(documents), len(expected))
+        for uti, (role, extensions, mime_types) in expected.items():
+            with self.subTest(uti=uti):
+                document = check.document_for(documents, uti)
+                self.assertEqual(document["CFBundleTypeRole"], role)
+                self.assertEqual(document["LSHandlerRank"], "Alternate")
+                self.assertEqual(document.get("CFBundleTypeExtensions", []), extensions)
+                self.assertEqual(document.get("CFBundleTypeMIMETypes", []), mime_types)
+        plain = check.document_for(documents, "public.plain-text")
+        self.assertEqual(
+            set(plain["LSItemContentTypes"]),
+            {"public.plain-text", "public.utf8-plain-text"},
+        )
+        self.assertNotIn("public.text", {uti for doc in documents for uti in doc["LSItemContentTypes"]})
+
+    def test_validator_rejects_regressions_in_new_associations(self):
+        def document(info, uti):
+            return check.document_for(info["CFBundleDocumentTypes"], uti)
+
+        broad = self.info()
+        document(broad, "public.plain-text")["LSItemContentTypes"].append("public.text")
+        with self.assertRaisesRegex(ValueError, "two narrow system UTIs"):
+            check.validate(broad)
+
+        default_handler = self.info()
+        document(default_handler, "public.audio")["LSHandlerRank"] = "Default"
+        with self.assertRaisesRegex(ValueError, "Alternate"):
+            check.validate(default_handler)
+
+        wrong_role = self.info()
+        document(wrong_role, "public.movie")["CFBundleTypeRole"] = "Editor"
+        with self.assertRaisesRegex(ValueError, "Viewer"):
+            check.validate(wrong_role)
+
+        extension_association = self.info()
+        document(extension_association, "public.audio")["CFBundleTypeExtensions"] = ["mp3"]
+        with self.assertRaisesRegex(ValueError, "extension/MIME"):
+            check.validate(extension_association)
 
     def test_localizations_cover_every_permission_key(self):
         for locale in ("en.lproj", "zh_CN.lproj"):

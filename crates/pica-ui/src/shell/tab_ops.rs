@@ -104,6 +104,7 @@ impl WorkbenchView {
         match tab {
             PaneTab::Document(doc) => self.close_tab_in_pane(pane, doc, window, cx),
             PaneTab::Pdf(id) => self.close_pdf_in_pane(pane, id, window, cx),
+            PaneTab::Resource(id) => self.close_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.close_settings(window, cx),
             tab @ (PaneTab::Review | PaneTab::Problems) => {
                 self.close_workspace_page(tab, window, cx)
@@ -140,6 +141,7 @@ impl WorkbenchView {
                     let doc = match tab {
                         PaneTab::Document(doc) => doc,
                         PaneTab::Pdf(_)
+                        | PaneTab::Resource(_)
                         | PaneTab::Settings
                         | PaneTab::Review
                         | PaneTab::Problems => {
@@ -206,6 +208,7 @@ impl WorkbenchView {
         match tab {
             PaneTab::Document(doc) => open.model.read(cx).session().document_path(doc).cloned(),
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
+            PaneTab::Resource(id) => open.resource_path(id, cx),
             PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
         }
     }
@@ -316,6 +319,18 @@ impl WorkbenchView {
                     }
                 }
             }
+            PaneTab::Resource(id) => {
+                if let Some(open) = self.open.as_mut() {
+                    let moved = open.panes[from].resources.remove(&id);
+                    let events = open.panes[from].resource_events.remove(&id);
+                    if let (Some(resource), Some(events)) = (moved, events)
+                        && !open.panes[to].resources.contains_key(&id)
+                    {
+                        open.panes[to].resources.insert(id, resource);
+                        open.panes[to].resource_events.insert(id, events);
+                    }
+                }
+            }
             PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {}
         }
         if let Some(open) = self.open.as_mut() {
@@ -338,6 +353,11 @@ impl WorkbenchView {
             PaneTab::Pdf(id) => {
                 if let Some(open) = self.open.as_mut() {
                     open.panes[from].close_pdf(id);
+                }
+            }
+            PaneTab::Resource(id) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.panes[from].close_resource(id);
                 }
             }
             PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {

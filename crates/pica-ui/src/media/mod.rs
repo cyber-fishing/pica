@@ -19,12 +19,13 @@ use std::path::Path;
 use pica_buffer::BufferOffset;
 
 pub(crate) use accessibility::{
-    AccessibleNode, register_actions as register_player_accessibility_actions,
+    AccessibleControl, AccessibleNode, accessibility_command, accessibility_slider,
+    register_actions as register_player_accessibility_actions, register_resource_actions,
     write_players as write_player_accessibility,
 };
 pub use player::{PlaybackBackend, install_backend};
 pub(crate) use player::{PlayerStore, PlayerView, ViewState, backend_of, install_default_backend};
-pub(crate) use player_geometry::{Controls, player_size};
+pub(crate) use player_geometry::{Controls, Hit, player_size};
 pub(crate) use player_input::PlayerDrag;
 pub(crate) use player_paint::{PlayerPaint, paint_player};
 pub(crate) use scrub::Slider;
