@@ -44,6 +44,9 @@ pub fn paint_frame(
                 paint_leaf_background(frame, block, leaf, theme, window);
             }
         }
+        for rect in &frame.agent_decorations {
+            window.paint_quad(fill(to_bounds(*rect, origin), theme.link.opacity(0.22)));
+        }
         for rect in &frame.selections {
             window.paint_quad(fill(to_bounds(*rect, origin), theme.selection));
         }

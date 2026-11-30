@@ -58,6 +58,8 @@ pub struct FrameStats {
     pub shaped_leaves: usize,
     /// Visible wavy diagnostic segments.
     pub diagnostic_underlines: usize,
+    /// Visible transient Agent-decoration segments.
+    pub agent_decorations: usize,
     /// The scroll position of the frame.
     pub scroll_top: f32,
     /// `true` when the previous frame's geometry was reused (a caret blink).
@@ -136,6 +138,7 @@ impl EditorView {
                 visible_blocks: previous.blocks.len(),
                 shaped_leaves: previous.shaped_leaves,
                 diagnostic_underlines: previous.diagnostics.len(),
+                agent_decorations: previous.agent_decorations.len(),
                 scroll_top: previous.scroll_top,
                 elapsed: started.elapsed(),
                 ..FrameStats::default()
@@ -182,6 +185,7 @@ impl EditorView {
             visible_blocks: frame.blocks.len(),
             shaped_leaves: frame.shaped_leaves,
             diagnostic_underlines: frame.diagnostics.len(),
+            agent_decorations: frame.agent_decorations.len(),
             scroll_top: frame.scroll_top,
             reused: false,
             elapsed: started.elapsed(),
@@ -623,9 +627,31 @@ impl EditorView {
         let pane = document.and_then(|document| document.pane(self.pane));
         let doc_end = document.map_or(BufferOffset::ZERO, |document| document.text().end());
         let mut selections = Vec::new();
+        let mut agent_decorations = Vec::new();
         let mut diagnostics = Vec::new();
         let mut marked = Vec::new();
         let mut carets = Vec::new();
+        if let Some(document) = document {
+            for decoration in &self.agent_decorations {
+                let Some(range) = document
+                    .tracked(decoration.track)
+                    .map(|selections| selections.primary().range())
+                else {
+                    continue;
+                };
+                if range.is_empty() {
+                    agent_decorations.extend(caret_of(
+                        &blocks,
+                        range.start,
+                        doc_end,
+                        3.0,
+                        metrics.content_left,
+                    ));
+                } else {
+                    agent_decorations.extend(range_rects(&blocks, &range, metrics.content_left));
+                }
+            }
+        }
         if let Some(pane) = pane {
             for selection in pane.selections().iter() {
                 selections.extend(range_rects(
@@ -692,6 +718,7 @@ impl EditorView {
             scroll_top,
             blocks,
             shaped_leaves,
+            agent_decorations: shift(agent_decorations),
             selections: shift(selections),
             diagnostics: diagnostics
                 .into_iter()

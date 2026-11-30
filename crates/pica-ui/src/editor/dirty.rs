@@ -17,7 +17,9 @@ bitflags! {
     /// - `DIAGNOSTICS`: refresh source underlines, without touching the map or
     ///   shaped text,
     /// - `PLAYERS`: repaint player islands, without touching the map or shaped
-    ///   text.
+    ///   text,
+    /// - `DECORATIONS`: recompute transient Agent highlight rectangles from
+    ///   cached visible layouts, without rebuilding the map or shaping text.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct DirtyFlags: u8 {
         /// The caret blinked or moved.
@@ -35,6 +37,8 @@ bitflags! {
         /// A player's state or video frame changed: repaint the islands with
         /// the cached layouts.
         const PLAYERS = 1 << 6;
+        /// A transient Agent decoration was added, mapped, expired or cleared.
+        const DECORATIONS = 1 << 7;
     }
 }
 
@@ -104,5 +108,12 @@ mod tests {
     #[test]
     fn caret_with_anything_else_is_not_caret_only() {
         assert!(!(DirtyFlags::CARET | DirtyFlags::SCROLL).is_caret_only());
+    }
+
+    #[test]
+    fn agent_decorations_do_not_rebuild_layout_or_the_display_map() {
+        assert!(DirtyFlags::DECORATIONS.needs_frame());
+        assert!(!DirtyFlags::DECORATIONS.needs_display_map());
+        assert!(!DirtyFlags::DECORATIONS.contains(DirtyFlags::LAYOUT));
     }
 }

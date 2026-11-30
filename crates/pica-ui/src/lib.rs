@@ -43,7 +43,8 @@ pub mod theme;
 
 pub use canvas::{EditorCanvasElement, Mode, ScrollbarGeometry};
 pub use editor::{
-    DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats, ImportCancel, Motion, bind_keys,
+    AgentDecorationSnapshot, DirtyFlags, EditorError, EditorEvent, EditorView, FrameStats,
+    ImportCancel, Motion, bind_keys,
 };
 pub use findbar::{FindBar, FindBarEvent};
 pub use git::{GitAction, GitEvent, GitPanel};

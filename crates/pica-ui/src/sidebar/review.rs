@@ -6,9 +6,11 @@ use gpui::{
     Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Pixels, Point, Render,
     ScrollHandle, SharedString, Size, Subscription, Window, div, point, prelude::*, px,
 };
+use pica_buffer::BufferOffset;
 use pica_mcp::{
     McpError, PreviewHunk, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
 };
+use pica_workspace::WorkspacePath;
 
 mod rename_notice;
 
@@ -18,10 +20,19 @@ use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
 /// Events emitted by the review surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewEvent {
     /// A proposal was accepted or rejected; the workbench can announce it.
     Resolved,
+    /// Opens a Ready hunk's exact original path/range and briefly highlights it.
+    Reveal {
+        /// The MCP client recorded by the proposal.
+        client: String,
+        /// The proposal's exact workspace-relative path.
+        path: WorkspacePath,
+        /// The Ready hunk's range in the proposal's exact base revision.
+        range: std::ops::Range<BufferOffset>,
+    },
 }
 
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
@@ -358,6 +369,52 @@ impl ReviewPanel {
         result
     }
 
+    /// Emits navigation for a Ready hunk. Stale historical offsets are never
+    /// reinterpreted as positions in the document's current revision.
+    pub fn reveal_hunk(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let Some(manifest) = self.model.update(cx, |model, _| {
+            model
+                .review_manifests()
+                .into_iter()
+                .find(|manifest| manifest.id == id)
+        }) else {
+            return false;
+        };
+        if !matches!(manifest.status, PreviewStatus::Ready) {
+            self.error = Some(crate::i18n::tr("review.navigation_stale"));
+            cx.notify();
+            return false;
+        }
+        let Some(hunk) = self
+            .review
+            .page()
+            .and_then(|page| page.hunks.get(index))
+            .cloned()
+        else {
+            return false;
+        };
+        let path = match self.model.read(cx).session().resolve(&hunk.path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.error = Some(error.to_string().into());
+                cx.notify();
+                return false;
+            }
+        };
+        let start = hunk.start + hunk.before_offset.get();
+        let range = start..start + hunk.before.len();
+        self.error = None;
+        cx.emit(ReviewEvent::Reveal {
+            client: manifest.client.clone(),
+            path,
+            range,
+        });
+        true
+    }
+
     fn load_selected(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
             return;
@@ -396,6 +453,7 @@ fn status_text(status: &PreviewStatus) -> SharedString {
 fn render_hunk(
     index: usize,
     hunk: &PreviewHunk,
+    navigable: bool,
     cx: &mut Context<ReviewPanel>,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = Theme::current(cx);
@@ -526,7 +584,7 @@ fn render_hunk(
                 .child(format!("− {}", hunk.before)),
         );
     }
-    row.child(
+    let row = row.child(
         div()
             .w_full()
             .min_w_0()
@@ -534,7 +592,15 @@ fn render_hunk(
             .font(mono)
             .text_color(theme.callout_tip)
             .child(format!("+ {}", hunk.after)),
-    )
+    );
+    if navigable {
+        row.cursor(gpui::CursorStyle::PointingHand)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.reveal_hunk(index, cx);
+            }))
+    } else {
+        row
+    }
 }
 
 impl Render for ReviewPanel {
@@ -650,6 +716,7 @@ impl Render for ReviewPanel {
                 .review
                 .page()
                 .filter(|page| page.manifest.id == id && page.manifest.plan_hash == expected_hash);
+            let navigable = matches!(manifest.status, PreviewStatus::Ready);
             div()
                 .flex_1()
                 .min_h_0()
@@ -732,7 +799,7 @@ impl Render for ReviewPanel {
                                 .iter()
                                 .enumerate()
                                 .map(|(index, hunk)| {
-                                    components::test_target(render_hunk(index, hunk, cx))
+                                    components::test_target(render_hunk(index, hunk, navigable, cx))
                                         .into_any_element()
                                 })
                                 .collect::<Vec<_>>()

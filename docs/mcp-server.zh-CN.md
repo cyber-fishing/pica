@@ -59,7 +59,7 @@ External AI Agent (Claude Code / Codex / Cursor / Antigravity / Custom Agent)
 
 - **Live-Attached 模式（主形态）**：通过与 Single-Instance 共用的本机 IPC 通道接入运行中的桌面端。传输由纯 Rust `pica-ipc` 提供版本握手、权限检查、长度/超时上限与有界 JSON 帧；桌面端的 `WorkspaceModel` 直接拥有同一个 `McpServer`，由后者拥有唯一 `WorkspaceSession`，避免 UI 与 MCP 各自打开独立会话：
   - 读取的是实时 `Rope`（包含未保存改动）以及当前活跃窗格上下文（文件路径、光标/选区、当前章节、实时诊断）；
-  - 写入转为带来源标记的 `Transaction { origin: TransactionOrigin::Agent { .. } }`，自动广播给所有关联窗格修正光标与锚点；提交后由 UI 模型统一失效各 Pane，socket/后台线程只传输请求，不直接触碰 GPUI Entity 或另建可变工作区；
+  - 写入转为带来源标记的 `Transaction { origin: TransactionOrigin::Agent { .. } }`，自动广播给所有关联窗格修正光标与锚点；提交后由 UI 模型统一失效各 Pane，socket/后台线程只传输请求，不直接触碰 GPUI Entity 或另建可变工作区。实际提交点同时产生 range-only 的 `AgentChange` 元数据（document/path、真实 `TransactionOrigin`、提交后 revision、每个 edit 的提交前后 `BufferOffset` 范围及保存结果），由前台 `WorkspaceModel` 排空并发出事件；UI 不得从“revision 变了”反猜 client 或编辑范围，也不得保留 replacement 正文作为第二份文本；
   - `workspace_search` 与 `workspace_diagnostics` 在前台仅捕获不可变快照，目录遍历、磁盘读取、解析和诊断在后台执行；诊断任务结束前在后台重读磁盘源，避免前台为干净文件逐个打开文档。返回前台后仅为含诊断的文件经同一 `DocGate` 重新打开/对账并签发 opaque revision；打开文档按 revision 复核，扫描后 source 或 revision 已变化的文件进入 `stale`，不得把缓存诊断当作当前结果；
 - **Headless 模式**：无桌面端时通过 `pica mcp --workspace <dir>` 独立运行，共用同一套 `pica-workspace`、`pica-markdown` 与 `pica-export` 代码，所有写操作依然通过原子写入落盘。
 
@@ -211,3 +211,12 @@ McpServer::accept_proposal(
 设置页显示当前 canonical 工作区、Live 可用性、当前用户 Unix socket / stdio 边界和实际解析到的随包 `pica` 路径。`pica` 从桌面可执行文件旁解析（macOS `Contents/MacOS/pica`，Linux `bin/pica`，Windows 同目录 `pica.exe`），不假定 PATH 已配置；找不到时禁用复制并给出安装提示。
 
 Live 与 Headless 分别生成通用 stdio JSON，路径和参数经 JSON 序列化而不是 shell 拼接：Live 固定 `--live`，Headless 固定 `--headless --mode <read-only|review-required|auto-apply>`。复制不会改写第三方客户端配置。当前平台不支持 Live 时不得把失败描述为网络故障；非 Unix 仍可使用 Headless。操作步骤、能力矩阵与限制见 `docs/mcp-client.zh-CN.md`。
+
+### 6.5 事件驱动的 Agent 编辑反馈（无 presence 协议）
+
+- 普通编辑在 `DocumentSession::commit` 成功后、rename 引用更新在各自打开文档提交成功后记录 `AgentChange`。每个 `AgentEditRange` 都由该笔事务的真实 edits 计算，after 范围是全部同批 edits 应用后的坐标；删除产生空 after 范围，UI 画位置标记而不是虚构被删文本。保存失败不回滚事务，因此活动仍须显示，并明确 `saved = false` 与错误。
+- `WorkspaceModel` 只在实际 Live 调用或本地 Accept 后排空这些记录并发出 `ModelEvent::AgentActivity`。普通用户事务、只读调用、review 提案入队、拒绝、stale/冲突失败都不会产生 Agent 活动。每篇文档仍有一次原子事务和一步 Undo；多文件 rename 保持逐文件结果，不能宣称跨文件原子。
+- 每个 `EditorView` 把自己的瞬时高亮注册为 `DocumentSession::track` 的选区锚点。后续 Agent/用户事务、Undo/Redo 经同一映射广播移动锚点；高亮到期、断连清理、视图释放时立即 `untrack`。高亮不修改 Rope、revision、`saved_revision`、选区或 Undo，也不是持续 Agent 光标。
+- 高亮新增/到期只置 `DirtyFlags::DECORATIONS`，用现有可见块和文本映射重算装饰 quad，不重建 DisplayMap、不 shape 正文、不触发整篇 LAYOUT。真正的文本提交仍按原路径置 `LAYOUT | DIAGNOSTICS`。
+- Review Center 仅在提案仍为 Ready 时允许 hunk 导航：按 hunk 的原始 path/range 打开对应文档并短暂高亮。Stale 提案保留其捕获的历史 Diff，但拒绝把旧 offset 当成当前 revision 的范围。接受后则使用真实 `AgentChange.after`，而不是从有界 preview 反推。
+- 设置页显示已初始化 Live client 数、待审数、最近 client/path/保存结果及传输错误；Workbench 另以 toast 提示实际应用和保存失败。这些都是请求/提交事件派生的状态。当前没有逐 token 写入通道，也没有持续 Agent 光标、选区或 presence 消息。

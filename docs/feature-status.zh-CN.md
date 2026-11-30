@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**：2026-11-29，PR #234（feat/frontmatter-metadata-island），基于 `main` 的 `9e7c0eb`（含 PR #233）；本页同时校正 #98、#100、#79 的过时状态。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
+- **核对基线**：2026-11-30，基于 `main` 的 `44214e9`（含 PR #235）；本页同时记录 #78 本轮实现并校正 #79 的边界。合并后若基线落后，由下一个触及本页的 PR 顺带刷新。
 - **维护责任**按 [开发指南的 PR 检查表](../CONTRIBUTING.md#7-pr-要求) 执行。超过一个里程碑未复核的行应重新核对。
 - **状态含义**：
   - **已实装**：功能存在并有回归测试，设置页或菜单可达。
@@ -87,8 +87,8 @@
 | Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，不改变默认文档清单、Quick Open、搜索、索引、普通链接、导出、媒体资源或 MCP 权限，hidden 规则不变且 `.git` 永远隐藏。ignored Markdown 可直接打开，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
 | Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
 | Editor：高亮与格式化能力说明 | 已实装（无独立偏好参数） | 设置页不再把 #98/#100 错列为计划功能；Live 代码块高亮与 CST Format Document 均已实装，格式化规则自定义仍未实装 |
-| Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅功能本身可用；实时编辑标注与多角色审阅设置见 #78、#79 |
-| MCP 偏好设置 | 部分实装 | 设置页提供 Live 启停、三级写权限、工作区/CLI/平台状态与 Live/Headless stdio 配置复制；保存后立即作用于当前桌面，Headless 进程独立。连接诊断与实时 Agent 标注仍见 #78，Reviewer 设置见 #79 |
+| Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅与实时编辑标注功能本身可用；多角色审阅设置见 #79 |
+| MCP 偏好设置 | 已实装 | 设置页提供 Live 启停、三级写权限、工作区/CLI/平台状态、已初始化连接数、待审数、最近 Agent 活动与连接错误，以及 Live/Headless stdio 配置复制；保存后立即作用于当前桌面，Headless 进程独立。Reviewer 设置见 #79 |
 | Export：Pandoc 可执行路径 | 已移除 | #200；只使用随包 Pandoc / Typst，不可由用户覆盖，不读取 `PANDOC`、`PATH` 或用户目录 |
 | 侧栏宽度 / 折叠状态 | 已实装（无独立设置页） | 随拖动自动持久化 |
 | About：版本、平台、本页入口、手动更新检查 | 已实装 | 版本与平台取自当前构建；检查仅在后台读取固定 GitHub stable release 元数据，不自动下载；本地测试覆盖离线降级与安全发布页 |
@@ -98,7 +98,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
-| MCP 客户端配置入口与实时编辑标注 | 部分实装 | #78；设置页已有 Live 启停、权限、状态与配置复制，用户指南见 `mcp-client.zh-CN.md`。Agent origin/range 反馈、瞬态 decoration、活动状态与完整连接诊断尚未完成 |
+| MCP 客户端配置入口与实时编辑标注 | 已实装（#78 本轮范围） | 设置页提供 Live 配置、真实连接/待审/活动状态；实际 Agent 提交携带真实 client 与 UTF-8 编辑范围，所有已打开 Pane 显示可随后续编辑/历史操作映射的瞬态标记，过期、断开和视图释放会清理；Ready hunk 可打开准确 client/path/range，Stale 不导航。普通用户编辑不产生 Agent 活动，保存失败明确提示且提交仍可 Undo。覆盖连续事务、多文档/多 Pane、CJK/emoji、noop/stale/reject、Headless、保存失败与清理回归。持续 Agent 光标/presence、逐 token 写入不属于本功能；多角色审批仍属 #79。用户指南见 `mcp-client.zh-CN.md` |
 | 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |
 | 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
 

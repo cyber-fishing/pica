@@ -6,6 +6,7 @@
 //! human action on [`McpServer`], never an MCP method.
 //! See `docs/mcp-server.zh-CN.md` §3–§6. This crate must never depend on `gpui`.
 
+mod activity;
 mod cache;
 mod clock;
 mod convert;
@@ -27,6 +28,7 @@ pub mod stdio;
 mod tools;
 mod views;
 
+pub use activity::{AgentChange, AgentEditRange};
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use live::{LiveDiagnosticsReport, LiveMessage, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};

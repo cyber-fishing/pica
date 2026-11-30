@@ -114,6 +114,8 @@ pub struct PreparedFrame {
     /// How many leaves of the visible blocks are shaped (the rest are
     /// placeholders of a huge block laid out by window).
     pub shaped_leaves: usize,
+    /// Transient rectangles for real Agent edits and review-hunk navigation.
+    pub agent_decorations: Vec<Rect>,
     /// Selection rectangles.
     pub selections: Vec<Rect>,
     /// Wavy source underlines for visible diagnostics.

@@ -636,6 +636,9 @@ review:
   stale_reason:
     en: "This proposal is stale. Recreate it from the current revision before accepting."
     zh-CN: "此提案已过期。请基于当前修订重新创建后再接受。"
+  navigation_stale:
+    en: "This hunk belongs to an older revision. Its historical offsets are not highlighted as current text; recreate the proposal to navigate it."
+    zh-CN: "此差异属于旧修订，不会把历史偏移当作当前正文高亮；请重新创建提案后再定位。"
   edit_at_byte:
     en: "Edit #%{edit} · %{path} @ byte %{offset}"
     zh-CN: "编辑 #%{edit} · %{path} @ 字节 %{offset}"
@@ -719,6 +722,12 @@ status:
   notice_kind_watch:
     en: "File watching"
     zh-CN: "文件监听"
+  agent_applied:
+    en: "%{client} modified %{path}"
+    zh-CN: "%{client} 修改了 %{path}"
+  agent_save_failed:
+    en: "%{client} modified %{path}, but saving failed: %{error}"
+    zh-CN: "%{client} 修改了 %{path}，但保存失败：%{error}"
 
 pdf:
   loading:
@@ -1297,9 +1306,6 @@ settings:
   planned_title:
     en: "Preferences planned, not available yet"
     zh-CN: "计划中的偏好设置，尚不可用"
-  planned_agent_feedback:
-    en: "Live editing marks and collaboration feedback (issue #78)"
-    zh-CN: "实时编辑标注与协作反馈（issue #78）"
   planned_mcp_approval:
     en: "Multi-role approval flow (issue #79)"
     zh-CN: "多角色审批流程（issue #79）"
@@ -1351,6 +1357,18 @@ settings:
   mcp_status_ready:
     en: "Enabled: this desktop accepts Live connections"
     zh-CN: "已启用：当前桌面接受 Live 连接"
+  mcp_live_clients:
+    en: "Initialized Live clients"
+    zh-CN: "已初始化的 Live 客户端"
+  mcp_pending_reviews:
+    en: "Pending Agent reviews"
+    zh-CN: "待审 Agent 提案"
+  mcp_latest_activity:
+    en: "Latest applied Agent activity"
+    zh-CN: "最近一次已应用的 Agent 活动"
+  mcp_live_error:
+    en: "Latest Live connection error"
+    zh-CN: "最近一次 Live 连接错误"
   mcp_transport:
     en: "Transport"
     zh-CN: "传输方式"
