@@ -69,6 +69,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一 Frontmatter 读取 | 已闭环 | Markdown CST 层提供闭合检查、格式识别及 YAML/TOML 到元数据的投影。Editor 保留修改接口和事务，Export 只生成 Pandoc `Meta` |
 | 归一 Live 与 Headless MCP stdio 分帧 | 已闭环 | `pica-mcp::stdio` 持有默认输入预算、UTF-8 判定、JSON-RPC 解析错误和输出刷新。Headless 可配置预算，Live 在 stdio 之上转发本机 IPC |
 | 归一脚注 ID 和代码围栏语言读取 | 已闭环 | `pica-markdown::cst` 提供脚注 ID 和渲染用的围栏语言。编辑器与嵌入语言诊断对围栏使用既有的原始词法规则 |
+| 归一 GFM 表格列对齐 | 已闭环 | Markdown CST 提供统一的对齐类型和分隔行查询。保留 `pica_editor::ColumnAlignment` 入口，HTML 属性和 Pandoc AST 标签在各自输出层生成 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -125,3 +126,4 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - Frontmatter 调整后 9 项真实随包导出测试通过。后续工作区全量复跑在桌面测试期间中断，最后一批以受影响模块的测试和 Clippy 验证。
 - Quick Open 和命令面板迁移列表相关状态及渲染规则后，面板单元与集成测试、Shell 接线及组件边界合计 42 项通过。全工作区全目标 Clippy、格式及 Cargo 依赖边界检查通过。
 - 应用菜单迁移前后的 19 项菜单测试均通过，覆盖四个条目的原有标题、菜单分组、动作和可分发状态。迁移后菜单、命令面板、改键、Shell 接线和注册表共 56 项通过。默认全工作区及无默认特性的 `pica-ui` 全目标 Clippy 通过。
+- 表格列对齐迁移前的 52 项测试通过。迁移后表格改写、转义管道符、HTML 和 Pandoc AST 共 67 项通过，真实随包导出运行时 9 项通过。全目标 Clippy 和 Cargo 依赖边界检查通过。

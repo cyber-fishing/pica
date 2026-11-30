@@ -5,23 +5,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use pica_buffer::BufferOffset;
+use pica_markdown::cst::table_delimiters;
 use pica_markdown::{GreenNode, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 
 use crate::syntax_query::node_chain_at;
 
-/// The alignment of a table column, from its delimiter cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ColumnAlignment {
-    /// `---`
-    #[default]
-    None,
-    /// `:---`
-    Left,
-    /// `:---:`
-    Center,
-    /// `---:`
-    Right,
-}
+pub use pica_markdown::cst::ColumnAlignment;
 
 /// One `TableCell`: its whole range and the content range inside the padding.
 #[derive(Clone, Debug)]
@@ -128,32 +117,6 @@ fn parse_cell(node: &RedNode) -> Cell {
     }
 }
 
-/// Reads the alignment and the dash count of a delimiter cell.
-fn parse_delimiter(node: &RedNode) -> (ColumnAlignment, usize) {
-    let (mut first, mut last) = (None, None);
-    let mut dashes = 0;
-    for token in node.descendant_tokens() {
-        let kind = token.kind();
-        if kind == TokenKind::Whitespace {
-            continue;
-        }
-        first.get_or_insert(kind);
-        last = Some(kind);
-        if kind == TokenKind::HyphenRun {
-            dashes += BufferOffset::range_len(&token.range());
-        }
-    }
-    let left = first == Some(TokenKind::Colon);
-    let right = last == Some(TokenKind::Colon) && (dashes > 0);
-    let alignment = match (left, right) {
-        (true, true) => ColumnAlignment::Center,
-        (true, false) => ColumnAlignment::Left,
-        (false, true) => ColumnAlignment::Right,
-        (false, false) => ColumnAlignment::None,
-    };
-    (alignment, dashes)
-}
-
 /// A read-only view of one `Table` node.
 #[derive(Clone, Debug)]
 pub struct TableView {
@@ -183,17 +146,13 @@ impl TableView {
                     rows.push(Row::parse(&child));
                 }
                 SyntaxKind::TableDelimiterRow => {
-                    delimiter = Some(child.clone());
                     rows.push(Row::parse(&child));
+                    delimiter = Some(child);
                 }
                 _ => {}
             }
         }
-        let (alignments, dashes) = delimiter?
-            .child_nodes()
-            .filter(|cell| cell.kind() == SyntaxKind::TableCell)
-            .map(|cell| parse_delimiter(&cell))
-            .unzip();
+        let (alignments, dashes) = table_delimiters(&delimiter?).unzip();
         (rows.len() >= 2).then_some(Self {
             range: table.range(),
             green: Arc::clone(table.green()),
