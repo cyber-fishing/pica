@@ -750,4 +750,17 @@ fn a_narrow_table_uses_full_menu_actions_and_preserves_crlf_on_undo(cx: &mut Tes
             .expect("document")
     });
     assert_eq!(restored, sample, "Undo restores every CRLF and CJK byte");
+
+    cx.update(|window, cx| window.click("table-actions", cx));
+    settle(cx);
+    let center = cx.update(|window, _| window.find_by_label("Center").bounds().center());
+    cx.simulate_click(center, Modifiers::default());
+    settle(cx);
+    assert_eq!(
+        table_info(&fx, cx).2,
+        [
+            pica_editor::ColumnAlignment::Center,
+            pica_editor::ColumnAlignment::None
+        ]
+    );
 }

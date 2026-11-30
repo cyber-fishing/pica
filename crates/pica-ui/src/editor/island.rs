@@ -119,7 +119,9 @@ impl EditorView {
                 .accessibility_label(alignment_accessibility_label(alignment))
                 .ghost()
                 .small()
-                .dropdown_menu(move |_, _| alignment_menu(&align_owner, column, alignment));
+                .dropdown_menu(move |_, _| {
+                    with_alignment_items(Menu::new(), &align_owner, column, alignment)
+                });
 
             tools
                 .child(group_label("table-row-label", tr("table.rows"), cx))
@@ -214,36 +216,25 @@ fn compact_table_menu(
             operation_handler(owner, TableOp::DeleteColumn { column }),
         )
     };
-    menu = menu
+    let menu = menu
         .separator()
         .disabled_item(tr("table.alignment_current"));
-    for (target, label) in [
-        (ColumnAlignment::None, tr("table.align_default")),
-        (ColumnAlignment::Left, tr("table.align_left")),
-        (ColumnAlignment::Center, tr("table.align_center")),
-        (ColumnAlignment::Right, tr("table.align_right")),
-    ] {
-        let operation = TableOp::SetAlignment {
-            column,
-            alignment: target,
-        };
-        menu = if target == alignment {
-            menu.item_with_icon(Icon::Check, label, operation_handler(owner, operation))
-        } else {
-            menu.item(label, operation_handler(owner, operation))
-        };
-    }
-    menu
+    with_alignment_items(menu, owner, column, alignment)
 }
 
-fn alignment_menu(owner: &WeakEntity<EditorView>, column: usize, current: ColumnAlignment) -> Menu {
-    let mut menu = Menu::new();
-    for (target, label) in [
-        (ColumnAlignment::None, tr("table.align_default")),
-        (ColumnAlignment::Left, tr("table.align_left")),
-        (ColumnAlignment::Center, tr("table.align_center")),
-        (ColumnAlignment::Right, tr("table.align_right")),
+fn with_alignment_items(
+    mut menu: Menu,
+    owner: &WeakEntity<EditorView>,
+    column: usize,
+    current: ColumnAlignment,
+) -> Menu {
+    for target in [
+        ColumnAlignment::None,
+        ColumnAlignment::Left,
+        ColumnAlignment::Center,
+        ColumnAlignment::Right,
     ] {
+        let label = alignment_label(target);
         let operation = TableOp::SetAlignment {
             column,
             alignment: target,
