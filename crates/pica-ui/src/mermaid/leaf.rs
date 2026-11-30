@@ -10,7 +10,7 @@ use super::MermaidContext;
 use super::render::MAX_SOURCE_BYTES;
 use super::store::{MermaidImage, MermaidKey};
 use crate::canvas::{BlockOffset, MermaidDep};
-use crate::math::Slot;
+use crate::render_queue::Slot;
 use crate::reveal::{block_range, touched};
 use crate::theme::Theme;
 

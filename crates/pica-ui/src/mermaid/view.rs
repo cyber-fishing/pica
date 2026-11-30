@@ -15,11 +15,11 @@ impl EditorView {
         if self.hold_mermaid_for_test {
             return;
         }
-        let cancelled = self.mermaid.take_cancelled();
+        let cancelled = self.mermaid.renders.take_cancelled();
         if !cancelled.is_empty() {
             self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on_mermaid(key)));
         }
-        while let Some(job) = self.mermaid.start_next() {
+        while let Some(job) = self.mermaid.renders.start_next() {
             let Job {
                 key,
                 generation,
@@ -33,10 +33,8 @@ impl EditorView {
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    if this.mermaid.finish_job(generation) {
+                    if this.mermaid.renders.finish_job(&key, generation) {
                         this.mermaid_ready(key, outcome, cx);
-                    } else {
-                        this.mermaid.abandon(&key);
                     }
                     this.spawn_mermaid(cx);
                 })
@@ -44,7 +42,7 @@ impl EditorView {
             })
             .detach();
         }
-        if self.mermaid.needs_retry() {
+        if self.mermaid.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_mermaid(cx)).ok();
@@ -57,7 +55,7 @@ impl EditorView {
     #[doc(hidden)]
     #[must_use]
     pub fn take_pending_mermaid_for_test(&self) -> Vec<MermaidKey> {
-        self.mermaid.take_requests()
+        self.mermaid.renders.take_requests()
     }
 
     /// Test seam: delivers an outcome exactly as the background task does.

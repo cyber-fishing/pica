@@ -15,9 +15,9 @@ use pica_workspace::DocumentId;
 use crate::components::{CountBadge, EmptyState, Icon, ListRow, SectionHeader};
 use crate::math::render::MathError;
 use crate::math::source::inline_formulas;
-use crate::math::{MathImage, MathKey, MathStore, Slot, render_key};
+use crate::math::{MathImage, MathKey, MathStore, render_key};
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::render_queue::{Job, RETRY_DELAY};
+use crate::render_queue::{Job, RETRY_DELAY, Slot};
 use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
 
@@ -260,10 +260,10 @@ impl OutlinePanel {
 
     fn spawn_math(&mut self, cx: &mut Context<Self>) {
         // Cancelled titles lost their pending slot; the next paint asks again.
-        if !self.math.take_cancelled().is_empty() {
+        if !self.math.renders.take_cancelled().is_empty() {
             cx.notify();
         }
-        while let Some(job) = self.math.start_next() {
+        while let Some(job) = self.math.renders.start_next() {
             let Job {
                 key,
                 generation,
@@ -277,15 +277,16 @@ impl OutlinePanel {
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    this.math.finish_job(generation);
-                    this.math_ready(key, outcome, cx);
+                    if this.math.renders.finish_job(&key, generation) {
+                        this.math_ready(key, outcome, cx);
+                    }
                     this.spawn_math(cx);
                 })
                 .ok();
             })
             .detach();
         }
-        if self.math.needs_retry() {
+        if self.math.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_math(cx)).ok();

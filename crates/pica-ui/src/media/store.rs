@@ -13,7 +13,7 @@ use gpui::RenderImage;
 use image::{Frame, Rgba};
 use pica_media::{MediaKind, RasterDecodeError, decode_raster, probe_reader};
 
-pub(crate) use crate::math::Slot;
+pub(crate) use crate::render_queue::Slot;
 use crate::render_queue::{Job, RenderQueue};
 
 /// Maximum encoded bytes read for one image.

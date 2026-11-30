@@ -7,15 +7,13 @@
 //! background executor; the result comes back through
 //! [`MathStore::complete`].
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui::{Hsla, RenderImage, Rgba};
 use image::{Frame, RgbaImage};
 
-use super::cache::{MathCache, Slot};
 use super::render::{self, MathError, RenderOptions};
-use crate::render_queue::{Job, RenderQueue};
+use crate::render_queue::{RenderStore, Slot};
 
 /// How many finished formulas a view keeps.
 const CAPACITY: usize = 256;
@@ -107,24 +105,22 @@ pub fn render_key(key: &MathKey) -> Result<MathImage, MathError> {
 
 /// The formulas of a view; see the module documentation.
 pub struct MathStore {
-    cache: RefCell<MathCache<MathKey, Arc<MathImage>>>,
-    queue: RefCell<RenderQueue<MathKey>>,
+    pub(crate) renders: RenderStore<MathKey, MathImage>,
 }
 
 impl Default for MathStore {
     fn default() -> Self {
         Self {
-            cache: RefCell::new(MathCache::with_cost_limit(CAPACITY, MAX_CACHE_BYTES)),
-            queue: RefCell::new(RenderQueue::new()),
+            renders: RenderStore::new(CAPACITY, MAX_CACHE_BYTES),
         }
     }
 }
 
 impl MathStore {
-    /// Test seam: see [`RenderQueue::isolate_gate`].
+    /// Gives this store a private concurrency gate for deterministic tests.
     #[doc(hidden)]
     pub fn isolate_gate_for_test(&self) {
-        self.queue.borrow_mut().isolate_gate();
+        self.renders.isolate_gate();
     }
 
     /// Creates an empty store.
@@ -133,73 +129,19 @@ impl MathStore {
         Self::default()
     }
 
-    /// What is known about `key`. An unknown key becomes pending and is queued
-    /// for rendering exactly once.
+    /// Returns the current slot, queueing an unknown key exactly once.
     pub fn lookup(&self, key: &MathKey) -> Slot<Arc<MathImage>> {
-        let mut cache = self.cache.borrow_mut();
-        if let Some(slot) = cache.get(key) {
-            return slot;
-        }
-        if cache.begin(key) {
-            self.queue.borrow_mut().push(key.clone());
-        }
-        Slot::Pending
-    }
-
-    /// Declares the theme epoch the requests belong to; a change cancels the
-    /// waiting renders and makes running ones stale.
-    pub(crate) fn sync_epoch(&self, epoch: u64) {
-        self.queue.borrow_mut().sync_epoch(epoch);
-    }
-
-    /// The next render to run, if a concurrency slot is free.
-    pub(crate) fn start_next(&self) -> Option<Job<MathKey>> {
-        self.queue.borrow_mut().start_next()
-    }
-
-    /// Whether the waiting requests need a retry timer; see
-    /// [`RenderQueue::needs_retry`].
-    pub(crate) fn needs_retry(&self) -> bool {
-        self.queue.borrow_mut().needs_retry()
-    }
-
-    /// Reports a finished task; `false` means the result is stale.
-    pub(crate) fn finish_job(&self, generation: u64) -> bool {
-        self.queue.borrow_mut().finish(generation)
-    }
-
-    /// Frees the pending slot of a render that is no longer wanted so a
-    /// later layout can ask again.
-    pub(crate) fn abandon(&self, key: &MathKey) {
-        self.cache.borrow_mut().forget_pending(key);
-    }
-
-    /// The waiting renders cancelled since the last call, with their pending
-    /// slots released.
-    pub(crate) fn take_cancelled(&self) -> Vec<MathKey> {
-        let cancelled = self.queue.borrow_mut().take_cancelled();
-        let mut cache = self.cache.borrow_mut();
-        for key in &cancelled {
-            cache.forget_pending(key);
-        }
-        cancelled
+        self.renders.lookup(key)
     }
 
     /// The renders layout asked for and nobody started (test seam).
     pub fn take_requests(&self) -> Vec<MathKey> {
-        self.queue.borrow_mut().drain_waiting()
+        self.renders.take_requests()
     }
 
     /// Stores the outcome of the render of `key`.
     pub fn complete(&self, key: MathKey, outcome: Result<MathImage, MathError>) {
-        let (slot, cost) = match outcome {
-            Ok(image) => {
-                let cost = image.cost;
-                (Slot::Ready(Arc::new(image)), cost)
-            }
-            Err(error) => (Slot::Failed(Arc::from(error.to_string())), 0),
-        };
-        self.cache.borrow_mut().finish_with_cost(key, slot, cost);
+        self.renders.complete(key, outcome, |image| image.cost);
     }
 }
 
@@ -263,7 +205,7 @@ mod tests {
         let retained = (0..40)
             .filter(|n| {
                 let key = key(&format!("x_{n}"));
-                matches!(store.cache.borrow_mut().get(&key), Some(Slot::Ready(_)))
+                matches!(store.lookup(&key), Slot::Ready(_))
             })
             .count();
         assert!(retained <= 4, "{retained} images of {heavy} bytes retained");
@@ -278,7 +220,7 @@ mod tests {
         }
         let mut started = 0;
         let mut jobs = Vec::new();
-        while let Some(job) = store.start_next() {
+        while let Some(job) = store.renders.start_next() {
             started += 1;
             jobs.push(job);
         }
@@ -288,7 +230,7 @@ mod tests {
             Some(key("y_999")),
             "the newest formula runs first"
         );
-        let cancelled = store.take_cancelled();
+        let cancelled = store.renders.take_cancelled();
         assert!(!cancelled.is_empty());
         assert!(
             cancelled.contains(&key("y_0")),
@@ -305,12 +247,14 @@ mod tests {
     #[test]
     fn a_theme_change_abandons_a_stale_render_instead_of_caching_it() {
         let store = MathStore::new();
-        store.sync_epoch(1);
+        store.renders.sync_epoch(1);
         store.lookup(&key("z"));
-        let job = store.start_next().expect("job");
-        store.sync_epoch(2);
-        assert!(!store.finish_job(job.generation), "the result is stale");
-        store.abandon(&job.key);
+        let job = store.renders.start_next().expect("job");
+        store.renders.sync_epoch(2);
+        assert!(
+            !store.renders.finish_job(&job.key, job.generation),
+            "the result is stale"
+        );
         assert_eq!(store.lookup(&job.key), Slot::Pending);
         assert_eq!(store.take_requests(), vec![job.key.clone()]);
     }
