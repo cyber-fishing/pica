@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemMenuType, actions};
 use pica_settings::RecentEntry;
 
+use crate::action_registry::{
+    EXPORT_DOCUMENT_ID, FORMAT_DOCUMENT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID,
+    SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
+};
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
 use crate::keybindings::KeybindingsManager;
@@ -261,22 +265,25 @@ pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
 }
 
 fn app_menu() -> Menu {
+    let mut items = vec![
+        MenuItem::action(tr("menu.about"), About),
+        MenuItem::separator(),
+    ];
+    items.extend(registry().menu_item(OPEN_SETTINGS_ID));
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::os_submenu(tr("menu.services"), SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.hide"), Hide),
+        MenuItem::action(tr("menu.hide_others"), HideOthers),
+        MenuItem::action(tr("menu.show_all"), ShowAll),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.quit"), Quit),
+    ]);
     Menu {
         name: tr("menu.app"),
         disabled: false,
-        items: vec![
-            MenuItem::action(tr("menu.about"), About),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.settings"), OpenSettings),
-            MenuItem::separator(),
-            MenuItem::os_submenu(tr("menu.services"), SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.hide"), Hide),
-            MenuItem::action(tr("menu.hide_others"), HideOthers),
-            MenuItem::action(tr("menu.show_all"), ShowAll),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.quit"), Quit),
-        ],
+        items,
     }
 }
 
@@ -314,9 +321,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
         MenuItem::action(tr("menu.save_as"), SaveAs),
         MenuItem::action(tr("menu.rename_entry"), RenameEntry),
     ];
-    items.extend(
-        crate::action_registry::registry().menu_item(crate::action_registry::EXPORT_DOCUMENT_ID),
-    );
+    items.extend(registry().menu_item(EXPORT_DOCUMENT_ID));
     items.extend([
         MenuItem::separator(),
         MenuItem::action(tr("menu.close_tab"), CloseTab),
@@ -330,26 +335,29 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
 }
 
 fn edit_menu() -> Menu {
+    let mut items = vec![
+        MenuItem::os_action(tr("menu.undo"), Undo, OsAction::Undo),
+        MenuItem::os_action(tr("menu.redo"), Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action(tr("menu.cut"), Cut, OsAction::Cut),
+        MenuItem::os_action(tr("menu.copy"), Copy, OsAction::Copy),
+        MenuItem::os_action(tr("menu.paste"), Paste, OsAction::Paste),
+        MenuItem::os_action(tr("menu.select_all"), SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action(tr("menu.find"), Find),
+        MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
+        MenuItem::separator(),
+    ];
+    items.extend(registry().menu_item(INSERT_MEDIA_ID));
+    items.extend([
+        MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
+        MenuItem::separator(),
+    ]);
+    items.extend(registry().menu_item(FORMAT_DOCUMENT_ID));
     Menu {
         name: tr("menu.edit"),
         disabled: false,
-        items: vec![
-            MenuItem::os_action(tr("menu.undo"), Undo, OsAction::Undo),
-            MenuItem::os_action(tr("menu.redo"), Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action(tr("menu.cut"), Cut, OsAction::Cut),
-            MenuItem::os_action(tr("menu.copy"), Copy, OsAction::Copy),
-            MenuItem::os_action(tr("menu.paste"), Paste, OsAction::Paste),
-            MenuItem::os_action(tr("menu.select_all"), SelectAll, OsAction::SelectAll),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.find"), Find),
-            MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.insert_image"), crate::editor::InsertImage),
-            MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
-            MenuItem::separator(),
-            MenuItem::action(tr("menu.format_document"), crate::editor::FormatDocument),
-        ],
+        items,
     }
 }
 
@@ -358,12 +366,9 @@ fn view_menu() -> Menu {
         MenuItem::action(tr("menu.toggle_sidebar"), ToggleSidebar),
         MenuItem::action(tr("menu.view_notifications"), ToggleNotificationCenter),
     ];
-    items.extend(
-        crate::action_registry::registry()
-            .menu_item(crate::action_registry::SHOW_COMMAND_PALETTE_ID),
-    );
+    items.extend(registry().menu_item(SHOW_COMMAND_PALETTE_ID));
+    items.extend(registry().menu_item(TOGGLE_PROJECTION_ID));
     items.extend([
-        MenuItem::action(tr("menu.toggle_projection"), ToggleProjection),
         MenuItem::action(tr("menu.toggle_theme"), ToggleTheme),
         MenuItem::separator(),
         MenuItem::action(tr("menu.zoom_in"), ZoomIn),
