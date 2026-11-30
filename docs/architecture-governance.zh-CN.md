@@ -70,6 +70,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一 Live 与 Headless MCP stdio 分帧 | 已闭环 | `pica-mcp::stdio` 持有默认输入预算、UTF-8 判定、JSON-RPC 解析错误和输出刷新。Headless 可配置预算，Live 在 stdio 之上转发本机 IPC |
 | 归一脚注 ID 和代码围栏语言读取 | 已闭环 | `pica-markdown::cst` 提供脚注 ID 和渲染用的围栏语言。编辑器与嵌入语言诊断对围栏使用既有的原始词法规则 |
 | 归一 GFM 表格列对齐 | 已闭环 | Markdown CST 提供统一的对齐类型和分隔行查询。保留 `pica_editor::ColumnAlignment` 入口，HTML 属性和 Pandoc AST 标签在各自输出层生成 |
+| 归一 Pandoc AST 的换行相邻空格处理 | 已闭环 | AST 统一在合并内联节点时移除行断点相邻的 `Space`，删除 token 扫描的重复裁剪 |
 | 收窄第三方 Markdown 解析器例外 | 已闭环 | 依赖门禁现在只允许 `gpui-base → markdown` 与 `gpui-component → markdown` 这两条组件库内部传递边。Pica crate 自身新增解析器边会失败 |
 | 验证 Linux 随包导出运行时 | 已闭环 | 使用仓库清单安装 Pandoc 3.14、Typst 0.15.1 和字体后，9 项真实运行时测试及 MCP 真实导出通过。静态站点夹具覆盖嵌套目录和含空格的链接 |
 | 归一 Pandoc 与 Typst 的版本来源 | 已闭环 | 安装脚本和 Rust 构建共同读取 `export-runtime/manifest.toml`。Rust 运行时继续核对已安装版本、文件摘要和可执行程序的版本输出 |
@@ -81,7 +82,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 归一画布源码显露范围 | 已闭环 | 表格、块级公式和 Mermaid 共用块末尾换行边界。首次投影与缓存失效检查使用同一选区判定，表格继续使用端点规则 |
 | 归一宽窄表格工具栏的列对齐菜单 | 已闭环 | 两种工具栏共用对齐项目的文案、选中标记和改写操作。窄窗口测试执行列对齐并验证活动列 |
 | 归一公式与 Mermaid 渲染缓存 | 已闭环 | `render_queue` 持有内存渲染的请求去重、主题代际、待处理项释放与 LRU。公式、Mermaid 和大纲接入同一实现。本地媒体按文件指纹独立判断缓存有效性 |
-| ActionRegistry 未迁移的命令族 | 调查中 | 逐族检查可改键、面板可见性、菜单文案与上下文优先级。面向用户增减动作先确定产品意图 |
+| 扩大 ActionRegistry 的命令面板或用户改键覆盖 | 待决策 | Editor 光标与编辑动作、PDF 滚动与缩放、Quick Open 列表导航、媒体控件各有焦点契约。是否把其中的命令开放到面板或改键是产品决定。PDF 缩放复用工作台键位时由较深上下文优先，现有自动测试覆盖该规则 |
 | 异步关闭按工作区与窗格身份定位 | 已闭环 | 单标签、批量标签和整窗格关闭共用身份检查。旧对话在工作区替换后失效 |
 | Shell 关闭确认期间的新编辑 | 待决策 | 窗格身份已校验。需要确定后台 MCP 修改同一份文档或新增脏文档时，重新确认还是延迟编辑，再统一保存、关闭、退出和恢复的协议 |
 | Desktop 工作区与 `McpServer` 的所有权 | 待决策 | `WorkspaceModel` 经 Server 持有 `WorkspaceSession`，Headless 也由 Server 持有。借用式调度可弱化 Desktop 对协议对象的耦合，需要先确定 Live/Headless 可共享的提案与 revision 生命周期，避免出现第二份可变工作区 |
@@ -134,3 +135,5 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - 画布显露范围迁移前后的表格、公式和 Mermaid 集成测试各 45 项通过。迁移后显露相关单元测试另有 7 项通过。全目标 Clippy 和 Cargo 依赖边界检查通过。
 - 公式和 Mermaid 的两个缓存流程迁入 `render_queue`，保留原来的公共类型和测试入口。定向测试共 691 项通过、1 项忽略。全工作区及无默认特性的 `pica-ui` 全目标 Clippy、Cargo 依赖边界检查通过。
 - 窄窗口中的对齐操作迁移前后均通过。23 项表格视图测试、全目标 Clippy 和 Cargo 依赖边界检查通过。
+- `386023a` 使用固定源码串行执行文档、单元和集成测试，含离屏渲染共 3051 项通过、15 项忽略。文档测试成功加载依赖，补上 `45f6e8f` 首次验证中缺失的环节。
+- Pandoc 软换行用例在改动前后均覆盖带和不带行尾空格的 CRLF 输入。47 项 AST 测试、9 项真实随包导出测试、全目标 Clippy 和 Cargo 依赖边界检查通过。

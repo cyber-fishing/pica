@@ -3,7 +3,7 @@
 
 use pica_buffer::TextSource;
 use pica_markdown::{
-    RedElement, RedNode, SyntaxKind, TokenKind, decode_reference, normalize_label, sanitize_html,
+    RedElement, RedNode, SyntaxKind, decode_reference, normalize_label, sanitize_html,
 };
 use serde_json::Value;
 
@@ -110,23 +110,9 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             return acc.finish();
         }
         self.depth += 1;
-        for (index, child) in children.iter().enumerate() {
+        for child in children {
             match child {
-                RedElement::Token(token) => {
-                    let mut text = token_text(self.source, token);
-                    // A single space before a soft break belongs to the break.
-                    let before_soft_break = matches!(
-                        children.get(index + 1),
-                        Some(RedElement::Node(next)) if next.kind() == SyntaxKind::SoftBreak
-                    );
-                    if before_soft_break
-                        && token.kind() == TokenKind::Whitespace
-                        && let Some(trimmed) = text.strip_suffix(' ')
-                    {
-                        text.truncate(trimmed.len());
-                    }
-                    acc.text(&text);
-                }
+                RedElement::Token(token) => acc.text(&token_text(self.source, token)),
                 RedElement::Node(node) => self.inline_node(node, &mut acc),
             }
         }

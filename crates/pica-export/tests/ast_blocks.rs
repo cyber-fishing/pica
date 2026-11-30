@@ -38,10 +38,10 @@ fn headings_carry_slugs_only_at_top_level() {
 
 #[test]
 fn paragraph_with_soft_break_and_crlf() {
-    assert_eq!(
-        blocks("one two\r\nthree\r\n"),
-        json!([para(vec![s("one"), sp(), s("two"), soft(), s("three")])])
-    );
+    let expected = json!([para(vec![s("one"), sp(), s("two"), soft(), s("three")])]);
+    for source in ["one two\r\nthree\r\n", "one two \r\nthree\r\n"] {
+        assert_eq!(blocks(source), expected, "{source:?}");
+    }
 }
 
 #[test]
