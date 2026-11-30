@@ -60,6 +60,7 @@ pub(crate) use input::test_input;
 pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
 pub use palette::Palette;
+pub(crate) use palette::{PaletteSelection, palette_match_text};
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
 pub(crate) use primitives::{focused_test_target, test_target};
 pub use resizable::{

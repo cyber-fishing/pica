@@ -3,9 +3,11 @@
 
 mod code;
 mod link;
+mod table;
 
 pub use code::{code_block_text, fenced_code_language};
 pub use link::{LinkTarget, link_target};
+pub use table::{ColumnAlignment, table_delimiters};
 
 use pica_buffer::{LineEnding, TextSource};
 

@@ -13,8 +13,8 @@ impl EditorView {
     /// cancels the waiting requests and stales the running ones of the old
     /// epoch, never those the new layout is about to make.
     pub(crate) fn sync_render_epoch(&mut self, epoch: u64) {
-        self.math.sync_epoch(epoch);
-        self.mermaid.sync_epoch(epoch);
+        self.math.renders.sync_epoch(epoch);
+        self.mermaid.renders.sync_epoch(epoch);
     }
 
     /// Starts background renders for the waiting formulas, as many as the
@@ -25,11 +25,11 @@ impl EditorView {
         if self.hold_math_for_test {
             return;
         }
-        let cancelled = self.math.take_cancelled();
+        let cancelled = self.math.renders.take_cancelled();
         if !cancelled.is_empty() {
             self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on(key)));
         }
-        while let Some(job) = self.math.start_next() {
+        while let Some(job) = self.math.renders.start_next() {
             let Job {
                 key,
                 generation,
@@ -43,10 +43,8 @@ impl EditorView {
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    if this.math.finish_job(generation) {
+                    if this.math.renders.finish_job(&key, generation) {
                         this.math_ready(key, outcome, cx);
-                    } else {
-                        this.math.abandon(&key);
                     }
                     this.spawn_math(cx);
                 })
@@ -54,7 +52,7 @@ impl EditorView {
             })
             .detach();
         }
-        if self.math.needs_retry() {
+        if self.math.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_math(cx)).ok();

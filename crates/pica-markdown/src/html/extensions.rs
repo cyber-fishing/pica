@@ -5,27 +5,19 @@ use pica_buffer::TextSource;
 
 use super::Renderer;
 use super::escape::{escape_into, normalize_newlines};
-use crate::cst::{child_of_kind, collect_text, footnote_id, text_without_prefixes};
+use crate::cst::{
+    ColumnAlignment, child_of_kind, collect_text, footnote_id, table_delimiters,
+    text_without_prefixes,
+};
 use crate::red::RedNode;
 use crate::syntax_kind::SyntaxKind;
 
-/// The column alignment of a table column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Align {
-    None,
-    Left,
-    Center,
-    Right,
-}
-
-impl Align {
-    fn attribute(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Left => " align=\"left\"",
-            Self::Center => " align=\"center\"",
-            Self::Right => " align=\"right\"",
-        }
+fn align_attribute(alignment: ColumnAlignment) -> &'static str {
+    match alignment {
+        ColumnAlignment::None => "",
+        ColumnAlignment::Left => " align=\"left\"",
+        ColumnAlignment::Center => " align=\"center\"",
+        ColumnAlignment::Right => " align=\"right\"",
     }
 }
 
@@ -33,20 +25,10 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     /// Renders a table: `<table>`, `<thead>` and, when there are body rows,
     /// `<tbody>`. Rows are padded or truncated to the header's width.
     pub(super) fn table(&mut self, node: &RedNode) {
-        let alignments: Vec<Align> = child_of_kind(node, SyntaxKind::TableDelimiterRow)
+        let alignments: Vec<_> = child_of_kind(node, SyntaxKind::TableDelimiterRow)
             .map(|row| {
-                row.child_nodes()
-                    .filter(|cell| cell.kind() == SyntaxKind::TableCell)
-                    .map(|cell| {
-                        let text = text_without_prefixes(self.source, &cell);
-                        let text = text.trim();
-                        match (text.starts_with(':'), text.ends_with(':')) {
-                            (true, true) => Align::Center,
-                            (true, false) => Align::Left,
-                            (false, true) => Align::Right,
-                            (false, false) => Align::None,
-                        }
-                    })
+                table_delimiters(&row)
+                    .map(|(alignment, _)| alignment)
                     .collect()
             })
             .unwrap_or_default();
@@ -77,7 +59,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         self.out.cr();
     }
 
-    fn table_row(&mut self, row: &RedNode, cell_tag: &str, alignments: &[Align]) {
+    fn table_row(&mut self, row: &RedNode, cell_tag: &str, alignments: &[ColumnAlignment]) {
         let cells: Vec<RedNode> = row
             .child_nodes()
             .filter(|cell| cell.kind() == SyntaxKind::TableCell)
@@ -85,7 +67,8 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         self.out.tag("<tr>");
         self.out.cr();
         for (index, align) in alignments.iter().enumerate() {
-            self.out.tag(&format!("<{cell_tag}{}>", align.attribute()));
+            self.out
+                .tag(&format!("<{cell_tag}{}>", align_attribute(*align)));
             if let Some(cell) = cells.get(index) {
                 self.in_cell = true;
                 self.block_inlines(cell);

@@ -1,15 +1,13 @@
 //! The Mermaid diagrams of one editor view: a byte- and entry-bounded cache
 //! plus the queue of background renders requested by layout.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 
 use super::render::{self, MermaidError, RenderOptions};
-use crate::math::cache::{MathCache, Slot};
-use crate::render_queue::{Job, RenderQueue};
+use crate::render_queue::{RenderStore, Slot};
 use crate::theme::Theme;
 
 /// How many finished diagrams one view retains.
@@ -89,24 +87,22 @@ pub fn render_key(key: &MermaidKey) -> Result<MermaidImage, MermaidError> {
 
 /// A single-flight, byte-bounded Mermaid cache; see the module documentation.
 pub struct MermaidStore {
-    cache: RefCell<MathCache<MermaidKey, Arc<MermaidImage>>>,
-    queue: RefCell<RenderQueue<MermaidKey>>,
+    pub(crate) renders: RenderStore<MermaidKey, MermaidImage>,
 }
 
 impl Default for MermaidStore {
     fn default() -> Self {
         Self {
-            cache: RefCell::new(MathCache::with_cost_limit(CAPACITY, MAX_CACHE_BYTES)),
-            queue: RefCell::new(RenderQueue::new()),
+            renders: RenderStore::new(CAPACITY, MAX_CACHE_BYTES),
         }
     }
 }
 
 impl MermaidStore {
-    /// Test seam: see [`RenderQueue::isolate_gate`].
+    /// Gives this store a private concurrency gate for deterministic tests.
     #[doc(hidden)]
     pub fn isolate_gate_for_test(&self) {
-        self.queue.borrow_mut().isolate_gate();
+        self.renders.isolate_gate();
     }
 
     /// Creates an empty store.
@@ -117,69 +113,12 @@ impl MermaidStore {
 
     /// Returns the current slot, queueing an unknown key exactly once.
     pub(crate) fn lookup(&self, key: &MermaidKey) -> Slot<Arc<MermaidImage>> {
-        let mut cache = self.cache.borrow_mut();
-        if let Some(slot) = cache.get(key) {
-            return slot;
-        }
-        if cache.begin(key) {
-            self.queue.borrow_mut().push(key.clone());
-        }
-        Slot::Pending
+        self.renders.lookup(key)
     }
 
-    /// Declares the theme epoch the requests belong to; a change cancels the
-    /// waiting renders and makes running ones stale.
-    pub(crate) fn sync_epoch(&self, epoch: u64) {
-        self.queue.borrow_mut().sync_epoch(epoch);
-    }
-
-    /// The next render to run, if a concurrency slot is free.
-    pub(crate) fn start_next(&self) -> Option<Job<MermaidKey>> {
-        self.queue.borrow_mut().start_next()
-    }
-
-    /// Whether the waiting requests need a retry timer; see
-    /// [`RenderQueue::needs_retry`].
-    pub(crate) fn needs_retry(&self) -> bool {
-        self.queue.borrow_mut().needs_retry()
-    }
-
-    /// Reports a finished task; `false` means the result is stale.
-    pub(crate) fn finish_job(&self, generation: u64) -> bool {
-        self.queue.borrow_mut().finish(generation)
-    }
-
-    /// Frees the pending slot of a render that is no longer wanted.
-    pub(crate) fn abandon(&self, key: &MermaidKey) {
-        self.cache.borrow_mut().forget_pending(key);
-    }
-
-    /// The waiting renders cancelled since the last call, with their pending
-    /// slots released.
-    pub(crate) fn take_cancelled(&self) -> Vec<MermaidKey> {
-        let cancelled = self.queue.borrow_mut().take_cancelled();
-        let mut cache = self.cache.borrow_mut();
-        for key in &cancelled {
-            cache.forget_pending(key);
-        }
-        cancelled
-    }
-
-    /// The renders layout asked for and nobody started (test seam).
-    pub(crate) fn take_requests(&self) -> Vec<MermaidKey> {
-        self.queue.borrow_mut().drain_waiting()
-    }
-
-    /// Installs a completed outcome under the same key.
+    /// Stores the outcome of the render of `key`.
     pub(crate) fn complete(&self, key: MermaidKey, outcome: Result<MermaidImage, MermaidError>) {
-        let (slot, cost) = match outcome {
-            Ok(image) => {
-                let cost = image.cost;
-                (Slot::Ready(Arc::new(image)), cost)
-            }
-            Err(error) => (Slot::Failed(Arc::from(error.to_string())), 0),
-        };
-        self.cache.borrow_mut().finish_with_cost(key, slot, cost);
+        self.renders.complete(key, outcome, |image| image.cost);
     }
 }
 
@@ -197,10 +136,10 @@ mod tests {
         let key = key("flowchart LR; A-->B");
         assert_eq!(store.lookup(&key), Slot::Pending);
         assert_eq!(store.lookup(&key), Slot::Pending);
-        assert_eq!(store.take_requests(), vec![key.clone()]);
+        assert_eq!(store.renders.take_requests(), vec![key.clone()]);
         store.complete(key.clone(), render_key(&key));
         assert!(matches!(store.lookup(&key), Slot::Ready(_)));
-        assert!(store.take_requests().is_empty());
+        assert!(store.renders.take_requests().is_empty());
     }
 
     #[test]
@@ -208,10 +147,10 @@ mod tests {
         let store = MermaidStore::new();
         let key = key("not a diagram");
         store.lookup(&key);
-        assert_eq!(store.take_requests(), vec![key.clone()]);
+        assert_eq!(store.renders.take_requests(), vec![key.clone()]);
         store.complete(key.clone(), render_key(&key));
         assert!(matches!(store.lookup(&key), Slot::Failed(message) if !message.is_empty()));
-        assert!(store.take_requests().is_empty());
+        assert!(store.renders.take_requests().is_empty());
     }
 
     #[test]

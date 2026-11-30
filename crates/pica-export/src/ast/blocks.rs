@@ -3,13 +3,13 @@
 use pica_buffer::TextSource;
 use pica_markdown::cst::{
     child_of_kind, code_block_text, collect_text, fenced_code_language, first_token,
-    normalize_newlines, text_without_prefixes,
+    normalize_newlines, table_delimiters, text_without_prefixes,
 };
 use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{NodeFlags, RedNode, SyntaxKind, TokenKind, sanitize_html};
 use serde_json::Value;
 
-use super::node::{self, Align};
+use super::node;
 use super::text::words;
 use super::{Converter, MAX_DEPTH, MermaidPolicy, RawHtmlPolicy, meta};
 
@@ -239,20 +239,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     }
 
     fn table(&mut self, table: &RedNode) -> Value {
-        let aligns: Vec<Align> = child_of_kind(table, SyntaxKind::TableDelimiterRow)
+        let aligns: Vec<_> = child_of_kind(table, SyntaxKind::TableDelimiterRow)
             .map(|row| {
-                row.child_nodes()
-                    .filter(|cell| cell.kind() == SyntaxKind::TableCell)
-                    .map(|cell| {
-                        let text = text_without_prefixes(self.source, &cell);
-                        let text = text.trim();
-                        match (text.starts_with(':'), text.ends_with(':')) {
-                            (true, true) => Align::Center,
-                            (true, false) => Align::Left,
-                            (false, true) => Align::Right,
-                            (false, false) => Align::Default,
-                        }
-                    })
+                table_delimiters(&row)
+                    .map(|(alignment, _)| alignment)
                     .collect()
             })
             .unwrap_or_default();

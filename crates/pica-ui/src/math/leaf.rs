@@ -6,10 +6,11 @@ use std::sync::Arc;
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_editor::{Leaf, LeafKind};
 
-use super::source::{block_body, touched};
+use super::source::block_body;
 use super::store::{MathImage, MathKey};
 use super::{MathContext, Slot};
 use crate::canvas::{BlockOffset, MathDep};
+use crate::reveal::{block_range, touched};
 use crate::theme::Theme;
 
 /// How a math block leaf is presented.
@@ -26,20 +27,6 @@ pub enum BlockMath {
         /// The formula cannot be typeset: mark the block with the error tint.
         failed: bool,
     },
-}
-
-/// The extent of `leaf` whose being touched reveals the source: the node
-/// without its final line ending, so a caret at the start of the next line
-/// does not.
-fn reveal_range(text: &Rope, leaf: &Leaf) -> std::ops::Range<BufferOffset> {
-    let content = &leaf.content_range;
-    let tail = text.slice(content.end.saturating_sub(2).max(content.start)..content.end);
-    let trim = if tail.ends_with("\r\n") {
-        2
-    } else {
-        usize::from(tail.ends_with('\n'))
-    };
-    content.start..content.end.saturating_sub(trim)
 }
 
 /// The presentation of `leaf` when it is a math block with a formula, and the
@@ -61,7 +48,7 @@ pub fn present(
     }
     let size = theme.base_font_size * theme.math_block_scale;
     let key = MathKey::new(&source, true, size, theme.text, cx.scale);
-    let range = reveal_range(text, leaf);
+    let range = block_range(text, &leaf.content_range);
     let revealed = touched(cx.reveal, &range);
     let slot = cx.store.lookup(&key);
     deps.push(MathDep {

@@ -332,6 +332,39 @@ fn the_menu_bar_has_the_standard_top_level_menus() {
     assert_eq!(names, ["Pica", "File", "Edit", "View", "Go", "Window"]);
 }
 
+#[test]
+fn document_commands_in_the_application_menu_are_available_for_focus_dispatch() {
+    use gpui::Action as _;
+    use pica_ui::editor::{FormatDocument, InsertImage};
+    use pica_ui::i18n::tr;
+    use pica_ui::keymap::{OpenSettings, ToggleProjection};
+
+    let menus = keymap::menus(&[]);
+    for (section, label, expected) in [
+        ("menu.app", "menu.settings", OpenSettings.name()),
+        ("menu.edit", "menu.insert_image", InsertImage.name()),
+        ("menu.edit", "menu.format_document", FormatDocument.name()),
+        (
+            "menu.view",
+            "menu.toggle_projection",
+            ToggleProjection.name(),
+        ),
+    ] {
+        let menu = menus
+            .iter()
+            .find(|menu| menu.name == tr(section))
+            .expect("menu section");
+        assert!(
+            menu.items.iter().any(|item| matches!(
+                item,
+                MenuItem::Action { name, action, disabled: false, .. }
+                    if name == &tr(label) && action.name() == expected
+            )),
+            "{label} must be available for focus dispatch in {section}"
+        );
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 mod window_menu_tests {
     use gpui::{FocusHandle, Focusable as _, Modifiers, Role, TestAppContext, VisualTestContext};

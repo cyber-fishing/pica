@@ -4,32 +4,18 @@
 //! shape of the format lives in one place. Nodes are `{"t": Tag, "c": ...}`;
 //! constructors with no contents omit `"c"`.
 
+use pica_markdown::cst::ColumnAlignment;
 use serde_json::{Map, Value, json};
 
 /// The `pandoc-api-version` this crate emits.
 pub(crate) const API_VERSION: [u32; 3] = [1, 23, 1];
 
-/// The horizontal alignment of a table column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Align {
-    /// No alignment given.
-    Default,
-    /// `:---`
-    Left,
-    /// `---:`
-    Right,
-    /// `:---:`
-    Center,
-}
-
-impl Align {
-    fn tag_name(self) -> &'static str {
-        match self {
-            Self::Default => "AlignDefault",
-            Self::Left => "AlignLeft",
-            Self::Right => "AlignRight",
-            Self::Center => "AlignCenter",
-        }
+fn alignment_tag(alignment: ColumnAlignment) -> &'static str {
+    match alignment {
+        ColumnAlignment::None => "AlignDefault",
+        ColumnAlignment::Left => "AlignLeft",
+        ColumnAlignment::Right => "AlignRight",
+        ColumnAlignment::Center => "AlignCenter",
     }
 }
 
@@ -199,11 +185,11 @@ pub(crate) fn div(attr: Value, blocks: Vec<Value>) -> Value {
     node("Div", json!([attr, blocks]))
 }
 
-fn cell(align: Align, blocks: Vec<Value>) -> Value {
-    json!([null_attr(), bare(align.tag_name()), 1, 1, blocks])
+fn cell(align: ColumnAlignment, blocks: Vec<Value>) -> Value {
+    json!([null_attr(), bare(alignment_tag(align)), 1, 1, blocks])
 }
 
-fn row(aligns: &[Align], cells: Vec<Vec<Value>>) -> Value {
+fn row(aligns: &[ColumnAlignment], cells: Vec<Vec<Value>>) -> Value {
     let cells: Vec<Value> = aligns
         .iter()
         .zip(cells)
@@ -214,10 +200,14 @@ fn row(aligns: &[Align], cells: Vec<Vec<Value>>) -> Value {
 
 /// A pandoc-types 1.23 `Table` with an empty caption. `head` and every row
 /// of `body` already have exactly `aligns.len()` cells, each a list of blocks.
-pub(crate) fn table(aligns: &[Align], head: Vec<Vec<Value>>, body: Vec<Vec<Vec<Value>>>) -> Value {
+pub(crate) fn table(
+    aligns: &[ColumnAlignment],
+    head: Vec<Vec<Value>>,
+    body: Vec<Vec<Vec<Value>>>,
+) -> Value {
     let specs: Vec<Value> = aligns
         .iter()
-        .map(|align| json!([bare(align.tag_name()), bare("ColWidthDefault")]))
+        .map(|align| json!([bare(alignment_tag(*align)), bare("ColWidthDefault")]))
         .collect();
     let body_rows: Vec<Value> = body.into_iter().map(|cells| row(aligns, cells)).collect();
     node(

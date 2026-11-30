@@ -25,7 +25,7 @@
 
 `RevisionPolicy` 区分不消费快照的立即命令与后台任务。Export 不在打开面板时冻结正文，仍在“开始导出”时捕获文本、CST 和 revision；注册表保存并暴露这一契约，不能据此引入磁盘旁路。命令面板只在展示时保存目标身份，执行前恢复原焦点并重新 resolve 当前目标；若文档型命令的原 `DocumentId` 已不再是当前目标则拒绝执行，且绝不把面板打开时的 revision 当作执行授权。
 
-菜单、工具栏、右键菜单与命令面板通过同一 resolver 获取标题、图标、visible/enabled、不可用原因和目标。允许 surface 决定“隐藏不可用目标”或“保留入口以打开解释面板”，但不得另写标题、action 或目标规则。
+持有目标的菜单、工具栏、右键菜单与命令面板通过同一 resolver 获取标题、图标、visible/enabled、不可用原因和目标。应用菜单在构建时只读取描述符上的标题和动作，由 GPUI 菜单与当前焦点的动作处理器负责分发。应用菜单可跨窗口和标签复用，目标限制仍在分发时生效。
 
 ### 默认键位与冲突
 
@@ -36,6 +36,8 @@
 `CommandPalette` 与文件 `QuickOpen` 是不同 view 和数据源：前者只枚举 `ActionSurface::CommandPalette` 的 registry resolver 结果，后者只列工作区文件。空查询按稳定 action ID 记录 session-local 最近命令，搜索匹配当前语言的标题；locale 切换不会把本地化标题当作持久身份。每行复用 descriptor 的 icon、可访问名称和当前默认键位，禁用行保留原因且 Enter/鼠标均不执行。
 
 上下键、Ctrl-N/Ctrl-P、Enter、Escape、backdrop、鼠标与 focus loss 复用 Quick Open 的交互语义；执行或取消后恢复原焦点。IME marked range 激活时，TextInput 在 action capture 阶段拦截 Enter，Escape 只结束组合，不能确认命令或关闭面板。用户改键仍属于 #139，面板中的“当前快捷键”在本里程碑是注册默认键位。
+
+两个面板共用组件层的结果选中状态、滚动与匹配高亮。固定的 Ctrl-N/Ctrl-P 由键位层为各自的输入上下文生成，文件列表与命令列表各自负责排名和执行。
 
 ## 兼容迁移顺序
 
@@ -48,7 +50,7 @@
 
 ## 验证
 
-- 同一 Export 在菜单、工具栏和命令面板 resolver 中标题、enabled、目标和执行 action 一致。
+- 同一 Export 在持有目标的菜单、工具栏和命令面板 resolver 中标题、enabled、目标和执行 action 一致。应用菜单测试覆盖四个原有条目的名称、位置和焦点分发。
 - 复用 #110 的非活动分屏、非活动标签、已打开/未打开文件和 revision 集成测试；命令面板 Export 另外验证打开后发生编辑时仍捕获后台开始时的 revision。
 - 文件/命令快捷键无 context 冲突；模糊搜索、CJK、最近 ID、键盘/鼠标、禁用原因、焦点恢复、真实 IME、真实媒体导入及分屏目标有集成测试。
 - English/zh-CN × Light/Dark 与 520px 窄窗口经过真实离屏渲染；检查快捷键和不可用原因区域、可访问名称及窗口边界。

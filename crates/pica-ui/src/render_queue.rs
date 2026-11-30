@@ -25,6 +25,12 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod cache;
+mod store;
+
+pub(crate) use cache::Slot;
+pub(crate) use store::RenderStore;
+
 /// Tasks one view may run at once.
 pub const MAX_RUNNING_PER_VIEW: usize = 4;
 /// Tasks all views of the process may run at once.

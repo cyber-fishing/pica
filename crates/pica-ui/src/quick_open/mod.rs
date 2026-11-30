@@ -11,36 +11,29 @@ mod model;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, div,
-    px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, px,
 };
 use pica_workspace::{FileLister, WorkspacePath};
 
-use crate::components::{EmptyState, Icon, ListRow, Palette, TextInput, TextInputEvent};
+use crate::components::{
+    EmptyState, Icon, ListRow, Palette, PaletteSelection, TextInput, TextInputEvent,
+    palette_match_text,
+};
 use crate::i18n;
-use crate::keymap::{QuickOpenNext, QuickOpenPrevious};
+use crate::keymap::{QuickOpenNext, QuickOpenPrevious, palette_navigation_bindings};
 use crate::theme::Theme;
 
 pub(crate) use model::recent_files;
-use model::{ROW_LIMIT, Row, highlight_ranges, rows_for, step};
+use model::{ROW_LIMIT, Row, rows_for};
 
 const KEY_CONTEXT: &str = "PicaQuickOpen";
-
-/// How many rows the list shows before it scrolls.
-const VISIBLE_ROWS: f32 = 9.0;
 
 /// The palette's own bindings.
 #[must_use]
 pub fn bindings() -> Vec<KeyBinding> {
-    // Match at the nested input's depth so these chords outrank context-free
-    // global bindings such as Ctrl-N (New File) and Ctrl-P (Quick Open).
-    let context = Some("PicaQuickOpen > Input");
-    vec![
-        KeyBinding::new("ctrl-n", QuickOpenNext, context),
-        KeyBinding::new("ctrl-p", QuickOpenPrevious, context),
-    ]
+    palette_navigation_bindings("PicaQuickOpen > Input")
 }
 
 /// What the palette asks of the workbench.
@@ -60,8 +53,7 @@ pub struct QuickOpen {
     loaded: bool,
     recent: Arc<Vec<WorkspacePath>>,
     rows: Vec<Row>,
-    selected: usize,
-    scroll: ScrollHandle,
+    selection: PaletteSelection,
     /// The ranking of the latest query; replacing it drops a stale one.
     ranking: Task<()>,
     _field_events: Subscription,
@@ -122,8 +114,7 @@ impl QuickOpen {
             loaded: false,
             recent: Arc::new(recent),
             rows: Vec::new(),
-            selected: 0,
-            scroll: ScrollHandle::new(),
+            selection: PaletteSelection::default(),
             ranking: Task::ready(()),
             _field_events: field_events,
             _focus_out: focus_out,
@@ -140,7 +131,7 @@ impl QuickOpen {
     /// The index of the highlighted row.
     #[must_use]
     pub fn selected(&self) -> usize {
-        self.selected
+        self.selection.index()
     }
 
     /// Whether the file list is still being walked.
@@ -161,8 +152,7 @@ impl QuickOpen {
                 .await;
             this.update(cx, |this, cx| {
                 this.rows = rows;
-                this.selected = 0;
-                this.scroll.scroll_to_item(0);
+                this.selection.reset();
                 cx.notify();
             })
             .ok();
@@ -170,13 +160,12 @@ impl QuickOpen {
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
-        self.selected = step(self.selected, self.rows.len(), down);
-        self.scroll.scroll_to_item(self.selected);
+        self.selection.step(self.rows.len(), down);
         cx.notify();
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(self.selected) {
+        if let Some(row) = self.rows.get(self.selection.index()) {
             cx.emit(QuickOpenEvent::Open(row.path.clone()));
         }
     }
@@ -187,16 +176,8 @@ impl QuickOpen {
         let name = row.path.file_name();
         let directory = &row.path.as_str()[..row.path.as_str().len() - name.len()];
         let name_start = directory.chars().count();
-        let matched = HighlightStyle {
-            color: Some(shell.accent),
-            font_weight: Some(FontWeight::BOLD),
-            ..HighlightStyle::default()
-        };
-        let styled = |text: &str, offset: usize| {
-            let ranges = highlight_ranges(text, offset, &row.positions);
-            StyledText::new(text.to_owned())
-                .with_highlights(ranges.into_iter().map(|range| (range, matched)))
-        };
+        let styled =
+            |text: &str, offset: usize| palette_match_text(text, offset, &row.positions, cx);
         let content = div()
             .flex()
             .flex_row()
@@ -219,9 +200,9 @@ impl QuickOpen {
                 Icon::FileText
             })
             .rich_content(content)
-            .active(index == self.selected)
+            .active(index == self.selection.index())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = index;
+                this.selection.select(index);
                 this.confirm(cx);
             }))
     }
@@ -255,13 +236,8 @@ impl Render for QuickOpen {
                 .child(EmptyState::new(Icon::Search, i18n::tr(message)))
                 .into_any_element()
         } else {
-            div()
-                .id("quick-open-rows")
-                .max_h(px(shell.row_height * VISIBLE_ROWS))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .flex()
-                .flex_col()
+            self.selection
+                .list("quick-open-rows", cx)
                 .children(rows)
                 .into_any_element()
         };

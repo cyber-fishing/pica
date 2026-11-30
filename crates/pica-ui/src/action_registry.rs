@@ -301,6 +301,16 @@ impl ActionDescriptor {
             metadata.context,
         ))
     }
+
+    fn menu_item(&self, disabled: bool) -> MenuItem {
+        MenuItem::Action {
+            name: self.title(),
+            action: (self.action.instantiate)(),
+            os_action: None,
+            checked: false,
+            disabled,
+        }
+    }
 }
 
 /// One action resolved against an exact target and presentation surface.
@@ -392,13 +402,8 @@ impl ResolvedAction<'_> {
     /// Builds a native menu item with the resolved title and enabled state.
     #[must_use]
     pub fn menu_item(&self) -> Option<MenuItem> {
-        self.visible.then(|| MenuItem::Action {
-            name: self.title(),
-            action: (self.descriptor.action.instantiate)(),
-            os_action: None,
-            checked: false,
-            disabled: !self.enabled,
-        })
+        self.visible
+            .then(|| self.descriptor.menu_item(!self.enabled))
     }
 
     /// Dispatches the one existing GPUI action. Disabled commands are inert.
@@ -479,11 +484,14 @@ impl ActionRegistry {
             .collect()
     }
 
-    /// A native application-menu item generated from registry metadata.
+    /// An application-menu item whose action is routed through the focus
+    /// and handlers in effect when it is invoked.
     #[must_use]
     pub fn menu_item(&self, id: &str) -> Option<MenuItem> {
-        self.resolve(id, ActionSurface::Menu, &ActionTarget::NoDocument)?
-            .menu_item()
+        let descriptor = self.descriptor(id)?;
+        descriptor
+            .allows(ActionSurface::Menu)
+            .then(|| descriptor.menu_item(false))
     }
 
     /// Default key bindings owned by the registry.
@@ -655,7 +663,7 @@ const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     target: MARKDOWN_TARGET,
     unavailable: UnavailablePolicy::Disable,
     unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
+    menu: true,
     command_palette: true,
     rebindable: true,
     action: ActionFactory::of::<InsertImage>(),
@@ -674,7 +682,7 @@ const FORMAT_DOCUMENT: ActionDescriptor = ActionDescriptor {
     target: MARKDOWN_TARGET,
     unavailable: UnavailablePolicy::Disable,
     unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
+    menu: true,
     command_palette: true,
     rebindable: true,
     action: ActionFactory::of::<FormatDocument>(),
@@ -693,7 +701,7 @@ const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
     target: ANY_TARGET,
     unavailable: UnavailablePolicy::Disable,
     unavailable_key: None,
-    menu: false,
+    menu: true,
     command_palette: true,
     rebindable: true,
     action: ActionFactory::of::<OpenSettings>(),
@@ -712,7 +720,7 @@ const TOGGLE_PROJECTION: ActionDescriptor = ActionDescriptor {
     target: MARKDOWN_TARGET,
     unavailable: UnavailablePolicy::Disable,
     unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
+    menu: true,
     command_palette: true,
     rebindable: true,
     action: ActionFactory::of::<ToggleProjection>(),
