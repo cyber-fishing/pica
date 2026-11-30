@@ -95,6 +95,23 @@ fn heading_marker_is_revealed_only_for_the_caret_heading() {
 }
 
 #[test]
+fn thematic_break_is_revealed_only_while_the_caret_touches_it() {
+    let text = "前🙂\n\n---\r\n\r\n后\n";
+    let start = text.find("---").unwrap();
+    let end = start + 3;
+    let folded = text.replace("---", "");
+    assert_eq!(shown_with(text, &[]), folded);
+    for at in [start - 1, end + 2, text.len()] {
+        assert_eq!(shown_with(text, &[caret(at)]), folded, "caret {at}");
+    }
+    for at in start..=end {
+        assert_eq!(shown_with(text, &[caret(at)]), text, "caret {at}");
+    }
+    assert_eq!(shown_with(text, &[span(start, end)]), text);
+    assert_eq!(shown_with(text, &[span(0, text.len())]), text);
+}
+
+#[test]
 fn container_markers_are_never_revealed() {
     // Quote, list and task markers stay folded whatever the reveal set holds:
     // the canvas draws bars, bullets and checkboxes from structure.

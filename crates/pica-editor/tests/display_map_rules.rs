@@ -38,10 +38,35 @@ fn blocks_without_folds_stay_source() {
     assert_eq!(shown(html), html);
     let frontmatter = "---\ntitle: x\n---\n\n# h\n";
     assert_eq!(shown(frontmatter), "---\ntitle: x\n---\n\nh\n");
-    assert_eq!(shown("---\n"), "---\n");
-    assert_eq!(shown("***\n"), "***\n");
     assert_eq!(shown("[a]: /u \"t\"\n"), "[a]: /u \"t\"\n");
     assert_eq!(shown("    indented *code*\n"), "    indented *code*\n");
+}
+
+#[test]
+fn thematic_breaks_fold_the_marker_but_preserve_the_line_ending() {
+    for (source, expected) in [
+        ("text\n\n---\n", "text\n\n\n"),
+        ("\n---\n", "\n\n"),
+        ("***\n", "\n"),
+        ("___\n", "\n"),
+        ("- - -\r\n", "\r\n"),
+        ("  ***  \n", "\n"),
+        ("text\n\n---", "text\n\n"),
+        ("> ---\n", "\n"),
+        ("前🙂\n\n---\n后\n", "前🙂\n\n\n后\n"),
+        // Setext headings, frontmatter and table delimiters are different CST
+        // nodes and must never be folded by the horizontal-rule rule.
+        ("Setext\n---\n", "Setext\n---\n"),
+        ("---\ntitle: x\n---\n", "---\ntitle: x\n---\n"),
+        ("a | b\n--- | ---\n", "a | b\n--- | ---\n"),
+        ("--\n", "--\n"),
+        // At byte zero the Pica frontmatter dialect owns this spelling.
+        ("---\n", "---\n"),
+    ] {
+        assert_eq!(shown(source), expected, "source {source:?}");
+    }
+    let (_, map) = live("text\n\n---\n", &[]);
+    assert_eq!(fold_kinds(&map), vec![FoldKind::BlockMarker]);
 }
 
 #[test]

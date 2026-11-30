@@ -625,7 +625,9 @@ fn layout_leaf(
         text_left,
         text_top,
         surface,
-        rule: live && matches!(leaf.kind, LeafKind::ThematicBreak) && shaped.text.is_empty(),
+        rule: live
+            && matches!(leaf.kind, LeafKind::ThematicBreak)
+            && shaped.text.chars().all(|c| matches!(c, '\r' | '\n')),
         decorations,
         rows,
         map: shaped.map,
