@@ -66,7 +66,7 @@ pub(super) fn layout_table(
     if view.range().start != leaf.content_range.start {
         return (None, None);
     }
-    let range = reveal::reveal_range(text, &view.range());
+    let range = crate::reveal::block_range(text, &view.range());
     let revealed = reveal::is_revealed(cx.math.reveal, &range);
     let dep = TableDep {
         range: BlockOffset::relative(origin, range.start)..BlockOffset::relative(origin, range.end),

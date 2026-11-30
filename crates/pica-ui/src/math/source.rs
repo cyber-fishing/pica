@@ -7,6 +7,8 @@ use std::ops::Range;
 use pica_buffer::{BufferOffset, TextSource};
 use pica_editor::{Run, RunStyle};
 
+pub use crate::reveal::touched;
+
 /// An inline formula inside a paragraph-like leaf.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineMath {
@@ -89,19 +91,6 @@ pub fn inline_formulas(text: &(impl TextSource + ?Sized), runs: &[Run]) -> Vec<I
     found
 }
 
-/// Whether any of `reveal` (selections) intersects or touches `range`; both
-/// ends are inclusive, the rule the display map uses for folds.
-#[must_use]
-pub fn touched(reveal: &[Range<BufferOffset>], range: &Range<BufferOffset>) -> bool {
-    reveal.iter().any(|selection| {
-        let (low, high) = (
-            selection.start.min(selection.end),
-            selection.start.max(selection.end),
-        );
-        low <= range.end && high >= range.start
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use pica_buffer::Rope;
@@ -166,20 +155,5 @@ mod tests {
     fn a_formula_spread_over_two_lines_stays_source() {
         let (rope, runs) = leaf_runs("a $x +\ny$ b\n", false);
         assert!(inline_formulas(&rope, &runs).is_empty());
-    }
-
-    #[test]
-    fn touching_is_inclusive() {
-        let range = BufferOffset::new(10)..BufferOffset::new(20);
-        let caret = |at: usize| vec![BufferOffset::new(at)..BufferOffset::new(at)];
-        assert!(touched(&caret(10), &range));
-        assert!(touched(&caret(20), &range));
-        assert!(touched(&caret(15), &range));
-        assert!(!touched(&caret(9), &range));
-        assert!(!touched(&caret(21), &range));
-        assert!(touched(
-            &[BufferOffset::new(25)..BufferOffset::new(5)],
-            &range
-        ));
     }
 }

@@ -16,11 +16,12 @@ use gpui::Hsla;
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_editor::{Leaf, Run, RunStyle};
 
-use super::source::{inline_formulas, touched};
+use super::source::inline_formulas;
 use super::store::{MathImage, MathKey};
 use super::{MathContext, Slot};
 use crate::canvas::{BlockOffset, ShapedIndex};
 use crate::canvas::{LeafText, MathDep};
+use crate::reveal::touched;
 
 /// The word character used to reserve an atomic box without internal wraps.
 pub(crate) const PLACEHOLDER: char = '.';

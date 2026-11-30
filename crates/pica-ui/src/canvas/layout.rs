@@ -438,16 +438,16 @@ impl BlockLayout {
         let formulas = self.math.iter().all(|dep| {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             dep.key.scale_bits == scale_bits
-                && crate::math::source::touched(reveal, &range) == dep.revealed
+                && crate::reveal::touched(reveal, &range) == dep.revealed
         });
         let media = self.media.iter().all(|dep| {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
-            crate::math::source::touched(reveal, &range) == dep.revealed
+            crate::reveal::touched(reveal, &range) == dep.revealed
         });
         let mermaid = self.mermaid.iter().all(|dep| {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             dep.key.scale_bits == scale_bits
-                && crate::math::source::touched(reveal, &range) == dep.revealed
+                && crate::reveal::touched(reveal, &range) == dep.revealed
         });
         formulas
             && media
