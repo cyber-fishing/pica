@@ -86,5 +86,47 @@ class ReleaseArtifactTests(unittest.TestCase):
             release.archive(self.package, self.root / "linked.tar.gz")
 
 
+class DesktopWorkflowTests(unittest.TestCase):
+    def test_every_platform_uploads_its_package_and_checksum(self):
+        workflow = (
+            Path(__file__).resolve().parents[1] / ".github/workflows/desktop-release.yml"
+        ).read_text(encoding="utf-8")
+        for job in ("linux", "windows", "macos"):
+            with self.subTest(job=job):
+                section = []
+                active = False
+                for line in workflow.splitlines():
+                    if (
+                        line.startswith("  ")
+                        and not line.startswith("   ")
+                        and line.rstrip().endswith(":")
+                    ):
+                        active = line == f"  {job}:"
+                    if active:
+                        section.append(line)
+                steps = []
+                current = []
+                for line in section:
+                    if line.startswith("      - "):
+                        if current:
+                            steps.append("\n".join(current))
+                        current = [line]
+                    elif current and (line.startswith("        ") or not line.strip()):
+                        current.append(line)
+                    elif line.strip():
+                        if current:
+                            steps.append("\n".join(current))
+                            current = []
+                if current:
+                    steps.append("\n".join(current))
+                uploads = [
+                    step for step in steps if "uses: actions/upload-artifact@v4" in step
+                ]
+                self.assertEqual(len(uploads), 1, "missing platform artifact upload")
+                self.assertIn(f"name: pica-{job}-x86_64", uploads[0])
+                self.assertIn(".sha256", uploads[0])
+                self.assertIn("if-no-files-found: error", uploads[0])
+
+
 if __name__ == "__main__":
     unittest.main()

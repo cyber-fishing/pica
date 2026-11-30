@@ -149,6 +149,7 @@ jobs:
           printf '# Release smoke\n\n你好，Pica。\n' > "$RUNNER_TEMP/pica-smoke.md"
           "$RUNNER_TEMP/pica-mount/Pica.app/Contents/MacOS/pica" export "$RUNNER_TEMP/pica-smoke.md" --to html --output "$RUNNER_TEMP/pica-smoke.html"
           grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
+      - uses: actions/upload-artifact@v4
         with:
           name: pica-macos-x86_64
           path: |
