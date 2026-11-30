@@ -125,15 +125,10 @@ pub(crate) fn listed_files(root: &Path, config: &WorkspaceConfig) -> Vec<Workspa
     files_of_kind(root, config, |_| true, |kind| kind != EntryKind::Directory)
 }
 
-/// Every Markdown and PDF file the tree lists, sorted by path: the files a
-/// click in the tree opens.
+/// Every listed regular file, sorted by path. Quick Open offers all of them;
+/// the resource router decides whether one is Markdown, PDF, text or media.
 pub(crate) fn openable_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
-    files_of_kind(
-        root,
-        config,
-        |name| is_markdown_name(name) || is_pdf_name(name),
-        |kind| matches!(kind, EntryKind::Markdown | EntryKind::Pdf),
-    )
+    listed_files(root, config)
 }
 
 /// The listed files whose name passes `name_ok` and whose kind passes

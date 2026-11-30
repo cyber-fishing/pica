@@ -11,7 +11,10 @@ use crate::SettingsError;
 use crate::store::write_atomic;
 use crate::versioned::{Versioned, read_versioned};
 
-const SESSION_VERSION: u32 = 1;
+const SESSION_VERSION: u32 = 2;
+/// Persisted media positions are hints, not decode state. One year is far
+/// beyond normal media and keeps corrupted timestamps out of backend seeks.
+const MAX_RESOURCE_POSITION_MS: u64 = 366 * 24 * 60 * 60 * 1000;
 
 /// The caret, selection and scroll position of a Markdown view, as byte
 /// offsets into the document.
@@ -48,6 +51,30 @@ pub struct PdfPosition {
     pub zoom: PdfZoom,
 }
 
+/// A standalone read-only resource. The path is reclassified on restore; this
+/// position is only a bounded playback hint and never causes auto-play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourcePosition {
+    /// Playback position in milliseconds, when the resource was media.
+    pub position_ms: Option<u64>,
+}
+
+impl ResourcePosition {
+    /// Keeps a persistable position within the documented range.
+    #[must_use]
+    pub fn new(position_ms: Option<u64>) -> Self {
+        let position_ms = position_ms.filter(|ms| *ms <= MAX_RESOURCE_POSITION_MS);
+        Self { position_ms }
+    }
+
+    /// The validated playback hint.
+    #[must_use]
+    pub fn position_ms(self) -> Option<u64> {
+        self.position_ms
+            .filter(|ms| *ms <= MAX_RESOURCE_POSITION_MS)
+    }
+}
+
 /// Where a tab's view was looking.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -56,6 +83,8 @@ pub enum ViewPosition {
     Text(TextPosition),
     /// A PDF.
     Pdf(PdfPosition),
+    /// A standalone media, image-placeholder or binary resource.
+    Resource(ResourcePosition),
 }
 
 /// One restorable tab.
@@ -134,7 +163,11 @@ impl SessionState {
     pub fn load(path: &Path) -> Self {
         match read_versioned(path, SESSION_VERSION) {
             Versioned::Current(input) => toml::from_str(&input).unwrap_or_default(),
-            Versioned::Newer | Versioned::Unusable => Self::default(),
+            Versioned::Unusable => std::fs::read_to_string(path)
+                .ok()
+                .and_then(|input| migrate_v1(&input))
+                .unwrap_or_default(),
+            Versioned::Newer => Self::default(),
         }
     }
 
@@ -151,6 +184,19 @@ impl SessionState {
         }
         write_atomic(path, toml::to_string_pretty(self)?.as_bytes())
     }
+}
+
+/// Migrates the v1 text/PDF schema without discarding the user's open tabs.
+/// v2 only adds a resource view variant, so the old TOML deserializes directly
+/// after its version has been checked explicitly.
+fn migrate_v1(input: &str) -> Option<SessionState> {
+    let table = toml::from_str::<toml::Table>(input).ok()?;
+    if table.get("version")?.as_integer()? != 1 {
+        return None;
+    }
+    let mut state: SessionState = toml::from_str(input).ok()?;
+    state.version = SESSION_VERSION;
+    Some(state)
 }
 
 #[cfg(test)]
@@ -188,6 +234,10 @@ mod tests {
                                 page: 1,
                                 zoom: PdfZoom::FitPage,
                             }),
+                        },
+                        TabSession {
+                            path: "media/课 件🙂.bin".to_owned(),
+                            view: ViewPosition::Resource(ResourcePosition::new(Some(12_345))),
                         },
                     ],
                     active: Some(0),
@@ -227,6 +277,35 @@ mod tests {
         let session = SessionState::load(&path);
         assert!(session.panes.is_empty());
         assert!(!session.show_gitignored);
+    }
+
+    #[test]
+    fn a_v1_session_migrates_without_losing_text_tabs() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("session.toml");
+        let mut old = SessionState::new(
+            vec![PaneSession {
+                tabs: vec![sample().panes[0].tabs[0].clone()],
+                active: Some(0),
+            }],
+            0,
+        );
+        old.version = 1;
+        let input = toml::to_string_pretty(&old).expect("v1 TOML");
+        std::fs::write(&path, input).expect("write v1");
+        let loaded = SessionState::load(&path);
+        assert_eq!(loaded.panes, old.panes);
+        assert_eq!(loaded.version, SESSION_VERSION);
+    }
+
+    #[test]
+    fn resource_positions_are_bounded_and_reject_negative_toml_values() {
+        assert_eq!(
+            ResourcePosition::new(Some(MAX_RESOURCE_POSITION_MS + 1)).position_ms(),
+            None
+        );
+        assert!(toml::from_str::<ResourcePosition>("position_ms = -1").is_err());
+        assert_eq!(ResourcePosition::new(Some(9)).position_ms(), Some(9));
     }
 
     #[test]

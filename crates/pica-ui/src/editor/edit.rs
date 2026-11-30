@@ -89,6 +89,9 @@ impl EditorView {
         navigation: TableNavigation,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.is_markdown(cx) {
+            return false;
+        }
         let selections = self.selections(cx);
         if selections.selections().len() != 1 || !selections.primary().is_empty() {
             return false;
@@ -128,7 +131,7 @@ impl EditorView {
         draft: bool,
         cx: &mut Context<Self>,
     ) -> Result<bool, pica_editor::FrontmatterError> {
-        if self.marked_range(cx).is_some() {
+        if !self.is_markdown(cx) || self.marked_range(cx).is_some() {
             return Ok(false);
         }
         let transaction = {
@@ -168,6 +171,9 @@ impl EditorView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<bool, pica_editor::FrontmatterError> {
+        if !self.is_markdown(cx) {
+            return Ok(false);
+        }
         let state = {
             let Some(document) = self.model.read(cx).document(self.doc) else {
                 return Ok(false);
@@ -205,6 +211,9 @@ impl EditorView {
         operation: TableOp,
         cx: &mut Context<Self>,
     ) -> Result<bool, pica_editor::TableError> {
+        if !self.is_markdown(cx) {
+            return Ok(false);
+        }
         let transaction = {
             let Some(document) = self.model.read(cx).document(self.doc) else {
                 return Ok(false);
@@ -230,12 +239,20 @@ impl EditorView {
     }
 
     pub(crate) fn enter(&mut self, cx: &mut Context<Self>) {
-        self.run(&commands::enter, cx);
+        if self.is_markdown(cx) {
+            self.run(&commands::enter, cx);
+        } else {
+            self.type_text("\n", None, cx);
+        }
     }
 
     /// Tab: indents list items; anywhere else it types a tab.
     pub(crate) fn indent(&mut self, cx: &mut Context<Self>) {
         if self.marked_range(cx).is_some() {
+            return;
+        }
+        if !self.is_markdown(cx) {
+            self.type_text("\t", None, cx);
             return;
         }
         if self.navigate_table(TableNavigation::Next, cx) {
@@ -260,6 +277,9 @@ impl EditorView {
     }
 
     pub(crate) fn toggle(&mut self, format: InlineFormat, cx: &mut Context<Self>) {
+        if !self.is_markdown(cx) {
+            return;
+        }
         self.run(
             &|session, pane| commands::toggle_inline(session, pane, format),
             cx,
@@ -267,6 +287,9 @@ impl EditorView {
     }
 
     pub(crate) fn set_heading(&mut self, level: u8, cx: &mut Context<Self>) {
+        if !self.is_markdown(cx) {
+            return;
+        }
         self.run(
             &|session, pane| commands::set_heading_level(session, pane, level),
             cx,
@@ -275,7 +298,9 @@ impl EditorView {
 
     /// Format Document: one transaction, so one Undo step.
     pub(crate) fn format_document(&mut self, cx: &mut Context<Self>) {
-        self.run(&pica_editor::format::format_document, cx);
+        if self.is_markdown(cx) {
+            self.run(&pica_editor::format::format_document, cx);
+        }
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
@@ -368,7 +393,9 @@ impl EditorView {
             return;
         }
         let data = crate::clipboard::read(cx);
-        if let Some(image) = data.image {
+        if self.is_markdown(cx)
+            && let Some(image) = data.image
+        {
             self.paste_image(image.bytes, cx);
             return;
         }
@@ -425,7 +452,7 @@ impl EditorView {
     }
 
     pub(crate) fn choose_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range(cx).is_some() {
+        if !self.is_markdown(cx) || self.marked_range(cx).is_some() {
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {

@@ -140,6 +140,25 @@ enum Probe {
 }
 
 impl WorkspaceSession {
+    /// Whether the file's length or modification time differs from the version
+    /// an open document last matched. Generic source resources use this cheap
+    /// gate before an asynchronous content classification; a false result has
+    /// the same same-length/same-mtime limitation as ordinary reconciliation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-document, sandbox or metadata error.
+    pub fn document_stat_changed(&self, id: DocumentId) -> Result<bool, WorkspaceError> {
+        let open = self
+            .registry
+            .get(id)
+            .ok_or(WorkspaceError::UnknownDocument(id))?;
+        let target = sandbox::save_target(&self.root, &open.canonical)?;
+        let metadata = std::fs::metadata(&target)
+            .map_err(|error| WorkspaceError::from_io(shown(&open.path), error))?;
+        Ok(!metadata.is_file() || !open.fingerprint.matches_stat(&metadata))
+    }
+
     /// Compares the file of document `id` with what the document was loaded
     /// from or last saved as, and reloads the document when it is safe to.
     ///
@@ -222,7 +241,7 @@ impl WorkspaceSession {
         }
     }
 
-    /// Writes the current buffer to another sandboxed Markdown path without
+    /// Writes the current buffer to another sandboxed, listed text path without
     /// overwriting the original file. The same `DocumentId`, panes and undo
     /// history are retargeted only after the atomic write succeeds.
     ///
@@ -246,10 +265,10 @@ impl WorkspaceSession {
                 ),
             });
         }
-        if !path.is_markdown() || !self.is_listed(path)? {
+        if !self.is_listed(path)? {
             return Err(WorkspaceError::InvalidPath {
                 path: shown(path),
-                reason: "Save As requires a listed Markdown file inside the workspace",
+                reason: "Save As requires a listed text file inside the workspace",
             });
         }
         let candidate = self.checked_real(path)?;

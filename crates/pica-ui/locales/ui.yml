@@ -1796,6 +1796,9 @@ export:
   unavailable_pdf:
     en: "A PDF tab cannot be exported. Switch to a Markdown document."
     zh-CN: "PDF 标签无法导出，请切换到 Markdown 文档。"
+  unavailable_resource:
+    en: "The active file is not a Markdown document. Switch to a Markdown document to export."
+    zh-CN: "当前文件不是 Markdown 文档，请切换到 Markdown 文档再导出。"
   unavailable_settings:
     en: "The settings page cannot be exported. Switch to a Markdown document."
     zh-CN: "设置页无法导出，请切换到 Markdown 文档。"
@@ -1921,6 +1924,50 @@ media:
   corrupt:
     en: "The file is damaged or cannot be opened"
     zh-CN: "文件已损坏或无法打开"
+  retry:
+    en: "Retry"
+    zh-CN: "重试"
+
+resource:
+  audio:
+    en: "Audio"
+    zh-CN: "音频"
+  video:
+    en: "Video"
+    zh-CN: "视频"
+  image:
+    en: "Image"
+    zh-CN: "图片"
+  image_unsupported:
+    en: "Standalone image viewing is not supported yet"
+    zh-CN: "暂不支持独立图片查看"
+  binary_utf8:
+    en: "This file is not valid UTF-8 and cannot be opened as source text"
+    zh-CN: "此文件不是有效的 UTF-8，无法作为源码文本打开"
+  binary_nul:
+    en: "This file contains binary data and cannot be opened as source text"
+    zh-CN: "此文件包含二进制数据，无法作为源码文本打开"
+  binary_large:
+    en: "This file is too large to open safely as source text"
+    zh-CN: "此文件过大，无法安全地作为源码文本打开"
+  not_file:
+    en: "This resource is not a regular file"
+    zh-CN: "此资源不是普通文件"
+  io_error:
+    en: "The resource could not be read"
+    zh-CN: "无法读取此资源"
+  open_timeout:
+    en: "Opening %{path} timed out"
+    zh-CN: "打开 %{path} 超时"
+  changed_while_opening:
+    en: "%{path} changed while it was opening"
+    zh-CN: "%{path} 在打开过程中发生了变化"
+  open_failed:
+    en: "Cannot open %{path}: %{error}"
+    zh-CN: "无法打开 %{path}：%{error}"
+  too_many_pending:
+    en: "Too many files are already being opened; try again after one finishes"
+    zh-CN: "正在打开的文件过多，请等部分文件完成后再试"
 
 save_state:
   saving:

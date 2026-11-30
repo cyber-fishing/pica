@@ -14,7 +14,7 @@ mod site;
 mod tree;
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window};
-use pica_workspace::{DocumentId, EntryKind, FileChanges, WorkspacePath};
+use pica_workspace::{EntryKind, FileChanges, WorkspacePath};
 
 use crate::components::TextInput;
 use crate::i18n::{self, Locale};
@@ -90,7 +90,7 @@ struct ContextMenu {
 pub struct FilesPanel {
     model: Entity<WorkspaceModel>,
     tree: FileTree,
-    active: Option<DocumentId>,
+    active: Option<WorkspacePath>,
     focus_handle: FocusHandle,
     /// The single field owned by whichever modal name dialog is active. Each
     /// prompt owns its own event subscription (#33/#34).
@@ -200,17 +200,13 @@ impl FilesPanel {
         }
     }
 
-    /// Highlights the file of `doc` and selects it for the rename action.
-    pub fn set_active(&mut self, doc: Option<DocumentId>, cx: &mut Context<Self>) {
-        if let Some(path) = doc
-            .and_then(|doc| self.model.read(cx).session().document_path(doc))
-            .cloned()
-        {
-            self.selected = Some(path);
-            self.selected_kind = Some(EntryKind::Markdown);
+    /// Highlights any active workspace file and selects it for rename.
+    pub fn set_active(&mut self, path: Option<WorkspacePath>, cx: &mut Context<Self>) {
+        if let Some(path) = path.as_ref() {
+            self.select_path(path);
         }
-        if self.active != doc {
-            self.active = doc;
+        if self.active != path {
+            self.active = path;
             cx.notify();
         }
     }
@@ -236,8 +232,8 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Handles a click on row `index`: directories toggle, Markdown and PDF
-    /// files are announced, other files do nothing.
+    /// Handles a click on row `index`: directories toggle and every regular
+    /// file is announced to the workbench's shared open router.
     pub fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.tree.rows().get(index) else {
             return;
@@ -251,8 +247,9 @@ impl FilesPanel {
                 self.tree.toggle(&path, self.model.read(cx).session());
                 cx.notify();
             }
-            EntryKind::Markdown | EntryKind::Pdf => cx.emit(FilesEvent::OpenFile(path)),
-            EntryKind::Other => {}
+            EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other => {
+                cx.emit(FilesEvent::OpenFile(path));
+            }
         }
     }
 

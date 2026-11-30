@@ -64,6 +64,7 @@ pub(crate) fn unavailable_message(reason: Unavailable) -> SharedString {
     i18n::tr(match reason {
         Unavailable::NoDocument => "export.unavailable_no_document",
         Unavailable::Pdf => "export.unavailable_pdf",
+        Unavailable::Resource => "export.unavailable_resource",
         Unavailable::Settings => "export.unavailable_settings",
     })
 }

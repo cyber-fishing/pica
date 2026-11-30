@@ -1,0 +1,888 @@
+//! Standalone read-only workspace resources: audio/video players and stable
+//! unsupported-binary/image pages. Media bytes never enter `DocumentSession`.
+//! The view reuses the embed `PlayerStore`, controls, painting and backend.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, Context, DispatchPhase, Element, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Render, Style, Styled, Window, accesskit::ActionData, div, px, relative,
+};
+use pica_media::{Command, MediaKind, PlayerSnapshot, key_command};
+use pica_workspace::{
+    BinaryReason, MediaProbeError, ResolvedMedia, ResourceClass, ResourceClassifier,
+    WorkspaceConfig, WorkspacePath,
+};
+
+use crate::components::{Button, ButtonKind};
+use crate::i18n;
+use crate::media::{
+    AccessibleControl, AccessibleNode, Controls, MediaKey, PlayerDrag, PlayerPaint, PlayerStore,
+    PlayerView, Slider, ViewState, accessibility_command, accessibility_slider, backend_of,
+    paint_player, register_resource_actions, write_player_accessibility,
+};
+use crate::theme::Theme;
+
+const BUSY_POLL: Duration = Duration::from_millis(33);
+const AUDIO_HEIGHT: f32 = 56.0;
+
+/// The surrounding workbench must route a resource again when its bytes have
+/// become a text document; only the shell can replace the tab with an editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceEvent {
+    /// The file now contains source text; replace this tab through the router.
+    Reopen,
+}
+
+#[derive(Clone, Debug)]
+enum UnsupportedKind {
+    Image,
+    Binary(BinaryReason),
+    Missing,
+    Unsafe,
+    NotAFile,
+    Io,
+    Changed,
+}
+
+enum Body {
+    Media {
+        kind: MediaKind,
+        resolved: Option<ResolvedMedia>,
+        opened: bool,
+    },
+    Unsupported(UnsupportedKind),
+}
+
+/// One pane-local view of a read-only resource. Views of the same `ResourceId`
+/// in different panes deliberately own different `PlayerStore`s.
+pub struct ResourceView {
+    root: PathBuf,
+    config: WorkspaceConfig,
+    path: WorkspacePath,
+    focus_handle: FocusHandle,
+    backend: Rc<dyn pica_media::MediaBackend>,
+    players: PlayerStore,
+    key: MediaKey,
+    body: Body,
+    visible: bool,
+    timer_running: bool,
+    generation: u64,
+    requested_position: Option<Duration>,
+    bounds: Rc<Cell<[f32; 4]>>,
+    drag: Option<PlayerDrag>,
+}
+
+impl ResourceView {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn media(
+        root: &Path,
+        config: WorkspaceConfig,
+        path: WorkspacePath,
+        probe: pica_media::MediaProbe,
+        real: PathBuf,
+        requested_position: Option<Duration>,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let key = MediaKey::new(root, root.join(path.as_str()));
+        let mut view = Self {
+            root: root.to_path_buf(),
+            config,
+            path,
+            focus_handle: cx.focus_handle(),
+            backend: backend_of(cx),
+            players: PlayerStore::new(backend_of(cx)),
+            key,
+            body: Body::Media {
+                kind: probe.kind,
+                resolved: Some(ResolvedMedia { real, probe }),
+                opened: false,
+            },
+            visible,
+            timer_running: false,
+            generation: 0,
+            requested_position,
+            bounds: Rc::new(Cell::new([0.0; 4])),
+            drag: None,
+        };
+        if visible {
+            view.open_player(cx);
+        }
+        view
+    }
+
+    pub(crate) fn image(
+        root: &Path,
+        config: WorkspaceConfig,
+        path: WorkspacePath,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::unsupported(root, config, path, UnsupportedKind::Image, cx)
+    }
+
+    pub(crate) fn binary(
+        root: &Path,
+        config: WorkspaceConfig,
+        path: WorkspacePath,
+        reason: BinaryReason,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::unsupported(root, config, path, UnsupportedKind::Binary(reason), cx)
+    }
+
+    fn unsupported(
+        root: &Path,
+        config: WorkspaceConfig,
+        path: WorkspacePath,
+        kind: UnsupportedKind,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let key = MediaKey::new(root, root.join(path.as_str()));
+        let backend = backend_of(cx);
+        Self {
+            root: root.to_path_buf(),
+            config,
+            path,
+            focus_handle: cx.focus_handle(),
+            players: PlayerStore::new(backend.clone()),
+            key,
+            backend,
+            body: Body::Unsupported(kind),
+            visible: true,
+            timer_running: false,
+            generation: 0,
+            requested_position: None,
+            bounds: Rc::new(Cell::new([0.0; 4])),
+            drag: None,
+        }
+    }
+
+    /// The workspace-relative file shown by this view.
+    #[must_use]
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    /// The focus target used by pane activation and keyboard playback.
+    #[must_use]
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    #[must_use]
+    pub(crate) fn media_kind(&self) -> Option<MediaKind> {
+        match self.body {
+            Body::Media { kind, .. } => Some(kind),
+            Body::Unsupported(_) => None,
+        }
+    }
+
+    pub(crate) fn resource_kind(&self) -> Option<MediaKind> {
+        match self.body {
+            Body::Media { kind, .. } => Some(kind),
+            Body::Unsupported(UnsupportedKind::Image) => Some(MediaKind::Image),
+            Body::Unsupported(_) => None,
+        }
+    }
+
+    /// Current playback position for split, navigation and session snapshots.
+    #[must_use]
+    pub fn position(&self) -> Option<Duration> {
+        match self.players.view(&self.key)?.state {
+            ViewState::Ready(snapshot) => Some(snapshot.position),
+            ViewState::Loading | ViewState::Failed(_) => None,
+        }
+    }
+
+    /// Hidden standalone media pauses and eventually stops its busy timer.
+    /// Returning to the tab opens a lazy player if needed but never auto-plays.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
+            if matches!(self.body, Body::Media { opened: false, .. }) {
+                self.open_player(cx);
+            }
+            self.ensure_timer(cx);
+        } else {
+            if self.position().is_some()
+                && matches!(self.player_view().map(|view| view.state), Some(ViewState::Ready(ref snapshot)) if snapshot.state == pica_media::PlaybackState::Playing)
+            {
+                self.players.command(&self.key, Command::TogglePlay);
+            }
+            self.drag = None;
+            self.players.cancel_scrub();
+        }
+        cx.notify();
+    }
+
+    /// Reprobes after a watcher or window-activation change. Old player frames
+    /// and failures are dropped before the new generation can publish.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_once(false, cx);
+    }
+
+    fn refresh_once(&mut self, retried: bool, cx: &mut Context<Self>) {
+        self.requested_position = self.position().or(self.requested_position);
+        // Stop using the old URL before classification. No old frame, duration
+        // or error is allowed to survive into the next resource generation.
+        self.release_player();
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let classifier = ResourceClassifier::new(self.root.clone(), self.config);
+        let path = self.path.clone();
+        cx.spawn(async move |this, cx| {
+            let work_path = path.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { classifier.classify(&work_path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.reclassified(outcome, retried, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn renamed(&mut self, path: WorkspacePath, cx: &mut Context<Self>) {
+        self.requested_position = self.position().or(self.requested_position);
+        self.path = path;
+        self.key = MediaKey::new(&self.root, self.root.join(self.path.as_str()));
+        self.release_player();
+        self.refresh(cx);
+    }
+
+    fn reclassified(
+        &mut self,
+        outcome: Result<pica_workspace::ClassifiedResource, MediaProbeError>,
+        retried: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(classified) = &outcome
+            && (classified.path != self.path || !classified.is_current())
+        {
+            if retried {
+                self.body = Body::Unsupported(UnsupportedKind::Changed);
+                self.requested_position = None;
+                cx.notify();
+            } else {
+                self.refresh_once(true, cx);
+            }
+            return;
+        }
+        let keeps_position = matches!(
+            &outcome,
+            Ok(classified)
+                if matches!(&classified.class, ResourceClass::Audio(_) | ResourceClass::Video(_))
+        );
+        if !keeps_position {
+            self.requested_position = None;
+        }
+        match outcome {
+            Ok(classified) => match classified.class {
+                ResourceClass::Audio(probe) | ResourceClass::Video(probe) => {
+                    self.body = Body::Media {
+                        kind: probe.kind,
+                        resolved: Some(ResolvedMedia {
+                            real: classified.real,
+                            probe,
+                        }),
+                        opened: false,
+                    };
+                    if self.visible {
+                        self.open_player(cx);
+                    }
+                }
+                ResourceClass::Image(_) => {
+                    self.body = Body::Unsupported(UnsupportedKind::Image);
+                }
+                ResourceClass::Binary(reason) => {
+                    self.body = Body::Unsupported(UnsupportedKind::Binary(reason));
+                }
+                ResourceClass::Text(_) => {
+                    cx.emit(ResourceEvent::Reopen);
+                    return;
+                }
+            },
+            Err(MediaProbeError::Missing) => {
+                self.body = Body::Unsupported(UnsupportedKind::Missing);
+            }
+            Err(MediaProbeError::Unsafe) => {
+                self.body = Body::Unsupported(UnsupportedKind::Unsafe);
+            }
+            Err(MediaProbeError::NotAFile) => {
+                self.body = Body::Unsupported(UnsupportedKind::NotAFile);
+            }
+            Err(MediaProbeError::Io(_)) => {
+                self.body = Body::Unsupported(UnsupportedKind::Io);
+            }
+            Err(MediaProbeError::Unrecognised) => {
+                self.body = Body::Unsupported(UnsupportedKind::Io);
+            }
+        }
+        cx.notify();
+    }
+
+    fn release_player(&mut self) {
+        self.players = PlayerStore::new(self.backend.clone());
+        if let Body::Media { opened, .. } = &mut self.body {
+            *opened = false;
+        }
+    }
+
+    fn open_player(&mut self, cx: &mut Context<Self>) {
+        let Body::Media {
+            kind,
+            resolved,
+            opened,
+        } = &mut self.body
+        else {
+            return;
+        };
+        let Some(resolved) = resolved.clone() else {
+            return;
+        };
+        self.players = PlayerStore::new(self.backend.clone());
+        self.players.lookup(&self.key, *kind);
+        self.players.finish(&self.key, Ok(resolved));
+        self.players.take_requests();
+        *opened = true;
+        self.ensure_timer(cx);
+        cx.notify();
+    }
+
+    fn player_view(&self) -> Option<PlayerView> {
+        match self.body {
+            Body::Media { .. } => self.players.view(&self.key),
+            Body::Unsupported(_) => None,
+        }
+    }
+
+    fn ensure_timer(&mut self, cx: &mut Context<Self>) {
+        if self.timer_running || !self.visible {
+            return;
+        }
+        self.timer_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BUSY_POLL).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let keep = this.visible && this.poll(cx);
+                        if !keep {
+                            this.timer_running = false;
+                        }
+                        keep
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let poll = self.players.poll();
+        let restore = match self.player_view() {
+            Some(PlayerView {
+                state: ViewState::Ready(snapshot),
+                ..
+            }) => self
+                .requested_position
+                .zip(snapshot.duration.filter(|duration| !duration.is_zero())),
+            _ => None,
+        };
+        if let Some((position, duration)) = restore {
+            self.requested_position = None;
+            let fraction = (position.as_secs_f64() / duration.as_secs_f64()).clamp(0.0, 1.0);
+            self.players
+                .set_slider_value(&self.key, Slider::Progress, fraction);
+        } else if self.requested_position.is_some()
+            && matches!(
+                self.player_view().map(|view| view.state),
+                Some(ViewState::Failed(_))
+            )
+        {
+            self.requested_position = None;
+        }
+        if poll.repaint || !poll.relayout.is_empty() {
+            cx.notify();
+        }
+        poll.busy || self.requested_position.is_some()
+    }
+
+    fn command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if self.players.command(&self.key, command) {
+            self.ensure_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Navigation to an already open resource never inherits live playback.
+    /// A requested position is applied only once a real duration is available.
+    pub(crate) fn navigate_to(&mut self, position: Option<Duration>, cx: &mut Context<Self>) {
+        if matches!(
+            self.player_view().map(|view| view.state),
+            Some(ViewState::Ready(ref snapshot))
+                if snapshot.state == pica_media::PlaybackState::Playing
+        ) {
+            self.players.command(&self.key, Command::TogglePlay);
+        }
+        if let Some(position) = position {
+            self.requested_position = Some(position);
+            if matches!(self.body, Body::Media { opened: false, .. }) && self.visible {
+                self.open_player(cx);
+            }
+            self.ensure_timer(cx);
+        }
+        cx.notify();
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.requested_position = None;
+        self.release_player();
+        if self.visible {
+            self.open_player(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.drag.take().is_some() {
+            self.players.cancel_scrub();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "r"
+            && matches!(
+                self.player_view().map(|view| view.state),
+                Some(ViewState::Failed(_))
+            )
+        {
+            self.retry(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        let other = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
+        if let Some(command) = key_command(&event.keystroke.key, modifiers.shift, other) {
+            self.command(command, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// Routes an assistive-technology action through the same commands and
+    /// exact slider setters as keyboard and pointer input.
+    pub(crate) fn player_accessibility_action(
+        &mut self,
+        control: AccessibleControl,
+        action: gpui::AccessibleAction,
+        data: Option<&ActionData>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if let Some(command) = accessibility_command(control, action) {
+            self.players.command(&self.key, command)
+        } else if action == gpui::AccessibleAction::SetValue {
+            match (accessibility_slider(control), data) {
+                (Some(slider), Some(ActionData::NumericValue(value))) => {
+                    self.players.set_slider_value(&self.key, slider, *value)
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.ensure_timer(cx);
+        }
+        cx.notify();
+    }
+
+    fn rect(bounds: [f32; 4], kind: MediaKind) -> crate::canvas::Rect {
+        let [_, _, width, height] = bounds;
+        match kind {
+            MediaKind::Audio => crate::canvas::Rect {
+                x: 0.0,
+                y: ((height - AUDIO_HEIGHT) / 2.0).max(0.0),
+                w: width,
+                h: AUDIO_HEIGHT.min(height),
+            },
+            _ => crate::canvas::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            },
+        }
+    }
+
+    fn local_point(&self, position: gpui::Point<Pixels>, rect: crate::canvas::Rect) -> (f32, f32) {
+        let [left, top, _, _] = self.bounds.get();
+        (
+            f32::from(position.x) - left - rect.x,
+            f32::from(position.y) - top - rect.y,
+        )
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        window.focus(&self.focus_handle.clone(), cx);
+        let Some(kind) = self.media_kind() else {
+            return;
+        };
+        let rect = Self::rect(self.bounds.get(), kind);
+        let (x, y) = self.local_point(event.position, rect);
+        match Controls::new(kind, rect.w, rect.h).hit(x, y) {
+            Some(crate::media::Hit::Play) => self.command(Command::TogglePlay, cx),
+            Some(crate::media::Hit::Mute) => self.command(Command::ToggleMute, cx),
+            Some(crate::media::Hit::Progress(fraction)) => {
+                self.players
+                    .begin_scrub(&self.key, Slider::Progress, fraction, Instant::now());
+                self.drag = Some(PlayerDrag {
+                    key: self.key.clone(),
+                    slider: Slider::Progress,
+                });
+                self.ensure_timer(cx);
+            }
+            Some(crate::media::Hit::Volume(fraction)) => {
+                self.players
+                    .begin_scrub(&self.key, Slider::Volume, fraction, Instant::now());
+                self.drag = Some(PlayerDrag {
+                    key: self.key.clone(),
+                    slider: Slider::Volume,
+                });
+                self.ensure_timer(cx);
+            }
+            Some(crate::media::Hit::Surface) if kind == MediaKind::Video => {
+                self.command(Command::TogglePlay, cx)
+            }
+            _ => {}
+        }
+        cx.stop_propagation();
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        if !event.dragging() {
+            self.mouse_up(cx);
+            return;
+        }
+        let Some(kind) = self.media_kind() else {
+            return;
+        };
+        let rect = Self::rect(self.bounds.get(), kind);
+        let (x, _) = self.local_point(event.position, rect);
+        let controls = Controls::new(kind, rect.w, rect.h);
+        let fraction = match drag.slider {
+            Slider::Progress => Some(controls.progress_fraction(x)),
+            Slider::Volume => controls.volume_fraction(x),
+        };
+        if let Some(fraction) = fraction {
+            self.players.scrub_move(&self.key, fraction, Instant::now());
+            self.ensure_timer(cx);
+            cx.notify();
+        }
+    }
+
+    fn mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.players.end_scrub(Instant::now());
+            self.ensure_timer(cx);
+            cx.notify();
+        }
+    }
+
+    /// Test seam: one backend command through the standalone controller.
+    #[doc(hidden)]
+    pub fn command_for_test(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.command(command, cx);
+    }
+
+    /// Test seam: the latest backend snapshot.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn snapshot_for_test(&self) -> Option<PlayerSnapshot> {
+        match self.player_view()?.state {
+            ViewState::Ready(snapshot) => Some(snapshot),
+            ViewState::Loading | ViewState::Failed(_) => None,
+        }
+    }
+
+    /// Test seam: stable media failure or unsupported-resource locale key.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn status_for_test(&self) -> Option<String> {
+        match &self.body {
+            Body::Unsupported(kind) => Some(unsupported_key(kind).to_owned()),
+            Body::Media { .. } => match self.player_view()?.state {
+                ViewState::Failed(placeholder) => Some(placeholder.key().to_owned()),
+                ViewState::Loading => Some("media.loading".to_owned()),
+                ViewState::Ready(_) => None,
+            },
+        }
+    }
+
+    /// Test seam: whether this pane's backend player is alive.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_open_player_for_test(&self) -> bool {
+        self.players.open_count() != 0
+    }
+
+    /// Test seam: deliver the fake backend's current snapshot and any pending
+    /// restored position without waiting for wall-clock timers.
+    #[doc(hidden)]
+    pub fn poll_for_test(&mut self, cx: &mut Context<Self>) {
+        self.poll(cx);
+    }
+}
+
+impl Focusable for ResourceView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventEmitter<ResourceEvent> for ResourceView {}
+
+impl Render for ResourceView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        let unsupported = match &self.body {
+            Body::Unsupported(kind) => Some(unsupported_key(kind)),
+            Body::Media { .. } => None,
+        };
+        if let Some(key) = unsupported {
+            return div()
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(shell.space_md))
+                .bg(theme.editor_background)
+                .text_color(theme.text_muted)
+                .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
+                .child(div().child(self.path.file_name().to_owned()))
+                .child(div().child(i18n::tr(key)));
+        }
+
+        if let Some(PlayerView {
+            state: ViewState::Failed(placeholder),
+            ..
+        }) = self.player_view()
+        {
+            return div()
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(shell.space_md))
+                .bg(theme.editor_background)
+                .text_color(theme.text_muted)
+                .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
+                .child(div().child(self.path.file_name().to_owned()))
+                .child(div().child(i18n::tr(placeholder.key())))
+                .child(
+                    Button::new("resource-retry")
+                        .label(i18n::tr("media.retry"))
+                        .kind(ButtonKind::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                );
+        }
+
+        div()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(theme.editor_background)
+            .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| this.mouse_down(event, window, cx)),
+            )
+            .child(ResourceCanvasElement::new(cx.entity()))
+    }
+}
+
+/// The standalone player's direct-painted element. Synthetic controls and
+/// window-level drag release mirror the editor canvas without sharing its CST
+/// or layout state.
+struct ResourceCanvasElement {
+    view: Entity<ResourceView>,
+    scale_factor: f32,
+    accessibility_nodes: Vec<AccessibleNode>,
+}
+
+struct PreparedResource {
+    player: PlayerPaint,
+    bounds: Bounds<Pixels>,
+}
+
+impl ResourceCanvasElement {
+    fn new(view: Entity<ResourceView>) -> Self {
+        Self {
+            view,
+            scale_factor: 1.0,
+            accessibility_nodes: Vec::new(),
+        }
+    }
+}
+
+impl Element for ResourceCanvasElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PreparedResource;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(("resource-canvas", self.view.entity_id()).into())
+    }
+
+    fn a11y_role(&self) -> Option<gpui::Role> {
+        Some(gpui::Role::Group)
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.scale_factor = window.scale_factor();
+        self.view.update(cx, |view, _| {
+            view.bounds.set(bounds_array(bounds));
+            view.players.begin_frame();
+            let kind = view.media_kind().unwrap_or(MediaKind::Audio);
+            let state = view.player_view().unwrap_or(PlayerView {
+                kind,
+                state: ViewState::Loading,
+            });
+            PreparedResource {
+                player: PlayerPaint {
+                    rect: ResourceView::rect(bounds_array(bounds), kind),
+                    key: view.key.clone(),
+                    hot: view.drag.as_ref().map(|drag| drag.slider),
+                    focused: view.focus_handle.is_focused(window),
+                    view: state,
+                },
+                bounds,
+            }
+        })
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        player: &mut Self::PrepaintState,
+        builder: &mut gpui::A11ySubtreeBuilder,
+    ) {
+        self.accessibility_nodes = write_player_accessibility(
+            std::slice::from_ref(&player.player),
+            player.bounds.origin,
+            self.scale_factor,
+            builder,
+        );
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        player: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        register_resource_actions(
+            &self.view,
+            std::mem::take(&mut self.accessibility_nodes),
+            window,
+        );
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |view, cx| view.mouse_move(event, cx));
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                view.update(cx, |view, cx| view.mouse_up(cx));
+            }
+        });
+        let frame = self.view.read(cx).players.frame(&player.player.key);
+        let theme = Theme::current(cx);
+        paint_player(
+            &player.player,
+            frame.as_ref(),
+            bounds.origin,
+            &theme,
+            window,
+            cx,
+        );
+    }
+}
+
+fn bounds_array(bounds: Bounds<Pixels>) -> [f32; 4] {
+    [
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    ]
+}
+
+fn unsupported_key(kind: &UnsupportedKind) -> &'static str {
+    match kind {
+        UnsupportedKind::Image => "resource.image_unsupported",
+        UnsupportedKind::Binary(BinaryReason::InvalidUtf8) => "resource.binary_utf8",
+        UnsupportedKind::Binary(BinaryReason::Nul) => "resource.binary_nul",
+        UnsupportedKind::Binary(BinaryReason::TooLarge) => "resource.binary_large",
+        UnsupportedKind::Missing => "media.missing",
+        UnsupportedKind::Unsafe => "media.unsafe",
+        UnsupportedKind::NotAFile => "resource.not_file",
+        UnsupportedKind::Io => "resource.io_error",
+        UnsupportedKind::Changed => "resource.changed_while_opening",
+    }
+}

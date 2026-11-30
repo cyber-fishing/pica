@@ -33,6 +33,7 @@ pub mod model;
 pub mod pdf;
 pub mod quick_open;
 pub mod render_queue;
+pub mod resource;
 mod reveal;
 pub mod settings;
 pub mod shell;
@@ -50,6 +51,7 @@ pub use findbar::{FindBar, FindBarEvent};
 pub use git::{GitAction, GitEvent, GitPanel};
 pub use model::{ModelEvent, ReviewError, ReviewSession, WorkspaceModel};
 pub use pdf::{PdfEvent, PdfView};
+pub use resource::{ResourceEvent, ResourceView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{
     DocumentSaveState, LaunchTarget, LineColumn, NoticeDraft, NoticeEntry, NoticeKind,

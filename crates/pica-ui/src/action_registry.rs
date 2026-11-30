@@ -154,8 +154,19 @@ pub enum ActionTarget {
     /// A Markdown path chosen in the file tree. The ordinary workspace open
     /// path resolves it to [`ActionTarget::OpenMarkdown`] before dispatch.
     WorkspaceMarkdown(WorkspacePath),
+    /// An editable non-Markdown UTF-8 document shown with RawSource. It shares
+    /// the document identity and save pipeline but is not a Markdown command
+    /// target.
+    SourceText {
+        /// Shared workspace document identity.
+        document: DocumentId,
+        /// Current document revision.
+        revision: Revision,
+    },
     /// A PDF tab.
     Pdf,
+    /// A standalone read-only media, image or binary resource.
+    Resource(WorkspacePath),
     /// The settings tab.
     Settings,
     /// No open workspace document.
@@ -167,7 +178,9 @@ impl ActionTarget {
     #[must_use]
     pub fn document(&self) -> Option<DocumentId> {
         match self {
-            Self::OpenMarkdown { document, .. } => Some(*document),
+            Self::OpenMarkdown { document, .. } | Self::SourceText { document, .. } => {
+                Some(*document)
+            }
             _ => None,
         }
     }
@@ -176,7 +189,9 @@ impl ActionTarget {
     #[must_use]
     pub fn revision(&self) -> Option<Revision> {
         match self {
-            Self::OpenMarkdown { revision, .. } => Some(*revision),
+            Self::OpenMarkdown { revision, .. } | Self::SourceText { revision, .. } => {
+                Some(*revision)
+            }
             _ => None,
         }
     }
@@ -193,7 +208,14 @@ impl ActionTarget {
                     document: right, ..
                 },
             ) => left == right,
+            (
+                Self::SourceText { document: left, .. },
+                Self::SourceText {
+                    document: right, ..
+                },
+            ) => left == right,
             (Self::WorkspaceMarkdown(left), Self::WorkspaceMarkdown(right)) => left == right,
+            (Self::Resource(left), Self::Resource(right)) => left == right,
             (Self::Pdf, Self::Pdf)
             | (Self::Settings, Self::Settings)
             | (Self::NoDocument, Self::NoDocument) => true,
@@ -209,6 +231,7 @@ impl ActionTarget {
         match self {
             Self::OpenMarkdown { .. } | Self::WorkspaceMarkdown(_) => None,
             Self::Pdf => Some(Unavailable::Pdf),
+            Self::SourceText { .. } | Self::Resource(_) => Some(Unavailable::Resource),
             Self::Settings => Some(Unavailable::Settings),
             Self::NoDocument => Some(Unavailable::NoDocument),
         }

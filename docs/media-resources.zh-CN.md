@@ -1,8 +1,20 @@
 # Pica 独立媒体资源打开与播放技术设计
 
-> 文档性质：专门技术设计提案，**Proposed / 待验证**。
+> 文档性质：独立资源打开的架构契约与验收记录。
 > 关联基础：[音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md)、[PDF 只读资源](adr/0003-pdf-notes.zh-CN.md)。
-> 本文定义直接打开音频、视频及安全回退的目标架构。合入本文不代表功能已经实装，也不改变既有 Markdown embed、导出和平台支持矩阵。
+> 本文定义直接打开普通文本、音频、视频及安全回退的目标架构。路由和 FakeBackend 宿主状态机已在 `feat/media-resource-opening` 工作分支实现；真实后端、性能、体积和 macOS 系统集成验收仍以本文记录为准，不能由 Linux 测试推断通过。
+
+## 当前实现与验收边界（2026-11-30）
+
+- 非 Markdown、合法 UTF-8 文本复用同一 `DocumentSession` / `Rope` / 原子保存管线，强制 `RawSource`；主要 Markdown 结构命令、格式化、媒体插入、列表 Enter/Tab 与拖入转 Markdown 均受文档种类保护。普通文本支持 Find、Save 和 Save As。
+- 文件树、Quick Open、普通 Markdown 链接、IPC/Finder、拖放、split、Back/Forward、Reopen Closed 和 session restore 共用资源路由器。session schema 已升至 v2，并保留 v1 文本/PDF 迁移。
+- 音频/视频使用 pane-local `ResourceView`，复用既有 `PlayerStore`、播放命令、绘制、scrub 和 synthetic accessibility。图片、非法 UTF-8、NUL、超大文本和其他二进制使用只读不支持页；媒体后端失败绝不回退源码。
+- 分类前的 canonical sandbox、listed、regular-file 检查，64 KiB 普通头 / 4 MiB `moov` / 64 MiB 文本上限，发布前 fingerprint 复核、最多一次重试、64 个 pending 请求和 30 秒 deadline 均已实现。timeout 只阻止结果发布，不取消已经开始的底层文件系统 I/O。
+- 外部媒体/图片/二进制变文本，以及干净普通文本变媒体/二进制，都经重新分类处理；后者在所有 pane 一起替换，分类期间出现 dirty 或保存中状态时保留文本和冲突保护。只有长度与 mtime 都不变的覆盖仍是 fingerprint 已知限制。
+- `resource_shell` 集成测试覆盖 RawSource、Save/Save As/Find、无媒体 DocumentSession、默认暂停、隐藏暂停、独立 split、位置历史、最近关闭、session v2、显式 Retry、重复 pending、队列上限、确定性 timeout 清理、rename/delete/recreate、连续 refresh、旧 workspace/pane 隔离和双向外部类型变化。FakeBackend 不证明真实 decode。
+- **结构偏差**：当前独立视图直接持有一个只装单资源的 `PlayerStore`，复用播放内核，但尚未完成 §10 所描述的正式 `PlayerController` 类型提取。不得把这一复用描述成 P0 命名与边界已全部完成。
+- macOS `Info.plist` 已加入 `public.plain-text` / `public.utf8-plain-text`（Editor）和 `public.audio` / `public.movie`（Viewer），全部 `Alternate`。源 plist 的跨平台测试通过；实际 app/DMG 的 `plutil`、LaunchServices、TCC、AVFoundation 和原生读屏仍须在 macOS 验收。
+- Linux/Windows 仍只有 `NullBackend`；独立图片查看器、远程媒体、字幕/音轨/倍速、性能目标和 release 体积 A/B 测量不在已完成范围内。
 
 ---
 
@@ -526,27 +538,26 @@ WorkspacePath
 
 ## 18. 建议实施阶段
 
-### P0：共享控制层提取
+### P0：共享控制层提取（部分完成）
 
-- 从 embed PlayerStore 提取单文件 `PlayerController`。
-- 复用 probe、fingerprint、backend、命令、poll 和 release。
-- 保持现有 Markdown embed 的全部行为与测试不变。
-- 此阶段不增加新依赖，不改变文件打开路由。
+- 独立媒体已复用 embed 的 `PlayerStore`、probe、fingerprint、backend、命令、poll 和 release；现有 embed 测试必须全部保持通过。
+- **尚未完成**：把单文件职责正式提取为独立 `PlayerController` 类型。当前是一个 `ResourceView` 持有一个单资源 `PlayerStore`，不是声称该抽象已经完成。
+- 此阶段没有新增媒体运行时依赖。
 
-### P1：Resource Router 与 FakeBackend 垂直切片
+### P1：Resource Router 与 FakeBackend 垂直切片（工作分支已实现）
 
 - 建立统一 OpenRequest、后台分类和稳定 ResourceId。
 - 实现独立音频/视频 `MediaView` 和 Binary 不支持页。
 - 先接通文件树、Quick Open、普通链接和目标 pane。
 - 使用 FakeBackend 验证播放、进度、音量、错误、关闭和分屏，不伪造真实解码通过。
 
-### P2：所有入口与生命周期
+### P2：所有入口与生命周期（工作分支已实现，原生无障碍待验收）
 
 - 接通 IPC、拖放、split、导航、最近关闭和 session restore。
 - 完成 rename、外部变化、missing、unsafe 和 stale generation 防护。
 - 接入 ActionRegistry 目标、状态栏、窗口标题、i18n 和无障碍。
 
-### P3：真实后端与性能/体积验收
+### P3：真实后端与性能/体积验收（未完成）
 
 - macOS 通过既有显式环境变量门控的 AVFoundation harness 验证独立 MediaView。
 - 复用真实媒体支持矩阵，不把容器探测成功写成播放成功。

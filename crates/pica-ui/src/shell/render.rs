@@ -165,6 +165,22 @@ impl WorkbenchView {
             )
             .to_string();
         }
+        if open.active_document().is_none()
+            && open.active_pdf().is_none()
+            && let Some((_, resource)) = open.active_resource()
+        {
+            let name = resource.read(cx).path().file_name().to_owned();
+            return crate::i18n::text(
+                "window.title_file",
+                &[
+                    ("dirty".to_owned(), String::new()),
+                    ("name".to_owned(), name),
+                    ("folder".to_owned(), folder),
+                ],
+                "Pica",
+            )
+            .to_string();
+        }
         match open.active_document() {
             Some(doc) => {
                 let name = model
@@ -607,6 +623,10 @@ impl WorkbenchView {
             },
             Some(super::PaneTab::Pdf(id)) => match pane.pdfs.get(&id) {
                 Some(pdf) => div().size_full().child(pdf.clone()).into_any_element(),
+                None => empty_pane(theme),
+            },
+            Some(super::PaneTab::Resource(id)) => match pane.resources.get(&id) {
+                Some(resource) => div().size_full().child(resource.clone()).into_any_element(),
                 None => empty_pane(theme),
             },
             Some(super::PaneTab::Settings) => div()

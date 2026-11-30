@@ -69,6 +69,26 @@ impl WorkbenchView {
             Spot::Page(page) => self
                 .open_pdf_in_pane(pane, &place.path, Some(page), window, cx)
                 .map(|()| self.nav.history.update_current(place.clone())),
+            Spot::Resource { position } => self.open_resource_in_pane(
+                pane,
+                &place.path,
+                super::split::TabSlot::AfterActive,
+                true,
+                super::resources::OpenSource::ReopenClosed,
+                position,
+                window,
+                cx,
+            ),
+            Spot::Caret { offset, line } if !place.path.is_markdown() => self
+                .open_resource_offset_in_pane(
+                    pane,
+                    &place.path,
+                    offset,
+                    line,
+                    super::resources::OpenSource::ReopenClosed,
+                    window,
+                    cx,
+                ),
             Spot::Caret { offset, .. } => {
                 if let Some(open) = self.open.as_mut() {
                     open.active_pane = pane;

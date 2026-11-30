@@ -9,6 +9,7 @@ use gpui::{
 use pica_buffer::Revision;
 use pica_editor::ProjectionPolicy;
 use pica_markdown::DiagnosticSeverity;
+use pica_media::MediaKind;
 use pica_workspace::DocumentId;
 
 use super::notices::NoticeCollection;
@@ -19,6 +20,7 @@ use crate::components::{Button, Icon, icon_button, test_target, tooltip};
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::{PdfStatus, PdfView, ZoomLabel};
+use crate::resource::ResourceView;
 use crate::theme::Theme;
 
 /// A command sent from the status bar to the workbench.
@@ -52,6 +54,7 @@ pub struct StatusBar {
     model: Entity<WorkspaceModel>,
     target: Option<Entity<EditorView>>,
     pdf_target: Option<Entity<PdfView>>,
+    resource_target: Option<Entity<ResourceView>>,
     notices: NoticeCollection<DocumentId>,
     notice_center_open: bool,
     notice_focus: FocusHandle,
@@ -77,6 +80,7 @@ impl StatusBar {
             model,
             target: None,
             pdf_target: None,
+            resource_target: None,
             notices: NoticeCollection::default(),
             notice_center_open: false,
             notice_focus: cx.focus_handle(),
@@ -91,17 +95,19 @@ impl StatusBar {
     /// model changes or the workbench calls [`StatusBar::refresh`] for an
     /// editor event; it does not watch the editor's repaints (caret blink).
     pub fn set_target(&mut self, editor: Option<Entity<EditorView>>, cx: &mut Context<Self>) {
-        self.set_targets(editor, None, cx);
+        self.set_targets(editor, None, None, cx);
     }
 
     pub(super) fn set_targets(
         &mut self,
         editor: Option<Entity<EditorView>>,
         pdf: Option<Entity<PdfView>>,
+        resource: Option<Entity<ResourceView>>,
         cx: &mut Context<Self>,
     ) {
         self.target = editor;
         self.pdf_target = pdf;
+        self.resource_target = resource;
         self.diagnostics = None;
         cx.notify();
     }
@@ -236,6 +242,17 @@ impl StatusBar {
         window.focus(&self.notice_focus, cx);
     }
 
+    fn target_is_markdown(&self, cx: &gpui::App) -> bool {
+        let Some(editor) = self.target.as_ref() else {
+            return false;
+        };
+        let model = self.model.read(cx);
+        model
+            .session()
+            .document_path(editor.read(cx).document_id())
+            .is_some_and(|path| path.is_markdown())
+    }
+
     /// The caret's line and column in the followed editor.
     #[must_use]
     pub fn position(&self, cx: &gpui::App) -> Option<LineColumn> {
@@ -252,6 +269,9 @@ impl StatusBar {
     }
 
     fn diagnostic_counts(&mut self, cx: &mut Context<Self>) -> Option<DiagnosticCounts> {
+        if !self.target_is_markdown(cx) {
+            return None;
+        }
         let doc = self.target.as_ref()?.read(cx).document_id();
         let revision = self.model.read(cx).document(doc)?.revision();
         if let Some((id, seen, counts)) = self.diagnostics
@@ -279,6 +299,9 @@ impl StatusBar {
 
     /// Switches the followed editor between Live and Source.
     pub fn toggle_projection(&mut self, cx: &mut Context<Self>) {
+        if !self.target_is_markdown(cx) {
+            return;
+        }
         let Some(editor) = self.target.clone() else {
             return;
         };
@@ -472,7 +495,7 @@ impl Render for StatusBar {
         let shell = theme.shell;
         let diagnostics = self.diagnostic_counts(cx);
         let position = self.position(cx);
-        let (path, name, dirty, source, page) =
+        let (path, name, dirty, source, page, resource_kind) =
             if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
                 let path = model
@@ -490,6 +513,7 @@ impl Render for StatusBar {
                     dirty,
                     editor.projection(cx) == ProjectionPolicy::RawSource,
                     None,
+                    None,
                 )
             } else if let Some(pdf) = self.pdf_target.as_ref().map(|pdf| pdf.read(cx)) {
                 let path = pdf.path();
@@ -499,11 +523,22 @@ impl Render for StatusBar {
                     false,
                     false,
                     pdf.status(),
+                    None,
+                )
+            } else if let Some(resource) = self.resource_target.as_ref().map(|view| view.read(cx)) {
+                let path = resource.path();
+                (
+                    path.as_str().to_owned(),
+                    path.file_name().to_owned(),
+                    false,
+                    false,
+                    None,
+                    resource.resource_kind(),
                 )
             } else {
-                (String::new(), String::new(), false, false, None)
+                (String::new(), String::new(), false, false, None, None)
             };
-        let has_target = self.target.is_some();
+        let has_target = self.target.is_some() && self.target_is_markdown(cx);
         let mut bar = div()
             .flex()
             .flex_row()
@@ -621,6 +656,13 @@ impl Render for StatusBar {
             bar = bar
                 .child(zoom_button(status.zoom, &pdf))
                 .child(page_button(status, &pdf));
+        }
+        if let Some(kind) = resource_kind {
+            bar = bar.child(div().flex_none().child(crate::i18n::tr(match kind {
+                MediaKind::Audio => "resource.audio",
+                MediaKind::Video => "resource.video",
+                MediaKind::Image => "resource.image",
+            })));
         }
         if has_target {
             bar = bar.child(

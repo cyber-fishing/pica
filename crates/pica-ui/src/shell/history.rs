@@ -138,6 +138,11 @@ impl<T> ClosedStack<T> {
         self.items.iter_mut().for_each(edit);
     }
 
+    /// The number of restorable items.
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
     /// Whether anything is waiting to be reopened.
     pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()

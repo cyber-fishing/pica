@@ -14,7 +14,7 @@ impl EditorView {
     /// files inside the workspace are linked relative to this document, and
     /// anything else is reported and skipped.
     pub(crate) fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.marked_range(cx).is_some() {
+        if !self.is_markdown(cx) || self.marked_range(cx).is_some() {
             return;
         }
         let (media, others): (Vec<_>, Vec<_>) = paths

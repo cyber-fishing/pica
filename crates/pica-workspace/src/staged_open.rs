@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pica_editor::DocumentSession;
 use pica_markdown::DialectFlags;
 
-use crate::disk::{Fingerprint, read_regular};
+use crate::disk::{Fingerprint, file_unchanged, read_regular};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::registry::{DocumentId, OpenDocument};
@@ -30,10 +30,10 @@ pub enum OpenStart {
 /// A validated request to load one file, detached from the session.
 #[derive(Debug)]
 pub struct StagedOpen {
-    path: WorkspacePath,
-    canonical: PathBuf,
-    dialect: DialectFlags,
-    len: u64,
+    pub(crate) path: WorkspacePath,
+    pub(crate) canonical: PathBuf,
+    pub(crate) dialect: DialectFlags,
+    pub(crate) len: u64,
 }
 
 /// A fully read and parsed document waiting to be registered.
@@ -89,7 +89,11 @@ impl StagedOpen {
         read_regular(&self.canonical, &shown(&self.path))
     }
 
-    fn parse(self, bytes: &[u8], metadata: &Metadata) -> Result<LoadedDocument, WorkspaceError> {
+    pub(crate) fn parse(
+        self,
+        bytes: &[u8],
+        metadata: &Metadata,
+    ) -> Result<LoadedDocument, WorkspaceError> {
         let session = DocumentSession::from_bytes(bytes, self.dialect).map_err(|source| {
             WorkspaceError::Decode {
                 path: shown(&self.path),
@@ -146,6 +150,11 @@ impl WorkspaceSession {
         let (canonical, file_id) = self.identify(&staged.path)?;
         if let Some(open) = self.registry.lookup(&canonical, file_id) {
             return Ok(open);
+        }
+        if !file_unchanged(&fingerprint, &canonical, &shown(&staged.path))? {
+            return Err(WorkspaceError::DiskChanged {
+                path: shown(&staged.path),
+            });
         }
         Ok(self.registry.insert(OpenDocument {
             path: staged.path,

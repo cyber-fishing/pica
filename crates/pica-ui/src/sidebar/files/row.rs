@@ -112,9 +112,7 @@ impl Render for FilesPanel {
                                         })
                                         .collect();
                                     let model = this.model.read(cx);
-                                    let active_path = this
-                                        .active
-                                        .and_then(|doc| model.session().document_path(doc));
+                                    let active_path = this.active.as_ref();
                                     let rows: Vec<_> = shown
                                         .into_iter()
                                         .zip(reasons)

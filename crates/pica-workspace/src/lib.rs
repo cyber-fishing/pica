@@ -21,6 +21,7 @@ mod path;
 mod recovery;
 mod registry;
 mod rename;
+mod resource;
 mod resources;
 mod sandbox;
 mod save;
@@ -57,6 +58,9 @@ pub use recovery::{
     RecoveryWarning,
 };
 pub use rename::{ReferenceResult, ReferenceUpdate, RenameReferences, RenameReport};
+pub use resource::{
+    BinaryReason, ClassifiedResource, MAX_RESOURCE_TEXT_BYTES, ResourceClass, ResourceClassifier,
+};
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use save::{SaveOutcome, SavePlan, SaveReceipt};
 pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};

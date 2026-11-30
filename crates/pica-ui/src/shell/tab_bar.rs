@@ -136,6 +136,13 @@ impl WorkbenchView {
                             .unwrap_or_default(),
                         false,
                     ),
+                    PaneTab::Resource(id) => (
+                        pane.resources
+                            .get(&id)
+                            .map(|resource| resource.read(cx).path().file_name().to_owned())
+                            .unwrap_or_default(),
+                        false,
+                    ),
                     PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
                     PaneTab::Review => (crate::i18n::tr("panels.agent").to_string(), false),
                     PaneTab::Problems => (crate::i18n::tr("panels.problems").to_string(), false),
@@ -273,7 +280,9 @@ impl WorkbenchView {
                 .cursor(CursorStyle::PointingHand)
                 .aria_label(entry.name.clone())
                 .children(match tab {
-                    PaneTab::Pdf(_) => Some(Icon::File.element().size(shell.ui_font_size)),
+                    PaneTab::Pdf(_) | PaneTab::Resource(_) => {
+                        Some(Icon::File.element().size(shell.ui_font_size))
+                    }
                     PaneTab::Settings => Some(Icon::Settings.element().size(shell.ui_font_size)),
                     PaneTab::Review => Some(Icon::Bot.element().size(shell.ui_font_size)),
                     PaneTab::Problems => Some(Icon::Error.element().size(shell.ui_font_size)),
@@ -384,7 +393,7 @@ impl WorkbenchView {
                 let tab = *tab;
                 let icon = match tab {
                     PaneTab::Document(_) => Icon::FileText,
-                    PaneTab::Pdf(_) => Icon::File,
+                    PaneTab::Pdf(_) | PaneTab::Resource(_) => Icon::File,
                     PaneTab::Settings => Icon::Settings,
                     PaneTab::Review => Icon::Bot,
                     PaneTab::Problems => Icon::Error,
@@ -475,6 +484,7 @@ impl WorkbenchView {
                     );
                 }
             }
+            PaneTab::Resource(id) => self.activate_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
             tab @ (PaneTab::Review | PaneTab::Problems) => {
                 self.activate_workspace_page_in_pane(pane, tab, window, cx)

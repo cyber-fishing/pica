@@ -34,6 +34,12 @@ pub enum LinkAction {
         /// The requested one-based page, if the fragment contained `page=N`.
         page: Option<usize>,
     },
+    /// Open a non-Markdown, non-PDF workspace file through the resource
+    /// classifier. Its saved extension and any fragment are not media facts.
+    OpenResource {
+        /// The file, checked against the workspace sandbox and file tree.
+        path: WorkspacePath,
+    },
     /// Move to the heading with this (decoded) fragment in the current
     /// document.
     JumpToFragment(String),
@@ -74,9 +80,9 @@ pub fn pdf_uri_action(uri: &str) -> LinkAction {
 /// root when there is none).
 ///
 /// Only `http`, `https`, `mailto` and `tel` URLs leave the application. A
-/// relative path must name an existing, listed Markdown file inside the
+/// relative path must name an existing, listed regular file inside the
 /// workspace; `.` and `..` are folded lexically and the result goes through
-/// the workspace sandbox. Everything else is refused with a reason.
+/// the workspace sandbox. Non-document files are classified before opening.
 #[must_use]
 pub fn link_action(
     destination: &str,
@@ -122,9 +128,6 @@ pub fn link_action(
         Ok(path) => path,
         Err(error) => return LinkAction::Refuse(error.to_string()),
     };
-    if !path.is_markdown() && !path.is_pdf() {
-        return refuse("links.reason_markdown_only");
-    }
     let page = if path.is_pdf() {
         match pdf_page(fragment.as_deref()) {
             Ok(page) => page,
@@ -143,8 +146,10 @@ pub fn link_action(
     }
     if path.is_pdf() {
         LinkAction::OpenPdf { path, page }
-    } else {
+    } else if path.is_markdown() {
         LinkAction::OpenDocument { path, fragment }
+    } else {
+        LinkAction::OpenResource { path }
     }
 }
 
@@ -277,6 +282,21 @@ impl WorkbenchView {
             }
             LinkAction::OpenPdf { path, page } => {
                 if let Err(error) = self.open_pdf_link(&path, page, window, cx) {
+                    self.report(refusal(destination, &error.to_string()), cx);
+                }
+            }
+            LinkAction::OpenResource { path } => {
+                let pane = self.open.as_ref().map_or(0, |open| open.active_pane);
+                if let Err(error) = self.open_resource_in_pane(
+                    pane,
+                    &path,
+                    super::split::TabSlot::AfterActive,
+                    true,
+                    super::resources::OpenSource::MarkdownLink,
+                    None,
+                    window,
+                    cx,
+                ) {
                     self.report(refusal(destination, &error.to_string()), cx);
                 }
             }
@@ -502,6 +522,13 @@ mod tests {
         }
     }
 
+    fn resource_opens(destination: &str, current: &str) -> String {
+        match act(destination, current) {
+            LinkAction::OpenResource { path } => path.as_str().to_owned(),
+            other => panic!("expected a resource, got {other:?}"),
+        }
+    }
+
     fn refused(destination: &str, current: &str) {
         let action = act(destination, current);
         assert!(
@@ -608,17 +635,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_ignored_hidden_and_non_markdown_files_are_refused() {
+    fn missing_ignored_hidden_and_non_file_paths_are_refused() {
         refused("missing.md", "a.md");
         refused("notes/missing.md", "a.md");
         refused("ignored/x.md", "a.md");
         refused("secret.md", "a.md");
         refused(".hidden.md", "a.md");
         refused(".git/config", "a.md");
-        refused("image.png", "a.md");
         refused("notes", "a.md");
         refused("a.md?plain=1", "a.md");
         refused(".", "a.md");
+    }
+
+    #[test]
+    fn listed_non_document_files_use_the_resource_router() {
+        assert_eq!(resource_opens("image.png", "a.md"), "image.png");
+        assert_eq!(resource_opens("image.png#ignored", "a.md"), "image.png");
+        assert_eq!(resource_opens("../image.png", "notes/b.md"), "image.png");
+        refused("missing.mp4", "a.md");
     }
 
     #[test]

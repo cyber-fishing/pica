@@ -16,7 +16,8 @@ use std::time::Duration;
 use gpui::{Context, Window};
 use pica_buffer::BufferOffset;
 use pica_settings::{
-    PaneSession, SessionState, TabSession, TextPosition, ViewPosition as Saved, session_path,
+    PaneSession, ResourcePosition, SessionState, TabSession, TextPosition, ViewPosition as Saved,
+    session_path,
 };
 use pica_workspace::WorkspacePath;
 
@@ -36,7 +37,7 @@ pub(crate) struct SessionPersistence {
     dir: Option<PathBuf>,
     generation: u64,
     /// Set while a restore opens tabs: nothing is saved until it is done.
-    restoring: bool,
+    pub(super) restoring: bool,
     /// Hands out a ticket to every write, in the order they were requested.
     tickets: Arc<AtomicU64>,
     /// The ticket of the last write that ran; an older one is dropped, so a
@@ -46,6 +47,13 @@ pub(crate) struct SessionPersistence {
 
 /// A snapshot waiting to be written, on whichever thread runs it.
 type SessionWrite = Box<dyn FnOnce() + Send>;
+
+/// A saved active tab is either ready now or awaiting content classification.
+#[derive(Clone, Copy)]
+enum RestoredTab {
+    Ready(PaneTab),
+    Resource,
+}
 
 fn offset_to_saved(offset: BufferOffset) -> u64 {
     u64::try_from(offset.get()).unwrap_or(u64::MAX)
@@ -165,6 +173,16 @@ impl WorkbenchView {
                             view: Saved::Pdf(pdf.view_position()),
                         }
                     }),
+                    PaneTab::Resource(id) => pane.resources.get(&id).map(|resource| {
+                        let resource = resource.read(cx);
+                        let position_ms = resource.position().map(|position| {
+                            u64::try_from(position.as_millis()).unwrap_or(u64::MAX)
+                        });
+                        TabSession {
+                            path: resource.path().to_string(),
+                            view: Saved::Resource(ResourcePosition::new(position_ms)),
+                        }
+                    }),
                     // Window-level pages are intentionally not restored as
                     // documents; their live state is cheap to reopen on demand.
                     PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
@@ -208,7 +226,7 @@ impl WorkbenchView {
         self.session.restoring = true;
         let placed = self.restore_panes(&state, window, cx);
         self.finish_restore(&placed, state.active_pane, window, cx);
-        self.session.restoring = false;
+        self.session.restoring = self.has_pending_resource_restore();
     }
 
     /// Opens the saved panes and tabs, at most [`MAX_RESTORED_TABS`] in all,
@@ -218,14 +236,15 @@ impl WorkbenchView {
         state: &SessionState,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(u64, Option<PaneTab>)> {
+    ) -> Vec<(u64, Option<RestoredTab>)> {
         let saved: Vec<_> = state.panes.iter().take(MAX_PANES).collect();
+        let active_saved = state.active_pane.min(saved.len().saturating_sub(1));
         let shape: Vec<_> = saved
             .iter()
             .map(|pane| (pane.tabs.len(), pane.active))
             .collect();
         let kept = tabs_to_restore(&shape, MAX_RESTORED_TABS);
-        let mut placed: Vec<(u64, Option<PaneTab>)> = Vec::new();
+        let mut placed: Vec<(u64, Option<RestoredTab>)> = Vec::new();
         for (position, (pane, kept)) in saved.iter().zip(&kept).enumerate() {
             let index = if position == 0 {
                 0
@@ -243,8 +262,16 @@ impl WorkbenchView {
             };
             let mut active = None;
             for &tab_index in kept {
-                let restored = self.restore_tab(index, &pane.tabs[tab_index], window, cx);
-                if pane.active == Some(tab_index) {
+                let is_active = pane.active == Some(tab_index);
+                let restored = self.restore_tab(
+                    index,
+                    &pane.tabs[tab_index],
+                    is_active,
+                    is_active && position == active_saved,
+                    window,
+                    cx,
+                );
+                if is_active {
                     active = restored;
                 }
             }
@@ -261,13 +288,14 @@ impl WorkbenchView {
     /// saved tab and the saved pane active, and refreshes the panels once.
     fn finish_restore(
         &mut self,
-        placed: &[(u64, Option<PaneTab>)],
+        placed: &[(u64, Option<RestoredTab>)],
         active_pane: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         for (id, _) in placed {
             if let Some(index) = self.pane_index(*id)
+                && !self.has_pending_resource_open(*id)
                 && self
                     .open
                     .as_ref()
@@ -286,7 +314,7 @@ impl WorkbenchView {
             let Some(index) = open.pane_index(*id) else {
                 continue;
             };
-            if let Some(tab) = tab {
+            if let Some(RestoredTab::Ready(tab)) = tab {
                 open.panes[index].all_tabs.activate(*tab);
                 open.panes[index].sync_markdown_active();
             }
@@ -297,17 +325,32 @@ impl WorkbenchView {
         self.retarget(window, cx);
     }
 
-    /// Opens one saved tab at the end of pane `pane`, without activating it
-    /// in the workbench, and applies its saved position. `None` when the file
-    /// is gone or cannot be opened.
+    /// Opens one saved tab at the end of `pane`. Text and PDF positions apply
+    /// immediately; a resource is reclassified asynchronously and its saved
+    /// active/pane flags are carried by the request.
     fn restore_tab(
         &mut self,
         pane: usize,
         tab: &TabSession,
+        activate: bool,
+        activate_pane: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PaneTab> {
+    ) -> Option<RestoredTab> {
         let path = self.restorable_path(&tab.path, cx)?;
+        if let Saved::Resource(position) = tab.view {
+            self.restore_resource_in_pane(
+                pane,
+                &path,
+                activate,
+                activate_pane,
+                position.position_ms().map(Duration::from_millis),
+                window,
+                cx,
+            )
+            .ok()?;
+            return Some(RestoredTab::Resource);
+        }
         let opened = self.open_tab_quietly(pane, &path, window, cx).ok()?;
         let target = self.open.as_ref()?.panes.get(pane)?;
         match (opened, tab.view) {
@@ -323,7 +366,7 @@ impl WorkbenchView {
             }
             _ => {}
         }
-        Some(opened)
+        Some(RestoredTab::Ready(opened))
     }
 
     /// Adds `path` as the last tab of `pane` with its view attached, leaving

@@ -226,12 +226,23 @@ impl EditorView {
         let estimator = estimator_of(&theme);
         let attached = model
             .update(cx, |model, _| {
+                let markdown = model
+                    .session()
+                    .document_path(doc)
+                    .is_some_and(pica_workspace::WorkspacePath::is_markdown);
                 model.configure_document(doc, |document| {
                     document.set_height_estimator(estimator);
-                    match source {
+                    let attached = match source {
                         Some(source) => document.attach_pane_from(source),
                         None => Some(document.attach_pane()),
+                    };
+                    if !markdown
+                        && let Some(pane) = attached
+                        && let Some(state) = document.pane_mut(pane)
+                    {
+                        state.set_projection(ProjectionPolicy::RawSource);
                     }
+                    attached
                 })
             })
             .ok_or(EditorError::UnknownDocument(doc))?;
@@ -343,6 +354,16 @@ impl EditorView {
         self.doc
     }
 
+    /// Only Markdown documents expose structural Markdown commands and Live
+    /// projection. Other UTF-8 files use the same buffer as plain source.
+    pub(crate) fn is_markdown(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .session()
+            .document_path(self.doc)
+            .is_some_and(pica_workspace::WorkspacePath::is_markdown)
+    }
+
     /// The pane this view owns in the document's session.
     #[must_use]
     pub fn pane_id(&self) -> PaneId {
@@ -413,6 +434,9 @@ impl EditorView {
     /// Switches between Live WYSIWYG and raw source. Selections and the scroll
     /// anchor are addressed by buffer offset and stay put.
     pub fn set_projection(&mut self, policy: ProjectionPolicy, cx: &mut Context<Self>) {
+        if !self.is_markdown(cx) && policy != ProjectionPolicy::RawSource {
+            return;
+        }
         let (doc, pane) = (self.doc, self.pane);
         self.model.update(cx, |model, _| {
             model.update_pane(doc, pane, |state| state.set_projection(policy));

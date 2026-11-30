@@ -145,16 +145,27 @@ impl WorkbenchView {
             };
         };
         match tab {
-            Some(PaneTab::Document(document)) => open
-                .model
-                .read(cx)
-                .document(document)
-                .map(|session| ActionTarget::OpenMarkdown {
-                    document,
-                    revision: session.revision(),
-                })
-                .unwrap_or(ActionTarget::NoDocument),
+            Some(PaneTab::Document(document)) => {
+                let model = open.model.read(cx);
+                let Some(session) = model.document(document) else {
+                    return ActionTarget::NoDocument;
+                };
+                let revision = session.revision();
+                if model
+                    .session()
+                    .document_path(document)
+                    .is_some_and(|path| path.is_markdown())
+                {
+                    ActionTarget::OpenMarkdown { document, revision }
+                } else {
+                    ActionTarget::SourceText { document, revision }
+                }
+            }
             Some(PaneTab::Pdf(_)) => ActionTarget::Pdf,
+            Some(PaneTab::Resource(id)) => open
+                .resource_path(id, cx)
+                .map(ActionTarget::Resource)
+                .unwrap_or(ActionTarget::NoDocument),
             Some(PaneTab::Settings) => ActionTarget::Settings,
             Some(PaneTab::Review | PaneTab::Problems) | None => ActionTarget::NoDocument,
         }
@@ -213,10 +224,14 @@ impl WorkbenchView {
                 let Some(path) = path else {
                     return Err(Unavailable::NoDocument);
                 };
+                if !path.is_markdown() {
+                    return Err(Unavailable::Resource);
+                }
                 let source = model.read(cx).session().absolute(&path);
                 Ok(ExportTarget { model, doc, source })
             }
             Some(PaneTab::Pdf(_)) => Err(Unavailable::Pdf),
+            Some(PaneTab::Resource(_)) => Err(Unavailable::Resource),
             Some(PaneTab::Settings) => Err(Unavailable::Settings),
             Some(PaneTab::Review | PaneTab::Problems) | None => Err(Unavailable::NoDocument),
         }

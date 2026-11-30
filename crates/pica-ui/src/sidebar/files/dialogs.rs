@@ -16,11 +16,7 @@ impl FilesPanel {
     /// Starts renaming the selected row, or the active document when no row was
     /// selected explicitly. This is the F2 command target.
     pub fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.selected.clone().or_else(|| {
-            self.active
-                .and_then(|doc| self.model.read(cx).session().document_path(doc))
-                .cloned()
-        });
+        let selected = self.selected.clone().or_else(|| self.active.clone());
         if let Some(path) = selected {
             self.start_rename(path, window, cx);
         }

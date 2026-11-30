@@ -24,8 +24,8 @@ pub use model::{
     Settings, SettingsSectionModel, ThemeSetting, TypographySettings,
 };
 pub use session::{
-    PaneSession, PdfPosition, PdfZoom, SessionState, TabSession, TextPosition, ViewPosition,
-    session_path,
+    PaneSession, PdfPosition, PdfZoom, ResourcePosition, SessionState, TabSession, TextPosition,
+    ViewPosition, session_path,
 };
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
