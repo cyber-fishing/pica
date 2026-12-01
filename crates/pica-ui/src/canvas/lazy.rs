@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{BlockPresentation, DisplayMap, Leaf, LeafKind, present_block_selected};
+use pica_editor::{BlockPresentation, Leaf, LeafKind, ViewportProjection, present_block_selected};
 
 use std::sync::Arc;
 
@@ -47,7 +47,7 @@ pub struct LazySource<'a> {
     /// The document text.
     pub text: &'a Rope,
     /// The folds.
-    pub map: &'a DisplayMap,
+    pub map: &'a ViewportProjection,
     /// The top-level block's index.
     pub index: usize,
     /// Where the block starts.

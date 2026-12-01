@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Context, Pixels, Window};
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{DisplayMap, HeightState, ProjectionPolicy, ScrollAnchor, present_block};
+use pica_editor::{
+    FoldSource, HeightState, ProjectionPolicy, ScrollAnchor, ViewportProjection, present_block,
+};
 use pica_markdown::SyntaxTree;
 
 use super::{EditorView, LayoutSignature, estimator_of};
@@ -94,7 +96,7 @@ struct LayoutSource<'a> {
     build: BuildContext<'a>,
     text: &'a Rope,
     syntax: &'a SyntaxTree,
-    map: &'a DisplayMap,
+    map: &'a ViewportProjection,
     width_bits: u32,
     theme_epoch: u64,
     scale_bits: u32,
@@ -398,7 +400,7 @@ impl EditorView {
             return;
         }
         self.highlighting.advance_revision(revision);
-        let current_policy = self.map.as_ref().map(DisplayMap::policy);
+        let current_policy = self.map.as_ref().map(ViewportProjection::policy);
         if current_policy != Some(policy) {
             // The remembered heights belong to the layouts: they swap together.
             let inactive_lazy = self.inactive_lazy.take();
@@ -415,11 +417,14 @@ impl EditorView {
                 self.inactive_lazy = Some(previous_lazy);
             }
         }
-        let current = self.map.take().map(|map| super::DisplayMapSnapshot {
-            map,
-            revision: self.map_revision.take().unwrap_or(revision),
-            reveal: std::mem::take(&mut self.map_reveal),
-        });
+        let current = self
+            .map
+            .take()
+            .map(|map| super::ViewportProjectionSnapshot {
+                map,
+                revision: self.map_revision.take().unwrap_or(revision),
+                reveal: std::mem::take(&mut self.map_reveal),
+            });
         let mut inactive = self.inactive_map.take();
         let can_restore = inactive.as_ref().is_some_and(|snapshot| {
             snapshot.map.policy() == policy
@@ -430,7 +435,7 @@ impl EditorView {
             self.map = Some(snapshot.map);
             self.map_revision = Some(snapshot.revision);
             self.map_reveal = snapshot.reveal;
-            self.inactive_map = current;
+            self.inactive_map = current.filter(|snapshot| snapshot.revision == revision);
             return;
         }
         let previous = current
@@ -442,7 +447,7 @@ impl EditorView {
                     .filter(|snapshot| snapshot.map.policy() == policy)
             })
             .map(|snapshot| &snapshot.map);
-        let map = DisplayMap::build(
+        let map = ViewportProjection::new(
             document.text(),
             document.syntax(),
             policy,
@@ -452,7 +457,8 @@ impl EditorView {
         self.inactive_map = match current {
             Some(snapshot) if snapshot.map.policy() != policy => Some(snapshot),
             _ => inactive.filter(|snapshot| snapshot.map.policy() != policy),
-        };
+        }
+        .filter(|snapshot| snapshot.revision == revision);
         self.map_revision = Some(revision);
         self.map_reveal = reveal;
         self.map = Some(map);
@@ -811,7 +817,12 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
 
 /// A digest of everything about a block's folds that shapes its layout,
 /// independent of where the block sits.
-fn fold_state(map: &DisplayMap, range: &Range<BufferOffset>, last: bool, gap: (u8, u32)) -> u64 {
+fn fold_state(
+    map: &ViewportProjection,
+    range: &Range<BufferOffset>,
+    last: bool,
+    gap: (u8, u32),
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     map.policy().hash(&mut hasher);
     last.hash(&mut hasher);

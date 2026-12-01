@@ -194,7 +194,9 @@ impl ReferenceSnapshot {
         self.links.is_empty() && self.footnotes.is_empty()
     }
 
-    pub(crate) fn retained_bytes(&self) -> usize {
+    /// Heap bytes owned by this snapshot's reference keys and values.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
         self.links.capacity() * size_of::<(String, Option<LinkDefinition>)>()
             + self.footnotes.capacity() * size_of::<(String, Option<u32>)>()
             + self

@@ -14,6 +14,7 @@ use bitflags::bitflags;
 use pica_buffer::Bias;
 use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
+use crate::refs::BlockReferences;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 bitflags! {
@@ -102,14 +103,14 @@ impl From<Arc<GreenNode>> for GreenChild {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GreenChildSummary {
-    text_len: u32,
-    count: usize,
+    pub(crate) text_len: usize,
+    pub(crate) count: usize,
     first_line_ending: Option<u32>,
 }
 
 impl Summary for GreenChildSummary {
     fn add_summary(&mut self, other: &Self) {
-        let previous_len = self.text_len;
+        let previous_len = u32::try_from(self.text_len).unwrap_or(u32::MAX);
         if self.first_line_ending.is_none() {
             self.first_line_ending = other
                 .first_line_ending
@@ -125,7 +126,7 @@ impl Item for GreenChild {
 
     fn summary(&self) -> Self::Summary {
         GreenChildSummary {
-            text_len: self.text_len(),
+            text_len: self.text_len() as usize,
             count: 1,
             first_line_ending: match self {
                 GreenChild::Node(node) => node.first_line_ending(),
@@ -151,15 +152,53 @@ impl Dimension<GreenChildSummary> for GreenChildIndex {
     }
 }
 
+/// One entry in the document's persistent block index.
+#[derive(Clone, Debug)]
+pub(crate) struct BlockMeta {
+    pub(crate) child: GreenChild,
+    pub(crate) len: u32,
+    pub(crate) clean: bool,
+    pub(crate) refs: Option<Arc<BlockReferences>>,
+}
+
+impl Item for BlockMeta {
+    type Summary = GreenChildSummary;
+
+    fn summary(&self) -> Self::Summary {
+        GreenChildSummary {
+            text_len: self.len as usize,
+            ..self.child.summary()
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DocumentChildren {
-    tree: SumTree<GreenChild>,
+    tree: SumTree<BlockMeta>,
     flat: OnceLock<Arc<[GreenChild]>>,
+}
+
+#[derive(Clone)]
+enum Children {
+    Empty,
+    One(GreenChild),
+    Many(Arc<[GreenChild]>),
+    Document(Arc<DocumentChildren>),
+}
+
+impl Children {
+    fn local(&self) -> &[GreenChild] {
+        match self {
+            Self::Empty | Self::Document(_) => &[],
+            Self::One(child) => std::slice::from_ref(child),
+            Self::Many(children) => children,
+        }
+    }
 }
 
 enum ChildrenIter<'a> {
     Slice(std::slice::Iter<'a, GreenChild>),
-    Document(pica_buffer::sum_tree::Iter<'a, GreenChild>),
+    Document(pica_buffer::sum_tree::Iter<'a, BlockMeta>),
 }
 
 impl<'a> Iterator for ChildrenIter<'a> {
@@ -168,7 +207,7 @@ impl<'a> Iterator for ChildrenIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Slice(children) => children.next(),
-            Self::Document(children) => children.next(),
+            Self::Document(children) => children.next().map(|block| &block.child),
         }
     }
 
@@ -198,9 +237,7 @@ pub struct GreenNode {
     kind: SyntaxKind,
     text_len: u32,
     flags: NodeFlags,
-    children: Arc<[GreenChild]>,
-    /// Only the root pays for persistent document storage.
-    document: Option<Arc<DocumentChildren>>,
+    children: Children,
 }
 
 impl fmt::Debug for GreenNode {
@@ -243,46 +280,41 @@ impl GreenNode {
         let text_len = children
             .iter()
             .fold(0_u32, |len, child| len.saturating_add(child.text_len()));
+        let children = match children.len() {
+            0 => Children::Empty,
+            1 => children
+                .into_iter()
+                .next()
+                .map_or(Children::Empty, Children::One),
+            _ => Children::Many(children.into()),
+        };
         Arc::new(Self {
             kind,
             text_len,
             flags,
-            children: children.into(),
-            document: None,
+            children,
         })
     }
 
-    /// Builds a document over a persistent top-level child sequence.
-    pub(crate) fn new_document(children: SumTree<GreenChild>) -> Arc<Self> {
-        let text_len = children.summary().text_len;
+    /// Builds the document root over the same block index used for seeks.
+    pub(crate) fn new_document(tree: SumTree<BlockMeta>) -> Arc<Self> {
+        let text_len = u32::try_from(tree.summary().text_len).unwrap_or(u32::MAX);
         Arc::new(Self {
             kind: SyntaxKind::Document,
             text_len,
             flags: NodeFlags::empty(),
-            children: Arc::from([]),
-            document: Some(Arc::new(DocumentChildren {
-                tree: children,
+            children: Children::Document(Arc::new(DocumentChildren {
+                tree,
                 flat: OnceLock::new(),
             })),
         })
     }
 
-    /// Replaces a document's top-level children in O(log N + M).
-    pub(crate) fn splice_document(
-        document: &Arc<Self>,
-        range: std::ops::Range<usize>,
-        replacements: Vec<GreenChild>,
-    ) -> Arc<Self> {
-        let Some(document) = &document.document else {
-            return Self::new_document(replacements.into_iter().collect());
-        };
-        let mut tree = document.tree.clone();
-        tree.splice(
-            GreenChildIndex(range.start)..GreenChildIndex(range.end),
-            Bias::Right,
-            replacements,
-        );
-        Self::new_document(tree)
+    fn document(&self) -> Option<&DocumentChildren> {
+        match &self.children {
+            Children::Document(document) => Some(document),
+            _ => None,
+        }
     }
 
     /// Returns the node kind.
@@ -305,11 +337,11 @@ impl GreenNode {
 
     /// Returns the relative byte offset of the first line-ending token.
     pub(crate) fn first_line_ending(&self) -> Option<u32> {
-        if let Some(document) = &self.document {
+        if let Some(document) = self.document() {
             return document.tree.summary().first_line_ending;
         }
         let mut base = 0_u32;
-        for child in self.children.iter() {
+        for child in self.children.local().iter() {
             let first = match child {
                 GreenChild::Node(node) => node.first_line_ending(),
                 GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
@@ -330,20 +362,22 @@ impl GreenNode {
             return 0;
         }
         let mut bytes = 2 * size_of::<usize>() + size_of::<Self>();
-        if let Some(document) = &self.document {
+        if let Some(document) = self.document() {
             bytes += 2 * size_of::<usize>() + size_of::<DocumentChildren>();
             bytes += document.tree.retained_bytes();
             if let Some(flat) = document.flat.get() {
                 bytes += (2 * size_of::<usize>()) + flat.len() * size_of::<GreenChild>();
             }
-            for child in document.tree.iter() {
-                if let GreenChild::Node(node) = child {
+            for block in document.tree.iter() {
+                if let GreenChild::Node(node) = &block.child {
                     bytes += node.retained_bytes(seen);
                 }
             }
         } else {
-            bytes += (2 * size_of::<usize>()) + self.children.len() * size_of::<GreenChild>();
-            for child in self.children.iter() {
+            if let Children::Many(children) = &self.children {
+                bytes += 2 * size_of::<usize>() + children.len() * size_of::<GreenChild>();
+            }
+            for child in self.children.local().iter() {
                 if let GreenChild::Node(node) = child {
                     bytes += node.retained_bytes(seen);
                 }
@@ -359,21 +393,27 @@ impl GreenNode {
     /// reads the persistent root index directly and retains no duplicate array.
     #[must_use]
     pub fn children(&self) -> &[GreenChild] {
-        if let Some(document) = &self.document {
+        if let Some(document) = self.document() {
             return document
                 .flat
-                .get_or_init(|| document.tree.iter().cloned().collect::<Vec<_>>().into())
+                .get_or_init(|| {
+                    document
+                        .tree
+                        .iter()
+                        .map(|block| block.child.clone())
+                        .collect()
+                })
                 .as_ref();
         }
-        self.children.as_ref()
+        self.children.local()
     }
 
     /// Iterates over children without flattening a document root.
     pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
-        if let Some(document) = &self.document {
+        if let Some(document) = self.document() {
             ChildrenIter::Document(document.tree.iter())
         } else {
-            ChildrenIter::Slice(self.children.iter())
+            ChildrenIter::Slice(self.children.local().iter())
         }
     }
 
@@ -381,12 +421,12 @@ impl GreenNode {
     /// top-level tree without first flattening the whole document.
     #[must_use]
     pub fn child(&self, index: usize) -> Option<&GreenChild> {
-        if let Some(document) = &self.document {
+        if let Some(document) = self.document() {
             let mut cursor = document.tree.cursor();
             cursor.seek(&GreenChildIndex(index), Bias::Right);
-            cursor.item()
+            cursor.item().map(|block| &block.child)
         } else {
-            self.children.get(index)
+            self.children.local().get(index)
         }
     }
 }
@@ -438,13 +478,16 @@ mod tests {
         fn document() -> Arc<GreenNode> {
             GreenNode::new_document(
                 (0..128)
-                    .map(|_| {
-                        GreenNode::new(
+                    .map(|_| BlockMeta {
+                        child: GreenNode::new(
                             SyntaxKind::Paragraph,
                             NodeFlags::empty(),
                             vec![GreenToken::new(TokenKind::Text, 1).into()],
                         )
-                        .into()
+                        .into(),
+                        len: 1,
+                        clean: true,
+                        refs: None,
                     })
                     .collect(),
             )
@@ -468,11 +511,11 @@ mod tests {
         };
         assert_eq!(hash(&root), hash(&other));
         assert_eq!(root.retained_bytes(&mut Default::default()), before);
-        assert!(root.document.as_ref().unwrap().flat.get().is_none());
+        assert!(root.document().unwrap().flat.get().is_none());
 
         // The old slice API remains available to non-hot compatibility users.
         assert_eq!(root.children().len(), 128);
-        assert!(root.document.as_ref().unwrap().flat.get().is_some());
+        assert!(root.document().unwrap().flat.get().is_some());
         assert!(root.retained_bytes(&mut Default::default()) > before);
     }
 }

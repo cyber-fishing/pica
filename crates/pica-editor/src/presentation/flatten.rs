@@ -13,7 +13,7 @@ use pica_markdown::{RedElement, RedNode, RedToken, SyntaxKind, SyntaxTree, Token
 
 use super::types::{Container, Leaf, LeafKind, ListMarker, RunStyle, TokenClass};
 use super::walk::{Span, Walk};
-use crate::DisplayMap;
+use crate::FoldSource;
 
 /// The text of tokens from the same syntax tree.
 fn tokens_text(text: &Rope, tokens: &[RedToken]) -> String {
@@ -37,7 +37,7 @@ enum Work {
 pub(super) fn leaves(
     text: &Rope,
     syntax: &SyntaxTree,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     block: RedNode,
 ) -> Vec<Leaf> {
     let (flattener, block_range) = flatten(text, syntax, map, block);
@@ -57,7 +57,7 @@ pub(super) fn leaves(
 pub(super) fn leaves_selected(
     text: &Rope,
     syntax: &SyntaxTree,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     block: RedNode,
     select: &mut dyn FnMut(&[Leaf]) -> Vec<Range<usize>>,
 ) -> Vec<Leaf> {
@@ -66,12 +66,12 @@ pub(super) fn leaves_selected(
 }
 
 /// Walks the structure of `block`, recording every leaf without styling it.
-fn flatten<'a>(
+fn flatten<'a, F: FoldSource>(
     text: &'a Rope,
     syntax: &'a SyntaxTree,
-    map: &'a DisplayMap,
+    map: &'a F,
     block: RedNode,
-) -> (Flattener<'a>, Range<BufferOffset>) {
+) -> (Flattener<'a, F>, Range<BufferOffset>) {
     let block_range = block.range();
     let mut flattener = Flattener {
         text,
@@ -117,10 +117,10 @@ struct Pending {
     body: Body,
 }
 
-struct Flattener<'a> {
+struct Flattener<'a, F> {
     text: &'a Rope,
     syntax: &'a SyntaxTree,
-    map: &'a DisplayMap,
+    map: &'a F,
     /// Every token of the block, in order.
     tokens: Vec<RedToken>,
     /// Where the previous leaf ended.
@@ -131,7 +131,7 @@ struct Flattener<'a> {
     pending: Vec<Pending>,
 }
 
-impl Flattener<'_> {
+impl<F: FoldSource> Flattener<'_, F> {
     fn visit(&mut self, node: RedNode, ordinal: Option<u64>, stack: &mut Vec<Work>) {
         match node.kind() {
             SyntaxKind::BlockQuote => self.open(node, Container::Quote, stack),

@@ -27,7 +27,7 @@ use gpui::{
     size,
 };
 use pica_buffer::{BufferOffset, Revision, SelectionSet};
-use pica_editor::{DisplayMap, PaneId, ProjectionPolicy};
+use pica_editor::{PaneId, ProjectionPolicy, ViewportProjection};
 use pica_markdown::DiagnosticSet;
 use pica_workspace::DocumentId;
 
@@ -103,8 +103,8 @@ pub(crate) struct LayoutSignature {
 
 /// A restorable projection and the exact inputs it was built from.
 #[derive(Clone)]
-pub(crate) struct DisplayMapSnapshot {
-    map: DisplayMap,
+pub(crate) struct ViewportProjectionSnapshot {
+    map: ViewportProjection,
     revision: Revision,
     reveal: Vec<std::ops::Range<BufferOffset>>,
 }
@@ -127,10 +127,10 @@ pub struct EditorView {
     pub(crate) pane: PaneId,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) dirty: DirtyFlags,
-    pub(crate) map: Option<DisplayMap>,
+    pub(crate) map: Option<ViewportProjection>,
     map_revision: Option<Revision>,
     map_reveal: Vec<std::ops::Range<BufferOffset>>,
-    inactive_map: Option<DisplayMapSnapshot>,
+    inactive_map: Option<ViewportProjectionSnapshot>,
     inactive_cache: Option<(ProjectionPolicy, BlockLayoutCache<BlockLayout>)>,
     /// The measured extents that go with `inactive_cache`.
     inactive_lazy: Option<crate::canvas::LazyHeights>,
@@ -500,11 +500,11 @@ impl EditorView {
 
     /// An immutable map a newly cloned pane can share. Any pending
     /// document/selection invalidation makes the view-specific map ineligible.
-    pub(crate) fn display_map_for_new_pane(&self) -> Option<DisplayMapSnapshot> {
+    pub(crate) fn display_map_for_new_pane(&self) -> Option<ViewportProjectionSnapshot> {
         if self.dirty.needs_display_map() {
             return None;
         }
-        Some(DisplayMapSnapshot {
+        Some(ViewportProjectionSnapshot {
             map: self.map.clone()?,
             revision: self.map_revision?,
             reveal: self.map_reveal.clone(),
@@ -513,7 +513,7 @@ impl EditorView {
 
     /// Adopts the identical document/projection/selection map without changing
     /// this pane's independent layout, scroll or future invalidation state.
-    pub(crate) fn adopt_display_map(&mut self, snapshot: DisplayMapSnapshot) {
+    pub(crate) fn adopt_display_map(&mut self, snapshot: ViewportProjectionSnapshot) {
         self.map_revision = Some(snapshot.revision);
         self.map_reveal = snapshot.reveal;
         self.map = Some(snapshot.map);

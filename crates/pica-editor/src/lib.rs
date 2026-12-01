@@ -23,7 +23,8 @@ mod syntax_query;
 mod table;
 
 pub use display_map::{
-    Direction, DisplayMap, DisplayMapError, DisplayOffset, DisplayPoint, Fold, FoldKind, caret_step,
+    Direction, DisplayMap, DisplayMapError, DisplayOffset, DisplayPoint, Fold, FoldKind,
+    FoldSource, ViewportProjection, caret_step,
 };
 pub use find::{FindError, FindJob, FindOptions, FindState};
 pub use frontmatter::{

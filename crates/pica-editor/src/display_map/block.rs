@@ -67,6 +67,10 @@ impl FoldList {
         Self { folds }
     }
 
+    pub(super) fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + 2 * size_of::<usize>() + self.folds.capacity() * size_of::<RelFold>()
+    }
+
     pub(super) fn len(&self) -> usize {
         self.folds.len()
     }

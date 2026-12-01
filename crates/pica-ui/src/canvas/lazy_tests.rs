@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::{Context, IntoElement, Render, TestAppContext, Window, div};
 use pica_buffer::{BufferOffset, Revision, Rope};
-use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+use pica_editor::{ProjectionPolicy, ViewportProjection, present_block};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 use super::build::{BuildContext, layout_block};
@@ -55,14 +55,14 @@ fn list(eol: &str) -> String {
 struct Fixture {
     rope: Rope,
     syntax: SyntaxTree,
-    map: DisplayMap,
+    map: ViewportProjection,
 }
 
 impl Fixture {
     fn new(text: &str) -> Self {
         let rope = Rope::from(text);
         let syntax = SyntaxTree::parse(&rope.reader(), DialectFlags::pica());
-        let map = DisplayMap::build(&rope, &syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = ViewportProjection::new(&rope, &syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
         Self { rope, syntax, map }
     }
 

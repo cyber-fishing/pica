@@ -2,7 +2,7 @@
 
 use pica_buffer::{BufferOffset, Rope};
 
-use super::DisplayMap;
+use super::FoldSource;
 
 /// The direction of a caret step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,7 +24,7 @@ pub enum Direction {
 #[must_use]
 pub fn caret_step(
     text: &Rope,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     offset: BufferOffset,
     direction: Direction,
 ) -> BufferOffset {
