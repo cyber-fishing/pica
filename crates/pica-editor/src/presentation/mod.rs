@@ -4,7 +4,7 @@
 //! code blocks, ...), each with the stack of containers it sits in and its
 //! display text split into styled [`Run`]s. It answers *what* to draw, never
 //! how many pixels. The text visible in a leaf is its buffer text without
-//! the folds of the [`DisplayMap`]; styles come from the resolved inline
+//! the folds of the [`FoldSource`]; styles come from the resolved inline
 //! tree. The cost is proportional to the size of the one block.
 
 mod flatten;
@@ -20,7 +20,7 @@ pub use types::{
     BlockPresentation, Container, Leaf, LeafKind, LinkTarget, ListMarker, Run, RunStyle, TokenClass,
 };
 
-use crate::DisplayMap;
+use crate::FoldSource;
 
 /// Presents the top-level block with index `block` of `syntax`, whose text is
 /// `text`, under the folds of `map`; `None` when `block` is out of range.
@@ -33,7 +33,7 @@ use crate::DisplayMap;
 pub fn present_block(
     text: &Rope,
     syntax: &SyntaxTree,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     block: usize,
 ) -> Option<BlockPresentation> {
     let node = syntax.top_level_block(block)?;
@@ -55,7 +55,7 @@ pub fn present_block(
 pub fn present_block_selected(
     text: &Rope,
     syntax: &SyntaxTree,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     block: usize,
     select: &mut dyn FnMut(&[Leaf]) -> Vec<std::ops::Range<usize>>,
 ) -> Option<BlockPresentation> {

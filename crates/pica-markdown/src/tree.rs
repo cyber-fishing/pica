@@ -10,16 +10,18 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
+use pica_buffer::sum_tree::{Dimension, SumTree};
 use pica_buffer::{Bias, BufferOffset, InputEdit, TextSource};
 
 use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
 use crate::diagnostics::{DiagnosticCache, DiagnosticCacheStats};
 use crate::dialect::DialectFlags;
-use crate::green::{GreenChild, GreenNode};
+use crate::green::{
+    BlockMeta, GreenChild, GreenChildIndex as BlockIndex, GreenChildSummary, GreenNode,
+};
 use crate::inline::{InlineCache, InlineCacheStats, parse_inline_snapshot};
 use crate::red::RedNode;
-use crate::refs::{BlockReferences, ReferenceIndex, ReferenceSnapshot};
+use crate::refs::{ReferenceIndex, ReferenceSnapshot};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 /// The source of reference epochs. Every new epoch comes from this one
@@ -81,52 +83,22 @@ struct LineageStep {
     change: BlockChange,
 }
 
-/// Per-top-level-block information kept beside the green tree.
-#[derive(Clone, Debug)]
-struct BlockMeta {
-    green: Arc<GreenNode>,
-    clean: bool,
-    refs: Option<Arc<BlockReferences>>,
-}
-
-#[derive(Clone, Debug, Default)]
-struct BlockSummary {
-    text_len: usize,
-    count: usize,
-}
-
-impl Summary for BlockSummary {
-    fn add_summary(&mut self, other: &Self) {
-        self.text_len = self.text_len.saturating_add(other.text_len);
-        self.count = self.count.saturating_add(other.count);
-    }
-}
-
-impl Item for BlockMeta {
-    type Summary = BlockSummary;
-
-    fn summary(&self) -> Self::Summary {
-        BlockSummary {
-            text_len: self.green.text_len() as usize,
-            count: 1,
+impl From<TopBlock> for BlockMeta {
+    fn from(block: TopBlock) -> Self {
+        Self {
+            len: block.green.text_len(),
+            child: GreenChild::Node(block.green),
+            clean: block.clean,
+            refs: block.refs,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct BlockIndex(usize);
-
-impl Dimension<BlockSummary> for BlockIndex {
-    fn accumulate(&mut self, summary: &BlockSummary) {
-        self.0 = self.0.saturating_add(summary.count);
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct BlockOffset(usize);
 
-impl Dimension<BlockSummary> for BlockOffset {
-    fn accumulate(&mut self, summary: &BlockSummary) {
+impl Dimension<GreenChildSummary> for BlockOffset {
+    fn accumulate(&mut self, summary: &GreenChildSummary) {
         self.0 = self.0.saturating_add(summary.text_len);
     }
 }
@@ -232,27 +204,15 @@ impl SyntaxTree {
         previous: Option<&Self>,
         same_references: bool,
     ) -> Self {
-        let blocks: SumTree<BlockMeta> = top
-            .into_iter()
-            .map(|block| BlockMeta {
-                green: block.green,
-                clean: block.clean,
-                refs: block.refs,
-            })
-            .collect();
-        let children = blocks
-            .iter()
-            .map(|block| GreenChild::Node(Arc::clone(&block.green)))
-            .collect();
-        let green = GreenNode::new_document(children);
+        let blocks: SumTree<BlockMeta> = top.into_iter().map(BlockMeta::from).collect();
         let change = previous.map(|previous| BlockChange {
             old: 0..previous.top_level_count(),
             new: 0..blocks.summary().count,
         });
-        Self::finish(green, blocks, dialect, previous, change, same_references)
+        Self::finish(blocks, dialect, previous, change, same_references)
     }
 
-    /// Splices only the changed top-level range into the previous trees.
+    /// Splices only the changed top-level range into the shared block index.
     fn assemble_splice(
         &self,
         parsed: Vec<TopBlock>,
@@ -260,11 +220,6 @@ impl SyntaxTree {
         resume_at: usize,
         same_references: bool,
     ) -> Self {
-        let replacements = parsed
-            .iter()
-            .map(|block| GreenChild::Node(Arc::clone(&block.green)))
-            .collect();
-        let green = GreenNode::splice_document(&self.green, keep..resume_at, replacements);
         let change = BlockChange {
             old: keep..resume_at,
             new: keep..keep + parsed.len(),
@@ -273,14 +228,9 @@ impl SyntaxTree {
         blocks.splice(
             BlockIndex(keep)..BlockIndex(resume_at),
             Bias::Right,
-            parsed.into_iter().map(|block| BlockMeta {
-                green: block.green,
-                clean: block.clean,
-                refs: block.refs,
-            }),
+            parsed.into_iter().map(BlockMeta::from),
         );
         Self::finish(
-            green,
             blocks,
             self.dialect,
             Some(self),
@@ -290,7 +240,6 @@ impl SyntaxTree {
     }
 
     fn finish(
-        green: Arc<GreenNode>,
         blocks: SumTree<BlockMeta>,
         dialect: DialectFlags,
         previous: Option<&Self>,
@@ -323,7 +272,7 @@ impl SyntaxTree {
             }
         };
         Self {
-            green,
+            green: GreenNode::new_document(blocks.clone()),
             blocks,
             references,
             reference_epoch,
@@ -523,7 +472,7 @@ impl SyntaxTree {
     /// Returns the green node of the top-level block at `index`.
     #[must_use]
     pub fn top_level_green(&self, index: usize) -> Option<&Arc<GreenNode>> {
-        self.blocks_item(index).map(|meta| &meta.green)
+        self.blocks_item(index)?.child.as_node()
     }
 
     fn child(&self, index: usize) -> Option<&Arc<GreenNode>> {
@@ -566,8 +515,10 @@ impl SyntaxTree {
     /// Returns the byte range of the top-level block at `index`.
     #[must_use]
     pub fn top_level_range(&self, index: usize) -> Option<Range<BufferOffset>> {
-        let start = self.block_start(index)?;
-        let len = self.child(index)?.text_len() as usize;
+        let mut cursor = self.blocks.cursor();
+        cursor.seek(&BlockIndex(index), Bias::Right);
+        let len = cursor.item()?.len as usize;
+        let start = cursor.start().text_len;
         Some(BufferOffset::new(start)..BufferOffset::new(start + len))
     }
 

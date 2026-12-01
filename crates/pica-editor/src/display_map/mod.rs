@@ -26,6 +26,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 mod update;
+mod viewport;
 
 use std::fmt;
 use std::ops::Range;
@@ -40,6 +41,7 @@ pub use coords::{DisplayOffset, DisplayPoint};
 pub use error::DisplayMapError;
 pub use movement::{Direction, caret_step};
 use reveal::RevealSet;
+pub use viewport::{FoldSource, ViewportProjection};
 
 use crate::ProjectionPolicy;
 

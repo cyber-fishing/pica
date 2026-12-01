@@ -6,11 +6,12 @@ use pica_buffer::BufferOffset;
 use pica_markdown::RedElement;
 
 use super::{Body, Flattener, Pending};
+use crate::FoldSource;
 use crate::presentation::runs::into_runs;
 use crate::presentation::types::Leaf;
 use crate::presentation::walk::{Span, Walk};
 
-impl Flattener<'_> {
+impl<F: FoldSource> Flattener<'_, F> {
     /// Computes the runs of the leaves `select` picks; the first leaf starts
     /// at the block start, each other leaf where the previous one ended, and
     /// the last one ends at the block end.

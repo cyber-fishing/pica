@@ -8,7 +8,7 @@ use gpui::{
     Styled, Subscription, Window, div, img, px, uniform_list,
 };
 use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_editor::{DisplayMap, ProjectionPolicy, Run, RunStyle, present_block};
+use pica_editor::{ProjectionPolicy, Run, RunStyle, ViewportProjection, present_block};
 use pica_markdown::{SyntaxKind, SyntaxTree};
 use pica_workspace::DocumentId;
 
@@ -55,7 +55,7 @@ pub struct OutlineRow {
     pub target: BufferOffset,
 }
 
-/// Turns top-level headings into rich rows through the editor's DisplayMap and
+/// Turns top-level headings into rich rows through the editor's ViewportProjection and
 /// presentation runs. No Markdown text is reparsed or scanned here.
 #[must_use]
 pub fn outline_rows(text: &Rope, syntax: &SyntaxTree) -> Vec<OutlineRow> {
@@ -63,14 +63,11 @@ pub fn outline_rows(text: &Rope, syntax: &SyntaxTree) -> Vec<OutlineRow> {
     if items.is_empty() {
         return Vec::new();
     }
-    let map = DisplayMap::build(text, syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let map = ViewportProjection::new(text, syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
     let mut rows = Vec::with_capacity(items.len());
     let mut item_index = 0;
     for block_index in 0..syntax.top_level_count() {
-        let Some(block) = syntax.top_level_block(block_index) else {
-            continue;
-        };
-        if block.kind() != SyntaxKind::Heading {
+        if syntax.top_level_kind(block_index) != Some(SyntaxKind::Heading) {
             continue;
         }
         let Some(item) = items.get(item_index) else {

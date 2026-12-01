@@ -3,7 +3,7 @@
 
 use gpui::{Context, Window};
 use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
-use pica_editor::{Direction, DisplayMap, caret_step};
+use pica_editor::{Direction, FoldSource, caret_step};
 
 use super::EditorView;
 use crate::canvas::{Focus, caret_rect, line_of_caret, offset_on_line, visual_lines};
@@ -39,7 +39,7 @@ pub enum Motion {
 
 /// Moves a position out of a fold it sits strictly inside, to the fold's far
 /// edge in the direction of travel.
-fn out_of_fold(map: &DisplayMap, offset: BufferOffset, direction: Direction) -> BufferOffset {
+fn out_of_fold(map: &impl FoldSource, offset: BufferOffset, direction: Direction) -> BufferOffset {
     match map.fold_at(offset) {
         Some(fold) if fold.range.start < offset => match direction {
             Direction::Right => fold.range.end,
@@ -60,7 +60,7 @@ fn has_word_chars(text: &Rope, from: BufferOffset, to: BufferOffset) -> bool {
 #[must_use]
 pub fn horizontal_target(
     text: &Rope,
-    map: &DisplayMap,
+    map: &impl FoldSource,
     head: BufferOffset,
     motion: Motion,
 ) -> Option<BufferOffset> {
@@ -303,7 +303,13 @@ mod tests {
     fn target(source: &str, head: usize, motion: Motion) -> usize {
         let text = Rope::from(source);
         let syntax = SyntaxTree::parse(&text, DialectFlags::pica());
-        let map = DisplayMap::build(&text, &syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = pica_editor::DisplayMap::build(
+            &text,
+            &syntax,
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
         horizontal_target(&text, &map, BufferOffset::new(head), motion)
             .map_or(usize::MAX, BufferOffset::get)
     }

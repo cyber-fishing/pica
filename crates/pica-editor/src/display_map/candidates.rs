@@ -45,6 +45,19 @@ impl BlockCache {
         }
     }
 
+    pub(super) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + 2 * size_of::<usize>()
+            + self.candidates.capacity() * size_of::<Candidate>()
+            + self.default_folds.retained_bytes()
+            + self.references.capacity() * size_of::<ReferenceSnapshot>()
+            + self
+                .references
+                .iter()
+                .map(ReferenceSnapshot::retained_bytes)
+                .sum::<usize>()
+    }
+
     /// Returns the folds left after dropping every candidate whose owner
     /// `reveal` touches; `base` is the block's absolute start. Owner-less
     /// container markers always stay.
