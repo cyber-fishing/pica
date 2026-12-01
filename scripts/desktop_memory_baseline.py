@@ -28,6 +28,11 @@ parser.add_argument(
     action="store_true",
     help="sample memory before and after a one-off glibc malloc_trim in the test process",
 )
+parser.add_argument(
+    "--exercise",
+    action="store_true",
+    help="send Page Down and one reversible edit in Markdown tabs and record the active phases",
+)
 args = parser.parse_args()
 if invalid := set(args.cases) - set(cases):
     parser.error(f"unknown case: {', '.join(sorted(invalid))}")
@@ -45,19 +50,28 @@ x11.XFlush.argtypes = [ctypes.c_void_p]
 x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
 xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
-def close_tab(wid):
+def shortcut(wid, *keysyms):
     display = x11.XOpenDisplay(None)
     if not display:
         raise RuntimeError("X display")
-    x11.XSetInputFocus(display, wid, 2, 0)
-    x11.XFlush(display)
-    time.sleep(.1)
-    ctrl = x11.XKeysymToKeycode(display, 0xFFE3)
-    key = x11.XKeysymToKeycode(display, ord("w"))
-    for keysym, pressed in [(ctrl, 1), (key, 1), (key, 0), (ctrl, 0)]:
-        xtst.XTestFakeKeyEvent(display, keysym, pressed, 0)
-    x11.XFlush(display)
-    x11.XCloseDisplay(display)
+    try:
+        x11.XSetInputFocus(display, wid, 2, 0)
+        x11.XFlush(display)
+        time.sleep(.08)
+        keys = [x11.XKeysymToKeycode(display, keysym) for keysym in keysyms]
+        if not all(keys):
+            raise RuntimeError(f"X11 could not map keysyms: {keysyms}")
+        for keysym in keys:
+            xtst.XTestFakeKeyEvent(display, keysym, 1, 0)
+        for keysym in reversed(keys):
+            xtst.XTestFakeKeyEvent(display, keysym, 0, 0)
+        x11.XFlush(display)
+    finally:
+        x11.XCloseDisplay(display)
+
+
+CTRL = 0xFFE3
+PAGE_DOWN = 0xFF56
 
 def png(path, width, height):
     def chunk(kind, payload):
@@ -76,6 +90,10 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
     for kind in ("dense_cjk_emoji", "rich_10_mib"):
         subprocess.run([fixture, "fixture", kind, workspace/(kind + ".md")], check=True)
     png(workspace/"picture.png", 4096, 4096)
+    if args.exercise:
+        config = root / "config"
+        config.mkdir()
+        (config / "settings.toml").write_text('[files]\nauto_save = "off"\n')
 
     log = (root/"desktop.log").open("w+")
     app_env = env
@@ -105,13 +123,15 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
             time.sleep(.25)
         raise RuntimeError(f"{label} did not arrive: {tree}")
 
-    def measure(phase, name=None):
+    def measure(phase, name=None, title_latency=None):
         fields = {}
         for file in ("status", "smaps_rollup"):
             for line in (Path("/proc") / str(app.pid) / file).read_text().splitlines():
                 key, _, value = line.partition(":")
                 if key in {"VmRSS", "VmHWM", "Rss", "Pss", "Pss_Anon", "Pss_File", "Pss_Shmem", "Private_Dirty"}:
                     fields[key] = int(value.split()[0])
+        if title_latency is not None:
+            fields["title_latency_ms"] = round(title_latency * 1000, 1)
         fields["phase"] = phase
         fields["bytes"] = (workspace/name).stat().st_size if name else None
         print(json.dumps(fields), flush=True)
@@ -128,11 +148,23 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
         time.sleep(2)
         measure("workspace")
         for name in selected:
+            launch_started = time.monotonic()
             launch(workspace/name)
             wait_for(lambda tree: name in tree, name)
+            title_latency = time.monotonic() - launch_started
             time.sleep(3)
-            measure("open " + name, name)
-            close_tab(wid)
+            measure("open " + name, name, title_latency if args.exercise else None)
+            if args.exercise and name.endswith(".md"):
+                for _ in range(5):
+                    shortcut(wid, PAGE_DOWN)
+                time.sleep(1)
+                measure("after page down " + name, name)
+                shortcut(wid, ord("x"))
+                wait_for(lambda tree: f"• {name}" in tree, "dirty " + name)
+                measure("after edit " + name, name)
+                shortcut(wid, CTRL, ord("z"))
+                wait_for(lambda tree: name in tree and f"• {name}" not in tree, "undo " + name)
+            shortcut(wid, CTRL, ord("w"))
             wait_for(lambda tree: name not in tree, "closed " + name)
             time.sleep(2)
             measure("closed " + name, name)
