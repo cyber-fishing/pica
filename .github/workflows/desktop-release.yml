@@ -34,7 +34,7 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxrandr-dev libwayland-dev pkg-config
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-release
