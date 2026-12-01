@@ -16,12 +16,13 @@ use crate::env::LarkEnv;
 use crate::error::LarkError;
 use crate::process::{self, CancelToken, Feed, Job, STDERR_LIMIT};
 use crate::remote::{CreateReceipt, FetchPayload, VersionEntry, VersionHistoryPage, WriteReceipt};
-use crate::types::{FileToken, MAX_CONTENT_BYTES, RemoteVersion};
+use crate::types::{AccountId, FileToken, MAX_CONTENT_BYTES, RemoteVersion};
 
 /// Investigation baseline for the pinned JSON contract.
 pub const MINIMUM_CLI_VERSION: &str = "1.0.100";
 const STDOUT_LIMIT: usize = 64 * 1024 * 1024;
 const HISTORY_STDOUT_LIMIT: usize = 4 * 1024 * 1024;
+const AUTH_STDOUT_LIMIT: usize = 256 * 1024;
 
 /// Per-operation process deadlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,9 +124,25 @@ impl FeishuMarkdownCli {
         stdout_limit: usize,
         cancel: &CancelToken,
     ) -> Result<T, LarkError> {
+        let captured = self.capture(&args, stdin, timeout, stdout_limit, cancel)?;
+        if captured.status.success() {
+            decode_success(&captured.stdout)
+        } else {
+            Err(decode_failure(&captured.stderr))
+        }
+    }
+
+    fn capture(
+        &self,
+        args: &[OsString],
+        stdin: Option<Arc<Feed>>,
+        timeout: Duration,
+        stdout_limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<process::Captured, LarkError> {
         let captured = process::run(&Job {
             program: &self.program,
-            args: &args,
+            args,
             env: &self.env,
             stdin,
             timeout,
@@ -133,11 +150,7 @@ impl FeishuMarkdownCli {
             cancel,
         })?;
         ensure_not_truncated(&captured, stdout_limit)?;
-        if captured.status.success() {
-            decode_success(&captured.stdout)
-        } else {
-            Err(decode_failure(&captured.stderr))
-        }
+        Ok(captured)
     }
 
     fn feed_rope(content: &Rope) -> Result<Arc<Feed>, LarkError> {
@@ -155,6 +168,16 @@ impl FeishuMarkdownCli {
 }
 
 impl crate::remote::LarkTransport for FeishuMarkdownCli {
+    fn current_account(&mut self, cancel: &CancelToken) -> Result<AccountId, LarkError> {
+        self.ensure_checked(cancel)?;
+        let args = ["auth", "status", "--json", "--verify"].map(OsString::from);
+        let captured = self.capture(&args, None, self.timeouts.read, AUTH_STDOUT_LIMIT, cancel)?;
+        if !captured.status.success() {
+            return Err(LarkError::AccountUnavailable);
+        }
+        verified_account(&captured.stdout)
+    }
+
     fn create(
         &mut self,
         name: &str,
@@ -246,6 +269,61 @@ impl crate::remote::LarkTransport for FeishuMarkdownCli {
             self.run(args, None, self.timeouts.read, HISTORY_STDOUT_LIMIT, cancel)?;
         data.into_page()
     }
+}
+
+/// The official auth status command uses its own JSON object. Deserialize the
+/// decision fields only so optional diagnostics and scopes are never retained.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    brand: String,
+    app_id: String,
+    identity: String,
+    verified: Option<bool>,
+    identities: AuthIdentities,
+}
+
+#[derive(Deserialize)]
+struct AuthIdentities {
+    user: AuthUser,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthUser {
+    available: bool,
+    verified: Option<bool>,
+    open_id: Option<String>,
+}
+
+fn verified_account(bytes: &[u8]) -> Result<AccountId, LarkError> {
+    let status: AuthStatus = serde_json::from_slice(bytes)
+        .map_err(|_| LarkError::InvalidOutput("invalid auth status"))?;
+    let user = status.identities.user;
+    let Some(open_id) = user.open_id else {
+        return Err(LarkError::AccountUnavailable);
+    };
+    if status.identity != "user"
+        || status.verified != Some(true)
+        || !user.available
+        || user.verified != Some(true)
+        || !matches!(status.brand.as_str(), "feishu" | "lark")
+        || !valid_id_part(&status.app_id, "cli_")
+        || !valid_id_part(&open_id, "ou_")
+    {
+        return Err(LarkError::AccountUnavailable);
+    }
+    AccountId::parse(format!("{}:{}:{open_id}", status.brand, status.app_id))
+        .map_err(|_| LarkError::AccountUnavailable)
+}
+
+fn valid_id_part(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
 }
 
 fn validate_create_name(name: &str) -> Result<(), LarkError> {
@@ -719,6 +797,45 @@ mod tests {
         fs::write(&program, script).expect("script");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
         (program, record)
+    }
+
+    const VERIFIED_USER: &str = r#"{
+        "identity": "user", "verified": true, "brand": "feishu", "appId": "cli_example",
+        "identities": { "user": { "available": true, "verified": true, "openId": "ou_example",
+                                "userName": "同名用户🙂" }, "bot": { "available": true } }
+    }"#;
+
+    #[test]
+    fn only_an_available_verified_user_with_a_stable_id_can_sync() {
+        let account = verified_account(VERIFIED_USER.as_bytes()).expect("verified user");
+        assert_eq!(account.as_str(), "feishu:cli_example:ou_example");
+        for (original, replacement) in [
+            (r#""identity": "user""#, r#""identity": "bot""#),
+            (r#""verified": true"#, r#""verified": false"#),
+            (r#""available": true"#, r#""available": false"#),
+            (r#""openId": "ou_example""#, r#""openId": null"#),
+            ("ou_example", "canary:credential"),
+            ("cli_example", "cli_"),
+        ] {
+            let status = VERIFIED_USER.replacen(original, replacement, 1);
+            let error = verified_account(status.as_bytes()).expect_err("unverified account");
+            assert!(matches!(error, LarkError::AccountUnavailable));
+            assert!(!error.to_string().contains("canary"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_probe_uses_official_status_flags_and_no_stdin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (program, record) = fake_cli(dir.path(), VERIFIED_USER);
+        let mut cli = FeishuMarkdownCli::new(program, LarkEnv::from_vars([]));
+        let account = cli.current_account(&CancelToken::new()).expect("account");
+        assert_eq!(account.as_str(), "feishu:cli_example:ou_example");
+        let args = fs::read_to_string(format!("{}.args", record.display())).expect("args");
+        assert_eq!(args, "auth\nstatus\n--json\n--verify\n");
+        let stdin = fs::read(format!("{}.stdin", record.display())).expect("stdin");
+        assert!(stdin.is_empty());
     }
 
     #[cfg(unix)]

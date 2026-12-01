@@ -28,7 +28,7 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 
 ## 3. CLI 安全合约
 
-调查基线为 `larksuite/cli` **v1.0.100**。代码只对已核实的 create/fetch/overwrite/version-history 形状建立 fixture；最低版本检查和真实安装验收必须单独完成。未核实的 `+version-get`、账户查询和 diff argv 不得凭猜测进入生产调用。
+调查基线为 `larksuite/cli` **v1.0.100**。代码对已核实的 create/fetch/overwrite/version-history 及账户探测形状建立 fixture。仍需单独验收真实安装与登录；后续的指定版本正文和 diff 调用需要核实合约。
 
 所有云端操作固定以参数数组执行，并显式带 `--as user`：
 
@@ -43,7 +43,7 @@ drive +version-history --file-token <token> [--cursor <cursor>] --as user
 - 每次调用使用新建、空、任务私有的工作目录，绝不把 workspace 当 cwd。
 - `env_clear` 后只传递官方 CLI 需要的用户配置、证书、代理和系统运行环境；所有可覆盖身份、token、endpoint 或命令行为的变量默认丢弃。CLI 自己管理 App Secret、access/refresh token、device code。
 - stdout/stderr 并发读取并继续排空管道；保留字节有硬上限，截断是错误，绝不解析前缀。stdin 写失败、超时、取消、非零退出和损坏 JSON 分别分类。
-- 成功/失败只解析版本化 JSON envelope。云端 envelope 的 `identity` 必须为 `user`。错误结果保留结构化 type/subtype/code，不把原始 stderr、正文或凭证写日志。
+- Markdown 和版本命令解析版本化 JSON envelope，云端 envelope 的 `identity` 必须为 `user`。账户探测使用官方 `auth status --json --verify`，该命令返回独立的状态对象。错误结果保留结构化 type/subtype/code，不把原始 stderr、正文或凭证写日志。
 - 正文、JSON、diff、历史页数/条数、运行时间、快照重试和恢复记录均有界。进程超时/取消在 Unix 杀死整个进程组并回收；其他平台只能保证杀死直接子进程。stdin/stdout/stderr 辅助任务拥有自己的句柄和冻结 Rope，不做无界 scoped join；即使非 Unix 后代继承并保持管道打开，调用也会在 drain 上限内报错返回，但不能谎称该后代已被终止。
 
 ## 4. 远端快照不是原子分布式事务
@@ -70,7 +70,7 @@ history(latest) → fetch(content) → history(latest)
 - Base 的精确正文、SHA-256 和远端 version；
 - 最近实际同步的本地内容 hash；运行期 Revision 只作诊断信息，不作重启后身份。
 
-仅有 envelope 中的 `identity = user` 不能证明“哪个账户”。因此，没有可验证账户探测时，高层创建/覆盖必须 fail closed；低层 CLI fixture 通过不表示真实账户保护已经可用。账户变化、token/name 不符、非 `.md`、基线损坏或 canonical path 变化均进入 `RelinkRequired`，不得写入。
+账户标识组合 CLI 返回的品牌、App ID 和 app 范围内的用户 Open ID。高层创建和覆盖在实际写入前要求账户探测同时报告用户身份、可用状态及服务端验证成功。缺少明确账户或探测失败时请求停止。账户变化、token/name 不符、非 `.md`、基线损坏或 canonical path 变化均进入 `RelinkRequired`，不得写入。上游状态合约见 [v1.0.100 的 auth status 源码](https://github.com/larksuite/cli/blob/v1.0.100/cmd/auth/status.go)，真实账户仍需单独验收。
 
 本地 rename 必须显式更新同一个 `LinkId` 的 canonical path；不能按同名文件自动重连。本地或远端删除都不自动删除另一侧。
 
