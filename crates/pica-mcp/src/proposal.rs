@@ -406,6 +406,7 @@ pub(crate) struct ProposalStore {
     limit: usize,
     pending: Vec<PendingAgentProposal>,
     history: ProposalHistory,
+    generation: u64,
 }
 
 impl ProposalStore {
@@ -416,6 +417,7 @@ impl ProposalStore {
             limit,
             pending: Vec::new(),
             history: ProposalHistory::default(),
+            generation: 0,
         }
     }
 
@@ -449,7 +451,9 @@ impl ProposalStore {
             action,
             review,
         };
-        let paths = crate::preview::ProposalManifest::build(&proposal, None).paths;
+        let paths =
+            crate::preview::ProposalManifest::build(&proposal, crate::PreviewStatus::FileOperation)
+                .paths;
         self.history.begin(
             id,
             client,
@@ -459,6 +463,7 @@ impl ProposalStore {
             paths,
         );
         self.pending.push(proposal);
+        self.generation = self.generation.wrapping_add(1);
         Ok(id)
     }
 
@@ -552,10 +557,16 @@ impl ProposalStore {
         outcome: Option<Value>,
     ) {
         self.history.resolve(id, state, actor, outcome);
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
         self.history.record_error(id, error);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn recent_decisions(&self, count: usize) -> Vec<crate::ReviewDecision> {

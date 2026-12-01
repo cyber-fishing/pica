@@ -14,13 +14,13 @@ use crate::error::McpError;
 use crate::gate::DocGate;
 use crate::history::DecisionActor;
 use crate::identity::LiveAgent;
-use crate::preview::{ProposalManifest, ProposalPreviewPage};
+use crate::preview::{PreviewStatus, ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
 };
 use crate::protocol::{self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, SERVER_ERROR};
 use crate::resources::{self, Resource};
-use crate::revision::{RevisionLedger, RevisionToken};
+use crate::revision::RevisionLedger;
 use crate::stdio::{self, Frame};
 use crate::tools::{self, Tool};
 
@@ -348,13 +348,23 @@ impl McpServer {
         self.proposals.iter()
     }
 
+    /// Changes whenever a proposal is created, resolved, or has a new failure.
+    pub fn review_generation(&self) -> u64 {
+        self.proposals.generation()
+    }
+
+    /// The last failed decision for a pending proposal, as recorded for its Author.
+    pub fn review_error(&self, id: ProposalId) -> Option<&str> {
+        self.proposals.record(id)?.last_error_message()
+    }
+
     /// Complete lightweight manifests for the local review surface. No diff
     /// text or queued proposal is cloned.
     pub fn review_manifests(&mut self) -> Vec<ProposalManifest> {
         let mut manifests = Vec::new();
         for proposal in self.proposals.iter() {
-            let current = Self::review_current(&self.workspace, &mut self.ledger, proposal);
-            manifests.push(ProposalManifest::build(proposal, current));
+            let status = Self::review_status(&self.workspace, &mut self.ledger, proposal);
+            manifests.push(ProposalManifest::build(proposal, status));
         }
         manifests
     }
@@ -381,23 +391,46 @@ impl McpServer {
             .proposals
             .get(id)
             .ok_or(McpError::ProposalNotFound(id))?;
-        let current = Self::review_current(&self.workspace, &mut self.ledger, proposal);
-        ProposalPreviewPage::build(proposal, current, cursor)
+        let status = Self::review_status(&self.workspace, &mut self.ledger, proposal);
+        ProposalPreviewPage::build(proposal, status, cursor)
     }
 
-    pub(crate) fn review_current(
+    pub(crate) fn review_status(
         workspace: &WorkspaceSession,
         ledger: &mut RevisionLedger,
         proposal: &PendingAgentProposal,
-    ) -> Option<RevisionToken> {
+    ) -> PreviewStatus {
         let path = match &proposal.action {
             ProposalAction::Edits { path, .. } => path,
             ProposalAction::Export(action) => &action.path,
-            _ => return None,
+            ProposalAction::Rename {
+                references: Some(plan),
+                ..
+            } => {
+                for (id, expected) in plan
+                    .updates()
+                    .iter()
+                    .filter_map(|update| update.document_revision())
+                {
+                    let revision = workspace
+                        .document(id)
+                        .map(pica_editor::DocumentSession::revision);
+                    if revision != Some(expected) {
+                        return PreviewStatus::Stale {
+                            current: revision.map(|revision| ledger.token(id, revision)),
+                        };
+                    }
+                }
+                return PreviewStatus::FileOperation;
+            }
+            _ => return PreviewStatus::FileOperation,
         };
-        let id = workspace.find_open(path)?;
-        let revision = workspace.document(id)?.revision();
-        Some(ledger.token(id, revision))
+        let current = workspace.find_open(path).and_then(|id| {
+            workspace
+                .document(id)
+                .map(|document| ledger.token(id, document.revision()))
+        });
+        PreviewStatus::from_revision(proposal, current)
     }
 
     /// Applies a pending proposal exactly as `auto_apply` would, after checking

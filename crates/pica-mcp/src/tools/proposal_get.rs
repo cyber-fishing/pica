@@ -45,7 +45,13 @@ impl Tool for ProposalGet {
         let record = ctx
             .proposals
             .record(id)
-            .filter(|record| ctx.reviewer != record.belongs_to(&ctx.owner))
+            .filter(|record| {
+                if ctx.reviewer {
+                    record.can_be_reviewed_by(&ctx.owner)
+                } else {
+                    record.belongs_to(&ctx.owner)
+                }
+            })
             .ok_or_else(|| {
                 ToolFailure::new(
                     ErrorCode::NotFound,
@@ -63,8 +69,7 @@ pub(super) fn summary(
 ) -> Value {
     let mut value = record.to_value();
     if let Some(proposal) = proposals.get(record.id()) {
-        let current = McpServer::review_current(gate.workspace, gate.ledger, proposal);
-        let status = crate::preview::PreviewStatus::from_revision(proposal, current);
+        let status = McpServer::review_status(gate.workspace, gate.ledger, proposal);
         value["freshness"] = json!(status.as_str());
     }
     value

@@ -171,7 +171,13 @@ fn reviewer(ctx: &ToolContext<'_>, id: ProposalId) -> Result<DecisionActor, Tool
         .filter(|_| ctx.reviewer)
         .ok_or_else(reviewer_required)?;
     let record = ctx.proposals.record(id).ok_or_else(|| missing(id))?;
-    if record.author_principal() == Some(principal) {
+    let author = record.author_principal().ok_or_else(|| {
+        ToolFailure::new(
+            ErrorCode::AuthorIdentityRequired,
+            "a proposal from an unregistered Author needs a human decision",
+        )
+    })?;
+    if author == principal {
         return Err(ToolFailure::new(
             ErrorCode::SelfReviewForbidden,
             "the proposal was submitted by this principal",

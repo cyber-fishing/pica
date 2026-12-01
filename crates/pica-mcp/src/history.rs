@@ -109,6 +109,10 @@ impl ProposalRecord {
         self.owner.matches(owner)
     }
 
+    pub(crate) fn can_be_reviewed_by(&self, reviewer: &ProposalOwner) -> bool {
+        self.owner.can_be_reviewed_by(reviewer)
+    }
+
     pub(crate) fn id(&self) -> ProposalId {
         self.id
     }
@@ -147,6 +151,10 @@ impl ProposalRecord {
             reason,
             save_failed,
         })
+    }
+
+    pub(crate) fn last_error_message(&self) -> Option<&str> {
+        self.last_error.as_ref()?.get("message")?.as_str()
     }
 
     /// The tool result: author, base revision, plan hash, outcome, timestamps.

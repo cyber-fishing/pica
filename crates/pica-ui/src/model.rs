@@ -52,7 +52,7 @@ pub struct WorkspaceModel {
 
 struct LiveSnapshot {
     documents: HashMap<DocumentId, (Revision, WorkspacePath)>,
-    proposals: Vec<ProposalId>,
+    review_generation: u64,
     live_clients: usize,
 }
 
@@ -522,14 +522,9 @@ impl WorkspaceModel {
                     .map(|document| (id, (document.revision(), path.clone())))
             })
             .collect();
-        let proposals = self
-            .server
-            .proposals()
-            .map(|proposal| proposal.id)
-            .collect();
         LiveSnapshot {
             documents,
-            proposals,
+            review_generation: self.server.review_generation(),
             live_clients: self.server.live_client_count(),
         }
     }
@@ -551,7 +546,7 @@ impl WorkspaceModel {
                 changed = true;
             }
         }
-        if before.proposals != after.proposals {
+        if before.review_generation != after.review_generation {
             cx.emit(ModelEvent::ReviewChanged);
             changed = true;
         }

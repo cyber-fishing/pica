@@ -35,6 +35,13 @@ pub(crate) struct ProposalOwner {
 }
 
 impl ProposalOwner {
+    pub(crate) fn can_be_reviewed_by(&self, reviewer: &Self) -> bool {
+        matches!(
+            (&self.principal, &reviewer.principal),
+            (Some(author), Some(reviewer)) if author != reviewer
+        )
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         match &self.principal {
             Some(principal) => other.principal.as_ref() == Some(principal),

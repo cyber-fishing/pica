@@ -834,3 +834,131 @@ fn ready_hunks_navigate_and_disconnect_preserves_review_without_decorations(
         model.document(doc).expect("document").can_undo()
     }));
 }
+
+#[gpui::test]
+fn reviewer_acceptance_notifies_both_panes_with_the_author_and_one_undo(cx: &mut TestAppContext) {
+    use pica_mcp::{LiveAgent, LiveMessage};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let note = dir.path().join("笔记 🙂.md");
+    let before = "旧稿🙂\r\n";
+    std::fs::write(&note, before).expect("write");
+    cx.update(pica_ui::components::init);
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| WorkbenchView::new(window, cx));
+        *out.borrow_mut() = Some(view.clone());
+        pica_ui::components::window_root(view, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("workbench");
+    let (doc, model) = view.update_in(cx, |view, window, cx| {
+        view.open_folder(dir.path(), window, cx).expect("folder");
+        let doc = view
+            .open_file_named("笔记 🙂.md", window, cx)
+            .expect("document");
+        view.split_right(window, cx);
+        let model = view.model().expect("model").clone();
+        model.update(cx, |model, _| {
+            model.set_mcp_policy(WriteMode::ReviewRequired, true)
+        });
+        (doc, model)
+    });
+    let panes = [0, 1].map(|pane| {
+        view.read_with(cx, |view, _| view.editor_in_pane(pane, doc).cloned())
+            .expect("editor")
+    });
+    panes[0].update(cx, |editor, cx| {
+        editor.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+
+    let mut call = |session, agent: LiveAgent, method: &str, params: Value| {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+        let message = model.update(cx, |model, cx| {
+            model.defer_live_session(session, agent, &request, cx)
+        });
+        let LiveMessage::Response(Some(response)) = message else {
+            panic!("expected a response");
+        };
+        serde_json::from_str::<Value>(&response).expect("JSON")["result"].clone()
+    };
+    let author = LiveAgent::Author("a".into());
+    let reviewer = LiveAgent::Reviewer("b".into());
+    for (session, agent, name) in [(1, &author, "起草"), (2, &reviewer, "检查")] {
+        assert!(
+            call(
+                session,
+                agent.clone(),
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-06-18", "clientInfo":{"name":name},
+                })
+            )
+            .is_object()
+        );
+    }
+    let note_args = json!({"path":"笔记 🙂.md"});
+    let read = call(
+        1,
+        author.clone(),
+        "tools/call",
+        json!({"name":"doc_read", "arguments":note_args}),
+    );
+    let pending = call(
+        1,
+        author,
+        "tools/call",
+        json!({"name":"doc_apply_edits","arguments":{
+            "path":"笔记 🙂.md", "expected_revision":read["structuredContent"]["revision"],
+            "edits":[{"range":{"start":0,"end":3},"replacement":"新"}]
+        }}),
+    );
+    let id = pending["structuredContent"]["proposal_id"]
+        .as_u64()
+        .expect("proposal ID");
+    let page = call(
+        2,
+        reviewer.clone(),
+        "tools/call",
+        json!({"name":"proposal_read","arguments":{
+            "proposal_id":id
+        }}),
+    );
+    let receipt = call(
+        2,
+        reviewer,
+        "tools/call",
+        json!({"name":"proposal_accept", "arguments":{
+            "proposal_id":id,
+            "expected_plan_hash":page["structuredContent"]["plan_hash"],
+            "expected_base_revisions":page["structuredContent"]["base_revisions"],
+        }}),
+    );
+    assert_eq!(receipt["structuredContent"]["state"], "accepted");
+    assert_eq!(
+        receipt["structuredContent"]["resolved_by"]["client"],
+        "检查"
+    );
+    assert_eq!(std::fs::read_to_string(&note).expect("text"), "新稿🙂\r\n");
+    for pane in panes {
+        let decorations = pane.read_with(cx, |editor, cx| editor.agent_decorations(cx));
+        assert_eq!(decorations.len(), 1);
+        assert_eq!(decorations[0].client, "起草");
+        assert_eq!(
+            decorations[0].range,
+            BufferOffset::ZERO..BufferOffset::new(3)
+        );
+    }
+    model.update(cx, |model, cx| {
+        model
+            .update_document(doc, cx, |document| document.undo(None))
+            .expect("document")
+            .expect("undo")
+            .expect("one transaction");
+    });
+    model.read_with(cx, |model, _| {
+        let document = model.document(doc).expect("document");
+        assert_eq!(document.text().to_string(), before);
+        assert!(!document.can_undo());
+    });
+}

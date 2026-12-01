@@ -85,7 +85,7 @@ impl Tool for ProposalList {
             .transpose()?;
         let mut matching = ctx.proposals.records().filter(|record| {
             after.is_none_or(|after| record.id().get() > after)
-                && !record.belongs_to(&ctx.owner)
+                && record.can_be_reviewed_by(&ctx.owner)
                 && args
                     .author_principal
                     .as_deref()
@@ -157,10 +157,10 @@ impl Tool for ProposalRead {
         let proposal = ctx
             .proposals
             .get(id)
-            .filter(|proposal| !proposal.owner.matches(&ctx.owner))
+            .filter(|proposal| proposal.owner.can_be_reviewed_by(&ctx.owner))
             .ok_or_else(|| ToolFailure::new(ErrorCode::NotFound, "no such pending proposal"))?;
-        let current = McpServer::review_current(ctx.gate.workspace, ctx.gate.ledger, proposal);
-        let page = ProposalPreviewPage::build(proposal, current, args.cursor.as_deref()).map_err(
+        let status = McpServer::review_status(ctx.gate.workspace, ctx.gate.ledger, proposal);
+        let page = ProposalPreviewPage::build(proposal, status, args.cursor.as_deref()).map_err(
             |err| {
                 let code = match err {
                     McpError::PreviewCursorMismatch(_) => ErrorCode::InvalidArgument,
