@@ -233,26 +233,38 @@ fn file_row(
             Icon::ChevronRight
         };
         let files = files.clone();
-        div()
-            .id(("tree-disclosure", index))
-            .h_full()
-            .w(px(theme.shell.inline_hit_target))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                files.update(cx, |this, cx| {
-                    window.focus(&this.focus_handle, cx);
-                    this.activate_tree_row(index, cx);
-                });
-            })
-            .child(
-                icon.element()
-                    .size(theme.shell.inline_icon_size)
-                    .color(theme.text_muted),
-            )
+        let label = i18n::text(
+            if row.expanded {
+                "folders.collapse_tree"
+            } else {
+                "folders.expand_tree"
+            },
+            &[("name".into(), row.entry.name.clone())],
+            "%{name}",
+        );
+        test_target(
+            div()
+                .id(("tree-disclosure", index))
+                .aria_label(label)
+                .h_full()
+                .w(px(theme.shell.inline_hit_target))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    files.update(cx, |this, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.activate_tree_row(index, cx);
+                    });
+                })
+                .child(
+                    icon.element()
+                        .size(theme.shell.inline_icon_size)
+                        .color(theme.text_muted),
+                ),
+        )
     });
     let leading = div()
         .flex_none()

@@ -3212,3 +3212,9 @@ folders:
   modified:
     en: "Modified"
     zh-CN: "修改时间"
+  expand_tree:
+    en: "Expand %{name}"
+    zh-CN: "展开 %{name}"
+  collapse_tree:
+    en: "Collapse %{name}"
+    zh-CN: "收起 %{name}"

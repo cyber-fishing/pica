@@ -318,12 +318,26 @@ fn opening_a_folder_lists_its_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn directories_expand_on_click(cx: &mut TestAppContext) {
+fn the_tree_disclosure_expands_and_collapses_without_leaving_the_editor(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
-    click_file(&fx, cx, "notes");
-    assert_eq!(names(&fx, cx), ["notes", "b.md", "a.md", "c.md"]);
-    click_file(&fx, cx, "notes");
-    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+    let doc = open_doc(&fx, cx, "c.md");
+    for (label, expanded) in [("Expand notes", true), ("Collapse notes", false)] {
+        settle_ui(cx);
+        let point = cx.update(|window, _| {
+            window
+                .within("files-tree")
+                .find_by_label(label)
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(point, gpui::Modifiers::default());
+        settle_ui(cx);
+        assert_eq!(names(&fx, cx).iter().any(|name| name == "b.md"), expanded);
+        assert_eq!(
+            fx.view.read_with(cx, |view, _| view.active_document()),
+            Some(doc)
+        );
+    }
 }
 
 #[gpui::test]
