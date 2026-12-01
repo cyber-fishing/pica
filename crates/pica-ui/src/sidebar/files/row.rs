@@ -233,10 +233,14 @@ fn file_row(
         })
         .on_click({
             let files = files.clone();
-            move |_, window, cx| {
+            move |event, window, cx| {
                 files.update(cx, |this, cx| {
                     window.focus(&this.focus_handle, cx);
-                    this.click_row(index, cx);
+                    if event.is_keyboard() {
+                        this.select_or_open(index, true, true, cx);
+                    } else {
+                        this.pointer_click(index, event.click_count(), cx);
+                    }
                 });
             }
         });
@@ -319,7 +323,20 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
         .item(i18n::tr("github.publish_docs"), move |_, cx| {
             publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
         });
-    if let Some(entry) = target.and_then(|target| target.entry) {
+    if let Some(target) = target
+        && let Some(entry) = target.entry
+    {
+        if target.directory.as_ref() != Some(&entry) {
+            let open_files = files.clone();
+            let open_entry = entry.clone();
+            menu = menu
+                .separator()
+                .item(i18n::tr("files.open_entry"), move |_, cx| {
+                    open_files.update(cx, |_, cx| {
+                        cx.emit(FilesEvent::OpenFile(open_entry.clone()))
+                    });
+                });
+        }
         if media_playback_extension(&entry)
             && files.read(cx).selected_kind == Some(EntryKind::Other)
         {
