@@ -20,6 +20,7 @@ pica-git = { path = "crates/pica-git" }
 pica-github = { path = "crates/pica-github" }
 pica-mcp = { path = "crates/pica-mcp" }
 pica-ipc = { path = "crates/pica-ipc" }
+pica-lark = { path = "crates/pica-lark" }
 pica-settings = { path = "crates/pica-settings" }
 pica-pdf = { path = "crates/pica-pdf" }
 pica-release = { path = "crates/pica-release" }

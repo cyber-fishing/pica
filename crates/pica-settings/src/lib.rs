@@ -19,12 +19,12 @@ pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, Registered
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
     AppearanceSettings, AutoSaveMode, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
-    FONT_SIZE_MIN, FileOpenGesture, FileOpenLocation, FilesSettings, GeneralSettings, GitSettings,
-    LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX,
-    LINE_HEIGHT_MIN, Language, LayoutSettings, MarkdownViewMode, McpSettings, McpWriteMode,
-    PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, PushCommand, SETTINGS_VERSION,
-    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel,
-    ThemeSetting, TypographySettings,
+    FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
+    GeneralSettings, GitSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
+    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LayoutSettings,
+    MarkdownViewMode, McpSettings, McpWriteMode, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
+    PushCommand, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    Settings, SettingsSectionModel, ThemeSetting, TypographySettings,
 };
 pub use session::{
     PaneSession, PdfPosition, PdfZoom, ResourcePosition, SessionState, TabSession, TextPosition,

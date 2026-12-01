@@ -31,7 +31,7 @@ PRODUCTION = {
     "pica-settings": set(),
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
-        "pica-ipc", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
+        "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
         "pica-pdf", "pica-release", "pica-settings", "pica-workspace",
     },
     "pica-workspace": {"pica-buffer", "pica-editor", "pica-markdown", "pica-media"},

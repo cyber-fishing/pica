@@ -62,6 +62,8 @@ pub struct Settings {
     pub agent: AgentSettings,
     /// Built-in MCP server behaviour.
     pub mcp: McpSettings,
+    /// Local CLI configuration for the Feishu connection.
+    pub feishu: FeishuSettings,
 }
 
 impl Default for Settings {
@@ -77,6 +79,7 @@ impl Default for Settings {
             git: GitSettings::default(),
             agent: AgentSettings::default(),
             mcp: McpSettings::default(),
+            feishu: FeishuSettings::default(),
         }
     }
 }
@@ -95,7 +98,8 @@ impl Settings {
         self.files.validate()?;
         self.git.validate()?;
         self.agent.validate()?;
-        self.mcp.validate()
+        self.mcp.validate()?;
+        self.feishu.validate()
     }
 
     /// Parses, migrates and validates a TOML document without writing anything.
@@ -438,6 +442,32 @@ pub enum McpWriteMode {
     ReviewRequired,
     /// Apply and save each valid write immediately.
     AutoApply,
+}
+
+/// Feishu connection preferences. Credentials remain with the official CLI.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeishuSettings {
+    /// An absolute executable path, or an empty value to use the system PATH.
+    pub cli_path: String,
+}
+
+impl SettingsSectionModel for FeishuSettings {
+    const KEY: &'static str = "feishu";
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        let path = &self.cli_path;
+        if path.is_empty()
+            || (!path.chars().any(char::is_control) && std::path::Path::new(path).is_absolute())
+        {
+            Ok(())
+        } else {
+            Err(SettingsError::InvalidValue {
+                field: "feishu.cli_path",
+                reason: "use an absolute executable path or leave the field empty",
+            })
+        }
+    }
 }
 
 /// Built-in Live MCP behaviour, separate from independent Headless processes.

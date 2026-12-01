@@ -1252,6 +1252,60 @@ settings:
   section_mcp_description:
     en: "Built-in MCP server behavior."
     zh-CN: "内置 MCP 服务器行为。"
+  section_feishu:
+    en: "Feishu"
+    zh-CN: "飞书"
+  section_feishu_description:
+    en: "Configure the official CLI and verify the signed-in account."
+    zh-CN: "设置官方 CLI，检查已登录的账号。"
+  state_feishu:
+    en: "Pica stores the executable path. The CLI manages the account."
+    zh-CN: "Pica 保存可执行文件路径，账号由 CLI 管理。"
+  feishu_cli_path:
+    en: "Lark CLI executable"
+    zh-CN: "Lark CLI 可执行文件"
+  feishu_cli_path_description:
+    en: "Use an absolute path or leave it empty to look up lark-cli on PATH."
+    zh-CN: "填写绝对路径，留空时会从 PATH 查找 lark-cli。"
+  feishu_use_path:
+    en: "Use lark-cli from PATH"
+    zh-CN: "使用 PATH 中的 lark-cli"
+  feishu_check:
+    en: "Check connection"
+    zh-CN: "检查连接"
+  feishu_cancel:
+    en: "Cancel check"
+    zh-CN: "取消检查"
+  feishu_checking:
+    en: "Checking the CLI version and account…"
+    zh-CN: "正在检查 CLI 版本和账号…"
+  feishu_verified:
+    en: "Lark CLI %{version} · Verified account %{account}"
+    zh-CN: "Lark CLI %{version} · 已验证账号 %{account}"
+  feishu_manual_check:
+    en: "Checking contacts Feishu through the CLI. Note contents stay local."
+    zh-CN: "检查时 CLI 会连接飞书，笔记正文留在本地。"
+  feishu_missing:
+    en: "Lark CLI is unavailable. Install the official CLI or change its path."
+    zh-CN: "找不到 Lark CLI。请安装官方 CLI 或修改路径。"
+  feishu_old:
+    en: "This Lark CLI version is too old. Run lark-cli update and try again."
+    zh-CN: "Lark CLI 版本过低。运行 lark-cli update 后重试。"
+  feishu_sign_in:
+    en: "Sign in with lark-cli auth login, then check again."
+    zh-CN: "运行 lark-cli auth login 登录后重试。"
+  feishu_unverified:
+    en: "The CLI could not verify the account. Check lark-cli auth status --verify in a terminal."
+    zh-CN: "CLI 无法验证账号。请在终端运行 lark-cli auth status --verify 查看状态。"
+  feishu_permission:
+    en: "Feishu denied authorization. Check the CLI permissions and try again."
+    zh-CN: "飞书拒绝授权。请检查 CLI 权限后重试。"
+  feishu_timeout:
+    en: "The connection check timed out. Check your network and try again."
+    zh-CN: "连接检查超时。请检查网络后重试。"
+  feishu_failed:
+    en: "The CLI returned an unexpected response. Check its version and auth status in a terminal."
+    zh-CN: "CLI 返回了无法识别的结果。请在终端检查它的版本和授权状态。"
   section_about:
     en: "About"
     zh-CN: "关于"
