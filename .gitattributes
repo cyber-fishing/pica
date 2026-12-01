@@ -1,0 +1,2 @@
+# The export runtime manifest hashes these packages' license bytes.
+export-runtime/licenses/* -text
