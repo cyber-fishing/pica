@@ -5,8 +5,8 @@
 mod common;
 
 use common::fixture;
-use pica_mcp::WriteMode;
-use serde_json::json;
+use pica_mcp::{McpServer, WriteMode};
+use serde_json::{Value, json};
 
 #[test]
 fn author_sees_pending_then_accepted_with_base_revision_and_hash() {
@@ -23,6 +23,7 @@ fn author_sees_pending_then_accepted_with_base_revision_and_hash() {
     assert_eq!(pending["state"], "pending");
     assert_eq!(pending["client"], "test-agent");
     assert_eq!(pending["base_revision"], revision);
+    assert_eq!(pending["freshness"], "ready");
     assert!(pending["resolved_at_ms"].is_null());
     let hash = f.server.proposals().next().unwrap().plan_hash().to_owned();
     assert_eq!(pending["plan_hash"], hash);
@@ -31,6 +32,8 @@ fn author_sees_pending_then_accepted_with_base_revision_and_hash() {
     let done = f.ok("proposal_get", json!({ "proposal_id": id }));
     assert_eq!(done["state"], "accepted");
     assert_eq!(done["plan_hash"], hash);
+    assert_eq!(done["outcome"]["revision"], f.revision("笔记 🙂.md"));
+    assert_eq!(done["outcome"]["saved"], true);
     assert!(done["resolved_at_ms"].as_u64().unwrap() >= done["created_at_ms"].as_u64().unwrap());
     assert!(done.get("edits").is_none() && done.get("text").is_none());
 }
@@ -48,6 +51,95 @@ fn rejection_is_recorded_and_unknown_ids_are_not_found() {
         f.fail("proposal_get", json!({ "proposal_id": 999 })).code(),
         "NOT_FOUND"
     );
+}
+
+#[test]
+fn same_name_live_clients_see_only_their_own_proposals_and_freshness() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("笔记.md", "原文🙂\r\n".as_bytes())],
+    );
+    let revision = f.revision("笔记.md");
+    let server = &mut f.server;
+    for session in [1, 2] {
+        let result = live_call(
+            server,
+            session,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18", "clientInfo": { "name": "same-name" }
+            }),
+        );
+        assert!(result.get("result").is_some(), "{result}");
+    }
+    let submit = |server: &mut McpServer, session, replacement| {
+        live_tool(
+            server,
+            session,
+            "doc_apply_edits",
+            json!({
+                "path": "笔记.md", "expected_revision": revision,
+                "edits": [{ "range": { "start": 0, "end": 3 }, "replacement": replacement }]
+            }),
+        )["proposal_id"]
+            .as_u64()
+            .unwrap()
+    };
+    let first = submit(server, 1, "甲");
+    let second = submit(server, 2, "乙");
+    let status = |server: &mut McpServer, session, id| {
+        live_tool(
+            server,
+            session,
+            "proposal_get",
+            json!({ "proposal_id": id }),
+        )
+    };
+    assert_eq!(status(server, 2, first)["code"], "NOT_FOUND");
+    assert_eq!(status(server, 2, second)["freshness"], "ready");
+
+    f.accept(pico_id(first)).unwrap();
+    assert_eq!(status(&mut f.server, 1, first)["outcome"]["saved"], true);
+    assert_eq!(status(&mut f.server, 2, second)["freshness"], "stale");
+    assert!(f.accept(pico_id(second)).is_err());
+    let stale = status(&mut f.server, 2, second);
+    assert_eq!(stale["state"], "pending");
+    assert_eq!(stale["last_error"]["code"], "REVISION_CONFLICT");
+    f.server.reject_proposal(pico_id(second)).unwrap();
+    assert_eq!(status(&mut f.server, 2, second)["state"], "rejected");
+    assert!(f.server.end_live_session(2));
+    let reconnected = live_call(
+        &mut f.server,
+        3,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18", "clientInfo": { "name": "same-name" }
+        }),
+    );
+    assert!(reconnected.get("result").is_some(), "{reconnected}");
+    assert_eq!(status(&mut f.server, 3, second)["code"], "NOT_FOUND");
+    assert_eq!(
+        f.ok("doc_read", json!({"path":"笔记.md"}))["text"],
+        "甲文🙂\r\n"
+    );
+}
+
+fn live_call(server: &mut McpServer, session: u64, method: &str, params: Value) -> Value {
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let response = server
+        .handle_live_message(session, &request.to_string())
+        .unwrap();
+    serde_json::from_str(&response).unwrap()
+}
+
+fn live_tool(server: &mut McpServer, session: u64, name: &str, arguments: Value) -> Value {
+    let response = live_call(
+        server,
+        session,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    );
+    response["result"]["structuredContent"].clone()
 }
 
 fn pico_id(raw: u64) -> pica_mcp::ProposalId {

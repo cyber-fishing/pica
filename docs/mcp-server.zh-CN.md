@@ -192,6 +192,10 @@ McpServer::accept_proposal(
 
 审阅列表只构造 manifest，不克隆整个队列的 diff；单页除 manifest 与游标外只持有有界 hunk 元数据及最多 8 KiB 文本。普通编辑提案只增加 CoW 基线；rename 复用计划捕获的原始 `Rope` 及既有磁盘 preimage/更新字节。UI 可以逐提案、逐页审阅，不能以“响应太大”为理由隐藏第 65 项或长 replacement 的后续内容。
 
+Agent 可轮询 `proposal_get` 查看自己发起的提案。Live 以宿主分配的连接身份关联提案，客户端显示名只用于界面归因。连接断开后提案仍可人工处理，重连会分配新身份；Headless 的查询范围是当前 stdio 进程。状态包含 `pending`、`accepted`、`partially_applied` 和 `rejected`。待审编辑额外返回按当前 revision 派生的 `freshness`，审批前置条件失败时返回 `last_error`。审批完成后 `outcome` 返回编辑的新 revision、`saved` 和 `save_error`，跨文件 rename 仅保留汇总及重试提案 ID。历史保存在内存中，按有界容量淘汰最早结束的记录。
+
+同一 Live socket 按请求顺序返回响应；不同客户端的提交和人工审批都在桌面前台串行处理，写入由 revision 校验决定。两个客户端基于同一 revision 提案时，接受一笔后另一笔会进入 Stale，人工仍可拒绝它或让作者按当前 revision 重新提交。
+
 `doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 仍须回传 `expected_plan_hash`，并只能经由上述本地人类审阅 API 完成，不提供任何 Agent 可调用的 accept RPC。多角色（Author / Reviewer / Human Confirm）扩展见 `docs/mcp-review-roles.zh-CN.md`。
 
 ### 6.3 严格安全护栏

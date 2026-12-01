@@ -161,6 +161,7 @@ impl McpServer {
             },
             mode: self.config.mode,
             client: &self.client,
+            live_session: self.live_session,
             proposals: &mut self.proposals,
             agent_changes: &mut agent_changes,
             max_payload_bytes: self.config.max_payload_bytes,

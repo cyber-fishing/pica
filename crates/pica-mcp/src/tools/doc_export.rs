@@ -106,7 +106,9 @@ impl Tool for DocExport {
                 check_supplied_fingerprint(&args, current_fingerprint)?;
                 let action = ProposalAction::Export(action);
                 let review = ProposalReview::capture(&mut ctx.gate, &action)?;
-                let id = ctx.proposals.add(ctx.client, action, review)?;
+                let id = ctx
+                    .proposals
+                    .add(ctx.client, ctx.live_session, action, review)?;
                 Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
             }
             WriteMode::AutoApply => {

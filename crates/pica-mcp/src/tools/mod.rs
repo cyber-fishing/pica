@@ -54,6 +54,7 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) gate: DocGate<'a>,
     pub(crate) mode: WriteMode,
     pub(crate) client: &'a str,
+    pub(crate) live_session: Option<u64>,
     pub(crate) proposals: &'a mut ProposalStore,
     /// Range-only records of transactions this call actually committed.
     pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
@@ -306,6 +307,7 @@ mod tests {
             },
             mode,
             client: "test",
+            live_session: None,
             proposals: &mut parts.proposals,
             agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,
