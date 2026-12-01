@@ -132,6 +132,30 @@ mod rendering {
                     .detail("12"),
                 )
                 .child(
+                    components::ListRow::new(
+                        "accessibility-normal-row",
+                        pica_ui::i18n::tr("activity.files"),
+                    )
+                    .icon(components::Icon::FileText),
+                )
+                .child(
+                    components::ListRow::new(
+                        "accessibility-focused-row",
+                        pica_ui::i18n::tr("quick_open.title"),
+                    )
+                    .icon(components::Icon::Search)
+                    .focus_indicator(true),
+                )
+                .child(
+                    components::ListRow::new(
+                        "accessibility-focused-selected-row",
+                        pica_ui::i18n::tr("activity.outline"),
+                    )
+                    .icon(components::Icon::FileText)
+                    .active(true)
+                    .focus_indicator(true),
+                )
+                .child(
                     div()
                         .flex()
                         .gap(px(shell.space_sm))
@@ -145,6 +169,12 @@ mod rendering {
                                 .label(pica_ui::i18n::tr("settings.save"))
                                 .primary()
                                 .disabled(true),
+                        )
+                        .child(
+                            components::Button::new("accessibility-danger")
+                                .label(pica_ui::i18n::tr("files.delete"))
+                                .icon(components::Icon::Warning)
+                                .kind(components::ButtonKind::Danger),
                         ),
                 )
                 .child(
@@ -486,9 +516,21 @@ mod rendering {
                     &mut cx,
                     locale,
                     dark,
+                    1.0,
                     screenshot_directory.as_deref(),
                     &filename,
                 );
+                if locale == "en" {
+                    let filename = format!("accessibility-{theme_name}-{language_name}-2x.png");
+                    capture_accessibility(
+                        &mut cx,
+                        locale,
+                        dark,
+                        2.0,
+                        screenshot_directory.as_deref(),
+                        &filename,
+                    );
+                }
                 for scale in [1.0, 2.0] {
                     let scale_name = if scale == 1.0 { "1x" } else { "2x" };
                     let filename =
@@ -1062,6 +1104,7 @@ mod rendering {
         cx: &mut HeadlessAppContext,
         locale: &'static str,
         dark: bool,
+        scale: f32,
         screenshot_directory: Option<&Path>,
         filename: &str,
     ) {
@@ -1092,6 +1135,7 @@ mod rendering {
                 )
             })
             .expect("headless accessibility window");
+        cx.simulate_window_scale_factor_change(window, scale);
         render_frames(cx, window);
         cx.update_window(window, |_, window, cx| {
             window.hover("accessibility-hover", cx);
@@ -1110,8 +1154,12 @@ mod rendering {
                     "accessibility-placeholder",
                     "accessibility-hover",
                     "accessibility-selected",
+                    "accessibility-normal-row",
+                    "accessibility-focused-row",
+                    "accessibility-focused-selected-row",
                     "accessibility-primary",
                     "accessibility-disabled",
+                    "accessibility-danger",
                     "accessibility-disabled-segment",
                     "accessibility-disabled-switch",
                 ] {
@@ -1149,9 +1197,44 @@ mod rendering {
         let image = cx
             .capture_screenshot(window)
             .expect("capture accessibility states");
-        assert_rendered(locale, &image, WIDTH as u32, HEIGHT as u32);
+        assert_rendered(
+            locale,
+            &image,
+            (WIDTH * scale) as u32,
+            (HEIGHT * scale) as u32,
+        );
+        let gray = image::imageops::grayscale(&image);
+        let sample = |selector: &str, at_edge: bool| {
+            let (_, bounds) = regions
+                .iter()
+                .find(|(id, _)| *id == selector)
+                .expect("row bounds");
+            let x = if at_edge {
+                bounds.origin.x.as_f32() + 1.0
+            } else {
+                bounds.right().as_f32() - 34.0
+            };
+            let y = bounds.center().y.as_f32();
+            gray.get_pixel((x * scale) as u32, (y * scale) as u32).0[0]
+        };
+        let normal = sample("accessibility-normal-row", false);
+        let hover = sample("accessibility-hover", false);
+        let selected = sample("accessibility-selected", false);
+        assert!(normal.abs_diff(selected) > normal.abs_diff(hover));
+        assert_eq!(sample("accessibility-focused-row", false), normal);
+        assert_eq!(
+            sample("accessibility-focused-selected-row", false),
+            selected
+        );
+        assert!(sample("accessibility-focused-row", true).abs_diff(normal) > 30);
+        assert!(sample("accessibility-focused-selected-row", true).abs_diff(selected) > 30);
         for (label, bounds) in regions {
             assert_region_has_detail_in_window(label, &image, bounds, WIDTH);
+        }
+        if let Some(directory) = screenshot_directory {
+            let monochrome = filename.replace(".png", "-grayscale.png");
+            gray.save(directory.join(monochrome))
+                .expect("save grayscale control states");
         }
         save(screenshot_directory, filename, &image);
     }

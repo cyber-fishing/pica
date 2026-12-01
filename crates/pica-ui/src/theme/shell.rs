@@ -28,8 +28,10 @@ pub struct ShellTheme {
     pub border: Hsla,
     /// A row or button under the pointer.
     pub row_hover: Hsla,
-    /// The active row, tab or switched-on toggle.
+    /// The neutral fill for a selected list row.
     pub row_active: Hsla,
+    /// The highlight for a file or folder receiving a drag.
+    pub drop_target: Hsla,
     /// Background of text fields.
     pub field_background: Hsla,
     /// Background of neutral controls such as secondary buttons.
@@ -139,7 +141,8 @@ impl ShellTheme {
             overlay: palette.scrim,
             border: palette.decorative_faint,
             row_hover: palette.decorative_faint.opacity(0.45),
-            row_active: palette.accent_wash,
+            row_active: palette.readable_muted.opacity(0.20),
+            drop_target: palette.accent_wash,
             field_background: palette.paper,
             control_background: palette.paper_sunken,
             accent: palette.accent,

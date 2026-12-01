@@ -200,7 +200,7 @@ impl QuickOpen {
                 Icon::FileText
             })
             .rich_content(content)
-            .active(index == self.selection.index())
+            .focus_indicator(index == self.selection.index())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selection.select(index);
                 this.confirm(cx);

@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 
-use super::{TextInput, TextInputEvent, UiStrings};
+use super::{Icon, TextInput, TextInputEvent, UiStrings};
 use crate::theme::Theme;
 
 /// The element id of a dialog's cancel button.
@@ -162,9 +162,20 @@ impl ConfirmDialog {
                 .close_button(false)
                 .child(
                     div()
+                        .flex()
+                        .items_start()
+                        .gap(px(shell.space_sm))
                         .text_size(px(shell.ui_font_size))
                         .text_color(shell.text_muted)
-                        .child(message.clone()),
+                        .children(danger.then(|| {
+                            div().flex_none().child(
+                                Icon::Warning
+                                    .element()
+                                    .size(shell.inline_icon_size)
+                                    .color(shell.danger),
+                            )
+                        }))
+                        .child(div().flex_1().min_w_0().child(message.clone())),
                 )
                 .on_ok(move |_, window, cx| {
                     // Pointer activation deliberately leaves Cancel focused, so

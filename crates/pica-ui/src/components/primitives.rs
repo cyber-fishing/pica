@@ -133,6 +133,7 @@ pub struct ListRow {
     depth: usize,
     indent_guides: bool,
     active: bool,
+    focused: bool,
     muted: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -154,6 +155,7 @@ impl ListRow {
             depth: 0,
             indent_guides: false,
             active: false,
+            focused: false,
             muted: false,
             disabled: false,
             tooltip: None,
@@ -215,6 +217,14 @@ impl ListRow {
     #[must_use]
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Outlines the row that will receive the next keyboard action. This can
+    /// coexist with a selection highlight on the same or another row.
+    #[must_use]
+    pub fn focus_indicator(mut self, focused: bool) -> Self {
+        self.focused = focused;
         self
     }
 
@@ -301,9 +311,15 @@ impl RenderOnce for ListRow {
             .accessibility_label(self.label.clone())
             .h(px(shell.row_height))
             .py(px(0.0))
-            .pl(px(shell.panel_padding + indent))
-            .pr(px(shell.panel_padding))
+            .pl(px(shell.panel_padding + indent - shell.focus_ring_width))
+            .pr(px(shell.panel_padding - shell.focus_ring_width))
             .rounded(px(shell.radius_sm))
+            .border(px(shell.focus_ring_width))
+            .border_color(if self.focused && !self.disabled {
+                shell.focus_ring
+            } else {
+                gpui::transparent_black()
+            })
             .text_size(px(shell.ui_font_size))
             .text_color(label_color)
             .children(guides)
