@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// Current local IPC protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Latest local IPC protocol, adding authenticated MCP connections.
+pub const PROTOCOL_VERSION: u32 = 2;
+pub(crate) const LEGACY_VERSION: u32 = 1;
 
 /// Why a client connected to the desktop socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +19,7 @@ pub enum ClientKind {
 }
 
 /// The first frame on every connection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handshake {
     /// The protocol the client understands.
@@ -28,16 +29,20 @@ pub struct Handshake {
     /// Canonical workspace identity for MCP; desktop open requests leave this
     /// empty and carry their path in each request.
     pub workspace: Option<PathBuf>,
+    // Do not add Debug or include the secret in error details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) credential: Option<String>,
 }
 
 impl Handshake {
-    /// A handshake for the current protocol.
+    /// A credential-free handshake, compatible with existing hosts.
     #[must_use]
     pub const fn new(kind: ClientKind) -> Self {
         Self {
-            version: PROTOCOL_VERSION,
+            version: LEGACY_VERSION,
             kind,
             workspace: None,
+            credential: None,
         }
     }
 

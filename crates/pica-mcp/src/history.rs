@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::error::ToolFailure;
+use crate::identity::ProposalOwner;
 use crate::proposal::ProposalId;
 
 /// How many records are kept; the oldest resolved ones are dropped first.
@@ -56,7 +57,7 @@ impl DecisionActor {
 pub(crate) struct ProposalRecord {
     id: ProposalId,
     client: String,
-    session: Option<u64>,
+    owner: ProposalOwner,
     base_revision: Option<u64>,
     plan_hash: String,
     state: ProposalState,
@@ -68,8 +69,8 @@ pub(crate) struct ProposalRecord {
 }
 
 impl ProposalRecord {
-    pub(crate) fn belongs_to(&self, session: Option<u64>) -> bool {
-        self.session == session
+    pub(crate) fn belongs_to(&self, owner: &ProposalOwner) -> bool {
+        self.owner.matches(owner)
     }
 
     /// The tool result: author, base revision, plan hash, outcome, timestamps.
@@ -77,6 +78,7 @@ impl ProposalRecord {
         json!({
             "proposal_id": self.id.get(),
             "client": self.client,
+            "author_principal": self.owner.principal,
             "base_revision": self.base_revision,
             "plan_hash": self.plan_hash,
             "state": self.state.as_str(),
@@ -101,7 +103,7 @@ impl ProposalHistory {
         &mut self,
         id: ProposalId,
         client: &str,
-        session: Option<u64>,
+        owner: ProposalOwner,
         base_revision: Option<u64>,
         plan_hash: &str,
     ) {
@@ -116,7 +118,7 @@ impl ProposalHistory {
         self.records.push_back(ProposalRecord {
             id,
             client: client.to_owned(),
-            session,
+            owner,
             base_revision,
             plan_hash: plan_hash.to_owned(),
             state: ProposalState::Pending,
@@ -172,7 +174,13 @@ mod tests {
     fn eviction_drops_the_oldest_resolved_record_and_keeps_pending_ones() {
         let mut history = ProposalHistory::default();
         for raw in 0..u64::try_from(HISTORY_LIMIT).unwrap() {
-            history.begin(ProposalId::new(raw), "c", None, Some(raw), "h");
+            history.begin(
+                ProposalId::new(raw),
+                "c",
+                ProposalOwner::default(),
+                Some(raw),
+                "h",
+            );
         }
         history.resolve(
             ProposalId::new(3),
@@ -180,7 +188,13 @@ mod tests {
             DecisionActor::Human,
             None,
         );
-        history.begin(ProposalId::new(9999), "c", None, None, "h");
+        history.begin(
+            ProposalId::new(9999),
+            "c",
+            ProposalOwner::default(),
+            None,
+            "h",
+        );
         assert_eq!(history.records.len(), HISTORY_LIMIT);
         assert!(history.get(ProposalId::new(3)).is_none());
         assert!(history.get(ProposalId::new(0)).is_some());
@@ -190,7 +204,13 @@ mod tests {
     #[test]
     fn resolving_stamps_the_outcome() {
         let mut history = ProposalHistory::default();
-        history.begin(ProposalId::new(1), "agent", None, Some(7), "abc");
+        history.begin(
+            ProposalId::new(1),
+            "agent",
+            ProposalOwner::default(),
+            Some(7),
+            "abc",
+        );
         assert_eq!(
             history.get(ProposalId::new(1)).unwrap().to_value()["state"],
             "pending"

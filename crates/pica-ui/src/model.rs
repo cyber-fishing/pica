@@ -349,10 +349,15 @@ impl WorkspaceModel {
         cx.notify();
     }
 
-    /// Applies a saved desktop write-policy change to every Live client without
-    /// replacing the workspace, connected-client state or pending proposals.
+    /// Updates only the current write strategy.
     pub fn set_mcp_mode(&mut self, mode: pica_mcp::WriteMode) {
         self.server.set_mode(mode);
+    }
+
+    /// Updates the committed Live write and review policy.
+    pub fn set_mcp_policy(&mut self, mode: pica_mcp::WriteMode, allow_agent_review: bool) {
+        self.set_mcp_mode(mode);
+        self.server.set_agent_review(allow_agent_review);
     }
 
     /// Handles one Live-Attached JSON-RPC message against the very session the
@@ -382,11 +387,12 @@ impl WorkspaceModel {
     pub fn defer_live_session(
         &mut self,
         session: u64,
+        agent: pica_mcp::LiveAgent,
         line: &str,
         cx: &mut Context<Self>,
     ) -> LiveMessage {
         let before = self.live_snapshot();
-        let response = self.server.handle_live_message_deferred(session, line);
+        let response = self.server.handle_live_message_as(session, agent, line);
         self.broadcast_live(before, cx);
         response
     }

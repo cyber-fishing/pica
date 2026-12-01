@@ -3,12 +3,13 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, ToolFailure};
 use crate::gate::DocGate;
+use crate::identity::{LiveAgent, ProposalOwner};
 use crate::protocol::{INVALID_PARAMS, INVALID_REQUEST, RequestId, RpcError, SERVER_ERROR};
 use crate::resources::{ResourceContext, ResourceError};
 use crate::server::{McpServer, parse_params};
-use crate::tools::{self, ToolContext};
+use crate::tools::{self, Tool, ToolContext, ToolKind};
 
 /// Protocol versions this server speaks, oldest first.
 const SUPPORTED_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -63,11 +64,17 @@ impl McpServer {
         }))
     }
 
+    fn tool_allowed(&self, tool: &dyn Tool) -> bool {
+        self.live_agent != LiveAgent::Revoked
+            && (!self.live_agent.is_reviewer()
+                || (tool.kind() == ToolKind::Read && tool.name() != "editor_reveal"))
+    }
+
     pub(crate) fn tools_list(&self) -> Value {
         let tools: Vec<Value> = self
             .tools
             .iter()
-            .filter(|tool| self.live || !tool.live_only())
+            .filter(|tool| (self.live || !tool.live_only()) && self.tool_allowed(&***tool))
             .map(|tool| tools::describe(&**tool))
             .collect();
         json!({ "tools": tools })
@@ -151,6 +158,14 @@ impl McpServer {
             .ok_or_else(|| {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
+        if !self.tool_allowed(&**tool) {
+            let failure = ToolFailure::new(
+                ErrorCode::WriteForbidden,
+                "the Reviewer role can read documents but cannot change the workspace or editor",
+            );
+            return tools::call_result(Err(failure.into()))
+                .map_err(|message| RpcError::new(INVALID_PARAMS, message));
+        }
         let mut agent_changes = Vec::new();
         let mut context = ToolContext {
             gate: DocGate {
@@ -161,7 +176,10 @@ impl McpServer {
             },
             mode: self.config.mode,
             client: &self.client,
-            live_session: self.live_session,
+            owner: ProposalOwner {
+                session: self.live_session,
+                principal: self.live_agent.principal().map(str::to_owned),
+            },
             proposals: &mut self.proposals,
             agent_changes: &mut agent_changes,
             max_payload_bytes: self.config.max_payload_bytes,
@@ -177,6 +195,9 @@ impl McpServer {
     }
 
     pub(crate) fn resources_list(&self) -> Value {
+        if self.live_agent == LiveAgent::Revoked {
+            return json!({ "resources": [] });
+        }
         let resources: Vec<Value> = self
             .resources
             .iter()
@@ -187,6 +208,9 @@ impl McpServer {
     }
 
     pub(crate) fn resource_templates_list(&self) -> Value {
+        if self.live_agent == LiveAgent::Revoked {
+            return json!({ "resourceTemplates": [] });
+        }
         let templates: Vec<Value> = self
             .resources
             .iter()
@@ -200,6 +224,9 @@ impl McpServer {
         let ReadParams { uri } = parse_params(params)?;
         let not_found =
             || RpcError::new(SERVER_ERROR, "resource not found").with_data(json!({ "uri": uri }));
+        if self.live_agent == LiveAgent::Revoked {
+            return Err(not_found());
+        }
         let resource = self
             .resources
             .iter()

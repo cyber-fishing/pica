@@ -13,6 +13,7 @@ use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
 use crate::history::{DecisionActor, ProposalState};
+use crate::identity::{LiveAgent, ProposalOwner};
 use crate::policy;
 use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
@@ -88,6 +89,8 @@ pub struct McpServer {
     pub(crate) initialized: bool,
     pub(crate) client: String,
     pub(crate) live_session: Option<u64>,
+    pub(crate) live_agent: LiveAgent,
+    allow_agent_review: bool,
     live_clients: HashMap<u64, (bool, String)>,
     pub(crate) live: bool,
     pub(crate) editor_context: Option<Value>,
@@ -112,6 +115,8 @@ impl McpServer {
             initialized: false,
             client: "unknown".to_owned(),
             live_session: None,
+            live_agent: LiveAgent::default(),
+            allow_agent_review: false,
             live_clients: HashMap::new(),
             live: false,
             editor_context: None,
@@ -155,6 +160,17 @@ impl McpServer {
     /// Existing clients, pending proposals and document history are retained.
     pub fn set_mode(&mut self, mode: WriteMode) {
         self.config.mode = mode;
+    }
+
+    /// Updates the live review switch without applying any pending proposal.
+    pub fn set_agent_review(&mut self, enabled: bool) {
+        self.allow_agent_review = enabled;
+    }
+
+    /// Whether a registered Reviewer may approve in the current write mode.
+    #[must_use]
+    pub fn agent_review_enabled(&self) -> bool {
+        self.live && self.config.mode == WriteMode::ReviewRequired && self.allow_agent_review
     }
 
     /// Takes actual Agent commits since the previous desktop broadcast.
@@ -216,36 +232,59 @@ impl McpServer {
         session: u64,
         line: &str,
     ) -> crate::live::LiveMessage {
+        self.handle_live_message_as(session, LiveAgent::Anonymous, line)
+    }
+
+    /// Handles a request using the desktop host's current Live authorization.
+    pub fn handle_live_message_as(
+        &mut self,
+        session: u64,
+        agent: LiveAgent,
+        line: &str,
+    ) -> crate::live::LiveMessage {
         self.with_live_client(session, |server| {
-            let incoming = protocol::parse(line);
-            match incoming {
-                Incoming::Notification | Incoming::Ignored => {
-                    crate::live::LiveMessage::Response(None)
-                }
-                Incoming::Invalid { id, error } => {
-                    crate::live::LiveMessage::Response(Some(protocol::failure(id.as_ref(), &error)))
-                }
-                Incoming::Request { id, method, params } => {
-                    let name = (method == "tools/call")
-                        .then(|| params.as_ref()?.get("name")?.as_str())
-                        .flatten();
-                    match name {
-                        Some("workspace_search") => server.prepare_live_search(id, params),
-                        Some("workspace_diagnostics") => {
-                            server.prepare_live_diagnostics(id, params)
-                        }
-                        _ => {
-                            let response = match server.dispatch(&method, params) {
-                                Ok(result) => protocol::success(&id, result),
-                                Err(error) => protocol::failure(Some(&id), &error),
-                            };
-                            server.tidy();
-                            crate::live::LiveMessage::Response(Some(response))
-                        }
+            let previous = std::mem::replace(&mut server.live_agent, agent);
+            let result = server.dispatch_live(line);
+            server.live_agent = previous;
+            result
+        })
+    }
+
+    fn dispatch_live(&mut self, line: &str) -> crate::live::LiveMessage {
+        let incoming = protocol::parse(line);
+        match incoming {
+            Incoming::Notification | Incoming::Ignored => crate::live::LiveMessage::Response(None),
+            Incoming::Invalid { id, error } => {
+                crate::live::LiveMessage::Response(Some(protocol::failure(id.as_ref(), &error)))
+            }
+            Incoming::Request { id, method, params } => {
+                let name = (method == "tools/call")
+                    .then(|| params.as_ref()?.get("name")?.as_str())
+                    .flatten();
+                match name {
+                    Some(_) if self.live_agent == LiveAgent::Revoked => {
+                        crate::live::LiveMessage::Response(Some(crate::live::complete_tool(
+                            id,
+                            Err(crate::error::ToolFailure::new(
+                                crate::ErrorCode::ReviewerRequired,
+                                "this Live credential is no longer valid",
+                            )
+                            .into()),
+                        )))
+                    }
+                    Some("workspace_search") => self.prepare_live_search(id, params),
+                    Some("workspace_diagnostics") => self.prepare_live_diagnostics(id, params),
+                    _ => {
+                        let response = match self.dispatch(&method, params) {
+                            Ok(result) => protocol::success(&id, result),
+                            Err(error) => protocol::failure(Some(&id), &error),
+                        };
+                        self.tidy();
+                        crate::live::LiveMessage::Response(Some(response))
                     }
                 }
             }
-        })
+        }
     }
 
     fn with_live_client<R>(&mut self, session: u64, run: impl FnOnce(&mut Self) -> R) -> R {
@@ -387,7 +426,7 @@ impl McpServer {
             export: &*self.export,
         };
         let client = proposal.client.clone();
-        let session = proposal.session;
+        let owner = proposal.owner.clone();
         let mut agent_changes = Vec::new();
         let result = policy::apply(&mut gate, &client, &proposal.action, &mut agent_changes);
         self.record_agent_changes(agent_changes);
@@ -399,7 +438,7 @@ impl McpServer {
             _ => ProposalState::Accepted,
         };
         self.proposals.remove(id);
-        self.queue_rename_remainder(&client, session, &mut outcome);
+        self.queue_rename_remainder(&client, owner, &mut outcome);
         self.proposals.resolve(
             id,
             state,
@@ -417,7 +456,7 @@ impl McpServer {
     fn queue_rename_remainder(
         &mut self,
         client: &str,
-        session: Option<u64>,
+        owner: ProposalOwner,
         outcome: &mut ProposalOutcome,
     ) {
         let ProposalOutcome::Renamed {
@@ -443,7 +482,7 @@ impl McpServer {
         };
         *retry = ProposalReview::capture(&mut gate, &action)
             .ok()
-            .and_then(|review| self.proposals.add(client, session, action, review).ok());
+            .and_then(|review| self.proposals.add(client, owner, action, review).ok());
     }
 
     /// Discards a pending proposal.

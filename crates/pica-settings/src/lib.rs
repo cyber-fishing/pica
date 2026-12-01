@@ -5,6 +5,7 @@
 
 mod frame;
 mod keybindings;
+mod mcp_credentials;
 mod model;
 mod session;
 mod state;
@@ -14,6 +15,7 @@ mod zoom;
 
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
+pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, RegisteredAgent};
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
     AppearanceSettings, AutoSaveMode, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,

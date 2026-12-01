@@ -32,13 +32,24 @@ pub fn run(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
+    let credential = std::env::var_os("PICA_MCP_CREDENTIAL");
+    let authenticated = credential.is_some();
     #[cfg(unix)]
     if !args.headless {
         let endpoint = pica_ipc::Endpoint::user()?;
-        if args.live || endpoint.socket_path().exists() {
+        if args.live || authenticated || endpoint.socket_path().exists() {
             let workspace = std::fs::canonicalize(&args.workspace)
                 .map_err(|source| CliError::io("resolving the Live MCP workspace", source))?;
-            match pica_ipc::IpcClient::connect_workspace(&endpoint, workspace) {
+            let connection = match credential {
+                Some(secret) => {
+                    let secret = secret.into_string().map_err(|_| {
+                        CliError::Usage("PICA_MCP_CREDENTIAL must be UTF-8".to_owned())
+                    })?;
+                    pica_ipc::IpcClient::connect_authenticated(&endpoint, workspace, secret)
+                }
+                None => pica_ipc::IpcClient::connect_workspace(&endpoint, workspace),
+            };
+            match connection {
                 Ok(mut client) => {
                     client.use_long_request_timeout()?;
                     return serve_live(client, input, output);
@@ -46,7 +57,7 @@ pub fn run(
                 // Auto-detection only: a socket left behind by a desktop app
                 // that died without cleanup means no app is running, so serve
                 // headless. An explicit `--live` still reports the failure.
-                Err(error) if !args.live && is_stale_socket(&error) => {}
+                Err(error) if !args.live && !authenticated && is_stale_socket(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -55,6 +66,12 @@ pub fn run(
     if args.live {
         return Err(CliError::Usage(
             "--live currently requires the Unix current-user socket transport".to_owned(),
+        ));
+    }
+
+    if authenticated {
+        return Err(CliError::Usage(
+            "PICA_MCP_CREDENTIAL requires a Live desktop connection".to_owned(),
         ));
     }
 

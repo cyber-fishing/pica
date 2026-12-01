@@ -108,7 +108,7 @@ impl Tool for DocExport {
                 let review = ProposalReview::capture(&mut ctx.gate, &action)?;
                 let id = ctx
                     .proposals
-                    .add(ctx.client, ctx.live_session, action, review)?;
+                    .add(ctx.client, ctx.owner.clone(), action, review)?;
                 Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
             }
             WriteMode::AutoApply => {

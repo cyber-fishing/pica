@@ -408,6 +408,7 @@ impl WorkbenchView {
     pub fn defer_live_ipc(
         &mut self,
         session: u64,
+        agent: pica_mcp::LiveAgent,
         message: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -416,7 +417,7 @@ impl WorkbenchView {
         let model = open.model.clone();
         self.capture_live_editor(cx);
         let response = model.update(cx, |model, cx| {
-            model.defer_live_session(session, message, cx)
+            model.defer_live_session(session, agent, message, cx)
         });
         self.execute_live_reveal(window, cx)?;
         Ok(response)

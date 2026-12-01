@@ -359,7 +359,8 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
 
     use gpui::AsyncApp;
     use pica_ipc::{ClientKind, Request, Response};
-    use pica_mcp::LiveMessage;
+    use pica_mcp::{LiveAgent, LiveMessage};
+    use pica_settings::{AgentRole, RegisteredAgent};
 
     fn failure(code: &str, error: impl std::fmt::Display) -> Response {
         Response::Error {
@@ -368,11 +369,31 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         }
     }
 
+    fn authorize(
+        window: &WorkbenchWindow,
+        root: &Path,
+        secret: &str,
+        cx: &mut AsyncApp,
+    ) -> Option<RegisteredAgent> {
+        window
+            .update(cx, |view, _, cx| {
+                let open = view.open.as_ref()?;
+                let settings = &view.settings_manager().read(cx).settings().mcp;
+                if !settings.enabled || open.model.read(cx).session().root() != root {
+                    return None;
+                }
+                settings.credentials.authenticate(secret).cloned()
+            })
+            .ok()
+            .flatten()
+    }
+
     async fn dispatch(
         window: &WorkbenchWindow,
         kind: ClientKind,
         workspace: Option<PathBuf>,
         session: u64,
+        binding: Option<&RegisteredAgent>,
         request: Request,
         cx: &mut AsyncApp,
     ) -> Option<Response> {
@@ -387,7 +408,8 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                 .map_or_else(|error| failure("open_failed", error), |()| Response::Opened),
             Request::Mcp { message } if kind == ClientKind::Mcp => {
                 let result = window.update(cx, |view, window, cx| {
-                    if !view.settings_manager().read(cx).settings().mcp.enabled {
+                    let settings = &view.settings_manager().read(cx).settings().mcp;
+                    if !settings.enabled {
                         let message = "Live MCP is disabled in Settings → MCP";
                         view.report_live_ipc_error(message, cx);
                         return Err(failure("mcp_disabled", message));
@@ -406,7 +428,18 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                             message: message.to_owned(),
                         });
                     }
-                    match view.defer_live_ipc(session, &message, window, cx) {
+                    let agent = match binding {
+                        None => LiveAgent::Anonymous,
+                        Some(agent) if settings.credentials.is_current(agent) => match agent.role()
+                        {
+                            AgentRole::Author => LiveAgent::Author(agent.principal().to_owned()),
+                            AgentRole::Reviewer => {
+                                LiveAgent::Reviewer(agent.principal().to_owned())
+                            }
+                        },
+                        Some(_) => LiveAgent::Revoked,
+                    };
+                    match view.defer_live_ipc(session, agent, &message, window, cx) {
                         Ok(message) => Ok(message),
                         Err(error) => {
                             view.report_live_ipc_error(&error.to_string(), cx);
@@ -484,8 +517,15 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                     Request,
                     PendingResponse,
                 )>();
+                let (handshake, challenge) = futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
-                    let Ok(mut connection) = pending.handshake() else {
+                    let Ok(mut connection) = pending.handshake_with(|root, secret| {
+                        let (respond, accepted) = std::sync::mpsc::sync_channel(1);
+                        handshake
+                            .send((root.to_path_buf(), secret, respond))
+                            .is_ok()
+                            && accepted.recv().unwrap_or(false)
+                    }) else {
                         return;
                     };
                     let kind = connection.kind();
@@ -509,9 +549,25 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                         }
                     }
                 });
+                let binding = match challenge.await {
+                    Ok((root, secret, respond)) => {
+                        let binding = authorize(&window, &root, &secret, cx);
+                        let _ = respond.send(binding.is_some());
+                        binding
+                    }
+                    Err(_) => None,
+                };
                 while let Some((kind, workspace, request, respond)) = incoming.next().await {
-                    let response =
-                        dispatch(&window, kind, workspace.clone(), session, request, cx).await;
+                    let response = dispatch(
+                        &window,
+                        kind,
+                        workspace,
+                        session,
+                        binding.as_ref(),
+                        request,
+                        cx,
+                    )
+                    .await;
                     let stop = response.is_none();
                     let _ = respond.send(response);
                     if stop {

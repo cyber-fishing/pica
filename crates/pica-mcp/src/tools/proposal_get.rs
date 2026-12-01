@@ -44,7 +44,7 @@ impl Tool for ProposalGet {
         let mut value = ctx
             .proposals
             .record(id)
-            .filter(|record| record.belongs_to(ctx.live_session))
+            .filter(|record| record.belongs_to(&ctx.owner))
             .map(|record| record.to_value())
             .ok_or_else(|| {
                 ToolFailure::new(
