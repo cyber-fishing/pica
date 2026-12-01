@@ -930,9 +930,9 @@ impl WorkbenchView {
             Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
             Some(super::PaneTab::Resource(id)) => self.close_resource_in_pane(pane, id, window, cx),
             Some(super::PaneTab::Settings) => self.close_settings(window, cx),
-            Some(tab @ (super::PaneTab::Review | super::PaneTab::Problems)) => {
-                self.close_workspace_page(tab, window, cx)
-            }
+            Some(
+                tab @ (super::PaneTab::Review | super::PaneTab::Folders | super::PaneTab::Problems),
+            ) => self.close_workspace_page(tab, window, cx),
             None => {}
         }
     }
@@ -1343,6 +1343,8 @@ impl WorkbenchView {
                                 ),
                                 cx,
                             );
+                        } else {
+                            this.browse_empty_workspace(window, cx);
                         }
                     }),
                 );

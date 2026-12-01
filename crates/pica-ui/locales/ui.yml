@@ -3153,3 +3153,62 @@ site_publish:
   days_ago:
     en: "Published %{count} d ago"
     zh-CN: "%{count} 天前发布"
+
+folders:
+  title:
+    en: "Folders"
+    zh-CN: "文件夹"
+  browse:
+    en: "Browse workspace folders"
+    zh-CN: "浏览工作区文件夹"
+  gallery:
+    en: "Gallery"
+    zh-CN: "画廊"
+  list:
+    en: "List"
+    zh-CN: "列表"
+  columns:
+    en: "Columns"
+    zh-CN: "分栏"
+  up:
+    en: "Up one level"
+    zh-CN: "上一级"
+  count:
+    en: "%{count} items"
+    zh-CN: "%{count} 项"
+  file:
+    en: "File"
+    zh-CN: "文件"
+  pdf:
+    en: "PDF"
+    zh-CN: "PDF"
+  by_date:
+    en: "Sort: modified"
+    zh-CN: "排序：修改时间"
+  by_name:
+    en: "Sort: name"
+    zh-CN: "排序：名称"
+  enter:
+    en: "Open folder"
+    zh-CN: "进入文件夹"
+  open_file:
+    en: "Open file"
+    zh-CN: "打开文件"
+  retry:
+    en: "Retry"
+    zh-CN: "重试"
+  loading:
+    en: "Reading folder…"
+    zh-CN: "正在读取目录…"
+  empty:
+    en: "This folder is empty"
+    zh-CN: "这个文件夹是空的"
+  name:
+    en: "Name"
+    zh-CN: "名称"
+  kind:
+    en: "Kind"
+    zh-CN: "类型"
+  modified:
+    en: "Modified"
+    zh-CN: "修改时间"

@@ -145,6 +145,7 @@ impl WorkbenchView {
                     ),
                     PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
                     PaneTab::Review => (crate::i18n::tr("panels.agent").to_string(), false),
+                    PaneTab::Folders => (crate::i18n::tr("folders.title").to_string(), false),
                     PaneTab::Problems => (crate::i18n::tr("panels.problems").to_string(), false),
                 };
                 let save = match tab {
@@ -285,6 +286,7 @@ impl WorkbenchView {
                     }
                     PaneTab::Settings => Some(Icon::Settings.element().size(shell.ui_font_size)),
                     PaneTab::Review => Some(Icon::Bot.element().size(shell.ui_font_size)),
+                    PaneTab::Folders => Some(Icon::FolderOpen.element().size(shell.ui_font_size)),
                     PaneTab::Problems => Some(Icon::Error.element().size(shell.ui_font_size)),
                     PaneTab::Document(_) => None,
                 })
@@ -372,7 +374,15 @@ impl WorkbenchView {
             crate::i18n::tr("shell.tab_overflow"),
         )
         .dropdown_menu(move |_, _cx| {
-            let mut menu = Menu::new();
+            let folders_owner = overflow_owner.clone();
+            let mut menu = Menu::new().item_with_icon(
+                Icon::FolderOpen,
+                crate::i18n::tr("folders.browse"),
+                move |window, cx| {
+                    let _ =
+                        folders_owner.update(cx, |this, cx| this.browse_folder(None, window, cx));
+                },
+            );
             if let Some((icon, title, enabled)) = &overflow_export {
                 if *enabled {
                     let export_owner = overflow_owner.clone();
@@ -396,6 +406,7 @@ impl WorkbenchView {
                     PaneTab::Pdf(_) | PaneTab::Resource(_) => Icon::File,
                     PaneTab::Settings => Icon::Settings,
                     PaneTab::Review => Icon::Bot,
+                    PaneTab::Folders => Icon::FolderOpen,
                     PaneTab::Problems => Icon::Error,
                 };
                 menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
@@ -486,7 +497,7 @@ impl WorkbenchView {
             }
             PaneTab::Resource(id) => self.activate_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
-            tab @ (PaneTab::Review | PaneTab::Problems) => {
+            tab @ (PaneTab::Review | PaneTab::Folders | PaneTab::Problems) => {
                 self.activate_workspace_page_in_pane(pane, tab, window, cx)
             }
         }

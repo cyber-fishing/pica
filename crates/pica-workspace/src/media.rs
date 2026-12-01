@@ -160,7 +160,8 @@ impl MediaProber {
             },
             None => self.root.clone(),
         };
-        let entries = tree::list_dir(&self.root, &self.config, parent.as_ref(), &directory, false);
+        let entries = tree::list_dir(&self.root, &self.config, parent.as_ref(), &directory, false)
+            .unwrap_or_default();
         let Some(index) = entries.iter().position(|entry| &entry.path == path) else {
             return [None, None];
         };

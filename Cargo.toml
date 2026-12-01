@@ -44,6 +44,7 @@ html5ever = "0.40"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 secrecy = "0.10"
 markup5ever_rcdom = "0.40"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 ignore = "0.4"
 proptest = "1"

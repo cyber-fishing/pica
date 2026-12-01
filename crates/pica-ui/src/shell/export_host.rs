@@ -167,7 +167,9 @@ impl WorkbenchView {
                 .map(ActionTarget::Resource)
                 .unwrap_or(ActionTarget::NoDocument),
             Some(PaneTab::Settings) => ActionTarget::Settings,
-            Some(PaneTab::Review | PaneTab::Problems) | None => ActionTarget::NoDocument,
+            Some(PaneTab::Review | PaneTab::Folders | PaneTab::Problems) | None => {
+                ActionTarget::NoDocument
+            }
         }
     }
 
@@ -233,7 +235,9 @@ impl WorkbenchView {
             Some(PaneTab::Pdf(_)) => Err(Unavailable::Pdf),
             Some(PaneTab::Resource(_)) => Err(Unavailable::Resource),
             Some(PaneTab::Settings) => Err(Unavailable::Settings),
-            Some(PaneTab::Review | PaneTab::Problems) | None => Err(Unavailable::NoDocument),
+            Some(PaneTab::Review | PaneTab::Folders | PaneTab::Problems) | None => {
+                Err(Unavailable::NoDocument)
+            }
         }
     }
 

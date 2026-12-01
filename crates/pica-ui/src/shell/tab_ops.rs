@@ -107,7 +107,7 @@ impl WorkbenchView {
             PaneTab::Pdf(id) => self.close_pdf_in_pane(pane, id, window, cx),
             PaneTab::Resource(id) => self.close_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.close_settings(window, cx),
-            tab @ (PaneTab::Review | PaneTab::Problems) => {
+            tab @ (PaneTab::Review | PaneTab::Folders | PaneTab::Problems) => {
                 self.close_workspace_page(tab, window, cx)
             }
         }
@@ -145,6 +145,7 @@ impl WorkbenchView {
                         | PaneTab::Resource(_)
                         | PaneTab::Settings
                         | PaneTab::Review
+                        | PaneTab::Folders
                         | PaneTab::Problems => {
                             this.close_pane_tab(pane, tab, window, cx);
                             return Some(None);
@@ -210,7 +211,7 @@ impl WorkbenchView {
             PaneTab::Document(doc) => open.model.read(cx).session().document_path(doc).cloned(),
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
             PaneTab::Resource(id) => open.resource_path(id, cx),
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => None,
         }
     }
 
@@ -332,7 +333,7 @@ impl WorkbenchView {
                     }
                 }
             }
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {}
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => {}
         }
         if let Some(open) = self.open.as_mut() {
             open.panes[to].open_tab_before(tab, before);
@@ -361,7 +362,7 @@ impl WorkbenchView {
                     open.panes[from].close_resource(id);
                 }
             }
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => {
                 if let Some(open) = self.open.as_mut() {
                     let pane = &mut open.panes[from];
                     pane.all_tabs.close(tab);

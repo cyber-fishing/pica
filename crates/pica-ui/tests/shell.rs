@@ -345,6 +345,45 @@ fn clicking_a_file_opens_one_tab_and_one_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn browsing_folders_and_returning_to_a_note_preserves_the_unsaved_editor(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let original = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, original, 0, "draft ");
+    click_file(&fx, cx, "notes");
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.active_editor().is_none())
+    );
+    cx.simulate_keystrokes("3 enter");
+    cx.run_until_parked();
+    let nested = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .unwrap();
+    assert_eq!(text(&fx, cx, nested), NOTES_B);
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    cx.run_until_parked();
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.active_editor().is_none())
+    );
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end enter");
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(original)
+    );
+    assert_eq!(text(&fx, cx, original), format!("draft {FOO}"));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).unwrap(),
+        FOO
+    );
+}
+
+#[gpui::test]
 fn closing_the_active_tab_activates_its_neighbour(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let a = open_doc(&fx, cx, "a.md");

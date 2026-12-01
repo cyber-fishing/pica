@@ -20,6 +20,7 @@ pub mod components;
 pub mod editor;
 pub mod export;
 pub mod findbar;
+mod folders;
 pub mod git;
 pub mod github;
 pub mod highlight;

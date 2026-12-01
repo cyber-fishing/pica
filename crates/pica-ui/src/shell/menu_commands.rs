@@ -143,6 +143,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
         let Some(file) = &target.file else {
+            self.browse_empty_workspace(window, cx);
             return Ok(());
         };
         self.open_named(file, window, cx)?;

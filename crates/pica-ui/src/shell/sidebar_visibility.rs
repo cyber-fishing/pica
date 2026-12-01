@@ -20,6 +20,9 @@ impl WorkbenchView {
                 .iter()
                 .any(|pane| pane.all_tabs.active() == Some(tab))
         };
+        open.folders.update(cx, |browser, cx| {
+            browser.set_visible(page_shown(PaneTab::Folders), cx)
+        });
         let outline = shown(SidebarPanel::Outline);
         let problems = page_shown(PaneTab::Problems);
         let review = page_shown(PaneTab::Review);

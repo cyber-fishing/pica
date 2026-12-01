@@ -97,6 +97,8 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        open.folders
+            .update(cx, |browser, cx| browser.changed(changes, cx));
         let files = open.files.clone();
         let model = open.model.clone();
         open.git.update(cx, |git, cx| git.refresh(cx));

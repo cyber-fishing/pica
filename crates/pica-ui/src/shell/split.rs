@@ -59,6 +59,7 @@ impl WorkbenchView {
             | PaneTab::Resource(_)
             | PaneTab::Settings
             | PaneTab::Review
+            | PaneTab::Folders
             | PaneTab::Problems => None,
         };
         let resource = match tab {
@@ -102,7 +103,7 @@ impl WorkbenchView {
                 }),
             },
             // Returned above; window-level pages are never split.
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => return,
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => return,
         };
         if let Err(error) = result {
             self.discard_pane(pane, cx);

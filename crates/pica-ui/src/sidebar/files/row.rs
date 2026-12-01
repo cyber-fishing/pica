@@ -53,6 +53,10 @@ impl Render for FilesPanel {
                     .min_w_0()
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .id("browse-workspace-root")
+                    .cursor_pointer()
+                    .tooltip(crate::components::tooltip(i18n::tr("folders.browse")))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
                     .child(i18n::tr("activity.files")),
             )
             .child(
@@ -228,13 +232,32 @@ fn file_row(
         } else {
             Icon::ChevronRight
         };
-        icon.element()
-            .size(theme.shell.inline_icon_size)
-            .color(theme.text_muted)
+        let files = files.clone();
+        div()
+            .id(("tree-disclosure", index))
+            .h_full()
+            .w(px(theme.shell.inline_hit_target))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                files.update(cx, |this, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.activate_tree_row(index, cx);
+                });
+            })
+            .child(
+                icon.element()
+                    .size(theme.shell.inline_icon_size)
+                    .color(theme.text_muted),
+            )
     });
     let leading = div()
         .flex_none()
-        .w(px(theme.shell.inline_icon_size))
+        .w(px(theme.shell.inline_hit_target))
+        .h_full()
         .children(disclosure);
     let icon = match (row.entry.kind, row.expanded) {
         (EntryKind::Directory, true) => Icon::FolderOpen,
@@ -261,7 +284,7 @@ fn file_row(
                 files.update(cx, |this, cx| {
                     window.focus(&this.focus_handle, cx);
                     if event.is_keyboard() {
-                        this.select_or_open(index, true, true, cx);
+                        this.activate_tree_row(index, cx);
                     } else {
                         this.pointer_click(index, event.click_count(), cx);
                     }

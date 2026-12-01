@@ -73,14 +73,12 @@ pub(crate) fn list_dir(
     dir: Option<&WorkspacePath>,
     real_dir: &Path,
     show_gitignored: bool,
-) -> Vec<TreeEntry> {
+) -> std::io::Result<Vec<TreeEntry>> {
     let visibility = Visibility::new(root, config).with_gitignored(show_gitignored);
     if !visibility.admits_chain(real_dir) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(children) = std::fs::read_dir(real_dir) else {
-        return Vec::new();
-    };
+    let children = std::fs::read_dir(real_dir)?;
     let mut entries: Vec<TreeEntry> = children
         .flatten()
         .filter_map(|entry| {
@@ -106,7 +104,7 @@ pub(crate) fn list_dir(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.name.cmp(&b.name))
     });
-    entries
+    Ok(entries)
 }
 
 /// Every Markdown file in the workspace, sorted by path.

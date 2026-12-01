@@ -643,7 +643,24 @@ impl WorkbenchView {
                 .size_full()
                 .child(open.problems.clone())
                 .into_any_element(),
-            None => empty_pane(theme),
+            Some(super::PaneTab::Folders) => div()
+                .size_full()
+                .child(open.folders.clone())
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::components::Button::new("browse-empty-pane")
+                        .icon(Icon::FolderOpen)
+                        .label(crate::i18n::tr("folders.browse"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.browse_folder(None, window, cx)),
+                        ),
+                )
+                .into_any_element(),
         };
         div()
             .flex_1()
