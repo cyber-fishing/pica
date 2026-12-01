@@ -826,7 +826,7 @@ impl WorkbenchView {
                 move |this, view, event, window, cx| match event {
                     ResourceEvent::Reopen => this.reopen_resource(id, window, cx),
                     ResourceEvent::BrowseImage(path) => {
-                        this.browse_image(id, &view, path, window, cx);
+                        this.browse_image(id, view, path, window, cx);
                     }
                 },
             );
