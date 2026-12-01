@@ -91,6 +91,8 @@ pub fn group_hits(results: &SearchResults) -> Vec<SearchRow> {
 /// What the Search panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchEvent {
+    /// Reuse the query to look for filenames.
+    FindFile(String),
     /// The user clicked a hit (or a file heading, with no range).
     Open {
         /// The file to open.
@@ -191,6 +193,8 @@ pub struct SearchPanel {
     options: FindOptions,
     rows: Vec<SearchRow>,
     summary: Summary,
+    selection: Option<usize>,
+    scroll: gpui::UniformListScrollHandle,
     debounce: Option<Task<()>>,
     generation: u64,
     cancel: Option<SearchCancel>,
@@ -203,14 +207,24 @@ impl EventEmitter<SearchEvent> for SearchPanel {}
 impl SearchPanel {
     /// Creates the panel with an empty query.
     pub fn new(model: Entity<WorkspaceModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.weak_entity();
         let field = cx.new(|cx| {
             TextInput::new(window, cx)
+                .on_vertical_arrow(move |down, _, cx| {
+                    let _ = owner.update(cx, |this, cx| this.step_result(down, cx));
+                })
                 .placeholder(i18n::tr("search.in_workspace"), window, cx)
                 .aria_label(i18n::tr("search.in_workspace"))
         });
         let events = cx.subscribe(&field, |this, _, event: &TextInputEvent, cx| match event {
             TextInputEvent::Changed => this.schedule(cx),
-            TextInputEvent::Submitted { .. } => this.run(cx),
+            TextInputEvent::Submitted { .. } => {
+                if let Some(i) = this.selection {
+                    this.click_row(i, cx);
+                } else {
+                    this.run(cx);
+                }
+            }
             TextInputEvent::Cancelled => {}
         });
         Self {
@@ -219,6 +233,8 @@ impl SearchPanel {
             options: FindOptions::default(),
             rows: Vec::new(),
             summary: Summary::default(),
+            selection: None,
+            scroll: gpui::UniformListScrollHandle::new(),
             debounce: None,
             generation: 0,
             cancel: None,
@@ -288,6 +304,14 @@ impl SearchPanel {
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
         self.cancel_scan();
+        self.selection = None;
+        self.rows.clear();
+        self.summary = if self.field.read(cx).value(cx).is_empty() {
+            Summary::Idle
+        } else {
+            Summary::Searching
+        };
+        cx.notify();
         self.generation = self.generation.wrapping_add(1);
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
@@ -300,6 +324,7 @@ impl SearchPanel {
         self.debounce = None;
         self.cancel_scan();
         self.generation = self.generation.wrapping_add(1);
+        self.selection = None;
         let generation = self.generation;
         let pattern = self.field.read(cx).value(cx).to_string();
         if pattern.is_empty() {
@@ -344,6 +369,10 @@ impl SearchPanel {
                             return;
                         }
                         this.rows = group_hits(&results);
+                        this.selection = this
+                            .rows
+                            .iter()
+                            .position(|r| matches!(r, SearchRow::Hit { .. }));
                         this.summary = summarize(&results);
                     }
                     Err(error) => {
@@ -356,6 +385,29 @@ impl SearchPanel {
             .ok();
         })
         .detach();
+    }
+
+    fn step_result(&mut self, down: bool, cx: &mut Context<Self>) {
+        let mut hits = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, SearchRow::Hit { .. }))
+            .map(|(i, _)| i);
+        let next = if down {
+            hits.find(|i| self.selection.is_none_or(|cur| *i > cur))
+        } else {
+            hits.rev()
+                .find(|i| self.selection.is_none_or(|cur| *i < cur))
+        };
+        if let Some(i) = next {
+            self.selection = Some(i);
+            self.scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+    pub(crate) fn has_selection(&self) -> bool {
+        self.selection.is_some()
     }
 
     /// Handles a click on row `index`.
@@ -371,6 +423,8 @@ impl SearchPanel {
             },
             None => return,
         };
+        self.selection = Some(index);
+        cx.notify();
         cx.emit(event);
     }
 
@@ -451,7 +505,16 @@ impl Render for SearchPanel {
             ),
             Summary::Results { hits: 0, .. } => Some(
                 EmptyState::new(Icon::Search, i18n::tr("search.no_results"))
-                    .description(i18n::tr("search.no_results_description")),
+                    .description(i18n::tr("search.no_results_description"))
+                    .action(
+                        crate::components::Button::new("search-find-file")
+                            .label(i18n::tr("workbench.find_file"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.emit(SearchEvent::FindFile(
+                                    this.field.read(cx).value(cx).to_string(),
+                                ))
+                            })),
+                    ),
             ),
             Summary::Results { .. } => None,
         };
@@ -484,14 +547,16 @@ impl Render for SearchPanel {
                                     .detail(line.to_string())
                                     .tooltip(format!("{}:{line}", path.as_str())),
                             };
-                            base.on_click(cx.listener(move |this, _, _, cx| {
-                                this.click_row(index, cx);
-                            }))
+                            base.active(this.selection == Some(index))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.click_row(index, cx);
+                                }))
                         })
                         .collect();
                     rows
                 }),
             )
+            .track_scroll(&self.scroll)
             .flex_1()
             .min_h_0()
             .w_full()

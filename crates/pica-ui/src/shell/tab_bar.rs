@@ -87,7 +87,11 @@ impl WorkbenchView {
             .flex_row()
             .flex_none()
             .h(px(shell.tab_height))
-            .bg(shell.chrome_background)
+            .bg(if entries.len() == 1 {
+                theme.editor_background
+            } else {
+                shell.chrome_background
+            })
             .border_b_1()
             .border_color(shell.border)
             .child(
@@ -116,6 +120,12 @@ impl WorkbenchView {
     fn tab_entries(&self, open: &Open, pane_index: usize, cx: &Context<Self>) -> Vec<TabEntry> {
         let model = open.model.read(cx);
         let pane = &open.panes[pane_index];
+        let paths: std::collections::BTreeSet<_> = open
+            .panes
+            .iter()
+            .flat_map(|p| p.all_tabs.tabs())
+            .filter_map(|tab| self.tab_path(*tab, cx))
+            .collect();
         pane.all_tabs
             .tabs()
             .iter()
@@ -145,8 +155,30 @@ impl WorkbenchView {
                     ),
                     PaneTab::Settings => (crate::i18n::tr("settings.title").to_string(), false),
                     PaneTab::Review => (crate::i18n::tr("panels.agent").to_string(), false),
+                    PaneTab::Folders => (crate::i18n::tr("folders.title").to_string(), false),
                     PaneTab::Problems => (crate::i18n::tr("panels.problems").to_string(), false),
                 };
+                let name = self.tab_path(tab, cx).map_or(name, |path| {
+                    let mut suffix = path.file_name();
+                    while paths.iter().any(|p| {
+                        p != &path
+                            && (p.as_str() == suffix
+                                || p.as_str()
+                                    .strip_suffix(suffix)
+                                    .is_some_and(|parent| parent.ends_with('/')))
+                    }) {
+                        let Some(parent) = path
+                            .as_str()
+                            .strip_suffix(suffix)
+                            .and_then(|s| s.strip_suffix('/'))
+                        else {
+                            break;
+                        };
+                        let start = parent.rfind('/').map_or(0, |i| i + 1);
+                        suffix = &path.as_str()[start..];
+                    }
+                    suffix.to_string()
+                });
                 let save = match tab {
                     PaneTab::Document(doc) => self.document_save_state(doc, cx),
                     _ => None,
@@ -285,6 +317,7 @@ impl WorkbenchView {
                     }
                     PaneTab::Settings => Some(Icon::Settings.element().size(shell.ui_font_size)),
                     PaneTab::Review => Some(Icon::Bot.element().size(shell.ui_font_size)),
+                    PaneTab::Folders => Some(Icon::FolderOpen.element().size(shell.ui_font_size)),
                     PaneTab::Problems => Some(Icon::Error.element().size(shell.ui_font_size)),
                     PaneTab::Document(_) => None,
                 })
@@ -360,6 +393,10 @@ impl WorkbenchView {
             .iter()
             .map(|entry| (entry.tab, entry.name.clone()))
             .collect();
+        let search_results = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.search.read(cx).has_selection());
         let overflow_owner = cx.weak_entity();
         let export_target = self.action_target_for_tab(active_tab, cx);
         let overflow_export = action_registry::registry()
@@ -372,7 +409,38 @@ impl WorkbenchView {
             crate::i18n::tr("shell.tab_overflow"),
         )
         .dropdown_menu(move |_, _cx| {
-            let mut menu = Menu::new();
+            let folders_owner = overflow_owner.clone();
+            let mut menu = Menu::new().item_with_icon(
+                Icon::FolderOpen,
+                crate::i18n::tr("folders.browse"),
+                move |window, cx| {
+                    let _ =
+                        folders_owner.update(cx, |this, cx| this.browse_folder(None, window, cx));
+                },
+            );
+            if search_results {
+                let owner = overflow_owner.clone();
+                menu = menu.item_with_icon(
+                    Icon::Search,
+                    crate::i18n::tr("workbench.results"),
+                    move |window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.show_panel(crate::sidebar::SidebarPanel::Search, window, cx)
+                        });
+                    },
+                );
+            }
+            if pane_count > 1 {
+                let owner = overflow_owner.clone();
+                menu = menu.item_with_icon(
+                    Icon::Columns,
+                    crate::i18n::tr("workbench.one_pane"),
+                    move |window, cx| {
+                        let _ =
+                            owner.update(cx, |this, cx| this.join_panes(pane_index, window, cx));
+                    },
+                );
+            }
             if let Some((icon, title, enabled)) = &overflow_export {
                 if *enabled {
                     let export_owner = overflow_owner.clone();
@@ -396,6 +464,7 @@ impl WorkbenchView {
                     PaneTab::Pdf(_) | PaneTab::Resource(_) => Icon::File,
                     PaneTab::Settings => Icon::Settings,
                     PaneTab::Review => Icon::Bot,
+                    PaneTab::Folders => Icon::FolderOpen,
                     PaneTab::Problems => Icon::Error,
                 };
                 menu = menu.item_with_icon(icon, name.clone(), move |window, cx| {
@@ -486,7 +555,7 @@ impl WorkbenchView {
             }
             PaneTab::Resource(id) => self.activate_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.activate_settings_in_pane(pane, window, cx),
-            tab @ (PaneTab::Review | PaneTab::Problems) => {
+            tab @ (PaneTab::Review | PaneTab::Folders | PaneTab::Problems) => {
                 self.activate_workspace_page_in_pane(pane, tab, window, cx)
             }
         }

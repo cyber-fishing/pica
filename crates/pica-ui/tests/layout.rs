@@ -315,7 +315,12 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
         fx.view
             .read_with(cx, |view, _| view.layout().sidebar_collapsed)
     );
-    cx.update(|window, cx| window.click("status-errors", cx));
+    assert!(
+        cx.update(|window, _| window.try_find("status-errors").is_none()),
+        "a zero-error count stays off the writing surface"
+    );
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_problems(window, cx));
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
     assert!(

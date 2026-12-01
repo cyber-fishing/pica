@@ -658,11 +658,11 @@ review:
     en: "file operation · rechecked on accept"
     zh-CN: "文件操作 · 接受时会重新检查"
   accept:
-    en: "Accept"
-    zh-CN: "接受"
+    en: "Accept proposal"
+    zh-CN: "接受整份提案"
   reject:
-    en: "Reject"
-    zh-CN: "拒绝"
+    en: "Reject proposal"
+    zh-CN: "拒绝整份提案"
   title:
     en: "Agent review · %{count} pending"
     zh-CN: "Agent 审阅 · %{count} 个待处理"
@@ -1199,8 +1199,8 @@ settings:
     en: "Restore defaults"
     zh-CN: "恢复默认"
   cancel:
-    en: "Cancel"
-    zh-CN: "取消"
+    en: "Discard changes"
+    zh-CN: "撤销更改"
   save:
     en: "Save"
     zh-CN: "保存"
@@ -3153,3 +3153,172 @@ site_publish:
   days_ago:
     en: "Published %{count} d ago"
     zh-CN: "%{count} 天前发布"
+
+folders:
+  title:
+    en: "Folders"
+    zh-CN: "文件夹"
+  browse:
+    en: "Browse workspace folders"
+    zh-CN: "浏览工作区文件夹"
+  gallery:
+    en: "Gallery"
+    zh-CN: "画廊"
+  list:
+    en: "List"
+    zh-CN: "列表"
+  columns:
+    en: "Columns"
+    zh-CN: "分栏"
+  up:
+    en: "Up one level"
+    zh-CN: "上一级"
+  count:
+    en: "%{count} items"
+    zh-CN: "%{count} 项"
+  file:
+    en: "File"
+    zh-CN: "文件"
+  pdf:
+    en: "PDF"
+    zh-CN: "PDF"
+  by_date:
+    en: "Sort: modified"
+    zh-CN: "排序：修改时间"
+  by_name:
+    en: "Sort: name"
+    zh-CN: "排序：名称"
+  enter:
+    en: "Open folder"
+    zh-CN: "进入文件夹"
+  open_file:
+    en: "Open file"
+    zh-CN: "打开文件"
+  retry:
+    en: "Retry"
+    zh-CN: "重试"
+  loading:
+    en: "Reading folder…"
+    zh-CN: "正在读取目录…"
+  empty:
+    en: "This folder is empty"
+    zh-CN: "这个文件夹是空的"
+  name:
+    en: "Name"
+    zh-CN: "名称"
+  kind:
+    en: "Kind"
+    zh-CN: "类型"
+  modified:
+    en: "Modified"
+    zh-CN: "修改时间"
+  expand_tree:
+    en: "Expand %{name}"
+    zh-CN: "展开 %{name}"
+  collapse_tree:
+    en: "Collapse %{name}"
+    zh-CN: "收起 %{name}"
+
+workbench:
+  save_copy:
+    en: "Save a copy…"
+    zh-CN: "另存副本…"
+  return_nearest:
+    en: "The original selection expired. Reopening %{path} at the nearest position."
+    zh-CN: "原选区已失效，正在重新打开 %{path} 并定位到最近的位置。"
+  document_details:
+    en: "Document details · Copy path"
+    zh-CN: "文档信息 · 复制路径"
+  drop_into:
+    en: "Move into %{path}"
+    zh-CN: "移入 %{path}"
+  invalid_drop:
+    en: "Cannot move into %{path}"
+    zh-CN: "无法移入 %{path}"
+  no_recent_to_clear:
+    en: "There are no recent locations to clear."
+    zh-CN: "还没有可清除的最近位置。"
+  action_unavailable:
+    en: "Unavailable for the current selection."
+    zh-CN: "当前选择无法执行此操作。"
+  search_text:
+    en: "Search document contents"
+    zh-CN: "用这个词搜正文"
+  find_file:
+    en: "Find a file by this name"
+    zh-CN: "用这个词找文件"
+  loading_versions:
+    en: "Reading both versions…"
+    zh-CN: "正在读取两个版本…"
+  recents:
+    en: "Recent places"
+    zh-CN: "最近打开"
+  locate:
+    en: "Locate…"
+    zh-CN: "重新定位…"
+  forget:
+    en: "Remove from recent places"
+    zh-CN: "从最近列表移除"
+  new_note:
+    en: "Create a note"
+    zh-CN: "新建笔记"
+  open_note:
+    en: "Open a workspace file"
+    zh-CN: "打开工作区文件"
+  one_pane:
+    en: "Return to one pane · keep all tabs"
+    zh-CN: "回到单栏，保留所有标签"
+  results:
+    en: "Return to search results"
+    zh-CN: "返回搜索结果"
+  writing:
+    en: "Return to writing"
+    zh-CN: "返回写作"
+  tech:
+    en: "Technical details"
+    zh-CN: "技术详情"
+  insert:
+    en: "Insertion"
+    zh-CN: "插入"
+  delete:
+    en: "Deletion"
+    zh-CN: "删除"
+  replace:
+    en: "Replacement"
+    zh-CN: "替换"
+  pending:
+    en: "%{count} pending review"
+    zh-CN: "%{count} 项待审"
+  unsaved:
+    en: "%{count} unsaved changes"
+    zh-CN: "%{count} 项更改未保存"
+  compare:
+    en: "Compare versions"
+    zh-CN: "比较两个版本"
+  mine:
+    en: "My unsaved text"
+    zh-CN: "我的未保存内容"
+  draft:
+    en: "Recovery draft"
+    zh-CN: "恢复草稿"
+  disk:
+    en: "Current file on disk"
+    zh-CN: "当前磁盘文件"
+  unknown_time:
+    en: "Time unavailable"
+    zh-CN: "时间未知"
+  no_text:
+    en: "Empty document"
+    zh-CN: "空文档"
+  shown:
+    en: "First %{count} characters shown"
+    zh-CN: "显示前 %{count} 个字符"
+  keep:
+    en: "Continue editing"
+    zh-CN: "继续编辑"
+  recent_missing:
+    en: "This location is no longer available. Locate it again or remove it from the list."
+    zh-CN: "这个位置已失效。可以重新定位，或从列表中移除。"
+  recent_denied:
+    en: "Permission denied. Check file permissions or choose another location."
+    zh-CN: "没有读取权限。请检查文件权限，或重新定位。"

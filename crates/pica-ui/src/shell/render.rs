@@ -42,6 +42,11 @@ impl Render for WorkbenchView {
         super::navigation::handle_navigation(
             div()
                 .key_context("PicaWorkbench")
+                .capture_key_down(|ev, window, cx| {
+                    if ev.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                        cx.stop_propagation();
+                    }
+                })
                 .track_focus(&self.focus_handle),
             cx,
         )
@@ -236,6 +241,67 @@ impl WorkbenchView {
             .justify_center()
             .gap(px(shell.space_md))
             .child(state);
+        let recents = super::app_state::recents(cx);
+        if !recents.is_empty() {
+            let mut list = div()
+                .id("welcome-recents")
+                .overflow_y_scroll()
+                .max_h(px(220.))
+                .max_w_full()
+                .w(px(540.))
+                .px_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text_muted)
+                        .child(crate::i18n::tr("workbench.recents")),
+                );
+            for (i, entry) in recents.into_iter().enumerate() {
+                let path = entry.path.clone();
+                let forget = path.clone();
+                let label = super::app_state::recent_label(&path);
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new(("welcome-recent", i))
+                                .ghost()
+                                .flex_fill()
+                                .label(label.clone())
+                                .tooltip(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_welcome_recent(&path, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("welcome-locate", i))
+                                .ghost()
+                                .small()
+                                .label(crate::i18n::tr("workbench.locate"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.relocate_recent(&entry, window, cx)
+                                })),
+                        )
+                        .child(
+                            crate::components::icon_button(
+                                ("welcome-forget", i),
+                                Icon::Close,
+                                crate::i18n::tr("workbench.forget"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    super::app_state::forget_recent(&forget, cx);
+                                    this.error = None;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+            page = page.child(list);
+        }
         if let Some(error) = &self.error {
             page = page.child(
                 div()
@@ -400,11 +466,10 @@ impl WorkbenchView {
                         )))
                         .child(
                             Button::new(gpui::SharedString::from(format!("load-disk-{doc:?}")))
-                                .label(crate::i18n::tr("shell.load_disk"))
+                                .label(crate::i18n::tr("workbench.compare"))
                                 .small()
-                                .danger()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_load_disk(doc, window, cx);
+                                    this.compare_conflict(doc, window, cx);
                                 })),
                         )
                         .child(
@@ -508,38 +573,14 @@ impl WorkbenchView {
                                                         .child(path),
                                                 ))
                                                 .child(
-                                                    Button::new(("restore-recovery", index))
-                                                        .label(crate::i18n::tr("shell.restore"))
+                                                    Button::new(("compare-recovery", index))
                                                         .small()
-                                                        .primary()
+                                                        .label(crate::i18n::tr("workbench.compare"))
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
-                                                                if let Err(error) = this
-                                                                    .restore_recovery(
-                                                                        index, window, cx,
-                                                                    )
-                                                                {
-                                                                    this.report_recovery(
-                                                                    None,
-                                                                    "recovery.cannot_restore",
-                                                                    super::NoticeSeverity::Error,
-                                                                    error,
-                                                                    cx,
-                                                                );
-                                                                }
-                                                            },
-                                                        )),
-                                                )
-                                                .child(
-                                                    Button::new(("discard-recovery", index))
-                                                        .label(crate::i18n::tr("shell.discard"))
-                                                        .small()
-                                                        .danger()
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.confirm_discard_recovery(
+                                                                this.compare_recovery(
                                                                     index, window, cx,
-                                                                );
+                                                                )
                                                             },
                                                         )),
                                                 ),
@@ -637,13 +678,52 @@ impl WorkbenchView {
                 .into_any_element(),
             Some(super::PaneTab::Review) => div()
                 .size_full()
-                .child(open.review.clone())
+                .flex()
+                .flex_col()
+                .child(
+                    div().flex_none().px_2().child(
+                        Button::new("return-to-writing")
+                            .ghost()
+                            .small()
+                            .label(crate::i18n::tr("workbench.writing"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.return_from_review(window, cx)
+                            })),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().child(open.review.clone()))
                 .into_any_element(),
             Some(super::PaneTab::Problems) => div()
                 .size_full()
                 .child(open.problems.clone())
                 .into_any_element(),
-            None => empty_pane(theme),
+            Some(super::PaneTab::Folders) => div()
+                .size_full()
+                .child(open.folders.clone())
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::components::Button::new("browse-empty-pane")
+                        .icon(Icon::FolderOpen)
+                        .primary()
+                        .label(crate::i18n::tr(if open.files.read(cx).rows().is_empty() {
+                            "workbench.new_note"
+                        } else {
+                            "workbench.open_note"
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.files().is_some_and(|f| f.read(cx).rows().is_empty()) {
+                                this.new_file(window, cx);
+                            } else {
+                                this.show_quick_open(window, cx);
+                            }
+                        })),
+                )
+                .into_any_element(),
         };
         div()
             .flex_1()

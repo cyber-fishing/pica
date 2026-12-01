@@ -77,6 +77,15 @@ pub(crate) fn read_regular(
     path: &Path,
     shown: &Path,
 ) -> Result<(Vec<u8>, Metadata), WorkspaceError> {
+    let (mut file, metadata) = open_regular(path, shown)?;
+    let io = |error| WorkspaceError::from_io(shown, error);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io)?;
+    Ok((bytes, metadata))
+}
+
+/// Opens a regular file and verifies the metadata on the opened handle.
+pub(crate) fn open_regular(path: &Path, shown: &Path) -> Result<(File, Metadata), WorkspaceError> {
     let io = |error: std::io::Error| WorkspaceError::from_io(shown, error);
     let not_a_file = || WorkspaceError::NotAFile {
         path: shown.to_path_buf(),
@@ -84,14 +93,12 @@ pub(crate) fn read_regular(
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(not_a_file());
     }
-    let mut file = File::open(path).map_err(io)?;
+    let file = File::open(path).map_err(io)?;
     let metadata = file.metadata().map_err(io)?;
     if !metadata.is_file() {
         return Err(not_a_file());
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(io)?;
-    Ok((bytes, metadata))
+    Ok((file, metadata))
 }
 
 /// Whether the regular file at `target` still holds what `expected` describes:

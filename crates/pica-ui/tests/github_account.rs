@@ -201,6 +201,7 @@ fn run_until_waiting(cx: &mut VisualTestContext) {
 fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, _| {
         window
+            .within("popup-menu")
             .find_all_by_role(Role::MenuItem)
             .iter()
             .filter_map(|item| item.label().map(str::to_owned))

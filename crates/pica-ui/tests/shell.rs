@@ -318,12 +318,26 @@ fn opening_a_folder_lists_its_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn directories_expand_on_click(cx: &mut TestAppContext) {
+fn the_tree_disclosure_expands_and_collapses_without_leaving_the_editor(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
-    click_file(&fx, cx, "notes");
-    assert_eq!(names(&fx, cx), ["notes", "b.md", "a.md", "c.md"]);
-    click_file(&fx, cx, "notes");
-    assert_eq!(names(&fx, cx), ["notes", "a.md", "c.md"]);
+    let doc = open_doc(&fx, cx, "c.md");
+    for (label, expanded) in [("Expand notes", true), ("Collapse notes", false)] {
+        settle_ui(cx);
+        let point = cx.update(|window, _| {
+            window
+                .within("files-tree")
+                .find_by_label(label)
+                .bounds()
+                .center()
+        });
+        cx.simulate_click(point, gpui::Modifiers::default());
+        settle_ui(cx);
+        assert_eq!(names(&fx, cx).iter().any(|name| name == "b.md"), expanded);
+        assert_eq!(
+            fx.view.read_with(cx, |view, _| view.active_document()),
+            Some(doc)
+        );
+    }
 }
 
 #[gpui::test]
@@ -341,6 +355,45 @@ fn clicking_a_file_opens_one_tab_and_one_editor(cx: &mut TestAppContext) {
     assert_eq!(
         fx.view.read_with(cx, |v, _| v.active_document()),
         Some(other)
+    );
+}
+
+#[gpui::test]
+fn browsing_folders_and_returning_to_a_note_preserves_the_unsaved_editor(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let original = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, original, 0, "draft ");
+    click_file(&fx, cx, "notes");
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.active_editor().is_none())
+    );
+    cx.simulate_keystrokes("3 enter");
+    cx.run_until_parked();
+    let nested = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .unwrap();
+    assert_eq!(text(&fx, cx, nested), NOTES_B);
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    cx.run_until_parked();
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.active_editor().is_none())
+    );
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end enter");
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(original)
+    );
+    assert_eq!(text(&fx, cx, original), format!("draft {FOO}"));
+    assert_eq!(
+        std::fs::read_to_string(fx.dir.path().join("c.md")).unwrap(),
+        FOO
     );
 }
 
@@ -2030,7 +2083,11 @@ fn confirm_disabled(cx: &mut VisualTestContext) -> Option<bool> {
 
 fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, _| {
+        if window.try_find("popup-menu").is_none() {
+            return Vec::new();
+        }
         window
+            .within("popup-menu")
             .find_all_by_role(gpui::Role::MenuItem)
             .iter()
             .filter_map(|item| item.label().map(str::to_owned))
@@ -2638,12 +2695,15 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
     settle_ui(cx);
     let title = cx.window_title().expect("window title");
     assert!(title.contains("新 name.markdown"), "{title}");
-    let name_occurrences =
-        cx.update(|window, _| window.find_all_by_label("新 name.markdown").len());
-    assert!(
-        name_occurrences >= 2,
-        "tab and status path both expose the new name"
-    );
+    cx.update(|window, _| {
+        assert!(!window.find_all_by_label("新 name.markdown").is_empty());
+        let details = window.find("status-path");
+        assert!(
+            details
+                .label()
+                .is_some_and(|name| name.contains("新 name.markdown"))
+        );
+    });
 
     cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();

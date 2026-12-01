@@ -70,22 +70,34 @@ impl WorkbenchView {
         recent.extend(persisted);
         let previous_focus = window.focused(cx);
         let view = cx.new(|cx| QuickOpen::new(lister, recent, window, cx));
-        let events = cx.subscribe_in(
-            &view,
-            window,
-            |this, _, event: &QuickOpenEvent, window, cx| {
-                this.close_quick_open(window, cx);
-                if let QuickOpenEvent::Open(path) = event {
-                    this.open_or_report_from(
-                        path,
-                        None,
-                        super::resources::OpenSource::QuickOpen,
-                        window,
-                        cx,
-                    );
-                }
-            },
-        );
+        let events =
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &QuickOpenEvent, window, cx| {
+                    this.close_quick_open(window, cx);
+                    match event {
+                        QuickOpenEvent::Open(path) => {
+                            this.open_or_report_from(
+                                path,
+                                None,
+                                super::resources::OpenSource::QuickOpen,
+                                window,
+                                cx,
+                            );
+                        }
+                        QuickOpenEvent::SearchText(query) => {
+                            this.show_panel(crate::sidebar::SidebarPanel::Search, window, cx);
+                            if let Some(panel) = this.search() {
+                                panel.read(cx).field().clone().update(cx, |field, cx| {
+                                    field.set_text(query.clone(), window, cx)
+                                });
+                            }
+                        }
+                        QuickOpenEvent::Close => {}
+                    }
+                },
+            );
         self.quick_open.showing = Some(Showing {
             view,
             previous_focus,

@@ -1,25 +1,30 @@
 //! In-window application menus for platforms without a global menu bar.
 
+mod bar;
+use bar::MenuBar;
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, Entity, Global, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, Styled, WeakEntity, Window, div, px,
 };
-use gpui_kit::{
-    base::{GlobalState, Root, RootPlugin, active_focus_trap},
-    component::menu::AppMenuBar,
-};
+use gpui_kit::base::{GlobalState, Root, RootPlugin, active_focus_trap};
 
 const KEY_CONTEXT: &str = "PicaWindowMenu";
 
 gpui::actions!(
     pica_window_menu,
-    [WindowMenuFocusNext, WindowMenuFocusPrevious]
+    [
+        WindowMenuFocusNext,
+        WindowMenuFocusPrevious,
+        FocusApplicationMenu
+    ]
 );
 
 /// Installs the per-window menu plugin for roots created after initialization.
 pub(super) fn init(cx: &mut App) {
     Root::register_plugin::<WindowMenu>(cx, WindowMenu::new);
     cx.bind_keys([
+        KeyBinding::new("f10", FocusApplicationMenu, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", WindowMenuFocusNext, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-tab", WindowMenuFocusPrevious, Some(KEY_CONTEXT)),
     ]);
@@ -84,7 +89,7 @@ impl Global for WindowMenuRegistry {}
 /// A root plugin owns the menu bar but leaves all menu actions and popup focus
 /// handling to the component library.
 struct WindowMenu {
-    menu_bar: Entity<AppMenuBar>,
+    menu_bar: Entity<MenuBar>,
     visible: bool,
 }
 
@@ -92,7 +97,7 @@ impl WindowMenu {
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         sync_menu_state(cx);
         let visible = has_menus(cx);
-        let menu_bar = AppMenuBar::new(cx);
+        let menu_bar = cx.new(MenuBar::new);
         if !cx.has_global::<WindowMenuRegistry>() {
             cx.set_global(WindowMenuRegistry::default());
         }
@@ -121,11 +126,17 @@ impl RootPlugin for WindowMenu {
             return surface;
         }
         let shell = crate::Theme::current(cx).shell;
+        let bar = self.menu_bar.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
             .key_context(KEY_CONTEXT)
+            .on_action(move |_: &FocusApplicationMenu, window, cx| {
+                if active_focus_trap(window, cx).is_none() {
+                    bar.update(cx, |bar, cx| bar.focus_menus(window, cx));
+                }
+            })
             .on_action(|_: &WindowMenuFocusNext, window, cx| {
                 advance_focus(window, cx, Window::focus_next);
             })

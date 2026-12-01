@@ -6,6 +6,7 @@ mod app_state;
 mod autosave;
 mod closed_tabs;
 mod command_palette;
+mod comparison;
 mod disk;
 mod documents;
 mod events;
@@ -156,12 +157,17 @@ pub(crate) enum PaneTab {
     Review,
     /// Diagnostics for the whole workspace, not only the focused document.
     Problems,
+    /// The workspace directory browser.
+    Folders,
 }
 
 impl PaneTab {
     /// Window-level pages share one entity and are never duplicated by Split.
     pub(crate) fn is_window_page(self) -> bool {
-        matches!(self, Self::Settings | Self::Review | Self::Problems)
+        matches!(
+            self,
+            Self::Settings | Self::Review | Self::Folders | Self::Problems
+        )
     }
 }
 
@@ -264,6 +270,7 @@ impl EditorPane {
                 | PaneTab::Resource(_)
                 | PaneTab::Settings
                 | PaneTab::Review
+                | PaneTab::Folders
                 | PaneTab::Problems => None,
             });
         self.tabs.move_before(doc, next_document);
@@ -301,6 +308,7 @@ pub(crate) struct Open {
     pub(crate) resource_opens: resources::ResourceOpens,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
+    pub(crate) folders: Entity<crate::folders::FolderBrowser>,
     pub(crate) outline: Entity<OutlinePanel>,
     pub(crate) problems: Entity<ProblemsPanel>,
     pub(crate) review: Entity<ReviewPanel>,
@@ -439,6 +447,10 @@ impl WorkbenchView {
     /// documents against the disk whenever the window becomes active, and
     /// takes focus back whenever the focused element leaves the window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            this.take_review_origin(cx);
+        })
+        .detach();
         quit::register(window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -607,6 +619,7 @@ impl WorkbenchView {
             settings.set_mcp_workspace(Some(workspace), cx);
             settings.set_mcp_model(model.clone(), cx);
         });
+        let folders = cx.new(|cx| crate::folders::FolderBrowser::new(model.read(cx).session(), cx));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
@@ -616,6 +629,29 @@ impl WorkbenchView {
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let subscriptions = vec![
+            cx.subscribe_in(
+                &folders,
+                window,
+                |this, _, event: &crate::folders::CreateNote, window, cx| {
+                    if let Some(files) = this.files().cloned() {
+                        files.update(cx, |files, cx| {
+                            files.start_create(
+                                crate::sidebar::CreateKind::MarkdownFile,
+                                event.0.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &folders,
+                window,
+                |this, _, e: &crate::folders::OpenEntry, window, cx| {
+                    this.open_tree_file(&e.0, window, cx)
+                },
+            ),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
                 match event {
@@ -670,6 +706,7 @@ impl WorkbenchView {
                 &files,
                 window,
                 |this, _, event: &FilesEvent, window, cx| match event {
+                    FilesEvent::BrowseFolder(dir) => this.browse_folder(dir.clone(), window, cx),
                     FilesEvent::OpenFile(path) => this.open_tree_file(path, window, cx),
                     FilesEvent::OpenFileInNewWindow(path) => this.open_file_in_new_window(path, cx),
                     FilesEvent::OpenCreatedFile(path) => {
@@ -680,10 +717,20 @@ impl WorkbenchView {
                     FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::PublishSite => this.publish_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
-                    FilesEvent::GitIgnoreVisibilityChanged(_) => this.schedule_session_save(cx),
+                    FilesEvent::GitIgnoreVisibilityChanged(show) => {
+                        if let Some(open) = &this.open {
+                            open.folders
+                                .update(cx, |browser, cx| browser.show_ignored(*show, cx));
+                        }
+                        this.schedule_session_save(cx);
+                    }
                     FilesEvent::Renamed { from, to } => {
                         this.rename_resources(from, to, cx);
                         this.nav.rebase(from, to);
+                        if let Some(open) = &this.open {
+                            open.folders
+                                .update(cx, |browser, cx| browser.renamed(from, to, cx));
+                        }
                         this.migrate_recovery(from, to, cx);
                         this.share_renamed_path(from, to, cx);
                     }
@@ -693,7 +740,7 @@ impl WorkbenchView {
                 &review,
                 window,
                 |this, _, event: &ReviewEvent, window, cx| match event {
-                    ReviewEvent::Resolved => {}
+                    ReviewEvent::Resolved => this.return_from_review(window, cx),
                     ReviewEvent::Reveal {
                         client,
                         path,
@@ -735,9 +782,16 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &search,
                 window,
-                |this, _, event: &SearchEvent, window, cx| {
-                    let SearchEvent::Open { path, range } = event;
-                    this.open_or_report(path, range.clone(), window, cx);
+                |this, _, event: &SearchEvent, window, cx| match event {
+                    SearchEvent::Open { path, range } => {
+                        this.open_or_report(path, range.clone(), window, cx)
+                    }
+                    SearchEvent::FindFile(query) => {
+                        this.show_quick_open(window, cx);
+                        if let Some(palette) = this.quick_open() {
+                            palette.update(cx, |p, cx| p.set_query(query.clone(), window, cx));
+                        }
+                    }
                 },
             ),
             cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| {
@@ -753,6 +807,7 @@ impl WorkbenchView {
                     StatusBarEvent::ShowProblems => {
                         this.show_panel(SidebarPanel::Problems, window, cx)
                     }
+                    StatusBarEvent::ShowReview => this.open_review(window, cx),
                     StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     StatusBarEvent::OpenDocument(doc) => this.activate(*doc, window, cx),
                     StatusBarEvent::RestoreFocus => this.restore_focus(window, cx),
@@ -760,6 +815,7 @@ impl WorkbenchView {
                 },
             ),
         ];
+        self.take_review_origin(cx);
         self.open = Some(Open {
             model,
             panes: vec![EditorPane::new()],
@@ -775,6 +831,7 @@ impl WorkbenchView {
             resource_opens: resources::ResourceOpens::default(),
             panel: SidebarPanel::Files,
             files,
+            folders,
             outline,
             problems,
             review,
@@ -838,7 +895,110 @@ impl WorkbenchView {
 
     /// Opens the Agent review center as a full editor-pane page.
     pub fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let already_open = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.panes.iter().any(|p| p.all_tabs.contains(PaneTab::Review)));
+        if !already_open {
+            self.take_review_origin(cx);
+            if let (Some(open), Some(place)) = (&self.open, self.current_location(cx)) {
+                let track = self.active_editor().and_then(|editor| {
+                    let doc = editor.read(cx).document_id();
+                    let selections = editor.read(cx).selections(cx);
+                    let id = open.model.update(cx, |model, _| {
+                        model.configure_document(doc, |document| document.track(selections))
+                    })?;
+                    Some((doc, id))
+                });
+                self.nav.review_origin = Some(navigation::ReviewOrigin {
+                    pane: open.active().id,
+                    place,
+                    track,
+                });
+            }
+        }
         self.open_workspace_page(PaneTab::Review, window, cx);
+    }
+
+    fn take_review_origin(
+        &mut self,
+        cx: &mut gpui::App,
+    ) -> Option<(u64, navigation::Location, bool)> {
+        let mut origin = self.nav.review_origin.take()?;
+        let mut missing = false;
+        if let Some((doc, id)) = origin.track
+            && let Some(model) = self.model()
+        {
+            let resolved = model
+                .update(cx, |model, _| {
+                    model.configure_document(doc, |document| {
+                        let offset = document
+                            .tracked(id)
+                            .map(|selection| selection.primary().head);
+                        document.untrack(id);
+                        offset.map(|offset| (offset, document.text().offset_to_point(offset).row))
+                    })
+                })
+                .flatten();
+            if let Some((offset, line)) = resolved {
+                origin.place.spot = navigation::Spot::Caret { offset, line };
+            } else {
+                missing = true;
+            }
+        }
+        Some((origin.pane, origin.place, missing))
+    }
+
+    fn return_from_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((pane, place, missing)) = self.take_review_origin(cx) {
+            if let Some(open) = self.open.as_mut()
+                && let Some(i) = open.pane_index(pane)
+            {
+                open.active_pane = i;
+            }
+            self.close_workspace_page(PaneTab::Review, window, cx);
+            if missing {
+                self.report(
+                    crate::i18n::text(
+                        "workbench.return_nearest",
+                        &[("path".into(), place.path.to_string())],
+                        "%{path}",
+                    ),
+                    cx,
+                );
+            }
+            self.show_location(&place, window, cx);
+        } else {
+            self.close_workspace_page(PaneTab::Review, window, cx);
+        }
+    }
+
+    fn browse_empty_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.restoring
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.panes.iter().all(|pane| pane.all_tabs.is_empty()))
+        {
+            self.browse_folder(None, window, cx);
+        }
+    }
+
+    /// Shows a real folder in the window's browser tab. Other tabs keep their editor state.
+    pub fn browse_folder(
+        &mut self,
+        dir: Option<WorkspacePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &self.open {
+            let ignored = open.files.read(cx).show_gitignored();
+            open.folders.update(cx, |browser, cx| {
+                browser.show_ignored(ignored, cx);
+                browser.enter(dir, cx);
+            });
+            self.open_workspace_page(PaneTab::Folders, window, cx);
+        }
     }
 
     /// Opens the workspace-wide diagnostics page as a full editor-pane page.
@@ -849,7 +1009,10 @@ impl WorkbenchView {
     /// Activates the one window-level page entity wherever its tab already
     /// lives, rather than cloning its state into another pane.
     fn open_workspace_page(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
-        debug_assert!(matches!(tab, PaneTab::Review | PaneTab::Problems));
+        debug_assert!(matches!(
+            tab,
+            PaneTab::Review | PaneTab::Folders | PaneTab::Problems
+        ));
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -869,7 +1032,10 @@ impl WorkbenchView {
 
     /// Closes a review/problems page without touching any document buffer.
     fn close_workspace_page(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
-        debug_assert!(matches!(tab, PaneTab::Review | PaneTab::Problems));
+        debug_assert!(matches!(
+            tab,
+            PaneTab::Review | PaneTab::Folders | PaneTab::Problems
+        ));
         let mut emptied = None;
         if let Some(open) = self.open.as_mut() {
             for pane in &mut open.panes {
@@ -1043,6 +1209,11 @@ impl WorkbenchView {
         {
             open.review
                 .update(cx, |review, cx| review.focus(window, cx));
+        } else if let Some(open) = &self.open
+            && self.workspace_page_open(PaneTab::Folders)
+        {
+            open.folders
+                .update(cx, |browser, cx| browser.focus(window, cx));
         } else if let Some(open) = &self.open
             && self.problems_open()
         {

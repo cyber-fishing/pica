@@ -37,6 +37,22 @@ impl Render for FilesPanel {
             "files.show_gitignored"
         });
         let files = cx.entity();
+        let drop_label = self
+            .drag_destination
+            .as_ref()
+            .filter(|_| cx.has_active_drag())
+            .map(|(target, valid)| {
+                i18n::text(
+                    if *valid {
+                        "workbench.drop_into"
+                    } else {
+                        "workbench.invalid_drop"
+                    },
+                    &[("path".into(), target.to_string())],
+                    "%{path}",
+                )
+                .to_string()
+            });
         let toolbar = div()
             .flex_none()
             .h(px(shell.tab_height))
@@ -53,7 +69,19 @@ impl Render for FilesPanel {
                     .min_w_0()
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(i18n::tr("activity.files")),
+                    .id("browse-workspace-root")
+                    .cursor_pointer()
+                    .tooltip(crate::components::tooltip(i18n::tr("folders.browse")))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
+                    .child(drop_label.unwrap_or_else(|| {
+                        self.model
+                            .read(cx)
+                            .session()
+                            .root()
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| i18n::tr("activity.files").to_string())
+                    })),
             )
             .child(
                 icon_button("files-new-note", Icon::FilePlus, i18n::tr("files.new_file")).on_click(
@@ -76,18 +104,6 @@ impl Render for FilesPanel {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_gitignore_visibility(cx);
                     })),
-            )
-            .child(
-                icon_button(
-                    "files-collapse-all",
-                    Icon::ListCollapse,
-                    i18n::tr("files.collapse_all"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
-            )
-            .child(
-                icon_button("files-refresh", Icon::Refresh, i18n::tr("files.refresh"))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
                 icon_button(
@@ -228,13 +244,44 @@ fn file_row(
         } else {
             Icon::ChevronRight
         };
-        icon.element()
-            .size(theme.shell.inline_icon_size)
-            .color(theme.text_muted)
+        let files = files.clone();
+        let label = i18n::text(
+            if row.expanded {
+                "folders.collapse_tree"
+            } else {
+                "folders.expand_tree"
+            },
+            &[("name".into(), row.entry.name.clone())],
+            "%{name}",
+        );
+        test_target(
+            div()
+                .id(("tree-disclosure", index))
+                .aria_label(label)
+                .h_full()
+                .w(px(theme.shell.inline_hit_target))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    files.update(cx, |this, cx| {
+                        window.focus(&this.focus_handle, cx);
+                        this.activate_tree_row(index, cx);
+                    });
+                })
+                .child(
+                    icon.element()
+                        .size(theme.shell.inline_icon_size)
+                        .color(theme.text_muted),
+                ),
+        )
     });
     let leading = div()
         .flex_none()
-        .w(px(theme.shell.inline_icon_size))
+        .w(px(theme.shell.inline_hit_target))
+        .h_full()
         .children(disclosure);
     let icon = match (row.entry.kind, row.expanded) {
         (EntryKind::Directory, true) => Icon::FolderOpen,
@@ -261,7 +308,7 @@ fn file_row(
                 files.update(cx, |this, cx| {
                     window.focus(&this.focus_handle, cx);
                     if event.is_keyboard() {
-                        this.select_or_open(index, true, true, cx);
+                        this.activate_tree_row(index, cx);
                     } else {
                         this.pointer_click(index, event.click_count(), cx);
                     }
@@ -290,7 +337,7 @@ fn file_row(
         move |_, _, _, cx| cx.new(|_| DragPreview::new(icon, name.clone())),
     )
     .child(item);
-    if directory && !row.expanded {
+    if directory {
         wrapper = watching_hover(wrapper, &files, &row.entry.path);
     }
     wrapper.with_context_menu({
@@ -321,7 +368,16 @@ fn row_marks(dirty: bool, hidden: bool, theme: &Theme) -> impl IntoElement {
 }
 
 fn workspace_menu_for(files: &Entity<FilesPanel>, window: &mut Window, cx: &mut App) -> Menu {
-    let mut menu = context_menu_for(files, window, cx);
+    let collapse = files.clone();
+    let refresh = files.clone();
+    let mut menu = context_menu_for(files, window, cx)
+        .separator()
+        .item(i18n::tr("files.collapse_all"), move |_, cx| {
+            collapse.update(cx, |panel, cx| panel.collapse_all(cx))
+        })
+        .item(i18n::tr("files.refresh"), move |_, cx| {
+            refresh.update(cx, |panel, cx| panel.refresh(cx))
+        });
     if let Some(selected) = files.read(cx).selected.clone() {
         menu = menu.separator();
         menu = move_menu_item(menu, files, selected, "files.move_selected_to");

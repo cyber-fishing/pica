@@ -1179,6 +1179,37 @@ fn range_hint(key: &str, min: f32, max: f32, unit: &str) -> SharedString {
 }
 
 impl SettingsPanel {
+    fn changed_count(&self, cx: &App) -> usize {
+        let fields = [
+            DraftField::Language,
+            DraftField::Theme,
+            DraftField::DefaultMarkdownView,
+            DraftField::SidebarWidth,
+            DraftField::SidebarCollapsed,
+            DraftField::AssetDirectory,
+            DraftField::FileOpenGesture,
+            DraftField::FileOpenLocation,
+            DraftField::AutoSave,
+            DraftField::AutoSaveDelay,
+            DraftField::PushCommand,
+            DraftField::McpEnabled,
+            DraftField::McpWriteMode,
+            DraftField::McpAgentReview,
+            DraftField::FeishuCliPath,
+        ];
+        fields
+            .into_iter()
+            .filter(|f| !f.matches_committed(&self.base, &self.draft))
+            .count()
+            + NumericField::ALL
+                .into_iter()
+                .filter(|f| {
+                    !DraftField::Typography(*f).matches_committed(&self.base, &self.draft)
+                        || self.control(*f).input.read(cx).error().is_some()
+                })
+                .count()
+    }
+
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
         div()
@@ -1671,8 +1702,25 @@ impl Render for SettingsPanel {
                     .border_t_1()
                     .border_color(shell.border)
                     .flex()
+                    .items_center()
                     .justify_end()
                     .gap(px(shell.space_sm))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(shell.ui_font_size_small))
+                            .text_color(shell.text_muted)
+                            .children(Some(self.changed_count(cx)).filter(|count| *count > 0).map(
+                                |count| {
+                                    i18n::text(
+                                        "workbench.unsaved",
+                                        &[("count".into(), count.to_string())],
+                                        "Unsaved changes",
+                                    )
+                                },
+                            )),
+                    )
                     .child(
                         Button::new("settings-cancel")
                             .label(i18n::tr("settings.cancel"))

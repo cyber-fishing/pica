@@ -80,6 +80,58 @@ pub struct FileLister {
 }
 
 impl FileLister {
+    /// Lists one folder using the interactive tree's visibility rules on a worker thread.
+    ///
+    /// # Errors
+    /// Returns the sandbox or directory I/O error if the folder is no longer available.
+    pub fn folder(
+        &self,
+        dir: Option<&WorkspacePath>,
+        show_gitignored: bool,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        let real = match dir {
+            Some(path) => sandbox::check_real(&self.root, path, &shown(path))?,
+            None => self.root.clone(),
+        };
+        tree::list_dir(&self.root, &self.config, dir, &real, show_gitignored)
+            .map_err(|error| WorkspaceError::from_io(real, error))
+    }
+
+    /// Returns the bytes and identity of a single disk version for a deliberate comparison.
+    ///
+    /// # Errors
+    /// Returns a workspace error if the path is inaccessible or no longer a regular workspace file.
+    pub fn comparison_bytes(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(Vec<u8>, crate::RecoveryBase), WorkspaceError> {
+        let real = sandbox::check_real(&self.root, path, &shown(path))?;
+        let (bytes, metadata) = crate::disk::read_regular(&real, &shown(path))?;
+        let base = crate::RecoveryBase::of(&bytes, Some(&metadata));
+        Ok((bytes, base))
+    }
+
+    /// Reads at most 8 KiB from a listed Markdown file for a card preview.
+    ///
+    /// # Errors
+    /// Returns an error if the path escapes the root or no longer names a regular file.
+    pub fn markdown_prefix(&self, path: &WorkspacePath) -> Result<String, WorkspaceError> {
+        use std::io::Read as _;
+        let real = sandbox::check_real(&self.root, path, &shown(path))?;
+        let (file, _) = crate::disk::open_regular(&real, &shown(path))?;
+        let mut bytes = Vec::new();
+        file.take(8192)
+            .read_to_end(&mut bytes)
+            .map_err(|error| WorkspaceError::from_io(shown(path), error))?;
+        // The byte budget can split a multibyte character in a valid note.
+        if let Err(err) = std::str::from_utf8(&bytes)
+            && err.error_len().is_none()
+        {
+            bytes.truncate(err.valid_up_to());
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Every Markdown and PDF file the file tree lists, sorted by path.
     /// Unreadable entries are skipped.
     #[must_use]
@@ -225,13 +277,10 @@ impl WorkspaceSession {
                 real
             }
         };
-        Ok(tree::list_dir(
-            &self.root,
-            &self.config,
-            dir,
-            &real,
-            show_gitignored,
-        ))
+        Ok(
+            tree::list_dir(&self.root, &self.config, dir, &real, show_gitignored)
+                .unwrap_or_default(),
+        )
     }
 
     /// Every Markdown file in the workspace, sorted by path.

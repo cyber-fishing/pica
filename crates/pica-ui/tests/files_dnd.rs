@@ -11,7 +11,7 @@ use gpui::{
     AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
     TestAppContext, VisualTestContext, point, px, size,
 };
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use pica_buffer::{BufferOffset, TextEdit, TextSource as _, Timestamp, Transaction};
 use pica_ui::components::{has_dialog, toast_count};
 use pica_ui::{FilesPanel, Theme, WorkbenchView};
@@ -341,7 +341,7 @@ fn settle(cx: &mut VisualTestContext) {
 }
 
 fn row_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<gpui::Pixels> {
-    let bounds = cx.update(|window, _| window.find_by_label(label).bounds());
+    let bounds = cx.update(|window, _| window.within("files-tree").find_by_label(label).bounds());
     bounds.center()
 }
 

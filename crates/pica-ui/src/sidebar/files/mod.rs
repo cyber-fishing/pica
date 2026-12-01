@@ -29,6 +29,8 @@ pub use tree::{FileTree, TreeRow};
 /// What the Files panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesEvent {
+    /// Browse this folder in the main pane (None is the workspace root).
+    BrowseFolder(Option<WorkspacePath>),
     /// The user requested a file open using the saved location preference.
     OpenFile(WorkspacePath),
     /// The user explicitly requested a new window for this file.
@@ -114,6 +116,7 @@ pub struct FilesPanel {
     context_menu: Option<ContextMenu>,
     /// The collapsed folder a drag is resting on, about to open.
     hover_expand: Option<dnd::HoverExpand>,
+    drag_destination: Option<(WorkspacePath, bool)>,
     error: Option<SharedString>,
     /// The website's list and what hides each document (#231).
     site: site::SiteMarks,
@@ -166,6 +169,7 @@ impl FilesPanel {
             selected_kind: None,
             context_menu: None,
             hover_expand: None,
+            drag_destination: None,
             error: None,
             site,
             scroll_handle: gpui::UniformListScrollHandle::new(),
@@ -265,11 +269,26 @@ impl FilesPanel {
         self.select_or_open(index, open, count == 1, cx);
     }
 
+    fn activate_tree_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.tree.rows().get(index) else {
+            return;
+        };
+        if row.entry.kind == EntryKind::Directory {
+            let path = row.entry.path.clone();
+            self.select_path(&path);
+            self.context_menu = None;
+            self.tree.toggle(&path, self.model.read(cx).session());
+            cx.notify();
+        } else {
+            self.select_or_open(index, true, false, cx);
+        }
+    }
+
     fn select_or_open(
         &mut self,
         index: usize,
         open_file: bool,
-        toggle_folder: bool,
+        browse_folder: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(row) = self.tree.rows().get(index) else {
@@ -280,8 +299,11 @@ impl FilesPanel {
         self.selected_kind = Some(row.entry.kind);
         self.context_menu = None;
         match row.entry.kind {
-            EntryKind::Directory if toggle_folder => {
-                self.tree.toggle(&path, self.model.read(cx).session());
+            EntryKind::Directory if browse_folder => {
+                if !row.expanded {
+                    self.tree.toggle(&path, self.model.read(cx).session());
+                }
+                cx.emit(FilesEvent::BrowseFolder(Some(path)));
             }
             EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other if open_file => {
                 cx.emit(FilesEvent::OpenFile(path));

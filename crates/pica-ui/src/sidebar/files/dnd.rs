@@ -116,8 +116,12 @@ pub(super) fn accepting_drops<E: InteractiveElement>(
     };
     element
         .can_drop(allowed)
-        .drag_over::<DraggedEntry>(move |style, _, _, _| style.bg(tint))
-        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
+        .drag_over::<DraggedEntry>(move |style, _, _, _| {
+            style.bg(tint).border_1().border_color(tint)
+        })
+        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+            style.bg(tint).border_1().border_color(tint)
+        })
         .on_drop::<DraggedEntry>(moved)
         .on_drop::<ExternalPaths>(imported)
 }
@@ -135,7 +139,21 @@ pub(super) fn watching_hover<E: InteractiveElement>(
     ) -> impl Fn(&DragMoveEvent<T>, &mut Window, &mut App) + 'static {
         move |event, _, cx| {
             let inside = event.bounds.contains(&event.event.position);
-            files.update(cx, |this, cx| this.drag_hovering(&path, inside, cx));
+            let valid = event
+                .dragged_item()
+                .downcast_ref::<DraggedEntry>()
+                .is_none_or(|entry| plan_move(&entry.path, Some(&path)).is_ok());
+            files.update(cx, |this, cx| {
+                let current = this.drag_destination.as_ref().map(|(p, valid)| (p, *valid));
+                if inside && current != Some((&path, valid)) {
+                    this.drag_destination = Some((path.clone(), valid));
+                    cx.notify();
+                } else if !inside && current.is_some_and(|(p, _)| p == &path) {
+                    this.drag_destination = None;
+                    cx.notify();
+                }
+                this.drag_hovering(&path, inside && valid && !this.tree.is_expanded(&path), cx);
+            });
         }
     }
     element

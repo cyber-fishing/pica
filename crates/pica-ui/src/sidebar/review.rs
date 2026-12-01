@@ -50,6 +50,7 @@ pub struct ReviewPanel {
     page_focus: FocusHandle,
     error: Option<SharedString>,
     list_scroll: ScrollHandle,
+    technical_details: bool,
     manifest_scroll: ScrollHandle,
     diff_scroll: ScrollHandle,
     gate: PanelGate,
@@ -80,6 +81,7 @@ impl ReviewPanel {
             page_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             error: None,
             list_scroll: ScrollHandle::new(),
+            technical_details: false,
             manifest_scroll: ScrollHandle::new(),
             diff_scroll: ScrollHandle::new(),
             gate: PanelGate::new(),
@@ -487,7 +489,17 @@ fn render_hunk(
                 .min_w_0()
                 .whitespace_normal()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(hunk.path.clone()),
+                .child(hunk.path.clone())
+                .child("  ")
+                .child(crate::i18n::tr(
+                    if hunk.before_complete && before_start == 0 && hunk.before.is_empty() {
+                        "workbench.insert"
+                    } else if hunk.after_complete && after_start == 0 && hunk.after.is_empty() {
+                        "workbench.delete"
+                    } else {
+                        "workbench.replace"
+                    },
+                )),
         )
         .child(
             div()
@@ -850,6 +862,17 @@ impl Render for ReviewPanel {
                                 .child(notice)
                         }))
                         .child(
+                            Button::new("review-technical")
+                                .small()
+                                .ghost()
+                                .label(crate::i18n::tr("workbench.tech"))
+                                .selected(self.technical_details)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.technical_details = !this.technical_details;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(self.technical_details.then(|| {
                             div()
                                 .w_full()
                                 .min_w_0()
@@ -859,8 +882,8 @@ impl Render for ReviewPanel {
                                     "review.plan_hash",
                                     &[("hash".to_owned(), manifest.plan_hash.clone())],
                                     &format!("Plan: {}", manifest.plan_hash),
-                                )),
-                        )
+                                ))
+                        }))
                         .child(
                             div()
                                 .w_full()

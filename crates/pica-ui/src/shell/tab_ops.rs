@@ -107,7 +107,7 @@ impl WorkbenchView {
             PaneTab::Pdf(id) => self.close_pdf_in_pane(pane, id, window, cx),
             PaneTab::Resource(id) => self.close_resource_in_pane(pane, id, window, cx),
             PaneTab::Settings => self.close_settings(window, cx),
-            tab @ (PaneTab::Review | PaneTab::Problems) => {
+            tab @ (PaneTab::Review | PaneTab::Folders | PaneTab::Problems) => {
                 self.close_workspace_page(tab, window, cx)
             }
         }
@@ -145,6 +145,7 @@ impl WorkbenchView {
                         | PaneTab::Resource(_)
                         | PaneTab::Settings
                         | PaneTab::Review
+                        | PaneTab::Folders
                         | PaneTab::Problems => {
                             this.close_pane_tab(pane, tab, window, cx);
                             return Some(None);
@@ -210,7 +211,7 @@ impl WorkbenchView {
             PaneTab::Document(doc) => open.model.read(cx).session().document_path(doc).cloned(),
             PaneTab::Pdf(id) => open.pdf_path(id, cx),
             PaneTab::Resource(id) => open.resource_path(id, cx),
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => None,
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => None,
         }
     }
 
@@ -295,6 +296,53 @@ impl WorkbenchView {
         cx.notify();
     }
 
+    /// Consolidates open tabs into the chosen pane. Retains its view for duplicate documents.
+    pub(super) fn join_panes(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let Some(target) = open.panes.get(keep) else {
+            return;
+        };
+        let id = target.id;
+        let active = target.all_tabs.active();
+        let others: Vec<_> = open
+            .panes
+            .iter()
+            .filter(|p| p.id != id)
+            .map(|p| (p.id, p.all_tabs.tabs().to_vec()))
+            .collect();
+        for (other, tabs) in others {
+            for tab in tabs {
+                let Some(open) = self.open.as_ref() else {
+                    return;
+                };
+                let (Some(from), Some(to)) = (
+                    open.panes.iter().position(|p| p.id == other),
+                    open.panes.iter().position(|p| p.id == id),
+                ) else {
+                    break;
+                };
+                self.move_tab(from, tab, to, None, window, cx);
+            }
+            if let Some(index) = self
+                .open
+                .as_ref()
+                .and_then(|o| o.panes.iter().position(|p| p.id == other))
+            {
+                self.close_pane_if_empty(index, window, cx);
+            }
+        }
+        if let Some(tab) = active
+            && let Some(i) = self
+                .open
+                .as_ref()
+                .and_then(|o| o.panes.iter().position(|p| p.id == id))
+        {
+            self.activate_pane_tab(i, tab, window, cx);
+        }
+    }
+
     /// Shows `tab` in pane `to`, creating its view there when needed. A PDF
     /// view moves as it is, so its page and zoom survive.
     fn attach_tab(
@@ -307,7 +355,23 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), super::ShellError> {
         match tab {
-            PaneTab::Document(doc) => self.attach_editor_in(to, doc, window, cx)?,
+            PaneTab::Document(doc) => {
+                if let Some(open) = self.open.as_mut()
+                    && !open.panes[to].editors.contains_key(&doc)
+                    && open.panes[from].editors.contains_key(&doc)
+                    && open.panes[from].editor_events.contains_key(&doc)
+                {
+                    if let (Some(editor), Some(events)) = (
+                        open.panes[from].editors.remove(&doc),
+                        open.panes[from].editor_events.remove(&doc),
+                    ) {
+                        open.panes[to].editors.insert(doc, editor);
+                        open.panes[to].editor_events.insert(doc, events);
+                    }
+                } else {
+                    self.attach_editor_in(to, doc, window, cx)?;
+                }
+            }
             PaneTab::Pdf(id) => {
                 if let Some(open) = self.open.as_mut() {
                     let moved = open.panes[from].pdfs.remove(&id);
@@ -332,7 +396,7 @@ impl WorkbenchView {
                     }
                 }
             }
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {}
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => {}
         }
         if let Some(open) = self.open.as_mut() {
             open.panes[to].open_tab_before(tab, before);
@@ -361,7 +425,7 @@ impl WorkbenchView {
                     open.panes[from].close_resource(id);
                 }
             }
-            PaneTab::Settings | PaneTab::Review | PaneTab::Problems => {
+            PaneTab::Settings | PaneTab::Review | PaneTab::Folders | PaneTab::Problems => {
                 if let Some(open) = self.open.as_mut() {
                     let pane = &mut open.panes[from];
                     pane.all_tabs.close(tab);

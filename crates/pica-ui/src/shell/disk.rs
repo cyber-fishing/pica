@@ -97,6 +97,8 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        open.folders
+            .update(cx, |browser, cx| browser.changed(changes, cx));
         let files = open.files.clone();
         let model = open.model.clone();
         open.git.update(cx, |git, cx| git.refresh(cx));
@@ -350,6 +352,27 @@ impl WorkbenchView {
                 return;
             }
         };
+        self.confirm_disk_snapshot(doc, expected, window, cx);
+    }
+
+    pub(super) fn confirm_disk_snapshot(
+        &mut self,
+        doc: DocumentId,
+        expected: RecoveryBase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = self.model().cloned() else {
+            return;
+        };
+        let Some(revision) = model
+            .read(cx)
+            .session()
+            .document(doc)
+            .map(|document| document.revision())
+        else {
+            return;
+        };
         let name = self.file_name(doc, cx);
         let this = cx.weak_entity();
         crate::components::ConfirmDialog::new(
@@ -367,8 +390,37 @@ impl WorkbenchView {
         )
         .confirm_label(crate::i18n::tr("shell.load_disk"))
         .danger()
+        .on_cancel({
+            let back = this.clone();
+            let original = model.clone();
+            move |w, cx| {
+                let (back, original) = (back.clone(), original.clone());
+                w.defer(cx, move |w, cx| {
+                    let _ = back.update(cx, |owner, cx| {
+                        if owner.model() == Some(&original) {
+                            owner.compare_conflict(doc, w, cx);
+                        }
+                    });
+                });
+            }
+        })
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
+                if this.model() != Some(&model) {
+                    return;
+                }
+                if model
+                    .read(cx)
+                    .session()
+                    .document(doc)
+                    .is_none_or(|d| d.revision() != revision)
+                {
+                    let back = cx.weak_entity();
+                    window.defer(cx, move |w, cx| {
+                        let _ = back.update(cx, |owner, cx| owner.compare_conflict(doc, w, cx));
+                    });
+                    return;
+                }
                 if let Err(error) = this.load_disk_version_if_matches(doc, expected, window, cx) {
                     this.report_load_disk_error(doc, &error, cx);
                 }

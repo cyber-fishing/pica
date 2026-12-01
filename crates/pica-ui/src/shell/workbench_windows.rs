@@ -172,6 +172,10 @@ impl WorkbenchView {
         self.update_workspace_peers(cx, move |view, _, cx| {
             view.rename_resources(&from, &to, cx);
             view.nav.rebase(&from, &to);
+            if let Some(open) = &view.open {
+                open.folders
+                    .update(cx, |browser, cx| browser.renamed(&from, &to, cx));
+            }
             if let Some(files) = view.files().cloned() {
                 files.update(cx, |files, cx| files.refresh(cx));
             }

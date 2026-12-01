@@ -103,7 +103,7 @@ impl FilesPanel {
     /// Opens the selected file, or toggles the selected folder.
     fn open_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(index) = self.selected_index() {
-            self.select_or_open(index, true, true, cx);
+            self.activate_tree_row(index, cx);
         }
     }
 

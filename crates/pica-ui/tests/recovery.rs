@@ -737,12 +737,16 @@ fn load_disk_cancel_preserves_buffer_undo_panes_and_the_stored_draft(cx: &mut Te
         .read_with(cx, |view, _| view.recovery_drafts().to_vec());
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert!(dialog_open(cx));
     assert_eq!(
         cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
         Some(true)
     );
     cx.update(|window, cx| window.click(CANCEL_BUTTON, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-close", cx));
     assert!(!dialog_open(cx));
 
     assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
@@ -803,6 +807,8 @@ fn load_disk_rejects_a_same_length_external_change_during_confirmation(cx: &mut 
         .read_with(cx, |view, _| view.recovery_drafts().to_vec());
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert!(dialog_open(cx));
     std::fs::write(fx.workspace.join(NAME), changed).expect("second external edit");
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
@@ -845,6 +851,8 @@ fn confirmed_load_disk_preserves_a_rebased_restorable_local_copy(cx: &mut TestAp
     }));
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     cx.run_until_parked();
     fx.view
@@ -890,7 +898,9 @@ fn confirmed_load_disk_preserves_a_rebased_restorable_local_copy(cx: &mut TestAp
         external
     );
 
-    cx.update(|window, cx| window.click(("restore-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
     assert_eq!(
         fx.view.read_with(cx, |view, _| view.active_document()),
@@ -938,7 +948,9 @@ fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut Te
     assert!(bounds.origin.x >= px(0.0));
     assert!(bounds.origin.x + bounds.size.width <= px(520.0));
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     assert!(dialog_open(cx));
     assert_eq!(
         cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
@@ -952,7 +964,9 @@ fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut Te
     );
     assert_eq!(fx.store.scan().expect("scan").drafts.len(), 1);
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    // Cancelling the destructive decision returns to this draft’s comparison.
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     assert!(
         fx.view
@@ -975,7 +989,9 @@ fn failed_confirmed_recovery_discard_keeps_the_offered_entry(cx: &mut TestAppCon
     std::fs::create_dir(&draft_file).expect("replace draft path with a directory");
     std::fs::write(draft_file.join("child"), "not a draft").expect("directory contents");
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
 
     assert!(draft_file.is_dir(), "remove_file cannot remove a directory");
@@ -1018,12 +1034,12 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(640.0), px(700.0)));
     cx.update(|window, cx| window.render_frame(cx));
     assert_eq!(
-        cx.update(|window, _| window.find(("restore-recovery", 9usize)).role()),
+        cx.update(|window, _| window.find(("compare-recovery", 9usize)).role()),
         Some(gpui::Role::Button),
         "the tenth Restore exists beyond the old eight-row cutoff"
     );
 
-    let target = ("restore-recovery", 9usize);
+    let target = ("compare-recovery", 9usize);
     let mut reached = false;
     for _ in 0..256 {
         reached = cx.update(|window, cx| {
@@ -1043,6 +1059,8 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
         "Tab can focus the tenth draft's shared Restore button"
     );
     cx.update(|window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert_eq!(
         view.read_with(cx, |view, _| view.recovery_drafts().len()),
         9
@@ -1066,4 +1084,58 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
                 .is_some_and(|document| document.is_dirty())
         })
     }));
+}
+
+#[gpui::test]
+fn another_buffer_edit_after_preview_requires_a_new_comparison(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, b"original");
+    external_conflict(&fx, cx, "on disk");
+    cx.update(|w, cx| w.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|w, cx| w.click("compare-use", cx));
+    let editor = fx.view.read_with(cx, |v, _| {
+        v.editor(fx.document).expect("edited file").clone()
+    });
+    editor.update(cx, |v, cx| v.insert_text("后来", cx));
+    cx.update(|w, cx| w.click(CONFIRM_BUTTON, cx));
+    cx.run_until_parked();
+    assert!(document_text(&fx.view, cx, fx.document).contains("后来"));
+    cx.update(|w, cx| w.click("compare-close", cx));
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk"),
+        "on disk"
+    );
+}
+
+#[gpui::test]
+fn saving_a_comparison_copy_preserves_bom_original_path_and_dirty_buffer(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, "\u{feff}# 原稿\r\n".as_bytes());
+    external_conflict(&fx, cx, "磁盘新版");
+    cx.update(|w, cx| w.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    let copy = fx.workspace.join("copy.md");
+    cx.update(|w, cx| w.click("compare-save-as", cx));
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(&copy).expect("snapshot copy"),
+        format!("\u{feff}{}", fx.local).as_bytes()
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("original"),
+        "磁盘新版"
+    );
+    fx.view.read_with(cx, |v, cx| {
+        let model = v.model().expect("workspace").read(cx);
+        assert_eq!(
+            model
+                .session()
+                .document_path(fx.document)
+                .expect("original identity")
+                .as_str(),
+            NAME
+        );
+        assert!(model.document(fx.document).expect("document").is_dirty());
+        assert!(v.has_disk_conflict(fx.document));
+    });
 }

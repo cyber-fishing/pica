@@ -16,7 +16,7 @@ use super::notices::NoticeCollection;
 pub use super::notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 use super::position::{LineColumn, line_column};
 use super::widgets::dirty_dot;
-use crate::components::{Button, Icon, icon_button, test_target, tooltip};
+use crate::components::{Button, Icon, icon_button, test_target};
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::{PdfStatus, PdfView, ZoomLabel};
@@ -28,6 +28,8 @@ use crate::theme::Theme;
 pub enum StatusBarEvent {
     /// Shows the Problems sidebar panel.
     ShowProblems,
+    /// Opens pending proposals in the review tab.
+    ShowReview,
     /// Collapses or expands the sidebar content.
     ToggleSidebar,
     /// Activates the document associated with a notice.
@@ -499,11 +501,10 @@ impl StatusBar {
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let diagnostics = self.diagnostic_counts(cx);
-        let position = self.position(cx);
         let (path, name, dirty, source, page, resource_kind) =
             if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
@@ -570,18 +571,45 @@ impl Render for StatusBar {
                 .inline_icon()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ToggleSidebar))),
             )
-            .child(test_target(
-                div()
-                    .id("status-path")
-                    .min_w_0()
-                    .max_w(px(240.0))
-                    .truncate()
-                    .aria_label(path.clone())
-                    .tooltip(tooltip(path.clone()))
-                    .child(name),
-            ))
+            .children((!path.is_empty()).then(|| {
+                let copy = path.clone();
+                let details = crate::i18n::tr("workbench.document_details");
+                let button = Button::new("status-path")
+                    .icon(Icon::Info)
+                    .ghost()
+                    .small()
+                    .tooltip(path.clone())
+                    .accessibility_label(format!("{details} · {path}"));
+                let button = if source && window.viewport_size().width > px(800.) {
+                    button.label(name)
+                } else {
+                    button
+                };
+                button.dropdown_menu(move |_, _| {
+                    let copy = copy.clone();
+                    crate::components::Menu::new().item_with_icon(
+                        Icon::Copy,
+                        copy.clone(),
+                        move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                    )
+                })
+            }))
             .children(dirty.then(|| dirty_dot(&theme)));
-        let latest_notice = self.notices.latest().cloned();
+        let latest_notice = self
+            .notices
+            .entries()
+            .iter()
+            .max_by_key(|notice| {
+                (
+                    match notice.severity() {
+                        NoticeSeverity::Error => 2,
+                        NoticeSeverity::Warning => 1,
+                        NoticeSeverity::Info => 0,
+                    },
+                    notice.generation(),
+                )
+            })
+            .cloned();
         bar = match latest_notice {
             Some(notice) => {
                 let summary = notice.summary().to_owned();
@@ -621,31 +649,57 @@ impl Render for StatusBar {
                     &format!("{count} problems"),
                 )
             };
-            let errors = problem_label(counts.errors);
-            let warnings = problem_label(counts.warnings);
-            bar = bar
-                .child(
-                    Button::new("status-errors")
-                        .icon(Icon::Error)
-                        .label(counts.errors.to_string())
-                        .ghost()
-                        .small()
-                        .tooltip(errors.clone())
-                        .accessibility_label(errors)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
-                )
-                .child(
-                    Button::new("status-warnings")
-                        .icon(Icon::Warning)
-                        .label(counts.warnings.to_string())
-                        .ghost()
-                        .small()
-                        .tooltip(warnings.clone())
-                        .accessibility_label(warnings)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
-                );
+            let mut entries = vec![
+                ("status-errors", Icon::Error, counts.errors),
+                ("status-warnings", Icon::Warning, counts.warnings),
+                ("status-infos", Icon::Info, counts.infos),
+            ];
+            if window.viewport_size().width <= px(800.) {
+                let total = counts.errors + counts.warnings + counts.infos;
+                entries = entries
+                    .into_iter()
+                    .find(|(_, _, n)| *n > 0)
+                    .map(|(id, icon, _)| (id, icon, total))
+                    .into_iter()
+                    .collect();
+            }
+            for (id, icon, n) in entries {
+                if n > 0 {
+                    let label = problem_label(n);
+                    bar = bar.child(
+                        Button::new(id)
+                            .icon(icon)
+                            .label(n.to_string())
+                            .ghost()
+                            .small()
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems)),
+                            ),
+                    );
+                }
+            }
         }
-        if let Some(position) = position {
+        let pending = self.model.read(cx).server().proposals().count();
+        if pending > 0 {
+            let label = crate::i18n::text(
+                "workbench.pending",
+                &[("count".into(), pending.to_string())],
+                "Pending review",
+            );
+            bar = bar.child(
+                Button::new("status-review")
+                    .icon(Icon::Bot)
+                    .label(pending.to_string())
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowReview))),
+            );
+        }
+        if source && let Some(position) = self.position(cx) {
             let position = crate::i18n::text(
                 "status.position",
                 &[

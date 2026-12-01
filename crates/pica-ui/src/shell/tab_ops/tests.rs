@@ -404,3 +404,59 @@ fn a_tab_close_confirmation_does_not_apply_to_a_replacement_workspace(cx: &mut T
     cx.run_until_parked();
     assert_eq!(tabs(&view, cx, 0), vec![replacement]);
 }
+
+#[gpui::test]
+fn joining_dirty_panes_preserves_each_editor_and_the_kept_selection(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = fixture(cx);
+    let docs = open_all(&view, cx);
+    dirty(&view, cx, docs[0]);
+    dirty(&view, cx, docs[2]);
+    view.update_in(cx, |workbench, window, cx| {
+        workbench.split_right(window, cx)
+    });
+    cx.run_until_parked();
+    let (moved, duplicate) = view.read_with(cx, |v, _| {
+        (
+            v.editor_in_pane(0, docs[0])
+                .expect("open test fixture")
+                .clone(),
+            v.editor_in_pane(1, docs[2])
+                .expect("open test fixture")
+                .clone(),
+        )
+    });
+    view.update_in(cx, |v, window, cx| v.join_panes(1, window, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.open.as_ref().expect("open test fixture").panes.len(), 1);
+        assert_eq!(v.editor_in_pane(0, docs[0]), Some(&moved));
+        assert_eq!(v.editor_in_pane(0, docs[2]), Some(&duplicate));
+        assert_eq!(v.active_document(), Some(docs[2]));
+        let model = v.model().expect("open test fixture").read(cx);
+        for id in [docs[0], docs[2]] {
+            assert!(model.document(id).expect("open test fixture").is_dirty());
+        }
+    });
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn review_returns_to_the_tracked_writing_position_after_an_edit(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = fixture(cx);
+    let docs = open_all(&view, cx);
+    let doc = docs[2];
+    let editor = view.read_with(cx, |v, _| v.editor(doc).expect("editor").clone());
+    let start = BufferOffset::new(3);
+    editor.update(cx, |e, cx| {
+        e.set_selections(pica_buffer::SelectionSet::caret(start), cx)
+    });
+    view.update_in(cx, |v, window, cx| v.open_review(window, cx));
+    dirty(&view, cx, doc);
+    view.update_in(cx, |v, window, cx| v.return_from_review(window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.active_document()), Some(doc));
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.selections(cx).primary().head),
+        start + "改".len()
+    );
+}
