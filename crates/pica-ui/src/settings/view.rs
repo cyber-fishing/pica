@@ -1013,7 +1013,8 @@ impl SettingsPanel {
             SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Mcp => self.mcp_matches(&query),
-            SettingsSection::Editor | SettingsSection::Agent | SettingsSection::About => false,
+            SettingsSection::Agent => matches(i18n::tr("settings.agent_skill")),
+            SettingsSection::Editor | SettingsSection::About => false,
         }
     }
 
@@ -1345,7 +1346,13 @@ impl Render for SettingsPanel {
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor => self.editor_section(cx),
                 SettingsSection::Mcp => self.mcp_section(cx),
-                SettingsSection::Agent => self.planned_section(section, cx),
+                SettingsSection::Agent => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(shell.space_md))
+                    .child(Self::agent_skill_button())
+                    .child(self.planned_section(section, cx))
+                    .into_any_element(),
             }
         };
         div()
