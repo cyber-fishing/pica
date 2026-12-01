@@ -42,6 +42,8 @@ pub use mcp::MCP_GUIDE_URL;
 pub enum SettingsPanelEvent {
     /// Close the page after cancellation.
     Close,
+    /// The current workspace’s saved site destination was cleared.
+    SitePublishRecordCleared,
 }
 
 /// A navigation destination. Every settings destination except About maps
@@ -379,6 +381,7 @@ pub struct SettingsPanel {
     update_task: Option<Task<()>>,
     /// Canonical workspace used by this window's MCP client configurations.
     mcp_workspace: Option<PathBuf>,
+    published_site: Option<pica_settings::SitePublishRecord>,
     /// The packaged CLI resolved beside this desktop executable.
     mcp_cli: Option<PathBuf>,
     /// The desktop workspace whose real Live status this panel reports.
@@ -546,6 +549,7 @@ impl SettingsPanel {
             update: about::UpdateState::Idle,
             update_task: None,
             mcp_workspace: None,
+            published_site: None,
             mcp_cli: mcp::discover_cli(),
             mcp_model: None,
             _mcp_model_events: None,
@@ -635,6 +639,9 @@ impl SettingsPanel {
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.keybindings.cancel();
         self.section = section;
+        if section == SettingsSection::Git {
+            self.refresh_publish_record(cx);
+        }
         cx.notify();
     }
 
@@ -645,7 +652,7 @@ impl SettingsPanel {
         if !visible.contains(&self.section)
             && let Some(first) = visible.first()
         {
-            self.section = *first;
+            self.select_section(*first, cx);
         }
         cx.notify();
     }

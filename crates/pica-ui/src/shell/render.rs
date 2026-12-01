@@ -5,6 +5,7 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::site_publish::PublishSite;
 use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
 use crate::components::{
@@ -53,6 +54,7 @@ impl Render for WorkbenchView {
         .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
             this.create_github_repository(window, cx);
         }))
+        .on_action(cx.listener(|this, _: &PublishSite, window, cx| this.publish_site(window, cx)))
         .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
             this.publish_github_docs(window, cx);
         }))

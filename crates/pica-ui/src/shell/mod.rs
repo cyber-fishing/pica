@@ -32,6 +32,7 @@ mod session_cap;
 mod session_restore;
 mod sidebar_visibility;
 pub(crate) mod site_export;
+pub(crate) mod site_publish;
 mod site_visibility;
 mod split;
 mod split_drop;
@@ -469,7 +470,14 @@ impl WorkbenchView {
         let settings_events = cx.subscribe_in(
             &settings,
             window,
-            |this, _, _: &SettingsPanelEvent, window, cx| this.close_settings(window, cx),
+            |this, _, event: &SettingsPanelEvent, window, cx| match event {
+                SettingsPanelEvent::Close => this.close_settings(window, cx),
+                SettingsPanelEvent::SitePublishRecordCleared => {
+                    if let Some(panel) = this.git() {
+                        panel.update(cx, |panel, cx| panel.refresh(cx));
+                    }
+                }
+            },
         );
         let layout = settings_manager.read(cx).settings().layout;
         let sidebar_resize = cx.new(|_| ResizableState::default());
@@ -670,6 +678,7 @@ impl WorkbenchView {
                     FilesEvent::PlayMedia(path) => this.play_media_file(path, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
                     FilesEvent::ExportSite => this.export_site(window, cx),
+                    FilesEvent::PublishSite => this.publish_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
                     FilesEvent::GitIgnoreVisibilityChanged(_) => this.schedule_session_save(cx),
                     FilesEvent::Renamed { from, to } => {

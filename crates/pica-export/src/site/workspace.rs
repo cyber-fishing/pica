@@ -8,6 +8,7 @@ use pica_workspace::{SiteVisibility, WorkspaceError, WorkspaceSession};
 
 use super::SitePage;
 use crate::error::ExportError;
+use crate::pandoc::CancelToken;
 
 /// Every Markdown file the workspace tree lists (so `.gitignore`, hidden files
 /// and `.pica-*` are respected), read from disk and parsed with the one
@@ -17,12 +18,29 @@ use crate::error::ExportError;
 ///
 /// A file that cannot be listed, read or decoded as UTF-8.
 pub fn collect_pages(session: &WorkspaceSession) -> Result<Vec<SitePage>, ExportError> {
+    collect_pages_cancellable(session, &CancelToken::default())
+}
+
+/// Reads and parses saved site pages, checking for cancellation between files.
+///
+/// # Errors
+/// [`ExportError::Cancelled`] or the same source errors as [`collect_pages`].
+pub fn collect_pages_cancellable(
+    session: &WorkspaceSession,
+    cancel: &CancelToken,
+) -> Result<Vec<SitePage>, ExportError> {
+    if cancel.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
     let files = session
         .markdown_files()
         .map_err(|error| ExportError::io("listing the workspace", std::io::Error::other(error)))?;
     files
         .iter()
         .map(|file| {
+            if cancel.is_cancelled() {
+                return Err(ExportError::Cancelled);
+            }
             let absolute = session.absolute(file);
             let bytes = std::fs::read(&absolute).map_err(|error| {
                 ExportError::io(format!("reading {}", absolute.display()), error)

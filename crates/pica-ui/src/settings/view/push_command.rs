@@ -1,10 +1,10 @@
 //! The Git section's row: the command behind every push Pica makes (#222).
 
-use gpui::{AnyElement, Context, IntoElement};
-use pica_settings::{GitSettings, PushCommand};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
+use pica_settings::{GitSettings, PushCommand, SitePublishRecord};
 
-use super::{SettingsPanel, choice_row};
-use crate::components::SegmentedControl;
+use super::{SettingsPanel, SettingsPanelEvent, choice_row};
+use crate::components::{Button, ButtonKind, SegmentedControl};
 use crate::i18n;
 use crate::theme::Theme;
 
@@ -36,9 +36,56 @@ impl SettingsPanel {
             "settings.push_command_description",
             "settings.push_command_push",
             "settings.push_command_send_pack",
+            "site_publish.workspace_record",
         ]
         .into_iter()
         .any(|key| i18n::tr(key).to_lowercase().contains(query))
+    }
+
+    pub(super) fn refresh_publish_record(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.mcp_workspace.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let read_root = root.clone();
+            let record = cx
+                .background_executor()
+                .spawn(async move { crate::shell::site_publish::last_publication(&read_root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.mcp_workspace.as_ref() == Some(&root) {
+                    this.published_site = record;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn clear_publish_record(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.mcp_workspace.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let clear_root = root.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { SitePublishRecord::clear(&clear_root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.mcp_workspace.as_ref() != Some(&root) {
+                    return;
+                }
+                if result.is_ok() {
+                    this.published_site = None;
+                    cx.emit(SettingsPanelEvent::SitePublishRecordCleared);
+                } else {
+                    this.error = Some(i18n::tr("site_publish.clear_failed"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn git_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -48,7 +95,7 @@ impl SettingsPanel {
             .iter()
             .position(|command| *command == self.draft.git.push_command)
             .unwrap_or(0);
-        choice_row(
+        let push = choice_row(
             "push-command",
             i18n::tr("settings.push_command"),
             i18n::tr("settings.push_command_description"),
@@ -69,6 +116,39 @@ impl SettingsPanel {
             cx.listener(|this, _, _, cx| {
                 this.set_push_command(GitSettings::default().push_command, cx);
             }),
-        )
+        );
+        let publication = self.mcp_workspace.as_ref().map(|_| {
+            let mut group = div()
+                .flex()
+                .flex_col()
+                .gap(px(theme.shell.gap))
+                .child(i18n::tr("site_publish.workspace_record"));
+            if let Some(record) = &self.published_site {
+                group = group
+                    .child(record.remote.clone())
+                    .child(record.branch.clone())
+                    .children(record.url.iter().cloned())
+                    .child(
+                        div().child(
+                            Button::new("settings-clear-site-publish-record")
+                                .kind(ButtonKind::Ghost)
+                                .label(i18n::tr("site_publish.clear_record"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.clear_publish_record(cx)),
+                                ),
+                        ),
+                    );
+            } else {
+                group = group.child(i18n::tr("site_publish.no_record"));
+            }
+            group
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.shell.space_md))
+            .child(push)
+            .children(publication)
+            .into_any_element()
     }
 }

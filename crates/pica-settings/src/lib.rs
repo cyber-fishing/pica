@@ -8,6 +8,7 @@ mod keybindings;
 mod mcp_credentials;
 mod model;
 mod session;
+mod site_publish;
 mod state;
 mod store;
 mod versioned;
@@ -30,6 +31,7 @@ pub use session::{
     PaneSession, PdfPosition, PdfZoom, ResourcePosition, SessionState, TabSession, TextPosition,
     ViewPosition, session_path,
 };
+pub use site_publish::SitePublishRecord;
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,

@@ -19,6 +19,7 @@ use crate::keybindings::{Chord, KeybindingsManager, Resolution};
 use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
+use crate::shell::site_publish::PublishSite;
 use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
@@ -39,6 +40,8 @@ pub const GITHUB_SIGN_IN_ID: &str = "github.sign_in";
 pub const GITHUB_SIGN_OUT_ID: &str = "github.sign_out";
 /// Stable identifier of the command that creates a GitHub repository for the workspace.
 pub const GITHUB_CREATE_REPOSITORY_ID: &str = "github.create_repository";
+/// Stable identifier of the generic Git site publish command.
+pub const SITE_PUBLISH_ID: &str = "site.publish";
 /// Stable identifier of the command that publishes the workspace as a GitHub docs site.
 pub const SITE_PUBLISH_GITHUB_DOCS_ID: &str = "site.publish_github_docs";
 
@@ -813,6 +816,21 @@ const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<CreateRepository>(),
 };
 
+const SITE_PUBLISH: ActionDescriptor = ActionDescriptor {
+    id: SITE_PUBLISH_ID,
+    title_key: "site_publish.title",
+    accessibility_key: "site_publish.title",
+    icon: Icon::Export,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: true,
+    command_palette: true,
+    rebindable: true,
+    action: ActionFactory::of::<PublishSite>(),
+};
+
 const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
     id: SITE_PUBLISH_GITHUB_DOCS_ID,
     title_key: "github.publish_docs",
@@ -858,7 +876,7 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ToggleDraft>(),
 };
 
-static ACTIONS: [ActionDescriptor; 12] = [
+static ACTIONS: [ActionDescriptor; 13] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
@@ -868,6 +886,7 @@ static ACTIONS: [ActionDescriptor; 12] = [
     GITHUB_SIGN_IN,
     GITHUB_SIGN_OUT,
     GITHUB_CREATE_REPOSITORY,
+    SITE_PUBLISH,
     SITE_PUBLISH_GITHUB_DOCS,
     SITE_TOGGLE_VISIBILITY,
     TOGGLE_DRAFT,

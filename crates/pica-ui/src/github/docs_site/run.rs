@@ -57,6 +57,8 @@ impl WorkspaceSiteBuilder {
             title: self.title.clone(),
             environment: Arc::clone(&self.source.environment),
             base_url: base_url.map(str::to_owned),
+            theme: pica_export::ExportTheme::Light,
+            strict: false,
         }
     }
 }

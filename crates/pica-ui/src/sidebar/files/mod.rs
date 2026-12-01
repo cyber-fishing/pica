@@ -41,6 +41,8 @@ pub enum FilesEvent {
     ExportFile(WorkspacePath),
     /// Export the whole workspace as a static website (context menu).
     ExportSite,
+    /// Publish a website to a Git remote.
+    PublishSite,
     /// Publish the whole workspace as the GitHub docs site (context menu).
     PublishGitHubDocs,
     /// The interactive tree's Git-ignore display preference changed. This

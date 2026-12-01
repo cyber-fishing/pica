@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{
-    CancelToken, ExportEnvironment, ExportError, ExportTheme, ReadyRuntime, SiteIssue,
-    SiteIssueKind, SiteJob, SitePreview, SiteReport, collect_listed_files, collect_pages,
-    collect_visibility, require_ready,
+    CancelToken, ExportEnvironment, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SiteJob,
+    SitePreview, SiteReport, collect_listed_files, collect_pages_cancellable, collect_visibility,
+    require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
@@ -46,35 +46,33 @@ pub(crate) struct SiteRequest {
     pub(crate) environment: Arc<dyn ExportEnvironment>,
     /// The public address of the site, when it has one (GitHub Pages).
     pub(crate) base_url: Option<String>,
+    /// The output site's theme.
+    pub(crate) theme: ExportTheme,
+    /// Refuse to build a site with broken links.
+    pub(crate) strict: bool,
 }
 
 impl SiteRequest {
-    /// Opens the workspace and hands `work` the job and the ready runtime.
-    fn with_job<T>(
-        &self,
-        work: impl FnOnce(&SiteJob, &dyn ExportEnvironment, &ReadyRuntime) -> Result<T, ExportError>,
-    ) -> Result<T, ExportError> {
+    /// Collects the current saved pages for either preview or export.
+    fn job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
         let session =
             WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
                 context: "opening the workspace".to_owned(),
                 source: std::io::Error::other(error),
             })?;
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        let job = SiteJob {
+        Ok(SiteJob {
             root: session.root().to_path_buf(),
-            pages: collect_pages(&session)?,
+            pages: collect_pages_cancellable(&session, cancel)?,
             visibility: collect_visibility(&session)?,
             listed_files: collect_listed_files(&session)?,
             output: self.output.clone(),
             title: self.title.clone(),
-            theme: ExportTheme::Light,
+            theme: self.theme,
             base_url: self.base_url.clone(),
             nojekyll: true,
-            strict: false,
+            strict: self.strict,
             timeout: DEADLINE,
-        };
-        work(&job, self.environment.as_ref(), runtime)
+        })
     }
 
     /// The fingerprint of what decides which pages the site leaves out, for
@@ -88,14 +86,21 @@ impl SiteRequest {
         pica_export::visibility_digest(&session)
     }
 
-    fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
-        self.with_job(|job, _, _| job.preview(cancel))
+    pub(crate) fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
+        let status = self.environment.status();
+        require_ready(&status)?;
+        self.job(cancel)?.preview(cancel)
+    }
+
+    pub(crate) fn preview_content(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
+        self.job(cancel)?.preview_content(cancel)
     }
 
     pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
-        self.with_job(|job, environment, runtime| {
-            job.run(environment, runtime, cancel, &mut |_| {})
-        })
+        let status = self.environment.status();
+        let runtime = require_ready(&status)?;
+        self.job(cancel)?
+            .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
     }
 }
 
@@ -144,6 +149,8 @@ impl WorkbenchView {
                 title,
                 environment,
                 base_url: None,
+                theme: ExportTheme::Light,
+                strict: false,
             });
             this.update_in(cx, |this, window, cx| {
                 this.preview_site(request, window, cx);
@@ -229,14 +236,39 @@ impl WorkbenchView {
         let progress = cancellable_toast(window, cx, "site_export.exporting", &cancel);
         cx.spawn_in(window, async move |this, cx| {
             let output = request.output.clone();
+            let root = request.root.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move { request.run(&cancel) })
                 .await;
             this.update_in(cx, |_, window, cx| {
                 progress.dismiss(window, cx);
+                let exported = result.is_ok();
                 let (kind, message) = outcome_toast(&output, result);
-                components::toast(window, cx, kind, message);
+                let action = crate::action_registry::registry()
+                    .descriptor(crate::action_registry::SITE_PUBLISH_ID);
+                if let (true, Some(action)) = (exported, action) {
+                    let workbench = this.clone();
+                    components::toast_with_action(
+                        window,
+                        cx,
+                        kind,
+                        message,
+                        action.title(),
+                        move |window, cx| {
+                            let _ = workbench.update(cx, |view, cx| {
+                                if view
+                                    .model()
+                                    .is_some_and(|model| model.read(cx).session().root() == root)
+                                {
+                                    view.publish_site(window, cx);
+                                }
+                            });
+                        },
+                    );
+                } else {
+                    components::toast(window, cx, kind, message);
+                }
             })
             .ok();
         })
