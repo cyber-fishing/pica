@@ -5,25 +5,36 @@ Run under xvfb-run with the desktop and memory_baseline example paths as args.
 JSONL fields from /proc are in KiB. Fixture lengths are in bytes.
 """
 
+import argparse
 import ctypes
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 import zlib
 
 cases = ["tiny.md", "dense_cjk_emoji.md", "rich_10_mib.md", "picture.png"]
-if len(sys.argv) < 3 or any(name not in cases for name in sys.argv[3:]):
-    raise SystemExit("usage: desktop_memory_baseline.py PICA_DESKTOP MEMORY_BASELINE_EXAMPLE [CASE ...]")
-selected = sys.argv[3:] or cases
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("desktop", type=Path)
+parser.add_argument("fixture", type=Path)
+parser.add_argument("cases", nargs="*", metavar="CASE", help=", ".join(cases))
+parser.add_argument(
+    "--trim-after-close",
+    action="store_true",
+    help="sample memory before and after a one-off glibc malloc_trim in the test process",
+)
+args = parser.parse_args()
+if invalid := set(args.cases) - set(cases):
+    parser.error(f"unknown case: {', '.join(sorted(invalid))}")
+selected = args.cases or cases
 
-binary = Path(sys.argv[1]).resolve(strict=True)
-fixture = Path(sys.argv[2]).resolve(strict=True)
+binary = args.desktop.resolve(strict=True)
+fixture = args.fixture.resolve(strict=True)
 x11 = ctypes.CDLL("libX11.so.6")
 xtst = ctypes.CDLL("libXtst.so.6")
 x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -67,7 +78,17 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
     png(workspace/"picture.png", 4096, 4096)
 
     log = (root/"desktop.log").open("w+")
-    app = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
+    app_env = env
+    if args.trim_after_close:
+        probe_source = Path(__file__).with_name("fixtures") / "glibc_memory_trim.c"
+        probe = root / "glibc_memory_trim.so"
+        subprocess.run(
+            ["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-pthread",
+             probe_source, "-o", probe],
+            check=True,
+        )
+        app_env = dict(env, LD_PRELOAD=str(probe))
+    app = subprocess.Popen([binary], env=app_env, stdout=log, stderr=log)
 
     def window_tree():
         return subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
@@ -115,6 +136,12 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
             wait_for(lambda tree: name not in tree, "closed " + name)
             time.sleep(2)
             measure("closed " + name, name)
+            if args.trim_after_close:
+                time.sleep(12)
+                measure("closed 14s " + name, name)
+                app.send_signal(signal.SIGUSR2)
+                time.sleep(2)
+                measure("after allocator trim " + name, name)
     finally:
         app.terminate()
         try:
