@@ -335,6 +335,15 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                     open_files.update(cx, |_, cx| {
                         cx.emit(FilesEvent::OpenFile(open_entry.clone()))
                     });
+                })
+                .item(i18n::tr("files.open_new_window"), {
+                    let files = files.clone();
+                    let entry = entry.clone();
+                    move |_, cx| {
+                        files.update(cx, |_, cx| {
+                            cx.emit(FilesEvent::OpenFileInNewWindow(entry.clone()));
+                        })
+                    }
                 });
         }
         if media_playback_extension(&entry)

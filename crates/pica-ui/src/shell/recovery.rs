@@ -52,7 +52,7 @@ struct RecoveryFailure {
     error: String,
 }
 
-/// One ordered, bounded queue per workbench, serviced by a dedicated thread so
+/// An ordered, bounded queue shared by related workbenches, with a dedicated thread so
 /// GPUI's test executor and foreground executor never wait on a channel.
 pub(crate) struct RecoveryWriter {
     sender: Option<mpsc::SyncSender<RecoveryCommand>>,
@@ -177,7 +177,9 @@ impl WorkbenchView {
     }
 
     fn recovery_state(&mut self, document: DocumentId) -> Arc<RecoveryState> {
-        self.recovery_states
+        self.workspace_io
+            .recovery
+            .borrow_mut()
             .entry(document)
             .or_insert_with(|| Arc::new(RecoveryState::new()))
             .clone()
@@ -194,7 +196,7 @@ impl WorkbenchView {
         match RecoveryWriter::start(receiver) {
             Ok(mut writer) => {
                 writer.sender = Some(sender);
-                self.recovery_writer = Some(writer);
+                self.recovery_writer = Some(std::rc::Rc::new(writer));
                 self.recovery = Some(store);
             }
             Err(error) => {
@@ -329,7 +331,9 @@ impl WorkbenchView {
             cx.background_executor().timer(RECOVERY_DEBOUNCE).await;
             this.update(cx, |this, cx| {
                 if this
-                    .recovery_states
+                    .workspace_io
+                    .recovery
+                    .borrow()
                     .get(&document)
                     .is_some_and(|current| Arc::ptr_eq(current, &state))
                     && state.latest.load(Ordering::Relaxed) == generation
@@ -495,7 +499,7 @@ impl WorkbenchView {
             let session = model.read(cx).session();
             let moved = session
                 .open_documents()
-                .filter(|(document, _)| self.recovery_states.contains_key(document))
+                .filter(|(document, _)| self.workspace_io.recovery.borrow().contains_key(document))
                 .filter_map(|(document, path)| {
                     let old = path.rebase(to, from)?;
                     (old != *path).then_some((document, old))

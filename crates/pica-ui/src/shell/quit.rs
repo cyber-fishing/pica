@@ -7,12 +7,21 @@
 //! which hands it to an open workbench so the same question is asked. Only
 //! when no workbench is open does the application end at once.
 
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{AnyWindowHandle, App, Context, Entity, Global, WeakEntity, Window};
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, EntityId, Global, PromptLevel, WeakEntity, Window,
+    WindowId,
+};
 
-use super::WorkbenchView;
+use pica_buffer::Revision;
+use pica_workspace::DocumentId;
+
+use super::{WorkbenchView, launch::WorkbenchWindow};
 use crate::keymap::Quit;
+use crate::model::WorkspaceModel;
 
 /// What ends the application once nothing unsaved stands in the way.
 #[derive(Clone)]
@@ -57,8 +66,14 @@ pub(super) fn live_workbenches(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Wor
         Some(workbenches) => workbenches.0.clone(),
         None => Vec::new(),
     };
+    let active = cx.windows();
     let live: Vec<_> = open
         .into_iter()
+        .filter(|(window, _)| {
+            active
+                .iter()
+                .any(|handle| window.window_id() == handle.window_id())
+        })
         .filter_map(|(window, view)| Some((window, view.upgrade()?)))
         .collect();
     let remembered = live
@@ -67,6 +82,28 @@ pub(super) fn live_workbenches(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Wor
         .collect();
     cx.default_global::<Workbenches>().0 = remembered;
     live
+}
+
+/// Other workbenches still attached to live platform windows.
+pub(super) fn other_workbenches(
+    current: EntityId,
+    cx: &App,
+) -> Vec<(AnyWindowHandle, Entity<WorkbenchView>)> {
+    let Some(workbenches) = cx.try_global::<Workbenches>() else {
+        return Vec::new();
+    };
+    let windows = cx.windows();
+    workbenches
+        .0
+        .iter()
+        .filter(|(handle, view)| {
+            view.entity_id() != current
+                && windows
+                    .iter()
+                    .any(|window| window.window_id() == handle.window_id())
+        })
+        .filter_map(|(handle, view)| Some((*handle, view.upgrade()?)))
+        .collect()
 }
 
 /// Asks the first open workbench to quit; ends at once when there is none.
@@ -80,6 +117,172 @@ fn quit_application(cx: &mut App) {
         }
     }
     exit(cx);
+}
+
+/// A single quit request can own the save prompts across several windows.
+#[derive(Default)]
+struct QuitInProgress(Rc<Cell<bool>>);
+
+impl Global for QuitInProgress {}
+
+struct QuitRequest(Rc<Cell<bool>>);
+
+impl Drop for QuitRequest {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+type Approvals = HashMap<(EntityId, DocumentId), Revision>;
+
+fn dirty_workspace(
+    model: &Entity<WorkspaceModel>,
+    cx: &App,
+) -> Vec<(DocumentId, String, Revision)> {
+    let workspace = model.read(cx);
+    workspace
+        .session()
+        .open_documents()
+        .filter_map(|(id, path)| {
+            let doc = workspace.document(id)?;
+            doc.is_dirty()
+                .then(|| (id, path.file_name().to_owned(), doc.revision()))
+        })
+        .collect()
+}
+
+fn workspace_hosts(
+    current: WindowId,
+    cx: &mut App,
+) -> Vec<(WorkbenchWindow, Entity<WorkspaceModel>)> {
+    let mut windows = live_workbenches(cx);
+    windows.sort_by_key(|(window, _)| window.window_id() != current);
+    let mut workspaces = HashSet::new();
+    windows
+        .into_iter()
+        .filter_map(|(handle, view)| {
+            let model = view.read(cx).model()?.clone();
+            workspaces
+                .insert(model.entity_id())
+                .then(|| (WorkbenchWindow::new(handle, view), model))
+        })
+        .collect()
+}
+
+/// Approves dirty workspace groups one at a time before quitting any window.
+pub(super) fn quit_all(current: WindowId, cx: &mut App) {
+    let running = cx.default_global::<QuitInProgress>().0.clone();
+    if running.replace(true) {
+        return;
+    }
+    let request = QuitRequest(running);
+    for (_, view) in live_workbenches(cx) {
+        view.update(cx, |view, cx| view.save_session(cx));
+    }
+    cx.spawn(async move |cx| {
+        let _request = request;
+        let mut approved = Approvals::new();
+        loop {
+            let hosts = cx.update(|cx| workspace_hosts(current, cx));
+            for (host, model) in hosts {
+                let model_id = model.entity_id();
+                let prompted = host
+                    .update(cx, |view, window, cx| {
+                        let docs: Vec<_> = model
+                            .read(cx)
+                            .session()
+                            .open_documents()
+                            .map(|(id, _)| id)
+                            .filter(|id| !approved.contains_key(&(model_id, *id)))
+                            .collect();
+                        view.autosave_before_prompt(&docs, cx);
+                        let dirty: Vec<_> = dirty_workspace(&model, cx)
+                            .into_iter()
+                            .filter(|(id, _, revision)| {
+                                approved.get(&(model_id, *id)) != Some(revision)
+                            })
+                            .collect();
+                        if dirty.is_empty() {
+                            return None;
+                        }
+                        let ids: Vec<_> = dirty.iter().map(|(id, _, _)| *id).collect();
+                        let names: Vec<_> =
+                            dirty.iter().map(|(_, name, _)| name.as_str()).collect();
+                        view.hold_autosave(&ids);
+                        let title = crate::i18n::tr("documents.unsaved");
+                        let save = crate::i18n::tr("documents.save_all");
+                        let discard = crate::i18n::tr("documents.discard");
+                        let cancel = crate::i18n::tr("documents.cancel");
+                        let answer = window.prompt(
+                            PromptLevel::Warning,
+                            &title,
+                            Some(&names.join(", ")),
+                            &[save.as_ref(), discard.as_ref(), cancel.as_ref()],
+                            cx,
+                        );
+                        Some((dirty, ids, answer))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((dirty, ids, answer)) = prompted else {
+                    continue;
+                };
+                let choice = answer.await.unwrap_or(2);
+                let proceed = host
+                    .update(cx, |view, window, cx| {
+                        if !view.model().is_some_and(|current| current == &model) {
+                            return false;
+                        }
+                        view.release_autosave(&ids, cx);
+                        match choice {
+                            0 => view.save_documents(ids, window, cx),
+                            1 => {
+                                approved.extend(
+                                    dirty
+                                        .into_iter()
+                                        .map(|(doc, _, revision)| ((model_id, doc), revision)),
+                                );
+                                true
+                            }
+                            _ => false,
+                        }
+                    })
+                    .unwrap_or(false);
+                if !proceed {
+                    return;
+                }
+            }
+            let finished = cx.update(|cx| finish_quit(current, &approved, cx));
+            if finished {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Edits in another window can arrive while a prompt is open. Keep all draft
+/// files until every current dirty revision has either been saved or approved.
+fn finish_quit(current: WindowId, approved: &Approvals, cx: &mut App) -> bool {
+    let mut discards = Vec::new();
+    for (host, model) in workspace_hosts(current, cx) {
+        let mut ids = Vec::new();
+        let model_id = model.entity_id();
+        for (doc, _, revision) in dirty_workspace(&model, cx) {
+            if approved.get(&(model_id, doc)) != Some(&revision) {
+                return false;
+            }
+            ids.push(doc);
+        }
+        if !ids.is_empty() {
+            discards.push((host, ids));
+        }
+    }
+    for (host, ids) in discards {
+        let _ = host.update(cx, |view, _, cx| view.discard_dirty_recovery(&ids, cx));
+    }
+    exit(cx);
+    true
 }
 
 /// Stops the exports of every open workbench, for the application quitting.

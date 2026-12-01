@@ -63,8 +63,8 @@ fn crash_draft_restores_dirty_text_and_is_cleared_only_after_save(cx: &mut TestA
     assert!(report.drafts[0].content.ends_with("未保存🙂\r\n"));
     assert_eq!(std::fs::read(&file).expect("disk"), original);
 
-    // A second workbench models the next process. The old dirty session never
-    // saves or otherwise participates in restoration.
+    // Simulate a crash by removing the window without invoking its confirmation.
+    cx.update(|window, _| window.remove_window());
     let (second, cx) = cx.add_window_view(WorkbenchView::new);
     second.update_in(cx, |view, window, cx| {
         view.enable_recovery(store.clone(), cx);
@@ -466,6 +466,7 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
         .expect("flush migration");
     assert_eq!(stored_paths(&store), ["新🚀.md"]);
 
+    cx.update(|window, _| window.remove_window());
     let (next, cx) = recovering(cx, &store, &workspace);
     assert_eq!(
         next.read_with(cx, |view, _| view.recovery_drafts().len()),
@@ -492,6 +493,7 @@ fn renaming_moves_the_crash_draft_without_waiting_for_the_debounce(cx: &mut Test
     // A later file with the old name and the old bytes is not offered the
     // edits that moved away with the rename.
     std::fs::write(workspace.join("旧🙂.md"), &original).expect("recreate");
+    cx.update(|window, _| window.remove_window());
     let (third, cx) = recovering(cx, &store, &workspace);
     assert!(
         third
@@ -516,6 +518,7 @@ fn save_as_removes_the_drafts_of_both_the_source_and_the_target(cx: &mut TestApp
     edit_and_draft(&earlier, cx, "目标.md", "旧编辑\r\n");
     assert_eq!(stored_paths(&store), ["目标.md"]);
 
+    cx.update(|window, _| window.remove_window());
     let (view, cx) = recovering(cx, &store, &workspace);
     assert_eq!(
         view.read_with(cx, |view, _| view.recovery_drafts().len()),

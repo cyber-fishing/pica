@@ -29,8 +29,12 @@ pub use tree::{FileTree, TreeRow};
 /// What the Files panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesEvent {
-    /// The user opened a file or created a note.
+    /// The user requested a file open using the saved location preference.
     OpenFile(WorkspacePath),
+    /// The user explicitly requested a new window for this file.
+    OpenFileInNewWindow(WorkspacePath),
+    /// Focus a newly created note in the workbench that created it.
+    OpenCreatedFile(WorkspacePath),
     /// Open a media file and start playback through the resource router.
     PlayMedia(WorkspacePath),
     /// Export the exact Markdown file chosen in the context menu.

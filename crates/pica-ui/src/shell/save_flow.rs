@@ -12,6 +12,7 @@
 //! starting another one.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
@@ -56,7 +57,7 @@ pub enum DocumentSaveState {
     Conflict,
 }
 
-/// Background writes of one workbench.
+/// Background writes shared by every workbench showing the workspace.
 #[derive(Default)]
 pub(crate) struct SaveFlow {
     next: u64,
@@ -66,12 +67,6 @@ pub(crate) struct SaveFlow {
 impl SaveFlow {
     pub(super) fn is_saving(&self, doc: DocumentId) -> bool {
         self.in_flight.contains_key(&doc)
-    }
-
-    /// Forgets every write; used when another workspace opens. The tasks
-    /// finish on their own and find nothing to record.
-    pub(super) fn reset(&mut self) {
-        self.in_flight.clear();
     }
 
     /// Asks for one more write after the one in flight. An explicit request
@@ -109,7 +104,7 @@ impl WorkbenchView {
         doc: DocumentId,
         cx: &gpui::App,
     ) -> Option<DocumentSaveState> {
-        if self.saves.is_saving(doc) {
+        if self.workspace_io.saves.borrow().is_saving(doc) {
             return Some(DocumentSaveState::Saving);
         }
         if self.has_disk_conflict(doc) {
@@ -132,8 +127,8 @@ impl WorkbenchView {
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Result<(), WorkspaceError> {
-        if self.saves.is_saving(doc) {
-            self.saves.save_again(doc, origin);
+        if self.workspace_io.saves.borrow().is_saving(doc) {
+            self.workspace_io.saves.borrow_mut().save_again(doc, origin);
             return Ok(());
         }
         let Some(open) = self.open.as_ref() else {
@@ -152,27 +147,35 @@ impl WorkbenchView {
             }
         });
         let done = write.shared();
-        self.saves.next += 1;
-        let token = self.saves.next;
-        self.saves.in_flight.insert(
-            doc,
-            InFlight {
-                token,
-                origin,
-                done: done.clone(),
-                result,
-                generations,
-                again: false,
-                recheck: false,
-            },
-        );
+        let token = {
+            let mut saves = self.workspace_io.saves.borrow_mut();
+            saves.next += 1;
+            let token = saves.next;
+            saves.in_flight.insert(
+                doc,
+                InFlight {
+                    token,
+                    origin,
+                    done: done.clone(),
+                    result,
+                    generations,
+                    again: false,
+                    recheck: false,
+                },
+            );
+            token
+        };
+        let writes = Rc::downgrade(&self.workspace_io);
         cx.notify();
         cx.spawn(async move |this, cx| {
             done.await;
             this.update(cx, |this, cx| {
-                if let Some(written) = this.settle_write(doc, token, cx) {
+                if Rc::ptr_eq(&writes.upgrade()?, &this.workspace_io)
+                    && let Some(written) = this.settle_write(doc, token, cx)
+                {
                     this.after_write(doc, written, cx);
                 }
+                Some(())
             })
             .ok();
         })
@@ -188,7 +191,8 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Option<Written> {
         let (token, done) = {
-            let write = self.saves.in_flight.get(&doc)?;
+            let saves = self.workspace_io.saves.borrow();
+            let write = saves.in_flight.get(&doc)?;
             (write.token, write.done.clone())
         };
         cx.foreground_executor().block_on(done);
@@ -197,7 +201,14 @@ impl WorkbenchView {
 
     /// Waits for every write in flight.
     pub(super) fn wait_for_all_writes(&mut self, cx: &mut Context<Self>) {
-        let docs: Vec<DocumentId> = self.saves.in_flight.keys().copied().collect();
+        let docs: Vec<DocumentId> = self
+            .workspace_io
+            .saves
+            .borrow()
+            .in_flight
+            .keys()
+            .copied()
+            .collect();
         for doc in docs {
             if let Some(written) = self.wait_for_write(doc, cx) {
                 self.after_write(doc, written, cx);
@@ -214,10 +225,13 @@ impl WorkbenchView {
         token: u64,
         cx: &mut Context<Self>,
     ) -> Option<Written> {
-        if self.saves.in_flight.get(&doc)?.token != token {
-            return None;
-        }
-        let write = self.saves.in_flight.remove(&doc)?;
+        let write = {
+            let mut saves = self.workspace_io.saves.borrow_mut();
+            if saves.in_flight.get(&doc)?.token != token {
+                return None;
+            }
+            saves.in_flight.remove(&doc)?
+        };
         let outcome = write.result.lock().ok()?.take()?;
         let open = self.open.as_ref()?;
         let identity = open

@@ -93,8 +93,11 @@ impl WorkbenchView {
     /// tab shows Saving until it is recorded. Typing, undo and tab switches
     /// stay live meanwhile; edits made meanwhile remain unsaved.
     pub(super) fn save_in_background(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
-        if self.saves.is_saving(doc) {
-            self.saves.save_again(doc, Origin::Explicit);
+        if self.workspace_io.saves.borrow().is_saving(doc) {
+            self.workspace_io
+                .saves
+                .borrow_mut()
+                .save_again(doc, Origin::Explicit);
             return;
         }
         if self.settle_before_save(doc, cx).is_some() {
@@ -131,9 +134,20 @@ impl WorkbenchView {
     /// failed.
     pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let dirty = self.dirty_documents(cx);
-        dirty
-            .into_iter()
-            .fold(true, |all, (doc, _)| self.save(doc, window, cx) && all)
+        self.save_documents(dirty.into_iter().map(|(doc, _)| doc), window, cx)
+    }
+
+    pub(super) fn save_documents(
+        &mut self,
+        docs: impl IntoIterator<Item = DocumentId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut saved = true;
+        for doc in docs {
+            saved &= self.save(doc, window, cx);
+        }
+        saved
     }
 }
 
