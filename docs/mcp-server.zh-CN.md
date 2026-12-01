@@ -160,6 +160,8 @@ Live 和 Headless 共用 `pica_mcp::stdio` 的输入分帧、解析错误响应�
 
 ## 6. 权限模型、人机协同审阅与安全边界
 
+设计中的 Live Reviewer 扩展另见 [多角色审阅协议](mcp-reviewer-protocol.zh-CN.md)。以下章节记录当前可用的工具与人工审阅行为。
+
 ### 6.1 三级工作区写入策略（可按工作区配置）
 1. **`read_only`**：开放查询、大纲与诊断，拦截文档写入；`doc_export` 仅允许立即新建产物，覆盖已有非 Markdown 目标返回 `WRITE_FORBIDDEN`（见 §5.3）；
 2. **`review_required`（推荐默认）**：Agent 提交的文档写入生成 **待审提案（`PendingAgentProposal`）**，在编辑器主内容区的 **Review Center** 页面以完整 Diff 分页展示，活动栏只显示待审计数；用户点击 **Accept** 后作为原子 `Transaction` 落入 `Rope`，点击 **Reject** 立即丢弃；`doc_export` 新建产物仍立即导出，仅已有非 Markdown 目标的覆盖生成文件操作提案；
