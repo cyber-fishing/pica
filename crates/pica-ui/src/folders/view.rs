@@ -206,28 +206,29 @@ impl FolderBrowser {
                 .and_then(|p| p.count)
                 .map(number)
                 .unwrap_or_else(|| kind_name(entry.kind));
-            return base
-                .flex_1()
-                .flex()
-                .flex_col()
-                .p_2()
-                .gap_1()
-                .child(paper_card(item, preview, theme))
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(entry.name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme.text_muted)
-                        .child(caption),
-                )
-                .into_any_element();
+            return crate::components::test_target(
+                base.flex_1()
+                    .flex()
+                    .flex_col()
+                    .p_2()
+                    .gap_1()
+                    .child(paper_card(item, preview, theme))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(entry.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.text_muted)
+                            .child(caption),
+                    ),
+            )
+            .into_any_element();
         }
         base.flex()
             .w_full()
@@ -553,7 +554,28 @@ impl Render for FolderBrowser {
         let theme = Theme::current(cx);
         let (columns, wide) = (self.columns, self.wide);
         let owner = cx.weak_entity();
-        let content = if let Some(error) = &self.error {
+        let content = if self.rows.is_empty() && self.listing.is_none() && self.error.is_none() {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_3()
+                .p_4()
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(tr("folders.empty")),
+                )
+                .child(
+                    Button::new("empty-folder-create")
+                        .label(tr("workbench.new_note"))
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.emit(super::CreateNote(this.directory.clone()))
+                        })),
+                )
+                .into_any_element()
+        } else if let Some(error) = &self.error {
             div()
                 .p_3()
                 .child(error.clone())

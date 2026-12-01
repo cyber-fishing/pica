@@ -58,6 +58,7 @@ impl Place for Location {
 
 /// Everything the workbench remembers to navigate by.
 pub(super) struct Navigation {
+    pub(super) review_origin: Option<(u64, Location)>,
     pub(super) history: History<Location>,
     pub(super) closed: ClosedStack<ClosedTab>,
     /// The file the tree last followed, so unrelated retargets (a link click,
@@ -76,6 +77,9 @@ impl Navigation {
                 *path = rebased;
             }
         };
+        if let Some((_, origin)) = &mut self.review_origin {
+            moved(&mut origin.path);
+        }
         self.history.edit_places(|place| moved(&mut place.path));
         self.closed
             .edit_items(|closed| moved(&mut closed.place.path));
@@ -89,6 +93,7 @@ impl Navigation {
             history: History::new(HISTORY_CAP),
             closed: ClosedStack::new(CLOSED_CAP),
             followed: None,
+            review_origin: None,
             replaying: false,
         }
     }

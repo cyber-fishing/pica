@@ -352,6 +352,27 @@ impl WorkbenchView {
                 return;
             }
         };
+        self.confirm_disk_snapshot(doc, expected, window, cx);
+    }
+
+    pub(super) fn confirm_disk_snapshot(
+        &mut self,
+        doc: DocumentId,
+        expected: RecoveryBase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = self.model().cloned() else {
+            return;
+        };
+        let Some(revision) = model
+            .read(cx)
+            .session()
+            .document(doc)
+            .map(|document| document.revision())
+        else {
+            return;
+        };
         let name = self.file_name(doc, cx);
         let this = cx.weak_entity();
         crate::components::ConfirmDialog::new(
@@ -371,6 +392,18 @@ impl WorkbenchView {
         .danger()
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
+                if this.model() != Some(&model) {
+                    return;
+                }
+                if model
+                    .read(cx)
+                    .session()
+                    .document(doc)
+                    .is_none_or(|d| d.revision() != revision)
+                {
+                    this.compare_conflict(doc, window, cx);
+                    return;
+                }
                 if let Err(error) = this.load_disk_version_if_matches(doc, expected, window, cx) {
                     this.report_load_disk_error(doc, &error, cx);
                 }

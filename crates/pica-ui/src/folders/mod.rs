@@ -47,6 +47,8 @@ struct Place {
 
 pub(crate) struct OpenEntry(pub WorkspacePath);
 impl EventEmitter<OpenEntry> for FolderBrowser {}
+pub(crate) struct CreateNote(pub Option<WorkspacePath>);
+impl EventEmitter<CreateNote> for FolderBrowser {}
 
 pub(crate) struct FolderBrowser {
     source: Source,

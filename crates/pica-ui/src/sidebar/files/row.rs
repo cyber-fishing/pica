@@ -57,7 +57,15 @@ impl Render for FilesPanel {
                     .cursor_pointer()
                     .tooltip(crate::components::tooltip(i18n::tr("folders.browse")))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
-                    .child(i18n::tr("activity.files")),
+                    .child(
+                        self.model
+                            .read(cx)
+                            .session()
+                            .root()
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| i18n::tr("activity.files").to_string()),
+                    ),
             )
             .child(
                 icon_button("files-new-note", Icon::FilePlus, i18n::tr("files.new_file")).on_click(
@@ -80,18 +88,6 @@ impl Render for FilesPanel {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_gitignore_visibility(cx);
                     })),
-            )
-            .child(
-                icon_button(
-                    "files-collapse-all",
-                    Icon::ListCollapse,
-                    i18n::tr("files.collapse_all"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
-            )
-            .child(
-                icon_button("files-refresh", Icon::Refresh, i18n::tr("files.refresh"))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .child(
                 icon_button(
@@ -356,7 +352,16 @@ fn row_marks(dirty: bool, hidden: bool, theme: &Theme) -> impl IntoElement {
 }
 
 fn workspace_menu_for(files: &Entity<FilesPanel>, window: &mut Window, cx: &mut App) -> Menu {
-    let mut menu = context_menu_for(files, window, cx);
+    let collapse = files.clone();
+    let refresh = files.clone();
+    let mut menu = context_menu_for(files, window, cx)
+        .separator()
+        .item(i18n::tr("files.collapse_all"), move |_, cx| {
+            collapse.update(cx, |panel, cx| panel.collapse_all(cx))
+        })
+        .item(i18n::tr("files.refresh"), move |_, cx| {
+            refresh.update(cx, |panel, cx| panel.refresh(cx))
+        });
     if let Some(selected) = files.read(cx).selected.clone() {
         menu = menu.separator();
         menu = move_menu_item(menu, files, selected, "files.move_selected_to");

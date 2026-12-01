@@ -737,6 +737,8 @@ fn load_disk_cancel_preserves_buffer_undo_panes_and_the_stored_draft(cx: &mut Te
         .read_with(cx, |view, _| view.recovery_drafts().to_vec());
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert!(dialog_open(cx));
     assert_eq!(
         cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
@@ -803,6 +805,8 @@ fn load_disk_rejects_a_same_length_external_change_during_confirmation(cx: &mut 
         .read_with(cx, |view, _| view.recovery_drafts().to_vec());
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert!(dialog_open(cx));
     std::fs::write(fx.workspace.join(NAME), changed).expect("second external edit");
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
@@ -845,6 +849,8 @@ fn confirmed_load_disk_preserves_a_rebased_restorable_local_copy(cx: &mut TestAp
     }));
 
     cx.update(|window, cx| window.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     cx.run_until_parked();
     fx.view
@@ -890,7 +896,9 @@ fn confirmed_load_disk_preserves_a_rebased_restorable_local_copy(cx: &mut TestAp
         external
     );
 
-    cx.update(|window, cx| window.click(("restore-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
     assert_eq!(
         fx.view.read_with(cx, |view, _| view.active_document()),
@@ -938,7 +946,9 @@ fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut Te
     assert!(bounds.origin.x >= px(0.0));
     assert!(bounds.origin.x + bounds.size.width <= px(520.0));
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     assert!(dialog_open(cx));
     assert_eq!(
         cx.update(|window, _| window.find(CANCEL_BUTTON).focused()),
@@ -952,7 +962,9 @@ fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut Te
     );
     assert_eq!(fx.store.scan().expect("scan").drafts.len(), 1);
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     assert!(
         fx.view
@@ -975,7 +987,9 @@ fn failed_confirmed_recovery_discard_keeps_the_offered_entry(cx: &mut TestAppCon
     std::fs::create_dir(&draft_file).expect("replace draft path with a directory");
     std::fs::write(draft_file.join("child"), "not a draft").expect("directory contents");
 
-    cx.update(|window, cx| window.click(("discard-recovery", 0usize), cx));
+    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-discard", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
 
     assert!(draft_file.is_dir(), "remove_file cannot remove a directory");
@@ -1018,12 +1032,12 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(640.0), px(700.0)));
     cx.update(|window, cx| window.render_frame(cx));
     assert_eq!(
-        cx.update(|window, _| window.find(("restore-recovery", 9usize)).role()),
+        cx.update(|window, _| window.find(("compare-recovery", 9usize)).role()),
         Some(gpui::Role::Button),
         "the tenth Restore exists beyond the old eight-row cutoff"
     );
 
-    let target = ("restore-recovery", 9usize);
+    let target = ("compare-recovery", 9usize);
     let mut reached = false;
     for _ in 0..256 {
         reached = cx.update(|window, cx| {
@@ -1043,6 +1057,8 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
         "Tab can focus the tenth draft's shared Restore button"
     );
     cx.update(|window, cx| window.press("enter", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-use", cx));
     assert_eq!(
         view.read_with(cx, |view, _| view.recovery_drafts().len()),
         9

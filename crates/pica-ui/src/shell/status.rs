@@ -28,6 +28,8 @@ use crate::theme::Theme;
 pub enum StatusBarEvent {
     /// Shows the Problems sidebar panel.
     ShowProblems,
+    /// Opens pending proposals in the review tab.
+    ShowReview,
     /// Collapses or expands the sidebar content.
     ToggleSidebar,
     /// Activates the document associated with a notice.
@@ -581,7 +583,21 @@ impl Render for StatusBar {
                     .child(name),
             ))
             .children(dirty.then(|| dirty_dot(&theme)));
-        let latest_notice = self.notices.latest().cloned();
+        let latest_notice = self
+            .notices
+            .entries()
+            .iter()
+            .max_by_key(|notice| {
+                (
+                    match notice.severity() {
+                        NoticeSeverity::Error => 2,
+                        NoticeSeverity::Warning => 1,
+                        NoticeSeverity::Info => 0,
+                    },
+                    notice.generation(),
+                )
+            })
+            .cloned();
         bar = match latest_notice {
             Some(notice) => {
                 let summary = notice.summary().to_owned();
@@ -621,31 +637,47 @@ impl Render for StatusBar {
                     &format!("{count} problems"),
                 )
             };
-            let errors = problem_label(counts.errors);
-            let warnings = problem_label(counts.warnings);
-            bar = bar
-                .child(
-                    Button::new("status-errors")
-                        .icon(Icon::Error)
-                        .label(counts.errors.to_string())
-                        .ghost()
-                        .small()
-                        .tooltip(errors.clone())
-                        .accessibility_label(errors)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
-                )
-                .child(
-                    Button::new("status-warnings")
-                        .icon(Icon::Warning)
-                        .label(counts.warnings.to_string())
-                        .ghost()
-                        .small()
-                        .tooltip(warnings.clone())
-                        .accessibility_label(warnings)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems))),
-                );
+            for (id, icon, n) in [
+                ("status-errors", Icon::Error, counts.errors),
+                ("status-warnings", Icon::Warning, counts.warnings),
+                ("status-infos", Icon::Info, counts.infos),
+            ] {
+                if n > 0 {
+                    let label = problem_label(n);
+                    bar = bar.child(
+                        Button::new(id)
+                            .icon(icon)
+                            .label(n.to_string())
+                            .ghost()
+                            .small()
+                            .tooltip(label.clone())
+                            .accessibility_label(label)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems)),
+                            ),
+                    );
+                }
+            }
         }
-        if let Some(position) = position {
+        let pending = self.model.read(cx).server().proposals().count();
+        if pending > 0 {
+            let label = crate::i18n::text(
+                "workbench.pending",
+                &[("count".into(), pending.to_string())],
+                "Pending review",
+            );
+            bar = bar.child(
+                Button::new("status-review")
+                    .icon(Icon::Bot)
+                    .label(pending.to_string())
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowReview))),
+            );
+        }
+        if source && let Some(position) = position {
             let position = crate::i18n::text(
                 "status.position",
                 &[

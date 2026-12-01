@@ -72,6 +72,67 @@ impl WorkbenchView {
         }
     }
 
+    pub(super) fn open_welcome_recent(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match std::fs::metadata(path) {
+            Err(e) => {
+                let message = match e.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        i18n::tr("workbench.recent_missing").to_string()
+                    }
+                    std::io::ErrorKind::PermissionDenied => {
+                        i18n::tr("workbench.recent_denied").to_string()
+                    }
+                    _ => e.to_string(),
+                };
+                self.report(message, cx);
+            }
+            Ok(_) => match resolve_target(Some(path)) {
+                Ok(Some(target)) => self.open_target(target, window, cx),
+                Ok(None) => {}
+                Err(error) => self.report(error.to_string(), cx),
+            },
+        }
+    }
+
+    pub(super) fn relocate_recent(
+        &mut self,
+        entry: &pica_settings::RecentEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = entry.kind == RecentKind::Folder;
+        let old = entry.path.clone();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(i18n::tr("workbench.locate")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.first() else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_welcome_recent(path, window, cx);
+                if path != &old
+                    && app_state::recents(cx)
+                        .first()
+                        .is_some_and(|e| &e.path == path)
+                    && this.open.is_some()
+                {
+                    app_state::forget_recent(&old, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Handles one native LaunchServices batch in event order. Every local file
     /// or folder uses [`WorkbenchView::open_place`], so a file already inside
     /// the workspace opens as a tab and replacing a workspace keeps the normal

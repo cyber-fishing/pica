@@ -116,8 +116,12 @@ pub(super) fn accepting_drops<E: InteractiveElement>(
     };
     element
         .can_drop(allowed)
-        .drag_over::<DraggedEntry>(move |style, _, _, _| style.bg(tint))
-        .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(tint))
+        .drag_over::<DraggedEntry>(move |style, _, _, _| {
+            style.bg(tint).border_1().border_color(tint)
+        })
+        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+            style.bg(tint).border_1().border_color(tint)
+        })
         .on_drop::<DraggedEntry>(moved)
         .on_drop::<ExternalPaths>(imported)
 }

@@ -97,6 +97,20 @@ impl FileLister {
             .map_err(|error| WorkspaceError::from_io(real, error))
     }
 
+    /// Returns the bytes and identity of a single disk version for a deliberate comparison.
+    ///
+    /// # Errors
+    /// Returns a workspace error if the path is inaccessible or no longer a regular workspace file.
+    pub fn comparison_bytes(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(Vec<u8>, crate::RecoveryBase), WorkspaceError> {
+        let real = sandbox::check_real(&self.root, path, &shown(path))?;
+        let (bytes, metadata) = crate::disk::read_regular(&real, &shown(path))?;
+        let base = crate::RecoveryBase::of(&bytes, Some(&metadata));
+        Ok((bytes, base))
+    }
+
     /// Reads at most 8 KiB from a listed Markdown file for a card preview.
     ///
     /// # Errors

@@ -6,6 +6,7 @@ mod app_state;
 mod autosave;
 mod closed_tabs;
 mod command_palette;
+mod comparison;
 mod disk;
 mod documents;
 mod events;
@@ -627,6 +628,22 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &folders,
                 window,
+                |this, _, event: &crate::folders::CreateNote, window, cx| {
+                    if let Some(files) = this.files().cloned() {
+                        files.update(cx, |files, cx| {
+                            files.start_create(
+                                crate::sidebar::CreateKind::MarkdownFile,
+                                event.0.clone(),
+                                window,
+                                cx,
+                            )
+                        });
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &folders,
+                window,
                 |this, _, e: &crate::folders::OpenEntry, window, cx| {
                     this.open_tree_file(&e.0, window, cx)
                 },
@@ -719,7 +736,7 @@ impl WorkbenchView {
                 &review,
                 window,
                 |this, _, event: &ReviewEvent, window, cx| match event {
-                    ReviewEvent::Resolved => {}
+                    ReviewEvent::Resolved => this.return_from_review(window, cx),
                     ReviewEvent::Reveal {
                         client,
                         path,
@@ -761,9 +778,16 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &search,
                 window,
-                |this, _, event: &SearchEvent, window, cx| {
-                    let SearchEvent::Open { path, range } = event;
-                    this.open_or_report(path, range.clone(), window, cx);
+                |this, _, event: &SearchEvent, window, cx| match event {
+                    SearchEvent::Open { path, range } => {
+                        this.open_or_report(path, range.clone(), window, cx)
+                    }
+                    SearchEvent::FindFile(query) => {
+                        this.show_quick_open(window, cx);
+                        if let Some(palette) = this.quick_open() {
+                            palette.update(cx, |p, cx| p.set_query(query.clone(), window, cx));
+                        }
+                    }
                 },
             ),
             cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| {
@@ -779,6 +803,7 @@ impl WorkbenchView {
                     StatusBarEvent::ShowProblems => {
                         this.show_panel(SidebarPanel::Problems, window, cx)
                     }
+                    StatusBarEvent::ShowReview => this.open_review(window, cx),
                     StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     StatusBarEvent::OpenDocument(doc) => this.activate(*doc, window, cx),
                     StatusBarEvent::RestoreFocus => this.restore_focus(window, cx),
@@ -817,6 +842,7 @@ impl WorkbenchView {
         });
         self.error = None;
         self.sync_panel_visibility(cx);
+        self.nav.review_origin = None;
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_scroll = ScrollHandle::new();
@@ -865,7 +891,29 @@ impl WorkbenchView {
 
     /// Opens the Agent review center as a full editor-pane page.
     pub fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.panes.iter().any(|p| p.all_tabs.contains(PaneTab::Review)))
+            && let (Some(open), Some(place)) = (&self.open, self.current_location(cx))
+        {
+            self.nav.review_origin = Some((open.active().id, place));
+        }
         self.open_workspace_page(PaneTab::Review, window, cx);
+    }
+
+    fn return_from_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((pane, place)) = self.nav.review_origin.take() {
+            if let Some(open) = self.open.as_mut()
+                && let Some(i) = open.pane_index(pane)
+            {
+                open.active_pane = i;
+            }
+            self.close_workspace_page(PaneTab::Review, window, cx);
+            self.show_location(&place, window, cx);
+        } else {
+            self.close_workspace_page(PaneTab::Review, window, cx);
+        }
     }
 
     fn browse_empty_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {

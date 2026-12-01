@@ -43,6 +43,8 @@ pub enum QuickOpenEvent {
     Open(WorkspacePath),
     /// Close the palette without opening anything.
     Close,
+    /// Continue the same query in document contents.
+    SearchText(String),
 }
 
 /// The quick-open palette.
@@ -51,6 +53,7 @@ pub struct QuickOpen {
     /// Every openable file; empty until the background walk finishes.
     paths: Arc<Vec<WorkspacePath>>,
     loaded: bool,
+    ranking_pending: bool,
     recent: Arc<Vec<WorkspacePath>>,
     rows: Vec<Row>,
     selection: PaletteSelection,
@@ -112,6 +115,7 @@ impl QuickOpen {
             input,
             paths: Arc::new(Vec::new()),
             loaded: false,
+            ranking_pending: false,
             recent: Arc::new(recent),
             rows: Vec::new(),
             selection: PaletteSelection::default(),
@@ -144,6 +148,10 @@ impl QuickOpen {
     /// newer keystroke replaces the task, so a stale ranking never lands.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value(cx).to_string();
+        self.ranking_pending = true;
+        self.rows.clear();
+        self.selection.reset();
+        cx.notify();
         let (paths, recent) = (Arc::clone(&self.paths), Arc::clone(&self.recent));
         self.ranking = cx.spawn(async move |this, cx| {
             let rows = cx
@@ -151,6 +159,7 @@ impl QuickOpen {
                 .spawn(async move { rows_for(&query, &paths, &recent, ROW_LIMIT) })
                 .await;
             this.update(cx, |this, cx| {
+                this.ranking_pending = false;
                 this.rows = rows;
                 this.selection.reset();
                 cx.notify();
@@ -164,9 +173,19 @@ impl QuickOpen {
         cx.notify();
     }
 
+    pub(crate) fn set_query(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_text(query, window, cx));
+    }
+
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(self.selection.index()) {
             cx.emit(QuickOpenEvent::Open(row.path.clone()));
+        } else if self.loaded && !self.ranking_pending {
+            let query = self.input.read(cx).value(cx);
+            if !query.trim().is_empty() {
+                cx.emit(QuickOpenEvent::SearchText(query.to_string()));
+            }
         }
     }
 
@@ -222,18 +241,29 @@ impl Render for QuickOpen {
             .map(|index| self.render_row(index, cx))
             .collect();
         let list = if rows.is_empty() {
-            let message = if !self.loaded {
+            let message = if !self.loaded || self.ranking_pending {
                 "quick_open.scanning"
             } else if self.paths.is_empty() {
                 "quick_open.empty_workspace"
             } else {
                 "quick_open.empty"
             };
+            let mut state = EmptyState::new(Icon::Search, i18n::tr(message));
+            if self.loaded
+                && !self.ranking_pending
+                && !self.input.read(cx).value(cx).trim().is_empty()
+            {
+                state = state.action(
+                    crate::components::Button::new("quick-search-text")
+                        .label(i18n::tr("workbench.search_text"))
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                );
+            }
             div()
                 .id("quick-open-status")
                 .debug_selector(move || format!("quick-open-status:{message}"))
                 .py(px(shell.space_lg))
-                .child(EmptyState::new(Icon::Search, i18n::tr(message)))
+                .child(state)
                 .into_any_element()
         } else {
             self.selection

@@ -324,6 +324,8 @@ mod rendering {
         }
     }
 
+    include!("rendering/workbench_bench.rs");
+
     pub fn run() {
         let screenshot_directory = std::env::var_os("PICA_SCREENSHOT_DIR").map(PathBuf::from);
         if let Some(directory) = &screenshot_directory {
@@ -355,6 +357,10 @@ mod rendering {
             pica_ui::keymap::install(cx);
             set_locale("en", cx);
         });
+        if std::env::var_os("PICA_UI_ACCEPTANCE_BENCH").is_some() {
+            measure_workbench(&mut cx);
+            return;
+        }
         let (window, workbench) = cx
             .update(|cx| {
                 components::open_window(
@@ -799,7 +805,7 @@ mod rendering {
         render_frames(cx, window);
         cx.update_window(window, |_, window, cx| {
             // AppMenu's facade children retain the registered menu order.
-            window.within(1usize).click("menu", cx);
+            window.click(("app-menu", 1usize), cx);
             for _ in 0..5 {
                 window.press("down", cx);
             }
@@ -811,8 +817,7 @@ mod rendering {
             .update_window(window, |_, window, cx| {
                 let clear = pica_ui::i18n::tr("menu.clear_recents");
                 let bounds = window.find_by_label(&clear).bounds();
-                let muted =
-                    gpui::Rgba::from(gpui_kit::component::Theme::global(cx).muted_foreground);
+                let muted = gpui::Rgba::from(Theme::current(cx).text_muted);
                 (bounds, muted)
             })
             .expect("locate the disabled Clear Menu row");
@@ -1287,6 +1292,12 @@ mod rendering {
             render_frame(window, cx);
             assert!(view.read(cx).has_disk_conflict(document));
             window.click(format!("load-disk-{document:?}"), cx);
+        })
+        .expect("open version comparison");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            render_frame(window, cx);
+            window.click("compare-use", cx);
             render_frame(window, cx);
             assert!(components::has_dialog(window, cx));
             let cancel = window.find(components::CANCEL_BUTTON);
@@ -1424,11 +1435,6 @@ mod rendering {
                 && draft.content.contains("未保存")
         }));
 
-        let (expected_restore, expected_discard) = match locale {
-            "en" => ("Restore", "Discard"),
-            "zh-CN" => ("恢复", "放弃"),
-            _ => unreachable!("the harness has two locales"),
-        };
         let (before, viewport) = cx
             .update_window(window, |_, window, cx| {
                 render_frame(window, cx);
@@ -1441,13 +1447,14 @@ mod rendering {
                         "the full long path remains accessible"
                     );
                 }
-                let tenth = window.find(("restore-recovery", RECOVERY_DRAFTS - 1));
-                assert_eq!(tenth.label(), Some(expected_restore));
+                let tenth = window.find(("compare-recovery", RECOVERY_DRAFTS - 1));
                 assert_eq!(
-                    window
-                        .find(("discard-recovery", RECOVERY_DRAFTS - 1))
-                        .label(),
-                    Some(expected_discard)
+                    tenth.label(),
+                    Some(if locale == "en" {
+                        "Compare versions"
+                    } else {
+                        "比较两个版本"
+                    })
                 );
                 (tenth.bounds(), viewport)
             })
@@ -1465,7 +1472,7 @@ mod rendering {
                     cx,
                 );
                 render_frame(window, cx);
-                let tenth = window.find(("restore-recovery", RECOVERY_DRAFTS - 1));
+                let tenth = window.find(("compare-recovery", RECOVERY_DRAFTS - 1));
                 assert!(tenth.visible(), "{locale}: the tenth draft is reachable");
                 assert_inside(locale, tenth.bounds());
                 assert!(
@@ -1473,7 +1480,7 @@ mod rendering {
                     "{locale}: the recovery viewport actually scrolled"
                 );
                 assert!(
-                    !window.find(("restore-recovery", 0usize)).visible(),
+                    !window.find(("compare-recovery", 0usize)).visible(),
                     "{locale}: scrolling reveals entries beyond the initial viewport"
                 );
                 tenth.bounds()
@@ -1506,6 +1513,11 @@ mod rendering {
         let (window, view) = open_narrow_workbench(cx, &workspace, store, Some(name));
         cx.run_until_parked();
         let document = view.update(cx, |view, _| view.active_document().expect("document"));
+        view.update(cx, |view, cx| {
+            view.active_editor().unwrap().update(cx, |e, cx| {
+                e.set_projection(pica_editor::ProjectionPolicy::RawSource, cx)
+            })
+        });
         let status = view.update(cx, |view, _| view.status().cloned().expect("status"));
         let detail = match locale {
             "en" => "simulated disk full: no space left on device; complete English detail 🙂",
@@ -1569,8 +1581,11 @@ mod rendering {
             .update_window(window, |_, window, cx| {
                 render_frame(window, cx);
                 let before = (
-                    window.find("status-errors").bounds(),
-                    window.find("status-warnings").bounds(),
+                    window
+                        .try_find("status-errors")
+                        .or_else(|| window.try_find("status-warnings"))
+                        .expect("nonzero diagnostics")
+                        .bounds(),
                     window.find("status-position").bounds(),
                 );
                 window.click("notice", cx);
@@ -1582,8 +1597,10 @@ mod rendering {
                 assert_eq!(status.read(cx).notices().len(), 3);
                 let center = window.find("notice-center");
                 let summary_button = window.find("notice");
-                let errors = window.find("status-errors");
-                let warnings = window.find("status-warnings");
+                let errors = window
+                    .try_find("status-errors")
+                    .or_else(|| window.try_find("status-warnings"))
+                    .expect("nonzero diagnostics");
                 let position = window.find("status-position");
                 let full_summary = window.find(format!("notice-summary-{generation}"));
                 let full_path = window.find(format!("notice-path-{generation}"));
@@ -1593,7 +1610,6 @@ mod rendering {
                     ("center", &center),
                     ("summary", &summary_button),
                     ("errors", &errors),
-                    ("warnings", &warnings),
                     ("position", &position),
                     ("full summary", &full_summary),
                     ("full path", &full_path),
@@ -1603,7 +1619,7 @@ mod rendering {
                     assert!(element.visible(), "{locale}: {label} is visible");
                     assert_inside(label, element.bounds());
                 }
-                let after = (errors.bounds(), warnings.bounds(), position.bounds());
+                let after = (errors.bounds(), position.bounds());
                 assert_eq!(
                     before, after,
                     "{locale}: center expansion preserves the status bar"

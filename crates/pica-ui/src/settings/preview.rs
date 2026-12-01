@@ -7,7 +7,7 @@ use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 use crate::{EditorView, WorkspaceModel};
 
-const SAMPLE: &str = "# Typography\n\nBody text with 中文 and $e = mc^2$ inline math.\n\n`fn main()` and **strong text** share the same line.\n";
+const SAMPLE: &str = "# Typography · 河岸手记\n\n潮水退去后，石阶露出了一行水印。我们在渡口停下，记下河面的颜色。\n\nAt low tide, the steps are visible again. The notebook records $e = mc^2$ as inline math.\n\n`fn main()` and **strong text** share the same line.\n";
 
 pub(super) struct TypographyPreview {
     pub editor: Entity<EditorView>,
