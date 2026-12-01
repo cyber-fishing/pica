@@ -307,10 +307,23 @@ pub enum AutoSaveMode {
     OnFocusChange,
 }
 
+/// Pointer gesture that opens files from the file tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileOpenGesture {
+    /// The first click opens the file.
+    #[default]
+    SingleClick,
+    /// A single click selects. The second click of a double-click opens.
+    DoubleClick,
+}
+
 /// File handling and imported-resource behavior.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesSettings {
+    /// How the file tree opens a file from a pointer click.
+    pub open_gesture: FileOpenGesture,
     /// Workspace-relative directory used for imported images.
     pub asset_directory: String,
     /// When edited documents are saved without a save command.
@@ -323,6 +336,7 @@ pub struct FilesSettings {
 impl Default for FilesSettings {
     fn default() -> Self {
         Self {
+            open_gesture: FileOpenGesture::default(),
             asset_directory: "assets".to_owned(),
             auto_save: AutoSaveMode::default(),
             auto_save_delay_ms: AUTO_SAVE_DELAY_DEFAULT,

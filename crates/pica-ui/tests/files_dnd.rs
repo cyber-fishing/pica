@@ -8,8 +8,8 @@
 )]
 
 use gpui::{
-    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, px, size,
+    AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, TextSource as _, Timestamp, Transaction};
@@ -343,6 +343,57 @@ fn settle(cx: &mut VisualTestContext) {
 fn row_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<gpui::Pixels> {
     let bounds = cx.update(|window, _| window.find_by_label(label).bounds());
     bounds.center()
+}
+
+#[gpui::test]
+fn double_click_preference_selects_first_and_keeps_enter_an_open_action(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let files = files(&fx, cx);
+    cx.update(|_, cx| {
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.open_gesture = pica_settings::FileOpenGesture::DoubleClick;
+            manager.save(settings, cx).expect("save gesture");
+        });
+    });
+    settle(cx);
+    let position = row_center(cx, "报告 🙂.md");
+    cx.simulate_click(position, Modifiers::none());
+    assert_eq!(selected(&files, cx).as_deref(), Some("报告 🙂.md"));
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.active_document().is_none())
+    );
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    let first = fx
+        .view
+        .read_with(cx, |view, _| view.active_document())
+        .expect("double click opens");
+    settle(cx);
+    let next = row_center(cx, "a.md");
+    cx.simulate_click(next, Modifiers::none());
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(first)
+    );
+    cx.simulate_keystrokes("enter");
+    assert_ne!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(first)
+    );
 }
 
 /// A real pointer drag from one tree row to another.

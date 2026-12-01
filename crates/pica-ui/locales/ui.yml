@@ -262,6 +262,12 @@ activity:
     zh-CN: "问题"
 
 files:
+  play_media:
+    en: "Open and Play"
+    zh-CN: "打开并播放"
+  open_entry:
+    en: Open
+    zh-CN: 打开
   export_site:
     en: "Export as Website…"
     zh-CN: "导出为网站…"
@@ -1057,6 +1063,18 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  file_open_gesture:
+    en: Open files
+    zh-CN: 打开文件
+  file_open_gesture_description:
+    en: Choose which click opens files in the sidebar. Enter always opens the selected file.
+    zh-CN: 选择在文件树中打开文件的手势。按 Enter 始终打开选中的文件。
+  file_single_click:
+    en: Single click
+    zh-CN: 单击
+  file_double_click:
+    en: Double click
+    zh-CN: 双击
   agent_skill:
     en: Install the Pica Agent skill
     zh-CN: 安装 Pica Agent skill
@@ -1968,6 +1986,12 @@ resource:
   image_failed:
     en: "This image could not be decoded"
     zh-CN: "无法解码这张图片"
+  previous_image:
+    en: "Previous image"
+    zh-CN: "上一张"
+  next_image:
+    en: "Next image"
+    zh-CN: "下一张"
   binary_utf8:
     en: "This file is not valid UTF-8 and cannot be opened as source text"
     zh-CN: "此文件不是有效的 UTF-8，无法作为源码文本打开"
