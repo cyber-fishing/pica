@@ -4,15 +4,15 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use pica_media::{MediaProbe, probe_reader};
+use pica_media::{MediaKind, MediaProbe, is_raster_extension, probe_reader};
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
-use crate::session::{WorkspaceConfig, WorkspaceSession, shown};
+use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, WorkspaceSession, shown};
 use crate::{sandbox, tree};
 
 /// What identifies one version of a file: path, length and modification time.
@@ -147,6 +147,36 @@ impl MediaProber {
         }
         .ok_or(MediaProbeError::Unrecognised)?;
         Ok(ResolvedMedia { real, probe })
+    }
+    /// Finds the closest listed raster images in the same directory, in the
+    /// Files tree's order. Only the file signatures are read.
+    #[must_use]
+    pub fn adjacent_images(&self, path: &WorkspacePath) -> [Option<WorkspacePath>; 2] {
+        let parent = path.parent();
+        let directory = match &parent {
+            Some(parent) => match sandbox::check_real(&self.root, parent, &shown(parent)) {
+                Ok(real) => real,
+                Err(_) => return [None, None],
+            },
+            None => self.root.clone(),
+        };
+        let entries = tree::list_dir(&self.root, &self.config, parent.as_ref(), &directory, false);
+        let Some(index) = entries.iter().position(|entry| &entry.path == path) else {
+            return [None, None];
+        };
+        let image_path = |entry: &TreeEntry| {
+            let extension = Path::new(&entry.name).extension()?.to_str()?;
+            (entry.kind == EntryKind::Other
+                && is_raster_extension(extension)
+                && self
+                    .probe(&entry.path)
+                    .is_ok_and(|media| media.probe.kind == MediaKind::Image))
+            .then(|| entry.path.clone())
+        };
+        [
+            entries[..index].iter().rev().find_map(image_path),
+            entries[index + 1..].iter().find_map(image_path),
+        ]
     }
 }
 

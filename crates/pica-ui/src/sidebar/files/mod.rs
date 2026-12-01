@@ -14,11 +14,13 @@ mod site;
 mod tree;
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, SharedString, Subscription, Window};
+use pica_settings::FileOpenGesture;
 use pica_workspace::{EntryKind, FileChanges, WorkspacePath};
 
 use crate::components::TextInput;
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
+use crate::settings::SettingsManager;
 pub(crate) use dnd::DraggedEntry;
 pub(crate) use keys::bindings_for;
 use names::markdown_extension_warning;
@@ -27,8 +29,10 @@ pub use tree::{FileTree, TreeRow};
 /// What the Files panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesEvent {
-    /// The user clicked a Markdown file or created one.
+    /// The user opened a file or created a note.
     OpenFile(WorkspacePath),
+    /// Open a media file and start playback through the resource router.
+    PlayMedia(WorkspacePath),
     /// Export the exact Markdown file chosen in the context menu.
     ExportFile(WorkspacePath),
     /// Export the whole workspace as a static website (context menu).
@@ -232,9 +236,29 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Handles a click on row `index`: directories toggle and every regular
-    /// file is announced to the workbench's shared open router.
+    /// Handles a single click on a file-tree row.
     pub fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.pointer_click(index, 1, cx);
+    }
+
+    fn pointer_click(&mut self, index: usize, count: usize, cx: &mut Context<Self>) {
+        let gesture = SettingsManager::global(cx).map_or(FileOpenGesture::default(), |manager| {
+            manager.read(cx).settings().files.open_gesture
+        });
+        let open = match gesture {
+            FileOpenGesture::SingleClick => count == 1,
+            FileOpenGesture::DoubleClick => count == 2,
+        };
+        self.select_or_open(index, open, count == 1, cx);
+    }
+
+    fn select_or_open(
+        &mut self,
+        index: usize,
+        open_file: bool,
+        toggle_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(row) = self.tree.rows().get(index) else {
             return;
         };
@@ -243,14 +267,15 @@ impl FilesPanel {
         self.selected_kind = Some(row.entry.kind);
         self.context_menu = None;
         match row.entry.kind {
-            EntryKind::Directory => {
+            EntryKind::Directory if toggle_folder => {
                 self.tree.toggle(&path, self.model.read(cx).session());
-                cx.notify();
             }
-            EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other => {
+            EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other if open_file => {
                 cx.emit(FilesEvent::OpenFile(path));
             }
+            _ => {}
         }
+        cx.notify();
     }
 
     /// Selects the row of `path` (and remembers its kind) without scrolling.

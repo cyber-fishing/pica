@@ -32,6 +32,8 @@ pub(crate) enum OpenSource {
     ReopenClosed,
     Navigation,
     Split,
+    ImageBrowse(ResourceId),
+    PlayMedia,
     /// An in-place resource reload, not a user navigation.
     Reload,
     /// A clean generic source document may have changed content kind on disk.
@@ -269,6 +271,22 @@ impl WorkbenchView {
             && let Some(id) = open.resource_paths.get(path).copied()
             && open.panes[pane].all_tabs.contains(PaneTab::Resource(id))
         {
+            if matches!(source, OpenSource::ImageBrowse(_))
+                && !open.panes[pane].resources.get(&id).is_some_and(|view| {
+                    view.read(cx).resource_kind() == Some(pica_media::MediaKind::Image)
+                })
+            {
+                return Ok(());
+            }
+            if source == OpenSource::PlayMedia
+                && !open.panes[pane]
+                    .resources
+                    .get(&id)
+                    .is_some_and(|view| view.read(cx).media_kind().is_some())
+            {
+                self.report(crate::i18n::tr("media.unrecognised"), cx);
+                return Ok(());
+            }
             if activate {
                 open.panes[pane].all_tabs.activate(PaneTab::Resource(id));
             }
@@ -276,12 +294,18 @@ impl WorkbenchView {
                 open.active_pane = pane;
             }
             Self::apply_slot(&mut open.panes[pane], PaneTab::Resource(id), slot);
-            if source == OpenSource::Navigation
-                && let Some(view) = open.panes[pane].resources.get(&id)
-            {
-                view.update(cx, |view, cx| view.navigate_to(requested_position, cx));
-            }
+            Self::finish_image_browse(&mut open.panes[pane], source);
+            let source_view = open.panes[pane].resources.get(&id).cloned();
             self.retarget(window, cx);
+            if let Some(view) = source_view {
+                match source {
+                    OpenSource::Navigation => {
+                        view.update(cx, |view, cx| view.navigate_to(requested_position, cx));
+                    }
+                    OpenSource::PlayMedia => view.update(cx, |view, cx| view.start_playback(cx)),
+                    _ => {}
+                }
+            }
             return Ok(());
         }
         let pane_id = open.panes[pane].id;
@@ -453,6 +477,12 @@ impl WorkbenchView {
             self.restore_closed_request(&request);
             return;
         };
+        if let OpenSource::ImageBrowse(id) = request.source
+            && (open.active_pane != pane
+                || open.panes[pane].all_tabs.active() != Some(PaneTab::Resource(id)))
+        {
+            return;
+        }
         let classified = match outcome {
             Ok(classified) if classified.path == request.path && classified.is_current() => {
                 classified
@@ -501,6 +531,20 @@ impl WorkbenchView {
                 return;
             }
         };
+        if matches!(request.source, OpenSource::ImageBrowse(_))
+            && !matches!(&classified.class, ResourceClass::Image(_))
+        {
+            return;
+        }
+        if request.source == OpenSource::PlayMedia
+            && !matches!(
+                &classified.class,
+                ResourceClass::Audio(_) | ResourceClass::Video(_)
+            )
+        {
+            self.report(crate::i18n::tr("media.unrecognised"), cx);
+            return;
+        }
         if request.replace_document.is_some() {
             let path = classified.path.clone();
             if let Err(error) = self.publish_external_resource(request, classified, window, cx) {
@@ -779,12 +823,20 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &view,
                 window,
-                move |this, _, event, window, cx| match event {
+                move |this, view, event, window, cx| match event {
                     ResourceEvent::Reopen => this.reopen_resource(id, window, cx),
+                    ResourceEvent::BrowseImage(path) => {
+                        this.browse_image(id, &view, path, window, cx);
+                    }
                 },
             );
         let visible = request.activate || open.panes[pane].all_tabs.is_empty();
-        view.update(cx, |view, cx| view.set_visible(visible, cx));
+        view.update(cx, |view, cx| {
+            view.set_visible(visible, cx);
+            if request.source == OpenSource::PlayMedia {
+                view.start_playback(cx);
+            }
+        });
         let pane_state = &mut open.panes[pane];
         pane_state.resources.insert(id, view);
         pane_state.resource_events.insert(id, subscription);
@@ -798,8 +850,71 @@ impl WorkbenchView {
             open.active_pane = pane;
         }
         Self::apply_slot(pane_state, PaneTab::Resource(id), request.slot);
+        Self::finish_image_browse(pane_state, request.source);
         self.retarget(window, cx);
         Ok(())
+    }
+
+    pub(super) fn play_media_file(
+        &mut self,
+        path: &WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.open.as_ref().map(|open| open.active_pane) else {
+            return;
+        };
+        if let Err(error) = self.open_resource_in_pane(
+            pane,
+            path,
+            TabSlot::AfterActive,
+            true,
+            OpenSource::PlayMedia,
+            None,
+            window,
+            cx,
+        ) {
+            self.report_cannot_open(path, &error, cx);
+        }
+    }
+
+    fn browse_image(
+        &mut self,
+        id: ResourceId,
+        origin: &Entity<ResourceView>,
+        path: &WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        if !open.active_resource().is_some_and(|(active_id, active)| {
+            active_id == id && active == origin && active.read(cx).path() != path
+        }) {
+            return;
+        }
+        let pane = open.active_pane;
+        if let Err(error) = self.open_resource_in_pane(
+            pane,
+            path,
+            TabSlot::Before(PaneTab::Resource(id)),
+            true,
+            OpenSource::ImageBrowse(id),
+            None,
+            window,
+            cx,
+        ) {
+            self.report_cannot_open(path, &error, cx);
+        }
+    }
+
+    fn finish_image_browse(pane: &mut super::EditorPane, source: OpenSource) {
+        if let OpenSource::ImageBrowse(id) = source {
+            pane.resources.remove(&id);
+            pane.resource_events.remove(&id);
+            pane.close_resource(id);
+        }
     }
 
     fn apply_slot(pane: &mut super::EditorPane, tab: PaneTab, slot: TabSlot) {

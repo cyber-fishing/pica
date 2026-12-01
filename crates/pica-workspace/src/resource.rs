@@ -44,7 +44,7 @@ pub enum ResourceClass {
     Audio(MediaProbe),
     /// Recognised video. Backend failure must not turn this into source.
     Video(MediaProbe),
-    /// An image has no standalone renderer in this slice.
+    /// A recognised raster image.
     Image(MediaProbe),
     /// No safe source or media representation exists.
     Binary(BinaryReason),

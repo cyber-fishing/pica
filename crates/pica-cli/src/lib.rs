@@ -11,8 +11,8 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    CheckArgs, Cli, Command, ExportArgs, ExportSiteArgs, McpArgs, ModeArg, OutputFormat,
-    PublishSiteArgs, SearchArgs, SiteBuildArgs, SiteTheme, TargetFormat,
+    CheckArgs, Cli, Command, ExportArgs, ExportSiteArgs, FormatArgs, McpArgs, ModeArg,
+    OutputFormat, PublishSiteArgs, SearchArgs, SiteBuildArgs, SiteTheme, TargetFormat,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -32,6 +32,7 @@ pub fn run(
     match &cli.command {
         Command::Mcp(args) => commands::mcp::run(args, input, output),
         Command::Check(args) => commands::check::run(args, output),
+        Command::Format(args) => commands::format::run(args, output),
         Command::Export(args) => commands::export::run(args, output),
         Command::ExportSite(args) => commands::export_site::run(args, output),
         Command::PublishSite(args) => commands::publish_site::run(args, input, output),

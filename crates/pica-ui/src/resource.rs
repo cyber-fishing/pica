@@ -14,9 +14,9 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Render, Style, Styled, Window, accesskit::ActionData, div, img, px, relative,
 };
-use pica_media::{Command, MediaKind, PlayerSnapshot, key_command};
+use pica_media::{Command, MediaKind, PlaybackState, PlayerSnapshot, key_command};
 use pica_workspace::{
-    BinaryReason, MediaProbeError, ResolvedMedia, ResourceClass, ResourceClassifier,
+    BinaryReason, MediaProbeError, MediaProber, ResolvedMedia, ResourceClass, ResourceClassifier,
     WorkspaceConfig, WorkspacePath,
 };
 
@@ -33,12 +33,13 @@ use crate::theme::Theme;
 const BUSY_POLL: Duration = Duration::from_millis(33);
 const AUDIO_HEIGHT: f32 = 56.0;
 
-/// The surrounding workbench must route a resource again when its bytes have
-/// become a text document; only the shell can replace the tab with an editor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Actions affecting the pane tab and routed by the workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceEvent {
     /// The file now contains source text; replace this tab through the router.
     Reopen,
+    /// Replace the current tab with an adjacent image.
+    BrowseImage(WorkspacePath),
 }
 
 #[derive(Clone, Debug)]
@@ -72,10 +73,12 @@ pub struct ResourceView {
     players: PlayerStore,
     key: MediaKey,
     body: Body,
+    adjacent_images: [Option<WorkspacePath>; 2],
     visible: bool,
     timer_running: bool,
     generation: u64,
     requested_position: Option<Duration>,
+    requested_play: bool,
     bounds: Rc<Cell<[f32; 4]>>,
     drag: Option<PlayerDrag>,
 }
@@ -106,10 +109,12 @@ impl ResourceView {
                 resolved: Some(ResolvedMedia { real, probe }),
                 opened: false,
             },
+            adjacent_images: [None, None],
             visible,
             timer_running: false,
             generation: 0,
             requested_position,
+            requested_play: false,
             bounds: Rc::new(Cell::new([0.0; 4])),
             drag: None,
         };
@@ -164,10 +169,12 @@ impl ResourceView {
             key,
             backend,
             body,
+            adjacent_images: [None, None],
             visible: false,
             timer_running: false,
             generation: 0,
             requested_position: None,
+            requested_play: false,
             bounds: Rc::new(Cell::new([0.0; 4])),
             drag: None,
         }
@@ -231,6 +238,7 @@ impl ResourceView {
             {
                 self.players.command(&self.key, Command::TogglePlay);
             }
+            self.requested_play = false;
             self.drag = None;
             self.players.cancel_scrub();
             self.release_image(cx);
@@ -248,6 +256,7 @@ impl ResourceView {
         self.requested_position = self.position().or(self.requested_position);
         // Stop using the old URL before classification. No old frame, duration
         // or error is allowed to survive into the next resource generation.
+        self.requested_play = false;
         self.release_player();
         self.release_image(cx);
         self.generation = self.generation.wrapping_add(1);
@@ -358,13 +367,16 @@ impl ResourceView {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let key = self.key.clone();
+        let path = self.path.clone();
+        let prober = MediaProber::new(self.root.clone(), self.config);
         cx.spawn(async move |this, cx| {
-            let image = cx
+            let (image, adjacent_images) = cx
                 .background_executor()
-                .spawn(async move { load_image(&key) })
+                .spawn(async move { (load_image(&key), prober.adjacent_images(&path)) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation == generation && this.visible {
+                    this.adjacent_images = adjacent_images;
                     this.body = Body::Image(Some(match image {
                         Ok(image) => Slot::Ready(Arc::new(image)),
                         Err(error) => Slot::Failed(error.to_string().into()),
@@ -382,6 +394,7 @@ impl ResourceView {
             return;
         };
         self.generation = self.generation.wrapping_add(1);
+        self.adjacent_images = [None, None];
         if let Some(Slot::Ready(image)) = image.take() {
             let image = image.image.clone();
             cx.defer(move |cx| cx.drop_image(image, None));
@@ -472,10 +485,36 @@ impl ResourceView {
         {
             self.requested_position = None;
         }
+        self.play_when_ready();
         if poll.repaint || !poll.relayout.is_empty() {
             cx.notify();
         }
-        poll.busy || self.requested_position.is_some()
+        poll.busy || self.requested_position.is_some() || self.requested_play
+    }
+
+    pub(crate) fn start_playback(&mut self, cx: &mut Context<Self>) {
+        if self.visible && self.media_kind().is_some() {
+            self.requested_play = true;
+            self.play_when_ready();
+            self.ensure_timer(cx);
+            cx.notify();
+        }
+    }
+
+    fn play_when_ready(&mut self) {
+        if !self.requested_play {
+            return;
+        }
+        match self.player_view().map(|view| view.state) {
+            Some(ViewState::Ready(snapshot)) if snapshot.state != PlaybackState::Loading => {
+                self.requested_play = false;
+                if matches!(snapshot.state, PlaybackState::Paused | PlaybackState::Ended) {
+                    self.players.command(&self.key, Command::TogglePlay);
+                }
+            }
+            Some(ViewState::Failed(_)) => self.requested_play = false,
+            _ => {}
+        }
     }
 
     fn command(&mut self, command: Command, cx: &mut Context<Self>) {
@@ -488,6 +527,7 @@ impl ResourceView {
     /// Navigation to an already open resource never inherits live playback.
     /// A requested position is applied only once a real duration is available.
     pub(crate) fn navigate_to(&mut self, position: Option<Duration>, cx: &mut Context<Self>) {
+        self.requested_play = false;
         if matches!(
             self.player_view().map(|view| view.state),
             Some(ViewState::Ready(ref snapshot))
@@ -513,6 +553,27 @@ impl ResourceView {
         } else {
             cx.notify();
         }
+    }
+
+    fn browse_image(&self, index: usize, cx: &mut Context<Self>) {
+        if self.visible
+            && let Some(path) = self.adjacent_images[index].as_ref()
+        {
+            cx.emit(ResourceEvent::BrowseImage(path.clone()));
+        }
+    }
+
+    fn image_key_down(&self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let index = match event.keystroke.key.as_str() {
+            "left" => 0,
+            "right" => 1,
+            _ => return,
+        };
+        self.browse_image(index, cx);
+        cx.stop_propagation();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -748,12 +809,43 @@ impl Render for ResourceView {
                 .p(px(shell.panel_padding))
                 .gap(px(shell.space_xs))
                 .bg(theme.editor_background)
-                .child(
-                    div()
-                        .flex_none()
-                        .truncate()
-                        .child(self.path.file_name().to_owned()),
+                .on_key_down(cx.listener(|this, event, _, cx| this.image_key_down(event, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| window.focus(this.focus(), cx)),
                 )
+                .child({
+                    let toolbar = div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(shell.space_xs))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .child(self.path.file_name().to_owned()),
+                        );
+                    if self.adjacent_images.iter().any(Option::is_some) {
+                        toolbar.children(
+                            ["resource.previous_image", "resource.next_image"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, key)| {
+                                    Button::new(key)
+                                        .small()
+                                        .label(i18n::tr(key))
+                                        .disabled(self.adjacent_images[index].is_none())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.browse_image(index, cx)
+                                        }))
+                                }),
+                        )
+                    } else {
+                        toolbar
+                    }
+                })
                 .child(center);
         }
         let unsupported = match &self.body {

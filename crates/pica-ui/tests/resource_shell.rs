@@ -10,7 +10,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, SelectionSet, TextSource};
 use pica_editor::ProjectionPolicy;
 use pica_media::fake::FakeBackend;
@@ -243,6 +244,93 @@ fn images_and_binary_get_stable_readonly_pages_without_document_sessions(cx: &mu
             assert!(model.read(cx).session().find_open(&path).is_none());
         });
     }
+}
+
+#[gpui::test]
+fn image_arrows_and_buttons_reuse_one_preview_in_a_narrow_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut preview = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut preview, image::ImageFormat::Png)
+        .expect("valid PNG");
+    let note = "# 笔记\n\n![首张](a.PNG)\n";
+    for (name, bytes) in [
+        ("a.PNG", preview.get_ref().as_slice()),
+        ("b.png", b"not an image".as_slice()),
+        ("hidden.png", preview.get_ref().as_slice()),
+        ("图像🙂.png", preview.get_ref().as_slice()),
+        ("note.md", note.as_bytes()),
+        (".gitignore", b"hidden.png\n".as_slice()),
+    ] {
+        std::fs::write(dir.path().join(name), bytes).expect("fixture");
+    }
+    std::fs::create_dir(dir.path().join("subdir")).expect("subdir");
+    std::fs::write(dir.path().join("subdir/only.png"), preview.into_inner()).expect("image");
+    let (view, cx) = workbench(cx, dir.path(), None);
+    cx.simulate_resize(size(px(520.0), px(620.0)));
+    open(&view, cx, "note.md");
+    open(&view, cx, "a.PNG");
+    cx.simulate_keystrokes("left");
+    assert_image_path(&view, cx, "a.PNG");
+    cx.update(|window, cx| window.render_frame(cx));
+    let next = cx.update(|window, _| window.find_by_label("Next image").bounds().center());
+    cx.simulate_click(next, Modifiers::default());
+    cx.run_until_parked();
+    assert_image_path(&view, cx, "图像🙂.png");
+    cx.simulate_keystrokes("right");
+    assert_image_path(&view, cx, "图像🙂.png");
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_image_path(&view, cx, "a.PNG");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.resource_router_counts_for_test()),
+        (0, 0)
+    );
+    view.update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+    assert_eq!(document_text(&view, cx), note);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("note.md")).expect("unchanged"),
+        note
+    );
+
+    open(&view, cx, "subdir/only.png");
+    cx.simulate_keystrokes("left right");
+    cx.run_until_parked();
+    assert_image_path(&view, cx, "subdir/only.png");
+}
+
+fn assert_image_path(view: &Entity<WorkbenchView>, cx: &mut VisualTestContext, expected: &str) {
+    assert_eq!(
+        active_resource(view, cx).read_with(cx, |resource, _| resource.path().to_string()),
+        expected
+    );
+}
+
+#[gpui::test]
+fn file_tree_can_explicitly_play_a_media_file_and_repeat_the_action(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("声音 🙂.WAV"), wav()).expect("audio");
+    std::fs::write(dir.path().join("note.md"), "note").expect("notes");
+    let backend = FakeBackend::new();
+    let installed = backend.clone();
+    cx.update(|cx| pica_ui::media::install_backend(Rc::new(installed), cx));
+    let (view, cx) = workbench(cx, dir.path(), None);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    for _ in 0..2 {
+        cx.update(|window, cx| window.right_click(("file-row", 1usize), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        let play = cx.update(|window, _| window.find_by_label("Open and Play").bounds().center());
+        cx.simulate_click(play, Modifiers::default());
+        cx.run_until_parked();
+        poll(&view, cx);
+        assert!(backend.is_playing(0));
+        assert_eq!(backend.live_players(), 1);
+    }
+    open(&view, cx, "note.md");
+    assert!(!backend.is_playing(0));
+    open(&view, cx, "声音 🙂.WAV");
+    assert!(!backend.is_playing(0));
 }
 
 #[gpui::test]

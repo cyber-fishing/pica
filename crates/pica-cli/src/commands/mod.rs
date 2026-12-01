@@ -5,6 +5,7 @@ use std::process::ExitCode;
 pub mod check;
 pub mod export;
 pub mod export_site;
+pub mod format;
 pub mod mcp;
 pub mod publish_site;
 pub mod search;
@@ -14,7 +15,7 @@ pub mod search;
 pub enum Outcome {
     /// Nothing to report: exit code 0.
     Success,
-    /// The command ran fine and found problems (`check` only): exit code 1.
+    /// The command found diagnostic errors or formatting differences: exit code 1.
     Problems,
     /// The command finished but could not look at every file it was given
     /// (`check` only): exit code 2.
