@@ -79,7 +79,7 @@ struct Entry {
 pub struct DiagnosticCacheStats {
     /// Number of block analyses served by the cache.
     pub hits: u64,
-    /// Number of block analyses that had to run.
+    /// Number of block-cache lookups that required analysis.
     pub misses: u64,
     /// Number of currently retained block entries.
     pub entries: usize,
@@ -142,6 +142,22 @@ impl DiagnosticCache {
         });
         let mut state = self.document.lock().unwrap_or_else(PoisonError::into_inner);
         *state = entry;
+    }
+
+    pub(super) fn use_block_entries(&self, block_count: usize) -> bool {
+        if block_count <= ENTRY_BUDGET {
+            return true;
+        }
+        // A full walk would evict the previous walk's tail before reaching it.
+        // Preserve the independent whole-document result for this revision.
+        let old = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (state.len() > 0).then(|| {
+                std::mem::replace(&mut *state, ByteLru::new(BLOCK_BYTE_BUDGET, ENTRY_BUDGET))
+            })
+        };
+        drop(old);
+        false
     }
 
     pub(super) fn get(

@@ -87,3 +87,32 @@ fn reference_changes_invalidate_untouched_blocks() {
         )
     );
 }
+
+#[test]
+fn a_document_larger_than_the_cache_keeps_its_complete_diagnostics() {
+    let source = "Use `代码🙂 here\n";
+    let tree = SyntaxTree::parse(source, DialectFlags::pica());
+    assert!(!diagnostics(&tree, source).is_empty());
+    assert!(tree.diagnostic_cache_stats().entries > 0);
+
+    let paragraphs = "paragraph\n\n".repeat(33_000);
+    let (large, source) = replace(&tree, source, 0..0, &paragraphs);
+    assert!(large.top_level_count() > 65_536);
+    let first = diagnostics(&large, source.as_str());
+    let diagnostic = first
+        .iter()
+        .find(|item| item.code == DiagnosticCode::Vmd003)
+        .unwrap();
+    assert_eq!(
+        &source[diagnostic.span.start.get()..diagnostic.span.end.get()],
+        "`"
+    );
+    let stats = large.diagnostic_cache_stats();
+    assert_eq!(stats.entries, 0, "the full scan bypasses the block cache");
+    assert_eq!(diagnostics(&large, source.as_str()), first);
+    assert_eq!(
+        large.diagnostic_cache_stats(),
+        stats,
+        "the full result is cached"
+    );
+}
