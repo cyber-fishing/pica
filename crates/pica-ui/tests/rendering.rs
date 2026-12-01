@@ -1295,11 +1295,16 @@ mod rendering {
         })
         .expect("open version comparison");
         cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(600));
         render_frames(cx, window);
         if screenshot_directory.is_some() {
             let image = cx
                 .capture_screenshot(window)
                 .expect("capture version comparison");
+            let button = cx
+                .update_window(window, |_, w, _| w.find("compare-save-as").bounds())
+                .expect("copy button");
+            assert_region_has_detail("version comparison", &image, button);
             save(
                 screenshot_directory,
                 &format!("version-comparison-{locale}.png"),
