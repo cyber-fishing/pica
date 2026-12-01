@@ -2965,3 +2965,170 @@ tasks:
   import_succeeded:
     en: "Media imported."
     zh-CN: "已导入媒体。"
+
+site_publish:
+  title:
+    en: "Publish website…"
+    zh-CN: "发布网站…"
+  remote:
+    en: "Git remote (leave empty to use origin)"
+    zh-CN: "Git 远端（留空使用 origin）"
+  branch:
+    en: "Branch"
+    zh-CN: "分支"
+  folder:
+    en: "Folder in branch (optional)"
+    zh-CN: "分支内的文件夹（可选）"
+  url:
+    en: "Public website address (optional)"
+    zh-CN: "公开站点网址（可选）"
+  site_title:
+    en: "Website title"
+    zh-CN: "站点标题"
+  light:
+    en: "Light site theme"
+    zh-CN: "浅色主题"
+  dark:
+    en: "Dark site theme"
+    zh-CN: "深色主题"
+  advanced:
+    en: "Advanced options"
+    zh-CN: "高级选项"
+  strict:
+    en: "Stop if the site has broken links"
+    zh-CN: "有断链时停止"
+  replace:
+    en: "Replace branch history"
+    zh-CN: "替换分支历史"
+  preview:
+    en: "Preview saved files"
+    zh-CN: "预览已保存的文件"
+  compare:
+    en: "Read remote differences"
+    zh-CN: "读取远端差异"
+  compare_explained:
+    en: "This reads the remote branch. Review the exact changes before publishing."
+    zh-CN: "这一步读取远端分支。确认发布前可以查看准确的差异。"
+  publish:
+    en: "Publish"
+    zh-CN: "发布"
+  replace_warning:
+    en: "Publishing will replace the remote branch’s history."
+    zh-CN: "发布将替换远端分支的历史。"
+  replace_publish:
+    en: "Replace history and publish"
+    zh-CN: "替换历史并发布"
+  reading:
+    en: "Checking saved pages and resources…"
+    zh-CN: "正在检查已保存的网页与资源…"
+  comparing:
+    en: "Building the site and comparing the remote branch…"
+    zh-CN: "正在构建站点并比较远端分支…"
+  pushing:
+    en: "Publishing the reviewed changes…"
+    zh-CN: "正在发布已审阅的改动…"
+  local_counts:
+    en: "%{pages} pages and %{assets} resources"
+    zh-CN: "%{pages} 个网页、%{assets} 项资源"
+  branch_receipt:
+    en: "Branch %{branch} in %{folder}"
+    zh-CN: "分支 %{branch}，目录 %{folder}"
+  added:
+    en: "Add %{count}"
+    zh-CN: "新增 %{count} 项"
+  modified:
+    en: "Change %{count}"
+    zh-CN: "修改 %{count} 项"
+  removed:
+    en: "Remove %{count} previously published files"
+    zh-CN: "移除 %{count} 个曾发布的文件"
+  back:
+    en: "Edit settings"
+    zh-CN: "修改设置"
+  no_origin:
+    en: "This workspace has no Git origin. Enter a remote address."
+    zh-CN: "该工作区没有 Git origin。请填写远端地址。"
+  stale:
+    en: "The previous plan expired. Review the refreshed local preview before reading the remote again."
+    zh-CN: "原发布计划已过期。请查看已更新的本地预览，再读取远端差异。"
+  auth:
+    en: "Git needs authentication. Sign in through your SSH agent or Git credential helper, then retry."
+    zh-CN: "Git 需要认证。请通过 SSH agent 或 Git 凭据助手登录，再重试。"
+  failed:
+    en: "Publishing failed. %{error}"
+    zh-CN: "发布失败。%{error}"
+  published:
+    en: "Website published at %{commit}."
+    zh-CN: "站点已发布，提交为 %{commit}。"
+  up_to_date:
+    en: "The remote site is up to date."
+    zh-CN: "远端站点已是最新。"
+  open:
+    en: "Open website"
+    zh-CN: "打开站点"
+  preview_again:
+    en: "Preview again with saved settings"
+    zh-CN: "用上次设置重新预览"
+  save_failed:
+    en: "The site was published, but Pica could not remember the destination."
+    zh-CN: "站点已发布，但 Pica 无法记住发布设置。"
+  show_paths:
+    en: "Show details · %{group}"
+    zh-CN: "展开详情 · %{group}"
+  hide_paths:
+    en: "Hide details · %{group}"
+    zh-CN: "收起详情 · %{group}"
+  more:
+    en: "Show more paths"
+    zh-CN: "显示更多路径"
+  warnings:
+    en: "%{count} site preview notices"
+    zh-CN: "%{count} 条预览提示"
+  hidden_path:
+    en: "Hidden page · %{path}"
+    zh-CN: "已隐藏的网页 · %{path}"
+  unmatched_path:
+    en: "Visibility rule matched nothing · %{path}"
+    zh-CN: "可见性规则没有匹配的文件 · %{path}"
+  diverged:
+    en: "The remote branch changed. Return to settings and preview the updated changes."
+    zh-CN: "远端分支已更新。请返回设置并预览最新差异。"
+  copy_auth:
+    en: "Copy Git authentication command"
+    zh-CN: "复制 Git 认证命令"
+  credentials:
+    en: "Enter a Git remote address without credentials, query parameters, or fragments."
+    zh-CN: "请输入不含凭据、查询参数或片段的 Git 远端地址。"
+  invalid_site_address:
+    en: "Enter a public HTTP or HTTPS address without credentials."
+    zh-CN: "请输入不含凭据的 HTTP 或 HTTPS 公开网址。"
+  workspace_actions:
+    en: "Workspace actions"
+    zh-CN: "工作区操作"
+  publish_again:
+    en: "Publish website again…"
+    zh-CN: "再次发布网站…"
+  workspace_record:
+    en: "This workspace’s last website publication"
+    zh-CN: "此工作区的上次站点发布"
+  no_record:
+    en: "No publication is saved for this workspace."
+    zh-CN: "此工作区暂无发布记录。"
+  clear_record:
+    en: "Clear saved destination"
+    zh-CN: "清除已保存的发布目标"
+  clear_failed:
+    en: "Pica could not clear the publication record."
+    zh-CN: "Pica 无法清除发布记录。"
+  just_now:
+    en: "Published just now"
+    zh-CN: "刚刚发布"
+  minutes_ago:
+    en: "Published %{count} min ago"
+    zh-CN: "%{count} 分钟前发布"
+  hours_ago:
+    en: "Published %{count} h ago"
+    zh-CN: "%{count} 小时前发布"
+  days_ago:
+    en: "Published %{count} d ago"
+    zh-CN: "%{count} 天前发布"

@@ -722,37 +722,79 @@ impl Render for GitPanel {
             Load::Ready { status, .. } => Some((**status).clone()),
             _ => None,
         };
-        if let Some(status) = status {
-            return self.ready(&status, &theme, cx);
-        }
-        match &self.load {
-            Load::Pending => {
-                Self::centered(EmptyState::new(Icon::GitBranch, i18n::tr("git.loading")))
-            }
-            Load::NoRepo => {
-                let mut actions = div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(theme.shell.gap))
-                    .child(init_repository_button(cx));
-                if github::is_signed_in(cx) {
-                    actions = actions.child(create_repository_button(cx));
+        let body = if let Some(status) = status {
+            self.ready(&status, &theme, cx)
+        } else {
+            match &self.load {
+                Load::Pending => {
+                    Self::centered(EmptyState::new(Icon::GitBranch, i18n::tr("git.loading")))
                 }
-                let state = EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))
-                    .description(i18n::tr("git.no_repo_description"))
-                    .action(actions);
-                Self::centered(state)
+                Load::NoRepo => {
+                    let mut actions = div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(theme.shell.gap))
+                        .child(init_repository_button(cx));
+                    if github::is_signed_in(cx) {
+                        actions = actions.child(create_repository_button(cx));
+                    }
+                    let state = EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))
+                        .description(i18n::tr("git.no_repo_description"))
+                        .action(actions);
+                    Self::centered(state)
+                }
+                Load::GitMissing => Self::centered(
+                    EmptyState::new(Icon::Warning, i18n::tr("git.missing_title"))
+                        .description(i18n::tr("git.missing_description")),
+                ),
+                Load::Failed(detail) => Self::centered(
+                    EmptyState::new(Icon::Warning, i18n::tr("git.failed_title"))
+                        .description(detail.clone()),
+                ),
+                Load::Ready { .. } => div().into_any_element(),
             }
-            Load::GitMissing => Self::centered(
-                EmptyState::new(Icon::Warning, i18n::tr("git.missing_title"))
-                    .description(i18n::tr("git.missing_description")),
-            ),
-            Load::Failed(detail) => Self::centered(
-                EmptyState::new(Icon::Warning, i18n::tr("git.failed_title"))
-                    .description(detail.clone()),
-            ),
-            Load::Ready { .. } => div().into_any_element(),
-        }
+        };
+        let publish = crate::action_registry::registry()
+            .descriptor(crate::action_registry::SITE_PUBLISH_ID)
+            .map(|action| {
+                Button::new("git-panel-publish-site")
+                    .label(if self.published_site.is_some() {
+                        i18n::tr("site_publish.publish_again")
+                    } else {
+                        action.title()
+                    })
+                    .on_click(move |_, window, cx| {
+                        window
+                            .dispatch_action(Box::new(crate::shell::site_publish::PublishSite), cx);
+                    })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(body))
+            .children(publish.map(|button| {
+                div()
+                    .px(px(theme.shell.panel_padding))
+                    .pb(px(theme.shell.gap))
+                    .children(self.published_site.as_ref().map(|record| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(theme.shell.gap))
+                            .child(crate::shell::site_publish::publication_age(record))
+                            .child(div().truncate().child(record.remote.clone()))
+                            .child(div().truncate().child(record.branch.clone()))
+                            .children(
+                                record
+                                    .url
+                                    .as_ref()
+                                    .map(|url| div().truncate().child(url.clone())),
+                            )
+                    }))
+                    .child(button)
+            }))
+            .into_any_element()
     }
 }

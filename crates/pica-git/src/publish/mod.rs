@@ -145,6 +145,22 @@ impl Publisher {
         Self { config }
     }
 
+    /// Validates the destination fields without opening a repository or
+    /// contacting the remote.
+    ///
+    /// # Errors
+    /// Rejects credentials in the address and invalid remotes, branches or folders.
+    pub fn validate_destination(
+        url: &str,
+        branch: &str,
+        subdir: Option<&str>,
+    ) -> Result<(), GitError> {
+        validate::remote_url(url)?;
+        validate::branch(branch)?;
+        subdir.map(validate::subdir).transpose()?;
+        Ok(())
+    }
+
     /// Whether a publish to `request`'s remote could be pushed at all, to ask
     /// before anything is built, fetched or created. With `git push` the
     /// answer is always yes. With `git send-pack` a remote it cannot reach

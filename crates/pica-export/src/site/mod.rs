@@ -330,9 +330,21 @@ impl SiteJob {
     /// The same refusals as [`run`](Self::run), [`ExportError::Cancelled`] and
     /// [`ExportError::Timeout`]; nothing is written at `output`.
     pub fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
+        let existing = output::check(&self.root, &self.output)?;
+        let mut preview = self.preview_content(cancel)?;
+        preview.replaces_previous = existing == output::Existing::Marked;
+        Ok(preview)
+    }
+
+    /// Previews only the site content for a publication whose output does not
+    /// have a local installation path yet.
+    ///
+    /// # Errors
+    /// Returns the same content, source I/O and cancellation errors as
+    /// [`Self::preview`].
+    pub fn preview_content(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
         let model = self.model()?;
-        let existing = output::check(&self.root, &self.output)?;
         let build = pages::Build {
             job: self,
             map: &model.map,
@@ -351,7 +363,7 @@ impl SiteJob {
             assets: asset_paths.len(),
             asset_paths,
             issues,
-            replaces_previous: existing == output::Existing::Marked,
+            replaces_previous: false,
         })
     }
 

@@ -123,7 +123,7 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 - **推送命令跟随设置（#222）。** `pica publish-site` 读取已保存的设置（`settings.toml` 的 `[git] push_command`，即桌面端设置页的 Git 分类；没有设置文件时为 `push`）：`git push` 或 `git send-pack`。`send-pack` 模式下，SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端走 `git remote-https` / `git remote-http`（均不调用 `git push`），`Publisher::plan` 先按 git 规则解析真实地址，对 FTP 或第三方 remote helper 在 fetch 之前以 `PushTransportUnsupported` 失败，**不退回 `git push`**。
 - **`.nojekyll`** 作为站点文件发布（`--no-nojekyll` 关闭）；`/docs` 发布时位于 `docs/.nojekyll`。
 - **认证交给系统 git。** 带密码/令牌的 URL 被拒绝（`CredentialsInUrl`）；子进程环境为白名单，`GITHUB_TOKEN`、`GIT_ASKPASS` 等不传入；认证失败的错误文本是“请先在终端里用 git 登录，再重试”。测试断言缓存与 HOME 内没有任何令牌字样。
-- **测试**：`crates/pica-git/tests/publish.rs`（首次发布、增量与删除页面、无变化、非快进被拒与重新计划、替换历史、`/docs`、过期计划、恶意符号链接、凭据、非法目标、不可达远端）、`crates/pica-git/tests/send_pack.rs`（`send-pack` 模式下的首次发布、替换历史、地址改写、HTTPS 目标在 fetch 之前被拒）与 `crates/pica-cli/tests/publish_site.rs` 只用本地裸仓库；后者的 `send-pack` 用例在默认测试门禁里运行真实的 `git send-pack`（本地裸仓库），并以 PATH 上拒绝 `push` 的 git 替身证明没有运行 `git push`。桌面端没有发布入口（仅 CLI 与库 API），UI 的“确认”对话尚未实现。
+- **测试**：`crates/pica-git/tests/publish.rs`（首次发布、增量与删除页面、无变化、非快进被拒与重新计划、替换历史、`/docs`、过期计划、恶意符号链接、凭据、非法目标、不可达远端）、`crates/pica-git/tests/send_pack.rs`（`send-pack` 模式下的首次发布、替换历史、地址改写、HTTPS 目标在 fetch 之前被拒）与 `crates/pica-cli/tests/publish_site.rs` 只用本地裸仓库；后者的 `send-pack` 用例在默认测试门禁里运行真实的 `git send-pack`（本地裸仓库），并以 PATH 上拒绝 `push` 的 git 替身证明没有运行 `git push`。
 
 ## 7. GitHub 文档站（#216）
 
@@ -148,3 +148,12 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 **测试。** 步骤顺序、地址编码、取消、各步失败的类别由 `crates/pica-ui/src/github/docs_site/tests.rs` 用假服务、假构建与假 git 验证，其中断言 Pages 只在推送之后发生，推送只在计划之后发生。`tests/github_account.rs` 用 GPUI 验证创建仓库对话框（含 CJK、emoji、空格的文件夹名、origin 被设置、失败时对话框保持打开）。
 
 **缺口。** 没有对真实 GitHub 与 Pages 的验收；登录后继续、各步取消与确认对话尚无 GPUI 级自动化测试；`gh-pages` 分支的 `.pica-published` 清单与 §6 相同，不删除非 Pica 文件。
+### 从桌面发布（#211）
+
+在文件树右键菜单、工作区「⋯」菜单、命令面板或 Git 面板选择「发布网站…」。导出网站完成后的通知也可以打开同一对话框。留空远端地址时使用 `origin`，GitHub Pages 的默认网址可以按需覆盖。
+
+1. 选择分支、分支内目录、站点标题与主题。预览读取已保存的 Markdown，显示页面数、资源数和可展开的提示。
+2. 选择「读取远端差异」后，Pica 在临时目录构建站点，读取远端分支，列出新增、修改及删除的文件。
+3. 确认后推送，结果显示提交 ID 和网站链接。如果需要替换远端分支历史，在高级选项启用对应开关，并在看到差异后再次确认。
+
+Git 面板显示上次成功发布的时间、目标和网址。「再次发布」带入已保存的设置，从预览重新开始。记录保存在工作区 `.pica-publish.toml`，可以在「设置 → Git」清除。认证由系统 Git 处理，记录不会写入凭据或替换历史权限。

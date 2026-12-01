@@ -95,6 +95,10 @@ impl SettingsPanel {
     pub fn set_mcp_workspace(&mut self, workspace: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.mcp_workspace != workspace {
             self.mcp_workspace = workspace;
+            self.published_site = None;
+            if self.section == super::SettingsSection::Git {
+                self.refresh_publish_record(cx);
+            }
             cx.notify();
         }
     }

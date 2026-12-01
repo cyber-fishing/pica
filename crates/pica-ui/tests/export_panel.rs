@@ -1080,3 +1080,189 @@ fn a_pdf_of_a_document_with_emoji_warns_that_the_fonts_have_none(cx: &mut TestAp
         "only PDF warns"
     );
 }
+
+#[gpui::test]
+fn publishing_from_workspace_surfaces_opens_the_same_offline_preview(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let descriptor = pica_ui::action_registry::registry()
+        .descriptor(pica_ui::action_registry::SITE_PUBLISH_ID)
+        .expect("registered publish action");
+    let label = descriptor.title();
+
+    let row = file_row(&fx, cx, NOTE);
+    cx.update(|window, cx| window.right_click(("file-row", row), cx));
+    settle(cx);
+    click_menu_item(&label, cx);
+    assert!(cx.update(has_dialog));
+    cx.update(|window, cx| window.click("publish-site-cancel", cx));
+    settle(cx);
+
+    cx.update(|window, cx| window.click("files-workspace-menu", cx));
+    settle(cx);
+    click_menu_item(&label, cx);
+    assert!(cx.update(has_dialog));
+    cx.update(|window, cx| window.click("publish-site-cancel", cx));
+    settle(cx);
+
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(pica_ui::sidebar::SidebarPanel::Git, window, cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("git-panel-publish-site", cx));
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    cx.update(|window, cx| window.click("publish-site-cancel", cx));
+    settle(cx);
+
+    fx.view
+        .update_in(cx, |view, window, cx| view.show_command_palette(window, cx));
+    cx.simulate_input("Publish website");
+    settle(cx);
+    cx.update(|window, cx| window.click(("command-palette-row", 0usize), cx));
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    let remote = cx.update(|window, _| {
+        window
+            .find_by_label("Git remote (leave empty to use origin)")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(remote, Modifiers::default());
+    cx.simulate_input("/nonexistent/Pica preview remote");
+    cx.update(|window, cx| window.click("publish-site-preview", cx));
+    settle(cx);
+    cx.update(|window, _| window.find("publish-site-compare"));
+    assert_eq!(
+        fx.environment.runs(),
+        0,
+        "offline preview runs no converter"
+    );
+    cx.update(|window, cx| window.click("publish-site-cancel", cx));
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(pica_ui::sidebar::SidebarPanel::Files, window, cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("files-workspace-menu", cx));
+    settle(cx);
+    click_menu_item(&pica_ui::i18n::tr("files.export_site"), cx);
+    let export_root = tempfile::tempdir().expect("export parent");
+    let output = export_root.path().join("site");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![output.clone()]));
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    settle(cx);
+    assert!(output.join("index.html").exists());
+    click_menu_item(&label, cx);
+    assert!(
+        cx.update(has_dialog),
+        "the export toast opens the same dialog"
+    );
+}
+
+#[gpui::test]
+fn publishing_with_history_replacement_requires_two_confirmations(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    let remote = tempfile::tempdir().expect("remote parent");
+    let bare = remote.path().join("文档 🌱 repo.git");
+    let branch = "refs/heads/gh-pages";
+    let run_git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .expect("test Git")
+    };
+    assert!(
+        run_git(&["init", "-q", "--bare", bare.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let head = || {
+        let output = run_git(&[
+            "-C",
+            bare.to_str().unwrap(),
+            "rev-parse",
+            "--verify",
+            branch,
+        ]);
+        output.status.success().then_some(output.stdout)
+    };
+    std::fs::write(fx.root.join("index.md"), "# Front page\n").expect("homepage");
+    cx.update(|_, cx| {
+        let settings = pica_ui::SettingsManager::ensure(cx);
+        settings.update(cx, |manager, cx| {
+            let mut draft = manager.settings().clone();
+            draft.git.push_command = pica_settings::PushCommand::SendPack;
+            manager.save(draft, cx).expect("use local send-pack");
+        });
+    });
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(pica_ui::sidebar::SidebarPanel::Git, window, cx);
+    });
+    settle(cx);
+    let click = |id: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    };
+    click("git-panel-publish-site", cx);
+    let remote_input = cx.update(|window, _| {
+        window
+            .find_by_label("Git remote (leave empty to use origin)")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(remote_input, Modifiers::default());
+    cx.simulate_input(bare.to_str().expect("UTF-8 path"));
+    click("publish-site-preview", cx);
+    click("publish-site-compare", cx);
+    assert!(
+        head().is_none(),
+        "the remote has no branch until confirmation"
+    );
+    click("publish-site-send", cx);
+    assert!(!cx.update(has_dialog));
+    let first = head().expect("published once");
+    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_some());
+
+    std::fs::write(fx.root.join("index.md"), "# Updated front page\n").expect("updated note");
+    click("git-panel-publish-site", cx);
+    click("publish-site-preview", cx);
+    click("publish-site-compare", cx);
+    std::fs::write(
+        fx.root.join(pica_workspace::SITE_CONFIG_FILE),
+        format!("hidden = [\"{SECOND}\"]\n"),
+    )
+    .expect("update visibility while the plan is open");
+    click("publish-site-send", cx);
+    assert_eq!(head().as_ref(), Some(&first));
+    cx.update(|window, _| window.find("publish-site-compare"));
+    click("publish-site-back", cx);
+    click("publish-site-advanced", cx);
+    click("publish-site-force", cx);
+    click("publish-site-preview", cx);
+    click("publish-site-compare", cx);
+    click("publish-site-send", cx);
+    assert!(
+        cx.update(has_dialog),
+        "the first click shows the force confirmation"
+    );
+    assert_eq!(head().as_ref(), Some(&first));
+    cx.update(|window, _| window.find_by_label("Replace history and publish"));
+    click("publish-site-send", cx);
+    assert!(!cx.update(has_dialog));
+    assert_ne!(head().as_ref(), Some(&first));
+    let history = run_git(&["-C", bare.to_str().unwrap(), "rev-list", "--count", branch]);
+    assert_eq!(history.stdout, b"1\n");
+
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_settings(window, cx);
+        view.settings().update(cx, |settings, cx| {
+            settings.select_section(pica_ui::settings::SettingsSection::Git, cx);
+        });
+    });
+    settle(cx);
+    click("settings-clear-site-publish-record", cx);
+    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_none());
+}

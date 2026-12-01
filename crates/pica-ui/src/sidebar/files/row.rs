@@ -11,7 +11,9 @@ use pica_workspace::{EntryKind, WorkspacePath};
 use super::dnd::{DragPreview, DraggedEntry, accepting_drops, watching_hover};
 use super::keys::{KEY_CONTEXT, handle_keys};
 use super::{CreateKind, FilesEvent, FilesPanel, TreeRow};
-use crate::action_registry::{self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID};
+use crate::action_registry::{
+    self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID, SITE_PUBLISH_ID,
+};
 use crate::components::{ContextMenuExt as _, Icon, ListRow, Menu, icon_button, test_target};
 use crate::i18n;
 use crate::shell::widgets::dirty_dot;
@@ -34,6 +36,7 @@ impl Render for FilesPanel {
         } else {
             "files.show_gitignored"
         });
+        let files = cx.entity();
         let toolbar = div()
             .flex_none()
             .h(px(shell.tab_height))
@@ -85,6 +88,14 @@ impl Render for FilesPanel {
             .child(
                 icon_button("files-refresh", Icon::Refresh, i18n::tr("files.refresh"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                icon_button(
+                    "files-workspace-menu",
+                    Icon::Ellipsis,
+                    i18n::tr("site_publish.workspace_actions"),
+                )
+                .dropdown_menu(move |window, cx| context_menu_for(&files, window, cx)),
             );
         let root = div().size_full().flex().flex_col();
         handle_keys(root, cx)
@@ -315,6 +326,7 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
     }
     let site_files = files.clone();
     let publish_files = files.clone();
+    let git_site_files = files.clone();
     menu = menu
         .separator()
         .item(i18n::tr("files.export_site"), move |_, cx| {
@@ -323,6 +335,11 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
         .item(i18n::tr("github.publish_docs"), move |_, cx| {
             publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
         });
+    if let Some(action) = action_registry::registry().descriptor(SITE_PUBLISH_ID) {
+        menu = menu.item(action.title(), move |_, cx| {
+            git_site_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishSite));
+        });
+    }
     if let Some(target) = target
         && let Some(entry) = target.entry
     {

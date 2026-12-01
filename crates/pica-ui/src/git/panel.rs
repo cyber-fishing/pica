@@ -81,6 +81,7 @@ pub struct GitPanel {
     pub(crate) rows: Vec<FileRow>,
     pub(crate) selected: Option<FileRow>,
     pub(crate) diff: Option<DiffView>,
+    pub(crate) published_site: Option<pica_settings::SitePublishRecord>,
     pub(crate) notice: Option<Notice>,
     pub(crate) pending_push: Option<PushPlan>,
     /// A "keep local" / "take remote" waiting for the user's confirmation.
@@ -133,6 +134,7 @@ impl GitPanel {
             rows: Vec::new(),
             selected: None,
             diff: None,
+            published_site: None,
             notice: None,
             pending_push: None,
             pending_resolve: None,
@@ -259,12 +261,19 @@ impl GitPanel {
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { read_repository(&config, &root, selection.as_ref(), &cancel) })
+                .spawn(async move {
+                    let publication = crate::shell::site_publish::last_publication(&root);
+                    (
+                        read_repository(&config, &root, selection.as_ref(), &cancel),
+                        publication,
+                    )
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.reading = None;
                 if this.generation == generation {
-                    this.apply(outcome, cx);
+                    this.published_site = outcome.1;
+                    this.apply(outcome.0, cx);
                 }
                 if std::mem::take(&mut this.refresh_queued) {
                     this.refresh(cx);
