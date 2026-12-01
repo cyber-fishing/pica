@@ -344,33 +344,35 @@ impl Render for Comparison {
                         &disk,
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("prev")
-                            .label("‹")
-                            .accessibility_label(i18n::tr("review.previous"))
-                            .disabled(self.page == 0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.page = this.page.saturating_sub(1);
-                                cx.notify();
-                            })),
-                    )
-                    .child(format!("{} / {n}", self.page + 1))
-                    .child(
-                        Button::new("next")
-                            .label("›")
-                            .accessibility_label(i18n::tr("review.next"))
-                            .disabled(self.page + 1 >= n)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.page = (this.page + 1).min(n - 1);
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .when(n > 1, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("prev")
+                                .label("‹")
+                                .accessibility_label(i18n::tr("review.previous"))
+                                .disabled(self.page == 0)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = this.page.saturating_sub(1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(format!("{} / {n}", self.page + 1))
+                        .child(
+                            Button::new("next")
+                                .label("›")
+                                .accessibility_label(i18n::tr("review.next"))
+                                .disabled(self.page + 1 >= n)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.page = (this.page + 1).min(n - 1);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
