@@ -133,6 +133,24 @@ fn links_to_hidden_pages_become_text_and_are_reported_not_broken() {
 }
 
 #[test]
+fn a_hidden_root_index_falls_back_to_the_generated_home() {
+    let notes = workspace(&[
+        ("index.md", b"---\npublish: false\n---\n\n# Private home\n"),
+        ("public.md", b"# Public note\n"),
+    ]);
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let job = hidden_job(&notes, &site);
+    let plan = job.plan().unwrap();
+    assert_eq!(plan.hidden, ["index.md"]);
+    assert!(plan.generated.iter().any(|path| path == "index.html"));
+    run(&job).unwrap();
+    let home = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(home.contains("Public note"));
+    assert!(!home.contains("Private home"));
+}
+
+#[test]
 fn plan_and_preview_name_the_hidden_pages() {
     let notes = notes();
     let out = tempfile::tempdir().unwrap();

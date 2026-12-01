@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::base::BaseUrl;
 use super::layout::{self, Here};
 use super::links::LinkRewriter;
-use super::paths::{PageMap, parent_dir, root_prefix};
+use super::paths::{HOME_OUTPUT, PageMap, parent_dir, root_prefix};
 use super::summary::{SITE_SUMMARY, SUMMARY_PAPERS, SiteSummary};
 use super::tree::{Folder, PageInfo, SiteTree};
 use super::{
@@ -214,7 +214,11 @@ impl Build<'_> {
     /// marker files.
     fn write_generated(&self, tree: &SiteTree) -> Result<(), ExportError> {
         let site_title = &self.job.title;
-        for folder in tree.folders() {
+        for folder in tree
+            .folders()
+            .into_iter()
+            .skip(usize::from(self.map.has_home_note()))
+        {
             self.write_folder(tree, folder)?;
         }
         let base_path = self.base.map_or("/", BaseUrl::path);
@@ -231,7 +235,12 @@ impl Build<'_> {
                 .skip(1)
                 .map(|folder| folder.index())
                 .collect();
-            outputs.extend(tree.pages.iter().map(|page| page.output.clone()));
+            outputs.extend(
+                tree.pages
+                    .iter()
+                    .filter(|page| page.output != HOME_OUTPUT)
+                    .map(|page| page.output.clone()),
+            );
             let outputs: Vec<&str> = outputs.iter().map(String::as_str).collect();
             self.write("sitemap.xml", &generated::sitemap(base, &outputs))?;
         }
