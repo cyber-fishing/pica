@@ -16,8 +16,8 @@ use super::{EditorView, LayoutSignature, estimator_of};
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, BlockOffset, BuildContext, DiagnosticUnderline, Focus,
     LayoutKey, LazyHeights, LazySource, Mode, PlacedBlock, PreparedFrame, Rect, Request,
-    ScrollbarGeometry, Viewing, caret_rect, clamp_anchor, compute, layout_block, layout_cached,
-    scroll_by,
+    ScrollbarGeometry, Viewing, block_gap, caret_rect, clamp_anchor, compute, layout_block,
+    layout_cached, scroll_by,
 };
 use crate::editor::DirtyFlags;
 use crate::highlight::code_body_range;
@@ -746,11 +746,12 @@ fn layout_visible(
 ) -> Option<(BufferOffset, Arc<BlockLayout>, f32)> {
     let node = source.syntax.top_level_block(index)?;
     let range = node.range();
+    let gap = block_gap(source.build.theme, source.build.mode, source.syntax, index);
     let key = LayoutKey {
         green: Arc::clone(node.green()),
         width_bits: source.width_bits,
         theme_epoch: source.theme_epoch,
-        fold_state: fold_state(source.map, &range, last),
+        fold_state: fold_state(source.map, &range, last, gap.cache_key()),
         reference_epoch: source.syntax.reference_epoch(),
         document_path: Arc::clone(&source.document_path),
     };
@@ -767,6 +768,7 @@ fn layout_visible(
                     &presentation,
                     last,
                     code_body.clone(),
+                    gap,
                 )
             })
             .unwrap_or_else(|| empty_layout(&range))
@@ -782,6 +784,7 @@ fn layout_visible(
                 index,
                 origin: range.start,
                 at_document_end: last,
+                gap,
                 reveal,
             },
             key,
@@ -808,10 +811,11 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
 
 /// A digest of everything about a block's folds that shapes its layout,
 /// independent of where the block sits.
-fn fold_state(map: &DisplayMap, range: &Range<BufferOffset>, last: bool) -> u64 {
+fn fold_state(map: &DisplayMap, range: &Range<BufferOffset>, last: bool, gap: (u8, u32)) -> u64 {
     let mut hasher = DefaultHasher::new();
     map.policy().hash(&mut hasher);
     last.hash(&mut hasher);
+    gap.hash(&mut hasher);
     for fold in map.folds_in(range) {
         fold.range.start.bytes_since(range.start).hash(&mut hasher);
         fold.range.end.bytes_since(range.start).hash(&mut hasher);

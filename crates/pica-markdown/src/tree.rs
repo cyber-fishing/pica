@@ -584,6 +584,12 @@ impl SyntaxTree {
         self.index_at(offset.get())
     }
 
+    /// The syntax kind at `index`, without constructing a red node.
+    #[must_use]
+    pub fn top_level_kind(&self, index: usize) -> Option<SyntaxKind> {
+        self.child(index).map(|node| node.kind())
+    }
+
     /// Returns the red node of the top-level block at `index`.
     #[must_use]
     pub fn top_level_block(&self, index: usize) -> Option<RedNode> {

@@ -263,3 +263,30 @@ xvfb-run -a python3 scripts/desktop_memory_baseline.py \
 xvfb-run -a -s '-screen 0 1280x900x24' python3 scripts/desktop_memory_baseline.py \
   --trim-after-close target/release/pica-desktop target/release/examples/memory_baseline rich_10_mib.md
 ```
+
+## 10. 改版前的真实桌面写作基线（#243、#295）
+
+2026-12-01 使用 `main` 的 `03b3274` 树构建 release 桌面版。机器为 Intel Xeon Platinum 8350C，Linux x86_64 6.8.0-124-generic。显示环境为 1280×900 的 Xvfb 和 Vulkan 软件渲染，应用采用默认字体、字号和 1× 逻辑缩放。主机的 Latin 和中文回退分别是 DejaVu Sans 与 Noto Sans CJK SC。Xvfb 未报告有效刷新率，本次输入由 XTest 发送。
+
+各轮使用独立进程、工作区、配置和数据目录。依次打开工作区、270,000 字节混排文档、10 MiB 富 Markdown 和 4096×4096 PNG。打开 Markdown 后发送五次 Page Down，再插入一个字符。记录标题出现未保存标志后的 RSS，撤销后核对标志消失，再关标签。自动保存设为关闭。每个区间汇总三轮，单位为 MiB。
+
+| 采样点 | RSS | 匿名 PSS |
+| --- | ---: | ---: |
+| 空闲窗口 | 179.0–179.5 | 59.8–59.9 |
+| 工作区打开 | 182.1–182.6 | 61.2 |
+| 打开 270,000 字节混排文档 | 234.8–235.7 | 107.4 |
+| 混排文档插入字符后 | 234.8–235.7 | 107.4 |
+| 打开 10 MiB 富 Markdown | 603.7–604.8 | 476.2–476.6 |
+| 富 Markdown 翻页后 | 646.4–682.5 | 519.0–554.1 |
+| 富 Markdown 插入字符后 | 726.6–727.6 | 598.9–599.2 |
+| 富 Markdown 撤销编辑、关标签后 | 699.7–700.7 | 571.9–572.3 |
+
+到关闭大笔记为止，进程峰值 RSS 为 760.3–761.0 MiB。之后在同一个进程打开 PNG 时 RSS 为 712.6–714.4 MiB，这个值包含之前操作留下的驻留内存。独立图片对照见 §8。
+
+从提交打开请求到 X11 窗口标题出现文件名，混排文档用时 119.5–121.4 ms，富 Markdown 为 1821.7–1973.6 ms。该值包含 IPC 和最多一个轮询间隔，绘帧 P50/P95、首次可编辑时间、真人任务走查及 macOS physical footprint 继续由 #295 和 #243 跟踪。
+
+```sh
+xvfb-run -a -s '-screen 0 1280x900x24' python3 scripts/desktop_memory_baseline.py \
+  --exercise target/release/pica-desktop target/release/examples/memory_baseline \
+  dense_cjk_emoji.md rich_10_mib.md picture.png
+```
