@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use gpui::{Context, EventEmitter};
+use gpui::{Context, EventEmitter, Task};
 use pica_buffer::{Revision, SelectionSet};
 use pica_editor::{DocumentSession, PaneId, PaneState};
 use pica_markdown::{CodeActionKind, Diagnostic, DiagnosticSet};
@@ -45,7 +45,7 @@ pub struct WorkspaceModel {
     server: McpServer,
     local_diagnostics: HashMap<DocumentId, (Revision, DiagnosticSet)>,
     analysis: HashMap<DocumentId, AsyncDiagnostics>,
-    analysis_pending: HashMap<DocumentId, pica_buffer::Revision>,
+    analysis_pending: HashMap<DocumentId, (Revision, Task<()>)>,
     latest_agent_activity: Option<AgentChange>,
     last_live_error: Option<String>,
 }
@@ -243,6 +243,15 @@ impl WorkspaceModel {
         self.server.workspace().document(id)
     }
 
+    /// Releases the last tab's document, its diagnostic results and any
+    /// pending delivery of background analysis.
+    pub fn close_document(&mut self, id: DocumentId) {
+        self.analysis_pending.remove(&id);
+        self.analysis.remove(&id);
+        self.local_diagnostics.remove(&id);
+        self.server.workspace_mut().close_document(id);
+    }
+
     /// The complete diagnostics of an open document. Embedded-language parsing
     /// and local resource checks run on the background executor; only a result
     /// for the still-current revision is merged. Until then, the previous
@@ -280,11 +289,13 @@ impl WorkspaceModel {
     }
 
     fn ensure_analysis(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.server.workspace().analysis_snapshot(id) else {
+        let Some(revision) = self.document(id).map(DocumentSession::revision) else {
             return;
         };
-        let revision = snapshot.revision();
-        if self.analysis_pending.get(&id) == Some(&revision)
+        if self
+            .analysis_pending
+            .get(&id)
+            .is_some_and(|(pending, _)| *pending == revision)
             || self
                 .analysis
                 .get(&id)
@@ -292,15 +303,25 @@ impl WorkspaceModel {
         {
             return;
         }
-        self.analysis_pending.insert(id, revision);
-        cx.spawn(async move |this, cx| {
+        let Some(snapshot) = self.server.workspace().analysis_snapshot(id) else {
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
                 .spawn(async move { snapshot.check() })
                 .await;
             this.update(cx, |model, cx| {
-                if model.analysis_pending.get(&id) == Some(&revision) {
-                    model.analysis_pending.remove(&id);
+                let Some((pending, _)) = model.analysis_pending.get(&id) else {
+                    return;
+                };
+                if *pending != revision {
+                    return;
+                }
+                if let Some((_, task)) = model.analysis_pending.remove(&id) {
+                    // This delivery is finishing now. Dropping it should not
+                    // cancel a task that successfully reached its receiver.
+                    task.detach();
                 }
                 if model
                     .document(id)
@@ -319,8 +340,8 @@ impl WorkspaceModel {
                 }
             })
             .ok();
-        })
-        .detach();
+        });
+        self.analysis_pending.insert(id, (revision, task));
     }
 
     /// The shared MCP server and the Live workspace's proposal store.
@@ -676,5 +697,46 @@ impl WorkspaceModel {
         edit: impl FnOnce(&mut DocumentSession) -> R,
     ) -> Option<R> {
         Some(edit(self.server.workspace_mut().document_mut(id)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+    use pica_workspace::WorkspaceConfig;
+
+    use super::*;
+
+    #[gpui::test]
+    fn closing_documents_releases_cached_and_pending_diagnostics(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("workspace");
+        for name in ["ready.md", "pending.md"] {
+            std::fs::write(temp.path().join(name), "[image](missing.png)\n").expect("document");
+        }
+        let mut workspace =
+            WorkspaceSession::open(temp.path(), WorkspaceConfig::default()).expect("workspace");
+        let [ready, pending] = ["ready.md", "pending.md"].map(|name| {
+            let path = workspace.resolve(name).expect("path");
+            workspace.open_document(&path).expect("document")
+        });
+        let model = cx.new(|_| {
+            WorkspaceModel::with_server(McpServer::new(workspace, ServerConfig::default()))
+        });
+        model.update(cx, |model, cx| {
+            assert!(model.diagnostics(ready, cx).is_some());
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            assert!(model.analysis.contains_key(&ready));
+            assert!(model.diagnostics(pending, cx).is_some());
+            assert!(model.analysis_pending.contains_key(&pending));
+            model.close_document(ready);
+            model.close_document(pending);
+            assert!(model.analysis.is_empty());
+            assert!(model.local_diagnostics.is_empty());
+            assert!(model.analysis_pending.is_empty());
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |model, _| assert!(model.analysis.is_empty()));
     }
 }
