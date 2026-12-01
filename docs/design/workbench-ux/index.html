@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pica 工作台设计</title><style>:root {
+  color-scheme: light;
+  --paper: #fbfaf7; --ink: #232923; --mute: #576158; --line: #d6d9d1;
+  --rail: #f0f2ec; --sheet: #fffefa; --stage: #e9ede6; --nav: #f0eee8;
+  --pick: #e1e5db; --blue: #275b95; --bluebg: #e6edf5;
+  --amber: #78400b; --amberbg: #f8ebd4; --green: #245538; --greenbg: #e6efe4;
+  --red: #873d32; --redbg: #f6e8e3;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --paper: #20221f; --ink: #eeeee7; --mute: #bac0b5; --line: #495047;
+  --rail: #272c26; --sheet: #272925; --stage: #333a32; --nav: #2d302a;
+  --pick: #41493e; --blue: #a8cafa; --bluebg: #2b3b4c;
+  --amber: #f2c88e; --amberbg: #45392c; --green: #b4d5b6; --greenbg: #2c3a31;
+  --red: #f0b6a9; --redbg: #44322f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.65 Inter, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+button,select { font: inherit; }
+button { cursor: pointer; color: inherit; }
+a { color: var(--blue); text-underline-offset: 3px; }
+a:focus-visible,button:focus-visible,select:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+h1,h2,h3,h4,h5,p,figure { margin: 0; }
+h1 { font-size: clamp(23px,2.6vw,38px); line-height: 1.35; letter-spacing: -.04em; }
+h2 { font-size: clamp(24px,2.7vw,39px); line-height: 1.35; letter-spacing: -.04em; }
+h3 { font-size: 17px; }
+.top { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:16px clamp(18px,4vw,60px); border-bottom:1px solid var(--line); }
+.brand { font-weight:650; color:var(--ink); font-size:16px; letter-spacing:.04em; }
+.toplinks,.statebar,.navcontrols,.row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.toplinks { gap:18px; font-size:14px; }
+.plain { background:transparent; border:1px solid var(--line); border-radius:6px; padding:4px 10px; }
+.layout { max-width:1460px; margin:auto; display:grid; grid-template-columns:218px minmax(0,1fr); min-height:90vh; }
+nav { padding:25px 14px 40px; border-right:1px solid var(--line); }
+nav .sticky { position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }
+nav h1 { font-size:18px; margin:0 9px 15px; letter-spacing:0; }
+nav a { display:flex; align-items:center; gap:10px; min-height:34px; padding:4px 10px; color:var(--ink); text-decoration:none; border-radius:6px; font-size:14px; }
+nav a:hover { background:var(--rail); }
+nav a[aria-current=page] { background:var(--pick); font-weight:650; }
+nav small { color:var(--mute); font-size:11px; font-variant-numeric:tabular-nums; }
+main { min-width:0; width:100%; max-width:1050px; padding:32px clamp(17px,4vw,60px) 60px; }
+main p,figcaption,li { overflow-wrap:anywhere; }
+.kicker { display:flex; flex-wrap:wrap; gap:10px; font-size:13px; color:var(--mute); margin-bottom:8px; }
+.issue { padding-bottom:20px; }
+.lede { margin-top:12px; max-width:60em; color:var(--mute); }
+.design { margin:18px 0 22px; }
+.design h3,.checks h3 { margin-bottom:5px; }
+figure { margin:0 0 12px; }
+.statebar { margin-bottom:9px; gap:5px; }
+.statebar button { background:transparent; border:1px solid var(--line); border-radius:18px; font-size:13px; padding:5px 13px; min-height:32px; }
+.statebar button[aria-pressed=true] { color:var(--paper); background:var(--ink); border-color:var(--ink); }
+.capture { background:var(--stage); padding:clamp(14px,3vw,32px); border-radius:10px; }
+.caphead { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; margin-bottom:13px; font-size:13px; font-weight:600; color:var(--mute); }
+.window { background:var(--sheet); color:var(--ink); border:1px solid var(--line); border-radius:9px; overflow:hidden; box-shadow:0 7px 18px #1522150c; }
+.winhead,.winfoot { min-height:39px; display:flex; align-items:center; padding:8px 15px; font-size:13px; }
+.winhead { border-bottom:1px solid var(--line); background:var(--sheet); }
+.winfoot { border-top:1px solid var(--line); background:var(--nav); }
+.winhead>.row,.winfoot>.row { width:100%; }
+.winmain { display:flex; align-items:stretch; min-height:155px; }
+.paper,.prose,.source { min-width:0; flex:1; padding:clamp(16px,2.7vw,30px); }
+.paper h4,.prose h4 { font-size:22px; line-height:1.38; margin-bottom:10px; }
+.paper p,.prose p { font-size:15px; line-height:1.7; }
+.prose h5 { margin-top:20px; font-size:18px; }
+.source { font-family:"IBM Plex Mono","Noto Sans Mono CJK SC",monospace; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.side { background:var(--nav); flex:0 1 32%; min-width:145px; max-width:260px; padding:14px 8px; }
+.sidehead { font-size:13px; font-weight:650; margin:0 8px 8px; }
+.file { min-height:28px; font-size:14px; border-radius:5px; padding:3px 8px; margin:1px 0; overflow-wrap:anywhere; }
+.chosen,.current { background:var(--pick); }
+.outline,.focus { outline:2px solid var(--blue); outline-offset:-2px; }
+.drop { outline:1.5px dashed var(--blue); background:var(--bluebg); color:var(--blue); }
+.action,.primary,.disabled,.current,.key,.lift,.field,.ime { display:inline-block; padding:3px 9px; border-radius:5px; font-size:13px; }
+.action,.disabled,.field { border:1px solid var(--line); }
+.primary { background:var(--ink); color:var(--sheet); border-color:var(--ink); }
+.disabled,.quiet,.right,.subnote { color:var(--mute); }
+.right { margin-left:auto; }
+.subnote { font-size:13px; margin:6px 0 8px; }
+.row { font-size:13px; min-width:0; }
+.paper>.row { margin:6px 0; }
+.current,.label { font-weight:650; }
+.attention { color:var(--amber); background:var(--amberbg); border-radius:4px; padding:2px 6px; font-weight:650; }
+.key { border:1px solid var(--line); padding:0 5px; font:12px/1.7 monospace; }
+.lift,.ime { background:var(--sheet); border:1px solid var(--line); box-shadow:0 4px 12px #15221522; }
+.lift { transform:rotate(-2deg); padding:8px 12px; }
+.field { min-width:130px; background:var(--paper); }
+.twocol { display:grid; grid-template-columns:1fr 1fr; gap:1px; width:100%; min-width:0; background:var(--line); }
+.pane,.portion { background:var(--sheet); min-width:0; }
+.pane>.row { min-height:34px; background:var(--nav); padding:5px 8px; }
+.activepane>.row { background:var(--pick); }
+.portion { padding:12px; }
+.portion p { margin-top:6px; }
+.diff { display:flex; align-items:baseline; gap:10px; padding:7px 12px; margin:3px 0; font-size:15px; border-radius:3px; }
+.diff b { font-size:12px; }
+.del { color:var(--red);background:var(--redbg); }
+.add { color:var(--green);background:var(--greenbg); }
+mark { background:var(--amberbg); color:var(--amber); }
+.flow { display:flex; align-items:center; flex-wrap:wrap; gap:7px; font-size:14px; margin-bottom:10px; }
+.flow span { border:1px solid var(--line); border-radius:4px; padding:4px 7px; }
+.flow i { color:var(--mute); }
+figcaption { font-size:14px; color:var(--mute); margin:8px 0 16px; }
+.checks { border-top:1px solid var(--line); padding-top:16px; margin-top:18px; }
+.checks ul { padding-left:20px; margin:6px 0 16px; }
+.checks li { padding:3px 0; }
+.footnote { font-size:13px; color:var(--mute); margin:6px 0; }
+.navcontrols { padding-top:15px; border-top:1px solid var(--line); justify-content:space-between; font-size:14px; }
+.mobilepick { display:none; }
+[hidden] { display:none!important; }
+@media(max-width:760px) {
+  .layout { display:block; } nav { display:none; } .mobilepick { display:block; padding:10px 16px; border-bottom:1px solid var(--line); }
+  .mobilepick select { width:100%; background:var(--paper); color:var(--ink); border:1px solid var(--line); padding:6px; border-radius:5px; }
+  main { padding-top:18px; } .top { padding:12px 16px; } .toplinks { gap:8px; } .side { min-width:110px; padding:10px 4px; }
+}
+@media(max-width:520px) {
+  .capture { padding:10px; } .paper,.prose,.source { padding:12px; } .sidehead,.file { font-size:12px; } .side { min-width:88px; }
+  .winhead,.winfoot { padding:6px 8px; } .paper h4,.prose h4 {font-size:18px;} .twocol .portion { padding:6px; }
+}
+@media print {
+  nav,.top,.mobilepick,.statebar,.navcontrols,.themebutton { display:none!important; }
+  .layout,main,.issue[hidden] { display:block!important; width:100%; max-width:none; margin:0; padding:0; }
+  .issue { break-before:page; padding:1cm; } .issue:first-of-type { break-before:auto; } .capture { break-inside:avoid; }
+}
+.issue h2:focus { outline: none; }
+.issue h2:focus-visible { text-decoration: underline; text-decoration-color: var(--line); text-decoration-thickness: 1px; text-underline-offset: .16em; }
+</style></head>
+<body><header class="top"><span class="brand">Pica　/　工作台设计</span><div class="toplinks"><a href="https://github.com/shihuaidexianyu/pica/issues/283">改版总览 ↗</a><button type="button" class="plain themebutton">深色预览</button></div></header>
+<div class="mobilepick"><label>选择设计项<select><option value="#ux-01">01　窗口与控件</option><option value="#ux-02">02　进入工作区</option><option value="#ux-03">03　文件导航</option><option value="#ux-04">04　正文排版</option><option value="#ux-05">05　标签与分屏</option><option value="#ux-06">06　查找与定位</option><option value="#ux-07">07　审阅改动</option><option value="#ux-08">08　写作状态</option><option value="#ux-09">09　冲突与恢复</option><option value="#ux-10">10　键盘与动作</option><option value="#ux-11">11　偏好与预览</option><option value="#ux-12">12　体验验收</option></select></label></div>
+<div class="layout"><nav aria-label="设计项目录"><div class="sticky"><h1>设计项目录</h1><a href="#ux-01" data-jump><small>01</small>窗口与控件</a><a href="#ux-02" data-jump><small>02</small>进入工作区</a><a href="#ux-03" data-jump><small>03</small>文件导航</a><a href="#ux-04" data-jump><small>04</small>正文排版</a><a href="#ux-05" data-jump><small>05</small>标签与分屏</a><a href="#ux-06" data-jump><small>06</small>查找与定位</a><a href="#ux-07" data-jump><small>07</small>审阅改动</a><a href="#ux-08" data-jump><small>08</small>写作状态</a><a href="#ux-09" data-jump><small>09</small>冲突与恢复</a><a href="#ux-10" data-jump><small>10</small>键盘与动作</a><a href="#ux-11" data-jump><small>11</small>偏好与预览</a><a href="#ux-12" data-jump><small>12</small>体验验收</a></div></nav><main>
+<section id="ux-01" class="issue" aria-labelledby="title-01">
+  <p class="kicker"><span>共同基础</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/284">Issue #284</a><span>／</span>第一批</p>
+  <h2 id="title-01" tabindex="-1">统一窗口表面和控件状态，分清选中、焦点与告警</h2>
+  <p class="lede">文件选中、当前标签和键盘焦点容易同时成为画面上最亮的东西。写作者需要先看清正在编辑的内容，也要随时知道下一下按键会落在哪里。</p>
+  <div class="design"><h3>设计取舍</h3><p>沿用暖纸色和深色主题。正文占连续平面，侧栏靠色差，菜单才有浮起的边缘。当前文件用中性底色；键盘焦点有独立轮廓；错误有图标与文字。将这些规则收进 ShellTheme、组件门面和现有组件陈列页。</p></div>
+  <figure aria-label="窗口与控件界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-01-0" aria-pressed="true">选中与焦点</button><button type="button" data-view="1" aria-controls="scene-01-1" aria-pressed="false">告警与普通状态</button></div>
+    <div class="scene" id="scene-01-0"><div class="capture"><div class="caphead"><span>Pica　/　窗口与控件</span><span>选中与焦点</span></div><div class="window"><div class="winhead"><strong class="label">田野记录</strong></div><div class="winmain"><div class="side"><div class="sidehead">文件</div><div class="file chosen">▤  春季访谈.md</div><div class="file outline">▤  田野手册.md</div><div class="file ">▤  走访提纲.md</div></div><div class="paper"><h4>春季访谈</h4><p>沿着河岸向东走，可以看到社区的第一块试验田。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">Live</span><span class="right">键盘焦点 · 田野手册.md</span></div></div></div></div><figcaption>文件已被选中，键盘焦点可以在另一个文件上。</figcaption></div><div class="scene" id="scene-01-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　窗口与控件</span><span>告警与普通状态</span></div><div class="window"><div class="winhead"><strong class="label">田野记录</strong></div><div class="winmain"><div class="side"><div class="sidehead">文件</div><div class="file chosen">▤  春季访谈.md</div><div class="file ">▤  田野手册.md</div></div><div class="paper"><h4>春季访谈</h4><p>沿着河岸向东走，可以看到社区的第一块试验田。</p></div></div><div class="winfoot"><div class="row"><span class="attention">!  春季访谈.md 保存失败</span><span class="action">查看原因</span></div></div></div></div><figcaption>正文和导航仍可阅读。错误有文字和动作，灰阶也能认出。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>同一试样并排展示普通、悬停、选中、键盘焦点、禁用和危险状态；已选中的项也能再显示焦点。</li><li>浅色和深色均通过现有文字对比度门禁。用灰阶截图仍能辨认选中项、焦点与错误。</li><li>普通工具按钮热区至少 32×32 逻辑像素，紧凑行内动作至少 24×24；把图标画小不缩小热区，相邻按钮可分别命中。</li><li>在文件树、快速打开、确认对话框各替换一个真实调用点。检验 1×、2× 下的边缘、裁切和文本基线。</li></ul></div>
+  <p class="footnote">依赖　可独立开始。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/36">#36</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/126">#126</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/136">#136</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/theme/shell.rs">theme/shell.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/components/theme.rs">components/theme.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/components/primitives.rs">components/primitives.rs</a></p>
+  <div class="navcontrols"><span></span><a href="#ux-02">进入工作区 ›</a></div>
+</section>
+<section id="ux-02" class="issue" aria-labelledby="title-02">
+  <p class="kicker"><span>找回与组织</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/285">Issue #285</a><span>／</span>第二批</p>
+  <h2 id="title-02" tabindex="-1">让首次打开、最近工作区和空文件夹都有可继续的下一步</h2>
+  <p class="lede">首次启动的人想打开笔记，回访者想续写上次的文档。尚未选工作区、工作区为空、仅关闭了最后一个标签，是三种不同的停顿。</p>
+  <div class="design"><h3>设计取舍</h3><p>无工作区时以“打开文件夹”为主操作，下面列真实最近位置和路径。空工作区直接指向“新建笔记”；已有文件但无活动标签则提供“打开工作区文件”。最近位置失效时可重新定位或从最近列表移除。</p></div>
+  <figure aria-label="进入工作区界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-02-0" aria-pressed="true">再次进入</button><button type="button" data-view="1" aria-controls="scene-02-1" aria-pressed="false">工作区为空</button></div>
+    <div class="scene" id="scene-02-0"><div class="capture"><div class="caphead"><span>Pica　/　进入工作区</span><span>再次进入</span></div><div class="window"><div class="winhead"><strong class="label">Pica</strong></div><div class="winmain"><div class="paper"><h4>打开工作区</h4><div class="row"><span class="action primary">打开文件夹…</span></div><div class="subnote">最近使用</div><div class="file chosen">田野记录　 ~/Documents/田野记录</div><div class="file ">田野记录　 ~/Archive/田野记录</div></div></div></div></div><figcaption>路径用于区分两份同名工作区。</figcaption></div><div class="scene" id="scene-02-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　进入工作区</span><span>工作区为空</span></div><div class="window"><div class="winhead"><strong class="label">田野记录</strong></div><div class="winmain"><div class="side"><div class="sidehead">文件</div><div class="file ">这里还没有笔记</div></div><div class="paper"><h4>写下第一篇笔记</h4><p>笔记将保存在「田野记录」文件夹。</p><div class="row"><span class="action primary">新建笔记</span></div></div></div></div></div><figcaption>打开成功后，人在当前文件夹里就能开始第一篇笔记。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>无历史、已有历史、已打开空工作区、已有文件但无活动标签四种入口各显示一个明确主动作。</li><li>能通过键盘选最近项；同名文件夹用父路径区分。重新定位取消后回到原列表项。</li><li>从最近列表移除只更改历史记录。无法访问、权限不足与空文件夹的文案、动作互相区分。</li><li>正常会话恢复继续打开原标签和位置；起始页只在需要选择下一步时出现。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/131">#131</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/render.rs">shell/render.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/app_state.rs">shell/app_state.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/session_restore.rs">shell/session_restore.rs</a></p>
+  <div class="navcontrols"><a href="#ux-01">‹ 窗口与控件</a><a href="#ux-03">文件导航 ›</a></div>
+</section>
+<section id="ux-03" class="issue" aria-labelledby="title-03">
+  <p class="kicker"><span>找回与组织</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/286">Issue #286</a><span>／</span>第一批</p>
+  <h2 id="title-03" tabindex="-1">调整文件树选中行、常用动作和拖放落点</h2>
+  <p class="lede">指针经过文件、键盘停在文件、当前正在编辑文件和拖拽正要放入文件夹，用户需要能区分这四个对象。工具挤占文件名时，长中文路径更难辨认。</p>
+  <div class="design"><h3>设计取舍</h3><p>试排 28px 行高、列表左右内收 8px，由列表容器收进选中底色。顶部显示工作区名、新建和更多，原有刷新等次要操作进入菜单。拖拽继续沿用现有悬停展开，增加明确的接收文件夹名称和无效目标反馈。</p></div>
+  <figure aria-label="文件导航界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-03-0" aria-pressed="true">拖入文件夹</button><button type="button" data-view="1" aria-controls="scene-03-1" aria-pressed="false">键盘移动</button></div>
+    <div class="scene" id="scene-03-0"><div class="capture"><div class="caphead"><span>Pica　/　文件导航</span><span>拖入文件夹</span></div><div class="window"><div class="winhead"><div class="row"><strong class="label">田野记录</strong><span class="right">＋　 ···</span></div></div><div class="winmain"><div class="side"><div class="sidehead">文件</div><div class="file ">▾  访谈</div><div class="file chosen">　春季访谈.md</div><div class="file drop">▸  归档　← 移到这里</div></div><div class="paper"><h4>移动 1 个文件</h4><div class="row"><span class="lift">▤　春季访谈.md</span></div><div class="subnote">目标　田野记录 / 归档</div></div></div></div></div><figcaption>接收方写出目标名称。拖动物与鼠标同步，目标区域单独高亮。</figcaption></div><div class="scene" id="scene-03-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　文件导航</span><span>键盘移动</span></div><div class="window"><div class="winhead"><strong class="label">移动「春季访谈.md」</strong></div><div class="winmain"><div class="paper"><h4>选择目标文件夹</h4><div class="file ">▸  访谈</div><div class="file outline">▸  归档</div><div class="row"><span class="action primary">移到「归档」</span><span class="action">取消</span></div></div></div></div></div><figcaption>同一个目标也能通过菜单选取，使用手势或键盘得到一致结果。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>长文件名可获得完整路径；文件的打开手势与新窗口偏好沿用 #244。菜单关闭后焦点回原行。</li><li>选中、悬停、键盘导航和接收拖放分别可辨；光标移过一行时文件名不水平跳动。</li><li>测试折叠目录、同名文件夹、移入自身子树、Esc 取消；无效落点不发生移动。</li><li>移入子目录或同目录操作均可用键盘通过有标签的移动入口完成；移入后可从结果定位实际目标。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/244">#244</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/205">#205</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/files/row.rs">sidebar/files/row.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/files/dnd.rs">sidebar/files/dnd.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/files/moves.rs">sidebar/files/moves.rs</a></p>
+  <div class="navcontrols"><a href="#ux-02">‹ 进入工作区</a><a href="#ux-04">正文排版 ›</a></div>
+</section>
+<section id="ux-04" class="issue" aria-labelledby="title-04">
+  <p class="kicker"><span>连续写作</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/287">Issue #287</a><span>／</span>第一批</p>
+  <h2 id="title-04" tabindex="-1">调整 Live 标题的行高和段距，让中英文长文易于扫读</h2>
+  <p class="lede">标题跨行后，标题内部的两行可能比它与下一段还疏。混排的中文、英文和行内代码在窄窗格更容易让章节关系模糊。</p>
+  <div class="design"><h3>设计取舍</h3><p>保留现有居中栏宽与用户正文字号。给 Live 标题定义独立行高和段前段后距；先以 H2 约 1.35–1.4 倍行高、段前 20–24px、段后 8px 试排。相邻标题与 Markdown 显式空行合并考虑；源码视图按其编辑行模型呈现。</p></div>
+  <figure aria-label="正文排版界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-04-0" aria-pressed="true">换行标题</button><button type="button" data-view="1" aria-controls="scene-04-1" aria-pressed="false">源码行</button></div>
+    <div class="scene" id="scene-04-0"><div class="capture"><div class="caphead"><span>Pica　/　正文排版</span><span>换行标题</span></div><div class="window"><div class="winhead"><strong class="label">春季访谈.md</strong></div><div class="winmain"><article class="prose"><div class="subnote">Live</div><h4>社区走访方法<br>与 Field Notes 的整理</h4><p>沿着河岸向东走，可以看到社区的第一块试验田。</p><h5>访谈安排</h5><p>周五下午，从社区服务中心出发。</p></article></div></div></div><figcaption>两行标题靠近，下文归属于标题，新章节之前再留白。</figcaption></div><div class="scene" id="scene-04-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　正文排版</span><span>源码行</span></div><div class="window"><div class="winhead"><strong class="label">春季访谈.md</strong></div><div class="winmain"><div class="source"><div>1　## 社区走访方法与 Field Notes 的整理</div><div>2　</div><div>3　沿着河岸向东走，可以看到社区的第一块试验田。</div><div>4　</div><div>5　### 访谈安排</div></div></div><div class="winfoot"><div class="row"><span class="quiet">源码</span><span class="right">第 3 行，第 1 列</span></div></div></div></div><figcaption>同一内容在源码视图按编辑行排列，保留用户输入的空行。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>用同一文档验收双行中英文标题、连续 H1/H2、标题后列表、表格、代码、空行与文首标题；宽窗格及 520px 窗格下关系可读。</li><li>光标、选区、点击命中、IME 候选窗锚点与新排版对齐。字号或 Live/源码往返后仍能回到同一文字。</li><li>正常与惰性布局使用相同的段距口径；滚动到尚未测量的标题时不出现重复空白或锚点跳变。</li><li>字号与段距改动只改变显示；原始 Markdown、撤销记录和用户已有排版设置可按原语义读取。</li></ul></div>
+  <p class="footnote">依赖　可独立开始。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/12">#12</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/259">#259</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/theme/mod.rs">theme/mod.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/canvas/build.rs">canvas/build.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/canvas/lazy.rs">canvas/lazy.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/editor/prepare.rs">editor/prepare.rs</a></p>
+  <div class="navcontrols"><a href="#ux-03">‹ 文件导航</a><a href="#ux-05">标签与分屏 ›</a></div>
+</section>
+<section id="ux-05" class="issue" aria-labelledby="title-05">
+  <p class="kicker"><span>连续写作</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/288">Issue #288</a><span>／</span>第二批</p>
+  <h2 id="title-05" tabindex="-1">梳理单标签、多标签和分屏的定位与收合</h2>
+  <p class="lede">只写一篇文档时标签和分隔线偏重；一旦打开同名文件或左右对照，用户又需要清楚地知道当前窗格、文件和未保存状态。</p>
+  <div class="design"><h3>设计取舍</h3><p>单标签贴合纸面，多标签只强调当前项。同名标签按需补最短可分辨的父路径。窄窗格次要动作收进现有更多菜单，导出始终可发现。提供可命名的“回到单栏”动作，并说明另一个窗格中的文档将去哪里。</p></div>
+  <figure aria-label="标签与分屏界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-05-0" aria-pressed="true">对照两份同名文件</button><button type="button" data-view="1" aria-controls="scene-05-1" aria-pressed="false">回到单栏</button></div>
+    <div class="scene" id="scene-05-0"><div class="capture"><div class="caphead"><span>Pica　/　标签与分屏</span><span>对照两份同名文件</span></div><div class="window"><div class="winhead"><strong class="label">田野记录</strong></div><div class="winmain"><div class="twocol"><div class="pane activepane"><div class="row"><span class="current">访谈 / 记录.md ●</span></div><div class="paper"><h4>本次访谈</h4><p>周五下午，在河岸集合。</p></div></div><div class="pane"><div class="row"><span class="quiet">归档 / 记录.md</span></div><div class="paper"><h4>上次访谈</h4><p>上次走访在六月份。</p></div></div></div></div><div class="winfoot"><div class="row"><span class="quiet">左窗格 · 有未保存更改</span><span class="right">窗格菜单　···</span></div></div></div></div><figcaption>父路径消除歧义，活动窗格和未保存状态各有标记。</figcaption></div><div class="scene" id="scene-05-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　标签与分屏</span><span>回到单栏</span></div><div class="window"><div class="winhead"><div class="row"><span class="current">访谈 / 记录.md ●</span><span class="quiet">归档 / 记录.md</span><span class="right">···</span></div></div><div class="winmain"><div class="paper"><h4>本次访谈</h4><p>周五下午，在河岸集合。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">Live</span><span class="right">两个文档 · 单栏</span></div></div></div></div><figcaption>原有文档仍在标签列表，关闭窗格和丢弃更改的后果分别可见。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>单标签、六个标签、两个同名文件和两份脏文档均可定位。未保存标记、关闭热区和文本互不遮挡。</li><li>720px 整窗及 520px 内容窗格分别验收；当前标签能滚入可见区，溢出时可用键盘从列表切换。</li><li>关闭分屏时明确处理敏感状态；有未保存内容时遵守已有保护，仍可找到两个窗格的所有文档。</li><li>跨窗格拖动、键盘移动、切回原窗格后，选区与滚动位置属于对应视图。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/62">#62</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/110">#110</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/tab_bar.rs">shell/tab_bar.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/tab_menu.rs">shell/tab_menu.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/split.rs">shell/split.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/frame.rs">shell/frame.rs</a></p>
+  <div class="navcontrols"><a href="#ux-04">‹ 正文排版</a><a href="#ux-06">查找与定位 ›</a></div>
+</section>
+<section id="ux-06" class="issue" aria-labelledby="title-06">
+  <p class="kicker"><span>找回与组织</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/289">Issue #289</a><span>／</span>第二批</p>
+  <h2 id="title-06" tabindex="-1">让找文件、搜正文和执行命令可辨，并可返回命中位置</h2>
+  <p class="lede">用户能记住一段话，但未必记得文件名或哪个入口管什么。尝试搜索后，若回不到原查询、结果或写作位置，一次查找就会打断思路。</p>
+  <div class="design"><h3>设计取舍</h3><p>保留快速打开、全文搜索和命令面板各自的入口与快捷键。用标题和结果结构区分作用域；同名文件补父目录，全文结果显示命中上下文，命令列有效快捷键。无结果时提供带当前查询切换到合适范围的动作。</p></div>
+  <figure aria-label="查找与定位界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-06-0" aria-pressed="true">查看命中</button><button type="button" data-view="1" aria-controls="scene-06-1" aria-pressed="false">返回结果</button></div>
+    <div class="scene" id="scene-06-0"><div class="capture"><div class="caphead"><span>Pica　/　查找与定位</span><span>查看命中</span></div><div class="window"><div class="winhead"><strong class="label">工作区搜索</strong></div><div class="winmain"><div class="paper"><h4>搜索正文</h4><div class="row"><span class="field">河岸　▏</span></div><div class="file chosen">春季访谈.md　 /访谈</div><div class="file ">　…沿河岸走了三公里…</div><div class="file ">走访提纲.md　 /归档</div></div></div><div class="winfoot"><div class="row"><span class="key">↑ ↓</span><span class="quiet">选择</span><span class="key">Enter</span><span class="quiet">打开命中</span></div></div></div></div><figcaption>结果带上下文，选中后能预判将打开的段落。</figcaption></div><div class="scene" id="scene-06-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　查找与定位</span><span>返回结果</span></div><div class="window"><div class="winhead"><div class="row"><span class="current">‹　返回“河岸”的结果</span><span class="right">春季访谈.md</span></div></div><div class="winmain"><div class="paper"><h4>访谈安排</h4><p>我们沿<mark>河岸</mark>走了三公里，然后抵达社区。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">命中 1 / 2</span></div></div></div></div><figcaption>回到相同查询和结果位置，继续看下一条。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>输入同一关键词能分辨文件结果、段落命中和命令。空查询、仍在搜索、零结果和错误均有明确显示。</li><li>全文定位后能返回原查询、结果行和列表滚动位置；取消临时快速打开后回原编辑位置。</li><li>过期异步结果不得替换新查询或抢走选中行，键盘 Enter 只打开当前可见所选结果。</li><li>中文输入法候选确认不会提前执行命令；中英文文案、长路径和快捷键在窄窗格不遮挡。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>、<a href="#ux-10">#293 键盘与动作</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/131">#131</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/137">#137</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/138">#138</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/quick_open/mod.rs">quick_open/mod.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/command_palette/mod.rs">command_palette/mod.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/search.rs">sidebar/search.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/navigation.rs">shell/navigation.rs</a></p>
+  <div class="navcontrols"><a href="#ux-05">‹ 标签与分屏</a><a href="#ux-07">审阅改动 ›</a></div>
+</section>
+<section id="ux-07" class="issue" aria-labelledby="title-07">
+  <p class="kicker"><span>连续写作</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/290">Issue #290</a><span>／</span>第一批</p>
+  <h2 id="title-07" tabindex="-1">把 Agent 审阅做成读懂差异、决定、返回写作的一条路径</h2>
+  <p class="lede">写作者要判断具体文字的变化和影响范围。先阅读计划哈希、字节范围或客户端协议标签，会把注意力从修改本身带走。</p>
+  <div class="design"><h3>设计取舍</h3><p>主视图先展示文件、可确定的章节或位置、变更前后与作者；技术元数据可展开并复制。入口带待审数量。接受、拒绝或暂离后有清楚的结果和“返回写作”入口；从审阅中跳入正文时能原路返回当前差异页。</p></div>
+  <figure aria-label="审阅改动界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-07-0" aria-pressed="true">阅读差异</button><button type="button" data-view="1" aria-controls="scene-07-1" aria-pressed="false">提案已过期</button></div>
+    <div class="scene" id="scene-07-0"><div class="capture"><div class="caphead"><span>Pica　/　审阅改动</span><span>阅读差异</span></div><div class="window"><div class="winhead"><div class="row"><strong class="label">Agent 审阅</strong><span class="right">1 项待审</span></div></div><div class="winmain"><div class="paper"><h4>春季访谈.md</h4><div class="subnote">访谈安排　·　提案作者：编辑助手</div><div class="diff del"><b>删</b>下午进行走访。</div><div class="diff add"><b>增</b>周五下午进行走访。</div><div class="row"><span class="quiet">技术详情　▸</span></div></div></div><div class="winfoot"><div class="row"><span class="quiet">第 1 / 2 页</span><span class="action primary">下一页</span><span class="right">返回写作</span></div></div></div></div><figcaption>先看哪篇文档改了什么。分页和批准范围始终可见。</figcaption></div><div class="scene" id="scene-07-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　审阅改动</span><span>提案已过期</span></div><div class="window"><div class="winhead"><div class="row"><strong class="label">Agent 审阅</strong><span class="right">提案已过期</span></div></div><div class="winmain"><div class="paper"><h4>此提案的原文已更新</h4><p>你在审阅期间修改了这一段。需要基于最新版本重新提出修改。</p><div class="row"><span class="action">查看当前原文</span><span class="disabled">接受整个提案</span></div></div></div><div class="winfoot"><div class="row"><span class="quiet">原提案保留供查阅</span><span class="right">返回写作</span></div></div></div></div><figcaption>重新核对当前版本，原计划的接受按钮明确解释为何不可用。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>一条多文件、多页提案可从写作位置打开。把插入、删除、修改分别用文字与样式标识；技术详情可查原始范围及 plan hash。</li><li>沿用完整逐页审阅、准确计划、权限与过期校验。禁用接受时在按钮附近解释原因；分页过程中计划更新会重新校验。</li><li>接受和拒绝明确是整个提案的决定。空内容插入、跨页片段和文件操作分别说明影响，不伪造逐条批准。</li><li>完成或取消后回到原文档、窗格与可解析的光标位置；若文档已关闭或位置已失效，说明情况并提供打开文档。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>、<a href="#ux-10">#293 键盘与动作</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/241">#241</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/113">#113</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/79">#79</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/review.rs">sidebar/review.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/navigation.rs">shell/navigation.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/status.rs">shell/status.rs</a></p>
+  <div class="navcontrols"><a href="#ux-06">‹ 查找与定位</a><a href="#ux-08">写作状态 ›</a></div>
+</section>
+<section id="ux-08" class="issue" aria-labelledby="title-08">
+  <p class="kicker"><span>反馈与恢复</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/291">Issue #291</a><span>／</span>第一批</p>
+  <h2 id="title-08" tabindex="-1">安排写作状态、诊断和后台任务的出现时机</h2>
+  <p class="lede">日常写作时的零诊断、文件名、操作进度与真正要处理的异常占用同一条底栏。反过来，节制过度也会把失败和待审埋掉。</p>
+  <div class="design"><h3>设计取舍</h3><p>安静时只留当前模式与可发现的状态详情；源码模式显示行列。文件路径与复制入口进详情。按需显示有数量的诊断、任务和待审；多个状态并存时优先呈现需决定或修复的事项，所有项仍可在详情中找到。</p></div>
+  <figure aria-label="写作状态界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-08-0" aria-pressed="true">多个事件同时出现</button><button type="button" data-view="1" aria-controls="scene-08-1" aria-pressed="false">正常写作</button></div>
+    <div class="scene" id="scene-08-0"><div class="capture"><div class="caphead"><span>Pica　/　写作状态</span><span>多个事件同时出现</span></div><div class="window"><div class="winhead"><strong class="label">春季访谈.md</strong></div><div class="winmain"><div class="paper"><h4>访谈安排</h4><p>沿着河岸向东走，可以看到社区的第一块试验田。</p></div></div><div class="winfoot"><div class="row"><span class="attention">!　保存失败</span><span class="action">处理</span><span class="right">1 项待审　 ·　任务 1 ▾</span></div></div></div></div><figcaption>失败是主入口。其余事件可以展开，数量不被新任务覆盖。</figcaption></div><div class="scene" id="scene-08-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　写作状态</span><span>正常写作</span></div><div class="window"><div class="winhead"><strong class="label">春季访谈.md</strong></div><div class="winmain"><div class="paper"><h4>访谈安排</h4><p>沿着河岸向东走，可以看到社区的第一块试验田。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">Live</span><span class="right">状态详情　▾</span></div></div></div></div><figcaption>将零诊断和完整路径放入详情，状态栏让出阅读空间。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>用正常、脏文档、后台任务、保存失败、待审与诊断同时发生这五组状态截图验收；零错误和零警告不各占入口。</li><li>保存失败持续可见并指向正确文件；后台任务复用 TaskCenter，保留真实进度、取消能力和失败入口。</li><li>新状态不抢正文焦点；连续进度更新原位变动，读屏只播报有意义的阶段与结果。</li><li>点待审进入审阅、点诊断定位问题、点任务返回任务中心；窄屏溢出汇总含数量，不能丢失高优先级状态。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/237">#237</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/124">#124</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/6">#6</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/status.rs">shell/status.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/notices.rs">shell/notices.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/task_center/view.rs">task_center/view.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/sidebar/problems.rs">sidebar/problems.rs</a></p>
+  <div class="navcontrols"><a href="#ux-07">‹ 审阅改动</a><a href="#ux-09">冲突与恢复 ›</a></div>
+</section>
+<section id="ux-09" class="issue" aria-labelledby="title-09">
+  <p class="kicker"><span>反馈与恢复</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/292">Issue #292</a><span>／</span>第二批</p>
+  <h2 id="title-09" tabindex="-1">让外部修改冲突和崩溃恢复先预览，再作决定</h2>
+  <p class="lede">“载入磁盘”要求人先理解哪份内容会失去。发生崩溃或外部修改时，最重要的是确认自己刚写的字在哪儿，以及下一步会写入哪一份文件。</p>
+  <div class="design"><h3>设计取舍</h3><p>保留原保存与恢复保护。用“我的未保存内容／磁盘版本”或“恢复草稿／当前文件”标出来源，给出能定位的文段与时间信息；比较以后才提供继续编辑、另存、恢复或替换。多文档冲突逐项处理。</p></div>
+  <figure aria-label="冲突与恢复界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-09-0" aria-pressed="true">比较版本</button><button type="button" data-view="1" aria-controls="scene-09-1" aria-pressed="false">恢复草稿</button></div>
+    <div class="scene" id="scene-09-0"><div class="capture"><div class="caphead"><span>Pica　/　冲突与恢复</span><span>比较版本</span></div><div class="window"><div class="winhead"><strong class="label">春季访谈.md　·　外部文件已修改</strong></div><div class="winmain"><div class="paper"><h4>保留哪一份内容？</h4><div class="twocol"><div class="portion"><strong class="label">我的未保存内容</strong><p>周五下午进行走访。</p></div><div class="portion"><strong class="label">磁盘版本</strong><p>周六上午进行走访。</p></div></div></div></div><div class="winfoot"><div class="row"><span class="action focus">继续编辑</span><span class="action">另存副本…</span><span class="right">使用磁盘版本…</span></div></div></div></div><figcaption>同一处文段并排标明来源。破坏性选择写全后果。</figcaption></div><div class="scene" id="scene-09-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　冲突与恢复</span><span>恢复草稿</span></div><div class="window"><div class="winhead"><strong class="label">恢复草稿</strong></div><div class="winmain"><div class="side"><div class="sidehead">2 份草稿</div><div class="file chosen">春季访谈.md</div><div class="file ">走访提纲.md</div></div><div class="paper"><h4>春季访谈.md</h4><div class="subnote">恢复草稿　·　上次编辑 14:32</div><p>先沿河岸走访，再回到服务中心。</p><div class="row"><span class="action primary">恢复此草稿</span><span class="action">查看完整内容</span></div></div></div></div></div><figcaption>在选择某一份草稿后展示预览，处理范围是清楚的一份文件。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>冲突与恢复分别覆盖磁盘可读、缺失、无读取权限和再次修改；未知时间显示未知，失败保留原内容及可继续的入口。</li><li>对所有会丢弃内容的动作列出文件和后果，Enter 的默认焦点为安全动作，Esc 回到选择处。</li><li>预览后再有外部写入时重新检查版本，不能用过时的确认替换新内容。</li><li>恢复两份草稿时只影响所选文件；另存取消或失败后仍可回到原比较。长文预览有边界且可查看完整内容。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>、<a href="#ux-08">#291 写作状态</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/112">#112</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/117">#117</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/124">#124</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/disk.rs">shell/disk.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/recovery.rs">shell/recovery.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/render.rs">shell/render.rs</a></p>
+  <div class="navcontrols"><a href="#ux-08">‹ 写作状态</a><a href="#ux-10">键盘与动作 ›</a></div>
+</section>
+<section id="ux-10" class="issue" aria-labelledby="title-10">
+  <p class="kicker"><span>共同基础</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/293">Issue #293</a><span>／</span>第一批</p>
+  <h2 id="title-10" tabindex="-1">统一叠层的键盘焦点、输入法、指针容错和减少动效</h2>
+  <p class="lede">菜单突然消失、Esc 一次退出两层、输入法回车误触主操作，都迫使人小心操作。同一任务也必须有无需准确瞄准和无需拖动的完成方式。</p>
+  <div class="design"><h3>设计取舍</h3><p>给菜单、对话框、快速打开、查找栏规定统一的进入与返回焦点。子菜单允许自然斜移；键盘操作即时。新增动效遵从减少动态效果；直接反馈、落点与最终状态在减少动效时同样清晰。</p></div>
+  <figure aria-label="键盘与动作界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-10-0" aria-pressed="true">键盘返回路径</button><button type="button" data-view="1" aria-controls="scene-10-1" aria-pressed="false">中文输入</button></div>
+    <div class="scene" id="scene-10-0"><div class="capture"><div class="caphead"><span>Pica　/　键盘与动作</span><span>键盘返回路径</span></div><div class="window"><div class="winhead"><strong class="label">查找</strong></div><div class="winmain"><div class="paper"><h4>查找“河岸”</h4><div class="row"><span class="field">河岸</span><span class="action focus">更多选项</span></div><div class="file outline">匹配大小写</div><div class="file ">仅全词</div></div></div><div class="winfoot"><div class="row"><span class="key">Esc</span><span class="quiet">返回“更多选项”</span><span class="key">Esc</span><span class="quiet">回到正文</span></div></div></div></div><figcaption>关闭当前层后回到原触发点，仍能看见键盘焦点。</figcaption></div><div class="scene" id="scene-10-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　键盘与动作</span><span>中文输入</span></div><div class="window"><div class="winhead"><strong class="label">快速打开</strong></div><div class="winmain"><div class="paper"><h4>找文件</h4><div class="row"><span class="field">fang tan　▏</span></div><div class="row"><span class="ime">1 访谈　　2 防弹　　3 芳坛</span></div></div></div><div class="winfoot"><div class="row"><span class="key">Enter</span><span class="quiet">先确认候选</span><span class="right">再确认要打开的文件</span></div></div></div></div><figcaption>候选窗在输入处，确认候选优先于面板的默认动作。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>从编辑器开查找栏再开菜单：Esc 逐层返回正确触发点；触发点消失时落到合理的父区域，文本不误入正文。</li><li>中文 IME 候选打开时，首个 Enter/Esc 交给候选；读屏可获控件名称、角色、展开态及禁用原因。</li><li>斜移至子菜单时不被擦过的兄弟项抢走，反向移出或键盘点选可立即变更；关键操作可用键盘或菜单完成。</li><li>减少动态效果时跳到等价终态；静止后动画停止请求帧。用鼠标、触控板及纯键盘各走一次打开、选取、关闭。</li></ul></div>
+  <p class="footnote">依赖　可独立开始。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/51">#51</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/59">#59</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/136">#136</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/139">#139</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/components/menu.rs">components/menu.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/components/dialog.rs">components/dialog.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/keybindings/mod.rs">keybindings/mod.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/editor/ime.rs">editor/ime.rs</a></p>
+  <div class="navcontrols"><a href="#ux-09">‹ 冲突与恢复</a><a href="#ux-11">偏好与预览 ›</a></div>
+</section>
+<section id="ux-11" class="issue" aria-labelledby="title-11">
+  <p class="kicker"><span>反馈与恢复</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/294">Issue #294</a><span>／</span>第二批</p>
+  <h2 id="title-11" tabindex="-1">让设置的作用范围、预览和未保存更改始终可见</h2>
+  <p class="lede">调整字号、行距或默认视图时，用户需要知道结果在哪里出现，是否会影响已打开的文档，以及关掉页面后会不会保留。</p>
+  <div class="design"><h3>设计取舍</h3><p>沿用设置草稿、真实排版预览与保存操作。将作用范围贴在设置项附近，预览使用固定中英文段落。更改后固定显示更改数量、取消更改和保存；搜索某个偏好仍能看见它所属的分类及范围。</p></div>
+  <figure aria-label="偏好与预览界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-11-0" aria-pressed="true">排版草稿</button><button type="button" data-view="1" aria-controls="scene-11-1" aria-pressed="false">默认视图</button></div>
+    <div class="scene" id="scene-11-0"><div class="capture"><div class="caphead"><span>Pica　/　偏好与预览</span><span>排版草稿</span></div><div class="window"><div class="winhead"><strong class="label">设置　/　编辑器</strong></div><div class="winmain"><div class="paper"><h4>正文行距</h4><div class="row"><span class="field">1.6　▾</span><span class="quiet">预览当前外观</span></div><div class="subnote">排版预览</div><p>沿着河岸向东走，可以看到社区的第一块试验田。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">1 项未保存更改</span><span class="right">取消更改</span><span class="action primary">保存</span></div></div></div></div><figcaption>给出真实样文、作用范围和仍待保存的数量。</figcaption></div><div class="scene" id="scene-11-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　偏好与预览</span><span>默认视图</span></div><div class="window"><div class="winhead"><strong class="label">设置　/　编辑器</strong></div><div class="winmain"><div class="paper"><h4>新打开笔记的默认视图</h4><div class="row"><span class="current">Live</span><span class="action">源码</span></div><p>下次打开 Markdown 时生效。已打开文档继续使用当前视图。</p></div></div><div class="winfoot"><div class="row"><span class="quiet">1 项未保存更改</span><span class="right">取消更改</span><span class="action primary">保存</span></div></div></div></div><figcaption>让人提前知道这项偏好何时生效。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>调整排版立即在同一段样文中对比；调整新文档默认视图时明确“下次打开 Markdown 生效”，现有会话保持原模式。</li><li>保存、撤回草稿、关闭后重开及同时打开两个窗口分别验证；一个窗口不能默默提交另一个窗口的草稿。</li><li>无效值在字段旁有具体说明，保存失败保留可编辑草稿；焦点返回原控件。</li><li>键盘完成搜索、修改与保存；在窄窗格和较大字号下，示例可滚动，底栏不压住当前输入框。</li></ul></div>
+  <p class="footnote">依赖　<a href="#ux-01">#284 窗口与控件</a>、<a href="#ux-10">#293 键盘与动作</a>。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/35">#35</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/104">#104</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/123">#123</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/259">#259</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/settings/view.rs">settings/view.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/settings/preview.rs">settings/preview.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/settings/mod.rs">settings/mod.rs</a></p>
+  <div class="navcontrols"><a href="#ux-10">‹ 键盘与动作</a><a href="#ux-12">体验验收 ›</a></div>
+</section>
+<section id="ux-12" class="issue" aria-labelledby="title-12">
+  <p class="kicker"><span>共同基础</span><span>／</span><a href="https://github.com/shihuaidexianyu/pica/issues/295">Issue #295</a><span>／</span>开始即记录</p>
+  <h2 id="title-12" tabindex="-1">用真实写作任务验收改版，并记录响应、空闲与回退成本</h2>
+  <p class="lede">组件截图可以很好看，但用户依然可能找不到入口、误提交、回不到原处，或在大文档里等不到反馈。改版需要可复现的前后对照。</p>
+  <div class="design"><h3>设计取舍</h3><p>改前先在 release 桌面记录样本、机器、缩放、字体、输入法和显示刷新率。用“找笔记→编辑→审阅→返回”及冲突保全两条任务复测。把任务完成、误触、恢复位置和掉帧放在同一份验收记录里。</p></div>
+  <figure aria-label="体验验收界面示意">
+    <div class="statebar" role="group" aria-label="切换草图状态"><button type="button" data-view="0" aria-controls="scene-12-0" aria-pressed="true">可用性走查</button><button type="button" data-view="1" aria-controls="scene-12-1" aria-pressed="false">帧时与空闲</button></div>
+    <div class="scene" id="scene-12-0"><div class="capture"><div class="caphead"><span>Pica　/　体验验收</span><span>可用性走查</span></div><div class="window"><div class="winhead"><strong class="label">走查记录　·　待填写</strong></div><div class="winmain"><div class="paper"><h4>从找回笔记到返回原段</h4><div class="flow"><span>找笔记</span><i>→</i><span>写一段</span><i>→</i><span>审阅</span><i>→</i><span>返回原段</span></div><div class="file ">能否独立完成　　　待记录</div><div class="file ">最先卡住的步骤　　待记录</div><div class="file ">光标与滚动位置　　待核对</div></div></div></div></div><figcaption>同一条路径改前改后各走一次，同时观察是否误触或丢失位置。</figcaption></div><div class="scene" id="scene-12-1" hidden><div class="capture"><div class="caphead"><span>Pica　/　体验验收</span><span>帧时与空闲</span></div><div class="window"><div class="winhead"><strong class="label">性能记录　·　待测量</strong></div><div class="winmain"><div class="paper"><h4>长文滚动与返回</h4><div class="file ">设备 / 系统 / 缩放　　　待记录</div><div class="file ">首次反馈 / 可交互　　　— ms / — ms</div><div class="file ">绘帧 P50 / P95　　　　— ms / — ms</div><div class="file ">超过帧预算 / 总帧数　　— / —</div><div class="file ">静止 30 秒额外动效帧　 —</div></div></div></div></div><figcaption>保留测量条件和未达项，示意中的空栏由真实桌面数据填写。</figcaption></div>
+  </figure>
+  <div class="checks"><h3>怎样验收</h3><ul><li>邀请 3–5 位目标用户做形成性走查，至少含键盘常用者；记录是否独立完成、卡在哪步、误操作及退出路径。自动化回放与真人观察分开标注。</li><li>固定小工作区、万条文件目录、百万字符中英文长文；各预热后至少 3 轮同机测试，分别报告首次反馈、可交互正文、绘帧 P50/P95 和超预算帧数。</li><li>覆盖默认 1200×800、最小 720×480、520px 内容窗格、浅深色、放大字号、中英文。三平台记录实测或待验，截图与数据注明构建。</li><li>建议目标：高频输入/滚动 60Hz 的应用内绘帧 P95 ≤16.7ms；120Hz 单列超过 8.3ms 比例。静止 30s 记录非必要动画帧，内存基线沿用 #243；实测缺口与原因留档。</li><li>在无人协助下走完两条关键任务；对丢稿、越权接受、丢失返回点及键盘阻断逐项回归，并为未达项记录复测场景。</li></ul></div>
+  <p class="footnote">依赖　可独立开始。　已有工作　<a href="https://github.com/shihuaidexianyu/pica/issues/243">#243</a> · <a href="https://github.com/shihuaidexianyu/pica/issues/241">#241</a></p>
+  <p class="footnote">实现入口　<a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/shell/staged_open.rs">shell/staged_open.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/editor/prepare.rs">editor/prepare.rs</a> · <a href="https://github.com/shihuaidexianyu/pica/blob/03b32740df49031a6ec6d4573f015db3facdd0bf/crates/pica-ui/src/canvas/cache.rs">canvas/cache.rs</a></p>
+  <div class="navcontrols"><a href="#ux-11">‹ 偏好与预览</a><a href="#ux-01">回到第一项 ↑</a></div>
+</section></main></div><script>
+const sections = [...document.querySelectorAll('.issue')];
+const select = document.querySelector('.mobilepick select');
+function showIssue(focusHeading) {
+  const current = sections.find(section => '#' + section.id === location.hash) || sections[0];
+  for (const section of sections) section.hidden = section !== current;
+  for (const link of document.querySelectorAll('[data-jump]')) {
+    if (link.hash === '#' + current.id) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  select.value = '#' + current.id;
+  document.title = current.querySelector('h2').textContent + ' · Pica 工作台设计';
+  if (focusHeading) {
+    current.querySelector('h2').focus({preventScroll:true});
+    window.scrollTo(0, 0);
+  }
+}
+select.addEventListener('change', () => location.hash = select.value);
+window.addEventListener('hashchange', () => showIssue(true));
+for (const section of sections) {
+  const choices = [...section.querySelectorAll('[data-view]')];
+  for (const choice of choices) choice.addEventListener('click', () => {
+    for (const item of choices) {
+      const picked = item === choice;
+      item.setAttribute('aria-pressed', String(picked));
+      document.getElementById(item.getAttribute('aria-controls')).hidden = !picked;
+    }
+  });
+}
+const themeButton = document.querySelector('.themebutton');
+themeButton.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeButton.textContent = dark ? '浅色预览' : '深色预览';
+});
+showIssue(false);
+</script></body></html>
