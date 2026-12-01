@@ -963,6 +963,13 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     cx_b.simulate_keystrokes(DOC_END);
     let tail = b.read_with(&cx_b, |view, cx| view.selections(cx).primary().head);
     assert_eq!(tail, off("one\n\ntwo\n".len()));
+    cx_b.run_until_parked();
+    let before = b.read_with(&cx_b, |view, _| {
+        view.caret_bounds(off("one".len()))
+            .expect("original line")
+            .origin
+            .x
+    });
 
     cx_a.focus(&a);
     cx_a.simulate_input("X");
@@ -974,8 +981,16 @@ fn two_views_of_one_document_stay_consistent(cx: &mut TestAppContext) {
     // B's caret moved with the text, and B laid the changed block out again.
     let moved = b.read_with(&cx_b, |view, cx| view.selections(cx).primary().head);
     assert_eq!(moved, off("Xone\n\ntwo\n".len()));
-    let stats = b.read_with(&cx_b, |view, _| view.stats());
-    assert!(stats.layouts >= 1, "{stats:?}");
+    let after = b.read_with(&cx_b, |view, _| {
+        view.caret_bounds(off("Xone".len()))
+            .expect("edited line")
+            .origin
+            .x
+    });
+    assert!(
+        after > before,
+        "the edited line in the other view must grow"
+    );
     let a_caret = a.read_with(&cx_a, |view, cx| view.selections(cx).primary().head);
     assert_eq!(a_caret, off(1));
 }

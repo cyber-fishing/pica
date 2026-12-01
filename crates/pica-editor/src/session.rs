@@ -282,6 +282,9 @@ impl DocumentSession {
             return;
         }
         self.estimator = estimator;
+        if self.panes.is_empty() {
+            return;
+        }
         let fresh = self.estimate(0..self.syntax.top_level_count());
         for pane in self.panes.values_mut() {
             let rebuilt: Vec<BlockHeight> = pane

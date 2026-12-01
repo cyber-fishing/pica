@@ -268,12 +268,16 @@ fn editing_a_cell_from_another_view_lays_out_only_that_block(cx: &mut TestAppCon
     cx.run_until_parked();
     caret_at(&fx, cx, 0);
     let cell = text.find("fff").expect("cell");
+    let before = fx.view.read_with(cx, |view, _| view.layout_cache_stats());
     replace(&fx, cx, cell, 3, "ffff");
-    let stats = fx.view.read_with(cx, |view, _| view.stats());
+    let after = fx.view.read_with(cx, |view, _| view.layout_cache_stats());
     // The reparse replaces the table and the blank-line nodes next to it, as
-    // it does for an edit of a paragraph; the other visible blocks are reused.
-    assert!(stats.layouts <= 3, "{stats:?}");
-    assert!(stats.cache_hits >= 10, "{stats:?}");
+    // it does for a paragraph edit. Count layouts across all resulting frames.
+    assert!(
+        (1..=3).contains(&(after.misses - before.misses)),
+        "{before:?} -> {after:?}"
+    );
+    assert!(after.hits - before.hits >= 10, "{before:?} -> {after:?}");
 }
 
 #[gpui::test]

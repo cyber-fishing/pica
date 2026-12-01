@@ -285,6 +285,15 @@ impl DiagnosticSet {
     }
 }
 
+impl IntoIterator for DiagnosticSet {
+    type Item = Diagnostic;
+    type IntoIter = std::vec::IntoIter<Diagnostic>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
 impl<'a> IntoIterator for &'a DiagnosticSet {
     type Item = &'a Diagnostic;
     type IntoIter = std::slice::Iter<'a, Diagnostic>;
