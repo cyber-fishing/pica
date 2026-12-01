@@ -25,6 +25,16 @@
 5. 启动客户端并先发起只读查询，例如读取工作区信息或文档大纲。Live 不可用时检查桌面是否打开同一工作区、设置开关是否开启，以及平台是否支持当前用户 Unix socket。
 6. 在“需审阅”模式下发起一次修改，到 Pica 的 Agent 审阅面板检查完整分页 Diff，再由人 Accept 或 Reject。
 
+在 Claude Code 中，可以在笔记工作区运行以下命令。将两个绝对路径换成 Pica 设置页显示的 CLI 路径和工作区路径。
+
+```sh
+claude mcp add --scope local --transport stdio pica -- \
+  '/absolute/path/to/pica' mcp --workspace '/absolute/path/to/notes' --live
+claude mcp list
+```
+
+Pica 桌面打开该工作区时，`claude mcp list` 应显示 `Connected`。然后可让 Claude 调用 `workspace_list` 确认它看到预期的笔记，再让它对一份测试笔记提出修改。
+
 ### 安装 Pica Agent skill
 
 从本仓库复制 [`skills/pica-notes`](../skills/pica-notes/) 整个文件夹到客户端的 skills 目录。Claude Code 的个人安装路径是 `~/.claude/skills/pica-notes/SKILL.md`。也可以放到当前项目的 `.claude/skills/pica-notes/SKILL.md`。配置 MCP 后，在客户端输入 `/pica-notes` 并告诉它要查看或修改哪份笔记。目录位置和作用域见 [Claude Code 的 Skills 指南](https://code.claude.com/docs/en/skills)。
@@ -39,6 +49,7 @@
 - 自动应用或人工 Accept 的文档事务提交后，桌面以客户端名和路径提示结果，并在每个已打开该文档的编辑 Pane 中短暂标出实际插入范围；删除只在对应位置留下短暂位置标记。后续用户编辑、Agent 编辑、Undo/Redo 会按 UTF-8 `BufferOffset` 同步移动这些标记。
 - 标记过期或 Live 客户端断开时只会清除临时标记，不删除待审提案或撤销历史。普通用户编辑不会产生 Agent 活动。提交成功但原子保存失败时，提示会明确给出保存错误；内存中的修改仍保留且可撤销。
 - “需审阅”模式下，仍为 Ready 的 Diff hunk 可点击：Pica 打开提案路径对应的文档，选中并短暂标出原范围，标记保留提案的客户端名。提案已 Stale 时拒绝把历史偏移当成当前文档位置导航。
+- 发起修改的 Live 连接可用 `proposal_get` 按 `proposal_id` 查询状态。若 `freshness` 为 `stale`，请基于当前版本重新发起修改。接受后，编辑结果包含新 revision 和保存状态。断开连接后，Pica 仍保留提案供用户审阅。
 
 这些反馈只对应已完成的事务，不是逐 token 预览，也不是持续 Agent 光标或 presence。
 
