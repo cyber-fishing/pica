@@ -18,11 +18,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
 use pica_media::{CopyError, MediaKind, copy_hashed, mark_process_start, sweep_stale_staging};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use crate::assets::ExportTheme;
@@ -32,7 +34,7 @@ use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::job::{ExportJob, ExportReport, ExportStage};
 use crate::materialize::{GENERATED_PREFIX, Materializer, rewrite_images};
-use crate::mermaid::render_mermaids;
+use crate::mermaid::{render_mermaid_assets, render_mermaids};
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
 use crate::runtime::ReadyRuntime;
 
@@ -85,7 +87,7 @@ pub(crate) fn safe_extension(path: &Path) -> String {
 
 /// Copies resources into `<stage>/assets` under their content-hash names.
 pub(crate) struct PortableStore {
-    assets: PathBuf,
+    assets: Option<PathBuf>,
     /// Written before `assets/` in every URL: `../` for a page in a folder.
     prefix: String,
     budget: Budget,
@@ -95,9 +97,9 @@ pub(crate) struct PortableStore {
 }
 
 impl PortableStore {
-    pub(crate) fn new(stage: &Path, budget: &Budget, prefix: &str) -> Self {
+    pub(crate) fn new(stage: Option<&Path>, budget: &Budget, prefix: &str) -> Self {
         Self {
-            assets: stage.join(ASSETS_DIRECTORY),
+            assets: stage.map(|stage| stage.join(ASSETS_DIRECTORY)),
             prefix: prefix.to_owned(),
             budget: budget.clone(),
             placed: HashMap::new(),
@@ -109,6 +111,45 @@ impl PortableStore {
     /// How many distinct files were written.
     pub(crate) fn written(&self) -> usize {
         self.names.len()
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.names.iter().map(String::as_str)
+    }
+
+    /// The planned name of a generated asset, without retaining its bytes.
+    pub(crate) fn asset_name(filename: &str, bytes: &[u8]) -> String {
+        let digest: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Self::content_name(Path::new(filename), &digest)
+    }
+
+    fn content_name(path: &Path, digest: &str) -> String {
+        format!("pica-{}.{}", &digest[..HASH_DIGITS], safe_extension(path))
+    }
+
+    pub(crate) fn record_name(&mut self, name: String) -> String {
+        let url = format!("{}{ASSETS_DIRECTORY}/{name}", self.prefix);
+        self.names.insert(name);
+        url
+    }
+
+    fn open_part(&mut self) -> Result<Option<(PathBuf, File)>, ExportError> {
+        let Some(assets) = &self.assets else {
+            return Ok(None);
+        };
+        std::fs::create_dir_all(assets)
+            .map_err(|error| ExportError::io("creating the assets directory", error))?;
+        self.parts += 1;
+        let part = assets.join(format!(".pica-part-{}", self.parts));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|error| ExportError::io("staging a resource", error))?;
+        Ok(Some((part, file)))
     }
 
     /// Copies `real` once and returns its relative URL, `<prefix>assets/pica-<hash>.<ext>`;
@@ -133,16 +174,13 @@ impl PortableStore {
         if length > budget {
             return Ok(None);
         }
-        std::fs::create_dir_all(&self.assets)
-            .map_err(|error| ExportError::io("creating the assets directory", error))?;
-        self.parts += 1;
-        let part = self.assets.join(format!(".pica-part-{}", self.parts));
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-            .map_err(|error| ExportError::io("staging a resource", error))?;
+        let mut part = self.open_part()?;
         let limits = self.budget.clone();
+        let mut sink = io::sink();
+        let mut output: &mut dyn Write = match part.as_mut() {
+            None => &mut sink,
+            Some((_, output)) => output,
+        };
         let result = copy_hashed(
             &mut input,
             &mut output,
@@ -150,11 +188,16 @@ impl PortableStore {
             &|| limits.check().is_err(),
             &mut |_| {},
         );
-        drop(output);
+        let part = part.map(|(path, _)| path);
+        let remove_part = || {
+            if let Some(part) = &part {
+                let _ = std::fs::remove_file(part);
+            }
+        };
         let copied = match result {
             Ok(copied) if copied.bytes == length => copied,
             Ok(_) => {
-                let _ = std::fs::remove_file(&part);
+                remove_part();
                 return Err(ExportError::io(
                     format!("copying {}", real.display()),
                     std::io::Error::other("the file changed while it was being exported"),
@@ -162,7 +205,7 @@ impl PortableStore {
             }
             Err(error) => {
                 // Never leave a partial file where the stage could publish it.
-                let _ = std::fs::remove_file(&part);
+                remove_part();
                 return match error {
                     CopyError::TooLarge(_) => Ok(None),
                     CopyError::Cancelled => {
@@ -173,16 +216,17 @@ impl PortableStore {
                 };
             }
         };
-        let digest = copied.digest;
-        let name = format!("pica-{}.{}", &digest[..HASH_DIGITS], safe_extension(real));
-        if self.names.insert(name.clone()) {
-            std::fs::rename(&part, self.assets.join(&name))
-                .map_err(|error| ExportError::io("placing a resource", error))?;
-        } else {
-            std::fs::remove_file(&part)
-                .map_err(|error| ExportError::io("removing a duplicate resource", error))?;
+        let name = Self::content_name(real, &copied.digest);
+        if let (Some(assets), Some(part)) = (&self.assets, part) {
+            if self.names.contains(&name) {
+                std::fs::remove_file(&part)
+                    .map_err(|error| ExportError::io("removing a duplicate resource", error))?;
+            } else {
+                std::fs::rename(&part, assets.join(&name))
+                    .map_err(|error| ExportError::io("placing a resource", error))?;
+            }
         }
-        let url = format!("{}{ASSETS_DIRECTORY}/{name}", self.prefix);
+        let url = self.record_name(name);
         self.placed.insert(real.to_path_buf(), url.clone());
         Ok(Some(url))
     }
@@ -230,7 +274,7 @@ impl PreparedPortable {
 pub(crate) fn prepare_portable(
     input: &PortableInput<'_>,
     budget: &Budget,
-    stage: &Path,
+    stage: Option<&Path>,
 ) -> Result<PreparedPortable, ExportError> {
     budget.check()?;
     let (tree, source) = (input.tree, input.source);
@@ -240,14 +284,15 @@ pub(crate) fn prepare_portable(
             "a portable directory is available for HTML, Markdown, LaTeX and Typst only",
         ));
     }
-    let generated =
-        TempDir::new().map_err(|error| ExportError::io("creating the diagram directory", error))?;
-    std::fs::create_dir(
-        generated
-            .path()
-            .join(GENERATED_PREFIX.trim_end_matches('/')),
-    )
-    .map_err(|error| ExportError::io("creating the diagram directory", error))?;
+    let generated = if stage.is_some() {
+        let dir = TempDir::new()
+            .map_err(|error| ExportError::io("creating the diagram directory", error))?;
+        std::fs::create_dir(dir.path().join(GENERATED_PREFIX.trim_end_matches('/')))
+            .map_err(|error| ExportError::io("creating the diagram directory", error))?;
+        Some(dir)
+    } else {
+        None
+    };
     let html = format == ExportFormat::Html;
     let mermaid = if html {
         MermaidPolicy::Svg
@@ -263,32 +308,38 @@ pub(crate) fn prepare_portable(
             ..AstOptions::default()
         },
     );
-    render_mermaids(
-        tree,
-        source,
-        generated.path(),
-        mermaid,
-        &input.theme.mermaid(),
-        budget,
-    )?;
     let store = PortableStore::new(stage, budget, input.asset_prefix);
+    let generated_path = generated.as_ref().map(TempDir::path);
     let mut images = Materializer::portable(
         input.document_dir,
         input.resource_root,
-        generated.path(),
+        generated_path,
         store,
         html,
         budget.clone(),
     )?
     .deny(input.deny.clone());
+    if let Some(path) = generated_path {
+        render_mermaids(tree, source, path, mermaid, &input.theme.mermaid(), budget)?;
+    } else {
+        render_mermaid_assets(
+            tree,
+            source,
+            mermaid,
+            &input.theme.mermaid(),
+            budget,
+            |name, bytes| {
+                let asset = (bytes.len() as u64 <= MediaKind::Image.max_copy_bytes())
+                    .then(|| PortableStore::asset_name(&name, bytes));
+                images.plan_generated(&name, asset);
+                Ok(())
+            },
+        )?;
+    }
     rewrite_images(document.as_value_mut(), &mut images)?;
     let mut stylesheets = Vec::new();
-    if html {
-        stylesheets.push(place_stylesheet(
-            &mut images,
-            generated.path(),
-            input.theme,
-        )?);
+    if html && let Some(path) = generated_path {
+        stylesheets.push(place_stylesheet(&mut images, path, input.theme)?);
     }
     Ok(PreparedPortable {
         document,
@@ -322,7 +373,7 @@ pub(crate) fn place_stylesheet_text(
         .map_err(|error| ExportError::io("creating the stylesheet directory", error))?;
     let path = scratch.path().join(file_name);
     std::fs::write(&path, css).map_err(|error| ExportError::io("writing a stylesheet", error))?;
-    PortableStore::new(stage, budget, asset_prefix)
+    PortableStore::new(Some(stage), budget, asset_prefix)
         .place(&path, None)?
         .map(PathBuf::from)
         .ok_or_else(|| ExportError::invalid_argument("a stylesheet is too large"))
@@ -380,7 +431,7 @@ impl ExportJob {
                 deny: None,
             },
             budget,
-            stage.path(),
+            Some(stage.path()),
         )?;
         let timeout = budget.remaining()?;
         progress(ExportStage::Converting);
