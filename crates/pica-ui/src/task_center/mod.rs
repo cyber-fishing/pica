@@ -1,0 +1,248 @@
+//! Workbench task lifecycle and status-bar indicator.
+
+mod model;
+mod view;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{App, Context, FocusHandle, WeakEntity, Window};
+
+pub(crate) use model::{Completion, Phase, Progress, Scope, TaskKind};
+use model::{Registry, TaskId, TaskToken};
+
+type Cancel = Box<dyn Fn()>;
+type ResultCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone)]
+pub(crate) struct ResultAction {
+    pub(crate) label: &'static str,
+    pub(crate) run: ResultCallback,
+}
+
+pub(crate) struct TaskCenter {
+    focus: FocusHandle,
+    tasks: Registry,
+    cancellations: HashMap<TaskId, Cancel>,
+    results: HashMap<TaskId, ResultAction>,
+}
+
+impl Drop for TaskCenter {
+    fn drop(&mut self) {
+        for cancel in self.cancellations.values() {
+            cancel();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TaskHandle {
+    center: WeakEntity<TaskCenter>,
+    token: TaskToken,
+}
+
+impl TaskCenter {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            tasks: Registry::default(),
+            cancellations: HashMap::new(),
+            results: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn begin(
+        &mut self,
+        kind: TaskKind,
+        scope: Scope,
+        title: String,
+        cx: &mut Context<Self>,
+    ) -> TaskHandle {
+        let token = self.tasks.begin(kind, scope, title);
+        cx.notify();
+        TaskHandle {
+            center: cx.weak_entity(),
+            token,
+        }
+    }
+
+    fn cancel(&mut self, token: TaskToken, cx: &mut Context<Self>) {
+        if self.tasks.request_cancel(token)
+            && let Some(cancel) = self.cancellations.remove(&token.id)
+        {
+            cancel();
+            cx.notify();
+        }
+    }
+}
+
+impl TaskHandle {
+    pub(crate) fn enter(
+        &mut self,
+        phase: Phase,
+        progress: Progress,
+        cancel: Option<Cancel>,
+        cx: &mut App,
+    ) -> bool {
+        self.center
+            .update(cx, |center, cx| {
+                let Some(token) = center
+                    .tasks
+                    .enter(self.token, phase, progress, cancel.is_some())
+                else {
+                    return false;
+                };
+                center.cancellations.remove(&token.id);
+                if let Some(cancel) = cancel {
+                    center.cancellations.insert(token.id, cancel);
+                }
+                self.token = token;
+                cx.notify();
+                true
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn report(&self, progress: Progress, cx: &mut App) {
+        let _ = self.center.update(cx, |center, cx| {
+            if center.tasks.report(self.token, progress) {
+                cx.notify();
+            }
+        });
+    }
+
+    pub(crate) fn is_cancelling(&self, cx: &App) -> bool {
+        self.center.upgrade().is_some_and(|center| {
+            center
+                .read(cx)
+                .tasks
+                .active()
+                .iter()
+                .any(|task| task.token == self.token && task.phase == Phase::Cancelling)
+        })
+    }
+
+    pub(crate) fn finish(
+        self,
+        outcome: Completion,
+        message: String,
+        warnings: Vec<String>,
+        action: Option<ResultAction>,
+        cx: &mut App,
+    ) -> bool {
+        self.center
+            .update(cx, |center, cx| {
+                if !center.tasks.finish(self.token, outcome, message, warnings) {
+                    return false;
+                }
+                center.cancellations.remove(&self.token.id);
+                if let Some(action) = action {
+                    center.results.insert(self.token.id, action);
+                }
+                center.results.retain(|id, _| {
+                    center
+                        .tasks
+                        .history()
+                        .iter()
+                        .any(|task| task.token.id == *id)
+                });
+                cx.notify();
+                true
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, px, size};
+    use std::cell::Cell;
+
+    #[gpui::test]
+    fn cancelling_an_import_leaves_a_publish_waiting_for_confirmation(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::components::init(cx);
+            crate::theme::Theme::dark().install(cx);
+        });
+        let center = cx.new(TaskCenter::new);
+        let entity = center.clone();
+        let (_, visual) = cx
+            .add_window_view(move |window, cx| crate::components::window_root(entity, window, cx));
+        visual.simulate_resize(size(px(520.0), px(500.0)));
+        let cancelled = Rc::new(Cell::new(0));
+        let mut publish = center.update(visual, |center, cx| {
+            center.begin(TaskKind::Publish, Scope::Workspace, "笔记 🙂".into(), cx)
+        });
+        let mut import = center.update(visual, |center, cx| {
+            center.begin(TaskKind::Import, Scope::Workspace, "媒体".into(), cx)
+        });
+        visual.update(|_, cx| {
+            assert!(publish.enter(
+                Phase::WaitingForConfirmation,
+                Progress::Indeterminate,
+                None,
+                cx
+            ));
+            let cancel = cancelled.clone();
+            let progress = Progress::Import {
+                file: "录音.wav".into(),
+                files_done: 1,
+                files_total: 2,
+                bytes_done: 768,
+                bytes_total: 1024,
+            };
+            assert!(import.enter(
+                Phase::Running,
+                progress,
+                Some(Box::new(move || cancel.set(cancel.get() + 1))),
+                cx
+            ));
+        });
+        visual.run_until_parked();
+        let focus = center.read_with(visual, |center, _| center.focus.clone());
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+            assert!(focus.is_focused(window));
+        });
+        let keystroke = Keystroke::parse("enter").expect("key");
+        visual.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        visual.simulate_event(KeyUpEvent { keystroke });
+        visual.run_until_parked();
+        assert!(visual.update(crate::components::has_dialog));
+        center.update(visual, |center, cx| {
+            center.cancel(import.token, cx);
+            center.cancel(import.token, cx);
+            assert_eq!(cancelled.get(), 1);
+            assert_eq!(center.tasks.active()[0].token, publish.token);
+            assert_eq!(
+                center.tasks.active()[0].phase,
+                Phase::WaitingForConfirmation
+            );
+            assert_eq!(center.tasks.active()[1].phase, Phase::Cancelling);
+        });
+        visual.update(|_, cx| {
+            assert!(import.finish(
+                Completion::Cancelled,
+                "已保留完成的文件".into(),
+                Vec::new(),
+                None,
+                cx
+            ));
+        });
+        center.read_with(visual, |center, _| {
+            assert_eq!(center.tasks.active().len(), 1);
+            assert_eq!(center.tasks.history().len(), 1);
+            assert_eq!(
+                center.tasks.history()[0].phase,
+                Phase::Finished(Completion::Cancelled)
+            );
+        });
+    }
+}

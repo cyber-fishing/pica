@@ -23,7 +23,7 @@ use pica_export::{
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
 use super::WorkbenchView;
-use crate::components::{self, ConfirmDialog, ToastKind, clear_toasts, toast_with_action};
+use crate::components::{self, ConfirmDialog, ProgressToast, ToastKind};
 use crate::i18n;
 
 /// The longest a site export may run before its converters are killed.
@@ -162,7 +162,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let cancel = CancelToken::new();
-        cancellable_toast(window, cx, "site_export.checking", &cancel);
+        let progress = cancellable_toast(window, cx, "site_export.checking", &cancel);
         cx.spawn_in(window, async move |this, cx| {
             let preview = {
                 let (request, cancel) = (Arc::clone(&request), cancel.clone());
@@ -171,6 +171,7 @@ impl WorkbenchView {
                     .await
             };
             this.update_in(cx, |this, window, cx| {
+                progress.dismiss(window, cx);
                 this.confirm_site_export(request, preview, window, cx);
             })
             .ok();
@@ -186,7 +187,6 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        clear_toasts(window, cx);
         let preview = match preview {
             Ok(preview) => preview,
             Err(error) => {
@@ -226,7 +226,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let cancel = CancelToken::new();
-        cancellable_toast(window, cx, "site_export.exporting", &cancel);
+        let progress = cancellable_toast(window, cx, "site_export.exporting", &cancel);
         cx.spawn_in(window, async move |this, cx| {
             let output = request.output.clone();
             let result = cx
@@ -234,7 +234,7 @@ impl WorkbenchView {
                 .spawn(async move { request.run(&cancel) })
                 .await;
             this.update_in(cx, |_, window, cx| {
-                clear_toasts(window, cx);
+                progress.dismiss(window, cx);
                 let (kind, message) = outcome_toast(&output, result);
                 components::toast(window, cx, kind, message);
             })
@@ -246,28 +246,22 @@ impl WorkbenchView {
 
 /// A toast with `key`'s text that stays until `cancel` is pressed or it is
 /// cleared.
-fn cancellable_toast(window: &mut Window, cx: &mut gpui::App, key: &str, cancel: &CancelToken) {
-    let cancel = cancel.clone();
-    progress_toast(window, cx, key, move |_, _| cancel.cancel());
-}
-
-/// A progress toast with `key`'s text and a Cancel button that runs
-/// `on_cancel`. It stays until Cancel is pressed or it is cleared. Shared with
-/// the GitHub docs site publish.
-pub(crate) fn progress_toast(
+fn cancellable_toast(
     window: &mut Window,
     cx: &mut gpui::App,
     key: &str,
-    on_cancel: impl Fn(&mut Window, &mut gpui::App) + 'static,
-) {
-    toast_with_action(
+    cancel: &CancelToken,
+) -> ProgressToast {
+    let progress = ProgressToast::new();
+    let cancel = cancel.clone();
+    progress.show_with_action(
         window,
         cx,
-        ToastKind::Info,
         i18n::tr(key),
         i18n::tr("site_export.cancel"),
-        on_cancel,
+        move |_, _| cancel.cancel(),
     );
+    progress
 }
 
 /// The keyword-argument list of an `i18n` template.

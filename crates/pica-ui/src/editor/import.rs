@@ -4,7 +4,9 @@
 //! can be cancelled, and ends in one revision-pinned transaction, so one
 //! import is one Undo step.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +17,7 @@ use super::import_job::{ImportCancel, ImportJob};
 use super::{EditorEvent, EditorView};
 use crate::i18n;
 use crate::settings::SettingsManager;
+use crate::task_center::{Completion, Phase, Progress, Scope, TaskHandle, TaskKind};
 
 /// How often the UI thread looks at a running import's progress.
 const PROGRESS_POLL: Duration = Duration::from_millis(300);
@@ -23,9 +26,8 @@ const PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The import work: a store (or why there is none), the document and the
 /// cancellation/progress hooks of this job.
-pub(super) type ImportWork = Box<
-    dyn FnOnce(Result<&AssetStore, String>, &WorkspacePath, ImportHooks<'_>) -> ImportBatch + Send,
->;
+pub(super) type ImportWork =
+    Box<dyn FnOnce(Result<&AssetStore, String>, &WorkspacePath, &ImportJob) -> ImportBatch + Send>;
 
 /// What an import produced: Markdown to insert and one message per image
 /// that could not be imported. Failures never cancel the Markdown.
@@ -58,14 +60,24 @@ fn import_batch(
     document: &WorkspacePath,
     sources: &[PathBuf],
     links: Vec<String>,
-    hooks: ImportHooks<'_>,
+    job: &ImportJob,
+    observe_progress: impl Fn(u64, u64) + Sync,
 ) -> ImportBatch {
     let mut parts = links;
     let mut failures = Vec::new();
-    for source in sources {
+    let on_progress = |done, total| {
+        job.record(done, total);
+        observe_progress(done, total);
+    };
+    let hooks = ImportHooks {
+        cancel: Some(job.cancel_flag()),
+        progress: Some(&on_progress),
+    };
+    for (index, source) in sources.iter().enumerate() {
         let name = source
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        job.start_file(name.clone(), index, sources.len());
         let store = match &store {
             Ok(store) => store,
             Err(error) => {
@@ -107,7 +119,7 @@ impl EditorView {
         }
         self.spawn_asset_import(
             Box::new(move |store, document, hooks| {
-                import_batch(store, document, &sources, links, hooks)
+                import_batch(store, document, &sources, links, hooks, |_, _| {})
             }),
             cx,
         );
@@ -140,29 +152,37 @@ impl EditorView {
         self.imports.push(job.clone());
         let worker = job.clone();
         let task_job = job.clone();
+        let slot = Rc::new(RefCell::new(None));
+        let task_slot = Rc::clone(&slot);
         cx.spawn(async move |this, cx| {
             let job = task_job;
             let batch = cx
                 .background_executor()
-                .spawn(async move {
-                    let progress = |done, total| worker.record(done, total);
-                    let hooks = ImportHooks {
-                        cancel: Some(worker.cancel_flag()),
-                        progress: Some(&progress),
-                    };
-                    work(store.as_ref().map_err(Clone::clone), &path, hooks)
-                })
+                .spawn(async move { work(store.as_ref().map_err(Clone::clone), &path, &worker) })
                 .await;
             job.finish();
-            this.update(cx, |this, cx| {
+            let mut task = task_slot.borrow_mut().take();
+            let detached_task = task.clone();
+            let finished = this.update(cx, |this, cx| {
                 this.imports.retain(|running| !Arc::ptr_eq(running, &job));
-                let cancelled = job.was_cancelled();
-                this.finish_import(batch, track, cancelled, cx);
-            })
-            .ok();
+                this.finish_import(batch, track, job.was_cancelled(), task.take(), cx);
+            });
+            if finished.is_err()
+                && let Some(task) = detached_task
+            {
+                cx.update(|cx| {
+                    task.finish(
+                        Completion::Cancelled,
+                        i18n::tr("editor.import_cancelled").to_string(),
+                        Vec::new(),
+                        None,
+                        cx,
+                    )
+                });
+            }
         })
         .detach();
-        self.watch_import_progress(job, cx);
+        self.watch_import_progress(job, slot, cx);
     }
 
     /// Cancels every running import of this view. The file being copied is
@@ -175,36 +195,83 @@ impl EditorView {
     }
 
     /// Tells the user how far a large import is, until it finishes.
-    fn watch_import_progress(&self, job: Arc<ImportJob>, cx: &mut Context<Self>) {
+    fn watch_import_progress(
+        &self,
+        job: Arc<ImportJob>,
+        task: Rc<RefCell<Option<TaskHandle>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let center = self.task_center.clone();
+        let document = self.doc;
         cx.spawn(async move |this, cx| {
             let mut last_percent = None;
             while !job.is_finished() {
                 cx.background_executor().timer(PROGRESS_POLL).await;
-                let Some(percent) = job.percent_of_at_least(PROGRESS_MIN_BYTES) else {
+                if job.is_finished() {
+                    break;
+                }
+                let minimum = if task.borrow().is_some() {
+                    0
+                } else {
+                    PROGRESS_MIN_BYTES
+                };
+                let Some(
+                    progress @ Progress::Import {
+                        bytes_done,
+                        bytes_total,
+                        ..
+                    },
+                ) = job.progress(minimum)
+                else {
                     continue;
                 };
+                if let Some(center) = &center {
+                    let Some(center) = center.upgrade() else {
+                        return;
+                    };
+                    cx.update(|cx| {
+                        let mut active = task.borrow_mut();
+                        if let Some(task) = active.as_ref() {
+                            task.report(progress, cx);
+                        } else {
+                            let mut handle = center.update(cx, |center, cx| {
+                                center.begin(
+                                    TaskKind::Import,
+                                    Scope::Document(document),
+                                    i18n::tr("tasks.import_title").to_string(),
+                                    cx,
+                                )
+                            });
+                            let cancel = job.clone();
+                            handle.enter(
+                                Phase::Running,
+                                progress,
+                                Some(Box::new(move || cancel.cancel())),
+                                cx,
+                            );
+                            *active = Some(handle);
+                        }
+                    });
+                    continue;
+                }
+                let percent = (bytes_done.saturating_mul(100) / bytes_total).min(100);
                 if last_percent == Some(percent) {
                     continue;
                 }
-                if last_percent.is_none()
-                    && this
-                        .update(cx, |_, cx| {
+                let first = last_percent.is_none();
+                last_percent = Some(percent);
+                if this
+                    .update(cx, |_, cx| {
+                        if first {
                             cx.emit(EditorEvent::ImportStarted {
                                 cancel: ImportCancel::new(job.clone()),
                             });
-                        })
-                        .is_err()
-                {
-                    return;
-                }
-                last_percent = Some(percent);
-                let message = i18n::text(
-                    "editor.importing",
-                    &[("percent".to_owned(), percent.to_string())],
-                    "Importing media…",
-                );
-                if this
-                    .update(cx, |_, cx| {
+                        }
+                        let message = i18n::text(
+                            "editor.importing",
+                            &[("percent".to_owned(), percent.to_string())],
+                            "Importing media…",
+                        );
                         cx.emit(EditorEvent::Notice {
                             message: message.to_string(),
                         });
@@ -257,7 +324,8 @@ mod tests {
             &document,
             &[bad, good],
             vec!["[a.pdf](a.pdf)".to_owned()],
-            ImportHooks::default(),
+            &ImportJob::default(),
+            |_, _| {},
         );
         assert!(
             batch
@@ -281,7 +349,8 @@ mod tests {
             &document,
             &[],
             links.clone(),
-            ImportHooks::default(),
+            &ImportJob::default(),
+            |_, _| {},
         );
         assert_eq!(batch, ImportBatch::inserted("[a.pdf](a.pdf)".to_owned()));
         let batch = import_batch(
@@ -289,7 +358,8 @@ mod tests {
             &document,
             &[PathBuf::from("/x/图.png")],
             links,
-            ImportHooks::default(),
+            &ImportJob::default(),
+            |_, _| {},
         );
         assert_eq!(batch.markdown, "[a.pdf](a.pdf)");
         assert_eq!(batch.failures, ["Cannot import 图.png: no store"]);
@@ -304,20 +374,22 @@ mod tests {
         std::fs::write(&first, png()).expect("first");
         std::fs::write(&second, png()).expect("second");
         let store = session.asset_store("assets").expect("store");
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        // The user cancels while the second file is being copied: the first
-        // is already stored and keeps its embed, the second is discarded.
+        let job = ImportJob::default();
+        // Cancellation while the second file is copied keeps the first embed.
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let progress = |_: u64, _: u64| {
             if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                job.cancel();
             }
         };
-        let hooks = ImportHooks {
-            cancel: Some(&cancel),
-            progress: Some(&progress),
-        };
-        let batch = import_batch(Ok(&store), &document, &[first, second], Vec::new(), hooks);
+        let batch = import_batch(
+            Ok(&store),
+            &document,
+            &[first, second],
+            Vec::new(),
+            &job,
+            progress,
+        );
         assert!(batch.markdown.starts_with("![](assets/pica-"), "{batch:?}");
         assert_eq!(batch.markdown.matches("![](").count(), 1, "{batch:?}");
         assert!(batch.failures.is_empty());

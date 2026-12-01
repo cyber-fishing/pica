@@ -57,9 +57,13 @@ impl WorkbenchView {
             }
             None => EditorView::open(&open.model, doc, window, cx)?,
         };
-        if let Some(map) = shared_map {
-            editor.update(cx, |editor, _| editor.adopt_display_map(map));
-        }
+        let tasks = open.status.read(cx).tasks().downgrade();
+        editor.update(cx, |editor, _| {
+            editor.task_center = Some(tasks);
+            if let Some(map) = shared_map {
+                editor.adopt_display_map(map);
+            }
+        });
         let subscription = cx.subscribe_in(
             &editor,
             window,

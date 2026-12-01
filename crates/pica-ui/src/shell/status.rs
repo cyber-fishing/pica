@@ -2,9 +2,9 @@
 //! Live/Source toggle and the notice area.
 
 use gpui::{
-    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
 };
 use pica_buffer::Revision;
 use pica_editor::ProjectionPolicy;
@@ -58,6 +58,7 @@ pub struct StatusBar {
     pdf_target: Option<Entity<PdfView>>,
     resource_target: Option<Entity<ResourceView>>,
     notices: NoticeCollection<DocumentId>,
+    tasks: Entity<crate::task_center::TaskCenter>,
     notice_center_open: bool,
     notice_focus: FocusHandle,
     notice_center_focus: FocusHandle,
@@ -84,6 +85,7 @@ impl StatusBar {
             pdf_target: None,
             resource_target: None,
             notices: NoticeCollection::default(),
+            tasks: cx.new(crate::task_center::TaskCenter::new),
             notice_center_open: false,
             notice_focus: cx.focus_handle(),
             notice_center_focus: cx.focus_handle(),
@@ -91,6 +93,10 @@ impl StatusBar {
             _model_changed: model_changed,
             _model_events: model_events,
         }
+    }
+
+    pub(crate) fn tasks(&self) -> &Entity<crate::task_center::TaskCenter> {
+        &self.tasks
     }
 
     /// Follows `editor` (or nothing). The bar repaints when the workspace
@@ -602,6 +608,7 @@ impl Render for StatusBar {
             }
             None => bar.child(div().flex_1().min_w_0()),
         };
+        bar = bar.child(self.tasks.clone());
         if let Some(counts) = diagnostics {
             let problem_label = |count: usize| {
                 crate::i18n::text(

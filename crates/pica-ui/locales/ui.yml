@@ -2749,3 +2749,69 @@ github:
   docs_failed:
     en: "The docs site could not be published: %{message}"
     zh-CN: "无法发布文档站：%{message}"
+
+
+tasks:
+  title:
+    en: "Tasks"
+    zh-CN: "任务"
+  active_label:
+    en: "%{count} active · %{status}"
+    zh-CN: "%{count} 个任务 · %{status}"
+  cancel:
+    en: "Cancel task"
+    zh-CN: "取消任务"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  retry:
+    en: "Retry"
+    zh-CN: "重试"
+  pages_cannot_cancel:
+    en: "GitHub is applying the Pages settings. This step cannot be cancelled."
+    zh-CN: "GitHub 正在应用 Pages 设置，这一步无法取消。"
+  workspace_publish:
+    en: "Publish workspace site"
+    zh-CN: "发布工作区网站"
+  queued:
+    en: "Queued"
+    zh-CN: "已排队"
+  running:
+    en: "Working"
+    zh-CN: "正在处理"
+  stage:
+    en: "%{step}/%{total} · %{name}"
+    zh-CN: "%{step}/%{total} · %{name}"
+  waiting:
+    en: "Waiting for confirmation"
+    zh-CN: "等待确认"
+  cancelling:
+    en: "Cancelling…"
+    zh-CN: "正在取消…"
+  succeeded:
+    en: "Completed"
+    zh-CN: "已完成"
+  failed:
+    en: "Failed"
+    zh-CN: "失败"
+  cancelled:
+    en: "Cancelled"
+    zh-CN: "已取消"
+  import_title:
+    en: "Import media"
+    zh-CN: "导入媒体"
+  import_file:
+    en: "%{index}/%{total} · %{file}"
+    zh-CN: "%{index}/%{total} · %{file}"
+  import_percent:
+    en: "%{index}/%{total} · %{file} · %{percent}%"
+    zh-CN: "%{index}/%{total} · %{file} · %{percent}%"
+  import_failed:
+    en: "The media import could not finish."
+    zh-CN: "媒体导入未能完成。"
+  import_partial:
+    en: "Media imported with some errors."
+    zh-CN: "已导入部分媒体，部分文件处理失败。"
+  import_succeeded:
+    en: "Media imported."
+    zh-CN: "已导入媒体。"

@@ -40,6 +40,7 @@ pub mod shell;
 pub mod sidebar;
 mod site_visibility;
 pub mod table;
+mod task_center;
 pub mod theme;
 
 pub use canvas::{EditorCanvasElement, Mode, ScrollbarGeometry};

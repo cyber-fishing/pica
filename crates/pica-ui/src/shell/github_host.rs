@@ -36,6 +36,7 @@ impl WorkbenchView {
         let session = open.model.read(cx).session();
         let root = session.root().to_path_buf();
         let config = *session.config();
+        let tasks = open.status.read(cx).tasks().downgrade();
         if !self.save_all(window, cx) {
             components::toast(
                 window,
@@ -54,6 +55,7 @@ impl WorkbenchView {
                 config,
                 environment,
             },
+            tasks,
         );
     }
 }

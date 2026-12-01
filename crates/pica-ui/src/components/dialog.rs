@@ -36,6 +36,16 @@ pub struct ConfirmDialog {
     cancel_label: Option<SharedString>,
     danger: bool,
     extra: Option<ExtraAction>,
+    on_cancel: Option<OnConfirmCancel>,
+}
+
+#[derive(Clone)]
+struct OnConfirmCancel(CancelHandler);
+
+impl std::fmt::Debug for OnConfirmCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnConfirmCancel")
+    }
 }
 
 /// A third button between Cancel and the confirm button: it closes the dialog
@@ -66,6 +76,7 @@ impl ConfirmDialog {
             cancel_label: None,
             danger: false,
             extra: None,
+            on_cancel: None,
         }
     }
 
@@ -105,6 +116,13 @@ impl ConfirmDialog {
         self
     }
 
+    /// Runs when the confirmation is dismissed without accepting.
+    #[must_use]
+    pub fn on_cancel(mut self, cancel: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_cancel = Some(OnConfirmCancel(Rc::new(cancel)));
+        self
+    }
+
     /// Opens the dialog; `on_confirm` runs once if the user confirms.
     pub fn open(
         self,
@@ -121,6 +139,7 @@ impl ConfirmDialog {
         let cancel = self.cancel_label.unwrap_or(strings.cancel);
         let (title, message, danger) = (self.title, self.message, self.danger);
         let extra = self.extra;
+        let cancelled = self.on_cancel;
         let on_confirm = Rc::new(on_confirm);
         let first_render = Rc::new(Cell::new(true));
         let cancel_focus = danger.then(|| cx.focus_handle());
@@ -135,6 +154,8 @@ impl ConfirmDialog {
             let on_confirm = Rc::clone(&on_confirm);
             let cancel_focus_for_ok = cancel_focus.clone();
             let explicit_confirm_for_ok = explicit_confirm.clone();
+            let cancelled = cancelled.clone();
+            let cancel_for_ok = cancelled.clone();
             dialog
                 .title(title.clone())
                 .w(px(shell.dialog_width))
@@ -156,9 +177,18 @@ impl ConfirmDialog {
                         .as_ref()
                         .is_some_and(|focus| focus.is_focused(window));
                     if cancel_focused && !explicit_confirm {
+                        if let Some(cancel) = &cancel_for_ok {
+                            (cancel.0)(window, cx);
+                        }
                         return true;
                     }
                     on_confirm(window, cx);
+                    true
+                })
+                .on_cancel(move |_, window, cx| {
+                    if let Some(cancel) = &cancelled {
+                        (cancel.0)(window, cx);
+                    }
                     true
                 })
                 .footer(footer(
