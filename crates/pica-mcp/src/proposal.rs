@@ -5,7 +5,8 @@ use pica_export::{ExportFormat, ExportTheme};
 use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
-use crate::error::{ErrorCode, ToolFailure};
+use crate::error::{ErrorCode, McpError, ToolFailure};
+use crate::gate::DocGate;
 use crate::history::{DecisionActor, ProposalHistory, ProposalRecord, ProposalState};
 use crate::identity::ProposalOwner;
 use crate::revision::RevisionToken;
@@ -459,6 +460,73 @@ impl ProposalStore {
         );
         self.pending.push(proposal);
         Ok(id)
+    }
+
+    /// Applies either decision actor's acceptance through the same document gate.
+    pub(crate) fn accept(
+        &mut self,
+        gate: &mut DocGate<'_>,
+        id: ProposalId,
+        expected_plan_hash: &str,
+        actor: DecisionActor,
+        changes: &mut Vec<crate::AgentChange>,
+    ) -> Result<ProposalOutcome, McpError> {
+        let proposal = self.get(id).ok_or(McpError::ProposalNotFound(id))?;
+        if proposal.plan_hash() != expected_plan_hash {
+            return Err(McpError::PlanHashMismatch(id));
+        }
+        let result = crate::policy::apply(gate, &proposal.client, &proposal.action, changes);
+        let mut outcome = result.inspect_err(|error| self.record_error(id, error))?;
+        let state = match &outcome {
+            ProposalOutcome::Renamed {
+                remaining: Some(_), ..
+            } => ProposalState::PartiallyApplied,
+            _ => ProposalState::Accepted,
+        };
+        if let Some(proposal) = self.remove(id) {
+            self.queue_rename_remainder(gate, &proposal.client, proposal.owner, &mut outcome);
+        }
+        self.resolve(id, state, actor, Some(outcome.review_summary()));
+        Ok(outcome)
+    }
+
+    /// A partially applied rename is already moved. A retry only contains its failed updates.
+    fn queue_rename_remainder(
+        &mut self,
+        gate: &mut DocGate<'_>,
+        client: &str,
+        owner: ProposalOwner,
+        outcome: &mut ProposalOutcome,
+    ) {
+        let ProposalOutcome::Renamed {
+            from,
+            to,
+            remaining: Some(plan),
+            retry,
+            ..
+        } = outcome
+        else {
+            return;
+        };
+        let action = ProposalAction::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            references: Some(plan.clone()),
+        };
+        *retry = ProposalReview::capture(gate, &action)
+            .ok()
+            .and_then(|review| self.add(client, owner, action, review).ok());
+    }
+
+    pub(crate) fn reject(
+        &mut self,
+        id: ProposalId,
+        actor: DecisionActor,
+        outcome: Option<Value>,
+    ) -> Result<(), McpError> {
+        self.remove(id).ok_or(McpError::ProposalNotFound(id))?;
+        self.resolve(id, ProposalState::Rejected, actor, outcome);
+        Ok(())
     }
 
     /// The pending proposals, oldest first.

@@ -250,3 +250,254 @@ fn a_rename_page_pins_every_open_referencing_documents_revision() {
     assert_eq!(std::fs::read(f.root.join("a.md")).unwrap(), b"# A\n");
     assert!(!f.root.join("new.md").exists());
 }
+
+#[test]
+fn policy_and_principal_are_checked_before_decisions_and_only_one_reviewer_wins() {
+    let mut f = fixture(
+        WriteMode::ReviewRequired,
+        &[("笔记 🙂.md", "甲文\r\n".as_bytes())],
+    );
+    let base = f.revision("笔记 🙂.md");
+    let server = &mut f.server;
+    server.enable_live();
+    let author = LiveAgent::Author("a".into());
+    let first = LiveAgent::Reviewer("b".into());
+    let second = LiveAgent::Reviewer("c".into());
+    let same_principal = LiveAgent::Reviewer("a".into());
+    for (session, agent) in [
+        (1, &author),
+        (2, &first),
+        (3, &second),
+        (4, &same_principal),
+    ] {
+        connect(server, session, agent);
+    }
+    let submit = |server: &mut McpServer, replacement| {
+        tool(
+            server,
+            1,
+            &author,
+            "doc_apply_edits",
+            json!({
+                "path":"笔记 🙂.md", "expected_revision":base,
+                "edits":[{"range":{"start":0,"end":3}, "replacement":replacement}],
+            }),
+        )["proposal_id"]
+            .as_u64()
+            .unwrap()
+    };
+    let id = submit(server, "乙");
+    let stale_id = submit(server, "丙");
+
+    let read = |server: &mut McpServer, session, agent, id| {
+        tool(
+            server,
+            session,
+            agent,
+            "proposal_read",
+            json!({"proposal_id":id}),
+        )
+    };
+    let page = read(server, 2, &first, id);
+    assert_eq!(page["base_revisions"], json!({"笔记 🙂.md":base}));
+    assert_eq!(page["hunks"][0]["before"], "甲");
+    let stale = read(server, 2, &first, stale_id);
+    let args = json!({
+        "proposal_id":id, "expected_plan_hash":page["plan_hash"],
+        "expected_base_revisions":page["base_revisions"],
+    });
+    let decide = |server: &mut McpServer, session, agent, args| {
+        tool(server, session, agent, "proposal_accept", args)
+    };
+    assert_eq!(
+        decide(server, 1, &author, args.clone())["code"],
+        "REVIEWER_REQUIRED"
+    );
+    assert_eq!(
+        decide(server, 2, &first, args.clone())["code"],
+        "AGENT_REVIEW_DISABLED"
+    );
+    server.set_agent_review(true);
+    assert_eq!(
+        decide(server, 4, &same_principal, args.clone())["code"],
+        "SELF_REVIEW_FORBIDDEN"
+    );
+    assert_eq!(
+        decide(server, 3, &LiveAgent::Revoked, args.clone())["code"],
+        "REVIEWER_REQUIRED"
+    );
+    assert_eq!(
+        decide(server, 3, &second, args.clone())["code"],
+        "REVIEW_INCOMPLETE"
+    );
+    assert_eq!(read(server, 3, &second, id)["plan_hash"], page["plan_hash"]);
+    let mut incomplete = args.clone();
+    incomplete["expected_base_revisions"] = json!({});
+    assert_eq!(
+        decide(server, 2, &first, incomplete)["code"],
+        "REVISION_CONFLICT"
+    );
+
+    let applied = decide(server, 2, &first, args.clone());
+    assert_eq!(applied["state"], "accepted");
+    assert_eq!(applied["outcome"]["saved"], true);
+    assert_eq!(
+        applied["resolved_by"],
+        json!({"kind":"agent","principal":"b","client":"same name"})
+    );
+    let duplicate = decide(server, 3, &second, args);
+    assert_eq!(duplicate["code"], "ALREADY_RESOLVED");
+    assert_eq!(duplicate["proposal"], applied);
+    assert_eq!(
+        tool(
+            server,
+            1,
+            &author,
+            "proposal_get",
+            json!({"proposal_id":id})
+        ),
+        applied
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("笔记 🙂.md")).unwrap(),
+        "乙文\r\n"
+    );
+
+    let stale_args = json!({
+        "proposal_id":stale_id, "expected_plan_hash":stale["plan_hash"],
+        "expected_base_revisions":stale["base_revisions"],
+    });
+    assert_eq!(
+        decide(server, 2, &first, stale_args)["code"],
+        "REVISION_CONFLICT"
+    );
+    let pending = tool(
+        server,
+        1,
+        &author,
+        "proposal_get",
+        json!({"proposal_id":stale_id}),
+    );
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["last_error"]["code"], "REVISION_CONFLICT");
+    let rejected = tool(
+        server,
+        2,
+        &first,
+        "proposal_reject",
+        json!({
+            "proposal_id":stale_id, "expected_plan_hash":stale["plan_hash"], "reason":"已过期🙂",
+        }),
+    );
+    assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["outcome"]["reason"], "已过期🙂");
+
+    let revision = applied["outcome"]["revision"].as_u64().unwrap();
+    let result = tool(
+        server,
+        1,
+        &author,
+        "doc_apply_edits",
+        json!({
+            "path":"笔记 🙂.md", "expected_revision":revision,
+            "edits":[{"range":{"start":0,"end":3}, "replacement":"丁"}],
+        }),
+    );
+    let final_id = result["proposal_id"].as_u64().unwrap();
+    let final_page = read(server, 2, &first, final_id);
+    server.set_agent_review(false);
+    assert_eq!(
+        decide(
+            server,
+            2,
+            &first,
+            json!({
+                "proposal_id":final_id, "expected_plan_hash":final_page["plan_hash"],
+                "expected_base_revisions":final_page["base_revisions"],
+            })
+        )["code"],
+        "AGENT_REVIEW_DISABLED"
+    );
+    server
+        .accept_proposal(
+            ProposalId::new(final_id),
+            final_page["plan_hash"].as_str().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("笔记 🙂.md")).unwrap(),
+        "丁文\r\n"
+    );
+}
+
+#[test]
+fn acceptance_requires_the_whole_diff_in_the_same_connection() {
+    let mut f = fixture(WriteMode::ReviewRequired, &[]);
+    let server = &mut f.server;
+    server.enable_live();
+    server.set_agent_review(true);
+    let author = LiveAgent::Author("a".into());
+    let reviewer = LiveAgent::Reviewer("b".into());
+    connect(server, 1, &author);
+    connect(server, 2, &reviewer);
+    let draft = "笔🙂\r\n".repeat(950);
+    let id = tool(
+        server,
+        1,
+        &author,
+        "doc_create",
+        json!({"path":"稿件.md", "content":draft}),
+    )["proposal_id"]
+        .as_u64()
+        .unwrap();
+    let first = tool(
+        server,
+        2,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id}),
+    );
+    let cursor = first["next_cursor"].as_str().unwrap();
+    assert!(server.end_live_session(2));
+    connect(server, 3, &reviewer);
+    let end = tool(
+        server,
+        3,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id, "cursor":cursor}),
+    );
+    assert!(end["next_cursor"].is_null());
+    let args = json!({
+        "proposal_id":id, "expected_plan_hash":first["plan_hash"],
+        "expected_base_revisions":first["base_revisions"],
+    });
+    assert_eq!(
+        tool(server, 3, &reviewer, "proposal_accept", args.clone())["code"],
+        "REVIEW_INCOMPLETE"
+    );
+    tool(
+        server,
+        3,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id}),
+    );
+    tool(
+        server,
+        3,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id, "cursor":cursor}),
+    );
+    server.set_mode(WriteMode::AutoApply);
+    assert_eq!(
+        tool(server, 3, &reviewer, "proposal_accept", args.clone())["code"],
+        "AGENT_REVIEW_DISABLED"
+    );
+    server.set_mode(WriteMode::ReviewRequired);
+    assert_eq!(
+        tool(server, 3, &reviewer, "proposal_accept", args)["state"],
+        "accepted"
+    );
+}

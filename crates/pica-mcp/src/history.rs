@@ -43,15 +43,19 @@ impl ProposalState {
 
 /// Who made the decision that ended a proposal. Agent authorship remains
 /// part of the proposal and of the applied text transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DecisionActor {
     Human,
+    Reviewer { principal: String, client: String },
 }
 
 impl DecisionActor {
-    fn to_value(self) -> Value {
+    fn to_value(&self) -> Value {
         match self {
             Self::Human => json!({ "kind": "human" }),
+            Self::Reviewer { principal, client } => {
+                json!({ "kind": "agent", "principal": principal, "client": client })
+            }
         }
     }
 }
@@ -109,7 +113,7 @@ impl ProposalRecord {
             "state": self.state.as_str(),
             "created_at_ms": self.created_ms,
             "resolved_at_ms": self.resolved_ms,
-            "resolved_by": self.resolved_by.map(DecisionActor::to_value),
+            "resolved_by": self.resolved_by.as_ref().map(DecisionActor::to_value),
             "outcome": self.outcome,
             "last_error": self.last_error,
         })

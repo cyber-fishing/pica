@@ -32,6 +32,7 @@ mod doc_read;
 mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
+mod proposal_decide;
 mod proposal_get;
 mod proposal_review;
 mod workspace_apply_safe_fixes;
@@ -48,6 +49,8 @@ pub(crate) enum ToolKind {
     Write,
     /// May create an artifact immediately; overwriting one has its own policy.
     ArtifactWrite,
+    /// Resolves an existing proposal under the Live Reviewer policy.
+    Approval,
 }
 
 /// What a tool may touch while it runs.
@@ -58,6 +61,7 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) client: &'a str,
     pub(crate) owner: ProposalOwner,
     pub(crate) reviewer: bool,
+    pub(crate) review_reads: &'a mut crate::preview::ReviewReads,
     pub(crate) proposals: &'a mut ProposalStore,
     /// Range-only records of transactions this call actually committed.
     pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
@@ -118,6 +122,8 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(proposal_get::ProposalGet),
         Box::new(proposal_review::ProposalList),
         Box::new(proposal_review::ProposalRead),
+        Box::new(proposal_decide::ProposalAccept),
+        Box::new(proposal_decide::ProposalReject),
     ]
 }
 
@@ -319,6 +325,7 @@ mod tests {
             client: "test",
             owner: ProposalOwner::default(),
             reviewer: tool.reviewer_only(),
+            review_reads: &mut crate::preview::ReviewReads::default(),
             proposals: &mut parts.proposals,
             agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,

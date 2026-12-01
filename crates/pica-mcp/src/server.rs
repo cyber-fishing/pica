@@ -12,13 +12,11 @@ use serde_json::{Value, json};
 use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
-use crate::history::{DecisionActor, ProposalState};
-use crate::identity::{LiveAgent, ProposalOwner};
-use crate::policy;
+use crate::history::DecisionActor;
+use crate::identity::LiveAgent;
 use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
-    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalReview,
-    ProposalStore,
+    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
 };
 use crate::protocol::{self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, SERVER_ERROR};
 use crate::resources::{self, Resource};
@@ -96,6 +94,7 @@ pub struct McpServer {
     pub(crate) editor_context: Option<Value>,
     pub(crate) pending_reveal: Option<crate::live::RevealRequest>,
     pub(crate) proposals: ProposalStore,
+    pub(crate) review_reads: crate::preview::ReviewReads,
     /// Actual Agent commits waiting for the desktop foreground to announce.
     pub(crate) agent_changes: Vec<crate::AgentChange>,
     pub(crate) ledger: RevisionLedger,
@@ -122,6 +121,7 @@ impl McpServer {
             editor_context: None,
             pending_reveal: None,
             proposals: ProposalStore::new(config.max_pending_proposals),
+            review_reads: crate::preview::ReviewReads::default(),
             agent_changes: Vec::new(),
             ledger: RevisionLedger::default(),
             cache: DocumentCache::default(),
@@ -310,6 +310,7 @@ impl McpServer {
     /// whether an initialized client was removed, so unrelated IPC sessions do
     /// not clear transient editor feedback.
     pub fn end_live_session(&mut self, session: u64) -> bool {
+        self.review_reads.disconnect(session);
         self.live_clients
             .remove(&session)
             .is_some_and(|(initialized, _)| initialized)
@@ -412,77 +413,26 @@ impl McpServer {
         id: ProposalId,
         expected_plan_hash: &str,
     ) -> Result<ProposalOutcome, McpError> {
-        let proposal = self
-            .proposals
-            .get(id)
-            .ok_or(McpError::ProposalNotFound(id))?;
-        if proposal.plan_hash() != expected_plan_hash {
-            return Err(McpError::PlanHashMismatch(id));
-        }
         let mut gate = DocGate {
             workspace: &mut self.workspace,
             ledger: &mut self.ledger,
             cache: &mut self.cache,
             export: &*self.export,
         };
-        let client = proposal.client.clone();
-        let owner = proposal.owner.clone();
-        let mut agent_changes = Vec::new();
-        let result = policy::apply(&mut gate, &client, &proposal.action, &mut agent_changes);
-        self.record_agent_changes(agent_changes);
-        let mut outcome = result.inspect_err(|error| self.proposals.record_error(id, error))?;
-        let state = match &outcome {
-            ProposalOutcome::Renamed {
-                remaining: Some(_), ..
-            } => ProposalState::PartiallyApplied,
-            _ => ProposalState::Accepted,
-        };
-        self.proposals.remove(id);
-        self.queue_rename_remainder(&client, owner, &mut outcome);
-        self.proposals.resolve(
+        let mut changes = Vec::new();
+        let result = self.proposals.accept(
+            &mut gate,
             id,
-            state,
+            expected_plan_hash,
             DecisionActor::Human,
-            Some(outcome.review_summary()),
+            &mut changes,
         );
+        self.record_agent_changes(changes);
+        if result.is_ok() {
+            self.review_reads.finish(id);
+        }
         self.tidy();
-        Ok(outcome)
-    }
-
-    /// A partially applied rename has already moved the entry, so the original
-    /// proposal no longer describes the disk. Its failed updates are queued as
-    /// a fresh proposal that does not rename again; accepting it retries only
-    /// those updates.
-    fn queue_rename_remainder(
-        &mut self,
-        client: &str,
-        owner: ProposalOwner,
-        outcome: &mut ProposalOutcome,
-    ) {
-        let ProposalOutcome::Renamed {
-            from,
-            to,
-            remaining: Some(plan),
-            retry,
-            ..
-        } = outcome
-        else {
-            return;
-        };
-        let action = ProposalAction::Rename {
-            from: from.clone(),
-            to: to.clone(),
-            references: Some(plan.clone()),
-        };
-        let mut gate = DocGate {
-            workspace: &mut self.workspace,
-            ledger: &mut self.ledger,
-            cache: &mut self.cache,
-            export: &*self.export,
-        };
-        *retry = ProposalReview::capture(&mut gate, &action)
-            .ok()
-            .and_then(|review| self.proposals.add(client, owner, action, review).ok());
+        result
     }
 
     /// Discards a pending proposal.
@@ -491,12 +441,12 @@ impl McpServer {
     ///
     /// Returns [`McpError::ProposalNotFound`].
     pub fn reject_proposal(&mut self, id: ProposalId) -> Result<(), McpError> {
-        self.proposals
-            .remove(id)
-            .ok_or(McpError::ProposalNotFound(id))?;
-        self.proposals
-            .resolve(id, ProposalState::Rejected, DecisionActor::Human, None);
-        Ok(())
+        let result = self.proposals.reject(id, DecisionActor::Human, None);
+        if result.is_ok() {
+            self.review_reads.finish(id);
+        }
+        self.tidy();
+        result
     }
 
     fn dispatch(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
