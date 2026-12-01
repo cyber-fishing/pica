@@ -95,13 +95,13 @@ jobs:
           $sidecar = Get-Content "$($zip.FullName).sha256"
           $expected = ($sidecar -split '\s+')[0]
           if ((Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw "SHA-256 mismatch" }
-          $smoke = Join-Path $RUNNER_TEMP "pica-windows"
+          $smoke = Join-Path $env:RUNNER_TEMP "pica-windows"
           Expand-Archive $zip.FullName -DestinationPath $smoke
           $root = Join-Path $smoke $zip.BaseName
           & "$root/pica.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "pica.exe --help failed" }
-          $sample = Join-Path $RUNNER_TEMP "pica-smoke.md"
-          $html = Join-Path $RUNNER_TEMP "pica-smoke.html"
+          $sample = Join-Path $env:RUNNER_TEMP "pica-smoke.md"
+          $html = Join-Path $env:RUNNER_TEMP "pica-smoke.html"
           [IO.File]::WriteAllText($sample, "# Release smoke`n`n你好，Pica。`n", [Text.UTF8Encoding]::new($false))
           & "$root/pica.exe" export $sample --to html --output $html
           if ($LASTEXITCODE -ne 0) { throw "packaged HTML export failed" }
