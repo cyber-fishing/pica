@@ -412,6 +412,13 @@ impl EditorView {
         self.stats
     }
 
+    /// Cumulative block layout hits and misses for the active projection.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn layout_cache_stats(&self) -> crate::canvas::CacheStats {
+        self.cache.stats()
+    }
+
     /// Counters of the asynchronous fenced-code scope cache.
     #[must_use]
     pub fn highlight_stats(&self) -> HighlightCacheStats {

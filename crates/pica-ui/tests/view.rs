@@ -284,6 +284,8 @@ fn a_new_theme_invalidates_every_layout(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_edit_relays_out_only_the_changed_block(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, &sample(30));
+    cx.run_until_parked();
+    let before = fx.view.read_with(cx, |view, _| view.layout_cache_stats());
     let at = BufferOffset::new("# Title\n\nFirst".len());
     fx.model.update(cx, |model, cx| {
         model.update_document(fx.doc, cx, |document| {
@@ -292,11 +294,10 @@ fn an_edit_relays_out_only_the_changed_block(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    let stats = fx.view.read_with(cx, |view, _| view.stats());
-    assert!(stats.layouts >= 1, "{stats:?}");
+    let after = fx.view.read_with(cx, |view, _| view.layout_cache_stats());
     assert!(
-        stats.layouts <= 3,
-        "an edit re-shapes only the blocks it replaced: {stats:?}"
+        (1..=3).contains(&(after.misses - before.misses)),
+        "an edit re-shapes only the blocks it replaced: {before:?} -> {after:?}"
     );
 }
 
