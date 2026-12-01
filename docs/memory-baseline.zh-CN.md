@@ -255,6 +255,8 @@ xvfb-run -a python3 scripts/desktop_memory_baseline.py \
 
 同一进程里，trim 前后的匿名 PSS 相差约 506 MiB，文件映射 PSS 基本持平。关闭以后观察到的大部分匿名驻留可由 glibc 归还，剩余约 10 MiB 的匿名 PSS 增量仍待分解。打开文件时的 CST、编辑器布局、渲染峰值和 macOS physical footprint 需要各自独立采样。
 
+已打开文档的同步诊断结果、异步结果和排队的分析所属同一个文档 ID。最后一个标签关闭时，桌面释放对应缓存，并取消该 ID 的待处理分析。仍在执行的后台解析按当前任务边界结束，结果在文档关闭或 revision 变化后丢弃。
+
 复现实验需 Linux glibc、`cc` 和 §7 的桌面基准依赖。探针仅注入本次合成实验的单个 Pica 进程。
 
 ```sh

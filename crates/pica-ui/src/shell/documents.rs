@@ -1054,7 +1054,7 @@ impl WorkbenchView {
                     .document_path(*doc)
                     .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
                 model.update(cx, |model, cx| {
-                    model.session_mut().close_document(*doc);
+                    model.close_document(*doc);
                     cx.notify();
                 });
                 if was_dirty && let Some((root, path)) = identity {
@@ -1127,7 +1127,7 @@ impl WorkbenchView {
                 .document_path(doc)
                 .map(|path| (model.read(cx).session().root().to_path_buf(), path.clone()));
             model.update(cx, |model, cx| {
-                model.session_mut().close_document(doc);
+                model.close_document(doc);
                 cx.notify();
             });
             if was_dirty && let Some((root, path)) = identity {
