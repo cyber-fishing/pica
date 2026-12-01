@@ -338,6 +338,17 @@ fn finished_entries(entries: &HashMap<MediaKey, Entry>) -> usize {
 /// `O_NOFOLLOW` walk is still needed to close a symlink-swap race completely.
 #[doc(hidden)]
 pub fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
+    load_with_limit(key, None)
+}
+
+pub(crate) fn load_preview_image(
+    key: &MediaKey,
+    limit: (u32, u32),
+) -> Result<MediaImage, MediaError> {
+    load_with_limit(key, Some(limit))
+}
+
+fn load_with_limit(key: &MediaKey, limit: Option<(u32, u32)>) -> Result<MediaImage, MediaError> {
     let real =
         std::fs::canonicalize(&key.path).map_err(|error| MediaError::Io(error.to_string()))?;
     if !real.starts_with(&key.root) {
@@ -371,18 +382,21 @@ pub fn load(key: &MediaKey) -> Result<MediaImage, MediaError> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(MediaError::FileTooLarge);
     }
-    decode(&bytes)
+    decode(&bytes, limit)
 }
 
-fn decode(bytes: &[u8]) -> Result<MediaImage, MediaError> {
+fn decode(bytes: &[u8], limit: Option<(u32, u32)>) -> Result<MediaImage, MediaError> {
     let decoded = decode_raster(bytes).map_err(|error| match error {
         RasterDecodeError::Read(error) => MediaError::Io(error.to_string()),
         RasterDecodeError::Unsupported => MediaError::Unsupported,
         RasterDecodeError::Decode(message) => MediaError::Decode(message),
         RasterDecodeError::Empty => MediaError::Empty,
     })?;
-    let (width, height) = decoded.dimensions();
-    let mut rgba = decoded.into_rgba8();
+    let mut rgba = match limit {
+        Some((max_width, max_height)) => decoded.into_thumbnail(max_width, max_height),
+        None => decoded.into_rgba8(),
+    };
+    let (width, height) = rgba.dimensions();
     // GPUI expects premultiplied BGRA, while image gives straight RGBA.
     for pixel in rgba.pixels_mut() {
         let Rgba(mut channels) = *pixel;
@@ -421,22 +435,32 @@ mod tests {
     }
 
     #[test]
+    fn standalone_preview_sizes_pixels_to_the_display_without_affecting_embeds() {
+        let input = png(4096, 1024);
+        let preview = decode(&input, Some((1536, 768))).expect("preview");
+        assert_eq!((preview.width, preview.height), (1536.0, 384.0));
+        assert_eq!(preview.cost, 1536 * 384 * 4);
+        let embed = decode(&input, None).expect("embed");
+        assert_eq!((embed.width, embed.height), (4096.0, 1024.0));
+    }
+
+    #[test]
     fn decodes_a_png_and_converts_to_premultiplied_bgra() {
-        let image = decode(&png(2, 3)).expect("decode");
+        let image = decode(&png(2, 3), None).expect("decode");
         assert_eq!((image.width, image.height, image.cost), (2.0, 3.0, 24));
     }
 
     #[test]
     fn rejects_unknown_data() {
         assert!(matches!(
-            decode(b"not an image"),
+            decode(b"not an image", None),
             Err(MediaError::Unsupported)
         ));
     }
 
     #[test]
     fn rejects_dimensions_beyond_the_decoder_limit() {
-        let result = decode(&png(MAX_RASTER_DIMENSION + 1, 1));
+        let result = decode(&png(MAX_RASTER_DIMENSION + 1, 1), None);
         assert!(matches!(result, Err(MediaError::Decode(_))));
     }
 
