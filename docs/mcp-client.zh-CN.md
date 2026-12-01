@@ -25,6 +25,12 @@
 5. 启动客户端并先发起只读查询，例如读取工作区信息或文档大纲。Live 不可用时检查桌面是否打开同一工作区、设置开关是否开启，以及平台是否支持当前用户 Unix socket。
 6. 在“需审阅”模式下发起一次修改，到 Pica 的 Agent 审阅面板检查完整分页 Diff，再由人 Accept 或 Reject。
 
+### 安装 Pica Agent skill
+
+从本仓库复制 [`skills/pica-notes`](../skills/pica-notes/) 整个文件夹到客户端的 skills 目录。Claude Code 的个人安装路径是 `~/.claude/skills/pica-notes/SKILL.md`。也可以放到当前项目的 `.claude/skills/pica-notes/SKILL.md`。配置 MCP 后，在客户端输入 `/pica-notes` 并告诉它要查看或修改哪份笔记。目录位置和作用域见 [Claude Code 的 Skills 指南](https://code.claude.com/docs/en/skills)。
+
+可以先用一份测试笔记确认闭环。请 Agent 查找这份笔记、读取相关章节，并提出一处修改。它应返回待审提案 ID。到 Pica 的 Agent 审阅页确认内容，回到同一客户端连接请它查询结果。
+
 保存启停或权限设置后立即影响当前桌面。关闭 Live 后，新请求及已有连接上的后续请求均被拒绝；待审提案不会删除，桌面二次启动/打开文件的 IPC 仍正常。重新开启后可继续使用 Live。此开关不管理独立 Headless 进程。
 
 ### 连接与编辑反馈

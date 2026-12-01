@@ -17,6 +17,7 @@ use crate::theme::Theme;
 /// The maintained user guide opened from this settings section.
 pub const MCP_GUIDE_URL: &str =
     "https://github.com/shihuaidexianyu/pica/blob/main/docs/mcp-client.zh-CN.md";
+const AGENT_SKILL_URL: &str = "https://github.com/shihuaidexianyu/pica/blob/main/docs/mcp-client.zh-CN.md#安装-pica-agent-skill";
 
 const WRITE_MODES: [McpWriteMode; 3] = [
     McpWriteMode::ReadOnly,
@@ -218,9 +219,20 @@ impl SettingsPanel {
             "settings.mcp_copy_live",
             "settings.mcp_copy_headless",
             "settings.mcp_open_guide",
+            "settings.agent_skill",
         ]
         .into_iter()
         .any(|key| i18n::tr(key).to_lowercase().contains(query))
+    }
+
+    pub(super) fn agent_skill_button() -> Button {
+        Button::new("settings-open-agent-skill")
+            .label(i18n::tr("settings.agent_skill"))
+            .on_click(|_, _, cx| {
+                if pica_markdown::is_safe_url(AGENT_SKILL_URL, false) {
+                    cx.open_url(AGENT_SKILL_URL);
+                }
+            })
     }
 
     pub(super) fn mcp_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -427,7 +439,8 @@ impl SettingsPanel {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_mcp_guide(cx);
                         })),
-                );
+                )
+                .child(Self::agent_skill_button());
         if configs_unavailable {
             content = content.child(
                 div()
