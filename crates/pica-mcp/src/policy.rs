@@ -29,7 +29,9 @@ pub(crate) fn submit(
         WriteMode::ReviewRequired => {
             let action = prepare(&mut ctx.gate)?;
             let review = ProposalReview::capture(&mut ctx.gate, &action)?;
-            let id = ctx.proposals.add(ctx.client, action, review)?;
+            let id = ctx
+                .proposals
+                .add(ctx.client, ctx.live_session, action, review)?;
             Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
         }
         WriteMode::AutoApply => {

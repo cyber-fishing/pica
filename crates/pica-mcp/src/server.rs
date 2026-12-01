@@ -87,6 +87,7 @@ pub struct McpServer {
     pub(crate) config: ServerConfig,
     pub(crate) initialized: bool,
     pub(crate) client: String,
+    pub(crate) live_session: Option<u64>,
     live_clients: HashMap<u64, (bool, String)>,
     pub(crate) live: bool,
     pub(crate) editor_context: Option<Value>,
@@ -110,6 +111,7 @@ impl McpServer {
             config,
             initialized: false,
             client: "unknown".to_owned(),
+            live_session: None,
             live_clients: HashMap::new(),
             live: false,
             editor_context: None,
@@ -254,11 +256,13 @@ impl McpServer {
             .unwrap_or_else(|| (false, "unknown".to_owned()));
         let headless_initialized = std::mem::replace(&mut self.initialized, initialized);
         let headless_client = std::mem::replace(&mut self.client, client);
+        let previous_session = self.live_session.replace(session);
         let response = run(self);
         self.live_clients
             .insert(session, (self.initialized, self.client.clone()));
         self.initialized = headless_initialized;
         self.client = headless_client;
+        self.live_session = previous_session;
         response
     }
 
@@ -337,7 +341,7 @@ impl McpServer {
         ProposalPreviewPage::build(proposal, current, cursor)
     }
 
-    fn review_current(
+    pub(crate) fn review_current(
         workspace: &WorkspaceSession,
         ledger: &mut RevisionLedger,
         proposal: &PendingAgentProposal,
@@ -383,18 +387,21 @@ impl McpServer {
             export: &*self.export,
         };
         let client = proposal.client.clone();
+        let session = proposal.session;
         let mut agent_changes = Vec::new();
         let result = policy::apply(&mut gate, &client, &proposal.action, &mut agent_changes);
         self.record_agent_changes(agent_changes);
-        let mut outcome = result?;
+        let mut outcome = result.inspect_err(|error| self.proposals.record_error(id, error))?;
         let state = match &outcome {
             ProposalOutcome::Renamed {
                 remaining: Some(_), ..
             } => ProposalState::PartiallyApplied,
             _ => ProposalState::Accepted,
         };
-        self.proposals.resolve(id, state);
-        self.queue_rename_remainder(&client, &mut outcome);
+        self.proposals.remove(id);
+        self.queue_rename_remainder(&client, session, &mut outcome);
+        self.proposals
+            .resolve(id, state, Some(outcome.review_summary()));
         self.tidy();
         Ok(outcome)
     }
@@ -403,7 +410,12 @@ impl McpServer {
     /// proposal no longer describes the disk. Its failed updates are queued as
     /// a fresh proposal that does not rename again; accepting it retries only
     /// those updates.
-    fn queue_rename_remainder(&mut self, client: &str, outcome: &mut ProposalOutcome) {
+    fn queue_rename_remainder(
+        &mut self,
+        client: &str,
+        session: Option<u64>,
+        outcome: &mut ProposalOutcome,
+    ) {
         let ProposalOutcome::Renamed {
             from,
             to,
@@ -427,7 +439,7 @@ impl McpServer {
         };
         *retry = ProposalReview::capture(&mut gate, &action)
             .ok()
-            .and_then(|review| self.proposals.add(client, action, review).ok());
+            .and_then(|review| self.proposals.add(client, session, action, review).ok());
     }
 
     /// Discards a pending proposal.
@@ -437,9 +449,10 @@ impl McpServer {
     /// Returns [`McpError::ProposalNotFound`].
     pub fn reject_proposal(&mut self, id: ProposalId) -> Result<(), McpError> {
         self.proposals
-            .resolve(id, ProposalState::Rejected)
-            .map(|_| ())
-            .ok_or(McpError::ProposalNotFound(id))
+            .remove(id)
+            .ok_or(McpError::ProposalNotFound(id))?;
+        self.proposals.resolve(id, ProposalState::Rejected, None);
+        Ok(())
     }
 
     fn dispatch(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {

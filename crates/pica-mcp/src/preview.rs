@@ -662,6 +662,7 @@ mod tests {
         let base = ReviewBase::Edits(source.clone());
         let plan_hash = hash_plan(&action, &base).expect("hash");
         PendingAgentProposal {
+            session: None,
             id: ProposalId::new(0),
             client: "test-agent".to_owned(),
             action,
@@ -709,6 +710,7 @@ mod tests {
         let base = ReviewBase::Edits(source);
         let plan_hash = hash_plan(&action, &base).expect("hash");
         let proposal = PendingAgentProposal {
+            session: None,
             id: ProposalId::new(0),
             client: "test".to_owned(),
             action,

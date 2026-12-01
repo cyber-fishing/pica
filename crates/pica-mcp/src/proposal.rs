@@ -152,6 +152,7 @@ pub struct PendingAgentProposal {
     pub client: String,
     /// What it would do.
     pub action: ProposalAction,
+    pub(crate) session: Option<u64>,
     pub(crate) review: ProposalReview,
 }
 
@@ -159,6 +160,7 @@ impl PartialEq for PendingAgentProposal {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.client == other.client
+            && self.session == other.session
             && self.action == other.action
             && self.review.plan_hash == other.review.plan_hash
             && self.review.base == other.review.base
@@ -266,6 +268,29 @@ impl RenameUpdateOutcome {
 }
 
 impl ProposalOutcome {
+    /// The compact receipt for the proposal history. A rename can touch
+    /// the whole workspace, so the history keeps counts and the retry ID.
+    pub(crate) fn review_summary(&self) -> Value {
+        if let Self::Renamed {
+            from,
+            to,
+            updates,
+            retry,
+            ..
+        } = self
+        {
+            return json!({
+                "from": from.as_str(),
+                "to": to.as_str(),
+                "updated_documents": updates.len(),
+                "apply_failures": updates.iter().filter(|update| update.apply_error.is_some()).count(),
+                "save_failures": updates.iter().filter(|update| update.save_error.is_some()).count(),
+                "retry_proposal_id": retry.map(ProposalId::get),
+            });
+        }
+        self.to_value()
+    }
+
     /// The tool result for an applied write.
     pub(crate) fn to_value(&self) -> Value {
         match self {
@@ -369,6 +394,7 @@ impl ProposalStore {
     pub(crate) fn add(
         &mut self,
         client: &str,
+        session: Option<u64>,
         action: ProposalAction,
         review: ProposalReview,
     ) -> Result<ProposalId, ToolFailure> {
@@ -383,11 +409,17 @@ impl ProposalStore {
         }
         let id = ProposalId(self.next);
         self.next = self.next.saturating_add(1);
-        self.history
-            .begin(id, client, action.base_revision(), &review.plan_hash);
+        self.history.begin(
+            id,
+            client,
+            session,
+            action.base_revision(),
+            &review.plan_hash,
+        );
         self.pending.push(PendingAgentProposal {
             id,
             client: client.to_owned(),
+            session,
             action,
             review,
         });
@@ -404,15 +436,17 @@ impl ProposalStore {
         self.pending.iter().find(|proposal| proposal.id == id)
     }
 
-    /// Removes a proposal that was accepted or rejected and records `state`.
-    pub(crate) fn resolve(
-        &mut self,
-        id: ProposalId,
-        state: ProposalState,
-    ) -> Option<PendingAgentProposal> {
+    pub(crate) fn remove(&mut self, id: ProposalId) -> Option<PendingAgentProposal> {
         let index = self.pending.iter().position(|proposal| proposal.id == id)?;
-        self.history.resolve(id, state);
         Some(self.pending.remove(index))
+    }
+
+    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState, outcome: Option<Value>) {
+        self.history.resolve(id, state, outcome);
+    }
+
+    pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
+        self.history.record_error(id, error);
     }
 
     /// What is remembered about a proposal, pending or already resolved.

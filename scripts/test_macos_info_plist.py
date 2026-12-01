@@ -27,6 +27,7 @@ class MacOSInfoPlistTests(unittest.TestCase):
         expected = {
             "net.daringfireball.markdown": ("Editor", ["md", "markdown"], ["text/markdown"]),
             "public.plain-text": ("Editor", [], []),
+            "public.png": ("Viewer", [], []),
             "public.audio": ("Viewer", [], []),
             "public.movie": ("Viewer", [], []),
             "public.folder": ("Editor", [], []),
@@ -45,6 +46,11 @@ class MacOSInfoPlistTests(unittest.TestCase):
             {"public.plain-text", "public.utf8-plain-text"},
         )
         self.assertNotIn("public.text", {uti for doc in documents for uti in doc["LSItemContentTypes"]})
+        image = check.document_for(documents, "public.png")
+        self.assertEqual(
+            set(image["LSItemContentTypes"]),
+            {"public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp", "com.microsoft.bmp"},
+        )
 
     def test_validator_rejects_regressions_in_new_associations(self):
         def document(info, uti):
@@ -69,6 +75,11 @@ class MacOSInfoPlistTests(unittest.TestCase):
         document(extension_association, "public.audio")["CFBundleTypeExtensions"] = ["mp3"]
         with self.assertRaisesRegex(ValueError, "extension/MIME"):
             check.validate(extension_association)
+
+        unsupported_picture = self.info()
+        document(unsupported_picture, "public.png")["LSItemContentTypes"].append("public.image")
+        with self.assertRaisesRegex(ValueError, "supported raster image UTIs"):
+            check.validate(unsupported_picture)
 
     def test_localizations_cover_every_permission_key(self):
         for locale in ("en.lproj", "zh_CN.lproj"):

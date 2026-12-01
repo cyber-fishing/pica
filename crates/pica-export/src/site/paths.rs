@@ -9,10 +9,12 @@ use pica_workspace::uri::encode_path;
 
 use crate::error::ExportError;
 
-/// Output paths a page may never take: the generated files of the site.
-/// Every folder's `index.html` is reserved as well ([`folder_index`]).
+const HOME_SOURCE: &str = "index.md";
+pub(super) const HOME_OUTPUT: &str = "index.html";
+
+/// Paths reserved for generated files or the authored home page.
 const RESERVED: [&str; 6] = [
-    "index.html",
+    HOME_OUTPUT,
     "404.html",
     "sitemap.xml",
     ".nojekyll",
@@ -66,7 +68,11 @@ impl PageMap {
         }
         let mut entries = Vec::new();
         for source in visible {
-            let output = free_output(source, &mut taken);
+            let output = if source == HOME_SOURCE {
+                HOME_OUTPUT.to_owned()
+            } else {
+                free_output(source, &mut taken)
+            };
             entries.push(PageEntry {
                 source: source.to_owned(),
                 output,
@@ -90,6 +96,10 @@ impl PageMap {
 
     pub(super) fn entries(&self) -> &[PageEntry] {
         &self.entries
+    }
+
+    pub(super) fn has_home_note(&self) -> bool {
+        self.exact.contains_key(HOME_SOURCE)
     }
 
     /// The page at the normalised workspace path `source`; failing an exact
@@ -152,7 +162,7 @@ fn folders_of<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 /// The generated contents page of `folder` (`""` for the root).
 pub(super) fn folder_index(folder: &str) -> String {
     if folder.is_empty() {
-        "index.html".to_owned()
+        HOME_OUTPUT.to_owned()
     } else {
         format!("{folder}/index.html")
     }
@@ -232,13 +242,7 @@ mod tests {
     fn collisions_by_extension_case_and_reserved_names_get_a_number() {
         assert_eq!(
             outputs(&["a.md", "a.markdown", "A.md", "index.md", "404.md"]),
-            [
-                "404-2.html",
-                "A.html",
-                "a-2.html",
-                "a-3.html",
-                "index-2.html"
-            ]
+            ["404-2.html", "A.html", "a-2.html", "a-3.html", "index.html"]
         );
     }
 

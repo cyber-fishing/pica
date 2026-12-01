@@ -99,7 +99,7 @@ pub(super) fn sitemap(base: &BaseUrl, outputs: &[&str]) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for output in std::iter::once(&"index.html").chain(outputs) {
+    for output in std::iter::once(&super::paths::HOME_OUTPUT).chain(outputs) {
         xml.push_str(&format!(
             "  <url><loc>{}</loc></url>\n",
             escape_xml(&base.url_of(output))

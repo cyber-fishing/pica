@@ -25,7 +25,7 @@
 - 资源：本地图片/媒体越界、缺失、过大只报告 `SkippedResource`；原始 HTML 图片策略同 #200。
 - baseURL：`https://user.github.io/repository/` 这类绝对地址。页面与资源链接始终是相对路径，因此根域名与子路径下都可用；baseURL 只用于 `sitemap.xml` 的 `<loc>` 与 404 页（从任意深度访问，所以用 baseURL 的路径部分作根）。没有 baseURL 时不生成 sitemap。
 - 不含 wiki-link 映射：Pica 的解析器没有 wiki-link 语法。
-- 文件夹页：根目录和每个含页面的文件夹都生成 `index.html`，这些路径都是保留名。用户自己的 `index.md` 会改名为 `index-2.html`。
+- 文件夹页：可发布的工作区根目录 `index.md` 渲染为站点首页 `index.html`。缺少可发布的根目录 `index.md` 时，首页由目录导航生成。每个含页面的子文件夹继续生成自己的导航页，子文件夹的 `index.md` 使用可用的带后缀文件名。站内链接、预览文件清单及 sitemap 都使用同一份页面映射。
 
 ### 2.1 页面外观（#228）
 

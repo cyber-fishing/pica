@@ -8,6 +8,10 @@ import sys
 
 MARKDOWN_UTI = "net.daringfireball.markdown"
 MARKDOWN_EXTENSIONS = {"md", "markdown"}
+IMAGE_UTIS = {
+    "public.png", "public.jpeg", "com.compuserve.gif",
+    "org.webmproject.webp", "com.microsoft.bmp",
+}
 USAGE_KEYS = (
     "NSDesktopFolderUsageDescription",
     "NSDocumentsFolderUsageDescription",
@@ -37,7 +41,10 @@ def validate(info):
     require(isinstance(info, dict), "Info.plist root must be a dictionary")
     documents = info.get("CFBundleDocumentTypes")
     require(isinstance(documents, list), "CFBundleDocumentTypes is missing")
-    require(len(documents) == 5, "declare Markdown, plain text, audio, movie and folder documents")
+    require(
+        len(documents) == 6,
+        "declare Markdown, plain text, pictures, audio, movie and folder documents",
+    )
 
     markdown = document_for(documents, MARKDOWN_UTI)
     require(markdown.get("CFBundleTypeRole") == "Editor", "Markdown role must be Editor")
@@ -62,6 +69,14 @@ def validate(info):
         media = document_for(documents, uti)
         require(media.get("CFBundleTypeRole") == "Viewer", f"{uti} role must be Viewer")
         require(media.get("LSItemContentTypes") == [uti], f"{uti} must have its own declaration")
+    image = document_for(documents, "public.png")
+    require(image.get("CFBundleTypeRole") == "Viewer", "image role must be Viewer")
+    require(
+        set(image.get("LSItemContentTypes", [])) == IMAGE_UTIS,
+        "image association must cover exactly the supported raster image UTIs",
+    )
+    for uti in IMAGE_UTIS:
+        document_for(documents, uti)
 
     folder = document_for(documents, "public.folder")
     require(folder.get("CFBundleTypeRole") == "Editor", "folder role must be Editor")
@@ -79,7 +94,7 @@ def validate(info):
             "public.text" not in document.get("LSItemContentTypes", []),
             "Pica must not offer to open every plain-text file",
         )
-    for uti in ("public.plain-text", "public.audio", "public.movie"):
+    for uti in ("public.plain-text", "public.audio", "public.movie", "public.png"):
         document = document_for(documents, uti)
         require(
             not document.get("CFBundleTypeExtensions")

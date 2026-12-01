@@ -309,10 +309,13 @@ fn plan_lists_what_run_writes() {
     let notes = workspace(&[
         ("a.md", b"# A\n"),
         ("a.markdown", b"# A2\n"),
-        ("index.md", b"# I\n"),
+        ("index.md", "# 首页🙂\r\n".as_bytes()),
+        ("笔记/正文.md", "[首页](../index.md)".as_bytes()),
     ]);
     let out = tempfile::tempdir().unwrap();
-    let job = job(notes.path(), &out.path().join("site"));
+    let site = out.path().join("site");
+    let mut job = job(notes.path(), &site);
+    job.base_url = Some("https://example.org/docs/".to_owned());
     let plan = job.plan().unwrap();
     let report = run(&job).unwrap();
     let planned: Vec<&str> = plan
@@ -327,10 +330,24 @@ fn plan_lists_what_run_writes() {
             "{path} planned but not written"
         );
     }
+    assert_eq!(plan.pages.len(), 4);
+    let home = plan
+        .pages
+        .iter()
+        .find(|page| page.source == "index.md")
+        .unwrap();
+    assert_eq!(home.output, "index.html");
+    assert!(!plan.generated.iter().any(|path| path == "index.html"));
+    assert!(!site.join("index-2.html").exists());
+    let page = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(page.contains("pica-article") && page.contains("首页🙂"));
+    assert_eq!(article_urls(&site, "笔记/正文.html"), ["../index.html"]);
+    let sitemap = std::fs::read_to_string(site.join("sitemap.xml")).unwrap();
     assert_eq!(
-        plan.pages.len(),
-        3,
-        "extension and reserved collisions are renamed"
+        sitemap
+            .matches("<loc>https://example.org/docs/index.html</loc>")
+            .count(),
+        1
     );
 }
 

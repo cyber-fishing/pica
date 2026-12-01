@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use serde_json::{Value, json};
 
 use crate::clock;
+use crate::error::ToolFailure;
 use crate::proposal::ProposalId;
 
 /// How many records are kept; the oldest resolved ones are dropped first.
@@ -39,15 +40,22 @@ impl ProposalState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProposalRecord {
     id: ProposalId,
-    pub(crate) client: String,
+    client: String,
+    session: Option<u64>,
     base_revision: Option<u64>,
     plan_hash: String,
     state: ProposalState,
     created_ms: u64,
     resolved_ms: Option<u64>,
+    outcome: Option<Value>,
+    last_error: Option<Value>,
 }
 
 impl ProposalRecord {
+    pub(crate) fn belongs_to(&self, session: Option<u64>) -> bool {
+        self.session == session
+    }
+
     /// The tool result: author, base revision, plan hash, outcome, timestamps.
     pub(crate) fn to_value(&self) -> Value {
         json!({
@@ -58,6 +66,8 @@ impl ProposalRecord {
             "state": self.state.as_str(),
             "created_at_ms": self.created_ms,
             "resolved_at_ms": self.resolved_ms,
+            "outcome": self.outcome,
+            "last_error": self.last_error,
         })
     }
 }
@@ -74,6 +84,7 @@ impl ProposalHistory {
         &mut self,
         id: ProposalId,
         client: &str,
+        session: Option<u64>,
         base_revision: Option<u64>,
         plan_hash: &str,
     ) {
@@ -88,19 +99,31 @@ impl ProposalHistory {
         self.records.push_back(ProposalRecord {
             id,
             client: client.to_owned(),
+            session,
             base_revision,
             plan_hash: plan_hash.to_owned(),
             state: ProposalState::Pending,
             created_ms: clock::now().as_millis(),
             resolved_ms: None,
+            outcome: None,
+            last_error: None,
         });
     }
 
     /// Records how a pending proposal ended.
-    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState) {
+    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState, outcome: Option<Value>) {
         if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
             record.state = state;
             record.resolved_ms = Some(clock::now().as_millis());
+            record.outcome = outcome;
+            record.last_error = None;
+        }
+    }
+
+    pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+            record.last_error =
+                Some(json!({ "code": error.code.as_str(), "message": error.message }));
         }
     }
 
@@ -118,10 +141,10 @@ mod tests {
     fn eviction_drops_the_oldest_resolved_record_and_keeps_pending_ones() {
         let mut history = ProposalHistory::default();
         for raw in 0..u64::try_from(HISTORY_LIMIT).unwrap() {
-            history.begin(ProposalId::new(raw), "c", Some(raw), "h");
+            history.begin(ProposalId::new(raw), "c", None, Some(raw), "h");
         }
-        history.resolve(ProposalId::new(3), ProposalState::Rejected);
-        history.begin(ProposalId::new(9999), "c", None, "h");
+        history.resolve(ProposalId::new(3), ProposalState::Rejected, None);
+        history.begin(ProposalId::new(9999), "c", None, None, "h");
         assert_eq!(history.records.len(), HISTORY_LIMIT);
         assert!(history.get(ProposalId::new(3)).is_none());
         assert!(history.get(ProposalId::new(0)).is_some());
@@ -131,12 +154,12 @@ mod tests {
     #[test]
     fn resolving_stamps_the_outcome() {
         let mut history = ProposalHistory::default();
-        history.begin(ProposalId::new(1), "agent", Some(7), "abc");
+        history.begin(ProposalId::new(1), "agent", None, Some(7), "abc");
         assert_eq!(
             history.get(ProposalId::new(1)).unwrap().to_value()["state"],
             "pending"
         );
-        history.resolve(ProposalId::new(1), ProposalState::Accepted);
+        history.resolve(ProposalId::new(1), ProposalState::Accepted, None);
         let value = history.get(ProposalId::new(1)).unwrap().to_value();
         assert_eq!(value["state"], "accepted");
         assert_eq!(value["base_revision"], 7);

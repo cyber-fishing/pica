@@ -33,6 +33,7 @@ pub(crate) use scrub::Slider;
 /// real outcome to the completion seam.
 #[doc(hidden)]
 pub use store::load as load_for_test;
+pub(crate) use store::load as load_image;
 pub use store::{MediaError, MediaImage, MediaKey, MediaStore};
 
 pub(crate) use source::{embedded_keys, present};

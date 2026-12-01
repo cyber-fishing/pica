@@ -1,17 +1,18 @@
-//! Standalone read-only workspace resources: audio/video players and stable
-//! unsupported-binary/image pages. Media bytes never enter `DocumentSession`.
+//! Standalone read-only workspace resources: image previews, audio/video
+//! players and binary feedback. Media bytes never enter `DocumentSession`.
 //! The view reuses the embed `PlayerStore`, controls, painting and backend.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DispatchPhase, Element, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, Style, Styled, Window, accesskit::ActionData, div, px, relative,
+    Render, Style, Styled, Window, accesskit::ActionData, div, img, px, relative,
 };
 use pica_media::{Command, MediaKind, PlayerSnapshot, key_command};
 use pica_workspace::{
@@ -22,10 +23,11 @@ use pica_workspace::{
 use crate::components::{Button, ButtonKind};
 use crate::i18n;
 use crate::media::{
-    AccessibleControl, AccessibleNode, Controls, MediaKey, PlayerDrag, PlayerPaint, PlayerStore,
-    PlayerView, Slider, ViewState, accessibility_command, accessibility_slider, backend_of,
-    paint_player, register_resource_actions, write_player_accessibility,
+    AccessibleControl, AccessibleNode, Controls, MediaImage, MediaKey, PlayerDrag, PlayerPaint,
+    PlayerStore, PlayerView, Slider, ViewState, accessibility_command, accessibility_slider,
+    backend_of, load_image, paint_player, register_resource_actions, write_player_accessibility,
 };
+use crate::render_queue::Slot;
 use crate::theme::Theme;
 
 const BUSY_POLL: Duration = Duration::from_millis(33);
@@ -41,7 +43,6 @@ pub enum ResourceEvent {
 
 #[derive(Clone, Debug)]
 enum UnsupportedKind {
-    Image,
     Binary(BinaryReason),
     Missing,
     Unsafe,
@@ -51,6 +52,7 @@ enum UnsupportedKind {
 }
 
 enum Body {
+    Image(Option<Slot<Arc<MediaImage>>>),
     Media {
         kind: MediaKind,
         resolved: Option<ResolvedMedia>,
@@ -114,6 +116,7 @@ impl ResourceView {
         if visible {
             view.open_player(cx);
         }
+        cx.on_release(|this, cx| this.release_image(cx)).detach();
         view
     }
 
@@ -123,7 +126,7 @@ impl ResourceView {
         path: WorkspacePath,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::unsupported(root, config, path, UnsupportedKind::Image, cx)
+        Self::read_only(root, config, path, Body::Image(None), cx)
     }
 
     pub(crate) fn binary(
@@ -133,18 +136,25 @@ impl ResourceView {
         reason: BinaryReason,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::unsupported(root, config, path, UnsupportedKind::Binary(reason), cx)
+        Self::read_only(
+            root,
+            config,
+            path,
+            Body::Unsupported(UnsupportedKind::Binary(reason)),
+            cx,
+        )
     }
 
-    fn unsupported(
+    fn read_only(
         root: &Path,
         config: WorkspaceConfig,
         path: WorkspacePath,
-        kind: UnsupportedKind,
+        body: Body,
         cx: &mut Context<Self>,
     ) -> Self {
         let key = MediaKey::new(root, root.join(path.as_str()));
         let backend = backend_of(cx);
+        cx.on_release(|this, cx| this.release_image(cx)).detach();
         Self {
             root: root.to_path_buf(),
             config,
@@ -153,8 +163,8 @@ impl ResourceView {
             players: PlayerStore::new(backend.clone()),
             key,
             backend,
-            body: Body::Unsupported(kind),
-            visible: true,
+            body,
+            visible: false,
             timer_running: false,
             generation: 0,
             requested_position: None,
@@ -179,14 +189,14 @@ impl ResourceView {
     pub(crate) fn media_kind(&self) -> Option<MediaKind> {
         match self.body {
             Body::Media { kind, .. } => Some(kind),
-            Body::Unsupported(_) => None,
+            Body::Image(_) | Body::Unsupported(_) => None,
         }
     }
 
     pub(crate) fn resource_kind(&self) -> Option<MediaKind> {
         match self.body {
             Body::Media { kind, .. } => Some(kind),
-            Body::Unsupported(UnsupportedKind::Image) => Some(MediaKind::Image),
+            Body::Image(_) => Some(MediaKind::Image),
             Body::Unsupported(_) => None,
         }
     }
@@ -211,7 +221,10 @@ impl ResourceView {
             if matches!(self.body, Body::Media { opened: false, .. }) {
                 self.open_player(cx);
             }
-            self.ensure_timer(cx);
+            if self.media_kind().is_some() {
+                self.ensure_timer(cx);
+            }
+            self.load_preview(cx);
         } else {
             if self.position().is_some()
                 && matches!(self.player_view().map(|view| view.state), Some(ViewState::Ready(ref snapshot)) if snapshot.state == pica_media::PlaybackState::Playing)
@@ -220,6 +233,7 @@ impl ResourceView {
             }
             self.drag = None;
             self.players.cancel_scrub();
+            self.release_image(cx);
         }
         cx.notify();
     }
@@ -235,6 +249,7 @@ impl ResourceView {
         // Stop using the old URL before classification. No old frame, duration
         // or error is allowed to survive into the next resource generation.
         self.release_player();
+        self.release_image(cx);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let classifier = ResourceClassifier::new(self.root.clone(), self.config);
@@ -305,7 +320,8 @@ impl ResourceView {
                     }
                 }
                 ResourceClass::Image(_) => {
-                    self.body = Body::Unsupported(UnsupportedKind::Image);
+                    self.body = Body::Image(None);
+                    self.load_preview(cx);
                 }
                 ResourceClass::Binary(reason) => {
                     self.body = Body::Unsupported(UnsupportedKind::Binary(reason));
@@ -332,6 +348,44 @@ impl ResourceView {
             }
         }
         cx.notify();
+    }
+
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.visible || !matches!(self.body, Body::Image(None)) {
+            return;
+        }
+        self.body = Body::Image(Some(Slot::Pending));
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let key = self.key.clone();
+        cx.spawn(async move |this, cx| {
+            let image = cx
+                .background_executor()
+                .spawn(async move { load_image(&key) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation && this.visible {
+                    this.body = Body::Image(Some(match image {
+                        Ok(image) => Slot::Ready(Arc::new(image)),
+                        Err(error) => Slot::Failed(error.to_string().into()),
+                    }));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn release_image(&mut self, cx: &mut App) {
+        let Body::Image(image) = &mut self.body else {
+            return;
+        };
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(Slot::Ready(image)) = image.take() {
+            let image = image.image.clone();
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
     }
 
     fn release_player(&mut self) {
@@ -365,7 +419,7 @@ impl ResourceView {
     fn player_view(&self) -> Option<PlayerView> {
         match self.body {
             Body::Media { .. } => self.players.view(&self.key),
-            Body::Unsupported(_) => None,
+            Body::Image(_) | Body::Unsupported(_) => None,
         }
     }
 
@@ -632,6 +686,9 @@ impl ResourceView {
     #[must_use]
     pub fn status_for_test(&self) -> Option<String> {
         match &self.body {
+            Body::Image(Some(Slot::Ready(_))) => None,
+            Body::Image(Some(Slot::Failed(_))) => Some("resource.image_failed".to_owned()),
+            Body::Image(_) => Some("resource.image_loading".to_owned()),
             Body::Unsupported(kind) => Some(unsupported_key(kind).to_owned()),
             Body::Media { .. } => match self.player_view()?.state {
                 ViewState::Failed(placeholder) => Some(placeholder.key().to_owned()),
@@ -668,9 +725,40 @@ impl Render for ResourceView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
+        if let Body::Image(image) = &self.body {
+            let center = div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden();
+            let center = match image {
+                Some(Slot::Ready(image)) => center.child(img(image.image.clone()).size_full()),
+                Some(Slot::Failed(_)) => center.child(i18n::tr("resource.image_failed")),
+                _ => center.child(i18n::tr("resource.image_loading")),
+            };
+            return div()
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .flex()
+                .flex_col()
+                .p(px(shell.panel_padding))
+                .gap(px(shell.space_xs))
+                .bg(theme.editor_background)
+                .child(
+                    div()
+                        .flex_none()
+                        .truncate()
+                        .child(self.path.file_name().to_owned()),
+                )
+                .child(center);
+        }
         let unsupported = match &self.body {
             Body::Unsupported(kind) => Some(unsupported_key(kind)),
-            Body::Media { .. } => None,
+            Body::Image(_) | Body::Media { .. } => None,
         };
         if let Some(key) = unsupported {
             return div()
@@ -875,7 +963,6 @@ fn bounds_array(bounds: Bounds<Pixels>) -> [f32; 4] {
 
 fn unsupported_key(kind: &UnsupportedKind) -> &'static str {
     match kind {
-        UnsupportedKind::Image => "resource.image_unsupported",
         UnsupportedKind::Binary(BinaryReason::InvalidUtf8) => "resource.binary_utf8",
         UnsupportedKind::Binary(BinaryReason::Nul) => "resource.binary_nul",
         UnsupportedKind::Binary(BinaryReason::TooLarge) => "resource.binary_large",
