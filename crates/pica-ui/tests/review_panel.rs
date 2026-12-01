@@ -435,6 +435,25 @@ fn activate(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
 
 #[gpui::test]
 fn narrow_cjk_review_has_independent_scrolling_and_keyboard_controls(cx: &mut TestAppContext) {
+    review_controls(cx, Theme::light(), pica_settings::Language::English, 260.0);
+}
+
+#[gpui::test]
+fn dark_chinese_review_keeps_keyboard_controls_reachable_at_520_pixels(cx: &mut TestAppContext) {
+    review_controls(
+        cx,
+        Theme::dark(),
+        pica_settings::Language::SimplifiedChinese,
+        520.0,
+    );
+}
+
+fn review_controls(
+    cx: &mut TestAppContext,
+    theme: Theme,
+    language: pica_settings::Language,
+    width: f32,
+) {
     let source = "中文🙂".repeat(900);
     let fx = fixture(cx, &source);
     let revision = revision(&fx, cx);
@@ -450,7 +469,8 @@ fn narrow_cjk_review_has_independent_scrolling_and_keyboard_controls(cx: &mut Te
     }
     cx.update(|cx| {
         components::init(cx);
-        Theme::light().install(cx);
+        pica_ui::i18n::install(language, cx);
+        theme.install(cx);
         cx.set_reduce_motion(true);
     });
     let slot = Rc::new(RefCell::new(None));
@@ -462,7 +482,7 @@ fn narrow_cjk_review_has_independent_scrolling_and_keyboard_controls(cx: &mut Te
         components::window_root(review, window, cx)
     });
     let cx = visual;
-    cx.simulate_resize(size(px(260.0), px(520.0)));
+    cx.simulate_resize(size(px(width), px(520.0)));
     frame(cx);
     let review = slot.borrow_mut().take().expect("review panel");
     let second = review.read_with(cx, |panel, _| panel.manifests()[1].id);
