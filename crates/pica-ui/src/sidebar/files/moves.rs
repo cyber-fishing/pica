@@ -147,16 +147,6 @@ impl FilesPanel {
             Ok(to) => {
                 self.select_path(&to);
                 self.reveal(&to, cx);
-                toast(
-                    window,
-                    cx,
-                    ToastKind::Success,
-                    i18n::text(
-                        "files.moved_to",
-                        &[("path".to_owned(), to.to_string())],
-                        "File moved",
-                    ),
-                );
                 cx.emit(FilesEvent::Renamed {
                     from: from.clone(),
                     to,
