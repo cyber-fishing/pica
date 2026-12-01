@@ -54,6 +54,14 @@ cargo run -p pica-desktop -- /path/to/notes
 # 检查整个工作区
 cargo run -p pica-cli -- check --workspace /path/to/notes
 
+# 检查单篇笔记并输出 JSON，供 Agent 或 CI 读取
+pica check --workspace /path/to/notes --format json note.md
+
+# 预览、检查差异，或显式写回格式化结果
+pica format --workspace /path/to/notes note.md
+pica format --workspace /path/to/notes --check note.md
+pica format --workspace /path/to/notes --write note.md
+
 # 搜索纯文本或正则表达式
 cargo run -p pica-cli -- search "待办" --workspace /path/to/notes
 cargo run -p pica-cli -- search "^# " --workspace /path/to/notes --regex
