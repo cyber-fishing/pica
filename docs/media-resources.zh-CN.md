@@ -1,6 +1,8 @@
 # Pica 独立媒体资源打开与播放技术设计
 
 > 文档性质：独立资源打开的架构契约与验收记录。
+
+独立图片预览通过相同的资源路由和笔记图片加载器处理。在后台核对路径及解码，当前窗格隐藏、关闭或切换资源时释放预览。重新显示时按需解码。媒体预览保留现有 Markdown 嵌入和编辑事务。
 > 关联基础：[音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md)、[PDF 只读资源](adr/0003-pdf-notes.zh-CN.md)。
 > 本文定义直接打开普通文本、音频、视频及安全回退的目标架构。路由和 FakeBackend 宿主状态机已在 `feat/media-resource-opening` 工作分支实现；真实后端、性能、体积和 macOS 系统集成验收仍以本文记录为准，不能由 Linux 测试推断通过。
 
@@ -8,13 +10,13 @@
 
 - 非 Markdown、合法 UTF-8 文本复用同一 `DocumentSession` / `Rope` / 原子保存管线，强制 `RawSource`；主要 Markdown 结构命令、格式化、媒体插入、列表 Enter/Tab 与拖入转 Markdown 均受文档种类保护。普通文本支持 Find、Save 和 Save As。
 - 文件树、Quick Open、普通 Markdown 链接、IPC/Finder、拖放、split、Back/Forward、Reopen Closed 和 session restore 共用资源路由器。session schema 已升至 v2，并保留 v1 文本/PDF 迁移。
-- 音频/视频使用 pane-local `ResourceView`，复用既有 `PlayerStore`、播放命令、绘制、scrub 和 synthetic accessibility。图片、非法 UTF-8、NUL、超大文本和其他二进制使用只读不支持页；媒体后端失败绝不回退源码。
+- 音频/视频使用 pane-local `ResourceView`，复用既有 `PlayerStore`、播放命令、绘制、scrub 和 synthetic accessibility。图片使用只读预览。非法 UTF-8、NUL、超大文本和其他二进制使用只读反馈页。媒体加载失败会显示错误。
 - 分类前的 canonical sandbox、listed、regular-file 检查，64 KiB 普通头 / 4 MiB `moov` / 64 MiB 文本上限，发布前 fingerprint 复核、最多一次重试、64 个 pending 请求和 30 秒 deadline 均已实现。timeout 只阻止结果发布，不取消已经开始的底层文件系统 I/O。
 - 外部媒体/图片/二进制变文本，以及干净普通文本变媒体/二进制，都经重新分类处理；后者在所有 pane 一起替换，分类期间出现 dirty 或保存中状态时保留文本和冲突保护。只有长度与 mtime 都不变的覆盖仍是 fingerprint 已知限制。
 - `resource_shell` 集成测试覆盖 RawSource、Save/Save As/Find、无媒体 DocumentSession、默认暂停、隐藏暂停、独立 split、位置历史、最近关闭、session v2、显式 Retry、重复 pending、队列上限、确定性 timeout 清理、rename/delete/recreate、连续 refresh、旧 workspace/pane 隔离和双向外部类型变化。FakeBackend 不证明真实 decode。
 - **结构偏差**：当前独立视图直接持有一个只装单资源的 `PlayerStore`，复用播放内核，但尚未完成 §10 所描述的正式 `PlayerController` 类型提取。不得把这一复用描述成 P0 命名与边界已全部完成。
 - macOS `Info.plist` 将纯文本注册为 Editor，并将 PNG、JPEG、GIF、WebP、BMP、音频和视频注册为 Viewer。所有这些关联使用 `Alternate`。应用内由资源路由探测实际内容。静态声明有跨平台测试，Finder 打开、TCC、AVFoundation 和原生读屏仍须在 macOS 验收。
-- Linux/Windows 仍只有 `NullBackend`；独立图片查看器、远程媒体、字幕/音轨/倍速、性能目标和 release 体积 A/B 测量不在已完成范围内。
+- Linux/Windows 的音视频仍只有 `NullBackend`。远程媒体、字幕、音轨和倍速不在当前范围内，性能目标与 release 体积仍待测量。
 
 ---
 
@@ -86,7 +88,7 @@ Pica 已能在 Markdown Live 投影中通过 `![说明](路径)` 展示音频和
 | 未识别、合法且大小允许的文本 | Source 文本视图 | 是 | 必须经过完整解码，不只检查文件头 |
 | 未识别二进制 | 只读 `BinaryResourceView` | 否 | 文件名、大小和“不支持二进制源码”原因 |
 | 超出文本打开限制 | 只读资源错误页 | 否 | 报告大小原因，不分配整篇文本 |
-| 图片 | 既有策略或只读不支持资源页 | 否 | 不在本期实现独立图片 renderer |
+| 图片 | 独立只读预览 | 否 | 使用已有本地图片解码器 |
 | 缺失、越界、hidden/ignored、非普通文件 | 稳定错误状态 | 否 | 不泄露沙箱外信息，不调用系统 shell |
 | 远程 HTTP(S) | 既有外部链接策略 | 否 | 不自动下载或交给播放器 |
 

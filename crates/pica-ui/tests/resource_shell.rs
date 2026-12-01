@@ -213,10 +213,16 @@ fn images_and_binary_get_stable_readonly_pages_without_document_sessions(cx: &mu
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(dir.path().join("blob.dat"), [0x61, 0, 0xff]).expect("binary");
     std::fs::write(dir.path().join("image.mp4"), png()).expect("image");
+    let mut preview = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(2, 2)
+        .write_to(&mut preview, image::ImageFormat::Png)
+        .expect("valid PNG");
+    std::fs::write(dir.path().join("图像🙂.png"), preview.into_inner()).expect("preview");
     let (view, cx) = workbench(cx, dir.path(), None);
     for (name, status) in [
-        ("blob.dat", "resource.binary_nul"),
-        ("image.mp4", "resource.image_unsupported"),
+        ("blob.dat", Some("resource.binary_nul")),
+        ("image.mp4", Some("resource.image_failed")),
+        ("图像🙂.png", None),
     ] {
         open(&view, cx, name);
         let resource = active_resource(&view, cx);
@@ -228,7 +234,7 @@ fn images_and_binary_get_stable_readonly_pages_without_document_sessions(cx: &mu
             resource
                 .read_with(cx, |resource, _| resource.status_for_test())
                 .as_deref(),
-            Some(status)
+            status
         );
         view.read_with(cx, |view, cx| {
             assert!(view.active_document().is_none());
@@ -637,7 +643,7 @@ fn resource_rename_delete_and_recreate_release_obsolete_players(cx: &mut TestApp
         active_resource(&view, cx)
             .read_with(cx, |resource, _| resource.status_for_test())
             .as_deref(),
-        Some("resource.image_unsupported")
+        Some("resource.image_failed")
     );
 
     std::fs::write(dir.path().join("新 🙂.wav"), "文本 🙂\r\n").expect("recreate as text");
