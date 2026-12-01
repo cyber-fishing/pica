@@ -1,8 +1,9 @@
 //! Running the system `git`: an argument array (no shell), a cleared and
 //! allow-listed environment, a deadline, cancellation and bounded output.
+//! The deadline covers transient executable-busy retries during process startup.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -165,6 +166,10 @@ impl Output {
 }
 
 const STDERR_LIMIT: usize = 64 * 1024;
+// The operating system can briefly hold an executable open for writing.
+// Retry only a failed spawn, before the child could run any Git command.
+const EXEC_BUSY_RETRY_WINDOW: Duration = Duration::from_millis(250);
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// A hooks directory that holds no hooks.
 #[cfg(unix)]
@@ -220,14 +225,35 @@ impl GitConfig {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn().map_err(|error| {
-            // A missing working directory also reads as "not found".
-            if error.kind() == std::io::ErrorKind::NotFound && call.cwd.is_dir() {
-                GitError::GitNotFound
-            } else {
-                GitError::Io(error)
+        let start = Instant::now();
+        let deadline = start + budget;
+        let retry_until = deadline.min(start + EXEC_BUSY_RETRY_WINDOW);
+        let mut child = loop {
+            if cancel.is_cancelled() {
+                return Err(GitError::Cancelled);
             }
-        })?;
+            match command.spawn() {
+                Ok(child) => break child,
+                Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
+                    let remaining = retry_until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(GitError::Io(error));
+                    }
+                    thread::sleep(POLL_INTERVAL.min(remaining));
+                    if cancel.is_cancelled() {
+                        return Err(GitError::Cancelled);
+                    }
+                    if Instant::now() >= retry_until {
+                        return Err(GitError::Io(error));
+                    }
+                }
+                // A missing working directory also reads as "not found".
+                Err(error) if error.kind() == ErrorKind::NotFound && call.cwd.is_dir() => {
+                    return Err(GitError::GitNotFound);
+                }
+                Err(error) => return Err(GitError::Io(error)),
+            }
+        };
 
         if let (Some(bytes), Some(mut pipe)) = (call.stdin.clone(), child.stdin.take()) {
             let _ = thread::Builder::new()
@@ -243,7 +269,6 @@ impl GitConfig {
             .take()
             .map(|pipe| drain(pipe, call.stdout_limit));
         let stderr = child.stderr.take().map(|pipe| drain(pipe, STDERR_LIMIT));
-        let deadline = Instant::now() + budget;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
@@ -256,7 +281,7 @@ impl GitConfig {
                 kill(&mut child);
                 return Err(GitError::Timeout(budget));
             }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(POLL_INTERVAL);
         };
         let (stdout, truncated) = collect(stdout);
         let (stderr, _) = collect(stderr);
@@ -364,6 +389,34 @@ mod tests {
 
     fn call(dir: &Path, kind: Kind) -> Call<'_> {
         Call::new(dir, kind, ["status"])
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_temporarily_busy_executable_starts_after_its_writer_closes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = fake_git(dir.path(), "printf 'ran once\n' >> invocations").expect("fake git");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&config.program)
+            .expect("open executable for writing");
+        let first = Command::new(&config.program).spawn();
+        assert!(
+            matches!(&first, Err(error) if error.kind() == ErrorKind::ExecutableFileBusy),
+            "{first:?}"
+        );
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(writer);
+        });
+        let finished = config.run(&call(dir.path(), Kind::Read), &CancelToken::new());
+        release.join().expect("writer closed");
+        let output = finished.expect("spawn succeeds after the writer closes");
+        assert!(output.success());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("invocations")).expect("child log"),
+            "ran once\n"
+        );
     }
 
     #[test]
