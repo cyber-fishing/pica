@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, SharedString, Window};
+use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_workspace::{ImportOutcome, WorkspaceError, WorkspacePath};
 
-use super::plan::plan_move;
+use super::plan::{MoveRefusal, plan_move};
 use super::{FilesEvent, FilesPanel};
 use crate::components::{ToastKind, toast};
 use crate::i18n;
@@ -51,6 +51,76 @@ impl FilesPanel {
         Ok(to)
     }
 
+    /// Opens the platform folder picker for the same workspace move used
+    /// by dragging. The chosen folder is resolved again before the move.
+    pub(super) fn pick_move_destination(
+        &mut self,
+        from: WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(i18n::tr("files.choose_move_folder")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let folder = cx
+                .background_executor()
+                .spawn(async move {
+                    let canonical = folder.canonicalize().ok()?;
+                    canonical.is_dir().then_some(canonical)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                let session = this.model.read(cx).session();
+                let target = folder.as_deref().and_then(|folder| {
+                    if folder == session.root() {
+                        Some(None)
+                    } else {
+                        folder
+                            .to_str()
+                            .and_then(|path| session.resolve(path).ok())
+                            .filter(|path| {
+                                !path.as_str().split("/").any(|part| {
+                                    part.eq_ignore_ascii_case(".git")
+                                        || part.to_ascii_lowercase().starts_with(".pica-")
+                                })
+                            })
+                            .map(Some)
+                    }
+                });
+                let Some(target) = target else {
+                    toast(
+                        window,
+                        cx,
+                        ToastKind::Error,
+                        i18n::tr("files.move_outside_workspace"),
+                    );
+                    return;
+                };
+                if let Err(refusal) = plan_move(&from, target.as_ref()) {
+                    let message = match refusal {
+                        MoveRefusal::SameParent => "files.move_same_folder",
+                        MoveRefusal::Itself | MoveRefusal::Descendant => "files.move_inside_itself",
+                    };
+                    toast(window, cx, ToastKind::Info, i18n::tr(message));
+                    return;
+                }
+                this.move_entry(&from, target.as_ref(), window, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Moves `from` into the directory `target` (`None` is the workspace root).
     /// Dropping onto itself, onto its current parent or into its own subtree
     /// does nothing; a name collision or any workspace failure shows an error
@@ -77,6 +147,16 @@ impl FilesPanel {
             Ok(to) => {
                 self.select_path(&to);
                 self.reveal(&to, cx);
+                toast(
+                    window,
+                    cx,
+                    ToastKind::Success,
+                    i18n::text(
+                        "files.moved_to",
+                        &[("path".to_owned(), to.to_string())],
+                        "File moved",
+                    ),
+                );
                 cx.emit(FilesEvent::Renamed {
                     from: from.clone(),
                     to,

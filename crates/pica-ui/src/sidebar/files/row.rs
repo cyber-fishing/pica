@@ -95,7 +95,7 @@ impl Render for FilesPanel {
                     Icon::Ellipsis,
                     i18n::tr("site_publish.workspace_actions"),
                 )
-                .dropdown_menu(move |window, cx| context_menu_for(&files, window, cx)),
+                .dropdown_menu(move |window, cx| workspace_menu_for(&files, window, cx)),
             );
         let root = div().size_full().flex().flex_col();
         handle_keys(root, cx)
@@ -320,6 +320,29 @@ fn row_marks(dirty: bool, hidden: bool, theme: &Theme) -> impl IntoElement {
         }))
 }
 
+fn workspace_menu_for(files: &Entity<FilesPanel>, window: &mut Window, cx: &mut App) -> Menu {
+    let mut menu = context_menu_for(files, window, cx);
+    if let Some(selected) = files.read(cx).selected.clone() {
+        menu = menu.separator();
+        menu = move_menu_item(menu, files, selected, "files.move_selected_to");
+    }
+    menu
+}
+
+fn move_menu_item(
+    menu: Menu,
+    files: &Entity<FilesPanel>,
+    entry: WorkspacePath,
+    title: &'static str,
+) -> Menu {
+    let files = files.clone();
+    menu.item(i18n::tr(title), move |window, cx| {
+        files.update(cx, |this, cx| {
+            this.pick_move_destination(entry.clone(), window, cx)
+        });
+    })
+}
+
 /// The floating menu of a row or of blank space: creation in the target
 /// directory, then entry operations captured for the exact row (#33/#34).
 fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut App) -> Menu {
@@ -435,7 +458,9 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                 rename_files.update(cx, |this, cx| {
                     this.start_rename(rename_entry.clone(), window, cx)
                 });
-            })
+            });
+        menu = move_menu_item(menu, files, entry, "files.move_to_folder");
+        menu = menu
             .item(i18n::tr("files.copy_relative_path"), move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
             })
