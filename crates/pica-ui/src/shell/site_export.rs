@@ -17,7 +17,7 @@ use std::time::Duration;
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{
     CancelToken, ExportEnvironment, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SiteJob,
-    SitePreview, SiteReport, collect_listed_files, collect_pages, collect_visibility,
+    SitePreview, SiteReport, collect_listed_files, collect_pages_cancellable, collect_visibility,
     require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
@@ -54,7 +54,7 @@ pub(crate) struct SiteRequest {
 
 impl SiteRequest {
     /// Collects the current saved pages for either preview or export.
-    fn job(&self) -> Result<SiteJob, ExportError> {
+    fn job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
         let session =
             WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
                 context: "opening the workspace".to_owned(),
@@ -62,7 +62,7 @@ impl SiteRequest {
             })?;
         Ok(SiteJob {
             root: session.root().to_path_buf(),
-            pages: collect_pages(&session)?,
+            pages: collect_pages_cancellable(&session, cancel)?,
             visibility: collect_visibility(&session)?,
             listed_files: collect_listed_files(&session)?,
             output: self.output.clone(),
@@ -89,17 +89,17 @@ impl SiteRequest {
     pub(crate) fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
         let status = self.environment.status();
         require_ready(&status)?;
-        self.job()?.preview(cancel)
+        self.job(cancel)?.preview(cancel)
     }
 
     pub(crate) fn preview_content(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
-        self.job()?.preview_content(cancel)
+        self.job(cancel)?.preview_content(cancel)
     }
 
     pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
         let status = self.environment.status();
         let runtime = require_ready(&status)?;
-        self.job()?
+        self.job(cancel)?
             .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
     }
 }

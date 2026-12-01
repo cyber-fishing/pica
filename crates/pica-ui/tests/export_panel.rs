@@ -1266,3 +1266,63 @@ fn publishing_with_history_replacement_requires_two_confirmations(cx: &mut TestA
     click("settings-clear-site-publish-record", cx);
     assert!(pica_settings::SitePublishRecord::load(&fx.root).is_none());
 }
+
+#[gpui::test]
+fn a_git_authentication_challenge_offers_a_copyable_terminal_command(cx: &mut TestAppContext) {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::time::{Duration, Instant};
+
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("local Git HTTP port");
+    let address = format!("http://{}/notes.git", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).expect("bounded accept");
+    let server = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < until, "Git connects to the local server");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = [0; 4096];
+        let received = stream.read(&mut request).expect("Git request");
+        assert!(
+            String::from_utf8_lossy(&request[..received]).starts_with("GET /notes.git/info/refs")
+        );
+        stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"Pica test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("authentication challenge");
+    });
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(pica_ui::sidebar::SidebarPanel::Git, window, cx);
+    });
+    settle(cx);
+    let click = |id: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    };
+    click("git-panel-publish-site", cx);
+    let remote = cx.update(|window, _| {
+        window
+            .find_by_label("Git remote (leave empty to use origin)")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(remote, Modifiers::default());
+    cx.simulate_input(&address);
+    click("publish-site-preview", cx);
+    click("publish-site-compare", cx);
+    server.join().expect("the local challenge was delivered");
+    click("publish-site-copy-auth-command", cx);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some(format!("git ls-remote -- '{address}'")),
+    );
+    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_none());
+}

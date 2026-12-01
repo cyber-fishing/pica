@@ -41,5 +41,5 @@ pub use runtime::{
 pub use site::{
     DocsIndexJob, DocsSite, PlannedPage, SITE_SUMMARY, SiteFile, SiteIssue, SiteIssueKind, SiteJob,
     SitePage, SitePlan, SitePreview, SiteProgress, SiteReport, collect_listed_files, collect_pages,
-    collect_visibility, visibility_digest,
+    collect_pages_cancellable, collect_visibility, visibility_digest,
 };

@@ -58,7 +58,8 @@ use crate::runtime::ReadyRuntime;
 pub use self::docs_index::{DocsIndexJob, DocsSite};
 pub use self::summary::SITE_SUMMARY;
 pub use self::workspace::{
-    collect_listed_files, collect_pages, collect_visibility, visibility_digest,
+    collect_listed_files, collect_pages, collect_pages_cancellable, collect_visibility,
+    visibility_digest,
 };
 
 /// One Markdown file of the site.
@@ -330,8 +331,10 @@ impl SiteJob {
     /// The same refusals as [`run`](Self::run), [`ExportError::Cancelled`] and
     /// [`ExportError::Timeout`]; nothing is written at `output`.
     pub fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
+        let budget = Budget::starting_now(self.timeout, cancel);
+        let model = self.model()?;
         let existing = output::check(&self.root, &self.output)?;
-        let mut preview = self.preview_content(cancel)?;
+        let mut preview = self.preview_model(model, &budget)?;
         preview.replaces_previous = existing == output::Existing::Marked;
         Ok(preview)
     }
@@ -344,13 +347,16 @@ impl SiteJob {
     /// [`Self::preview`].
     pub fn preview_content(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
-        let model = self.model()?;
+        self.preview_model(self.model()?, &budget)
+    }
+
+    fn preview_model(&self, model: Model, budget: &Budget<'_>) -> Result<SitePreview, ExportError> {
         let build = pages::Build {
             job: self,
             map: &model.map,
             hidden: &model.effective,
             base: model.base.as_ref(),
-            budget: &budget,
+            budget,
             writer: None,
         };
         let (found, asset_paths) = build.preview()?;
