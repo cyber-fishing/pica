@@ -252,8 +252,7 @@ fn cancellable_toast(window: &mut Window, cx: &mut gpui::App, key: &str, cancel:
 }
 
 /// A progress toast with `key`'s text and a Cancel button that runs
-/// `on_cancel`. It stays until Cancel is pressed or it is cleared. Shared with
-/// the GitHub docs site publish.
+/// `on_cancel`. It stays until Cancel is pressed or it is cleared.
 pub(crate) fn progress_toast(
     window: &mut Window,
     cx: &mut gpui::App,

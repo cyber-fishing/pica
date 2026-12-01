@@ -4,7 +4,7 @@
 use gpui::{App, SharedString, Window};
 
 use super::super::{DocsError, Preview};
-use crate::components::{ToastKind, clear_toasts, toast, toast_with_action};
+use crate::components::{ToastKind, toast, toast_with_action};
 use crate::git;
 use crate::github::links;
 use crate::github::{self, text};
@@ -88,7 +88,6 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
 
 /// The success toast, with a button that opens the site.
 pub(super) fn published(address: &str, window: &mut Window, cx: &mut App) {
-    clear_toasts(window, cx);
     let address = address.to_owned();
     let message = i18n::text(
         "github.docs_published",
@@ -110,7 +109,6 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
     if let DocsError::Account(account) = &error {
         github::account_failed(account, window, cx);
     }
-    clear_toasts(window, cx);
     let (kind, message) = match &error {
         DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
         DocsError::VisibilityChanged => (
