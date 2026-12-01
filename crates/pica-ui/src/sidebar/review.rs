@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, Size, Subscription, Window, div, point, prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Pixels,
+    Point, Render, ScrollHandle, SharedString, Size, Subscription, Window, div, point, prelude::*,
+    px,
 };
 use pica_buffer::BufferOffset;
 use pica_mcp::{
-    McpError, PreviewHunk, PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome,
+    DecisionActor, McpError, PreviewHunk, PreviewStatus, ProposalId, ProposalManifest,
+    ProposalOutcome, ProposalState, ReviewDecision,
 };
 use pica_workspace::WorkspacePath;
 
@@ -41,6 +43,7 @@ impl EventEmitter<ReviewEvent> for ReviewPanel {}
 pub struct ReviewPanel {
     model: Entity<WorkspaceModel>,
     manifests: Vec<ProposalManifest>,
+    recent_decisions: Vec<ReviewDecision>,
     selected: Option<ProposalId>,
     review: ReviewSession,
     proposal_focus: HashMap<ProposalId, FocusHandle>,
@@ -70,6 +73,7 @@ impl ReviewPanel {
         let mut panel = Self {
             model,
             manifests: Vec::new(),
+            recent_decisions: Vec::new(),
             selected: None,
             review: ReviewSession::default(),
             proposal_focus: HashMap::new(),
@@ -193,7 +197,10 @@ impl ReviewPanel {
     /// cursors and terminal completion.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.gate.ran();
-        let manifests = self.model.update(cx, |model, _| model.review_manifests());
+        let manifests = self.model.update(cx, |model, _| {
+            self.recent_decisions = model.server().recent_review_decisions(5);
+            model.review_manifests()
+        });
         self.proposal_focus
             .retain(|id, _| manifests.iter().any(|manifest| manifest.id == *id));
         for id in manifests
@@ -600,6 +607,80 @@ fn diff_chunk(
         )
 }
 
+fn decision_rows(decisions: &[ReviewDecision], theme: &Theme) -> Option<AnyElement> {
+    if decisions.is_empty() {
+        return None;
+    }
+    let shell = theme.shell;
+    Some(
+        div()
+            .id("agent-review-decisions")
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(shell.space_sm))
+            .p(px(shell.panel_padding))
+            .child(
+                div()
+                    .text_color(theme.text_muted)
+                    .text_size(px(shell.ui_font_size_small))
+                    .child(crate::i18n::tr("review.recent_decisions")),
+            )
+            .children(decisions.iter().map(|decision| {
+                let status = crate::i18n::tr(if decision.save_failed {
+                    "review.decision_save_failed"
+                } else {
+                    match decision.state {
+                        ProposalState::Accepted => "review.decision_accepted",
+                        ProposalState::PartiallyApplied => "review.decision_partial",
+                        ProposalState::Rejected => "review.decision_rejected",
+                        ProposalState::Pending => "review.decision_pending",
+                    }
+                });
+                let actor = match &decision.actor {
+                    DecisionActor::Human => crate::i18n::tr("review.decision_human"),
+                    DecisionActor::Reviewer { client, principal } => {
+                        let identity: String = principal.chars().take(8).collect();
+                        crate::i18n::text(
+                            "review.decision_reviewer",
+                            &[
+                                ("client".to_owned(), client.clone()),
+                                ("id".to_owned(), identity.clone()),
+                            ],
+                            &format!("Reviewer {client} · {identity}"),
+                        )
+                    }
+                };
+                let author = crate::i18n::text(
+                    "review.decision_author",
+                    &[("author".to_owned(), decision.author.clone())],
+                    &format!("Author {}", decision.author),
+                );
+                components::test_target(
+                    div()
+                        .id(("agent-review-decision", decision.id.get()))
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(px(shell.space_xs))
+                        .border_1()
+                        .border_color(shell.border)
+                        .rounded(px(theme.corner_radius * 2.0))
+                        .bg(shell.surface)
+                        .p(px(shell.panel_padding))
+                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(status))
+                        .children(decision.path.clone())
+                        .child(div().text_color(theme.text_muted).child(author))
+                        .child(div().text_color(theme.text_muted).child(actor))
+                        .children(decision.reason.clone()),
+                )
+            }))
+            .into_any_element(),
+    )
+}
+
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
@@ -614,6 +695,7 @@ impl Render for ReviewPanel {
         let has_next = self.review.has_next();
         let page_number = self.review.page_number().unwrap_or(1);
 
+        let history = decision_rows(&self.recent_decisions, &theme);
         let list = components::test_target(
             div()
                 .id("agent-proposals")
@@ -712,7 +794,8 @@ impl Render for ReviewPanel {
                             },
                         ));
                     components::focused_test_target(row, &focus)
-                })),
+                }))
+                .children(history),
         );
 
         let details = selected.map(|manifest| {
@@ -931,14 +1014,22 @@ impl Render for ReviewPanel {
             .when(self.manifests.is_empty(), |panel| {
                 panel.child(
                     div()
+                        .id("agent-review-empty")
                         .flex()
                         .flex_1()
                         .min_h_0()
-                        .items_center()
-                        .justify_center()
+                        .flex_col()
+                        .overflow_y_scroll()
                         .p(px(shell.panel_padding))
-                        .text_color(theme.text_muted)
-                        .child(crate::i18n::tr("review.empty")),
+                        .when(self.recent_decisions.is_empty(), |content| {
+                            content.items_center().justify_center()
+                        })
+                        .child(
+                            div()
+                                .text_color(theme.text_muted)
+                                .child(crate::i18n::tr("review.empty")),
+                        )
+                        .children(decision_rows(&self.recent_decisions, &theme)),
                 )
             })
             .when(!self.manifests.is_empty(), |panel| {

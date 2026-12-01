@@ -558,6 +558,10 @@ impl ProposalStore {
         self.history.record_error(id, error);
     }
 
+    pub(crate) fn recent_decisions(&self, count: usize) -> Vec<crate::ReviewDecision> {
+        self.history.recent_decisions(count)
+    }
+
     pub(crate) fn records(&self) -> impl Iterator<Item = &ProposalRecord> {
         self.history.iter()
     }

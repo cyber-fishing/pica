@@ -26,6 +26,7 @@ mod auto_save;
 mod guidance;
 mod keybindings;
 mod mcp;
+mod mcp_credentials;
 mod push_command;
 mod states;
 
@@ -233,6 +234,7 @@ enum DraftField {
     PushCommand,
     McpEnabled,
     McpWriteMode,
+    McpAgentReview,
 }
 
 impl DraftField {
@@ -257,6 +259,9 @@ impl DraftField {
             Self::PushCommand => draft.git.push_command == committed.git.push_command,
             Self::McpEnabled => draft.mcp.enabled == committed.mcp.enabled,
             Self::McpWriteMode => draft.mcp.write_mode == committed.mcp.write_mode,
+            Self::McpAgentReview => {
+                draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
+            }
         }
     }
 }
@@ -418,7 +423,8 @@ impl SettingsPanel {
                     }
                 }
                 super::SettingsEvent::Adjusted(_, change)
-                | super::SettingsEvent::LayoutChanged(change) => {
+                | super::SettingsEvent::LayoutChanged(change)
+                | super::SettingsEvent::McpCredentialsChanged(change) => {
                     // Zoom, theme toggles and layout saves are committed
                     // changes too: merge them without taking dirty fields.
                     this.merge_committed(change.current.clone(), window, cx);
@@ -637,7 +643,9 @@ impl SettingsPanel {
 
     /// Loads defaults into the draft and previews them without persisting.
     pub fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_draft(Settings::default(), window, cx);
+        let mut defaults = Settings::default();
+        defaults.mcp.credentials = self.manager.read(cx).settings().mcp.credentials.clone();
+        self.replace_draft(defaults, window, cx);
         self.preview_draft(cx);
     }
 
@@ -948,6 +956,15 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
+        merge_draft_value(
+            DraftField::McpAgentReview,
+            &self.base.mcp.allow_agent_review,
+            &committed.mcp.allow_agent_review,
+            &mut self.draft.mcp.allow_agent_review,
+            false,
+            &mut self.conflicts,
+        );
+        self.draft.mcp.credentials = committed.mcp.credentials.clone();
         // Schema and the remaining empty sections have no independent UI draft.
         self.draft.version = committed.version;
         self.draft.agent = committed.agent;
