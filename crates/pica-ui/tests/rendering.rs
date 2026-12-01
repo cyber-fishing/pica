@@ -505,11 +505,58 @@ mod rendering {
             }
         }
         capture_narrow_command_palette(&mut cx, &root, screenshot_directory.as_deref());
+        capture_live_headings(&mut cx, screenshot_directory.as_deref());
         capture_workspace_pages(&mut cx, window, &workbench, screenshot_directory.as_deref());
 
         println!(
             "rendering: light/dark workbench, Review/Workspace Problems, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
         );
+    }
+
+    fn capture_live_headings(cx: &mut HeadlessAppContext, screenshot_directory: Option<&Path>) {
+        let workspace = tempfile::tempdir().expect("heading workspace");
+        let root = workspace.path();
+        let sample = "# 田野记录 Field notes\n## 春季访谈方法与观察 Working in the neighbourhood `field notes`\n记录走访时的背景与问题。\n\n## 访谈安排 Schedule\n- 周五下午走访\n\n## 记录表 Notes\n| 地点 | 事项 |\n| --- | --- |\n| 社区 | 走访 |\n\n## 采样 Sample\n```text\nfollow_up = true\n```\n";
+        std::fs::write(root.join("headings.md"), sample).expect("heading note");
+        let store = RecoveryStore::new(root.join("recovery"));
+        let (window, workbench) = open_narrow_workbench(cx, root, store, Some("headings.md"));
+        let offset = BufferOffset::new(sample.find("neighbourhood").expect("heading anchor"));
+        for (theme, file) in [
+            (ThemeChoice::Light, "live-headings-light.png"),
+            (ThemeChoice::Dark, "live-headings-dark.png"),
+        ] {
+            cx.update(|cx| theme.install(cx));
+            render_frames(cx, window);
+            cx.update_window(window, |_, _, cx| {
+                let editor = workbench.read(cx).active_editor().expect("editor").read(cx);
+                let caret = editor.caret_bounds(offset).expect("visible heading caret");
+                assert_inside_window("heading caret", caret, NARROW_WIDTH, NARROW_HEIGHT);
+            })
+            .expect("heading geometry");
+            let image = cx
+                .capture_screenshot(window)
+                .expect("capture Live headings");
+            assert_rendered(file, &image, NARROW_WIDTH as u32, NARROW_HEIGHT as u32);
+            save(screenshot_directory, file, &image);
+        }
+        for _ in 0..2 {
+            cx.update_window(window, |_, _, cx| {
+                workbench.update(cx, |view, cx| view.toggle_projection(cx));
+            })
+            .expect("toggle projection");
+            render_frames(cx, window);
+            cx.update_window(window, |_, _, cx| {
+                let view = workbench.read(cx);
+                let editor = view.active_editor().expect("editor").read(cx);
+                assert!(editor.caret_bounds(offset).is_some(), "same heading text");
+                let model = view.model().expect("workspace").read(cx);
+                let document = model
+                    .document(view.active_document().expect("active"))
+                    .expect("document");
+                assert!(!document.is_dirty(), "projection changes no text");
+            })
+            .expect("verify projection");
+        }
     }
 
     fn capture_workspace_pages(

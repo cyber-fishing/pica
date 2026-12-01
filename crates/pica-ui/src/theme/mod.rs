@@ -121,6 +121,12 @@ pub struct Theme {
     pub callout_danger: Hsla,
     /// Font size multipliers of heading levels 1 to 6.
     pub heading_scale: [f32; 6],
+    /// Leading for Live headings, relative to the heading font size.
+    pub heading_line_height_ratio: f32,
+    /// Section separation above a Live heading in logical pixels.
+    pub heading_space_before: f32,
+    /// Space between a Live heading and its section in logical pixels.
+    pub heading_space_after: f32,
     /// The body font family.
     pub body_font: SharedString,
     /// Explicit CJK, complex-script and emoji fallbacks for body text.
@@ -213,6 +219,9 @@ impl Theme {
             callout_warning: palette.amber,
             callout_danger: palette.red,
             heading_scale: [2.0, 1.6, 1.35, 1.2, 1.1, 1.0],
+            heading_line_height_ratio: 1.38,
+            heading_space_before: 22.0,
+            heading_space_after: 8.0,
             body_font: SharedString::from(SYSTEM_UI_FONT),
             body_font_fallbacks: fallback_chain(UI_FONT_FALLBACKS),
             ui_font: SharedString::from(SYSTEM_UI_FONT),

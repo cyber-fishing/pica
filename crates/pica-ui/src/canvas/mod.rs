@@ -25,6 +25,7 @@ mod style;
 mod textmap;
 mod tracking;
 mod translate;
+mod vertical;
 
 pub use cache::{BlockLayoutCache, CacheStats, LayoutKey};
 pub use element::{EditorCanvasElement, ScrollbarGeometry};
@@ -49,3 +50,4 @@ pub(crate) use hit_test::{
 pub(crate) use layout::{MathDep, MediaDep, MermaidDep};
 pub(crate) use lazy::{Focus, LazySource, Request, Viewing, layout_cached};
 pub(crate) use textmap::LeafText;
+pub(crate) use vertical::block_gap;

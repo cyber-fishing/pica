@@ -18,8 +18,9 @@ use crate::canvas::layout::{
     MermaidBox, MermaidDep, PlayerBox,
 };
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
-use crate::canvas::style::{Mode, SizeRole, leaf_style};
+use crate::canvas::style::{Mode, leaf_style};
 use crate::canvas::textmap::BlockOffset;
+use crate::canvas::vertical::{BlockGap, leaf_gap};
 use crate::highlight::{BufferScopeSpan, CodeSource, HighlightSlot, HighlightStore};
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
@@ -68,9 +69,12 @@ pub fn layout_block(
     block: &BlockPresentation,
     at_document_end: bool,
     code_body: Option<std::ops::Range<BufferOffset>>,
+    gap: BlockGap,
 ) -> BlockLayout {
     let part = Part::whole(block.leaves.len());
-    layout_part(cx, text, origin, block, at_document_end, code_body, part)
+    let mut layout = layout_part(cx, text, origin, block, at_document_end, code_body, part);
+    layout.height = gap.with_body_height(layout.height, &block.leaves, &layout.leaves);
+    layout
 }
 
 /// Lays out `block` of which only `part` is wanted: the leaves of the part and
@@ -88,7 +92,6 @@ pub(super) fn layout_part(
 ) -> BlockLayout {
     let live = cx.mode == Mode::Live;
     let (highlight_scopes, highlight) = highlight_block(cx, text, block, code_body.as_ref());
-    let gap = if live { cx.theme.leaf_spacing } else { 0.0 };
     let mut y = 0.0;
     let mut math = Vec::new();
     let mut media = Vec::new();
@@ -115,13 +118,7 @@ pub(super) fn layout_part(
                 highlight_scopes: &highlight_scopes,
             },
         );
-        y += laid.height;
-        if let Some(next) = next
-            && !is_blank(leaf)
-            && !is_blank(next)
-        {
-            y += gap;
-        }
+        y += laid.height + leaf_gap(cx.theme, cx.mode, leaf, next);
         leaves.push(laid);
     }
     if live {
@@ -142,15 +139,9 @@ pub(super) fn layout_part(
             target.decorations = group;
         }
     }
-    let all_blank = block.leaves.iter().all(is_blank);
-    let spacing = if live && !all_blank {
-        cx.theme.block_spacing
-    } else {
-        0.0
-    };
     let len = BufferOffset::range_len(&block.range);
     BlockLayout {
-        height: y + spacing,
+        height: y,
         leaves,
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
@@ -305,11 +296,7 @@ fn layout_leaf(
     let theme = cx.theme;
     let live = cx.mode == Mode::Live;
     let style = leaf_style(&leaf.kind, cx.mode);
-    let font_size = match style.size {
-        SizeRole::Body => theme.base_font_size,
-        SizeRole::Heading(level) => theme.heading_size(level),
-    };
-    let line_height = font_size * theme.line_height_ratio;
+    let (font_size, line_height) = style.size.text_metrics(theme);
     let indent = if live {
         leaf.containers.len() as f32 * theme.container_indent
     } else {
