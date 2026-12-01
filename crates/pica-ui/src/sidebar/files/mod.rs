@@ -119,6 +119,7 @@ pub struct FilesPanel {
     scroll_handle: gpui::UniformListScrollHandle,
     _model_changed: Subscription,
     _locale: Subscription,
+    _focus: [Subscription; 2],
 }
 
 impl EventEmitter<FilesEvent> for FilesPanel {}
@@ -146,11 +147,16 @@ impl FilesPanel {
                 });
             }
         });
+        let focus_handle = cx.focus_handle();
+        let focus = [
+            cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&focus_handle, window, |_, _, _, cx| cx.notify()),
+        ];
         Self {
             model,
             tree,
             active: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             dialog_field: None,
             create: None,
             rename: None,
@@ -163,6 +169,7 @@ impl FilesPanel {
             scroll_handle: gpui::UniformListScrollHandle::new(),
             _model_changed: model_changed,
             _locale: locale,
+            _focus: focus,
         }
     }
 

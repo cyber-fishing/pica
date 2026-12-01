@@ -99,6 +99,18 @@ fn informational_text_meets_wcag_on_every_composited_surface() {
 }
 
 #[test]
+fn focus_and_danger_are_legible_on_selected_and_raised_surfaces() {
+    for theme in [Theme::light(), Theme::dark()] {
+        let shell = theme.shell;
+        let navigation = rgba(shell.sidebar_background);
+        let selected = over(shell.row_active, navigation);
+        assert!(contrast(shell.focus_ring, navigation) >= 3.0);
+        assert!(contrast(shell.focus_ring, selected) >= 3.0);
+        assert!(contrast(shell.danger, rgba(shell.surface)) >= 3.0);
+    }
+}
+
+#[test]
 fn readable_text_and_non_text_decoration_have_distinct_tokens() {
     for palette in [Palette::light(), Palette::dark()] {
         let theme = Theme::from_palette(&palette);

@@ -122,7 +122,7 @@ impl Render for FilesPanel {
                             uniform_list(
                                 "files",
                                 count,
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                                     let theme = Theme::current(cx);
                                     let start = range.start;
                                     let shown: Vec<TreeRow> = range
@@ -136,6 +136,7 @@ impl Render for FilesPanel {
                                         .collect();
                                     let model = this.model.read(cx);
                                     let active_path = this.active.as_ref();
+                                    let focused = this.focus_handle.is_focused(window);
                                     let rows: Vec<_> = shown
                                         .into_iter()
                                         .zip(reasons)
@@ -154,8 +155,13 @@ impl Render for FilesPanel {
                                                 cx.entity(),
                                                 start + offset,
                                                 row,
-                                                RowState { dirty, hidden },
-                                                is_active || is_selected,
+                                                RowState {
+                                                    dirty,
+                                                    hidden,
+                                                    active: is_active
+                                                        || (active_path.is_none() && is_selected),
+                                                    focused: focused && is_selected,
+                                                },
                                                 theme.clone(),
                                             )
                                         })
@@ -185,6 +191,8 @@ struct RowState {
     dirty: bool,
     /// Why the website leaves the entry out, if it does (#231).
     hidden: Option<Reason>,
+    active: bool,
+    focused: bool,
 }
 
 /// One row of the tree, with its right-click menu attached around it so the
@@ -194,10 +202,14 @@ fn file_row(
     index: usize,
     row: TreeRow,
     state: RowState,
-    is_active: bool,
     theme: Theme,
 ) -> impl IntoElement {
-    let RowState { dirty, hidden } = state;
+    let RowState {
+        dirty,
+        hidden,
+        active,
+        focused,
+    } = state;
     let directory = row.entry.kind == EntryKind::Directory;
     let disclosure = directory.then(|| {
         let icon = if row.expanded {
@@ -225,7 +237,8 @@ fn file_row(
         .leading(leading)
         .icon(icon)
         .depth(row.depth)
-        .active(is_active)
+        .active(active)
+        .focus_indicator(focused)
         .muted(muted)
         .tooltip(match &hidden {
             Some(reason) => format!("{}\n{}", row.entry.path, reason.tooltip()),
@@ -256,7 +269,7 @@ fn file_row(
         div().id(("file-drag", index)),
         &files,
         drop_target,
-        theme.shell.row_active,
+        theme.shell.drop_target,
     )
     .on_drag(
         DraggedEntry {

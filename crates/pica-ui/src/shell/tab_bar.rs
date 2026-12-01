@@ -249,7 +249,7 @@ impl WorkbenchView {
                         .right(px(0.0))
                         .bottom(px(0.0))
                         .h(px(2.0))
-                        .bg(shell.accent),
+                        .bg(shell.text_muted.opacity(0.55)),
                 )
             })
             .with_context_menu(tab_context_menu(owner, pane_index, tab))
