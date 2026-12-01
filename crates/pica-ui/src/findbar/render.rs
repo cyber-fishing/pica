@@ -2,15 +2,14 @@
 
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div};
 
-use super::{FindBar, shared};
-use crate::components::{Icon, icon_button};
+use super::{CloseFind, FindBar, KEY_CONTEXT, shared};
+use crate::components::{Button, Icon, Menu, icon_button};
 use crate::i18n;
 use crate::theme::Theme;
 
 impl Render for FindBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
-        let options = self.options;
         let (total, active) = self.counts(cx);
         let status = match (&self.error, self.searching) {
             (Some(error), _) => error.to_string(),
@@ -18,6 +17,8 @@ impl Render for FindBar {
             (None, false) => shared::match_status(total, active),
         };
         shared::frame(&theme)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &CloseFind, _, cx| this.close(cx)))
             .child(
                 shared::row(&theme)
                     .child(
@@ -35,30 +36,7 @@ impl Render for FindBar {
                         icon_button("find-next", Icon::ArrowDown, i18n::tr("find.next"))
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
-                    .child(
-                        icon_button("find-regex", Icon::Regex, i18n::tr("find.regex"))
-                            .selected(options.regex)
-                            .toggled(options.regex)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.flip(|o| o.regex = !o.regex, cx);
-                            })),
-                    )
-                    .child(
-                        icon_button("find-case", Icon::CaseSensitive, i18n::tr("find.case"))
-                            .selected(options.case_sensitive)
-                            .toggled(options.case_sensitive)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.flip(|o| o.case_sensitive = !o.case_sensitive, cx);
-                            })),
-                    )
-                    .child(
-                        icon_button("find-word", Icon::WholeWord, i18n::tr("find.whole_word"))
-                            .selected(options.whole_word)
-                            .toggled(options.whole_word)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.flip(|o| o.whole_word = !o.whole_word, cx);
-                            })),
-                    )
+                    .child(self.options_control(cx))
                     .child(
                         icon_button("find-close", Icon::Close, i18n::tr("find.close"))
                             .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -89,5 +67,39 @@ impl Render for FindBar {
                         .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
                     ),
             )
+    }
+}
+
+impl FindBar {
+    fn options_control(&self, cx: &mut Context<Self>) -> Button {
+        type Toggle = fn(&mut pica_editor::FindOptions);
+        let bar = cx.weak_entity();
+        let active = self.options.regex || self.options.case_sensitive || self.options.whole_word;
+        icon_button("find-options", Icon::Settings, i18n::tr("find.options"))
+            .selected(active)
+            .dropdown_menu(move |_, cx| {
+                let Ok(options) = bar.read_with(cx, |bar, _| bar.options) else {
+                    return Menu::new();
+                };
+                let toggles: [(&str, bool, Toggle); 3] = [
+                    ("find.regex", options.regex, |options| {
+                        options.regex = !options.regex
+                    }),
+                    ("find.case", options.case_sensitive, |options| {
+                        options.case_sensitive = !options.case_sensitive
+                    }),
+                    ("find.whole_word", options.whole_word, |options| {
+                        options.whole_word = !options.whole_word
+                    }),
+                ];
+                toggles
+                    .into_iter()
+                    .fold(Menu::new(), |menu, (label, checked, toggle)| {
+                        let bar = bar.clone();
+                        menu.checked_item(i18n::tr(label), checked, move |_, cx| {
+                            let _ = bar.update(cx, |bar, cx| bar.flip(toggle, cx));
+                        })
+                    })
+            })
     }
 }

@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 
 use super::Icon;
 
@@ -14,6 +14,7 @@ pub(crate) enum Entry {
         label: SharedString,
         icon: Option<Icon>,
         disabled: bool,
+        checked: Option<bool>,
         handler: ItemHandler,
     },
     Separator,
@@ -39,7 +40,7 @@ impl Menu {
         label: impl Into<SharedString>,
         handler: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.push(label.into(), None, false, handler)
+        self.push(label.into(), None, false, None, handler)
     }
 
     /// Appends an item with a leading icon.
@@ -50,13 +51,24 @@ impl Menu {
         label: impl Into<SharedString>,
         handler: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.push(label.into(), Some(icon), false, handler)
+        self.push(label.into(), Some(icon), false, None, handler)
+    }
+
+    /// Appends a toggle and exposes its current checked value in the menu.
+    #[must_use]
+    pub fn checked_item(
+        self,
+        label: impl Into<SharedString>,
+        checked: bool,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.push(label.into(), None, false, Some(checked), handler)
     }
 
     /// Appends an item drawn greyed out that cannot be chosen.
     #[must_use]
     pub fn disabled_item(self, label: impl Into<SharedString>) -> Self {
-        self.push(label.into(), None, true, |_, _| {})
+        self.push(label.into(), None, true, None, |_, _| {})
     }
 
     /// Appends a divider between groups of items.
@@ -78,17 +90,46 @@ impl Menu {
             .collect()
     }
 
+    pub(crate) fn append_to(self, mut popup: PopupMenu) -> PopupMenu {
+        for entry in self.entries {
+            popup = match entry {
+                Entry::Separator => popup.separator(),
+                Entry::Item {
+                    label,
+                    icon,
+                    disabled,
+                    checked,
+                    handler,
+                } => {
+                    let mut item = PopupMenuItem::new(label)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| handler(window, cx));
+                    if let Some(icon) = icon {
+                        item = item.icon(icon.component());
+                    }
+                    if let Some(checked) = checked {
+                        item = item.checked(checked);
+                    }
+                    popup.item(item)
+                }
+            };
+        }
+        popup
+    }
+
     fn push(
         mut self,
         label: SharedString,
         icon: Option<Icon>,
         disabled: bool,
+        checked: Option<bool>,
         handler: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.entries.push(Entry::Item {
             label,
             icon,
             disabled,
+            checked,
             handler: Rc::new(handler),
         });
         self
@@ -106,28 +147,7 @@ pub trait ContextMenuExt:
         self,
         build: impl Fn(&mut Window, &mut App) -> Menu + 'static,
     ) -> impl IntoElement {
-        self.context_menu(move |mut popup, window, cx| {
-            for entry in build(window, cx).entries {
-                popup = match entry {
-                    Entry::Separator => popup.separator(),
-                    Entry::Item {
-                        label,
-                        icon,
-                        disabled,
-                        handler,
-                    } => {
-                        let mut item = PopupMenuItem::new(label)
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| handler(window, cx));
-                        if let Some(icon) = icon {
-                            item = item.icon(icon.component());
-                        }
-                        popup.item(item)
-                    }
-                };
-            }
-            popup
-        })
+        self.context_menu(move |popup, window, cx| build(window, cx).append_to(popup))
     }
 }
 

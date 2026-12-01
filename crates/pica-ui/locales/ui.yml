@@ -429,6 +429,9 @@ search:
     zh-CN: "搜索失败"
 
 find:
+  options:
+    en: "Find options"
+    zh-CN: "查找选项"
   placeholder_find:
     en: "Find"
     zh-CN: "查找"
