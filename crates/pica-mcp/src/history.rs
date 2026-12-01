@@ -36,6 +36,21 @@ impl ProposalState {
     }
 }
 
+/// Who made the decision that ended a proposal. Agent authorship remains
+/// part of the proposal and of the applied text transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecisionActor {
+    Human,
+}
+
+impl DecisionActor {
+    fn to_value(self) -> Value {
+        match self {
+            Self::Human => json!({ "kind": "human" }),
+        }
+    }
+}
+
 /// What the author may learn about one proposal. It never carries the diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProposalRecord {
@@ -47,6 +62,7 @@ pub(crate) struct ProposalRecord {
     state: ProposalState,
     created_ms: u64,
     resolved_ms: Option<u64>,
+    resolved_by: Option<DecisionActor>,
     outcome: Option<Value>,
     last_error: Option<Value>,
 }
@@ -66,6 +82,7 @@ impl ProposalRecord {
             "state": self.state.as_str(),
             "created_at_ms": self.created_ms,
             "resolved_at_ms": self.resolved_ms,
+            "resolved_by": self.resolved_by.map(DecisionActor::to_value),
             "outcome": self.outcome,
             "last_error": self.last_error,
         })
@@ -105,26 +122,40 @@ impl ProposalHistory {
             state: ProposalState::Pending,
             created_ms: clock::now().as_millis(),
             resolved_ms: None,
+            resolved_by: None,
             outcome: None,
             last_error: None,
         });
     }
 
     /// Records how a pending proposal ended.
-    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState, outcome: Option<Value>) {
-        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+    pub(crate) fn resolve(
+        &mut self,
+        id: ProposalId,
+        state: ProposalState,
+        actor: DecisionActor,
+        outcome: Option<Value>,
+    ) {
+        if let Some(record) = self.pending_mut(id) {
             record.state = state;
             record.resolved_ms = Some(clock::now().as_millis());
+            record.resolved_by = Some(actor);
             record.outcome = outcome;
             record.last_error = None;
         }
     }
 
     pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
-        if let Some(record) = self.records.iter_mut().find(|record| record.id == id) {
+        if let Some(record) = self.pending_mut(id) {
             record.last_error =
                 Some(json!({ "code": error.code.as_str(), "message": error.message }));
         }
+    }
+
+    fn pending_mut(&mut self, id: ProposalId) -> Option<&mut ProposalRecord> {
+        self.records
+            .iter_mut()
+            .find(|record| record.id == id && record.state == ProposalState::Pending)
     }
 
     /// The record of `id`, if it is still kept.
@@ -143,7 +174,12 @@ mod tests {
         for raw in 0..u64::try_from(HISTORY_LIMIT).unwrap() {
             history.begin(ProposalId::new(raw), "c", None, Some(raw), "h");
         }
-        history.resolve(ProposalId::new(3), ProposalState::Rejected, None);
+        history.resolve(
+            ProposalId::new(3),
+            ProposalState::Rejected,
+            DecisionActor::Human,
+            None,
+        );
         history.begin(ProposalId::new(9999), "c", None, None, "h");
         assert_eq!(history.records.len(), HISTORY_LIMIT);
         assert!(history.get(ProposalId::new(3)).is_none());
@@ -159,10 +195,23 @@ mod tests {
             history.get(ProposalId::new(1)).unwrap().to_value()["state"],
             "pending"
         );
-        history.resolve(ProposalId::new(1), ProposalState::Accepted, None);
+        history.resolve(
+            ProposalId::new(1),
+            ProposalState::Accepted,
+            DecisionActor::Human,
+            Some(json!({"saved": false})),
+        );
         let value = history.get(ProposalId::new(1)).unwrap().to_value();
         assert_eq!(value["state"], "accepted");
         assert_eq!(value["base_revision"], 7);
         assert!(value["resolved_at_ms"].is_u64());
+        assert_eq!(value["resolved_by"]["kind"], "human");
+        history.resolve(
+            ProposalId::new(1),
+            ProposalState::Rejected,
+            DecisionActor::Human,
+            None,
+        );
+        assert_eq!(history.get(ProposalId::new(1)).unwrap().to_value(), value);
     }
 }

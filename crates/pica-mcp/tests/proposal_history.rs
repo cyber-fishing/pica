@@ -25,12 +25,15 @@ fn author_sees_pending_then_accepted_with_base_revision_and_hash() {
     assert_eq!(pending["base_revision"], revision);
     assert_eq!(pending["freshness"], "ready");
     assert!(pending["resolved_at_ms"].is_null());
+    assert!(pending["resolved_by"].is_null());
     let hash = f.server.proposals().next().unwrap().plan_hash().to_owned();
     assert_eq!(pending["plan_hash"], hash);
 
     f.accept(pico_id(id)).unwrap();
     let done = f.ok("proposal_get", json!({ "proposal_id": id }));
     assert_eq!(done["state"], "accepted");
+    assert_eq!(done["client"], "test-agent");
+    assert_eq!(done["resolved_by"], json!({"kind":"human"}));
     assert_eq!(done["plan_hash"], hash);
     assert_eq!(done["outcome"]["revision"], f.revision("笔记 🙂.md"));
     assert_eq!(done["outcome"]["saved"], true);
@@ -46,6 +49,9 @@ fn rejection_is_recorded_and_unknown_ids_are_not_found() {
     f.server.reject_proposal(pico_id(id)).unwrap();
     let rejected = f.ok("proposal_get", json!({ "proposal_id": id }));
     assert_eq!(rejected["state"], "rejected");
+    assert_eq!(rejected["resolved_by"], json!({"kind":"human"}));
+    assert!(f.server.reject_proposal(pico_id(id)).is_err());
+    assert_eq!(f.ok("proposal_get", json!({ "proposal_id": id })), rejected);
     assert!(rejected["base_revision"].is_null());
     assert_eq!(
         f.fail("proposal_get", json!({ "proposal_id": 999 })).code(),

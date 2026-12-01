@@ -28,7 +28,7 @@
 
 审批工具只在可用时列出。每次调用也重新校验当前策略、凭证有效性和权限。关闭开关或吊销凭证不应用旧提案。不允许以 Reviewer 角色执行写工具，包括在 `read_only` 下允许 Author 执行的产物新建。
 
-提案保留冻结的 action、base、`plan_hash`、workspace、作者 principal/session/显示名、创建序号和结果。`plan_hash` 复用已实现的 64 位十六进制 SHA-256 表示，覆盖精确 action 和全部基线。`pending` 的 `ready`/`stale` 按当前文档状态派生。已提交状态沿用 `accepted`、`partially_applied`、`rejected`；保存失败通过 `outcome` 提供，已提交的事务仍可撤销。跨文件 rename 保留逐文件结果。拒绝原因与审批 actor 作为结果记录，文本事务仍归因于 Author。
+提案保留冻结的 action、base、`plan_hash`、workspace、作者 principal/session/显示名、创建序号和结果。`plan_hash` 复用已实现的 64 个十六进制字符的 SHA-256 表示，覆盖精确 action 和全部基线。`pending` 的 `ready`/`stale` 按当前文档状态派生。已提交状态沿用 `accepted`、`partially_applied`、`rejected`；保存失败通过 `outcome` 提供，已提交的事务仍可撤销。跨文件 rename 保留逐文件结果。拒绝原因与审批 actor 作为结果记录，文本事务仍归因于 Author。
 
 ## 方法
 
@@ -70,5 +70,5 @@ Author                 Pica 前台／WorkspaceSession        Reviewer / Human
 | 提案记录与本地审阅 | 同 revision 两份提案、重复操作、保存失败、跨文件部分写入；完整 diff 分页覆盖 CJK、emoji、CRLF、64 项或 8 KiB 以上的数据 |
 | 凭证和角色 | 同名客户端互不继承权限，旧握手只获 Author 权限，重连绑定同一已登记 principal；关闭开关及吊销立即生效 |
 | 只读工具 | Reviewer 按游标读取完整记录，Author 无法读取其他身份，Headless 保持当前能力 |
-| 审批执行 | Reviewer 接受或拒绝不同 principal 自己无写权限；并发 Accept 只提交一次；stale 保留 pending；人工始终可以处理 |
+| 审批执行 | Reviewer 可接受或拒绝其他 principal 的提案，自己没有文档写入权限；并发 Accept 只提交一次；stale 保留 pending；人工始终可以处理 |
 | 设置、活动和文档 | 注册、指纹、轮换和吊销；一致的保存反馈与一步 Undo；双客户端 Live 测试和多窗格编辑验证 |

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::cache::DocumentCache;
 use crate::error::McpError;
 use crate::gate::DocGate;
-use crate::history::ProposalState;
+use crate::history::{DecisionActor, ProposalState};
 use crate::policy;
 use crate::preview::{ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
@@ -400,8 +400,12 @@ impl McpServer {
         };
         self.proposals.remove(id);
         self.queue_rename_remainder(&client, session, &mut outcome);
-        self.proposals
-            .resolve(id, state, Some(outcome.review_summary()));
+        self.proposals.resolve(
+            id,
+            state,
+            DecisionActor::Human,
+            Some(outcome.review_summary()),
+        );
         self.tidy();
         Ok(outcome)
     }
@@ -451,7 +455,8 @@ impl McpServer {
         self.proposals
             .remove(id)
             .ok_or(McpError::ProposalNotFound(id))?;
-        self.proposals.resolve(id, ProposalState::Rejected, None);
+        self.proposals
+            .resolve(id, ProposalState::Rejected, DecisionActor::Human, None);
         Ok(())
     }
 
