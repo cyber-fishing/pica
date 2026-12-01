@@ -290,3 +290,19 @@ xvfb-run -a -s '-screen 0 1280x900x24' python3 scripts/desktop_memory_baseline.p
   --exercise target/release/pica-desktop target/release/examples/memory_baseline \
   dense_cjk_emoji.md rich_10_mib.md picture.png
 ```
+
+## 11. 超出条目预算时跳过逐块诊断缓存（#243）
+
+同一份 10 MiB 富 Markdown 有 365,783 个顶层块。旧版扫描到后面时已经把前面的块逐批逐出。两次 Linux 无界面运行各保留 65,536 项，连续扫描的命中数均为 0。超过该条目预算时，新版仍计算并缓存当前修订的完整诊断，跳过逐块插入；普通文档沿用逐块复用，保持增量编辑行为。
+
+沿用 §10 的 Linux release、Xvfb、Vulkan lavapipe、同一文件序列与操作，两版各启两个独立进程。RSS 以 MiB 计。
+
+| 10 MiB 样本 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| 打开后 | 604.3–604.6 | 574.7–575.4 |
+| 五次翻页后 | 661.9–665.8 | 678.6–683.4 |
+| 单字符编辑后 | 727.2–727.4 | 700.5 |
+| 关闭标签后 | 700.3–700.5 | 700.8 |
+| 截至关闭标签的 `VmHWM` | 760.1–762.2 | 700.8 |
+
+这组输入打开时少约 29 MiB，编辑后少约 27 MiB，峰值少约 60 MiB。翻页采样高约 13–22 MiB，关闭后的驻留接近原值。270,000 字节混排对照在两版均约 235 MiB；大文件的布局与分配器残留继续由 #243 跟踪。macOS physical footprint 仍需实测。

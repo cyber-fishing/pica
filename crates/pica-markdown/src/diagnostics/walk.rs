@@ -20,18 +20,18 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
     let mut facts = Facts::default();
     let first_line_ending = tree.first_line_ending(source);
     let newline = NewlineStyle::of(first_line_ending);
-    for index in 0..tree.top_level_count() {
+    let block_count = tree.top_level_count();
+    let cache = tree.diagnostic_cache();
+    let reuse = cache.use_block_entries(block_count);
+    for index in 0..block_count {
         let (Some(block), Some(owning)) =
             (tree.top_level_block(index), tree.top_level_range(index))
         else {
             continue;
         };
-        let cached = tree.diagnostic_cache().get(
-            block.green(),
-            tree.reference_epoch(),
-            newline,
-            owning.start,
-        );
+        let cached = reuse
+            .then(|| cache.get(block.green(), tree.reference_epoch(), newline, owning.start))
+            .flatten();
         let analysis = cached.unwrap_or_else(|| {
             let ctx = Ctx {
                 tree,
@@ -46,13 +46,15 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
                 &mut analysis.diagnostics,
                 &mut analysis.facts,
             );
-            tree.diagnostic_cache().insert(
-                block.green(),
-                tree.reference_epoch(),
-                newline,
-                owning.start,
-                &analysis,
-            );
+            if reuse {
+                cache.insert(
+                    block.green(),
+                    tree.reference_epoch(),
+                    newline,
+                    owning.start,
+                    &analysis,
+                );
+            }
             analysis
         });
         out.extend(analysis.diagnostics);
