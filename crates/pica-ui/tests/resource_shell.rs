@@ -486,6 +486,7 @@ fn session_restore_reclassifies_media_and_restores_its_paused_position(cx: &mut 
     open(&view, cx, "a.wav");
     command(&view, cx, Command::SeekBy(10));
     view.update(cx, |view, cx| view.save_session(cx));
+    cx.update(|window, _| window.remove_window());
     drop(view);
 
     let (view, cx) = workbench(cx, dir.path(), Some(sessions.path()));
@@ -905,6 +906,7 @@ fn an_explicit_gitignored_media_open_reappears_paused_after_session_restore(
     open(&view, visual, media);
     assert_eq!(backend.live_players(), 1);
     view.update(visual, |view, cx| view.save_session(cx));
+    visual.update(|window, _| window.remove_window());
     let (restored, visual) = workbench(cx, dir.path(), Some(sessions.path()));
     assert_eq!(
         active_resource(&restored, visual)

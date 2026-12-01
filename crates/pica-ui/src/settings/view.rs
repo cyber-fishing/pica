@@ -6,10 +6,10 @@ use gpui::{
     Window, div, px,
 };
 use pica_settings::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture, FilesSettings, LEAF_SPACING_MAX,
-    LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
-    Language, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting,
-    TypographySettings,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture, FileOpenLocation, FilesSettings,
+    LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX,
+    LINE_HEIGHT_MIN, Language, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, Settings,
+    SettingsError, ThemeSetting, TypographySettings,
 };
 
 use super::SettingsManager;
@@ -229,6 +229,7 @@ enum DraftField {
     SidebarCollapsed,
     AssetDirectory,
     FileOpenGesture,
+    FileOpenLocation,
     AutoSave,
     AutoSaveDelay,
     PushCommand,
@@ -252,6 +253,7 @@ impl DraftField {
             }
             Self::AssetDirectory => draft.files.asset_directory == committed.files.asset_directory,
             Self::FileOpenGesture => draft.files.open_gesture == committed.files.open_gesture,
+            Self::FileOpenLocation => draft.files.open_location == committed.files.open_location,
             Self::AutoSave => draft.files.auto_save == committed.files.auto_save,
             Self::AutoSaveDelay => {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
@@ -917,6 +919,14 @@ impl SettingsPanel {
             &mut self.conflicts,
         );
         merge_draft_value(
+            DraftField::FileOpenLocation,
+            &self.base.files.open_location,
+            &committed.files.open_location,
+            &mut self.draft.files.open_location,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
             DraftField::AutoSave,
             &self.base.files.auto_save,
             &committed.files.auto_save,
@@ -1046,6 +1056,8 @@ impl SettingsPanel {
                     || matches(i18n::tr("settings.asset_directory_description"))
                     || matches(i18n::tr("settings.file_open_gesture"))
                     || matches(i18n::tr("settings.file_open_gesture_description"))
+                    || matches(i18n::tr("settings.file_open_location"))
+                    || matches(i18n::tr("settings.file_open_new_window"))
                     || self.auto_save_matches(&query)
             }
             SettingsSection::Git => self.push_command_matches(&query),
@@ -1250,9 +1262,47 @@ impl SettingsPanel {
             .flex_col()
             .gap(px(theme.shell.space_md))
             .child(self.file_open_gesture_row(&theme, cx))
+            .child(self.file_open_location_row(&theme, cx))
             .children(self.auto_save_rows(cx))
             .child(asset_directory)
             .into_any_element()
+    }
+
+    fn file_open_location_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let changed = cx.weak_entity();
+        choice_row(
+            "file-open-location",
+            i18n::tr("settings.file_open_location"),
+            i18n::tr("settings.file_open_location_description"),
+            SegmentedControl::new("settings-file-open-location")
+                .option(i18n::tr("settings.file_open_current_window"))
+                .option(i18n::tr("settings.file_open_new_window"))
+                .selected(usize::from(
+                    self.draft.files.open_location == FileOpenLocation::NewWindow,
+                ))
+                .on_change(move |index, _, cx| {
+                    let location = if index == 0 {
+                        FileOpenLocation::CurrentWindow
+                    } else {
+                        FileOpenLocation::NewWindow
+                    };
+                    let _ =
+                        changed.update(cx, |this, cx| this.set_file_open_location(location, cx));
+                })
+                .into_any_element(),
+            theme,
+            cx.listener(|this, _, _, cx| {
+                this.set_file_open_location(FileOpenLocation::default(), cx)
+            }),
+        )
+    }
+
+    fn set_file_open_location(&mut self, location: FileOpenLocation, cx: &mut Context<Self>) {
+        self.draft.files.open_location = location;
+        self.clear_resolved_conflicts();
+        self.status = None;
+        self.error = None;
+        cx.notify();
     }
 
     fn file_open_gesture_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

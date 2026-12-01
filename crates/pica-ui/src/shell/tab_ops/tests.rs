@@ -188,7 +188,7 @@ fn close_all_asks_for_each_dirty_tab_in_order_and_cancel_stops_the_batch(cx: &mu
 }
 
 /// A valid PDF with `pages` pages, built with a real xref table.
-fn pdf_bytes(pages: usize) -> Vec<u8> {
+pub(in crate::shell) fn pdf_bytes(pages: usize) -> Vec<u8> {
     let kids = (0..pages)
         .map(|index| format!("{} 0 R", 3 + index * 2))
         .collect::<Vec<_>>()

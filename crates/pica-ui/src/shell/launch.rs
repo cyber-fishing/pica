@@ -301,14 +301,40 @@ fn last_target(state: &AppState) -> Option<(PathBuf, LaunchTarget)> {
 #[derive(Clone)]
 pub struct WorkbenchWindow {
     window: AnyWindowHandle,
-    view: Entity<WorkbenchView>,
+    view: gpui::WeakEntity<WorkbenchView>,
 }
 
 impl WorkbenchWindow {
     /// Pairs a window with the workbench view it shows.
     #[must_use]
     pub fn new(window: AnyWindowHandle, view: Entity<WorkbenchView>) -> Self {
-        Self { window, view }
+        Self {
+            window,
+            view: view.downgrade(),
+        }
+    }
+
+    /// Chooses a live workbench for work that outlives the initial window.
+    pub(super) fn route(&self, workspace: Option<&Path>, cx: &mut App) -> Option<Self> {
+        let active = cx.active_window().map(|window| window.window_id());
+        let mut workbenches = super::quit::live_workbenches(cx);
+        workbenches.sort_by_key(|(window, _)| {
+            let window = window.window_id();
+            (Some(window) != active, window != self.window.window_id())
+        });
+        if let Some(workspace) = workspace
+            && let Some((window, view)) = workbenches.iter().find(|(_, view)| {
+                view.read(cx)
+                    .model()
+                    .is_some_and(|model| model.read(cx).session().root() == workspace)
+            })
+        {
+            return Some(Self::new(*window, view.clone()));
+        }
+        workbenches
+            .into_iter()
+            .next()
+            .map(|(window, view)| Self::new(window, view))
     }
 
     /// Runs `update` on the workbench in this window's foreground context.
@@ -324,13 +350,13 @@ impl WorkbenchWindow {
         let view = self.view.clone();
         self.window.update(cx, move |_, window, cx| {
             view.update(cx, |view, cx| update(view, window, cx))
-        })
+        })?
     }
 }
 
 /// Applies native file events to `window` every 100 ms. Disk state is
 /// otherwise only re-read when the window becomes active.
-fn watch_files(window: WorkbenchWindow, cx: &mut App) {
+pub(super) fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
@@ -349,7 +375,7 @@ fn watch_files(window: WorkbenchWindow, cx: &mut App) {
     .detach();
 }
 
-/// Serves secondary-launch and Live MCP connections until `window` closes.
+/// Serves secondary-launch and Live MCP connections while a workbench is open.
 /// Socket waits run on the background executor; document work runs in the
 /// window's foreground context.
 #[cfg(unix)]
@@ -375,6 +401,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         secret: &str,
         cx: &mut AsyncApp,
     ) -> Option<RegisteredAgent> {
+        let window = cx.update(|cx| window.route(Some(root), cx))?;
         window
             .update(cx, |view, _, cx| {
                 let open = view.open.as_ref()?;
@@ -397,6 +424,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         request: Request,
         cx: &mut AsyncApp,
     ) -> Option<Response> {
+        let window = cx.update(|cx| window.route(workspace.as_deref(), cx))?;
         let response = match request {
             Request::Activate if kind == ClientKind::Desktop => window
                 .update(cx, |_, window, _| window.activate_window())
@@ -439,8 +467,9 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                         },
                         Some(_) => LiveAgent::Revoked,
                     };
+                    let model = open.model.clone();
                     match view.defer_live_ipc(session, agent, &message, window, cx) {
-                        Ok(message) => Ok(message),
+                        Ok(message) => Ok((model, message)),
                         Err(error) => {
                             view.report_live_ipc_error(&error.to_string(), cx);
                             Err(failure("live_mcp_failed", error))
@@ -449,30 +478,20 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                 });
                 match result.ok()? {
                     Err(response) => response,
-                    Ok(LiveMessage::Response(message)) => Response::Mcp { message },
-                    Ok(LiveMessage::Diagnostics(scan)) => {
+                    Ok((_, LiveMessage::Response(message))) => Response::Mcp { message },
+                    Ok((model, LiveMessage::Diagnostics(scan))) => {
                         let report = cx
                             .background_executor()
                             .spawn(async move { scan.run() })
                             .await;
-                        let message = match window.update(cx, |view, _, cx| {
-                            let Some(model) = view.model() else {
-                                return Err(failure("live_mcp_failed", ShellError::NoWorkspace));
-                            };
-                            Ok(
-                                model
-                                    .update(cx, |model, _| model.complete_live_diagnostics(report)),
-                            )
-                        }) {
-                            Ok(Ok(message)) => message,
-                            Ok(Err(response)) => return Some(response),
-                            Err(error) => return Some(failure("live_mcp_failed", error)),
-                        };
+                        let message = cx.update(|cx| {
+                            model.update(cx, |model, _| model.complete_live_diagnostics(report))
+                        });
                         Response::Mcp {
                             message: Some(message),
                         }
                     }
-                    Ok(LiveMessage::Search(search)) => {
+                    Ok((_, LiveMessage::Search(search))) => {
                         let message = cx
                             .background_executor()
                             .spawn(async move { search.run() })
@@ -497,7 +516,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(20))
                 .await;
-            if window.update(cx, |_, _, _| ()).is_err() {
+            if !cx.update(|cx| window.route(None, cx).is_some()) {
                 break;
             }
             let pending = match instance.try_accept_pending() {
@@ -557,7 +576,11 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                     }
                     Err(_) => None,
                 };
+                let mut bound_workspace = None;
                 while let Some((kind, workspace, request, respond)) = incoming.next().await {
+                    if bound_workspace.is_none() && kind == ClientKind::Mcp {
+                        bound_workspace.clone_from(&workspace);
+                    }
                     let response = dispatch(
                         &window,
                         kind,
@@ -574,9 +597,18 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                         break;
                     }
                 }
-                window
-                    .update(cx, |view, _, cx| view.end_live_ipc(session, cx))
-                    .ok();
+                if let Some(root) = bound_workspace.as_deref()
+                    && let Some(window) = cx.update(|cx| window.route(Some(root), cx))
+                {
+                    let _ = window.update(cx, |view, _, cx| {
+                        if view
+                            .model()
+                            .is_some_and(|model| root == model.read(cx).session().root())
+                        {
+                            view.end_live_ipc(session, cx);
+                        }
+                    });
+                }
             })
             .detach();
         }

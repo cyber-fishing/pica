@@ -85,7 +85,8 @@ impl WorkbenchView {
             .iter()
             .enumerate()
             .any(|(index, other)| index != pane && other.tabs.contains(doc));
-        if shared {
+        if shared || Self::document_visible_in_another_window(self.entity_id, &open.model, doc, cx)
+        {
             return None;
         }
         self.dirty_documents(cx)
@@ -372,4 +373,4 @@ impl WorkbenchView {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

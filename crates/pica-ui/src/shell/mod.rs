@@ -44,14 +44,17 @@ mod tab_numbers;
 mod tab_ops;
 mod tabs;
 pub(crate) mod widgets;
+mod workbench_windows;
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+    App, AppContext, Context, Entity, EntityId, FocusHandle, ScrollHandle, SharedString,
+    Subscription, Window,
 };
 use pica_settings::{LayoutSettings, McpWriteMode, RecentKind};
 use pica_workspace::{
@@ -391,6 +394,7 @@ impl Open {
 
 /// The window root.
 pub struct WorkbenchView {
+    entity_id: EntityId,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) open: Option<Open>,
     pub(crate) settings_manager: Entity<SettingsManager>,
@@ -405,15 +409,14 @@ pub struct WorkbenchView {
     /// Set once the user agreed to lose unsaved work, so closing goes through.
     pub(crate) closing: bool,
     pub(crate) recovery: Option<RecoveryStore>,
-    pub(crate) recovery_writer: Option<recovery::RecoveryWriter>,
+    pub(crate) recovery_writer: Option<Rc<recovery::RecoveryWriter>>,
     pub(crate) session: session_restore::SessionPersistence,
     pub(crate) recovery_drafts: Vec<RecoveryDraft>,
     pub(crate) recovery_scroll: ScrollHandle,
-    pub(crate) recovery_states: HashMap<DocumentId, std::sync::Arc<recovery::RecoveryState>>,
     pub(crate) disk_conflicts: HashMap<DocumentId, disk::DiskConflict>,
     pub(crate) autosave: autosave::AutoSave,
     /// Writes running in the background.
-    pub(crate) saves: save_flow::SaveFlow,
+    workspace_io: Rc<workbench_windows::WorkspaceIo>,
     /// The quick-open palette while it is showing.
     pub(crate) quick_open: quick_open::QuickOpenHost,
     /// The registered-action command palette while it is showing.
@@ -499,6 +502,7 @@ impl WorkbenchView {
             cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx));
         window.focus(&focus_handle, cx);
         Self {
+            entity_id: cx.entity_id(),
             focus_handle,
             open: None,
             settings_manager,
@@ -513,10 +517,9 @@ impl WorkbenchView {
             session: session_restore::SessionPersistence::default(),
             recovery_drafts: Vec::new(),
             recovery_scroll: ScrollHandle::new(),
-            recovery_states: HashMap::new(),
             disk_conflicts: HashMap::new(),
             autosave: autosave::AutoSave::default(),
-            saves: save_flow::SaveFlow::default(),
+            workspace_io: Rc::default(),
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
@@ -554,6 +557,21 @@ impl WorkbenchView {
     ) {
         self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
+        let shared = quit::other_workbenches(self.entity_id, cx)
+            .into_iter()
+            .find_map(|(_, view)| {
+                let model = view.read(cx).model()?;
+                (model.read(cx).session().root() == session.root())
+                    .then(|| (model.clone(), view.read(cx).workspace_io.clone()))
+            });
+        self.wait_for_all_writes(cx);
+        self.release_exclusive_documents(cx);
+        self.hand_off_workspace_tasks(cx);
+        if let Some((model, io)) = shared {
+            self.workspace_io = io;
+            self.attach_workspace(model, false, window, cx);
+            return;
+        }
         let mcp = &self.settings_manager.read(cx).settings().mcp;
         let mode = live_write_mode(mcp.write_mode);
         let mut server = pica_mcp::McpServer::new(
@@ -565,6 +583,17 @@ impl WorkbenchView {
         );
         server.set_agent_review(mcp.allow_agent_review);
         let model = cx.new(|_| WorkspaceModel::with_server(server));
+        self.workspace_io = Rc::default();
+        self.attach_workspace(model, true, window, cx);
+    }
+
+    fn attach_workspace(
+        &mut self,
+        model: Entity<WorkspaceModel>,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let workspace = model.read(cx).session().root().to_path_buf();
         self.settings.update(cx, |settings, cx| {
             settings.set_mcp_workspace(Some(workspace), cx);
@@ -583,8 +612,10 @@ impl WorkbenchView {
             cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
                 match event {
                     ModelEvent::DocumentChanged(id) => {
-                        this.schedule_recovery(*id, cx);
-                        this.schedule_autosave(*id, cx);
+                        if this.manages_workspace_tasks(cx) {
+                            this.schedule_recovery(*id, cx);
+                            this.schedule_autosave(*id, cx);
+                        }
                     }
                     ModelEvent::AgentActivity(activity) => {
                         let client = activity.client().unwrap_or("Agent");
@@ -631,7 +662,11 @@ impl WorkbenchView {
                 &files,
                 window,
                 |this, _, event: &FilesEvent, window, cx| match event {
-                    FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
+                    FilesEvent::OpenFile(path) => this.open_tree_file(path, window, cx),
+                    FilesEvent::OpenFileInNewWindow(path) => this.open_file_in_new_window(path, cx),
+                    FilesEvent::OpenCreatedFile(path) => {
+                        this.open_or_report(path, None, window, cx)
+                    }
                     FilesEvent::PlayMedia(path) => this.play_media_file(path, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
                     FilesEvent::ExportSite => this.export_site(window, cx),
@@ -641,6 +676,7 @@ impl WorkbenchView {
                         this.rename_resources(from, to, cx);
                         this.nav.rebase(from, to);
                         this.migrate_recovery(from, to, cx);
+                        this.share_renamed_path(from, to, cx);
                     }
                 },
             ),
@@ -748,15 +784,17 @@ impl WorkbenchView {
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_scroll = ScrollHandle::new();
-        self.recovery_states.clear();
         self.autosave.reset();
-        self.saves.reset();
         window.focus(&self.focus_handle, cx);
-        self.scan_recovery(cx);
+        if restore {
+            self.scan_recovery(cx);
+        }
         // A replaced workspace may have had an unfinished asynchronous restore.
         // Its late results are generation-scoped and must not block this one's saves.
         self.session.restoring = false;
-        self.restore_session(window, cx);
+        if restore {
+            self.restore_session(window, cx);
+        }
         cx.notify();
     }
 

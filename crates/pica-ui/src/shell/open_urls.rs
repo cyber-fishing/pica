@@ -88,7 +88,10 @@ pub(super) fn open_batch(
 pub(super) fn serve(mut receiver: OpenUrlReceiver, window: WorkbenchWindow, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(urls) = receiver.next().await {
-            if !open_batch(&window, &urls, cx) {
+            let Some(target) = cx.update(|cx| window.route(None, cx)) else {
+                break;
+            };
+            if !open_batch(&target, &urls, cx) {
                 break;
             }
         }

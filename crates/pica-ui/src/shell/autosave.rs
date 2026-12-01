@@ -242,19 +242,6 @@ impl WorkbenchView {
         }
     }
 
-    /// Settles every write and, unless autosave is off, saves every document
-    /// with unsaved edits and waits for it. Used before asking about unsaved
-    /// work and on quit, where the answer must be final.
-    pub(super) fn autosave_all_now(&mut self, cx: &mut Context<Self>) {
-        self.wait_for_all_writes(cx);
-        if self.files_settings(cx).auto_save == AutoSaveMode::Off {
-            return;
-        }
-        for (doc, _) in self.dirty_documents(cx) {
-            self.autosave_document_now(doc, cx);
-        }
-    }
-
     /// A restored crash draft is unsaved by design: it waits for a real edit.
     pub(super) fn autosave_skip_restored(&mut self, doc: DocumentId) {
         self.autosave.restored.insert(doc, false);

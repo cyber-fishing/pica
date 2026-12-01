@@ -801,6 +801,32 @@ impl WorkbenchView {
             .collect()
     }
 
+    /// The tabs whose shared document would have no visible editor elsewhere.
+    pub(super) fn exclusive_documents(&self, cx: &gpui::App) -> Vec<DocumentId> {
+        let Some(open) = self.open.as_ref() else {
+            return Vec::new();
+        };
+        open.documents()
+            .into_iter()
+            .filter(|doc| {
+                !Self::document_visible_in_another_window(self.entity_id, &open.model, *doc, cx)
+            })
+            .collect()
+    }
+
+    /// Releases buffers owned only by this window before dropping or replacing it.
+    pub(super) fn release_exclusive_documents(&mut self, cx: &mut Context<Self>) {
+        let docs = self.exclusive_documents(cx);
+        if let Some(open) = &self.open {
+            open.model.update(cx, |model, cx| {
+                for doc in docs {
+                    model.close_document(doc);
+                }
+                cx.notify();
+            });
+        }
+    }
+
     /// Closes a tab, asking first when closing its last view would lose
     /// unsaved edits. Closing one of two views of the same document needs no
     /// prompt because the shared buffer stays open in the other pane.
@@ -945,6 +971,12 @@ impl WorkbenchView {
                     .iter()
                     .enumerate()
                     .all(|(index, other)| index == pane || !other.tabs.contains(*doc))
+                    && !Self::document_visible_in_another_window(
+                        self.entity_id,
+                        &open.model,
+                        *doc,
+                        cx,
+                    )
             })
             .collect();
         self.autosave_before_prompt(&unique, cx);
@@ -984,11 +1016,7 @@ impl WorkbenchView {
                 if let Some(pane) = open.pane_index(target.pane_id) {
                     match choice {
                         SaveChoice::Save => {
-                            let mut saved = true;
-                            for doc in &documents {
-                                saved = this.save(*doc, window, cx) && saved;
-                            }
-                            if saved {
+                            if this.save_documents(documents.iter().copied(), window, cx) {
                                 this.close_pane_now(pane, window, cx);
                             }
                         }
@@ -1043,7 +1071,9 @@ impl WorkbenchView {
         let model = open.model.clone();
         let mut discarded = Vec::new();
         for doc in removed.tabs.tabs() {
-            if !open.contains_document(*doc) {
+            if !open.contains_document(*doc)
+                && !Self::document_visible_in_another_window(self.entity_id, &model, *doc, cx)
+            {
                 let was_dirty = model
                     .read(cx)
                     .document(*doc)
@@ -1115,8 +1145,9 @@ impl WorkbenchView {
         target.editors.remove(&doc);
         target.editor_events.remove(&doc);
         let still_open = open.contains_document(doc);
-        if !still_open {
-            let model = open.model.clone();
+        let model = open.model.clone();
+        if !still_open && !Self::document_visible_in_another_window(self.entity_id, &model, doc, cx)
+        {
             let was_dirty = model
                 .read(cx)
                 .document(doc)
@@ -1156,13 +1187,24 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
         then: Continuation,
     ) {
-        self.autosave_all_now(cx);
-        self.ask_about_dirty(window, cx, then);
+        let docs = self.exclusive_documents(cx);
+        self.autosave_before_prompt(&docs, cx);
+        let dirty = self
+            .dirty_documents(cx)
+            .into_iter()
+            .filter(|(doc, _)| docs.contains(doc))
+            .collect();
+        self.ask_about_dirty(dirty, window, cx, then);
     }
 
     /// [`WorkbenchView::guard_dirty`] for callers that already autosaved.
-    fn ask_about_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Continuation) {
-        let dirty = self.dirty_documents(cx);
+    fn ask_about_dirty(
+        &mut self,
+        dirty: Vec<(DocumentId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: Continuation,
+    ) {
         if dirty.is_empty() {
             then(self, window, cx);
             return;
@@ -1186,9 +1228,11 @@ impl WorkbenchView {
             this.update_in(cx, |this, window, cx| {
                 this.release_autosave(&held, cx);
                 match choice {
-                    0 if this.save_all(window, cx) => then(this, window, cx),
+                    0 if this.save_documents(held.iter().copied(), window, cx) => {
+                        then(this, window, cx)
+                    }
                     1 => {
-                        this.discard_dirty_recovery(cx);
+                        this.discard_dirty_recovery(&held, cx);
                         then(this, window, cx);
                     }
                     _ => {}
@@ -1204,16 +1248,16 @@ impl WorkbenchView {
     /// taken now, while the documents are still open, so a quit, a closed
     /// window or a replaced workspace cannot lose them; the writer drains the
     /// queue in order, also on exit.
-    fn discard_dirty_recovery(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn discard_dirty_recovery(&mut self, docs: &[DocumentId], cx: &mut Context<Self>) {
         let Some(model) = self.model().cloned() else {
             return;
         };
         let identities: Vec<_> = {
             let model = model.read(cx);
             let root = model.session().root().to_path_buf();
-            self.dirty_documents(cx)
-                .into_iter()
-                .filter_map(|(doc, _)| {
+            docs.iter()
+                .copied()
+                .filter_map(|doc| {
                     let path = model.session().document_path(doc)?.clone();
                     Some((doc, root.clone(), path))
                 })
@@ -1232,15 +1276,27 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.save_session(cx);
-        self.autosave_all_now(cx);
-        if self.closing || self.dirty_documents(cx).is_empty() {
+        self.wait_for_all_writes(cx);
+        let docs = self.exclusive_documents(cx);
+        self.autosave_before_prompt(&docs, cx);
+        let dirty: Vec<_> = self
+            .dirty_documents(cx)
+            .into_iter()
+            .filter(|(doc, _)| docs.contains(doc))
+            .collect();
+        if self.closing || dirty.is_empty() {
+            self.release_exclusive_documents(cx);
+            self.hand_off_workspace_tasks(cx);
             return true;
         }
         self.ask_about_dirty(
+            dirty,
             window,
             cx,
-            Box::new(|this, window, _| {
+            Box::new(|this, window, cx| {
                 this.closing = true;
+                this.release_exclusive_documents(cx);
+                this.hand_off_workspace_tasks(cx);
                 window.remove_window();
             }),
         );
@@ -1249,8 +1305,13 @@ impl WorkbenchView {
 
     /// Quits the application after asking about unsaved documents.
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_session(cx);
-        self.guard_dirty(window, cx, Box::new(|_, _, cx| super::quit::exit(cx)));
+        if super::quit::other_workbenches(self.entity_id, cx).is_empty() {
+            self.save_session(cx);
+            self.guard_dirty(window, cx, Box::new(|_, _, cx| super::quit::exit(cx)));
+            return;
+        }
+        let current = window.window_handle().window_id();
+        gpui::App::defer(cx, move |cx| super::quit::quit_all(current, cx));
     }
 
     /// Asks for a folder and opens it, after asking about unsaved documents.

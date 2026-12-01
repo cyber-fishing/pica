@@ -185,7 +185,7 @@ impl FilesPanel {
         self.error = None;
         self.reveal(&path, cx);
         match kind {
-            CreateKind::MarkdownFile => cx.emit(FilesEvent::OpenFile(path)),
+            CreateKind::MarkdownFile => cx.emit(FilesEvent::OpenCreatedFile(path)),
             CreateKind::Directory => window.focus(&self.focus_handle, cx),
         }
         cx.notify();

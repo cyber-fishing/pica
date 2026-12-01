@@ -253,6 +253,9 @@ files:
   play_media:
     en: "Open and Play"
     zh-CN: "打开并播放"
+  open_new_window:
+    en: "Open in New Window"
+    zh-CN: "在新窗口打开"
   open_entry:
     en: Open
     zh-CN: 打开
@@ -1090,6 +1093,18 @@ settings:
   markdown_view_source:
     en: "Source"
     zh-CN: "源码"
+  file_open_location:
+    en: "Open files in"
+    zh-CN: "文件打开位置"
+  file_open_location_description:
+    en: "Choose where files opened from the file tree appear."
+    zh-CN: "选择从文件树打开的文件显示在哪个窗口。"
+  file_open_current_window:
+    en: "Current window"
+    zh-CN: "当前窗口"
+  file_open_new_window:
+    en: "New window"
+    zh-CN: "新窗口"
   file_open_gesture:
     en: Open files
     zh-CN: 打开文件

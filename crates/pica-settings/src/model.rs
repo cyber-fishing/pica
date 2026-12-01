@@ -318,12 +318,25 @@ pub enum FileOpenGesture {
     DoubleClick,
 }
 
+/// Where an explicit file-tree open is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileOpenLocation {
+    /// Open or reuse a tab in the current workbench.
+    #[default]
+    CurrentWindow,
+    /// Open a separate workbench window for the file.
+    NewWindow,
+}
+
 /// File handling and imported-resource behavior.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesSettings {
     /// How the file tree opens a file from a pointer click.
     pub open_gesture: FileOpenGesture,
+    /// The window used by file-tree opens.
+    pub open_location: FileOpenLocation,
     /// Workspace-relative directory used for imported images.
     pub asset_directory: String,
     /// When edited documents are saved without a save command.
@@ -337,6 +350,7 @@ impl Default for FilesSettings {
     fn default() -> Self {
         Self {
             open_gesture: FileOpenGesture::default(),
+            open_location: FileOpenLocation::default(),
             asset_directory: "assets".to_owned(),
             auto_save: AutoSaveMode::default(),
             auto_save_delay_ms: AUTO_SAVE_DELAY_DEFAULT,

@@ -67,10 +67,12 @@ impl WorkbenchView {
             FileChanges::None => false,
             FileChanges::Rescan => {
                 self.refresh_from_disk(window, cx);
+                self.share_file_changes(&FileChanges::Rescan, cx);
                 true
             }
             changes => {
                 self.refresh_changes(changes, window, cx);
+                self.share_file_changes(changes, cx);
                 true
             }
         }
@@ -86,7 +88,7 @@ impl WorkbenchView {
 
     /// Reconciles the open documents, PDFs and resources `changes` touches and
     /// updates the Files panel for just those paths.
-    fn refresh_changes(
+    pub(super) fn refresh_changes(
         &mut self,
         changes: &FileChanges,
         window: &mut Window,
@@ -155,8 +157,8 @@ impl WorkbenchView {
     /// Compares one open document with its file and reports what it found. A
     /// document being written is compared when the write is recorded instead.
     pub(super) fn refresh_document(&mut self, doc: DocumentId, cx: &mut Context<Self>) {
-        if self.saves.is_saving(doc) {
-            self.saves.recheck(doc);
+        if self.workspace_io.saves.borrow().is_saving(doc) {
+            self.workspace_io.saves.borrow_mut().recheck(doc);
             return;
         }
         let name = self.file_name(doc, cx);
@@ -296,11 +298,11 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return Reconciled::Unchanged;
         };
-        if self.saves.is_saving(doc) {
+        if self.workspace_io.saves.borrow().is_saving(doc) {
             // The file is being replaced by our own write; its fingerprint is
             // recorded when the write is, and the document is compared again
             // then.
-            self.saves.recheck(doc);
+            self.workspace_io.saves.borrow_mut().recheck(doc);
             return Reconciled::Unchanged;
         }
         let model = open.model.clone();

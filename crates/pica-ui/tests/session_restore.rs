@@ -236,6 +236,7 @@ fn two_panes_with_tabs_carets_and_a_pdf_come_back(cx: &mut TestAppContext) {
     visual.run_until_parked();
     view.update_in(visual, |view, window, cx| view.focus_pane(1, window, cx));
     save(&view, visual);
+    visual.update(|window, _| window.remove_window());
     drop(view);
 
     let (view, visual) = launch(&workspace, cx);
@@ -272,6 +273,7 @@ fn scroll_and_selection_are_restored_per_document(cx: &mut TestAppContext) {
     let saved = position(&view, visual, 0, "long.md");
     assert!(saved.scroll_offset.get() > 0);
     save(&view, visual);
+    visual.update(|window, _| window.remove_window());
     drop(view);
 
     let (view, visual) = launch(&workspace, cx);
@@ -287,6 +289,7 @@ fn missing_and_shortened_files_are_handled_quietly(cx: &mut TestAppContext) {
     open(&view, visual, "a.md");
     restore_position(&view, visual, 0, "long.md", &at(3000, 3000));
     save(&view, visual);
+    visual.update(|window, _| window.remove_window());
     drop(view);
 
     std::fs::remove_file(workspace.folder.path().join("笔记 本/日记 🙂.md")).expect("remove");
@@ -451,6 +454,7 @@ fn gitignore_visibility_is_saved_without_tabs_and_scoped_to_the_workspace(cx: &m
     let saved = pica_settings::SessionState::load(&workspace.session_file());
     assert!(saved.show_gitignored);
     assert!(saved.panes.is_empty());
+    visual.update(|window, _| window.remove_window());
     drop(view);
 
     // No restored tabs: the Files preference must still be applied before the
@@ -542,6 +546,7 @@ fn new_markdown_uses_the_saved_default_while_splits_and_sessions_keep_the_tab_mo
     view.update(visual, |view, cx| view.toggle_projection(cx));
     assert_eq!(active_mode(&view, visual), LiveWysiwyg);
     save(&view, visual);
+    visual.update(|window, _| window.remove_window());
     let (view, visual) = launch(&workspace, cx);
     assert_eq!(active_mode(&view, visual), LiveWysiwyg);
 }
