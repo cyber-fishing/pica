@@ -250,6 +250,24 @@ activity:
     zh-CN: "问题"
 
 files:
+  move_to_folder:
+    en: "Move to Folder…"
+    zh-CN: "移动到文件夹…"
+  move_selected_to:
+    en: "Move Selected to Folder…"
+    zh-CN: "将选中项移动到文件夹…"
+  choose_move_folder:
+    en: "Choose a destination in this workspace"
+    zh-CN: "在当前工作区中选择目标文件夹"
+  move_outside_workspace:
+    en: "Choose an existing folder in this workspace."
+    zh-CN: "请选择当前工作区中已存在的文件夹。"
+  move_same_folder:
+    en: "The item is already in this folder."
+    zh-CN: "该项目已在这个文件夹中。"
+  move_inside_itself:
+    en: "Choose a folder outside the item you are moving."
+    zh-CN: "请选择要移动项目之外的文件夹。"
   play_media:
     en: "Open and Play"
     zh-CN: "打开并播放"

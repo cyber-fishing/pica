@@ -2336,6 +2336,7 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
             "Publish website…",
             "Hide on Website",
             "Rename (F2)",
+            "Move to Folder…",
             "Copy Relative Path",
             "Show in File Manager",
             "Move to Trash",
@@ -2839,4 +2840,53 @@ fn confirmed_delete_uses_the_trash_and_a_trash_failure_preserves_the_entry(
             .is_some_and(|error| error.contains("Cannot delete")),
         "{error:?}"
     );
+}
+
+#[gpui::test]
+fn the_workspace_menu_moves_a_selected_note_into_an_existing_folder(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let outside = tempfile::tempdir().expect("outside workspace");
+    let internal = fx.dir.path().join(".git");
+    std::fs::create_dir(&internal).expect("internal directory");
+    let folder = fx.dir.path().join("notes/项目 🙂");
+    std::fs::create_dir_all(&folder).expect("destination");
+    let original = fx.dir.path().join("a.md");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_named("a.md", window, cx)
+            .expect("select note");
+    });
+    settle_ui(cx);
+    let choose = |cx: &mut VisualTestContext, path: Option<std::path::PathBuf>| {
+        cx.update(|window, cx| window.click("files-workspace-menu", cx));
+        settle_ui(cx);
+        cx.update(|window, _| window.find_by_label("Move Selected to Folder…"));
+        cx.simulate_keystrokes("up enter");
+        settle_ui(cx);
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            path.map(|path| vec![path])
+        });
+        settle_ui(cx);
+    };
+    choose(cx, None::<std::path::PathBuf>);
+    choose(cx, Some(outside.path().to_path_buf()));
+    choose(cx, Some(internal.clone()));
+    choose(cx, Some(fx.dir.path().to_path_buf()));
+    assert!(original.exists());
+    assert!(!outside.path().join("a.md").exists());
+    assert!(!internal.join("a.md").exists());
+    choose(cx, Some(folder.clone()));
+    assert!(!original.exists());
+    assert_eq!(std::fs::read_to_string(folder.join("a.md")).unwrap(), ALPHA);
+    let files = files_panel(&fx, cx);
+    files.read_with(cx, |files, _| {
+        assert_eq!(
+            files
+                .selected_path()
+                .map(pica_workspace::WorkspacePath::as_str),
+            Some("notes/项目 🙂/a.md")
+        );
+    });
 }
