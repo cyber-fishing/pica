@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/desktop-release.yml"
+      - ".gitattributes"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -34,7 +35,7 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxcb-xkb-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxrandr-dev libwayland-dev pkg-config
+            libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Test release metadata and archive tools
         run: |
           cargo test --locked -p pica-release
@@ -75,6 +76,8 @@ jobs:
           cargo test --locked -p pica-release
           python -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
+      - name: Verify pinned export runtime sources
+        run: python -I -m unittest discover -s scripts -p 'test_fetch_export_runtime.py' -k test_repository_source_hashes_match_manifest
       - name: Parse packaging scripts
         run: |
           $files = @("scripts/package-windows.ps1", "scripts/windows/Install-Pica.ps1", "scripts/windows/Uninstall-Pica.ps1")
