@@ -1,7 +1,7 @@
 # 飞书云空间原生 Markdown 同步
 
 > 对应 issue：#183。
-> 当前状态：**无 GPUI 核心垂直切片**；普通测试只使用 fake transport / fake CLI，不代表真实飞书账户、桌面 UI 或全部并发场景已经验收。
+> 当前交付包括同步核心与桌面端连接检查。普通测试使用 fake transport / fake CLI。文档链接、同步审阅与真实账户验收仍由 #183 跟踪。
 
 ## 1. 目标与边界
 
@@ -24,7 +24,9 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 | `store` | 用户级私有链接、Base 正文和竞态恢复记录；权限、原子替换、有界读取/清理 | 写入工作区/Git、保存 CLI 凭证、记录日志正文 |
 | `session` | 将批准的拉取/合并结果作为一个 `DocumentSession::commit` 提交 | 后台直接覆盖 Rope 或本地文件、静默 `mark_saved` |
 
-`pica-lark` 可以依赖 `pica-buffer` 与 `pica-editor`，不得依赖 GPUI。桌面宿主未来依赖 `pica-lark`，反向依赖禁止。`pica-markdown` 仍是唯一 Markdown parser；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
+`pica-lark` 可以依赖 `pica-buffer` 与 `pica-editor`，不得依赖 GPUI。桌面通过 `pica-ui` 调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
+
+在「设置 → 飞书」可填写官方 `lark-cli` 的绝对路径，留空时使用 PATH。点击「检查连接」才会在后台检查版本，并调用 `lark-cli auth status --json --verify` 核验当前账号。检查可以取消，返回的账号和授权结果只显示在当前设置窗口。持久化的 `[feishu]` 表只有 `cli_path`。
 
 ## 3. CLI 安全合约
 

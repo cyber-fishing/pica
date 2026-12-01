@@ -23,6 +23,7 @@ use crate::theme::Theme;
 
 mod about;
 mod auto_save;
+mod feishu;
 mod guidance;
 mod keybindings;
 mod mcp;
@@ -67,12 +68,14 @@ pub enum SettingsSection {
     Agent,
     /// MCP transport behaviour (`[mcp]`).
     Mcp,
+    /// Feishu CLI detection and connection settings (`[feishu]`).
+    Feishu,
     /// Product information, not a persisted settings table.
     About,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
@@ -82,6 +85,7 @@ impl SettingsSection {
         Self::Keybindings,
         Self::Agent,
         Self::Mcp,
+        Self::Feishu,
         Self::About,
     ];
 
@@ -96,6 +100,7 @@ impl SettingsSection {
             Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
+            Self::Feishu => "settings.section_feishu",
             Self::About => "settings.section_about",
         })
     }
@@ -111,6 +116,7 @@ impl SettingsSection {
             Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
+            Self::Feishu => "settings.section_feishu_description",
             Self::About => "settings.section_about_description",
         })
     }
@@ -236,6 +242,7 @@ enum DraftField {
     McpEnabled,
     McpWriteMode,
     McpAgentReview,
+    FeishuCliPath,
 }
 
 impl DraftField {
@@ -264,6 +271,7 @@ impl DraftField {
             Self::McpAgentReview => {
                 draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
             }
+            Self::FeishuCliPath => draft.feishu.cli_path == committed.feishu.cli_path,
         }
     }
 }
@@ -358,6 +366,8 @@ pub struct SettingsPanel {
     section: SettingsSection,
     search: Entity<TextInput>,
     asset_directory: Entity<TextInput>,
+    feishu_cli_path: Entity<TextInput>,
+    feishu_probe: feishu::Probe,
     keybindings: KeybindingsState,
     query: String,
     numbers: [NumberControl; 5],
@@ -396,6 +406,11 @@ impl SettingsPanel {
             TextInput::new(window, cx)
                 .placeholder(i18n::tr("settings.asset_directory_placeholder"), window, cx)
                 .aria_label(i18n::tr("settings.asset_directory"))
+        });
+        let feishu_cli_path = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(i18n::tr("settings.feishu_use_path"), window, cx)
+                .aria_label(i18n::tr("settings.feishu_cli_path"))
         });
         let numbers = NumericField::ALL.map(|field| NumberControl::new(field, window, cx));
         let (preview, preview_error) = match TypographyPreview::new(window, cx) {
@@ -464,6 +479,27 @@ impl SettingsPanel {
                     TextInputEvent::Cancelled => this.cancel(window, cx),
                 },
             ),
+            cx.subscribe_in(
+                &feishu_cli_path,
+                window,
+                |this, field, event, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        let path = field.read(cx).value(cx).to_string();
+                        if this.draft.feishu.cli_path != path {
+                            this.feishu_probe.reset();
+                            this.draft.feishu.cli_path = path;
+                            this.clear_resolved_conflicts();
+                            this.error = None;
+                            this.status = None;
+                            cx.notify();
+                        }
+                    }
+                    TextInputEvent::Submitted { .. } => {
+                        this.save(cx);
+                    }
+                    TextInputEvent::Cancelled => this.cancel(window, cx),
+                },
+            ),
         ];
         for (index, field) in NumericField::ALL.into_iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
@@ -498,6 +534,8 @@ impl SettingsPanel {
             section: SettingsSection::default(),
             search,
             asset_directory,
+            feishu_cli_path,
+            feishu_probe: feishu::Probe::default(),
             keybindings: KeybindingsState::default(),
             query: String::new(),
             numbers,
@@ -515,6 +553,7 @@ impl SettingsPanel {
         };
         let settings = panel.base.clone();
         panel.load(settings, window, cx);
+        panel.sync_feishu_path(window, cx);
         panel
     }
 
@@ -821,6 +860,11 @@ impl SettingsPanel {
             self.section = SettingsSection::Files;
         } else if error.field().is_some_and(|field| field.starts_with("git.")) {
             self.section = SettingsSection::Git;
+        } else if error
+            .field()
+            .is_some_and(|field| field.starts_with("feishu."))
+        {
+            self.section = SettingsSection::Feishu;
         }
     }
 
@@ -974,6 +1018,14 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
+        let refresh_feishu = merge_draft_value(
+            DraftField::FeishuCliPath,
+            &self.base.feishu.cli_path,
+            &committed.feishu.cli_path,
+            &mut self.draft.feishu.cli_path,
+            false,
+            &mut self.conflicts,
+        );
         self.draft.mcp.credentials = committed.mcp.credentials.clone();
         // Schema and the remaining empty sections have no independent UI draft.
         self.draft.version = committed.version;
@@ -991,13 +1043,20 @@ impl SettingsPanel {
                 field.set_value(self.draft.files.asset_directory.clone(), window, cx);
             });
         }
+        if refresh_feishu {
+            self.sync_feishu_path(window, cx);
+        }
         self.refresh_labels(cx);
         cx.notify();
     }
 
     /// Replaces only the local draft, retaining the committed merge base.
     fn replace_draft(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let refresh_feishu = self.draft.feishu.cli_path != settings.feishu.cli_path;
         self.draft = settings;
+        if refresh_feishu {
+            self.sync_feishu_path(window, cx);
+        }
         for field in NumericField::ALL {
             self.control(field)
                 .set_value(field.get(&self.draft.typography), window, cx);
@@ -1027,6 +1086,9 @@ impl SettingsPanel {
         });
         self.asset_directory.update(cx, |field, cx| {
             field.set_aria_label(i18n::tr("settings.asset_directory"), cx);
+        });
+        self.feishu_cli_path.update(cx, |field, cx| {
+            field.set_aria_label(i18n::tr("settings.feishu_cli_path"), cx);
         });
     }
 
@@ -1063,6 +1125,10 @@ impl SettingsPanel {
             SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Mcp => self.mcp_matches(&query),
+            SettingsSection::Feishu => {
+                matches(i18n::tr("settings.feishu_cli_path"))
+                    || matches(i18n::tr("settings.feishu_check"))
+            }
             SettingsSection::Agent => matches(i18n::tr("settings.agent_skill")),
             SettingsSection::Editor => [
                 "settings.default_markdown_view",
@@ -1479,6 +1545,7 @@ impl Render for SettingsPanel {
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor => self.editor_section(cx),
                 SettingsSection::Mcp => self.mcp_section(cx),
+                SettingsSection::Feishu => self.feishu_section(cx),
                 SettingsSection::Agent => div()
                     .flex()
                     .flex_col()

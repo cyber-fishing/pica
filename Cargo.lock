@@ -6162,6 +6162,7 @@ dependencies = [
  "pica-git",
  "pica-github",
  "pica-ipc",
+ "pica-lark",
  "pica-markdown",
  "pica-mcp",
  "pica-media",

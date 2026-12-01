@@ -54,6 +54,7 @@ impl SettingsSection {
             Self::Keybindings => "keybindings.state",
             Self::Agent => "settings.state_agent",
             Self::Mcp => "settings.state_mcp",
+            Self::Feishu => "settings.state_feishu",
             Self::About => return None,
         };
         Some(i18n::tr(key))
@@ -69,7 +70,7 @@ impl SettingsSection {
             Self::Git => "settings.scope_git",
             Self::Mcp => "settings.scope_mcp",
             Self::Keybindings => "keybindings.scope",
-            Self::Editor | Self::Agent | Self::About => return None,
+            Self::Editor | Self::Agent | Self::Feishu | Self::About => return None,
         };
         Some(i18n::tr(key))
     }
@@ -142,6 +143,7 @@ mod tests {
                     | SettingsSection::Git
                     | SettingsSection::Keybindings
                     | SettingsSection::Mcp
+                    | SettingsSection::Feishu
                     | SettingsSection::About
             );
             assert_eq!(section.planned().is_none(), has_content, "{section:?}");

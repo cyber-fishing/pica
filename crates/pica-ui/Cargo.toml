@@ -34,6 +34,7 @@ pica-export.workspace = true
 pica-git.workspace = true
 pica-github.workspace = true
 pica-ipc.workspace = true
+pica-lark.workspace = true
 pica-markdown.workspace = true
 pica-mcp.workspace = true
 pica-workspace.workspace = true
