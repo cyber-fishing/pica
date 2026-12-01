@@ -19,14 +19,14 @@ const SUMMARY_PATH_LIMIT: usize = 20;
 /// Where a proposal stands.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ProposalState {
-    /// Waiting for a human decision.
+pub enum ProposalState {
+    /// Waiting for a decision.
     Pending,
     /// Applied completely.
     Accepted,
     /// Applied, but part of it failed and was queued again as a new proposal.
     PartiallyApplied,
-    /// Discarded by the human.
+    /// Discarded by a decision actor.
     Rejected,
 }
 
@@ -44,9 +44,16 @@ impl ProposalState {
 /// Who made the decision that ended a proposal. Agent authorship remains
 /// part of the proposal and of the applied text transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DecisionActor {
+pub enum DecisionActor {
+    /// A person used the desktop review controls.
     Human,
-    Reviewer { principal: String, client: String },
+    /// A registered Live Reviewer made the decision.
+    Reviewer {
+        /// Stable host-issued identity.
+        principal: String,
+        /// The client display name at the moment of the decision.
+        client: String,
+    },
 }
 
 impl DecisionActor {
@@ -58,6 +65,25 @@ impl DecisionActor {
             }
         }
     }
+}
+
+/// A compact resolved proposal for the local Review Center.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewDecision {
+    /// The proposal that ended.
+    pub id: ProposalId,
+    /// Display name of the client that proposed the edit.
+    pub author: String,
+    /// Decision actor, separate from the author of any edits.
+    pub actor: DecisionActor,
+    /// Applied, partially applied or rejected.
+    pub state: ProposalState,
+    /// First affected path, if any.
+    pub path: Option<String>,
+    /// Present when a Reviewer gave a reason for rejection.
+    pub reason: Option<String>,
+    /// A committed transaction could not be persisted to disk.
+    pub save_failed: bool,
 }
 
 /// What the author may learn about one proposal. It never carries the diff.
@@ -72,6 +98,7 @@ pub(crate) struct ProposalRecord {
     state: ProposalState,
     created_ms: u64,
     resolved_ms: Option<u64>,
+    resolved_sequence: Option<u64>,
     resolved_by: Option<DecisionActor>,
     outcome: Option<Value>,
     last_error: Option<Value>,
@@ -100,6 +127,28 @@ impl ProposalRecord {
             .is_ok()
     }
 
+    fn decision(&self) -> Option<ReviewDecision> {
+        let outcome = self.outcome.as_ref();
+        let reason = outcome
+            .and_then(|outcome| outcome["reason"].as_str())
+            .map(str::to_owned);
+        let save_failed = outcome.is_some_and(|outcome| {
+            outcome["saved"].as_bool() == Some(false)
+                || outcome["save_failures"]
+                    .as_u64()
+                    .is_some_and(|failures| failures > 0)
+        });
+        Some(ReviewDecision {
+            id: self.id,
+            author: self.client.clone(),
+            actor: self.resolved_by.clone()?,
+            state: self.state,
+            path: self.paths.first().cloned(),
+            reason,
+            save_failed,
+        })
+    }
+
     /// The tool result: author, base revision, plan hash, outcome, timestamps.
     pub(crate) fn to_value(&self) -> Value {
         json!({
@@ -113,6 +162,7 @@ impl ProposalRecord {
             "state": self.state.as_str(),
             "created_at_ms": self.created_ms,
             "resolved_at_ms": self.resolved_ms,
+            "decision_sequence": self.resolved_sequence,
             "resolved_by": self.resolved_by.as_ref().map(DecisionActor::to_value),
             "outcome": self.outcome,
             "last_error": self.last_error,
@@ -124,6 +174,7 @@ impl ProposalRecord {
 #[derive(Debug, Default)]
 pub(crate) struct ProposalHistory {
     records: VecDeque<ProposalRecord>,
+    next_decision: u64,
 }
 
 impl ProposalHistory {
@@ -155,6 +206,7 @@ impl ProposalHistory {
             state: ProposalState::Pending,
             created_ms: clock::now().as_millis(),
             resolved_ms: None,
+            resolved_sequence: None,
             resolved_by: None,
             outcome: None,
             last_error: None,
@@ -169,13 +221,30 @@ impl ProposalHistory {
         actor: DecisionActor,
         outcome: Option<Value>,
     ) {
+        let sequence = self.next_decision;
         if let Some(record) = self.pending_mut(id) {
             record.state = state;
+            record.resolved_sequence = Some(sequence);
             record.resolved_ms = Some(clock::now().as_millis());
             record.resolved_by = Some(actor);
             record.outcome = outcome;
             record.last_error = None;
+            self.next_decision = sequence.saturating_add(1);
         }
+    }
+
+    pub(crate) fn recent_decisions(&self, count: usize) -> Vec<ReviewDecision> {
+        let mut resolved: Vec<_> = self
+            .records
+            .iter()
+            .filter(|record| record.resolved_sequence.is_some())
+            .collect();
+        resolved.sort_unstable_by_key(|record| std::cmp::Reverse(record.resolved_sequence));
+        resolved
+            .into_iter()
+            .take(count)
+            .filter_map(ProposalRecord::decision)
+            .collect()
     }
 
     pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {

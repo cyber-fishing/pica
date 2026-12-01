@@ -28,6 +28,8 @@ pub enum SettingsEvent {
     Changed(SettingsChange),
     /// Only global layout changed; typography, theme and other drafts stay as-is.
     LayoutChanged(SettingsChange),
+    /// The committed Live identity registry changed.
+    McpCredentialsChanged(SettingsChange),
     /// One setting was changed from outside the settings page (editor zoom,
     /// theme toggle). Open drafts merge the committed change field by field.
     Adjusted(Adjustment, SettingsChange),
@@ -224,6 +226,39 @@ impl SettingsManager {
                     cx.refresh_windows();
                 }
                 Ok(change)
+            }
+            Err(error) => {
+                self.last_error = Some(error.to_string().into());
+                cx.notify();
+                Err(error)
+            }
+        }
+    }
+
+    /// Persists credential changes immediately, including revocation, while
+    /// keeping typography previews and unsaved window drafts active.
+    ///
+    /// # Errors
+    ///
+    /// Returns the settings validation or persistence failure.
+    pub fn save_mcp_credentials(
+        &mut self,
+        credentials: pica_settings::McpCredentials,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SettingsError> {
+        let mut next = self.store.settings().clone();
+        next.mcp.credentials = credentials;
+        match self.store.save(next) {
+            Ok(change) => {
+                self.last_error = None;
+                if let Some(preview) = &mut self.preview {
+                    preview.settings.mcp.credentials = change.current.mcp.credentials.clone();
+                }
+                if change.previous.mcp.credentials != change.current.mcp.credentials {
+                    cx.emit(SettingsEvent::McpCredentialsChanged(change));
+                    cx.refresh_windows();
+                }
+                Ok(())
             }
             Err(error) => {
                 self.last_error = Some(error.to_string().into());

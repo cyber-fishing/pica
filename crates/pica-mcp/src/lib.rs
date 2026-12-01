@@ -31,6 +31,7 @@ mod views;
 
 pub use activity::{AgentChange, AgentEditRange};
 pub use error::{ErrorCode, McpError, ToolFailure};
+pub use history::{DecisionActor, ProposalState, ReviewDecision};
 pub use identity::LiveAgent;
 pub use live::{LiveDiagnosticsReport, LiveMessage, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};

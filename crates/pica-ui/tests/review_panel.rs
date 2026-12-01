@@ -589,3 +589,79 @@ fn review_controls(
         "Reject resolves the keyboard-selected proposal"
     );
 }
+
+#[gpui::test]
+fn a_reviewer_decision_is_visible_after_the_pending_list_is_empty(cx: &mut TestAppContext) {
+    use pica_mcp::{DecisionActor, LiveAgent, LiveMessage, ProposalState};
+
+    let fx = fixture(cx, "base\n");
+    let base = revision(&fx, cx);
+    propose_at_revision(&fx, cx, base, replacement_edits(1, "proposed"));
+    let (id, hash) = fx.model.read_with(cx, |model, _| {
+        let proposal = model.server().proposals().next().expect("pending");
+        (proposal.id, proposal.plan_hash().to_owned())
+    });
+    cx.update(|cx| {
+        components::init(cx);
+        pica_ui::i18n::install(pica_settings::Language::SimplifiedChinese, cx);
+        Theme::dark().install(cx);
+        cx.set_reduce_motion(true);
+    });
+    let panel_model = fx.model.clone();
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let review = cx.new(|cx| ReviewPanel::new(panel_model, cx));
+        components::window_root(review, window, cx)
+    });
+    visual.simulate_resize(size(px(520.0), px(610.0)));
+    frame(visual);
+
+    let mut call = |method, params| {
+        let req = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+        let message = fx.model.update(visual, |model, cx| {
+            model.defer_live_session(1, LiveAgent::Reviewer("bbb123".into()), &req, cx)
+        });
+        let LiveMessage::Response(Some(response)) = message else {
+            panic!("expected immediate response");
+        };
+        serde_json::from_str::<Value>(&response).expect("JSON")
+    };
+    assert!(
+        call(
+            "initialize",
+            json!({
+                "protocolVersion":"2025-06-18", "clientInfo":{"name":"审核员"}
+            })
+        )["result"]
+            .is_object()
+    );
+    fx.model.update(visual, |model, _| {
+        model.set_mcp_policy(WriteMode::ReviewRequired, true)
+    });
+    // The Live call and the visible Review Center are backed by the same proposal store.
+    let reject = json!({
+        "jsonrpc":"2.0", "id":2, "method":"tools/call",
+        "params":{"name":"proposal_reject", "arguments":{
+            "proposal_id":id.get(), "expected_plan_hash":hash, "reason":"请核对来源🙂"
+        }}
+    })
+    .to_string();
+    let message = fx.model.update(visual, |model, cx| {
+        model.defer_live_session(1, LiveAgent::Reviewer("bbb123".into()), &reject, cx)
+    });
+    let LiveMessage::Response(Some(response)) = message else {
+        panic!("expected reject response");
+    };
+    let response: Value = serde_json::from_str(&response).expect("JSON");
+    assert_eq!(response["result"]["structuredContent"]["state"], "rejected");
+    frame(visual);
+    assert!(visual.update(|window, _| window.find(("agent-review-decision", id.get())).visible()));
+    let decisions = fx
+        .model
+        .read_with(visual, |model, _| model.server().recent_review_decisions(5));
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].state, ProposalState::Rejected);
+    assert!(
+        matches!(&decisions[0].actor, DecisionActor::Reviewer { client, .. } if client == "审核员")
+    );
+    assert_eq!(decisions[0].reason.as_deref(), Some("请核对来源🙂"));
+}

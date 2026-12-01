@@ -28,6 +28,7 @@ const WRITE_MODES: [McpWriteMode; 3] = [
 #[derive(Clone, Copy)]
 enum ConfigKind {
     Live,
+    Registered,
     Headless,
 }
 
@@ -70,7 +71,7 @@ fn stdio_config(
         workspace.to_str()?.to_owned(),
     ];
     match kind {
-        ConfigKind::Live => args.push("--live".to_owned()),
+        ConfigKind::Live | ConfigKind::Registered => args.push("--live".to_owned()),
         ConfigKind::Headless => {
             args.push("--headless".to_owned());
             args.push("--mode".to_owned());
@@ -78,11 +79,14 @@ fn stdio_config(
         }
     }
     // Serializing a Value made only of strings and arrays is infallible.
-    serde_json::to_string_pretty(&json!({
+    let mut config = json!({
         "command": program.to_str()?,
         "args": args,
-    }))
-    .ok()
+    });
+    if matches!(kind, ConfigKind::Registered) {
+        config["env"] = json!({"PICA_MCP_CREDENTIAL": "<credential>"});
+    }
+    serde_json::to_string_pretty(&config).ok()
 }
 
 impl SettingsPanel {
@@ -170,6 +174,7 @@ impl SettingsPanel {
     fn copy_mcp_config(&mut self, kind: ConfigKind, cx: &mut Context<Self>) -> bool {
         let config = match kind {
             ConfigKind::Live => self.live_mcp_config(),
+            ConfigKind::Registered => cfg!(unix).then(|| self.mcp_config(kind)).flatten(),
             ConfigKind::Headless => self.headless_mcp_config(),
         };
         let Some(config) = config else {
@@ -181,6 +186,7 @@ impl SettingsPanel {
         cx.write_to_clipboard(ClipboardItem::new_string(config));
         self.status = Some(i18n::tr(match kind {
             ConfigKind::Live => "settings.mcp_live_copied",
+            ConfigKind::Registered => "settings.mcp_registered_copied",
             ConfigKind::Headless => "settings.mcp_headless_copied",
         }));
         self.error = None;
@@ -205,6 +211,11 @@ impl SettingsPanel {
             "settings.mcp_enabled_description",
             "settings.mcp_write_mode",
             "settings.mcp_write_mode_description",
+            "settings.mcp_agent_review",
+            "settings.mcp_credentials",
+            "settings.mcp_register_author",
+            "settings.mcp_register_reviewer",
+            "settings.mcp_registered_config",
             "settings.mcp_mode_read_only",
             "settings.mcp_mode_review_required",
             "settings.mcp_mode_auto_apply",
@@ -365,6 +376,7 @@ impl SettingsPanel {
                             .child(i18n::tr("settings.mcp_auto_apply_warning"))
                     }),
                 )
+                .children(cfg!(unix).then(|| self.mcp_credentials_section(cx)))
                 .child(status_row(
                     "workspace",
                     i18n::tr("settings.mcp_workspace"),
@@ -422,6 +434,19 @@ impl SettingsPanel {
                     }),
                     &theme,
                 ))
+                .children(cfg!(unix).then(|| {
+                    config_card(
+                        "registered",
+                        i18n::tr("settings.mcp_registered_config"),
+                        i18n::tr("settings.mcp_registered_config_description"),
+                        self.mcp_config(ConfigKind::Registered),
+                        i18n::tr("settings.mcp_copy_registered"),
+                        cx.listener(|this, _, _, cx| {
+                            this.copy_mcp_config(ConfigKind::Registered, cx);
+                        }),
+                        &theme,
+                    )
+                }))
                 .child(config_card(
                     "headless",
                     i18n::tr("settings.mcp_headless_config"),
@@ -532,6 +557,7 @@ mod tests {
         let workspace = Path::new("/tmp/笔记 🙂/\"inbox\"");
         for (kind, flag) in [
             (ConfigKind::Live, "--live"),
+            (ConfigKind::Registered, "--live"),
             (ConfigKind::Headless, "--headless"),
         ] {
             let encoded = stdio_config(program, workspace, kind, McpWriteMode::AutoApply)
@@ -542,8 +568,15 @@ mod tests {
             assert_eq!(args[1], "--workspace");
             assert_eq!(args[2], workspace.to_str().expect("UTF-8"));
             assert!(args.iter().any(|arg| arg == flag));
+            if matches!(kind, ConfigKind::Registered) {
+                assert_eq!(value["env"]["PICA_MCP_CREDENTIAL"], "<credential>");
+            } else {
+                assert!(value.get("env").is_none());
+            }
             match kind {
-                ConfigKind::Live => assert!(!args.iter().any(|arg| arg == "--mode")),
+                ConfigKind::Live | ConfigKind::Registered => {
+                    assert!(!args.iter().any(|arg| arg == "--mode"));
+                }
                 ConfigKind::Headless => {
                     assert!(
                         args.windows(2)

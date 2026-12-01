@@ -588,6 +588,33 @@ problems:
     zh-CN: "修复结果：%{changed} 个文件已更改，%{failed} 个失败"
 
 review:
+  recent_decisions:
+    en: "Recent decisions"
+    zh-CN: "最近的审批结果"
+  decision_accepted:
+    en: "Accepted"
+    zh-CN: "已接受"
+  decision_partial:
+    en: "Partially applied"
+    zh-CN: "已部分应用"
+  decision_rejected:
+    en: "Rejected"
+    zh-CN: "已拒绝"
+  decision_pending:
+    en: "Pending"
+    zh-CN: "待审"
+  decision_save_failed:
+    en: "Applied, could not save"
+    zh-CN: "已应用，保存失败"
+  decision_human:
+    en: "Decided by you"
+    zh-CN: "由本地用户审批"
+  decision_reviewer:
+    en: "Reviewer %{client} · %{id}"
+    zh-CN: "Reviewer %{client} · %{id}"
+  decision_author:
+    en: "Author %{author}"
+    zh-CN: "Author %{author}"
   change_offset:
     en: "Change %{edit} at byte %{offset}"
     zh-CN: "第 %{edit} 处更改，字节 %{offset}"
@@ -1364,8 +1391,8 @@ settings:
     en: "Live write permission"
     zh-CN: "Live 写入权限"
   mcp_write_mode_description:
-    en: "Read only refuses document writes. Review required keeps every write pending until a local human accepts it. Auto apply commits and saves valid writes immediately. Revision checks and the workspace sandbox always remain enforced."
-    zh-CN: "只读会拒绝文档写入；需审阅会把写入保留为提案，直到本地用户接受；自动应用会立即提交并保存合法写入。revision 校验与工作区沙箱始终有效。"
+    en: "Read only refuses document writes. Review required keeps writes pending for review. Auto apply commits and saves valid writes immediately. Revision checks and the workspace sandbox always remain enforced."
+    zh-CN: "只读会拒绝文档写入；需审阅会把写入保留为待审提案；自动应用会立即提交并保存合法写入。revision 校验与工作区沙箱始终有效。"
   mcp_mode_read_only:
     en: "Read only"
     zh-CN: "只读"
@@ -1378,6 +1405,60 @@ settings:
   mcp_auto_apply_warning:
     en: "After Save, agents can modify and save documents without another confirmation. Each accepted write remains one undoable transaction."
     zh-CN: "保存后，Agent 无需再次确认即可修改并保存文档。每笔已接受的修改仍可一步撤销。"
+  mcp_agent_review:
+    en: "Allow registered Reviewers to decide"
+    zh-CN: "允许已登记的 Reviewer 审批"
+  mcp_agent_review_description:
+    en: "A Reviewer can accept or reject another author's proposal. You can still review every proposal directly."
+    zh-CN: "Reviewer 可以接受或拒绝其他 Author 的提案。你仍可直接处理任何提案。"
+  mcp_credentials:
+    en: "Live Agent credentials"
+    zh-CN: "Live Agent 凭证"
+  mcp_credentials_description:
+    en: "Registration copies a credential once. Use the fingerprint to identify it. Replacing or revoking a credential ends its current permissions immediately."
+    zh-CN: "登记时会复制一次凭证。用指纹识别凭证。更换或吊销后，旧凭证的权限立即失效。"
+  mcp_author:
+    en: "Author"
+    zh-CN: "Author（作者）"
+  mcp_reviewer:
+    en: "Reviewer"
+    zh-CN: "Reviewer（审阅者）"
+  mcp_register_author:
+    en: "Register Author and copy"
+    zh-CN: "登记 Author 并复制凭证"
+  mcp_register_reviewer:
+    en: "Register Reviewer and copy"
+    zh-CN: "登记 Reviewer 并复制凭证"
+  mcp_rotate_credential:
+    en: "Rotate and copy"
+    zh-CN: "更换并复制凭证"
+  mcp_make_author:
+    en: "Switch to Author and copy"
+    zh-CN: "改为 Author 并复制凭证"
+  mcp_make_reviewer:
+    en: "Switch to Reviewer and copy"
+    zh-CN: "改为 Reviewer 并复制凭证"
+  mcp_revoke_credential:
+    en: "Revoke credential"
+    zh-CN: "吊销凭证"
+  mcp_credential_copied:
+    en: "Credential copied. Paste it into the client’s PICA_MCP_CREDENTIAL setting."
+    zh-CN: "已复制凭证。请粘贴到客户端的 PICA_MCP_CREDENTIAL 设置。"
+  mcp_credential_revoked:
+    en: "Credential revoked."
+    zh-CN: "凭证已吊销。"
+  mcp_registered_config:
+    en: "Registered Live client"
+    zh-CN: "已登记的 Live 客户端"
+  mcp_registered_config_description:
+    en: "Replace the environment placeholder with the credential issued to this client."
+    zh-CN: "用为此客户端签发的凭证替换环境变量占位符。"
+  mcp_copy_registered:
+    en: "Copy registered client template"
+    zh-CN: "复制已登记客户端模板"
+  mcp_registered_copied:
+    en: "Registered client template copied."
+    zh-CN: "已复制已登记客户端模板。"
   mcp_workspace:
     en: "Current workspace"
     zh-CN: "当前工作区"

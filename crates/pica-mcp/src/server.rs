@@ -343,8 +343,7 @@ impl McpServer {
         }
     }
 
-    /// The proposals awaiting review, oldest first. Human-only: no MCP method
-    /// exposes them.
+    /// The local host's pending proposals, oldest first.
     pub fn proposals(&self) -> impl Iterator<Item = &PendingAgentProposal> + '_ {
         self.proposals.iter()
     }
@@ -358,6 +357,11 @@ impl McpServer {
             manifests.push(ProposalManifest::build(proposal, current));
         }
         manifests
+    }
+
+    /// Lightweight recent review receipts, newest first in decision order.
+    pub fn recent_review_decisions(&self, count: usize) -> Vec<crate::ReviewDecision> {
+        self.proposals.recent_decisions(count)
     }
 
     /// Builds one exact page of a selected proposal. Pages contain at most 64

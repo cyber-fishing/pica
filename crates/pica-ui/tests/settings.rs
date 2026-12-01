@@ -1330,3 +1330,76 @@ fn the_default_markdown_view_is_searchable_and_saved_from_the_editor_page(cx: &m
         pica_settings::MarkdownViewMode::Source
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn live_credentials_commit_immediately_and_review_policy_waits_for_save(cx: &mut TestAppContext) {
+    fn click_credential_control(id: gpui::SharedString, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.render_frame(cx));
+        let target = cx.update(|window, _| window.find(id.clone()));
+        if !target.visible() {
+            let viewport = cx
+                .debug_bounds("settings-content")
+                .expect("settings content");
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(viewport.left() + px(5.0), viewport.center().y),
+                delta: ScrollDelta::Pixels(point(
+                    px(0.0),
+                    viewport.center().y - target.bounds().center().y,
+                )),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+        }
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let settings_path = directory.path().join("settings.toml");
+    let workspace = directory.path().join("工作区 🙂");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let (view, cx) = app(cx, SettingsStore::load(&settings_path));
+    cx.simulate_resize(size(px(900.0), px(980.0)));
+    view.update_in(cx, |view, window, cx| {
+        view.open_folder(&workspace, window, cx).expect("workspace");
+    });
+    let model = view.read_with(cx, |view, _| view.model().cloned().expect("model"));
+    let panel = open(&view, cx);
+    panel.update(cx, |panel, cx| {
+        panel.select_section(pica_ui::settings::SettingsSection::Mcp, cx);
+        panel.set_mcp_agent_review(true, cx);
+    });
+    click_credential_control("settings-mcp-register-reviewer".into(), cx);
+    let credential = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("one-time copy");
+    let stored = SettingsStore::load(&settings_path);
+    let agent = stored
+        .settings()
+        .mcp
+        .credentials
+        .authenticate(&credential)
+        .expect("verifier");
+    assert_eq!(agent.role(), pica_settings::AgentRole::Reviewer);
+    assert!(!stored.settings().mcp.allow_agent_review);
+    assert!(!model.read_with(cx, |model, _| model.server().agent_review_enabled()));
+    let contents = std::fs::read_to_string(&settings_path).expect("saved settings");
+    assert!(!contents.contains(credential.split_once('.').expect("credential shape").1));
+    assert!(panel.update(cx, |panel, cx| panel.save(cx)));
+    assert!(model.read_with(cx, |model, _| model.server().agent_review_enabled()));
+
+    let revoke = gpui::SharedString::from(format!("settings-mcp-revoke-{}", agent.fingerprint()));
+    click_credential_control(revoke, cx);
+    let stored = SettingsStore::load(&settings_path);
+    assert!(
+        stored
+            .settings()
+            .mcp
+            .credentials
+            .authenticate(&credential)
+            .is_none()
+    );
+}
