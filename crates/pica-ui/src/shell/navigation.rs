@@ -56,9 +56,16 @@ impl Place for Location {
     }
 }
 
+/// A writing position tracked through edits while a proposal is open.
+pub(super) struct ReviewOrigin {
+    pub(super) pane: u64,
+    pub(super) place: Location,
+    pub(super) track: Option<(DocumentId, pica_editor::TrackId)>,
+}
+
 /// Everything the workbench remembers to navigate by.
 pub(super) struct Navigation {
-    pub(super) review_origin: Option<(u64, Location)>,
+    pub(super) review_origin: Option<ReviewOrigin>,
     pub(super) history: History<Location>,
     pub(super) closed: ClosedStack<ClosedTab>,
     /// The file the tree last followed, so unrelated retargets (a link click,
@@ -77,8 +84,8 @@ impl Navigation {
                 *path = rebased;
             }
         };
-        if let Some((_, origin)) = &mut self.review_origin {
-            moved(&mut origin.path);
+        if let Some(origin) = &mut self.review_origin {
+            moved(&mut origin.place.path);
         }
         self.history.edit_places(|place| moved(&mut place.path));
         self.closed

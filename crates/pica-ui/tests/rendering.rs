@@ -1295,6 +1295,17 @@ mod rendering {
         })
         .expect("open version comparison");
         cx.run_until_parked();
+        render_frames(cx, window);
+        if screenshot_directory.is_some() {
+            let image = cx
+                .capture_screenshot(window)
+                .expect("capture version comparison");
+            save(
+                screenshot_directory,
+                &format!("version-comparison-{locale}.png"),
+                &image,
+            );
+        }
         cx.update_window(window, |_, window, cx| {
             render_frame(window, cx);
             window.click("compare-use", cx);
@@ -1514,9 +1525,11 @@ mod rendering {
         cx.run_until_parked();
         let document = view.update(cx, |view, _| view.active_document().expect("document"));
         view.update(cx, |view, cx| {
-            view.active_editor().unwrap().update(cx, |e, cx| {
-                e.set_projection(pica_editor::ProjectionPolicy::RawSource, cx)
-            })
+            view.active_editor()
+                .expect("active editable fixture")
+                .update(cx, |e, cx| {
+                    e.set_projection(pica_editor::ProjectionPolicy::RawSource, cx)
+                })
         });
         let status = view.update(cx, |view, _| view.status().cloned().expect("status"));
         let detail = match locale {

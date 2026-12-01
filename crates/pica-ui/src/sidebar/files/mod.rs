@@ -116,6 +116,7 @@ pub struct FilesPanel {
     context_menu: Option<ContextMenu>,
     /// The collapsed folder a drag is resting on, about to open.
     hover_expand: Option<dnd::HoverExpand>,
+    drag_destination: Option<(WorkspacePath, bool)>,
     error: Option<SharedString>,
     /// The website's list and what hides each document (#231).
     site: site::SiteMarks,
@@ -168,6 +169,7 @@ impl FilesPanel {
             selected_kind: None,
             context_menu: None,
             hover_expand: None,
+            drag_destination: None,
             error: None,
             site,
             scroll_handle: gpui::UniformListScrollHandle::new(),

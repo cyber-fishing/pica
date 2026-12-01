@@ -447,6 +447,10 @@ impl WorkbenchView {
     /// documents against the disk whenever the window becomes active, and
     /// takes focus back whenever the focused element leaves the window.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            this.take_review_origin(cx);
+        })
+        .detach();
         quit::register(window, cx);
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -811,6 +815,7 @@ impl WorkbenchView {
                 },
             ),
         ];
+        self.take_review_origin(cx);
         self.open = Some(Open {
             model,
             panes: vec![EditorPane::new()],
@@ -842,7 +847,6 @@ impl WorkbenchView {
         });
         self.error = None;
         self.sync_panel_visibility(cx);
-        self.nav.review_origin = None;
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();
         self.recovery_scroll = ScrollHandle::new();
@@ -891,25 +895,78 @@ impl WorkbenchView {
 
     /// Opens the Agent review center as a full editor-pane page.
     pub fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
+        let already_open = self
             .open
             .as_ref()
-            .is_some_and(|o| o.panes.iter().any(|p| p.all_tabs.contains(PaneTab::Review)))
-            && let (Some(open), Some(place)) = (&self.open, self.current_location(cx))
-        {
-            self.nav.review_origin = Some((open.active().id, place));
+            .is_some_and(|o| o.panes.iter().any(|p| p.all_tabs.contains(PaneTab::Review)));
+        if !already_open {
+            self.take_review_origin(cx);
+            if let (Some(open), Some(place)) = (&self.open, self.current_location(cx)) {
+                let track = self.active_editor().and_then(|editor| {
+                    let doc = editor.read(cx).document_id();
+                    let selections = editor.read(cx).selections(cx);
+                    let id = open.model.update(cx, |model, _| {
+                        model.configure_document(doc, |document| document.track(selections))
+                    })?;
+                    Some((doc, id))
+                });
+                self.nav.review_origin = Some(navigation::ReviewOrigin {
+                    pane: open.active().id,
+                    place,
+                    track,
+                });
+            }
         }
         self.open_workspace_page(PaneTab::Review, window, cx);
     }
 
+    fn take_review_origin(
+        &mut self,
+        cx: &mut gpui::App,
+    ) -> Option<(u64, navigation::Location, bool)> {
+        let mut origin = self.nav.review_origin.take()?;
+        let mut missing = false;
+        if let Some((doc, id)) = origin.track
+            && let Some(model) = self.model()
+        {
+            let resolved = model
+                .update(cx, |model, _| {
+                    model.configure_document(doc, |document| {
+                        let offset = document
+                            .tracked(id)
+                            .map(|selection| selection.primary().head);
+                        document.untrack(id);
+                        offset.map(|offset| (offset, document.text().offset_to_point(offset).row))
+                    })
+                })
+                .flatten();
+            if let Some((offset, line)) = resolved {
+                origin.place.spot = navigation::Spot::Caret { offset, line };
+            } else {
+                missing = true;
+            }
+        }
+        Some((origin.pane, origin.place, missing))
+    }
+
     fn return_from_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((pane, place)) = self.nav.review_origin.take() {
+        if let Some((pane, place, missing)) = self.take_review_origin(cx) {
             if let Some(open) = self.open.as_mut()
                 && let Some(i) = open.pane_index(pane)
             {
                 open.active_pane = i;
             }
             self.close_workspace_page(PaneTab::Review, window, cx);
+            if missing {
+                self.report(
+                    crate::i18n::text(
+                        "workbench.return_nearest",
+                        &[("path".into(), place.path.to_string())],
+                        "%{path}",
+                    ),
+                    cx,
+                );
+            }
             self.show_location(&place, window, cx);
         } else {
             self.close_workspace_page(PaneTab::Review, window, cx);

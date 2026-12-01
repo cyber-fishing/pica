@@ -419,12 +419,7 @@ impl FolderBrowser {
                 )
             })
             .child(if self.rows.is_empty() {
-                div()
-                    .flex_1()
-                    .p_4()
-                    .text_color(theme.text_muted)
-                    .child(tr("folders.empty"))
-                    .into_any_element()
+                self.empty_folder(theme, cx)
             } else {
                 self.rows_view(View::Columns, cx)
             })
@@ -549,32 +544,42 @@ fn paper_card(item: &Item, preview: Option<&Preview>, theme: &Theme) -> gpui::Di
         })
 }
 
+impl FolderBrowser {
+    fn empty_folder(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_3()
+            .p_4()
+            .child(
+                div()
+                    .text_color(theme.text_muted)
+                    .child(tr("folders.empty")),
+            )
+            .child(
+                Button::new("empty-folder-create")
+                    .label(tr("workbench.new_note"))
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(super::CreateNote(this.directory.clone()))
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for FolderBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let (columns, wide) = (self.columns, self.wide);
         let owner = cx.weak_entity();
-        let content = if self.rows.is_empty() && self.listing.is_none() && self.error.is_none() {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_3()
-                .p_4()
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child(tr("folders.empty")),
-                )
-                .child(
-                    Button::new("empty-folder-create")
-                        .label(tr("workbench.new_note"))
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(super::CreateNote(this.directory.clone()))
-                        })),
-                )
-                .into_any_element()
+        let content = if self.place.view != View::Columns
+            && self.rows.is_empty()
+            && self.listing.is_none()
+            && self.error.is_none()
+        {
+            self.empty_folder(&theme, cx)
         } else if let Some(error) = &self.error {
             div()
                 .p_3()

@@ -21,14 +21,28 @@ pub fn open_content_dialog(
     content: AnyView,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    open_sized_content_dialog(window, cx, title, content, None, on_dismiss);
+}
+
+/// Provides additional reading width for side-by-side document snapshots.
+pub(crate) fn open_sized_content_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    content: AnyView,
+    max_width: Option<f32>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) {
     let title: SharedString = title.into();
     let on_dismiss = Rc::new(on_dismiss);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let shell = Theme::current(cx).shell;
         let on_dismiss = Rc::clone(&on_dismiss);
         dialog
             .title(title.clone())
-            .w(px(shell.dialog_width))
+            .w(px(max_width.unwrap_or(shell.dialog_width).min(
+                (f32::from(window.viewport_size().width) - 32.).max(1.),
+            )))
             .close_button(false)
             .child(content.clone())
             .on_ok(|_, _, _| false)

@@ -3220,6 +3220,24 @@ folders:
     zh-CN: "收起 %{name}"
 
 workbench:
+  return_nearest:
+    en: "The original selection expired. Reopening %{path} at the nearest position."
+    zh-CN: "原选区已失效，正在重新打开 %{path} 并定位到最近的位置。"
+  document_details:
+    en: "Document details · Copy path"
+    zh-CN: "文档信息 · 复制路径"
+  drop_into:
+    en: "Move into %{path}"
+    zh-CN: "移入 %{path}"
+  invalid_drop:
+    en: "Cannot move into %{path}"
+    zh-CN: "无法移入 %{path}"
+  no_recent_to_clear:
+    en: "There are no recent locations to clear."
+    zh-CN: "还没有可清除的最近位置。"
+  action_unavailable:
+    en: "Unavailable for the current selection."
+    zh-CN: "当前选择无法执行此操作。"
   search_text:
     en: "Search document contents"
     zh-CN: "用这个词搜正文"

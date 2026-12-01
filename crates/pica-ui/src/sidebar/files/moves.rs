@@ -133,6 +133,7 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         self.hover_expand = None;
+        self.drag_destination = None;
         let Ok(relative) = plan_move(from, target) else {
             return;
         };
@@ -173,6 +174,7 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         self.hover_expand = None;
+        self.drag_destination = None;
         let plan = self.model.read(cx).session().plan_import(sources, target);
         let plan = match plan {
             Ok(plan) => plan,

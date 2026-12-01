@@ -5,6 +5,7 @@ use crate::{
     i18n,
     model::WorkspaceModel,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, WeakEntity, Window,
     div, px,
@@ -151,7 +152,14 @@ impl WorkbenchView {
             })
             .detach();
         });
-        components::open_content_dialog(window, cx, title, view.into(), |_, _| {});
+        components::open_sized_content_dialog(
+            window,
+            cx,
+            title,
+            view.into(),
+            Some(880.),
+            |_, _| {},
+        );
     }
 }
 
@@ -265,7 +273,7 @@ impl Comparison {
     }
 }
 impl Render for Comparison {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.loading {
             return div()
                 .p_3()
@@ -273,6 +281,7 @@ impl Render for Comparison {
                 .into_any_element();
         }
         let theme = crate::Theme::current(cx);
+        let stacked = window.viewport_size().width < px(600.);
         let pane = |id: &'static str, label: &'static str, when: Option<u64>, body: &str| {
             div()
                 .flex_1()
@@ -294,7 +303,7 @@ impl Render for Comparison {
                 .child(
                     div()
                         .id(id)
-                        .h(px(176.))
+                        .h(px(if stacked { 85. } else { 176. }))
                         .overflow_y_scroll()
                         .p_2()
                         .bg(theme.editor_background)
@@ -325,6 +334,7 @@ impl Render for Comparison {
             .child(
                 div()
                     .flex()
+                    .when(stacked, |row| row.flex_col())
                     .gap_2()
                     .child(pane(
                         "mine",

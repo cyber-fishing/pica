@@ -390,6 +390,20 @@ impl WorkbenchView {
         )
         .confirm_label(crate::i18n::tr("shell.load_disk"))
         .danger()
+        .on_cancel({
+            let back = this.clone();
+            let original = model.clone();
+            move |w, cx| {
+                let (back, original) = (back.clone(), original.clone());
+                w.defer(cx, move |w, cx| {
+                    let _ = back.update(cx, |owner, cx| {
+                        if owner.model() == Some(&original) {
+                            owner.compare_conflict(doc, w, cx);
+                        }
+                    });
+                });
+            }
+        })
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
                 if this.model() != Some(&model) {
@@ -401,7 +415,10 @@ impl WorkbenchView {
                     .document(doc)
                     .is_none_or(|d| d.revision() != revision)
                 {
-                    this.compare_conflict(doc, window, cx);
+                    let back = cx.weak_entity();
+                    window.defer(cx, move |w, cx| {
+                        let _ = back.update(cx, |owner, cx| owner.compare_conflict(doc, w, cx));
+                    });
                     return;
                 }
                 if let Err(error) = this.load_disk_version_if_matches(doc, expected, window, cx) {

@@ -630,6 +630,8 @@ impl WorkbenchView {
         let Some(draft) = self.recovery_drafts.get(index).cloned() else {
             return;
         };
+        let previous = draft.clone();
+        let back = cx.weak_entity();
         let workspace = draft.workspace.clone();
         let path: WorkspacePath = draft.path.clone();
         let this = cx.weak_entity();
@@ -645,12 +647,30 @@ impl WorkbenchView {
         )
         .confirm_label(crate::i18n::tr("shell.discard"))
         .danger()
+        .on_cancel(move |w, cx| {
+            let back = back.clone();
+            let previous = previous.clone();
+            w.defer(cx, move |w, cx| {
+                let _ = back.update(cx, |owner, cx| {
+                    if let Some(i) = owner.recovery_drafts.iter().position(|d| {
+                        d.workspace == previous.workspace
+                            && d.path == previous.path
+                            && d.updated_at_ms == previous.updated_at_ms
+                            && d.revision == previous.revision
+                    }) {
+                        owner.compare_recovery(i, w, cx);
+                    }
+                });
+            });
+        })
         .open(window, cx, move |_, cx| {
             this.update(cx, |this, cx| {
-                let index = this
-                    .recovery_drafts
-                    .iter()
-                    .position(|draft| draft.workspace == workspace && draft.path == path);
+                let index = this.recovery_drafts.iter().position(|d| {
+                    d.workspace == workspace
+                        && d.path == path
+                        && d.updated_at_ms == draft.updated_at_ms
+                        && d.revision == draft.revision
+                });
                 let Some(index) = index else {
                     return;
                 };

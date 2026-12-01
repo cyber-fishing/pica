@@ -345,7 +345,15 @@ impl MenuBar {
                     .gap_2()
                     .rounded(px(sh.radius_sm))
                     .when(selected, |r| r.bg(sh.row_active))
-                    .when(!available, |r| r.text_color(t.text_muted))
+                    .when(!available, |r| {
+                        r.text_color(t.text_muted).aria_description(crate::i18n::tr(
+                            if text == crate::i18n::tr("menu.clear_recents").as_ref() {
+                                "workbench.no_recent_to_clear"
+                            } else {
+                                "workbench.action_unavailable"
+                            },
+                        ))
+                    })
                     .on_mouse_move(cx.listener(move |this, _, w, cx| this.hover(sub, i, w, cx)))
                     .on_click(cx.listener(move |this, _, w, cx| this.activate(sub, i, w, cx)))
                     .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
@@ -459,5 +467,38 @@ impl Render for MenuBar {
             }
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pointer_corridor_handles_a_flyout_on_either_side_and_excludes_away_motion() {
+        let start = point(px(150.), px(80.));
+        for end in [250., 50.] {
+            let mid = (150. + end) / 2.;
+            assert!(inside_corridor(
+                start,
+                point(px(mid), px(96.)),
+                end,
+                50.,
+                140.
+            ));
+            assert!(!inside_corridor(
+                start,
+                point(px(mid), px(130.)),
+                end,
+                50.,
+                140.
+            ));
+            assert!(!inside_corridor(
+                start,
+                point(px(300. - mid), px(80.)),
+                end,
+                50.,
+                140.
+            ));
+        }
     }
 }

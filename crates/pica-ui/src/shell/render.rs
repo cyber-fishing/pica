@@ -42,6 +42,11 @@ impl Render for WorkbenchView {
         super::navigation::handle_navigation(
             div()
                 .key_context("PicaWorkbench")
+                .capture_key_down(|ev, window, cx| {
+                    if ev.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                        cx.stop_propagation();
+                    }
+                })
                 .track_focus(&self.focus_handle),
             cx,
         )

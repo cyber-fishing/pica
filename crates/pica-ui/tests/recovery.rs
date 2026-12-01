@@ -745,6 +745,8 @@ fn load_disk_cancel_preserves_buffer_undo_panes_and_the_stored_draft(cx: &mut Te
         Some(true)
     );
     cx.update(|window, cx| window.click(CANCEL_BUTTON, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.click("compare-close", cx));
     assert!(!dialog_open(cx));
 
     assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
@@ -962,7 +964,7 @@ fn recovery_discard_requires_confirmation_and_cancel_keeps_the_entry(cx: &mut Te
     );
     assert_eq!(fx.store.scan().expect("scan").drafts.len(), 1);
 
-    cx.update(|window, cx| window.click(("compare-recovery", 0usize), cx));
+    // Cancelling the destructive decision returns to this draft’s comparison.
     cx.run_until_parked();
     cx.update(|window, cx| window.click("compare-discard", cx));
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
@@ -1082,4 +1084,25 @@ fn every_bounded_recovery_draft_is_keyboard_reachable(cx: &mut TestAppContext) {
                 .is_some_and(|document| document.is_dirty())
         })
     }));
+}
+
+#[gpui::test]
+fn another_buffer_edit_after_preview_requires_a_new_comparison(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, b"original");
+    external_conflict(&fx, cx, "on disk");
+    cx.update(|w, cx| w.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    cx.update(|w, cx| w.click("compare-use", cx));
+    let editor = fx.view.read_with(cx, |v, _| {
+        v.editor(fx.document).expect("edited file").clone()
+    });
+    editor.update(cx, |v, cx| v.insert_text("后来", cx));
+    cx.update(|w, cx| w.click(CONFIRM_BUTTON, cx));
+    cx.run_until_parked();
+    assert!(document_text(&fx.view, cx, fx.document).contains("后来"));
+    cx.update(|w, cx| w.click("compare-close", cx));
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("disk"),
+        "on disk"
+    );
 }

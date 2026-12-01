@@ -37,6 +37,22 @@ impl Render for FilesPanel {
             "files.show_gitignored"
         });
         let files = cx.entity();
+        let drop_label = self
+            .drag_destination
+            .as_ref()
+            .filter(|_| cx.has_active_drag())
+            .map(|(target, valid)| {
+                i18n::text(
+                    if *valid {
+                        "workbench.drop_into"
+                    } else {
+                        "workbench.invalid_drop"
+                    },
+                    &[("path".into(), target.to_string())],
+                    "%{path}",
+                )
+                .to_string()
+            });
         let toolbar = div()
             .flex_none()
             .h(px(shell.tab_height))
@@ -57,15 +73,15 @@ impl Render for FilesPanel {
                     .cursor_pointer()
                     .tooltip(crate::components::tooltip(i18n::tr("folders.browse")))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
-                    .child(
+                    .child(drop_label.unwrap_or_else(|| {
                         self.model
                             .read(cx)
                             .session()
                             .root()
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| i18n::tr("activity.files").to_string()),
-                    ),
+                            .unwrap_or_else(|| i18n::tr("activity.files").to_string())
+                    })),
             )
             .child(
                 icon_button("files-new-note", Icon::FilePlus, i18n::tr("files.new_file")).on_click(
@@ -321,7 +337,7 @@ fn file_row(
         move |_, _, _, cx| cx.new(|_| DragPreview::new(icon, name.clone())),
     )
     .child(item);
-    if directory && !row.expanded {
+    if directory {
         wrapper = watching_hover(wrapper, &files, &row.entry.path);
     }
     wrapper.with_context_menu({

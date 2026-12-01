@@ -16,7 +16,7 @@ use super::notices::NoticeCollection;
 pub use super::notices::{NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 use super::position::{LineColumn, line_column};
 use super::widgets::dirty_dot;
-use crate::components::{Button, Icon, icon_button, test_target, tooltip};
+use crate::components::{Button, Icon, icon_button, test_target};
 use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::{PdfStatus, PdfView, ZoomLabel};
@@ -501,11 +501,10 @@ impl StatusBar {
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let diagnostics = self.diagnostic_counts(cx);
-        let position = self.position(cx);
         let (path, name, dirty, source, page, resource_kind) =
             if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
@@ -572,16 +571,29 @@ impl Render for StatusBar {
                 .inline_icon()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ToggleSidebar))),
             )
-            .child(test_target(
-                div()
-                    .id("status-path")
-                    .min_w_0()
-                    .max_w(px(240.0))
-                    .truncate()
-                    .aria_label(path.clone())
-                    .tooltip(tooltip(path.clone()))
-                    .child(name),
-            ))
+            .children((!path.is_empty()).then(|| {
+                let copy = path.clone();
+                let details = crate::i18n::tr("workbench.document_details");
+                let button = Button::new("status-path")
+                    .icon(Icon::Info)
+                    .ghost()
+                    .small()
+                    .tooltip(path.clone())
+                    .accessibility_label(format!("{details} · {path}"));
+                let button = if source && window.viewport_size().width > px(800.) {
+                    button.label(name)
+                } else {
+                    button
+                };
+                button.dropdown_menu(move |_, _| {
+                    let copy = copy.clone();
+                    crate::components::Menu::new().item_with_icon(
+                        Icon::Copy,
+                        copy.clone(),
+                        move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())),
+                    )
+                })
+            }))
             .children(dirty.then(|| dirty_dot(&theme)));
         let latest_notice = self
             .notices
@@ -637,11 +649,21 @@ impl Render for StatusBar {
                     &format!("{count} problems"),
                 )
             };
-            for (id, icon, n) in [
+            let mut entries = vec![
                 ("status-errors", Icon::Error, counts.errors),
                 ("status-warnings", Icon::Warning, counts.warnings),
                 ("status-infos", Icon::Info, counts.infos),
-            ] {
+            ];
+            if window.viewport_size().width <= px(800.) {
+                let total = counts.errors + counts.warnings + counts.infos;
+                entries = entries
+                    .into_iter()
+                    .find(|(_, _, n)| *n > 0)
+                    .map(|(id, icon, _)| (id, icon, total))
+                    .into_iter()
+                    .collect();
+            }
+            for (id, icon, n) in entries {
                 if n > 0 {
                     let label = problem_label(n);
                     bar = bar.child(
@@ -677,7 +699,7 @@ impl Render for StatusBar {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowReview))),
             );
         }
-        if source && let Some(position) = position {
+        if source && let Some(position) = self.position(cx) {
             let position = crate::i18n::text(
                 "status.position",
                 &[

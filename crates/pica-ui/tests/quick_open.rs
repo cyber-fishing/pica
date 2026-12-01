@@ -303,3 +303,25 @@ fn opening_another_folder_closes_the_palette(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(palette(&fx, cx).is_none());
 }
+
+#[gpui::test]
+fn zero_file_hits_can_search_for_the_same_text(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.simulate_keystrokes(&format!("{PRIMARY}-p"));
+    cx.run_until_parked();
+    cx.simulate_input("绝无同名的段落");
+    cx.run_until_parked();
+    assert!(listed(&fx, cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(palette(&fx, cx).is_none());
+    let value = fx.view.read_with(cx, |v, cx| {
+        v.search()
+            .expect("search")
+            .read(cx)
+            .field()
+            .read(cx)
+            .value(cx)
+    });
+    assert_eq!(value.as_ref(), "绝无同名的段落");
+}

@@ -15,6 +15,10 @@ use pica_workspace::{
     WorkspaceFixReport, WorkspacePath, WorkspaceSession,
 };
 
+// Large documents can have tens of thousands of blocks. Walk them off the
+// input frame; short documents keep their immediate diagnostic feedback.
+const BACKGROUND_LINT_BYTES: usize = 128 * 1024;
+
 /// What a [`WorkspaceModel`] announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelEvent {
@@ -266,6 +270,10 @@ impl WorkspaceModel {
             cached.clone()
         } else {
             let document = self.server.workspace().document(id)?;
+            if document.text().len() >= BACKGROUND_LINT_BYTES {
+                self.ensure_analysis(id, cx);
+                return Some(DiagnosticSet::default());
+            }
             let local = self.server.workspace().diagnostics(document);
             self.local_diagnostics.insert(id, (revision, local.clone()));
             local
@@ -306,10 +314,25 @@ impl WorkspaceModel {
         let Some(snapshot) = self.server.workspace().analysis_snapshot(id) else {
             return;
         };
+        let local_job = self
+            .document(id)
+            .filter(|doc| doc.text().len() >= BACKGROUND_LINT_BYTES)
+            .map(|doc| {
+                (
+                    doc.text().clone(),
+                    doc.syntax().clone(),
+                    self.server.workspace().lint_config().clone(),
+                )
+            });
         let task = cx.spawn(async move |this, cx| {
-            let report = cx
+            let (report, local) = cx
                 .background_executor()
-                .spawn(async move { snapshot.check() })
+                .spawn(async move {
+                    let local = local_job.map(|(text, syntax, lint)| {
+                        pica_markdown::diagnostics_with_lints(&syntax, &text, &lint)
+                    });
+                    (snapshot.check(), local)
+                })
                 .await;
             this.update(cx, |model, cx| {
                 let Some((pending, _)) = model.analysis_pending.get(&id) else {
@@ -327,7 +350,13 @@ impl WorkspaceModel {
                     .document(id)
                     .is_some_and(|doc| doc.revision() == report.revision)
                 {
-                    let changed = !report.diagnostics.is_empty()
+                    let local_changed = local.is_some_and(|set| {
+                        let nonempty = !set.is_empty();
+                        let previous = model.local_diagnostics.insert(id, (revision, set));
+                        nonempty || previous.is_some_and(|(_, set)| !set.is_empty())
+                    });
+                    let changed = local_changed
+                        || !report.diagnostics.is_empty()
                         || model
                             .analysis
                             .get(&id)
@@ -706,6 +735,38 @@ mod tests {
     use pica_workspace::WorkspaceConfig;
 
     use super::*;
+
+    #[gpui::test]
+    fn large_documents_deliver_local_and_resource_diagnostics_for_the_current_revision(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().expect("fixture");
+        let mut sample = String::from("[local](missing.png)\n\n");
+        sample.push_str(&"paragraph\n\n".repeat(BACKGROUND_LINT_BYTES / 10 + 1));
+        std::fs::write(dir.path().join("long.md"), sample).expect("long document");
+        let mut workspace =
+            WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = workspace.resolve("long.md").expect("path");
+        let doc = workspace.open_document(&path).expect("document");
+        let model = cx.new(|_| WorkspaceModel::new(workspace));
+        model.update(cx, |model, cx| {
+            assert!(
+                model
+                    .diagnostics(doc, cx)
+                    .expect("pending result")
+                    .is_empty()
+            );
+            assert!(model.analysis_pending.contains_key(&doc));
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            assert!(!model.diagnostics(doc, cx).expect("diagnostics").is_empty());
+            assert_eq!(
+                model.local_diagnostics.get(&doc).map(|(rev, _)| *rev),
+                model.document(doc).map(DocumentSession::revision)
+            );
+        });
+    }
 
     #[gpui::test]
     fn closing_documents_releases_cached_and_pending_diagnostics(cx: &mut TestAppContext) {
