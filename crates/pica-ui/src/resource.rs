@@ -25,13 +25,19 @@ use crate::i18n;
 use crate::media::{
     AccessibleControl, AccessibleNode, Controls, MediaImage, MediaKey, PlayerDrag, PlayerPaint,
     PlayerStore, PlayerView, Slider, ViewState, accessibility_command, accessibility_slider,
-    backend_of, load_image, paint_player, register_resource_actions, write_player_accessibility,
+    backend_of, load_preview_image, paint_player, register_resource_actions,
+    write_player_accessibility,
 };
 use crate::render_queue::Slot;
 use crate::theme::Theme;
 
 const BUSY_POLL: Duration = Duration::from_millis(33);
 const AUDIO_HEIGHT: f32 = 56.0;
+const PREVIEW_GROWTH_STEP: u32 = 256;
+const MAX_PREVIEW: (u32, u32) = (
+    pica_media::MAX_RASTER_DIMENSION,
+    pica_media::MAX_RASTER_DIMENSION,
+);
 
 /// Actions affecting the pane tab and routed by the workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +80,7 @@ pub struct ResourceView {
     key: MediaKey,
     body: Body,
     adjacent_images: [Option<WorkspacePath>; 2],
+    preview_limit: (u32, u32),
     visible: bool,
     timer_running: bool,
     generation: u64,
@@ -110,6 +117,7 @@ impl ResourceView {
                 opened: false,
             },
             adjacent_images: [None, None],
+            preview_limit: MAX_PREVIEW,
             visible,
             timer_running: false,
             generation: 0,
@@ -170,6 +178,7 @@ impl ResourceView {
             backend,
             body,
             adjacent_images: [None, None],
+            preview_limit: MAX_PREVIEW,
             visible: false,
             timer_running: false,
             generation: 0,
@@ -359,6 +368,22 @@ impl ResourceView {
         cx.notify();
     }
 
+    pub(crate) fn set_preview_viewport(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let physical = |logical: Pixels| {
+            ((f32::from(logical) * window.scale_factor()).ceil() as u32)
+                .clamp(1, pica_media::MAX_RASTER_DIMENSION)
+                .next_multiple_of(PREVIEW_GROWTH_STEP)
+        };
+        let bound = (physical(viewport.width), physical(viewport.height));
+        let grew = bound.0 > self.preview_limit.0 || bound.1 > self.preview_limit.1;
+        self.preview_limit = bound;
+        if grew && self.visible && matches!(self.body, Body::Image(Some(_))) {
+            self.release_image(cx);
+            self.load_preview(cx);
+        }
+    }
+
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         if !self.visible || !matches!(self.body, Body::Image(None)) {
             return;
@@ -369,22 +394,38 @@ impl ResourceView {
         let key = self.key.clone();
         let path = self.path.clone();
         let prober = MediaProber::new(self.root.clone(), self.config);
+        let limit = self.preview_limit;
         cx.spawn(async move |this, cx| {
-            let (image, adjacent_images) = cx
+            let image = cx
                 .background_executor()
-                .spawn(async move { (load_image(&key), prober.adjacent_images(&path)) })
+                .spawn(async move { load_preview_image(&key, limit) })
                 .await;
-            this.update(cx, |this, cx| {
-                if this.generation == generation && this.visible {
-                    this.adjacent_images = adjacent_images;
+            let keep = this
+                .update(cx, |this, cx| {
+                    if this.generation != generation || !this.visible {
+                        return false;
+                    }
                     this.body = Body::Image(Some(match image {
                         Ok(image) => Slot::Ready(Arc::new(image)),
                         Err(error) => Slot::Failed(error.to_string().into()),
                     }));
                     cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !keep {
+                return;
+            }
+            let adjacent_images = cx
+                .background_executor()
+                .spawn(async move { prober.adjacent_images(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation && this.visible {
+                    this.adjacent_images = adjacent_images;
+                    cx.notify();
                 }
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -783,7 +824,10 @@ impl Focusable for ResourceView {
 impl EventEmitter<ResourceEvent> for ResourceView {}
 
 impl Render for ResourceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.body, Body::Image(_)) {
+            self.set_preview_viewport(window, cx);
+        }
         let theme = Theme::current(cx);
         let shell = theme.shell;
         if let Body::Image(image) = &self.body {

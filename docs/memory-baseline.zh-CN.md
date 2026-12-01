@@ -223,3 +223,19 @@ cargo build --locked --release -p pica-editor --example memory_baseline
 xvfb-run -a python3 scripts/desktop_memory_baseline.py \
   target/release/pica-desktop target/release/examples/memory_baseline
 ```
+
+## 8. 独立图片预览的冷启动对照（#243）
+
+独立预览原先把原图像素上传给 GPUI。新版本在后台把位图缩到窗口物理像素的宽高界限，维持宽高比，并随窗口扩大重新准备预览。笔记内嵌图片仍使用原加载路径。预览先发布像素，随后读取同目录的切换候选。
+
+沿用 §7 的 Linux x86_64、release、1280 × 900 Xvfb 与 Vulkan lavapipe 条件，只打开单张 4096 × 4096 PNG，每个版本各冷启动两次。下表为进程 RSS，单位 MiB。
+
+| 采样 | 原尺寸预览 | 按窗口尺寸预览 |
+| --- | ---: | ---: |
+| 工作区已打开，未打开标签 | 175.3–175.4 | 175.8–175.9 |
+| 打开图片并等待 3 秒 | 369.1–369.2 | 189.6–189.8 |
+| 关闭图片并等待 2 秒 | 178.0–178.1 | 190.5–190.6 |
+
+显示期间减少约 179 MiB RSS，匿名 PSS 从 252.8–252.9 MiB 降至 72.7–72.8 MiB。关闭后本轮新版仍多驻留约 12 MiB，保留为后续分析项。当前路径仍在受限解码器中先解出原尺寸像素再缩放，Mac physical footprint 和分配栈尚待采样。
+
+对照时在 §7 命令末尾传入 `picture.png`，单独打开图片，避免此前打开的大文档影响采样。

@@ -17,8 +17,10 @@ import tempfile
 import time
 import zlib
 
-if len(sys.argv) != 3:
-    raise SystemExit("usage: desktop_memory_baseline.py PICA_DESKTOP MEMORY_BASELINE_EXAMPLE")
+cases = ["tiny.md", "dense_cjk_emoji.md", "rich_10_mib.md", "picture.png"]
+if len(sys.argv) < 3 or any(name not in cases for name in sys.argv[3:]):
+    raise SystemExit("usage: desktop_memory_baseline.py PICA_DESKTOP MEMORY_BASELINE_EXAMPLE [CASE ...]")
+selected = sys.argv[3:] or cases
 
 binary = Path(sys.argv[1]).resolve(strict=True)
 fixture = Path(sys.argv[2]).resolve(strict=True)
@@ -104,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="pica-desktop-memory-") as temp:
         launch(workspace)
         time.sleep(2)
         measure("workspace")
-        for name in ["tiny.md", "dense_cjk_emoji.md", "rich_10_mib.md", "picture.png"]:
+        for name in selected:
             launch(workspace/name)
             wait_for(lambda tree: name in tree, name)
             time.sleep(3)

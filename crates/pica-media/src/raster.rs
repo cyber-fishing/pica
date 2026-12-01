@@ -53,6 +53,19 @@ impl RasterImage {
     pub fn into_rgba8(self) -> RgbaImage {
         self.image.into_rgba8()
     }
+
+    /// Pixels sized to fit a display bound while retaining aspect ratio.
+    /// Source pixels already within the bound are moved without resampling.
+    #[must_use]
+    pub fn into_thumbnail(self, max_width: u32, max_height: u32) -> RgbaImage {
+        let (max_width, max_height) = (max_width.max(1), max_height.max(1));
+        let (width, height) = self.dimensions();
+        if width <= max_width && height <= max_height {
+            self.into_rgba8()
+        } else {
+            self.image.thumbnail(max_width, max_height).into_rgba8()
+        }
+    }
 }
 
 /// Why an image could not be decoded as a supported raster format.
