@@ -1938,9 +1938,12 @@ resource:
   image:
     en: "Image"
     zh-CN: "图片"
-  image_unsupported:
-    en: "Standalone image viewing is not supported yet"
-    zh-CN: "暂不支持独立图片查看"
+  image_loading:
+    en: "Loading image…"
+    zh-CN: "正在加载图片…"
+  image_failed:
+    en: "This image could not be decoded"
+    zh-CN: "无法解码这张图片"
   binary_utf8:
     en: "This file is not valid UTF-8 and cannot be opened as source text"
     zh-CN: "此文件不是有效的 UTF-8，无法作为源码文本打开"
