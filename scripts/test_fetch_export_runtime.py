@@ -56,6 +56,18 @@ mode = "data"
 ''')
 
 
+class RepositorySources(unittest.TestCase):
+    def test_repository_source_hashes_match_manifest(self):
+        root = SCRIPT.parent.parent
+        manifest = fetch.parse_manifest((root / "export-runtime/manifest.toml").read_text(encoding="utf-8"))
+        pins = [(item["source"], item["sha256"])
+                for item in manifest.values() if "source" in item]
+        self.assertTrue(pins)
+        for source, expected in pins:
+            with self.subTest(source=source):
+                self.assertEqual(sha((root / source).read_bytes()), expected)
+
+
 class FetchExportRuntime(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

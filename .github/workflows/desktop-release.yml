@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/desktop-release.yml"
+      - ".gitattributes"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -75,6 +76,8 @@ jobs:
           cargo test --locked -p pica-release
           python -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
+      - name: Verify pinned export runtime sources
+        run: python -I -m unittest discover -s scripts -p 'test_fetch_export_runtime.py' -k test_repository_source_hashes_match_manifest
       - name: Parse packaging scripts
         run: |
           $files = @("scripts/package-windows.ps1", "scripts/windows/Install-Pica.ps1", "scripts/windows/Uninstall-Pica.ps1")

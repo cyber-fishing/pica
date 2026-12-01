@@ -1,2 +1,3 @@
-# The export runtime manifest hashes these packages' license bytes.
-export-runtime/licenses/* -text
+# The export runtime manifest hashes these repository files byte for byte.
+export-runtime/licenses/** -text
+export-runtime/templates/** -text
