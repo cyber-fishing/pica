@@ -11,7 +11,7 @@ use pica_export::{
     visibility_digest,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
-use site_support::{Fake, article_urls, job, run, runtime, urls, workspace};
+use site_support::{article_urls, job, run, urls, workspace};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
 
@@ -171,9 +171,7 @@ fn plan_and_preview_name_the_hidden_pages() {
         3,
         "hidden pages are not planned"
     );
-    let preview = job
-        .preview(&Fake::default(), &runtime(), &CancelToken::new())
-        .unwrap();
+    let preview = job.preview(&CancelToken::new()).unwrap();
     assert_eq!((preview.pages, preview.hidden.len()), (3, 5));
 }
 
@@ -335,9 +333,7 @@ fn entries_that_match_nothing_are_listed_in_the_plan_preview_and_report() {
     let job = hidden_job(&notes, &out.path().join("site"));
     let expected = ["typo 🙂.md", "私人/gone.md"].map(str::to_owned).to_vec();
     assert_eq!(job.plan().unwrap().unmatched, expected);
-    let preview = job
-        .preview(&Fake::default(), &runtime(), &CancelToken::new())
-        .unwrap();
+    let preview = job.preview(&CancelToken::new()).unwrap();
     assert_eq!(preview.unmatched, expected);
     assert_eq!(run(&job).unwrap().unmatched, expected);
 }
@@ -389,9 +385,7 @@ fn unclear_front_matter_hides_the_page_and_is_reported() {
         .collect();
     assert_eq!(unclear, ["不清.md", "坏.md"]);
     assert_eq!(report.hidden, 3);
-    let preview = job
-        .preview(&Fake::default(), &runtime(), &CancelToken::new())
-        .unwrap();
+    let preview = job.preview(&CancelToken::new()).unwrap();
     assert_eq!(
         preview
             .issues

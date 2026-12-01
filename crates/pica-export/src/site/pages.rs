@@ -23,7 +23,8 @@ use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
 use crate::portable::{
-    PortableInput, PreparedPortable, place_stylesheet_text, place_theme, prepare_portable,
+    ASSETS_DIRECTORY, PortableInput, PortableStore, PreparedPortable, place_stylesheet_text,
+    place_theme, prepare_portable,
 };
 use crate::runtime::ReadyRuntime;
 
@@ -43,14 +44,15 @@ pub(super) struct Build<'a> {
     /// What the site leaves out: listed paths and hidden pages.
     pub hidden: &'a Arc<SiteVisibility>,
     pub base: Option<&'a BaseUrl>,
+    pub budget: &'a Budget,
+    pub writer: Option<Writer<'a>>,
+}
+
+pub(super) struct Writer<'a> {
     pub environment: &'a dyn ExportEnvironment,
     pub runtime: &'a ReadyRuntime,
     pub cancel: &'a CancelToken,
-    pub budget: &'a Budget,
-    pub stage: &'a Path,
-    /// Do every step except running Pandoc: links, resources and the output
-    /// folder are judged, no HTML is written.
-    pub dry_run: bool,
+    pub directory: &'a Path,
 }
 
 /// A page after its links and resources were rewritten, before it is framed.
@@ -70,27 +72,14 @@ impl Build<'_> {
         &self,
         progress: &mut dyn FnMut(SiteProgress),
     ) -> Result<Vec<SiteIssue>, ExportError> {
-        let by_path = self.job.by_path();
-        let pages: Vec<&SitePage> = self
-            .map
-            .entries()
-            .iter()
-            .filter_map(|entry| by_path.get(entry.source.as_str()).copied())
-            .collect();
-        let facts: Vec<Facts> = pages.iter().map(|page| facts_of(page)).collect();
-        let anchors: Vec<HashSet<String>> = facts.iter().map(|fact| fact.anchors.clone()).collect();
-        let total = pages.len();
-        let mut issues = Vec::new();
-        let mut prepared = Vec::with_capacity(total);
-        let mut infos = Vec::with_capacity(total);
-        for (index, page) in pages.iter().enumerate() {
-            self.budget.check()?;
-            let (page, info, found) = self.prepare_page(index, page, &anchors, &facts[index])?;
+        let mut prepared = Vec::new();
+        let mut infos = Vec::new();
+        let (issues, _) = self.prepare_pages(|page, info| {
             prepared.push(page);
             infos.push(info);
-            issues.extend(found);
-        }
+        })?;
         let tree = SiteTree::new(infos);
+        let total = prepared.len();
         for (index, page) in prepared.into_iter().enumerate() {
             self.budget.check()?;
             progress(SiteProgress { done: index, total });
@@ -101,12 +90,56 @@ impl Build<'_> {
         Ok(issues)
     }
 
+    pub(super) fn preview(&self) -> Result<(Vec<SiteIssue>, Vec<String>), ExportError> {
+        let (issues, mut assets) = self.prepare_pages(|_, _| {})?;
+        assets.insert(PortableStore::asset_name(
+            "pica-site.css",
+            SITE_CSS.as_bytes(),
+        ));
+        assets.insert(PortableStore::asset_name(
+            "pica-theme.css",
+            self.job.theme.css().as_bytes(),
+        ));
+        let mut paths: Vec<_> = assets
+            .into_iter()
+            .map(|name| format!("{ASSETS_DIRECTORY}/{name}"))
+            .collect();
+        paths.sort_unstable();
+        Ok((issues, paths))
+    }
+
+    fn prepare_pages(
+        &self,
+        mut visit: impl FnMut(Prepared, PageInfo),
+    ) -> Result<(Vec<SiteIssue>, HashSet<String>), ExportError> {
+        let by_path = self.job.by_path();
+        let pages: Vec<&SitePage> = self
+            .map
+            .entries()
+            .iter()
+            .filter_map(|entry| by_path.get(entry.source.as_str()).copied())
+            .collect();
+        let facts: Vec<Facts> = pages.iter().map(|page| facts_of(page)).collect();
+        let anchors: Vec<HashSet<String>> = facts.iter().map(|fact| fact.anchors.clone()).collect();
+        let mut issues = Vec::new();
+        let mut assets = HashSet::new();
+        for (index, page) in pages.iter().enumerate() {
+            self.budget.check()?;
+            let (page, info, found) =
+                self.prepare_page(index, page, &anchors, &facts[index], &mut assets)?;
+            visit(page, info);
+            issues.extend(found);
+        }
+        Ok((issues, assets))
+    }
+
     fn prepare_page(
         &self,
         index: usize,
         page: &SitePage,
         anchors: &[HashSet<String>],
         facts: &Facts,
+        assets: &mut HashSet<String>,
     ) -> Result<(Prepared, PageInfo, Vec<SiteIssue>), ExportError> {
         let entry = &self.map.entries()[index];
         let prefix = root_prefix(&entry.output);
@@ -127,7 +160,7 @@ impl Build<'_> {
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
             },
             self.budget,
-            self.stage,
+            self.writer.as_ref().map(|writer| writer.directory),
         )?;
         let mut rewriter = LinkRewriter {
             pages: self.map,
@@ -166,7 +199,11 @@ impl Build<'_> {
             .or_else(|| facts.heading.clone())
             .unwrap_or_else(|| file_stem(&entry.source));
         let had_title = document.remove_title();
-        stylesheets.push(self.site_css(&prefix)?);
+        if self.writer.is_some() {
+            stylesheets.push(self.site_css(&prefix)?);
+        } else {
+            assets.extend(images.asset_names().map(str::to_owned));
+        }
         let paper = preview::paper_of(document.as_value(), &title, &entry.output);
         let info = PageInfo {
             output: entry.output.clone(),
@@ -223,7 +260,12 @@ impl Build<'_> {
         }
         let base_path = self.base.map_or("/", BaseUrl::path);
         let stylesheets = vec![
-            place_theme(self.stage, self.budget, self.job.theme, base_path)?,
+            place_theme(
+                self.writer()?.directory,
+                self.budget,
+                self.job.theme,
+                base_path,
+            )?,
             self.site_css(base_path)?,
         ];
         let mut missing = generated::not_found_document(site_title, base_path);
@@ -279,7 +321,12 @@ impl Build<'_> {
         ];
         let mut document = generated::document(layout::shell(tree, &here, main));
         let stylesheets = vec![
-            place_theme(self.stage, self.budget, self.job.theme, &prefix)?,
+            place_theme(
+                self.writer()?.directory,
+                self.budget,
+                self.job.theme,
+                &prefix,
+            )?,
             self.site_css(&prefix)?,
         ];
         self.convert(&mut document, &output, &stylesheets, name)
@@ -288,11 +335,23 @@ impl Build<'_> {
     /// The site stylesheet in `assets/`, as linked from a page `prefix` below
     /// the root.
     fn site_css(&self, prefix: &str) -> Result<PathBuf, ExportError> {
-        place_stylesheet_text(self.stage, self.budget, "pica-site.css", SITE_CSS, prefix)
+        place_stylesheet_text(
+            self.writer()?.directory,
+            self.budget,
+            "pica-site.css",
+            SITE_CSS,
+            prefix,
+        )
+    }
+
+    fn writer(&self) -> Result<&Writer<'_>, ExportError> {
+        self.writer
+            .as_ref()
+            .ok_or_else(|| ExportError::invalid_argument("a site preview cannot write files"))
     }
 
     fn write(&self, relative: &str, content: &str) -> Result<(), ExportError> {
-        let path = self.stage.join(relative);
+        let path = self.writer()?.directory.join(relative);
         std::fs::write(&path, content)
             .map_err(|error| ExportError::io(format!("writing {relative}"), error))
     }
@@ -307,28 +366,26 @@ impl Build<'_> {
         title: &str,
     ) -> Result<(), ExportError> {
         document.set_pagetitle(title);
-        if self.dry_run {
-            return Ok(());
-        }
-        let path = self.stage.join(output);
+        let writer = self.writer()?;
+        let path = writer.directory.join(output);
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)
                 .map_err(|error| ExportError::io("creating a site folder", error))?;
         }
-        self.environment.run(
-            self.runtime,
+        writer.environment.run(
+            writer.runtime,
             &ExportRequest {
                 document: &*document,
                 format: ExportFormat::Html,
                 output: &path,
                 standalone: true,
-                resource_paths: &[self.stage.to_path_buf()],
+                resource_paths: &[writer.directory.to_path_buf()],
                 stylesheets,
                 embed_resources: false,
                 staging_root: None,
                 metadata: &[],
                 timeout: self.budget.remaining()?,
-                cancel: Some(self.cancel),
+                cancel: Some(writer.cancel),
             },
         )
     }

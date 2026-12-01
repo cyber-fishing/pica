@@ -507,19 +507,20 @@ fn a_title_that_looks_like_yaml_stays_a_string() {
 fn a_preview_reports_counts_and_problems_without_writing_or_running_pandoc() {
     let notes = workspace(&[
         ("a.md", "[x](missing.md) ![i](图 片.png)\n".as_bytes()),
-        ("子/b.md", b"# B\n"),
+        (
+            "子/b.md",
+            "![i](../图 片.png)\n\n```mermaid\nflowchart TD\n A --> B\n```\n".as_bytes(),
+        ),
         ("图 片.png", PNG),
     ]);
     let out = tempfile::tempdir().unwrap();
     let site = out.path().join("site");
     let job = job(notes.path(), &site);
-    let fake = Fake::default();
-    let preview = job.preview(&fake, &runtime(), &CancelToken::new()).unwrap();
+    let preview = job.preview(&CancelToken::new()).unwrap();
     assert_eq!(preview.pages, 2, "{preview:?}");
     assert_eq!(preview.issues.len(), 1);
     assert_eq!(preview.issues[0].kind, SiteIssueKind::BrokenLink);
     assert!(!preview.replaces_previous);
-    assert!(fake.calls.lock().unwrap().is_empty(), "Pandoc never ran");
     assert!(!site.exists());
     assert_eq!(snapshot(out.path()), [], "no staging is left behind");
 
@@ -529,7 +530,14 @@ fn a_preview_reports_counts_and_problems_without_writing_or_running_pandoc() {
         (preview.pages, preview.assets)
     );
     assert_eq!(report.issues, preview.issues);
-    let again = job.preview(&fake, &runtime(), &CancelToken::new()).unwrap();
+    let paths: Vec<_> = report
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("assets/"))
+        .map(|file| file.path.clone())
+        .collect();
+    assert_eq!(preview.asset_paths, paths);
+    let again = job.preview(&CancelToken::new()).unwrap();
     assert!(again.replaces_previous);
 }
 
@@ -537,16 +545,15 @@ fn a_preview_reports_counts_and_problems_without_writing_or_running_pandoc() {
 fn a_preview_refuses_what_a_run_would_refuse_and_can_be_cancelled() {
     let notes = workspace(&[("a.md", b"# A\n")]);
     let foreign = workspace(&[("precious.txt", b"mine")]);
-    let fake = Fake::default();
     let error = job(notes.path(), foreign.path())
-        .preview(&fake, &runtime(), &CancelToken::new())
+        .preview(&CancelToken::new())
         .unwrap_err();
     assert!(matches!(error, ExportError::OutputExists { .. }), "{error}");
     let out = tempfile::tempdir().unwrap();
     let cancel = CancelToken::new();
     cancel.cancel();
     let error = job(notes.path(), &out.path().join("site"))
-        .preview(&fake, &runtime(), &cancel)
+        .preview(&cancel)
         .unwrap_err();
     assert!(matches!(error, ExportError::Cancelled), "{error}");
 }

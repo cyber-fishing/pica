@@ -214,6 +214,8 @@ pub struct SitePreview {
     pub unmatched: Vec<String>,
     /// Files its `assets/` folder would hold.
     pub assets: usize,
+    /// The sorted, site-relative paths of distinct output resources.
+    pub asset_paths: Vec<String>,
     /// Broken links and left-out resources, in page order.
     pub issues: Vec<SiteIssue>,
     /// The output folder holds an earlier site export that would be replaced.
@@ -320,49 +322,34 @@ impl SiteJob {
     }
 
     /// Everything [`run`](Self::run) decides short of writing the site: the
-    /// output folder is judged, links are resolved and resources are staged in
-    /// a temporary folder that is removed again. Pandoc is not run.
+    /// output folder is checked, links are resolved and resources are counted
+    /// by content. The preview does not write files or launch Pandoc.
     ///
     /// # Errors
     ///
     /// The same refusals as [`run`](Self::run), [`ExportError::Cancelled`] and
     /// [`ExportError::Timeout`]; nothing is written at `output`.
-    pub fn preview(
-        &self,
-        environment: &dyn ExportEnvironment,
-        runtime: &ReadyRuntime,
-        cancel: &CancelToken,
-    ) -> Result<SitePreview, ExportError> {
+    pub fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
         let model = self.model()?;
         let existing = output::check(&self.root, &self.output)?;
-        let stage = tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
-            .tempdir()
-            .map_err(|error| ExportError::io("creating the staging directory", error))?;
         let build = pages::Build {
             job: self,
             map: &model.map,
             hidden: &model.effective,
             base: model.base.as_ref(),
-            environment,
-            runtime,
-            cancel,
             budget: &budget,
-            stage: stage.path(),
-            dry_run: true,
+            writer: None,
         };
+        let (found, asset_paths) = build.preview()?;
         let mut issues = Self::unclear_issues(&model.unclear);
-        issues.extend(build.write_site(&mut |_| {})?);
-        let assets = list_files(stage.path())?
-            .iter()
-            .filter(|file| file.path.starts_with("assets/"))
-            .count();
+        issues.extend(found);
         Ok(SitePreview {
             pages: model.map.entries().len(),
             hidden: model.hidden,
             unmatched: model.unmatched,
-            assets,
+            assets: asset_paths.len(),
+            asset_paths,
             issues,
             replaces_previous: existing == output::Existing::Marked,
         })
@@ -405,12 +392,13 @@ impl SiteJob {
             map: &model.map,
             hidden: &model.effective,
             base: model.base.as_ref(),
-            environment,
-            runtime,
-            cancel,
             budget: &budget,
-            stage: stage.path(),
-            dry_run: false,
+            writer: Some(pages::Writer {
+                environment,
+                runtime,
+                cancel,
+                directory: stage.path(),
+            }),
         };
         let mut issues = Self::unclear_issues(&model.unclear);
         issues.extend(build.write_site(progress)?);

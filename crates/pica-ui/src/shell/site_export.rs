@@ -89,7 +89,7 @@ impl SiteRequest {
     }
 
     fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
-        self.with_job(|job, environment, runtime| job.preview(environment, runtime, cancel))
+        self.with_job(|job, _, _| job.preview(cancel))
     }
 
     pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
@@ -467,6 +467,7 @@ mod tests {
             hidden: vec!["私人/秘密 🙂.md".to_owned(); 2],
             unmatched: vec!["拼错 🙂.md".to_owned()],
             assets: 3,
+            asset_paths: Vec::new(),
             issues: (0..7).map(issue).collect(),
             replaces_previous: true,
         };

@@ -59,7 +59,8 @@ pub(crate) struct Materializer {
     /// Targets must resolve inside this directory, canonical.
     root: PathBuf,
     /// The directory holding generated (Mermaid) files.
-    generated: PathBuf,
+    generated: Option<PathBuf>,
+    planned_generated: HashMap<String, Option<String>>,
     store: Store,
     embedding: Embedding,
     /// Local targets that could not be exported, as written.
@@ -97,7 +98,8 @@ impl Materializer {
         Ok(Self {
             root: base.clone(),
             base,
-            generated: asset_root.to_path_buf(),
+            generated: Some(asset_root.to_path_buf()),
+            planned_generated: HashMap::new(),
             store: Store::Temporary {
                 asset_root: asset_root.to_path_buf(),
                 next: 0,
@@ -117,7 +119,7 @@ impl Materializer {
     pub(crate) fn portable(
         document_dir: &Path,
         root: &Path,
-        generated: &Path,
+        generated: Option<&Path>,
         store: PortableStore,
         elements: bool,
         budget: Budget,
@@ -132,7 +134,8 @@ impl Materializer {
         Ok(Self {
             base,
             root,
-            generated: generated.to_path_buf(),
+            generated: generated.map(Path::to_path_buf),
+            planned_generated: HashMap::new(),
             store: Store::Portable(store),
             embedding: if elements {
                 Embedding::Elements
@@ -170,6 +173,43 @@ impl Materializer {
             Store::Portable(store) => store.written(),
             Store::Temporary { copied, .. } => copied.len(),
         }
+    }
+
+    /// The distinct names already read or planned in the portable store.
+    pub(crate) fn asset_names(&self) -> impl Iterator<Item = &str> {
+        match &self.store {
+            Store::Portable(store) => Some(store.names()),
+            Store::Temporary { .. } => None,
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    pub(crate) fn plan_generated(&mut self, filename: &str, name: Option<String>) {
+        self.planned_generated
+            .insert(format!("{GENERATED_PREFIX}{filename}"), name);
+    }
+
+    fn generated_url(&mut self, url: &str) -> Result<Option<Option<String>>, ExportError> {
+        if let Some(planned) = self.planned_generated.get(url)
+            && let Store::Portable(store) = &mut self.store
+        {
+            return Ok(Some(planned.clone().map(|name| store.record_name(name))));
+        }
+        let Some(generated) = self.generated.as_ref().map(|root| root.join(url)) else {
+            return Ok(None);
+        };
+        if !generated.is_file() {
+            return Ok(None);
+        }
+        if !self.is_portable() {
+            return Ok(Some(Some(url.to_owned())));
+        }
+        Ok(Some(self.place(
+            generated,
+            Some(MediaKind::Image),
+            "mermaid",
+        )?))
     }
 
     /// The canonical file a destination names, when it is a regular file
@@ -371,19 +411,13 @@ fn lower_image(
     let unchanged = || json!({"t": "Image", "c": content});
     let alt = content[1].clone();
     let span = || json!({"t": "Span", "c": [["", [], []], alt]});
-    if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-")) {
-        let generated = images.generated.join(&url);
-        if generated.is_file() {
-            if !images.is_portable() {
-                return Ok(unchanged());
-            }
-            return Ok(
-                match images.place(generated, Some(MediaKind::Image), "mermaid")? {
-                    Some(placed) => relinked(content, placed),
-                    None => span(),
-                },
-            );
-        }
+    if url.starts_with(&format!("{GENERATED_PREFIX}mermaid-"))
+        && let Some(generated) = images.generated_url(&url)?
+    {
+        return Ok(match generated {
+            Some(placed) => relinked(content, placed),
+            None => span(),
+        });
     }
     let real = images.resolve(&url);
     let kind = real.as_deref().and_then(media::probe_file);

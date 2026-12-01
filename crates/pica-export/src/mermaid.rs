@@ -42,6 +42,21 @@ pub(crate) fn render_mermaids(
     theme: &MermaidTheme,
     budget: &Budget,
 ) -> Result<(), ExportError> {
+    render_mermaid_assets(tree, source, policy, theme, budget, |name, bytes| {
+        let path = asset_root.join(".pica-generated").join(name);
+        std::fs::write(&path, bytes)
+            .map_err(|error| ExportError::io("writing a Mermaid diagram", error))
+    })
+}
+
+pub(crate) fn render_mermaid_assets(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    policy: MermaidPolicy,
+    theme: &MermaidTheme,
+    budget: &Budget,
+    mut visit: impl FnMut(String, &[u8]) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
     for (index, body) in mermaid_bodies(tree, source).into_iter().enumerate() {
         budget.check()?;
         let bytes = render_within(body, policy, theme.clone(), budget)?
@@ -51,11 +66,7 @@ pub(crate) fn render_mermaids(
         } else {
             "png"
         };
-        let path = asset_root
-            .join(".pica-generated")
-            .join(format!("mermaid-{index}.{extension}"));
-        std::fs::write(&path, bytes)
-            .map_err(|error| ExportError::io("writing a Mermaid diagram", error))?;
+        visit(format!("mermaid-{index}.{extension}"), &bytes)?;
     }
     Ok(())
 }
