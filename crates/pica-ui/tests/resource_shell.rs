@@ -884,3 +884,31 @@ fn an_edit_during_source_reclassification_preserves_the_dirty_document(cx: &mut 
     assert!(view.read_with(cx, |view, _| view.active_resource().is_none()));
     assert_eq!(backend.live_players(), 0);
 }
+
+#[gpui::test]
+fn an_explicit_gitignored_media_open_reappears_paused_after_session_restore(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().expect("dir");
+    let sessions = tempfile::tempdir().expect("sessions");
+    let media = "声音 🙂.wav";
+    std::fs::write(dir.path().join(".gitignore"), "*.wav\n").expect("ignore");
+    std::fs::write(dir.path().join(media), wav()).expect("media");
+    let backend = FakeBackend::new();
+    let installed = backend.clone();
+    cx.update(|cx| pica_ui::media::install_backend(Rc::new(installed), cx));
+    let (view, visual) = workbench(cx, dir.path(), Some(sessions.path()));
+    view.read_with(visual, |view, cx| {
+        assert!(view.files().expect("file tree").read(cx).rows().is_empty());
+    });
+    open(&view, visual, media);
+    assert_eq!(backend.live_players(), 1);
+    view.update(visual, |view, cx| view.save_session(cx));
+    let (restored, visual) = workbench(cx, dir.path(), Some(sessions.path()));
+    assert_eq!(
+        active_resource(&restored, visual)
+            .read_with(visual, |resource, _| resource.path().to_string()),
+        media
+    );
+    assert!(!backend.is_playing(1));
+}

@@ -27,7 +27,7 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 - 同一文件被多个窗口、分屏窗格、侧边栏点击或 MCP 请求访问时，永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
 
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
-- **懒加载文件树**：默认遵循 `.gitignore`（hidden 与 Git ignored 是独立规则），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹。Files 工具栏提供按工作区持久化的“显示被 Git 忽略的文件”眼睛开关；它只传入交互式目录列举策略，不修改 `.gitignore` / `.git/info/exclude`，不改变全局 `WorkspaceConfig` 或 `is_listed` 访问闸门，也不扩大 Quick Open、搜索、索引、MCP、普通链接、导出与媒体资源范围。开启后仍只读取根及已展开目录，`.git` 永远不可见，关闭显示不关闭已打开文档。删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；
+- **懒加载文件树**：默认遵循 `.gitignore`（hidden 与 Git ignored 是独立规则），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹。Files 工具栏提供按工作区持久化的“显示被 Git 忽略的文件”眼睛开关；它只传入交互式目录列举策略，不修改 `.gitignore` / `.git/info/exclude`，不改变全局 `WorkspaceConfig` 或 `is_listed` 访问闸门，也不扩大 Quick Open、搜索、索引、MCP、导出与笔记内自动资源探测的范围。用户显式点击本地文件链接和打开独立资源时，Git 忽略仅影响发现。开启后仍只读取根及已展开目录，`.git` 永远不可见，关闭显示不关闭已打开文档。删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；
 - **快速跳转（`Cmd+P`）**：对工作区内文件名与标题做实时模糊匹配；
 - **全局跨文件搜索（`Cmd+Shift+F`）**：`WorkspaceSession::snapshot()` 只克隆 root/config 和打开文档的不可变 `Rope` / `SyntaxTree` / revision；`WorkspaceSnapshot` 在后台逐文件扫描（普通文本 / 大小写 / 整词 / 正则），返回精确 `(path, BufferOffset, line, preview)`。已打开文档优先使用内存，未打开文档在后台读取磁盘；同一 canonical path / inode 只扫描一次。UI 以单调 generation 丢弃旧 query 的完成结果，并在打开文档 revision 变化后自动重跑，避免发布旧 `BufferOffset`；
 - **知识库轻量索引（`WorkspaceIndex`）**：由同一后台快照逐文件构建，打开文档复用增量 CST，未打开文档通过 `pica-markdown` 全量解析，不打开 UI 文档：

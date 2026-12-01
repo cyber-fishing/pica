@@ -195,8 +195,8 @@ impl WorkspaceSession {
 
     /// Lists the immediate children for the interactive Files tree. When
     /// `show_gitignored` is true, ignored non-hidden entries may be displayed
-    /// without changing [`WorkspaceSession::is_listed`], the document gate used
-    /// by search, links, resources and MCP. `.git` and the configured hidden
+    /// without changing [`WorkspaceSession::is_listed`], the discovery gate
+    /// used by search, export and MCP. `.git` and the configured hidden
     /// rules still apply, and only this directory is read.
     ///
     /// # Errors
@@ -277,6 +277,18 @@ impl WorkspaceSession {
     /// Returns [`WorkspaceError::Io`] when the file system cannot be inspected.
     pub fn is_listed(&self, path: &WorkspacePath) -> Result<bool, WorkspaceError> {
         tree::is_listed(&self.root, &self.config, path)
+    }
+
+    /// Checks an explicit desktop open of an existing file. Git ignores only
+    /// affect discovery. Hidden entries, internal directories and targets
+    /// outside the workspace remain subject to the workspace's checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sandbox or filesystem error if the path cannot be checked.
+    pub fn is_explicit_open_target(&self, path: &WorkspacePath) -> Result<bool, WorkspaceError> {
+        let real = self.checked_real(path)?;
+        tree::is_explicit_open_target(&self.root, &self.config, path, &real)
     }
 
     /// Re-validates `path` against the file system right now and returns the

@@ -373,7 +373,7 @@ impl WorkbenchView {
             let work_path = request.path.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { classifier.classify(&work_path) })
+                .spawn(async move { classifier.classify_explicit(&work_path) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.finish_resource_open(request, outcome, window, cx);
