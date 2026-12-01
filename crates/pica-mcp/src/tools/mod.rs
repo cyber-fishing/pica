@@ -33,6 +33,7 @@ mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
 mod proposal_get;
+mod proposal_review;
 mod workspace_apply_safe_fixes;
 mod workspace_diagnostics;
 mod workspace_list;
@@ -56,6 +57,7 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) mode: WriteMode,
     pub(crate) client: &'a str,
     pub(crate) owner: ProposalOwner,
+    pub(crate) reviewer: bool,
     pub(crate) proposals: &'a mut ProposalStore,
     /// Range-only records of transactions this call actually committed.
     pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
@@ -79,6 +81,10 @@ pub(crate) trait Tool {
     fn kind(&self) -> ToolKind;
     /// Whether only a desktop host may advertise and execute this tool.
     fn live_only(&self) -> bool {
+        false
+    }
+    /// Whether the tool is restricted to an authenticated Live Reviewer.
+    fn reviewer_only(&self) -> bool {
         false
     }
     /// Runs the tool. `args` is the raw `arguments` object.
@@ -110,6 +116,8 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(editor::EditorGetContext),
         Box::new(editor::EditorReveal),
         Box::new(proposal_get::ProposalGet),
+        Box::new(proposal_review::ProposalList),
+        Box::new(proposal_review::ProposalRead),
     ]
 }
 
@@ -264,7 +272,8 @@ mod tests {
                 "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
             "editor_get_context" => json!({}),
             "editor_reveal" => json!({"path": "a.md"}),
-            "proposal_get" => json!({ "proposal_id": 0 }),
+            "proposal_get" | "proposal_read" => json!({ "proposal_id": 0 }),
+            "proposal_list" => json!({}),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),
         }
     }
@@ -309,6 +318,7 @@ mod tests {
             mode,
             client: "test",
             owner: ProposalOwner::default(),
+            reviewer: tool.reviewer_only(),
             proposals: &mut parts.proposals,
             agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,
@@ -373,7 +383,7 @@ mod tests {
                 &mut parts,
             );
             // No proposal exists here, so a lookup legitimately finds nothing.
-            let expected_miss = tool.name() == "proposal_get"
+            let expected_miss = matches!(tool.name(), "proposal_get" | "proposal_read")
                 && matches!(&outcome, Err(ToolError::Failed(f)) if f.code == ErrorCode::NotFound);
             assert!(
                 outcome.is_ok() || expected_miss,

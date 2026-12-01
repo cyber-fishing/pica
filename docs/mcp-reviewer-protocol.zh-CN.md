@@ -63,7 +63,7 @@ Author                 Pica 前台／WorkspaceSession        Reviewer / Human
 
 同一连接顺序执行，跨连接由桌面前台调度形成实际全序。两个审批者处理同一提案只产生一次终态。检查失败保留 pending 和 `last_error`，另一个基于同 revision 的提案随内容变化变 stale。结合 CoW 快照阅读原始 diff 时，当前文本变化不改变分页内容。共享 `DocumentSession`、`Rope`、CST 及 Undo，编辑窗格的光标、选区和视图独立。
 
-首版使用 `proposal_get` 轮询反馈，客户端即使不支持扩展通知也可用。已验证的 Author 重连后可查询同一 principal 的待审与有界历史，兼容 Author 只在原连接查询。待审提案断连后保留，桌面重启后失效，历史记录只存在当前运行内存，遵循现有 1024 条上限。Headless 保持每进程一份提案存储和现有工具，Reviewer 协议只面向 Live。
+首版使用 `proposal_get` 轮询反馈，客户端即使不支持扩展通知也可用。 Live 初始化通过 `capabilities.experimental.picaReview` 返回协议版本、当前角色和 `feedback: "poll"`。Reviewer 的列表包含历史状态，完整 Diff 保留至提案结束。读取端把 `proposal_read.base_revisions` 原样用于后续 Accept，数值是宿主签发的 MCP revision。文件层面的身份和磁盘字节由 plan hash 固定。已验证的 Author 重连后可查询同一 principal 的待审与有界历史，兼容 Author 只在原连接查询。待审提案断连后保留，桌面重启后失效，历史记录只存在当前运行内存，遵循现有 1024 条上限。Headless 保持每进程一份提案存储和现有工具，Reviewer 协议只面向 Live。
 
 ## 分步实现与验收
 

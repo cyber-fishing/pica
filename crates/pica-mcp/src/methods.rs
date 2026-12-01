@@ -57,24 +57,42 @@ impl McpServer {
         } else {
             LATEST_VERSION
         };
+        let mut capabilities = json!({ "tools": {}, "resources": {} });
+        if self.live && self.live_agent != LiveAgent::Revoked {
+            capabilities["experimental"] = json!({
+                "picaReview": {
+                    "version": 1,
+                    "feedback": "poll",
+                    "role": if self.live_agent.is_reviewer() { "reviewer" } else { "author" },
+                },
+            });
+        }
         Ok(json!({
             "protocolVersion": version,
-            "capabilities": { "tools": {}, "resources": {} },
+            "capabilities": capabilities,
             "serverInfo": { "name": "pica", "version": env!("CARGO_PKG_VERSION") },
         }))
     }
 
-    fn tool_allowed(&self, tool: &dyn Tool) -> bool {
-        self.live_agent != LiveAgent::Revoked
-            && (!self.live_agent.is_reviewer()
-                || (tool.kind() == ToolKind::Read && tool.name() != "editor_reveal"))
+    fn tool_denial(&self, tool: &dyn Tool) -> Option<ErrorCode> {
+        if self.live_agent == LiveAgent::Revoked
+            || (tool.reviewer_only() && !self.live_agent.is_reviewer())
+        {
+            return Some(ErrorCode::ReviewerRequired);
+        }
+        if self.live_agent.is_reviewer()
+            && (tool.kind() != ToolKind::Read || tool.name() == "editor_reveal")
+        {
+            return Some(ErrorCode::WriteForbidden);
+        }
+        None
     }
 
     pub(crate) fn tools_list(&self) -> Value {
         let tools: Vec<Value> = self
             .tools
             .iter()
-            .filter(|tool| (self.live || !tool.live_only()) && self.tool_allowed(&***tool))
+            .filter(|tool| (self.live || !tool.live_only()) && self.tool_denial(&***tool).is_none())
             .map(|tool| tools::describe(&**tool))
             .collect();
         json!({ "tools": tools })
@@ -158,11 +176,13 @@ impl McpServer {
             .ok_or_else(|| {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
-        if !self.tool_allowed(&**tool) {
-            let failure = ToolFailure::new(
-                ErrorCode::WriteForbidden,
-                "the Reviewer role can read documents but cannot change the workspace or editor",
-            );
+        if let Some(code) = self.tool_denial(&**tool) {
+            let message = if code == ErrorCode::ReviewerRequired {
+                "this tool requires a registered Live Reviewer"
+            } else {
+                "the Reviewer role can read documents but cannot change the workspace or editor"
+            };
+            let failure = ToolFailure::new(code, message);
             return tools::call_result(Err(failure.into()))
                 .map_err(|message| RpcError::new(INVALID_PARAMS, message));
         }
@@ -180,6 +200,7 @@ impl McpServer {
                 session: self.live_session,
                 principal: self.live_agent.principal().map(str::to_owned),
             },
+            reviewer: self.live_agent.is_reviewer(),
             proposals: &mut self.proposals,
             agent_changes: &mut agent_changes,
             max_payload_bytes: self.config.max_payload_bytes,
