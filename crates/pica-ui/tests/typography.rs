@@ -257,7 +257,7 @@ fn typography_combinations_relayout_blocks_tables_math_images_and_source(cx: &mu
         let theme = cx.update(|_, cx| Theme::current(cx));
         let line = theme.base_font_size * theme.line_height_ratio;
         let heading = caret(&fx, cx, 1);
-        assert!((heading.2 - theme.heading_size(1) * theme.line_height_ratio).abs() < 0.01);
+        assert!((heading.2 - theme.heading_size(1) * theme.heading_line_height_ratio).abs() < 0.01);
 
         let list = block_height(&fx, cx, list_at);
         // The blank line separating the list from the table belongs to the list

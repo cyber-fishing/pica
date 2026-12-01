@@ -230,6 +230,7 @@ fn request(
         index: 0,
         origin: BufferOffset::ZERO,
         at_document_end: true,
+        gap: crate::canvas::block_gap(build.theme, build.mode, &fixture.syntax, 0),
         reveal,
     };
     layout_cached(

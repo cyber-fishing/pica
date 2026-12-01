@@ -84,6 +84,15 @@ fn with_context<R>(
     fixture: &Fixture,
     body: impl FnOnce(&BuildContext<'_>, &Fixture) -> R,
 ) -> R {
+    with_context_at_width(cx, fixture, WIDTH, body)
+}
+
+fn with_context_at_width<R>(
+    cx: &mut TestAppContext,
+    fixture: &Fixture,
+    width: f32,
+    body: impl FnOnce(&BuildContext<'_>, &Fixture) -> R,
+) -> R {
     cx.update(|cx| Theme::light().install(cx));
     let (_, visual) = cx.add_window_view(|_, _| Blank);
     visual.update(|window, cx| {
@@ -94,7 +103,7 @@ fn with_context<R>(
         let build = BuildContext {
             theme: &theme,
             text_system: window.text_system(),
-            width: WIDTH,
+            width,
             mode: Mode::Live,
             math: MathContext {
                 store: &math,
@@ -127,7 +136,15 @@ fn eager(build: &BuildContext<'_>, fixture: &Fixture) -> BlockLayout {
 
 fn eager_block(build: &BuildContext<'_>, fixture: &Fixture, index: usize) -> BlockLayout {
     let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, index).unwrap();
-    layout_block(build, &fixture.rope, block.range.start, &block, true, None)
+    layout_block(
+        build,
+        &fixture.rope,
+        block.range.start,
+        &block,
+        index + 1 == fixture.syntax.top_level_count(),
+        None,
+        super::block_gap(build.theme, build.mode, &fixture.syntax, index),
+    )
 }
 
 fn windowed(
@@ -143,6 +160,7 @@ fn windowed(
         index: 0,
         origin: BufferOffset::ZERO,
         at_document_end: true,
+        gap: super::block_gap(build.theme, build.mode, &fixture.syntax, 0),
         reveal: &[],
     };
     layout_windowed(&source, heights, fixture.key(), &view).expect("a block of many leaves")
@@ -218,6 +236,93 @@ fn folded_thematic_breaks_produce_a_horizontal_rule_leaf(cx: &mut TestAppContext
             assert!(leaf.height > 0.0, "the rule must remain hittable");
         });
     }
+}
+
+#[gpui::test]
+fn live_headings_have_tighter_wrapping_and_share_the_margin_with_explicit_blanks(
+    cx: &mut TestAppContext,
+) {
+    use pica_markdown::SyntaxKind;
+
+    let fixture = Fixture::new(
+        "# Field notes 走访记录\n## 春季访谈方法与观察 Working in the neighbourhood `field notes`\nA summary.\n\n## 访谈安排 Schedule\n- First visit\n\n## 归纳 Findings\n",
+    );
+    for width in [456.0, 900.0] {
+        with_context_at_width(cx, &fixture, width, |build, fixture| {
+            let blocks: Vec<_> = (0..fixture.syntax.top_level_count())
+                .map(|index| eager_block(build, fixture, index))
+                .collect();
+            let [first, wrapped, body, blank, next, list, _last] = blocks.as_slice() else {
+                panic!("unexpected top-level layout: {} blocks", blocks.len());
+            };
+            assert_eq!(
+                fixture.syntax.top_level_kind(3),
+                Some(SyntaxKind::BlankLines)
+            );
+            let heading = &wrapped.leaves[0];
+            let line = &heading.rows[0];
+            assert!(
+                width != 456.0 || line.line_starts.len() > 1,
+                "mixed heading must wrap at the width of a 520px pane"
+            );
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02, "{a} vs {b}");
+            near(
+                line.line_height,
+                build.theme.heading_size(2) * build.theme.heading_line_height_ratio,
+            );
+            near(
+                first.height - first.leaves[0].height,
+                build.theme.heading_space_before,
+            );
+            near(
+                wrapped.height - heading.height,
+                build.theme.heading_space_after,
+            );
+            near(
+                body.height - body.leaves[0].height + blank.height,
+                build.theme.heading_space_before,
+            );
+            near(
+                next.height - next.leaves[0].height,
+                build.theme.heading_space_after,
+            );
+            assert!(blank.leaves[0].height > 0.0, "blank lines own a caret row");
+            assert!(list.leaves.len() > 1, "the list owns its trailing blank");
+            near(
+                list.height - list.leaves[0].height,
+                build.theme.heading_space_before,
+            );
+
+            // The same geometry places the caret and candidate window and
+            // converts a click on a wrapped heading row back to a source byte.
+            for line_start in &line.line_starts {
+                let offset = heading.map.to_block(*line_start, pica_buffer::Bias::Right);
+                let caret = heading.caret_rect(offset, 1.0).expect("visible caret");
+                near(caret.h, line.line_height);
+                assert_eq!(
+                    heading.offset_at(caret.x + 0.25, caret.y + caret.h / 2.0),
+                    offset,
+                );
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn windowed_quote_headings_use_the_same_geometry_across_groups(cx: &mut TestAppContext) {
+    let text = (0..240)
+        .map(|i| format!("> ## 第 {i} 次调查与社区观察 A mixed-language heading\n> Summary and body text.\n>\n"))
+        .collect::<String>();
+    let fixture = Fixture::new(&text);
+    with_context(cx, &fixture, |build, fixture| {
+        let whole = eager(build, fixture);
+        let visible = windowed(build, fixture, &mut LazyHeights::default(), 0.0..1e9);
+        assert_eq!(whole.leaves.len(), visible.layout.leaves.len());
+        for index in (0..whole.leaves.len()).step_by(GROUP_LEAVES - 1) {
+            assert_same_leaf(&visible.layout, &whole, index, 0.0);
+        }
+        assert!((whole.height - visible.layout.height).abs() < 0.1);
+    });
 }
 
 #[gpui::test]

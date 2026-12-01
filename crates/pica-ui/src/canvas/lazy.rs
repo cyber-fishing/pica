@@ -33,8 +33,9 @@ use crate::canvas::lazy_heights::{BlockState, group_for};
 use crate::canvas::lazy_plan::{self, GROUP_LEAVES, Measured};
 
 pub use crate::canvas::lazy_heights::{Focus, LazyHeights, Viewing};
-use crate::canvas::style::Mode;
+use crate::canvas::style::{Mode, leaf_style};
 use crate::canvas::textmap::{BlockOffset, LeafText};
+use crate::canvas::vertical::{BlockGap, leaf_gap};
 
 /// Blocks at least this long (in bytes) are laid out by window.
 pub const LAZY_MIN_BYTES: usize = 64 * 1024;
@@ -53,6 +54,8 @@ pub struct LazySource<'a> {
     pub origin: BufferOffset,
     /// The block ends the document.
     pub at_document_end: bool,
+    /// The spacing at this block boundary.
+    pub(crate) gap: BlockGap,
     /// The ranges whose syntax is revealed (selections, IME composition).
     pub reveal: &'a [Range<BufferOffset>],
 }
@@ -124,7 +127,6 @@ fn layout_around(
 }
 
 fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) -> Option<Shaped> {
-    let theme = source.build.theme;
     let mut skeleton_info = None;
     let mut wanted = BTreeSet::new();
     let presentation = present_block_selected(
@@ -166,7 +168,6 @@ fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) 
     if leaves.len() <= 2 * GROUP_LEAVES {
         return None;
     }
-    let live = source.build.mode == Mode::Live;
     let mut shaped: Vec<(usize, Vec<LeafLayout>)> = Vec::new();
     let mut deps = Deps::default();
     for group in &wanted {
@@ -234,14 +235,6 @@ fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) 
             y += height + estimate.leaf_gaps.get(index).copied().unwrap_or(0.0) * scale;
         }
     }
-    let all_blank = leaves
-        .iter()
-        .all(|leaf| matches!(leaf.kind, LeafKind::Blank));
-    let spacing = if live && !all_blank {
-        theme.block_spacing
-    } else {
-        0.0
-    };
     let total = tops.last().copied().unwrap_or(0.0);
     let drift = match (previous, &carried, need) {
         (Some(old), Some(carried), Need::View(view)) => {
@@ -253,7 +246,7 @@ fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) 
     };
     let len = BufferOffset::range_len(&range);
     let layout = BlockLayout {
-        height: total + spacing,
+        height: source.gap.with_body_height(total, &leaves, &placed),
         leaves: placed,
         range: BlockOffset::ZERO..BlockOffset::relative(source.origin, source.origin + len),
         math: deps.math,
@@ -351,24 +344,26 @@ impl Estimate {
     fn of(source: &LazySource<'_>, leaves: &[Leaf]) -> Self {
         let theme = source.build.theme;
         let live = source.build.mode == Mode::Live;
-        let line = theme.base_font_size * theme.line_height_ratio;
-        let per_line = ((source.build.width / (theme.base_font_size * 0.55)) as usize).max(8);
-        let gap = if live { theme.leaf_spacing } else { 0.0 };
-        let blank = |leaf: &Leaf| matches!(leaf.kind, LeafKind::Blank);
         let mut leaf_heights = Vec::with_capacity(leaves.len());
         let mut leaf_gaps = Vec::with_capacity(leaves.len());
         for (index, leaf) in leaves.iter().enumerate() {
+            let (size, line) = leaf_style(&leaf.kind, source.build.mode)
+                .size
+                .text_metrics(theme);
+            let per_line = ((source.build.width / (size * 0.55)) as usize).max(8);
             let bytes = BufferOffset::range_len(&leaf.range);
-            let height = if live && blank(leaf) {
+            let height = if live && matches!(leaf.kind, LeafKind::Blank) {
                 line * theme.blank_line_ratio
             } else {
                 line * bytes.div_ceil(per_line).max(1) as f32
             };
-            let spaced = leaves
-                .get(index + 1)
-                .is_some_and(|next| !blank(leaf) && !blank(next));
             leaf_heights.push(height);
-            leaf_gaps.push(if spaced { gap } else { 0.0 });
+            leaf_gaps.push(leaf_gap(
+                theme,
+                source.build.mode,
+                leaf,
+                leaves.get(index + 1),
+            ));
         }
         let group_extents = (0..lazy_plan::group_count(leaves.len()))
             .map(|group| {
