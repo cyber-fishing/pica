@@ -27,8 +27,10 @@ pub use tree::{FileTree, TreeRow};
 /// What the Files panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesEvent {
-    /// The user clicked a Markdown file or created one.
+    /// The user opened a file or created a note.
     OpenFile(WorkspacePath),
+    /// Open a media file and start playback through the resource router.
+    PlayMedia(WorkspacePath),
     /// Export the exact Markdown file chosen in the context menu.
     ExportFile(WorkspacePath),
     /// Export the whole workspace as a static website (context menu).

@@ -625,6 +625,7 @@ impl WorkbenchView {
                 window,
                 |this, _, event: &FilesEvent, window, cx| match event {
                     FilesEvent::OpenFile(path) => this.open_or_report(path, None, window, cx),
+                    FilesEvent::PlayMedia(path) => this.play_media_file(path, window, cx),
                     FilesEvent::ExportFile(path) => this.export_workspace_file(path, window, cx),
                     FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
