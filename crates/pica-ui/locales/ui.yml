@@ -3220,6 +3220,9 @@ folders:
     zh-CN: "收起 %{name}"
 
 workbench:
+  save_copy:
+    en: "Save a copy…"
+    zh-CN: "另存副本…"
   return_nearest:
     en: "The original selection expired. Reopening %{path} at the nearest position."
     zh-CN: "原选区已失效，正在重新打开 %{path} 并定位到最近的位置。"

@@ -1106,3 +1106,36 @@ fn another_buffer_edit_after_preview_requires_a_new_comparison(cx: &mut TestAppC
         "on disk"
     );
 }
+
+#[gpui::test]
+fn saving_a_comparison_copy_preserves_bom_original_path_and_dirty_buffer(cx: &mut TestAppContext) {
+    let (fx, cx) = conflicting(cx, "\u{feff}# 原稿\r\n".as_bytes());
+    external_conflict(&fx, cx, "磁盘新版");
+    cx.update(|w, cx| w.click(load_disk_button(fx.document), cx));
+    cx.run_until_parked();
+    let copy = fx.workspace.join("copy.md");
+    cx.update(|w, cx| w.click("compare-save-as", cx));
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(&copy).expect("snapshot copy"),
+        format!("\u{feff}{}", fx.local).as_bytes()
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(NAME)).expect("original"),
+        "磁盘新版"
+    );
+    fx.view.read_with(cx, |v, cx| {
+        let model = v.model().expect("workspace").read(cx);
+        assert_eq!(
+            model
+                .session()
+                .document_path(fx.document)
+                .expect("original identity")
+                .as_str(),
+            NAME
+        );
+        assert!(model.document(fx.document).expect("document").is_dirty());
+        assert!(v.has_disk_conflict(fx.document));
+    });
+}

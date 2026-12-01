@@ -1,4 +1,6 @@
 //! Read-only, paged snapshots. Destructive actions carry the identity the user saw.
+use std::sync::Arc;
+
 use super::WorkbenchView;
 use crate::{
     components::{self, Button},
@@ -24,7 +26,8 @@ struct Comparison {
     model: Entity<WorkspaceModel>,
     path: WorkspacePath,
     choice: Choice,
-    mine: Vec<String>,
+    mine: Arc<[String]>,
+    has_bom: bool,
     disk: Result<Vec<String>, String>,
     version: Option<RecoveryBase>,
     page: usize,
@@ -74,7 +77,7 @@ impl WorkbenchView {
         };
         self.compare_versions(
             path.clone(),
-            document.text().clone(),
+            (document.text().clone(), document.metadata().has_bom),
             Choice::Buffer(doc, document.revision()),
             None,
             window,
@@ -92,7 +95,7 @@ impl WorkbenchView {
         };
         self.compare_versions(
             d.path.clone(),
-            Rope::from(d.content.as_str()),
+            (Rope::from(d.content.as_str()), d.has_bom),
             Choice::Recovery(d.updated_at_ms, d.revision),
             Some(d.updated_at_ms),
             window,
@@ -102,7 +105,7 @@ impl WorkbenchView {
     fn compare_versions(
         &self,
         path: WorkspacePath,
-        mine: Rope,
+        (mine, has_bom): (Rope, bool),
         choice: Choice,
         timestamp: Option<u64>,
         window: &mut Window,
@@ -119,7 +122,8 @@ impl WorkbenchView {
             model,
             path: path.clone(),
             choice,
-            mine: Vec::new(),
+            mine: Arc::default(),
+            has_bom,
             disk: Ok(Vec::new()),
             version: None,
             page: 0,
@@ -144,7 +148,7 @@ impl WorkbenchView {
                     .await;
                 let _ = view.update(cx, |this, cx| {
                     this.loading = false;
-                    this.mine = mine;
+                    this.mine = mine.into();
                     this.version = disk.as_ref().ok().map(|(_, v)| *v);
                     this.disk = disk.map(|(pages, _)| pages);
                     cx.notify();
@@ -221,42 +225,25 @@ impl Comparison {
 
     fn save_copy(&self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.model.read(cx).session().root().to_path_buf();
-        if let Choice::Buffer(doc, _) = self.choice {
-            let _ = self.owner.update(cx, |owner, cx| {
-                if owner.model() == Some(&self.model) {
-                    owner.save_as(doc, window, cx);
-                }
-            });
-            return;
-        }
+        let pages = Arc::clone(&self.mine);
+        let has_bom = self.has_bom;
         let picked = cx.prompt_for_new_path(&root, Some(self.path.file_name()));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(to))) = picked.await else {
                 return;
             };
-            let content = this
-                .update(cx, |this, cx| {
-                    this.owner
-                        .read_with(cx, |owner, _| {
-                            this.recovery_index(owner)
-                                .map(|i| owner.recovery_drafts[i].clone())
-                        })
-                        .ok()
-                        .flatten()
-                })
-                .ok()
-                .flatten();
-            let Some(draft) = content else { return };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     use std::io::Write;
                     let parent = to.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
                     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                    if draft.has_bom {
+                    if has_bom {
                         file.write_all(&[0xef, 0xbb, 0xbf])?;
                     }
-                    file.write_all(draft.content.as_bytes())?;
+                    for page in pages.iter() {
+                        file.write_all(page.as_bytes())?;
+                    }
                     file.as_file().sync_all()?;
                     file.persist_noclobber(to).map_err(|e| e.error)?;
                     Ok::<_, std::io::Error>(())
@@ -317,7 +304,7 @@ impl Render for Comparison {
             .max(self.disk.as_ref().map_or(0, Vec::len))
             .max(1);
         let empty = i18n::tr("workbench.no_text");
-        let body = |s: &Vec<String>| {
+        let body = |s: &[String]| {
             s.get(self.page).cloned().unwrap_or_else(|| {
                 if s.is_empty() {
                     empty.to_string()
@@ -326,7 +313,11 @@ impl Render for Comparison {
                 }
             })
         };
-        let disk = self.disk.as_ref().map(body).unwrap_or_else(Clone::clone);
+        let disk = self
+            .disk
+            .as_ref()
+            .map(|pages| body(pages))
+            .unwrap_or_else(Clone::clone);
         div()
             .flex()
             .flex_col()
@@ -392,7 +383,7 @@ impl Render for Comparison {
                     )
                     .child(
                         Button::new("compare-save-as")
-                            .label(i18n::tr("shell.save_as"))
+                            .label(i18n::tr("workbench.save_copy"))
                             .on_click(cx.listener(|this, _, w, cx| this.save_copy(w, cx))),
                     )
                     .child(

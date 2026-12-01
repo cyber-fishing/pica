@@ -2077,7 +2077,11 @@ fn confirm_disabled(cx: &mut VisualTestContext) -> Option<bool> {
 
 fn menu_labels(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, _| {
+        if window.try_find("popup-menu").is_none() {
+            return Vec::new();
+        }
         window
+            .within("popup-menu")
             .find_all_by_role(gpui::Role::MenuItem)
             .iter()
             .filter_map(|item| item.label().map(str::to_owned))
@@ -2685,12 +2689,15 @@ fn f2_renames_a_dirty_markdown_file_without_reopening_it(cx: &mut TestAppContext
     settle_ui(cx);
     let title = cx.window_title().expect("window title");
     assert!(title.contains("新 name.markdown"), "{title}");
-    let name_occurrences =
-        cx.update(|window, _| window.find_all_by_label("新 name.markdown").len());
-    assert!(
-        name_occurrences >= 2,
-        "tab and status path both expose the new name"
-    );
+    cx.update(|window, _| {
+        assert!(!window.find_all_by_label("新 name.markdown").is_empty());
+        let details = window.find("status-path");
+        assert!(
+            details
+                .label()
+                .is_some_and(|name| name.contains("新 name.markdown"))
+        );
+    });
 
     cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
