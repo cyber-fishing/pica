@@ -1,5 +1,7 @@
 //! Rendering of the Files panel: the toolbar, the virtual list, rows and menus.
 
+use std::path::Path;
+
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement as _, Styled, Window, div, px, uniform_list,
@@ -335,6 +337,17 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                     });
                 });
         }
+        if media_playback_extension(&entry)
+            && files.read(cx).selected_kind == Some(EntryKind::Other)
+        {
+            let play_files = files.clone();
+            let play_entry = entry.clone();
+            menu = menu.item(i18n::tr("files.play_media"), move |_, cx| {
+                play_files.update(cx, |_, cx| {
+                    cx.emit(FilesEvent::PlayMedia(play_entry.clone()))
+                });
+            });
+        }
         menu = site_visibility_item(menu, files, &entry, cx);
         if entry.is_markdown() {
             let target = files.update(cx, |this, cx| {
@@ -398,6 +411,34 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             });
     }
     menu
+}
+
+fn media_playback_extension(path: &WorkspacePath) -> bool {
+    Path::new(path.file_name())
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "wav"
+                    | "mp3"
+                    | "aac"
+                    | "flac"
+                    | "aiff"
+                    | "aif"
+                    | "caf"
+                    | "ogg"
+                    | "opus"
+                    | "oga"
+                    | "mp4"
+                    | "m4a"
+                    | "m4v"
+                    | "mov"
+                    | "webm"
+                    | "mkv"
+                    | "ogv"
+            )
+        })
 }
 
 /// "Hide on Website" or "Show on Website" for a Markdown file or a folder,
