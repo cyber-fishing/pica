@@ -6,7 +6,7 @@ use pica_workspace::{RenameReferences, WorkspacePath};
 use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
-use crate::history::{ProposalHistory, ProposalRecord, ProposalState};
+use crate::history::{DecisionActor, ProposalHistory, ProposalRecord, ProposalState};
 use crate::revision::RevisionToken;
 
 /// Identifies a pending proposal.
@@ -441,8 +441,14 @@ impl ProposalStore {
         Some(self.pending.remove(index))
     }
 
-    pub(crate) fn resolve(&mut self, id: ProposalId, state: ProposalState, outcome: Option<Value>) {
-        self.history.resolve(id, state, outcome);
+    pub(crate) fn resolve(
+        &mut self,
+        id: ProposalId,
+        state: ProposalState,
+        actor: DecisionActor,
+        outcome: Option<Value>,
+    ) {
+        self.history.resolve(id, state, actor, outcome);
     }
 
     pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
