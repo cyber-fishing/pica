@@ -459,154 +459,151 @@ fn render_hunk(
     let theme = Theme::current(cx);
     let shell = theme.shell;
     let before_start = hunk.before_offset.get();
-    let before_end = before_start + hunk.before.len();
     let after_start = hunk.after_offset.get();
-    let after_end = after_start + hunk.after.len();
     let continued = before_start > 0 || after_start > 0;
-    let mono = gpui::Font {
-        fallbacks: Some(theme.mono_font_fallbacks.clone()),
-        ..gpui::font(theme.mono_font.clone())
-    };
-    let mut row = div()
+    let row = div()
         .id(("agent-hunk", index))
         .w_full()
         .min_w_0()
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(shell.gap))
-        .py(px(shell.gap))
-        .border_b_1()
+        .gap(px(shell.space_xs))
+        .p(px(shell.panel_padding))
+        .rounded(px(theme.corner_radius * 2.0))
+        .border_1()
         .border_color(shell.border)
+        .bg(shell.surface)
         .child(
             div()
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(hunk.path.clone()),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(shell.ui_font_size_small))
                 .text_color(theme.text_muted)
                 .child(crate::i18n::text(
-                    "review.edit_at_byte",
+                    if continued {
+                        "review.continuation"
+                    } else {
+                        "review.change_offset"
+                    },
                     &[
                         ("edit".to_owned(), (hunk.edit_index + 1).to_string()),
-                        ("path".to_owned(), hunk.path.clone()),
                         ("offset".to_owned(), hunk.start.get().to_string()),
                     ],
-                    &format!(
-                        "Edit #{} · {} @ byte {}",
-                        hunk.edit_index + 1,
-                        hunk.path,
-                        hunk.start.get()
-                    ),
+                    "Change",
                 )),
         )
-        .when(continued, |row| {
-            row.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_color(theme.text_muted)
-                    .child(crate::i18n::text(
-                        "review.continuation",
-                        &[("edit".to_owned(), (hunk.edit_index + 1).to_string())],
-                        &format!("Continuation of edit #{}", hunk.edit_index + 1),
-                    )),
-            )
-        })
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .whitespace_normal()
-                .text_color(theme.text_muted)
-                .child(crate::i18n::text(
-                    "review.original_chunk",
-                    &[
-                        ("start".to_owned(), before_start.to_string()),
-                        ("end".to_owned(), before_end.to_string()),
-                        (
-                            "state".to_owned(),
-                            if hunk.before_complete {
-                                crate::i18n::tr("review.complete").to_string()
-                            } else {
-                                crate::i18n::tr("review.continues").to_string()
-                            },
-                        ),
-                    ],
-                    &format!(
-                        "Original bytes {before_start}..{before_end} · {}",
-                        if hunk.before_complete {
-                            "complete"
-                        } else {
-                            "continues"
-                        }
-                    ),
-                )),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .whitespace_normal()
-                .text_color(theme.text_muted)
-                .child(crate::i18n::text(
-                    "review.replacement_chunk",
-                    &[
-                        ("start".to_owned(), after_start.to_string()),
-                        ("end".to_owned(), after_end.to_string()),
-                        (
-                            "state".to_owned(),
-                            if hunk.after_complete {
-                                crate::i18n::tr("review.complete").to_string()
-                            } else {
-                                crate::i18n::tr("review.continues").to_string()
-                            },
-                        ),
-                    ],
-                    &format!(
-                        "Replacement bytes {after_start}..{after_end} · {}",
-                        if hunk.after_complete {
-                            "complete"
-                        } else {
-                            "continues"
-                        }
-                    ),
-                )),
-        );
-    if !hunk.before.is_empty() {
-        row = row.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .whitespace_normal()
-                .font(mono.clone())
-                .text_color(theme.callout_danger)
-                .child(format!("− {}", hunk.before)),
-        );
-    }
-    let row = row.child(
-        div()
-            .w_full()
-            .min_w_0()
-            .whitespace_normal()
-            .font(mono)
-            .text_color(theme.callout_tip)
-            .child(format!("+ {}", hunk.after)),
-    );
+        .child(diff_chunk(
+            "review.original_chunk",
+            &hunk.before,
+            before_start,
+            hunk.before_complete,
+            theme.callout_danger,
+            &theme,
+        ))
+        .child(diff_chunk(
+            "review.replacement_chunk",
+            &hunk.after,
+            after_start,
+            hunk.after_complete,
+            theme.callout_tip,
+            &theme,
+        ));
     if navigable {
+        let navigate = cx.listener(move |this, _, _, cx| {
+            this.reveal_hunk(index, cx);
+        });
         row.cursor(gpui::CursorStyle::PointingHand)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.reveal_hunk(index, cx);
-            }))
+            .on_click(navigate)
+            .child(
+                div().flex().justify_end().child(
+                    Button::new(("agent-reveal-change", index))
+                        .label(crate::i18n::tr("review.show_in_document"))
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reveal_hunk(index, cx);
+                        })),
+                ),
+            )
     } else {
         row
     }
 }
 
+fn diff_chunk(
+    label: &'static str,
+    text: &str,
+    start: usize,
+    complete: bool,
+    tint: gpui::Hsla,
+    theme: &Theme,
+) -> gpui::Div {
+    let shell = theme.shell;
+    let mono = gpui::Font {
+        fallbacks: Some(theme.mono_font_fallbacks.clone()),
+        ..gpui::font(theme.mono_font.clone())
+    };
+    let heading = crate::i18n::text(
+        label,
+        &[
+            ("start".to_owned(), start.to_string()),
+            ("end".to_owned(), (start + text.len()).to_string()),
+            (
+                "state".to_owned(),
+                crate::i18n::tr(if complete {
+                    "review.complete"
+                } else {
+                    "review.continues"
+                })
+                .to_string(),
+            ),
+        ],
+        "",
+    );
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(shell.space_xs))
+        .rounded(px(theme.corner_radius))
+        .p(px(shell.space_xs))
+        .bg(tint.opacity(0.09))
+        .child(
+            div()
+                .text_size(px(shell.ui_font_size_small))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(shell.text)
+                .child(heading),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .font(mono)
+                .text_color(shell.text)
+                .child(if text.is_empty() {
+                    crate::i18n::tr("review.empty_chunk")
+                } else {
+                    SharedString::from(text)
+                }),
+        )
+}
+
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
-        let wide = window.viewport_size().width >= px(720.0);
+        let wide = window.viewport_size().width >= px(920.0);
         let shell = theme.shell;
         let selected = self
             .selected
@@ -627,6 +624,8 @@ impl Render for ReviewPanel {
                 .track_scroll(&self.list_scroll)
                 .flex()
                 .flex_col()
+                .gap(px(shell.space_xs))
+                .p(px(shell.space_xs))
                 .children(self.manifests.iter().map(|manifest| {
                     let id = manifest.id;
                     let active = Some(id) == self.selected;
@@ -635,16 +634,22 @@ impl Render for ReviewPanel {
                         .id(("agent-proposal", id.get()))
                         .tab_index(0)
                         .tab_stop(true)
+                        .aria_selected(active)
                         .w_full()
                         .min_w_0()
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .px(px(shell.panel_padding))
-                        .py(px(shell.gap))
-                        .border_b_1()
-                        .border_color(shell.border)
+                        .gap(px(shell.space_xs))
+                        .p(px(shell.panel_padding))
+                        .rounded(px(theme.corner_radius * 2.0))
+                        .border_1()
+                        .border_color(if active {
+                            shell.focus_ring
+                        } else {
+                            shell.border
+                        })
+                        .focus(|style| style.border_color(shell.focus_ring))
                         .cursor(gpui::CursorStyle::PointingHand)
                         .bg(if active {
                             shell.row_active
@@ -667,6 +672,7 @@ impl Render for ReviewPanel {
                                 .w_full()
                                 .min_w_0()
                                 .whitespace_normal()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(manifest.paths.join(", ")),
                         )
                         .child(
@@ -735,6 +741,7 @@ impl Render for ReviewPanel {
                         .track_scroll(&self.manifest_scroll)
                         .px(px(shell.panel_padding))
                         .py(px(shell.gap))
+                        .bg(shell.surface)
                         .border_b_1()
                         .border_color(shell.border)
                         .child(div().w_full().min_w_0().whitespace_normal().child(
@@ -793,7 +800,11 @@ impl Render for ReviewPanel {
                         .w_full()
                         .overflow_scroll()
                         .track_scroll(&self.diff_scroll)
-                        .px(px(shell.panel_padding))
+                        .flex()
+                        .flex_col()
+                        .gap(px(shell.space_xs))
+                        .p(px(shell.panel_padding))
+                        .bg(shell.chrome_background)
                         .children(page.into_iter().flat_map(|page| {
                             page.hunks
                                 .iter()
@@ -855,20 +866,19 @@ impl Render for ReviewPanel {
                         .px(px(shell.panel_padding))
                         .pb(px(shell.panel_padding))
                         .child(
+                            Button::new("agent-reject")
+                                .label(crate::i18n::tr("review.reject"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.reject(id, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("agent-accept")
                                 .label(crate::i18n::tr("review.accept"))
                                 .primary()
                                 .disabled(accept_disabled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let _ = this.accept(id, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("agent-reject")
-                                .label(crate::i18n::tr("review.reject"))
-                                .danger()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.reject(id, cx);
                                 })),
                         ),
                 )
@@ -893,7 +903,8 @@ impl Render for ReviewPanel {
                     .border_color(shell.border)
                     .child(
                         div()
-                            .text_size(px(shell.ui_font_size + 4.0))
+                            .text_size(px(shell.ui_font_size_title))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(crate::i18n::text(
                                 "review.title",
                                 &[("count".to_owned(), self.manifests.len().to_string())],
@@ -920,6 +931,7 @@ impl Render for ReviewPanel {
             .when(self.manifests.is_empty(), |panel| {
                 panel.child(
                     div()
+                        .flex()
                         .flex_1()
                         .min_h_0()
                         .items_center()
