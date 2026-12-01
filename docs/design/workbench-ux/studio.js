@@ -37,9 +37,15 @@ function showLocation(moveFocus) {
   const index = sections.findIndex(s => '#'+s.id === location.hash);
   home.hidden = index >= 0;
   folio.hidden = index < 0;
-  coverLink.toggleAttribute('aria-current', index < 0);
-  studyLink.toggleAttribute('aria-current', index >= 0);
-  (index < 0 ? coverLink : studyLink).setAttribute('aria-current','page');
+  const browsing=folderBrowser.sync(moveFocus);
+  const activeLink=index >= 0 ? studyLink : browsing ? $('[data-nav="folders"]') : coverLink;
+  for(const link of $$('[data-nav]')) {
+    if(link===activeLink) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current');
+  }
+  home.querySelector('h1').textContent=browsing?'文件夹浏览':'写作工作台';
+  $('.preview-top .switch').hidden=browsing;
+  $('#folder-foot').hidden=!browsing;
+  $('.ref').hidden=browsing;
   for (const [i,section] of sections.entries()) section.hidden = i !== index;
   if (index >= 0) {
     currentSheet = index;
@@ -54,10 +60,10 @@ function showLocation(moveFocus) {
     const rough = location.hash === '#layout';
     $('#rough').hidden = !rough;
     desk.hidden = rough;
-    $('.below').hidden = rough;
+    $('.below').hidden = rough || browsing;
     for (const item of $$('[data-content]')) item.setAttribute('aria-pressed',String(item.dataset.content === (rough ? 'rough' : includeMap ? 'map' : 'text')));
   }
-  if (moveFocus && location.hash !== '#main') {
+  if (moveFocus && !browsing && location.hash !== '#main') {
     window.scrollTo(0,0);
     (index < 0 ? home : sections[index]).querySelector('h1').focus({preventScroll:true});
   }
@@ -89,6 +95,8 @@ const notes = {
     '<p>先请船工在图上标出平时靠岸的位置。谈到具体的一趟船时，再追问当天的时间与水位。</p><h3>想问的问题</h3><p>雨季会换一个地方等船吗？</p><p>'+(decision==='accepted'?'涨水以后，第一班船停靠哪一级台阶？':'第一班船停在哪里？')+'</p>'},
   index: {name:'资料索引',folder:'资料',date:'2026 年 4 月 12 日　星期日',body:()=>
     '<p>把走访期间用到的底图、录音和照片按地点放在一起。每份现场笔记的末尾记录对应的资料名。</p><h3>南岸</h3><p>老渡口底图、候船亭外观、四月晨班录音。</p>'},
+  route: {name:'南岸步行路线',folder:'沿岸底图',date:'2026 年 4 月 15 日　星期三',body:()=>
+    '<p>从老渡口沿南岸走到候船亭，再向东去南街。涨水时可从街口的台阶回到上层人行道。</p>'+map},
   calendar: {name:'走访日程',folder:'田野记录',date:'2026 年 4 月',body:()=>
     '<h3>四月十八日</h3><p>六点到老渡口，随第一班船过河，记录两岸的候船位置。</p><h3>下一次</h3><p>带上整理后的路线图，请船工确认涨水时的停靠点。</p>'},
 };
@@ -125,7 +133,6 @@ function openNote(name) {
   if (mobile.matches) desk.classList.add('folded');
   updateTools();
 }
-for (const file of $$('[data-note]')) file.addEventListener('click',() => openNote(file.dataset.note));
 for (const button of $$('[data-content]')) button.addEventListener('click',() => {
   if (button.dataset.content === 'rough') {
     history.replaceState(null,'','#layout');
@@ -206,6 +213,7 @@ document.addEventListener('keydown',event => {
     desk.classList.remove('focused');updateTools();$('#focus').focus();
   }
 });
+const folderBrowser=createFolderBrowser();
 renderNote();
 applyWidth();
 showLocation(false);
