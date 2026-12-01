@@ -85,7 +85,7 @@ pub struct ProposalManifest {
 }
 
 impl ProposalManifest {
-    pub(crate) fn build(proposal: &PendingAgentProposal, current: Option<RevisionToken>) -> Self {
+    pub(crate) fn build(proposal: &PendingAgentProposal, status: PreviewStatus) -> Self {
         let mut paths = Vec::new();
         let mut skipped = Vec::new();
         let (kind, file_count, edit_count) = match &proposal.action {
@@ -133,7 +133,7 @@ impl ProposalManifest {
             file_count,
             edit_count,
             plan_hash: proposal.review.plan_hash.clone(),
-            status: PreviewStatus::from_revision(proposal, current),
+            status,
         }
     }
 }
@@ -304,10 +304,10 @@ impl ProposalPreviewPage {
 
     pub(crate) fn build(
         proposal: &PendingAgentProposal,
-        current: Option<RevisionToken>,
+        status: PreviewStatus,
         cursor: Option<&str>,
     ) -> Result<Self, McpError> {
-        let manifest = ProposalManifest::build(proposal, current);
+        let manifest = ProposalManifest::build(proposal, status);
         let mut position = match cursor {
             Some(cursor) => decode_cursor(cursor, &manifest.plan_hash)
                 .ok_or(McpError::PreviewCursorMismatch(proposal.id))?,
@@ -791,15 +791,21 @@ mod tests {
     fn ready_and_stale_pages_share_the_exact_immutable_source_and_hash() {
         let source = Rope::from("hello 中文🙂\r\n");
         let proposal = proposal(RevisionToken::new(1), &source);
-        let page = ProposalPreviewPage::build(&proposal, Some(RevisionToken::new(1)), None)
-            .expect("ready page");
+        let page =
+            ProposalPreviewPage::build(&proposal, PreviewStatus::Ready, None).expect("ready page");
         assert_eq!(page.manifest.status, PreviewStatus::Ready);
         assert_eq!(page.hunks[0].before, "中文🙂\r\n");
         assert_eq!(page.hunks[0].after, "世界👋");
         assert_eq!(source.to_string(), "hello 中文🙂\r\n");
 
-        let stale = ProposalPreviewPage::build(&proposal, Some(RevisionToken::new(999)), None)
-            .expect("stale page");
+        let stale = ProposalPreviewPage::build(
+            &proposal,
+            PreviewStatus::Stale {
+                current: Some(RevisionToken::new(999)),
+            },
+            None,
+        )
+        .expect("stale page");
         assert!(matches!(stale.manifest.status, PreviewStatus::Stale { .. }));
         assert_eq!(stale.hunks, page.hunks);
         assert_eq!(stale.manifest.plan_hash, page.manifest.plan_hash);
@@ -841,12 +847,9 @@ mod tests {
         let mut assembled = String::new();
         let mut pages = 0;
         loop {
-            let page = ProposalPreviewPage::build(
-                &proposal,
-                Some(RevisionToken::new(1)),
-                cursor.as_deref(),
-            )
-            .expect("page");
+            let page =
+                ProposalPreviewPage::build(&proposal, PreviewStatus::Ready, cursor.as_deref())
+                    .expect("page");
             assert!(page.hunks.len() <= MAX_PREVIEW_HUNKS);
             assert!(
                 page.hunks

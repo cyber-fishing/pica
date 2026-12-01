@@ -1409,8 +1409,8 @@ settings:
     en: "Allow registered Reviewers to decide"
     zh-CN: "允许已登记的 Reviewer 审批"
   mcp_agent_review_description:
-    en: "A Reviewer can accept or reject another author's proposal. You can still review every proposal directly."
-    zh-CN: "Reviewer 可以接受或拒绝其他 Author 的提案。你仍可直接处理任何提案。"
+    en: "A Reviewer can accept or reject proposals from another registered Author. You can still review every proposal directly."
+    zh-CN: "Reviewer 可以接受或拒绝其他已登记 Author 的提案。你仍可直接处理任何提案。"
   mcp_credentials:
     en: "Live Agent credentials"
     zh-CN: "Live Agent 凭证"

@@ -689,6 +689,13 @@ impl Render for ReviewPanel {
         let selected = self
             .selected
             .and_then(|id| self.manifests.iter().find(|manifest| manifest.id == id));
+        let error = self.error.clone().or_else(|| {
+            self.model
+                .read(cx)
+                .server()
+                .review_error(selected?.id)
+                .map(SharedString::from)
+        });
         let accept_reason = self.accept_block_reason();
         let accept_disabled = self.accept_disabled();
         let has_previous = self.review.has_previous();
@@ -1000,7 +1007,7 @@ impl Render for ReviewPanel {
                             .child(crate::i18n::tr("review.page_description"))
                     })),
             )
-            .children(self.error.clone().map(|error| {
+            .children(error.map(|error| {
                 div()
                     .flex_none()
                     .w_full()

@@ -249,6 +249,49 @@ fn a_rename_page_pins_every_open_referencing_documents_revision() {
     assert_eq!(page["hunks"].as_array().unwrap().len(), 2);
     assert_eq!(std::fs::read(f.root.join("a.md")).unwrap(), b"# A\n");
     assert!(!f.root.join("new.md").exists());
+
+    let workspace = server.workspace_mut();
+    let path = workspace.resolve("one.md").unwrap();
+    let doc = workspace.find_open(&path).unwrap();
+    workspace
+        .document_mut(doc)
+        .unwrap()
+        .commit(
+            None,
+            &pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+                pica_buffer::BufferOffset::ZERO,
+                "stale ",
+            )]),
+            None,
+            pica_buffer::Timestamp::from_millis(1),
+        )
+        .unwrap();
+    let reread = tool(
+        server,
+        2,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id}),
+    );
+    assert_eq!(reread["manifest"]["freshness"], "stale");
+    assert_eq!(reread["plan_hash"], page["plan_hash"]);
+    assert_eq!(reread["hunks"], page["hunks"]);
+    server.set_agent_review(true);
+    let generation = server.review_generation();
+    let failed = tool(
+        server,
+        2,
+        &reviewer,
+        "proposal_accept",
+        json!({
+            "proposal_id":id, "expected_plan_hash":page["plan_hash"],
+            "expected_base_revisions":page["base_revisions"],
+        }),
+    );
+    assert_eq!(failed["code"], "REVISION_CONFLICT");
+    assert_ne!(server.review_generation(), generation);
+    assert!(server.review_error(ProposalId::new(id)).is_some());
+    assert!(!f.root.join("new.md").exists());
 }
 
 #[test]
@@ -499,5 +542,134 @@ fn acceptance_requires_the_whole_diff_in_the_same_connection() {
     assert_eq!(
         tool(server, 3, &reviewer, "proposal_accept", args)["state"],
         "accepted"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reviewer_save_failure_retains_the_committed_revision_and_undo() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = fixture(WriteMode::ReviewRequired, &[("目录/note.md", b"before\n")]);
+    let path = "目录/note.md";
+    let parent = f.root.join("目录");
+    let original_mode = std::fs::metadata(&parent).unwrap().permissions();
+    let base = f.revision(path);
+    let server = &mut f.server;
+    server.enable_live();
+    server.set_agent_review(true);
+    let author = LiveAgent::Author("author".into());
+    let reviewer = LiveAgent::Reviewer("reviewer".into());
+    connect(server, 1, &author);
+    connect(server, 2, &reviewer);
+    let id = tool(
+        server,
+        1,
+        &author,
+        "doc_apply_edits",
+        json!({
+            "path":path, "expected_revision":base,
+            "edits":[{"range":{"start":0,"end":6},"replacement":"after"}],
+        }),
+    )["proposal_id"]
+        .as_u64()
+        .unwrap();
+    let page = tool(
+        server,
+        2,
+        &reviewer,
+        "proposal_read",
+        json!({"proposal_id":id}),
+    );
+
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::File::create_new(parent.join("permission-probe")).is_ok() {
+        // A privileged test runner can bypass the mode bits.
+        std::fs::set_permissions(&parent, original_mode).unwrap();
+        return;
+    }
+    let result = tool(
+        server,
+        2,
+        &reviewer,
+        "proposal_accept",
+        json!({
+            "proposal_id":id, "expected_plan_hash":page["plan_hash"],
+            "expected_base_revisions":page["base_revisions"],
+        }),
+    );
+    std::fs::set_permissions(&parent, original_mode).unwrap();
+
+    assert_eq!(result["state"], "accepted");
+    assert_eq!(result["outcome"]["saved"], false);
+    assert_eq!(result["outcome"]["save_error"]["code"], "IO_ERROR");
+    assert_ne!(result["outcome"]["revision"], base);
+    assert_eq!(
+        tool(
+            server,
+            1,
+            &author,
+            "proposal_get",
+            json!({"proposal_id":id})
+        ),
+        result
+    );
+    assert_eq!(std::fs::read(f.root.join(path)).unwrap(), b"before\n");
+    let workspace = server.workspace_mut();
+    let path = workspace.resolve(path).unwrap();
+    let doc = workspace.find_open(&path).unwrap();
+    let session = workspace.document_mut(doc).unwrap();
+    assert_eq!(session.text().to_string(), "after\n");
+    assert!(session.is_dirty());
+    assert!(session.undo(None).unwrap().is_some());
+    assert_eq!(session.text().to_string(), "before\n");
+}
+
+#[test]
+fn an_anonymous_session_cannot_supply_the_other_principal_for_agent_review() {
+    let mut f = fixture(WriteMode::ReviewRequired, &[]);
+    let server = &mut f.server;
+    server.enable_live();
+    server.set_agent_review(true);
+    let anonymous = LiveAgent::Anonymous;
+    let reviewer = LiveAgent::Reviewer("b".into());
+    connect(server, 1, &anonymous);
+    connect(server, 2, &reviewer);
+
+    let proposal = tool(
+        server,
+        1,
+        &anonymous,
+        "doc_create",
+        json!({"path":"local.md", "content":"draft"}),
+    );
+    let id = proposal["proposal_id"].as_u64().unwrap();
+    assert_eq!(
+        tool(
+            server,
+            2,
+            &reviewer,
+            "proposal_read",
+            json!({"proposal_id":id})
+        )["code"],
+        "NOT_FOUND"
+    );
+    let hash = server.proposals().next().unwrap().plan_hash().to_owned();
+    assert_eq!(
+        tool(
+            server,
+            2,
+            &reviewer,
+            "proposal_reject",
+            json!({
+                "proposal_id":id, "expected_plan_hash":hash, "reason":"skip"
+            })
+        )["code"],
+        "AUTHOR_IDENTITY_REQUIRED"
+    );
+    server.accept_proposal(ProposalId::new(id), &hash).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.root.join("local.md")).unwrap(),
+        "draft"
     );
 }

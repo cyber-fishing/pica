@@ -42,6 +42,8 @@ pub enum ErrorCode {
     AgentReviewDisabled,
     /// The current Reviewer principal submitted the proposal.
     SelfReviewForbidden,
+    /// The proposal came from an unregistered Author and needs human review.
+    AuthorIdentityRequired,
     /// A previous decision is already final.
     AlreadyResolved,
     /// The exact reviewed plan hash differs from the pending proposal.
@@ -87,6 +89,7 @@ impl ErrorCode {
             Self::ReviewerRequired => "REVIEWER_REQUIRED",
             Self::AgentReviewDisabled => "AGENT_REVIEW_DISABLED",
             Self::SelfReviewForbidden => "SELF_REVIEW_FORBIDDEN",
+            Self::AuthorIdentityRequired => "AUTHOR_IDENTITY_REQUIRED",
             Self::AlreadyResolved => "ALREADY_RESOLVED",
             Self::PlanHashMismatch => "PLAN_HASH_MISMATCH",
             Self::ReviewIncomplete => "REVIEW_INCOMPLETE",

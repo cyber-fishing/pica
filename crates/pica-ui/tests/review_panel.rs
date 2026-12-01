@@ -596,7 +596,26 @@ fn a_reviewer_decision_is_visible_after_the_pending_list_is_empty(cx: &mut TestA
 
     let fx = fixture(cx, "base\n");
     let base = revision(&fx, cx);
-    propose_at_revision(&fx, cx, base, replacement_edits(1, "proposed"));
+    let author = LiveAgent::Author("aaa123".into());
+    for request in [
+        json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"起草"}}
+        }),
+        json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"doc_apply_edits","arguments":{
+                    "path":"doc.md","expected_revision":base,
+                    "edits": replacement_edits(1, "proposed")
+                }
+            }
+        }),
+    ] {
+        let message = fx.model.update(cx, |model, cx| {
+            model.defer_live_session(2, author.clone(), &request.to_string(), cx)
+        });
+        assert!(matches!(message, LiveMessage::Response(Some(_))));
+    }
     let (id, hash) = fx.model.read_with(cx, |model, _| {
         let proposal = model.server().proposals().next().expect("pending");
         (proposal.id, proposal.plan_hash().to_owned())
