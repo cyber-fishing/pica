@@ -176,7 +176,7 @@ impl SyntaxTree {
             && previous.kind() == SyntaxKind::BlankLines
         {
             keep = restart - 1;
-            resume.pending_blank = previous.children().to_vec();
+            resume.pending_blank = previous.elements().map(|child| child.owned()).collect();
             resume.pending_clean = self.blocks_item(keep).is_some_and(|meta| meta.clean);
         }
 
