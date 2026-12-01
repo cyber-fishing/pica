@@ -6,9 +6,9 @@ use gpui::{
     Window, div, px,
 };
 use pica_settings::{
-    FONT_SIZE_MAX, FONT_SIZE_MIN, FilesSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
-    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
-    PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture, FilesSettings, LEAF_SPACING_MAX,
+    LEAF_SPACING_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
+    Language, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, Settings, SettingsError, ThemeSetting,
     TypographySettings,
 };
 
@@ -226,6 +226,7 @@ enum DraftField {
     SidebarWidth,
     SidebarCollapsed,
     AssetDirectory,
+    FileOpenGesture,
     AutoSave,
     AutoSaveDelay,
     PushCommand,
@@ -246,6 +247,7 @@ impl DraftField {
                 draft.layout.sidebar_collapsed == committed.layout.sidebar_collapsed
             }
             Self::AssetDirectory => draft.files.asset_directory == committed.files.asset_directory,
+            Self::FileOpenGesture => draft.files.open_gesture == committed.files.open_gesture,
             Self::AutoSave => draft.files.auto_save == committed.files.auto_save,
             Self::AutoSaveDelay => {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
@@ -889,6 +891,14 @@ impl SettingsPanel {
             &mut self.conflicts,
         );
         merge_draft_value(
+            DraftField::FileOpenGesture,
+            &self.base.files.open_gesture,
+            &committed.files.open_gesture,
+            &mut self.draft.files.open_gesture,
+            false,
+            &mut self.conflicts,
+        );
+        merge_draft_value(
             DraftField::AutoSave,
             &self.base.files.auto_save,
             &committed.files.auto_save,
@@ -1008,6 +1018,8 @@ impl SettingsPanel {
             SettingsSection::Files => {
                 matches(i18n::tr("settings.asset_directory"))
                     || matches(i18n::tr("settings.asset_directory_description"))
+                    || matches(i18n::tr("settings.file_open_gesture"))
+                    || matches(i18n::tr("settings.file_open_gesture_description"))
                     || self.auto_save_matches(&query)
             }
             SettingsSection::Git => self.push_command_matches(&query),
@@ -1202,9 +1214,46 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(theme.shell.space_md))
+            .child(self.file_open_gesture_row(&theme, cx))
             .children(self.auto_save_rows(cx))
             .child(asset_directory)
             .into_any_element()
+    }
+
+    fn file_open_gesture_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let changed = cx.weak_entity();
+        choice_row(
+            "file-open-gesture",
+            i18n::tr("settings.file_open_gesture"),
+            i18n::tr("settings.file_open_gesture_description"),
+            SegmentedControl::new("settings-file-open-gesture")
+                .option(i18n::tr("settings.file_single_click"))
+                .option(i18n::tr("settings.file_double_click"))
+                .selected(usize::from(
+                    self.draft.files.open_gesture == FileOpenGesture::DoubleClick,
+                ))
+                .on_change(move |index, _, cx| {
+                    if let Some(&gesture) =
+                        [FileOpenGesture::SingleClick, FileOpenGesture::DoubleClick].get(index)
+                    {
+                        let _ =
+                            changed.update(cx, |this, cx| this.set_file_open_gesture(gesture, cx));
+                    }
+                })
+                .into_any_element(),
+            theme,
+            cx.listener(|this, _, _, cx| {
+                this.set_file_open_gesture(FileOpenGesture::default(), cx)
+            }),
+        )
+    }
+
+    fn set_file_open_gesture(&mut self, gesture: FileOpenGesture, cx: &mut Context<Self>) {
+        self.draft.files.open_gesture = gesture;
+        self.clear_resolved_conflicts();
+        self.status = None;
+        self.error = None;
+        cx.notify();
     }
 
     fn number_row(&self, field: NumericField, cx: &mut Context<Self>) -> AnyElement {
