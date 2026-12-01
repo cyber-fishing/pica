@@ -1307,3 +1307,26 @@ fn mcp_client_configs_escape_real_paths_and_copy_to_the_clipboard(cx: &mut TestA
         panel.read_with(cx, |panel, _| panel.headless_mcp_config())
     );
 }
+
+#[gpui::test]
+fn the_default_markdown_view_is_searchable_and_saved_from_the_editor_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("settings directory");
+    let file = dir.path().join("settings.toml");
+    let (view, visual) = app(cx, SettingsStore::load(&file));
+    let panel = open(&view, visual);
+    panel.update(visual, |panel, cx| {
+        panel.set_query("Default Markdown view".to_owned(), cx)
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.render_frame(cx));
+    let source = visual.update(|window, _| window.find_by_label("Source").bounds().center());
+    visual.simulate_click(source, Modifiers::default());
+    visual.update(|window, cx| window.click("settings-save", cx));
+    assert_eq!(
+        SettingsStore::load(&file)
+            .settings()
+            .editor
+            .default_markdown_view,
+        pica_settings::MarkdownViewMode::Source
+    );
+}

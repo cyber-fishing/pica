@@ -704,6 +704,7 @@ impl WorkbenchView {
                     StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     StatusBarEvent::OpenDocument(doc) => this.activate(*doc, window, cx),
                     StatusBarEvent::RestoreFocus => this.restore_focus(window, cx),
+                    StatusBarEvent::ProjectionChanged => this.schedule_session_save(cx),
                 },
             ),
         ];

@@ -6,8 +6,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::{SettingsPanel, SettingsSection};
-use crate::components::Button;
+use pica_settings::MarkdownViewMode;
+
+use super::{SettingsPanel, SettingsSection, choice_row};
+use crate::components::{Button, SegmentedControl};
 use crate::i18n;
 use crate::theme::{ShellTheme, Theme};
 
@@ -37,12 +39,38 @@ impl SettingsPanel {
     /// Editor capabilities that were incorrectly presented as planned work.
     /// They are real product features, not switches or formatting-rule fields.
     pub(super) fn editor_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let shell = Theme::current(cx).shell;
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
+        let panel = cx.weak_entity();
+        let selected =
+            usize::from(self.draft.editor.default_markdown_view == MarkdownViewMode::Source);
+        let view_option = choice_row(
+            "default-markdown-view",
+            i18n::tr("settings.default_markdown_view"),
+            i18n::tr("settings.default_markdown_view_description"),
+            SegmentedControl::new("settings-default-markdown-view")
+                .option(i18n::tr("settings.markdown_view_live"))
+                .option(i18n::tr("settings.markdown_view_source"))
+                .selected(selected)
+                .on_change(move |index, _, cx| {
+                    let mode = if index == 1 {
+                        MarkdownViewMode::Source
+                    } else {
+                        MarkdownViewMode::Live
+                    };
+                    let _ = panel.update(cx, |panel, cx| panel.set_default_markdown_view(mode, cx));
+                })
+                .into_any_element(),
+            &theme,
+            cx.listener(|panel, _, _, cx| {
+                panel.set_default_markdown_view(MarkdownViewMode::default(), cx)
+            }),
+        );
         let items = [
             i18n::tr("settings.editor_code_available"),
             i18n::tr("settings.editor_format_available"),
         ];
-        div()
+        let capabilities = div()
             .id("settings-editor-capabilities")
             .role(gpui::Role::List)
             .aria_label(i18n::tr("settings.editor_available_title"))
@@ -69,8 +97,20 @@ impl SettingsPanel {
                     .text_size(px(shell.ui_font_size_small))
                     .text_color(shell.text_muted)
                     .child(i18n::tr("settings.editor_preferences_note")),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(shell.space_md))
+            .child(view_option)
+            .child(capabilities)
             .into_any_element()
+    }
+
+    fn set_default_markdown_view(&mut self, mode: MarkdownViewMode, cx: &mut Context<Self>) {
+        self.draft.editor.default_markdown_view = mode;
+        self.clear_resolved_conflicts();
+        cx.notify();
     }
 
     /// The honest empty state of a category whose preferences are not built.

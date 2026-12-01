@@ -264,11 +264,28 @@ macro_rules! empty_section {
     };
 }
 
-empty_section!(
-    EditorSettings,
-    "editor",
-    "Editor behaviour. New fields are validated by this section alone."
-);
+/// The initial view of a new Markdown editor tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkdownViewMode {
+    /// The editable live presentation.
+    #[default]
+    Live,
+    /// The underlying Markdown source.
+    Source,
+}
+
+/// Editor preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorSettings {
+    /// The view selected when opening a new Markdown tab.
+    pub default_markdown_view: MarkdownViewMode,
+}
+
+impl SettingsSectionModel for EditorSettings {
+    const KEY: &'static str = "editor";
+}
 /// Shortest accepted auto-save delay, in milliseconds. It is not shorter than
 /// the undo coalescing window, so a save never splits a typing run's undo step.
 pub const AUTO_SAVE_DELAY_MIN: u32 = 1_000;

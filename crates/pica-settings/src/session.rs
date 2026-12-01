@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::SettingsError;
 use crate::store::write_atomic;
 use crate::versioned::{Versioned, read_versioned};
+use crate::{MarkdownViewMode, SettingsError};
 
 const SESSION_VERSION: u32 = 2;
 /// Persisted media positions are hints, not decode state. One year is far
@@ -28,6 +28,9 @@ pub struct TextPosition {
     pub scroll_offset: u64,
     /// Where that block's top edge sits relative to the viewport top.
     pub scroll_y: f32,
+    /// The view used for this tab, if the session recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown_view: Option<MarkdownViewMode>,
 }
 
 /// How a PDF view is scaled.
@@ -211,6 +214,7 @@ mod tests {
                 head,
                 scroll_offset: 12,
                 scroll_y: -3.5,
+                markdown_view: None,
             }),
         };
         let mut session = SessionState::new(
