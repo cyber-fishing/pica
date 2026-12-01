@@ -1,6 +1,7 @@
 //! The shared workspace entity the views read documents through.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use gpui::{Context, EventEmitter, Task};
 use pica_buffer::{Revision, SelectionSet};
@@ -11,7 +12,7 @@ use pica_mcp::{
     ProposalOutcome, ProposalPreviewPage, ServerConfig,
 };
 use pica_workspace::{
-    AsyncDiagnostics, DocumentId, WorkspaceDiagnosticFile, WorkspaceFixError, WorkspaceFixOutcome,
+    DocumentId, WorkspaceDiagnosticFile, WorkspaceFixError, WorkspaceFixOutcome,
     WorkspaceFixReport, WorkspacePath, WorkspaceSession,
 };
 
@@ -25,8 +26,7 @@ pub enum ModelEvent {
     /// A real Agent transaction committed. Ranges and origin come from the MCP
     /// write path, never inferred from this revision comparison.
     AgentActivity(AgentChange),
-    /// A background embedded-language/resource analysis changed the diagnostics
-    /// shown for the unchanged revision. Empty-to-empty completions do not emit.
+    /// Background diagnostics are ready for the current document revision.
     DiagnosticsChanged(DocumentId),
     /// The set of Agent proposals waiting for human review changed.
     ReviewChanged,
@@ -43,9 +43,8 @@ pub enum ModelEvent {
 /// read it through [`WorkspaceModel::document`] and never cache it.
 pub struct WorkspaceModel {
     server: McpServer,
-    local_diagnostics: HashMap<DocumentId, (Revision, DiagnosticSet)>,
-    analysis: HashMap<DocumentId, AsyncDiagnostics>,
-    analysis_pending: HashMap<DocumentId, (Revision, Task<()>)>,
+    analysis: HashMap<DocumentId, (Revision, Arc<DiagnosticSet>)>,
+    analysis_pending: HashMap<DocumentId, Task<()>>,
     latest_agent_activity: Option<AgentChange>,
     last_live_error: Option<String>,
 }
@@ -216,7 +215,6 @@ impl WorkspaceModel {
         server.enable_live();
         Self {
             server,
-            local_diagnostics: HashMap::new(),
             analysis: HashMap::new(),
             analysis_pending: HashMap::new(),
             latest_agent_activity: None,
@@ -248,100 +246,69 @@ impl WorkspaceModel {
     pub fn close_document(&mut self, id: DocumentId) {
         self.analysis_pending.remove(&id);
         self.analysis.remove(&id);
-        self.local_diagnostics.remove(&id);
         self.server.workspace_mut().close_document(id);
     }
 
-    /// The complete diagnostics of an open document. Embedded-language parsing
-    /// and local resource checks run on the background executor; only a result
-    /// for the still-current revision is merged. Until then, the previous
-    /// revision's result is not shown as if it belonged to the current text.
-    pub fn diagnostics(&mut self, id: DocumentId, cx: &mut Context<Self>) -> Option<DiagnosticSet> {
-        let revision = self.server.workspace().document(id)?.revision();
-        let local = if let Some((_, cached)) = self
-            .local_diagnostics
-            .get(&id)
-            .filter(|(cached, _)| *cached == revision)
+    /// Returns the current revision's diagnostics, queuing background work
+    /// if necessary. Pending or closed documents return `None`.
+    pub fn diagnostics(
+        &mut self,
+        id: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<DiagnosticSet>> {
+        let revision = self.document(id)?.revision();
+        if let Some((cached, diagnostics)) = self.analysis.get(&id)
+            && *cached == revision
         {
-            cached.clone()
-        } else {
-            let document = self.server.workspace().document(id)?;
-            let local = self.server.workspace().diagnostics(document);
-            self.local_diagnostics.insert(id, (revision, local.clone()));
-            local
-        };
+            return Some(Arc::clone(diagnostics));
+        }
+        self.analysis.remove(&id);
         self.ensure_analysis(id, cx);
-        let analysis = self
-            .analysis
+        None
+    }
+
+    pub(crate) fn has_diagnostics(&self, id: DocumentId) -> bool {
+        self.analysis
             .get(&id)
-            .filter(|result| result.revision == revision);
-        Some(
-            local
-                .iter()
-                .cloned()
-                .chain(
-                    analysis
-                        .into_iter()
-                        .flat_map(|result| result.diagnostics.iter().cloned()),
-                )
-                .collect(),
-        )
+            .is_some_and(|(_, diagnostics)| !diagnostics.is_empty())
     }
 
     fn ensure_analysis(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        let Some(revision) = self.document(id).map(DocumentSession::revision) else {
-            return;
-        };
-        if self
-            .analysis_pending
-            .get(&id)
-            .is_some_and(|(pending, _)| *pending == revision)
-            || self
-                .analysis
-                .get(&id)
-                .is_some_and(|result| result.revision == revision)
-        {
+        if self.analysis_pending.contains_key(&id) {
             return;
         }
-        let Some(snapshot) = self.server.workspace().analysis_snapshot(id) else {
+        let Some(snapshot) = self.session().analysis_snapshot(id) else {
             return;
         };
+        let lint = self.session().lint_config().clone();
         let task = cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move { snapshot.check() })
+                .spawn(async move { snapshot.check_with_lints(&lint) })
                 .await;
             this.update(cx, |model, cx| {
-                let Some((pending, _)) = model.analysis_pending.get(&id) else {
+                let Some(task) = model.analysis_pending.remove(&id) else {
                     return;
                 };
-                if *pending != revision {
+                task.detach();
+                let Some(revision) = model.document(id).map(DocumentSession::revision) else {
+                    return;
+                };
+                if revision != report.revision {
+                    // A running synchronous scan cannot be preempted. Keep at
+                    // most one snapshot per document and then check the latest.
+                    model.ensure_analysis(id, cx);
                     return;
                 }
-                if let Some((_, task)) = model.analysis_pending.remove(&id) {
-                    // This delivery is finishing now. Dropping it should not
-                    // cancel a task that successfully reached its receiver.
-                    task.detach();
-                }
-                if model
-                    .document(id)
-                    .is_some_and(|doc| doc.revision() == report.revision)
-                {
-                    let changed = !report.diagnostics.is_empty()
-                        || model
-                            .analysis
-                            .get(&id)
-                            .is_some_and(|previous| !previous.diagnostics.is_empty());
-                    model.analysis.insert(id, report);
-                    if changed {
-                        cx.emit(ModelEvent::DiagnosticsChanged(id));
-                        cx.notify();
-                    }
-                }
+                model
+                    .analysis
+                    .insert(id, (revision, Arc::new(report.diagnostics)));
+                cx.emit(ModelEvent::DiagnosticsChanged(id));
+                cx.notify();
             })
             .ok();
         });
-        self.analysis_pending.insert(id, (revision, task));
+        self.analysis_pending.insert(id, task);
     }
 
     /// The shared MCP server and the Live workspace's proposal store.
@@ -650,7 +617,6 @@ impl WorkspaceModel {
             return;
         }
         for id in documents {
-            self.local_diagnostics.remove(&id);
             cx.emit(ModelEvent::DocumentChanged(id));
         }
         cx.notify();
@@ -703,9 +669,51 @@ impl WorkspaceModel {
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
+    use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
     use pica_workspace::WorkspaceConfig;
 
     use super::*;
+
+    #[gpui::test]
+    fn diagnostics_publish_only_the_latest_revision(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("workspace");
+        let source = "```rust\nlet invalid =\n";
+        std::fs::write(temp.path().join("note.md"), source).expect("document");
+        let mut workspace =
+            WorkspaceSession::open(temp.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = workspace.resolve("note.md").expect("path");
+        let doc = workspace.open_document(&path).expect("document");
+        let model = cx.new(|_| WorkspaceModel::new(workspace));
+
+        model.update(cx, |model, cx| {
+            assert!(model.diagnostics(doc, cx).is_none());
+            let mut len = source.len();
+            for text in ["Middle revision\n", "Clean final revision\n"] {
+                let transaction = Transaction::new(vec![TextEdit::replace(
+                    BufferOffset::ZERO..BufferOffset::new(len),
+                    text,
+                )]);
+                model
+                    .update_document(doc, cx, |document| {
+                        document.commit(None, &transaction, None, Timestamp::from_millis(0))
+                    })
+                    .expect("open document")
+                    .expect("replace text");
+                len = text.len();
+                assert!(model.diagnostics(doc, cx).is_none());
+            }
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            assert!(model.analysis_pending.is_empty());
+            let (revision, _) = model
+                .analysis
+                .get(&doc)
+                .expect("checked the latest revision");
+            assert_eq!(*revision, model.document(doc).expect("document").revision());
+            assert!(model.diagnostics(doc, cx).expect("ready").is_empty());
+        });
+    }
 
     #[gpui::test]
     fn closing_documents_releases_cached_and_pending_diagnostics(cx: &mut TestAppContext) {
@@ -723,17 +731,20 @@ mod tests {
             WorkspaceModel::with_server(McpServer::new(workspace, ServerConfig::default()))
         });
         model.update(cx, |model, cx| {
-            assert!(model.diagnostics(ready, cx).is_some());
+            assert!(model.diagnostics(ready, cx).is_none());
         });
         cx.run_until_parked();
         model.update(cx, |model, cx| {
-            assert!(model.analysis.contains_key(&ready));
-            assert!(model.diagnostics(pending, cx).is_some());
+            let result = model.diagnostics(ready, cx).expect("completed diagnostics");
+            assert_eq!(
+                result.as_slice()[0].code,
+                pica_markdown::DiagnosticCode::Vmd203
+            );
+            assert!(model.diagnostics(pending, cx).is_none());
             assert!(model.analysis_pending.contains_key(&pending));
             model.close_document(ready);
             model.close_document(pending);
             assert!(model.analysis.is_empty());
-            assert!(model.local_diagnostics.is_empty());
             assert!(model.analysis_pending.is_empty());
         });
         cx.run_until_parked();

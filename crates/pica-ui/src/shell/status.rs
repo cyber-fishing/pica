@@ -291,7 +291,7 @@ impl StatusBar {
         let counts = self.model.update(cx, |model, cx| {
             model.diagnostics(doc, cx).map(|set| {
                 let mut counts = DiagnosticCounts::default();
-                for diagnostic in &set {
+                for diagnostic in set.iter() {
                     match diagnostic.severity {
                         DiagnosticSeverity::Error => counts.errors += 1,
                         DiagnosticSeverity::Warning => counts.warnings += 1,

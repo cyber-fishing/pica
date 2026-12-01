@@ -156,7 +156,7 @@ pub struct EditorView {
     /// The slider under the pointer.
     pub(crate) player_hover: Option<(crate::media::MediaKey, crate::media::Slider)>,
     pub(crate) player_timer_running: bool,
-    pub(crate) diagnostics: DiagnosticSet,
+    pub(crate) diagnostics: Arc<DiagnosticSet>,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
     pub(crate) signature: Option<LayoutSignature>,
     pub(crate) width_epoch: u64,
@@ -283,7 +283,9 @@ impl EditorView {
                 this.reconcile_players(cx);
             }
             ModelEvent::DiagnosticsChanged(id) if *id == this.doc => {
-                this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
+                if !this.diagnostics.is_empty() || this.model.read(cx).has_diagnostics(*id) {
+                    this.invalidate(DirtyFlags::DIAGNOSTICS, cx);
+                }
             }
             ModelEvent::AgentActivity(activity) if activity.document == this.doc => {
                 this.show_agent_activity(activity, cx);
@@ -342,7 +344,7 @@ impl EditorView {
             player_drag: None,
             player_hover: None,
             player_timer_running: false,
-            diagnostics: DiagnosticSet::default(),
+            diagnostics: Arc::default(),
             prepared: None,
             signature: None,
             width_epoch: 0,
