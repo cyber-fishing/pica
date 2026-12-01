@@ -131,6 +131,27 @@ impl ResourceClassifier {
     /// Returns a path, visibility or I/O error. Unrecognised content is not an
     /// error: it becomes either `Text` or `Binary`.
     pub fn classify(&self, path: &WorkspacePath) -> Result<ClassifiedResource, MediaProbeError> {
+        self.classify_with(path, false)
+    }
+
+    /// Classifies a resource explicitly opened in the desktop. Git ignores
+    /// still apply to workspace discovery and the default classifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same sandbox, file type and I/O errors as [`Self::classify`].
+    pub fn classify_explicit(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<ClassifiedResource, MediaProbeError> {
+        self.classify_with(path, true)
+    }
+
+    fn classify_with(
+        &self,
+        path: &WorkspacePath,
+        explicit: bool,
+    ) -> Result<ClassifiedResource, MediaProbeError> {
         let real =
             sandbox::check_real(&self.root, path, &shown(path)).map_err(|error| match error {
                 WorkspaceError::NotFound { .. } => MediaProbeError::Missing,
@@ -146,7 +167,12 @@ impl ResourceClassifier {
         if !metadata.is_file() {
             return Err(MediaProbeError::NotAFile);
         }
-        match tree::is_listed(&self.root, &self.config, path) {
+        let admitted = if explicit {
+            tree::is_explicit_open_target(&self.root, &self.config, path, &real)
+        } else {
+            tree::is_listed(&self.root, &self.config, path)
+        };
+        match admitted {
             Ok(true) => {}
             Ok(false) | Err(_) => return Err(MediaProbeError::Unsafe),
         }

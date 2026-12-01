@@ -178,7 +178,42 @@ pub(crate) fn is_listed(
     config: &WorkspaceConfig,
     path: &WorkspacePath,
 ) -> Result<bool, WorkspaceError> {
-    let visibility = Visibility::new(root, config);
+    admitted_path(root, path, &Visibility::new(root, config))
+}
+
+pub(crate) fn is_explicit_open_target(
+    root: &Path,
+    config: &WorkspaceConfig,
+    path: &WorkspacePath,
+    real: &Path,
+) -> Result<bool, WorkspaceError> {
+    let visibility = Visibility::new(root, config).with_gitignored(true);
+    if !admitted_path(root, path, &visibility)? {
+        return Ok(false);
+    }
+    let Ok(relative) = real.strip_prefix(root) else {
+        return Ok(false);
+    };
+    if relative.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.eq_ignore_ascii_case(".git") || name.to_ascii_lowercase().starts_with(".pica-")
+    }) || path.components().any(|name| {
+        name.eq_ignore_ascii_case(".git") || name.to_ascii_lowercase().starts_with(".pica-")
+    }) {
+        return Ok(false);
+    }
+    Ok(real.is_file()
+        && visibility.admits(real, false)
+        && real
+            .parent()
+            .is_some_and(|parent| visibility.admits_chain(parent)))
+}
+
+fn admitted_path(
+    root: &Path,
+    path: &WorkspacePath,
+    visibility: &Visibility,
+) -> Result<bool, WorkspaceError> {
     let names: Vec<&str> = path.components().collect();
     let mut current = root.to_path_buf();
     let mut exists = true;

@@ -136,13 +136,13 @@ pub fn link_action(
     } else {
         None
     };
-    match session.is_listed(&path) {
+    if !session.absolute(&path).is_file() {
+        return refuse("links.reason_missing");
+    }
+    match session.is_explicit_open_target(&path) {
         Ok(true) => {}
         Ok(false) => return refuse("links.reason_hidden"),
         Err(error) => return LinkAction::Refuse(error.to_string()),
-    }
-    if !session.absolute(&path).is_file() {
-        return refuse("links.reason_missing");
     }
     if path.is_pdf() {
         LinkAction::OpenPdf { path, page }
@@ -635,16 +635,29 @@ mod tests {
     }
 
     #[test]
-    fn missing_ignored_hidden_and_non_file_paths_are_refused() {
+    fn missing_hidden_and_non_file_paths_are_refused() {
         refused("missing.md", "a.md");
         refused("notes/missing.md", "a.md");
-        refused("ignored/x.md", "a.md");
-        refused("secret.md", "a.md");
         refused(".hidden.md", "a.md");
         refused(".git/config", "a.md");
         refused("notes", "a.md");
         refused("a.md?plain=1", "a.md");
         refused(".", "a.md");
+    }
+
+    #[test]
+    fn explicit_links_open_gitignored_targets_without_changing_discovery() {
+        let (_dir, session) = workspace();
+        let pdf = session.resolve("ignored/x.pdf").expect("PDF");
+        assert!(!session.is_listed(&pdf).expect("hidden from discovery"));
+        assert_eq!(
+            pdf_opens("ignored/x.pdf#page=3", "a.md"),
+            ("ignored/x.pdf".to_owned(), Some(3))
+        );
+        assert!(matches!(
+            act("secret.md", "a.md"),
+            LinkAction::OpenDocument { .. }
+        ));
     }
 
     #[test]
@@ -724,8 +737,6 @@ mod tests {
             "slides/lec 3.pdf#page=two",
             "slides/lec 3.pdf#page=1&page=2",
             "slides/lec 3.pdf#page=999999999999999999999999999999999999",
-            "ignored/x.pdf#page=1",
-            "secret.pdf#page=1",
             ".hidden.pdf#page=1",
             "../outside.pdf#page=1",
             "%2E%2E/outside.pdf#page=1",

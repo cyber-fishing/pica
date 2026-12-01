@@ -1039,7 +1039,7 @@ links:
     zh-CN: "PDF 页码必须是唯一的十进制 page=N，且从 1 开始"
   reason_hidden:
     en: "the file is hidden or ignored by the workspace"
-    zh-CN: "文件被隐藏或被工作区忽略"
+    zh-CN: "工作区限制访问此文件"
   reason_missing:
     en: "no such file"
     zh-CN: "文件不存在"

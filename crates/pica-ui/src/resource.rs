@@ -258,7 +258,7 @@ impl ResourceView {
             let work_path = path.clone();
             let outcome = cx
                 .background_executor()
-                .spawn(async move { classifier.classify(&work_path) })
+                .spawn(async move { classifier.classify_explicit(&work_path) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation == generation {

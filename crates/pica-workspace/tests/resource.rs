@@ -177,3 +177,43 @@ fn special_files_are_rejected_before_the_content_reader() {
         Err(MediaProbeError::NotAFile)
     ));
 }
+
+#[test]
+fn explicit_open_ignores_git_visibility_and_keeps_path_checks() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(".gitignore"), "ignored/\n").unwrap();
+    for folder in ["ignored", ".hidden", ".git", ".pica-state"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+        std::fs::write(root.path().join(folder).join("文本 🙂.txt"), "hello").unwrap();
+    }
+    let session = WorkspaceSession::open(root.path(), WorkspaceConfig::default()).unwrap();
+    let classifier = session.resource_classifier();
+    let ignored = session.resolve("ignored/文本 🙂.txt").unwrap();
+    assert!(!session.is_listed(&ignored).unwrap());
+    assert!(classifier.classify(&ignored).is_err());
+    assert!(matches!(
+        classifier.classify_explicit(&ignored).unwrap().class,
+        ResourceClass::Text(_)
+    ));
+    for name in [
+        ".hidden/文本 🙂.txt",
+        ".git/文本 🙂.txt",
+        ".pica-state/文本 🙂.txt",
+        "missing.txt",
+    ] {
+        let path = session.resolve(name).unwrap();
+        assert!(!session.is_explicit_open_target(&path).unwrap());
+        assert!(classifier.classify_explicit(&path).is_err());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            root.path().join(".git/文本 🙂.txt"),
+            root.path().join("alias.txt"),
+        )
+        .unwrap();
+        let alias = session.resolve("alias.txt").unwrap();
+        assert!(!session.is_explicit_open_target(&alias).unwrap());
+        assert!(classifier.classify_explicit(&alias).is_err());
+    }
+}

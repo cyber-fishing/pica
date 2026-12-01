@@ -86,7 +86,7 @@
 | Typography：字号、行高、段落间距、块内换行间距、字间距 | 已实装 | 同上；缩放快捷键直接修改并保存正文字号 |
 | 多窗口设置草稿、冲突提示与预览所有权 | 已实装 | #123；各窗口独立合并非冲突的已提交字段，同字段冲突保留本地未保存值并显示提示；Cancel / Esc 仅回滚本窗口拥有的预览 |
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
-| Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，不改变默认文档清单、Quick Open、搜索、索引、普通链接、导出、媒体资源或 MCP 权限，hidden 规则不变且 `.git` 永远隐藏。ignored Markdown 可直接打开，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
+| Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，默认文档清单、Quick Open、搜索、索引、导出和 MCP 继续应用 Git 忽略规则。显式点击本地链接或打开独立文件可打开被 Git 忽略的 Markdown、PDF 和媒体。隐藏规则及路径沙箱继续生效，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
 | Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
 | Editor：高亮与格式化能力说明 | 已实装（无独立偏好参数） | 设置页不再把 #98/#100 错列为计划功能；Live 代码块高亮与 CST Format Document 均已实装，格式化规则自定义仍未实装 |
 | Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅与实时编辑标注功能本身可用；多角色审阅设置见 #79 |
