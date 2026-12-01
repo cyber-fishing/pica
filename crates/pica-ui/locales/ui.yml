@@ -585,6 +585,15 @@ problems:
     zh-CN: "修复结果：%{changed} 个文件已更改，%{failed} 个失败"
 
 review:
+  change_offset:
+    en: "Change %{edit} at byte %{offset}"
+    zh-CN: "第 %{edit} 处更改，字节 %{offset}"
+  show_in_document:
+    en: Show in document
+    zh-CN: 在文档中定位
+  empty_chunk:
+    en: No text
+    zh-CN: 无文字
   ready:
     en: "ready for review"
     zh-CN: "可以审阅"
@@ -1039,6 +1048,9 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  agent_skill:
+    en: Install the Pica Agent skill
+    zh-CN: 安装 Pica Agent skill
   adjust_failed:
     en: "Cannot save the setting: %{error}"
     zh-CN: "无法保存该设置：%{error}"

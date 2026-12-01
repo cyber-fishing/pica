@@ -15,8 +15,8 @@ const MAX_HISTORY_VERSIONS: usize = 4096;
 
 /// Transport operations required by the sync core.
 ///
-/// The real CLI intentionally uses the default `current_account` failure until
-/// an official stable account probe is wired. High-level writes must verify it.
+/// High-level writes require a verified account. A transport that cannot
+/// establish one fails closed.
 pub trait LarkTransport {
     /// Returns the currently authorized stable account, not merely `identity=user`.
     fn current_account(&mut self, _cancel: &CancelToken) -> Result<AccountId, LarkError> {

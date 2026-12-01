@@ -197,3 +197,29 @@ Green 的 5,852,544-byte 差值是确定的结构去重结果。RSS 没有在每
 - 连续编辑同一超大 inline block 仍是明显性能问题。后续应优化 inline 表示与可拆分计算，而不是简单提高预算、保留无限旧树或跳过等价检查。
 - 顶层 Green children 与 `BlockMeta` 仍各自保存索引；本轮消除的是重复根 flat，不是统一所有顶层元数据存储。
 - GPUI 固定测试字体栈结果不能替代真实应用 GPU/font stack、首屏 `<100 ms`、Windows 或 macOS 验收。
+
+## 7. 真实桌面进程与全库诊断（#243）
+
+在 Linux x86_64 用 release 版 Pica 和 Xvfb（Vulkan lavapipe 软件渲染）启动真实窗口，每次冷启动使用独立配置、数据目录和 IPC 端点。按同一顺序打开工作区、小笔记、270,000 字节 CJK/emoji 笔记、10 MiB 富 Markdown 和 4096 × 4096 PNG，并使用 Ctrl+W 关闭每个标签。下表每个区间是两次独立进程的采样值，单位 MiB。
+
+| 采样点 | 改动前 RSS | 按需诊断后 RSS |
+| --- | ---: | ---: |
+| 空闲窗口 | 172.7–178.0 | 172.2–172.7 |
+| 富工作区，尚无打开标签 | 529.3–534.4 | 175.0–175.2 |
+| 打开 33 字节笔记 | 556.3–560.5 | 181.7–182.1 |
+| 打开 270,000 字节 CJK/emoji | 570.1–573.5 | 227.7–227.9 |
+| 打开 10 MiB 富 Markdown | 937.6–941.1 | 595.1–595.2 |
+| 关闭 10 MiB 标签，等待 2 秒 | 1087.1–1090.6 | 744.3–745.3 |
+
+额外空目录对照为 174.8 MiB。富工作区尚无打开标签时，匿名比例驻留（`Pss_Anon`）从 412.7–417.5 MiB 降到 59.8–59.9 MiB。构造 Problems 页前主动扫描全部文档会临时解析宽大的 Markdown 文件；独立对照表明让扫描随页面可见性启动，能消除普通打开工作区这一步的内存增量。活动栏在 Problems 隐藏时显示当前文档的诊断数。
+
+打开 10 MiB 样本仍多驻留约 420 MiB，关闭两秒后达到约 745 MiB。当前采样不能分解文档树、尚在运行的派生分析、allocator 保留和软件渲染使用的比例。PNG 测试使用的是尚有图片占位页的桌面版本，不能用于估算实际图片解码。后续在 macOS Release 记录 physical footprint 与 Instruments 分配栈，再比较媒体、PDF、滚动编辑和多标签。两次 Linux 对照不能替代 Mac 真机数据。
+
+复现命令（需要系统 Xvfb、xwininfo、libX11、libXtst 及可用的 Vulkan 实现）：
+
+```sh
+cargo build --locked --release -p pica-desktop
+cargo build --locked --release -p pica-editor --example memory_baseline
+xvfb-run -a python3 scripts/desktop_memory_baseline.py \
+  target/release/pica-desktop target/release/examples/memory_baseline
+```

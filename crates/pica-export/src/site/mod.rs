@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! site/
-//! ├─ index.html            contents of the whole folder tree
+//! ├─ index.html            authored home page or contents of the folder tree
 //! ├─ 404.html  sitemap.xml  .nojekyll  .pica-site
 //! ├─ <folder>/<page>.html  one per Markdown file
 //! └─ assets/pica-<hash>.*  images, media, diagrams, linked files, theme
@@ -460,9 +460,7 @@ impl SiteJob {
     }
 }
 
-/// Every file below `root`, sorted by `/`-separated relative path.
-/// The folder pages of a site: the root `index.html`, then every folder's, in
-/// the order the site writes them.
+/// Generated folder pages in the order the site writes them.
 fn folder_pages(map: &PageMap) -> Vec<String> {
     let pages = map
         .entries()
@@ -475,6 +473,7 @@ fn folder_pages(map: &PageMap) -> Vec<String> {
     tree::SiteTree::new(pages)
         .folders()
         .iter()
+        .skip(usize::from(map.has_home_note()))
         .map(|folder| folder.index())
         .collect()
 }

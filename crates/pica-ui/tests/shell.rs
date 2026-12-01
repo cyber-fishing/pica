@@ -726,6 +726,45 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
 }
 
 #[gpui::test]
+fn workspace_diagnostics_stay_idle_until_the_problems_page_is_visible(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("unopened.md"), "从未打开🙂 \r\n").expect("disk note");
+    let doc = open_doc(&fx, cx, "a.md");
+    let panel = fx
+        .view
+        .read_with(cx, |view, _| view.problems().cloned())
+        .expect("panel");
+    assert!(!fx.view.read_with(cx, |view, _| view.problems_open()));
+    assert!(panel.read_with(cx, |panel, _| panel.workspace_report().is_none()));
+    for _ in 0..2 {
+        let end = text(&fx, cx, doc).len();
+        insert(&fx, cx, doc, end, "text\n");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        settle_ui(cx);
+        assert!(!fx.view.read_with(cx, |view, _| view.problems_open()));
+        assert!(
+            panel.read_with(cx, |panel, _| !panel.is_scanning()),
+            "hidden work scheduled"
+        );
+        assert!(
+            panel.read_with(cx, |panel, _| panel.workspace_report().is_none()),
+            "hidden workspace read"
+        );
+    }
+
+    show(&fx, cx, SidebarPanel::Problems);
+    assert!(panel.read_with(cx, |panel, _| {
+        panel.workspace_report().is_some_and(|report| {
+            report
+                .files
+                .iter()
+                .any(|file| file.path.as_str() == "unopened.md")
+        })
+    }));
+}
+
+#[gpui::test]
 fn workspace_problems_page_scans_filters_reveals_and_fixes_open_and_disk_files(
     cx: &mut TestAppContext,
 ) {

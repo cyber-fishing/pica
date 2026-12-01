@@ -135,6 +135,7 @@ impl PushPlan {
             return Err(LarkError::RemoteChanged);
         }
         record.validate_current_location()?;
+        verify_account(transport, &self.account, cancel)?;
 
         let receipt = match transport.overwrite(&self.file_token, &self.local.rope, cancel) {
             Ok(receipt) => receipt,
