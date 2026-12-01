@@ -39,7 +39,7 @@ pub use entities::{decode_reference, unescape};
 pub(crate) use link_syntax::normalize_uri;
 
 use crate::dialect::DialectFlags;
-use crate::green::{GreenChild, GreenNode};
+use crate::green::{ChildRef, GreenNode};
 use crate::refs::{ReferenceDependencies, ReferenceIndex, ReferenceSnapshot};
 use crate::syntax_kind::SyntaxKind;
 
@@ -68,8 +68,7 @@ pub(crate) fn parse_inline_snapshot(
     references: &ReferenceIndex,
     dialect: DialectFlags,
 ) -> (Arc<GreenNode>, ReferenceSnapshot) {
-    let unresolved =
-        || GreenNode::new(content.kind(), content.flags(), content.children().to_vec());
+    let unresolved = || Arc::new(content.clone());
     let Some((text, gaps)) = virtual_text(source, content, base) else {
         return (unresolved(), ReferenceSnapshot::default());
     };
@@ -105,15 +104,13 @@ fn virtual_text(
     let mut text = String::with_capacity(len);
     let mut gaps = Vec::new();
     let mut offset = 0;
-    for child in content.children() {
+    for child in content.elements() {
         let end = offset + child.text_len() as usize;
         match child {
-            GreenChild::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
-                gaps.push(Gap {
-                    at: text.len(),
-                    node: Arc::clone(node),
-                })
-            }
+            ChildRef::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => gaps.push(Gap {
+                at: text.len(),
+                node: Arc::clone(node),
+            }),
             _ => text.push_str(raw.get(offset..end)?),
         }
         offset = end;

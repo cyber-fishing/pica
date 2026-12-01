@@ -5,6 +5,8 @@
 //! positions are computed on demand by the red tree.
 //! See `docs/markdown-frontend.zh-CN.md` §6.1.
 
+mod tokens;
+
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
@@ -16,6 +18,7 @@ use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
 use crate::refs::BlockReferences;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
+use tokens::TokenRun;
 
 bitflags! {
     /// Structural facts recorded on a [`GreenNode`] while parsing.
@@ -96,6 +99,38 @@ impl From<GreenToken> for GreenChild {
 impl From<Arc<GreenNode>> for GreenChild {
     fn from(node: Arc<GreenNode>) -> Self {
         Self::Node(node)
+    }
+}
+
+/// A view that keeps nodes borrowed and tokens small enough to decode inline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ChildRef<'a> {
+    Node(&'a Arc<GreenNode>),
+    Token(GreenToken),
+}
+
+impl ChildRef<'_> {
+    pub(crate) fn text_len(self) -> u32 {
+        match self {
+            Self::Node(node) => node.text_len(),
+            Self::Token(token) => token.len,
+        }
+    }
+
+    pub(crate) fn owned(self) -> GreenChild {
+        match self {
+            Self::Node(node) => GreenChild::Node(Arc::clone(node)),
+            Self::Token(token) => GreenChild::Token(token),
+        }
+    }
+}
+
+impl<'a> From<&'a GreenChild> for ChildRef<'a> {
+    fn from(child: &'a GreenChild) -> Self {
+        match child {
+            GreenChild::Node(node) => Self::Node(node),
+            GreenChild::Token(token) => Self::Token(*token),
+        }
     }
 }
 
@@ -182,7 +217,8 @@ struct DocumentChildren {
 enum Children {
     Empty,
     One(GreenChild),
-    Many(Arc<[GreenChild]>),
+    Many(Box<[GreenChild]>),
+    Tokens(Arc<TokenRun>),
     Document(Arc<DocumentChildren>),
 }
 
@@ -192,6 +228,7 @@ impl Children {
             Self::Empty | Self::Document(_) => &[],
             Self::One(child) => std::slice::from_ref(child),
             Self::Many(children) => children,
+            Self::Tokens(tokens) => tokens.flat(),
         }
     }
 }
@@ -219,11 +256,27 @@ impl<'a> Iterator for ChildrenIter<'a> {
     }
 }
 
+enum ChildRefs<'a> {
+    Borrowed(ChildrenIter<'a>),
+    Tokens(tokens::Tokens<'a>),
+}
+
+impl<'a> Iterator for ChildRefs<'a> {
+    type Item = ChildRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Borrowed(children) => children.next().map(ChildRef::from),
+            Self::Tokens(tokens) => tokens.next().map(ChildRef::Token),
+        }
+    }
+}
+
 struct ChildrenDebug<'a>(&'a GreenNode);
 
 impl fmt::Debug for ChildrenDebug<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.children_iter()).finish()
+        f.debug_list().entries(self.0.elements()).finish()
     }
 }
 
@@ -256,7 +309,7 @@ impl PartialEq for GreenNode {
         self.kind == other.kind
             && self.text_len == other.text_len
             && self.flags == other.flags
-            && self.children_iter().eq(other.children_iter())
+            && self.elements().eq(other.elements())
     }
 }
 
@@ -267,7 +320,7 @@ impl Hash for GreenNode {
         self.kind.hash(state);
         self.text_len.hash(state);
         self.flags.hash(state);
-        self.children_iter().for_each(|child| child.hash(state));
+        self.elements().for_each(|child| child.hash(state));
     }
 }
 
@@ -286,7 +339,10 @@ impl GreenNode {
                 .into_iter()
                 .next()
                 .map_or(Children::Empty, Children::One),
-            _ => Children::Many(children.into()),
+            _ => TokenRun::pack(&children).map_or_else(
+                || Children::Many(children.into()),
+                |tokens| Children::Tokens(Arc::new(tokens)),
+            ),
         };
         Arc::new(Self {
             kind,
@@ -341,11 +397,11 @@ impl GreenNode {
             return document.tree.summary().first_line_ending;
         }
         let mut base = 0_u32;
-        for child in self.children.local().iter() {
+        for child in self.elements() {
             let first = match child {
-                GreenChild::Node(node) => node.first_line_ending(),
-                GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
-                GreenChild::Token(_) => None,
+                ChildRef::Node(node) => node.first_line_ending(),
+                ChildRef::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
+                ChildRef::Token(_) => None,
             };
             if let Some(offset) = first {
                 return Some(base.saturating_add(offset));
@@ -373,12 +429,14 @@ impl GreenNode {
                     bytes += node.retained_bytes(seen);
                 }
             }
+        } else if let Children::Tokens(tokens) = &self.children {
+            bytes += 2 * size_of::<usize>() + tokens.retained_bytes();
         } else {
             if let Children::Many(children) = &self.children {
-                bytes += 2 * size_of::<usize>() + children.len() * size_of::<GreenChild>();
+                bytes += size_of_val(&**children);
             }
-            for child in self.children.local().iter() {
-                if let GreenChild::Node(node) = child {
+            for child in self.elements() {
+                if let ChildRef::Node(node) = child {
                     bytes += node.retained_bytes(seen);
                 }
             }
@@ -388,9 +446,8 @@ impl GreenNode {
 
     /// Returns the children in source order.
     ///
-    /// A document root materialises a compatibility flat slice on first use.
-    /// Hot traversal should use [`children_iter`](Self::children_iter), which
-    /// reads the persistent root index directly and retains no duplicate array.
+    /// A document root or packed token run materializes a compatibility
+    /// slice on first use. Red-tree traversal works directly on compact data.
     #[must_use]
     pub fn children(&self) -> &[GreenChild] {
         if let Some(document) = self.document() {
@@ -408,13 +465,30 @@ impl GreenNode {
         self.children.local()
     }
 
-    /// Iterates over children without flattening a document root.
+    /// Iterates over borrowed children without flattening a document root.
+    /// On a packed token run, this materializes the borrowed compatibility
+    /// slice, like [`children`](Self::children).
     pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
+        self.borrowed_children()
+    }
+
+    fn borrowed_children(&self) -> ChildrenIter<'_> {
         if let Some(document) = self.document() {
             ChildrenIter::Document(document.tree.iter())
         } else {
             ChildrenIter::Slice(self.children.local().iter())
         }
+    }
+
+    pub(crate) fn elements(&self) -> impl Iterator<Item = ChildRef<'_>> + '_ {
+        match &self.children {
+            Children::Tokens(tokens) => ChildRefs::Tokens(tokens.iter()),
+            _ => ChildRefs::Borrowed(self.borrowed_children()),
+        }
+    }
+
+    pub(crate) fn has_packed_tokens(&self) -> bool {
+        matches!(self.children, Children::Tokens(_))
     }
 
     /// Returns one child. Document children are looked up in the persistent
@@ -517,5 +591,59 @@ mod tests {
         assert_eq!(root.children().len(), 128);
         assert!(root.document().unwrap().flat.get().is_some());
         assert!(root.retained_bytes(&mut Default::default()) > before);
+    }
+
+    #[test]
+    fn packed_children_match_the_unpacked_tree_without_allocating_a_flat_slice() {
+        use crate::{DialectFlags, RedElement, RedNode, ReferenceIndex, parse_inline, tokenize};
+        use pica_buffer::BufferOffset;
+
+        let input = "段落 text *with emphasis* 🙂\r\n";
+        let children: Vec<_> = tokenize(input).map(GreenChild::Token).collect();
+        let packed = GreenNode::new(
+            SyntaxKind::InlineContent,
+            NodeFlags::empty(),
+            children.clone(),
+        );
+        let unpacked = Arc::new(GreenNode {
+            children: Children::Many(children.into()),
+            ..(*packed).clone()
+        });
+        assert!(packed.has_packed_tokens());
+        assert_eq!(packed, unpacked);
+        let hash = |node: &GreenNode| {
+            let mut state = std::collections::hash_map::DefaultHasher::new();
+            node.hash(&mut state);
+            state.finish()
+        };
+        assert_eq!(hash(&packed), hash(&unpacked));
+        assert_eq!(packed.first_line_ending(), unpacked.first_line_ending());
+
+        let packed_red = RedNode::new_root(Arc::clone(&packed));
+        let unpacked_red = RedNode::new_root(Arc::clone(&unpacked));
+        let spans = |root: &RedNode| {
+            root.children()
+                .filter_map(|child| match child {
+                    RedElement::Token(token) => Some((token.kind(), token.range())),
+                    RedElement::Node(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&packed_red), spans(&unpacked_red));
+        assert!(packed_red.child_nodes().next().is_none());
+        let resolved = |node: &GreenNode| {
+            parse_inline(
+                input,
+                node,
+                BufferOffset::ZERO,
+                &ReferenceIndex::default(),
+                DialectFlags::pica(),
+            )
+        };
+        let bytes = packed.retained_bytes(&mut Default::default());
+        assert_eq!(resolved(&packed), resolved(&unpacked));
+        assert_eq!(packed.retained_bytes(&mut Default::default()), bytes);
+        assert_eq!(packed.children(), unpacked.children());
+        assert!(packed.retained_bytes(&mut Default::default()) > bytes);
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pica_buffer::BufferOffset;
 
-use crate::green::{GreenChild, GreenNode, GreenToken, NodeFlags};
+use crate::green::{ChildRef, GreenNode, GreenToken, NodeFlags};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 #[derive(Debug)]
@@ -138,7 +138,7 @@ impl RedNode {
         let mut offset = self.0.offset;
         self.0
             .green
-            .children_iter()
+            .elements()
             .enumerate()
             .map(move |(index, child)| {
                 let start = offset;
@@ -149,20 +149,24 @@ impl RedNode {
 
     /// Iterates over the child nodes in source order.
     pub fn child_nodes(&self) -> impl Iterator<Item = Self> + '_ {
-        self.children().filter_map(|child| match child {
-            RedElement::Node(node) => Some(node),
-            RedElement::Token(_) => None,
-        })
+        (!self.0.green.has_packed_tokens())
+            .then(|| self.children())
+            .into_iter()
+            .flatten()
+            .filter_map(|child| match child {
+                RedElement::Node(node) => Some(node),
+                RedElement::Token(_) => None,
+            })
     }
 
-    fn element(&self, child: &GreenChild, offset: BufferOffset, index: usize) -> RedElement {
+    fn element(&self, child: ChildRef<'_>, offset: BufferOffset, index: usize) -> RedElement {
         match child {
-            GreenChild::Node(green) => {
+            ChildRef::Node(green) => {
                 RedElement::Node(self.child_node(Arc::clone(green), offset, index))
             }
-            GreenChild::Token(token) => RedElement::Token(RedToken {
+            ChildRef::Token(token) => RedElement::Token(RedToken {
                 parent: self.clone(),
-                token: *token,
+                token,
                 offset,
                 index,
             }),
