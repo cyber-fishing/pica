@@ -286,7 +286,9 @@ impl ProblemsPanel {
             if this.doc == Some(*id) {
                 this.document_changed(cx);
             }
-            this.schedule_workspace_scan(cx);
+            if matches!(event, ModelEvent::DocumentChanged(_)) {
+                this.schedule_workspace_scan(cx);
+            }
         });
         Self {
             model,
@@ -370,7 +372,7 @@ impl ProblemsPanel {
             }
             // While a rescan is debounced/running, do not show the previous
             // revision's active-document count. Other files keep their latest
-            // completed report; the open document is cheap to refresh already.
+            // completed report while this document's result is pending.
             let Some(doc) = self.doc else {
                 return report.problem_count();
             };

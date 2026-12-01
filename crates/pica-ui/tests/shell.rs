@@ -511,7 +511,6 @@ fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppConte
 #[gpui::test]
 fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
-    show(&fx, cx, SidebarPanel::Problems);
     let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n\r\nafter\r\n";
     std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
     let doc = open_doc(&fx, cx, "a.md");
@@ -527,6 +526,7 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
         editor.read_with(cx, |editor, _| editor.stats().diagnostic_underlines) > 0,
         "the visible diagnostic has no source underline"
     );
+    show(&fx, cx, SidebarPanel::Problems);
     let problems = fx
         .view
         .read_with(cx, |v, _| v.problems().cloned())
@@ -546,6 +546,8 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
         .update(cx, |p, cx| p.apply_quickfix(0, 0, cx))
         .expect("QuickFix");
     assert_ne!(revision, row.revision);
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
     cx.run_until_parked();
     assert_eq!(
@@ -585,11 +587,16 @@ fn a_problem_quickfix_is_atomic_and_one_undo_restores_the_diagnostic(cx: &mut Te
 #[gpui::test]
 fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
-    show(&fx, cx, SidebarPanel::Problems);
     let source = "中文😀 \r\n\r\n \r\n\r\n- one\r\n* two\r\n";
     let fixed = "中文😀\r\n\r\n- one\r\n- two\r\n";
     std::fs::write(fx.dir.path().join("a.md"), source).expect("lint source");
     let doc = open_doc(&fx, cx, "a.md");
+    let status = fx
+        .view
+        .read_with(cx, |v, _| v.status().cloned())
+        .expect("status");
+    let status_count = status.update(cx, |s, cx| s.diagnostic_count(cx));
+    show(&fx, cx, SidebarPanel::Problems);
     let problems = fx
         .view
         .read_with(cx, |v, _| v.problems().cloned())
@@ -607,19 +614,15 @@ fn batch_lint_fixes_are_explicit_and_one_undo_restores_every_byte(cx: &mut TestA
             "missing {code:?}"
         );
     }
-    let status = fx
-        .view
-        .read_with(cx, |v, _| v.status().cloned())
-        .expect("status");
     let count = problems.read_with(cx, |p, _| p.rows().len());
-    assert_eq!(
-        status.update(cx, |s, cx| s.diagnostic_count(cx)),
-        Some(count)
-    );
+    assert_eq!(status_count, Some(count));
 
     problems
         .update(cx, |p, cx| p.apply_lint_fixes(cx))
         .expect("batch lint fix");
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
+    cx.run_until_parked();
     assert_eq!(text(&fx, cx, doc), fixed);
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
     assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
@@ -690,21 +693,12 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
             "version = 1\n[rules]\ntrailing_whitespace = \"error\"\nmixed_list_markers = \"off\"\n[options]\nmax_consecutive_blank_lines = 3\n",
         ),
     );
-    show(&fx, cx, SidebarPanel::Problems);
     std::fs::write(
         fx.dir.path().join("a.md"),
         "中文😀 \r\n\r\n\r\n\r\n- one\r\n* two\r\n",
     )
     .expect("configured lint source");
-    open_doc(&fx, cx, "a.md");
-    let problems = fx
-        .view
-        .read_with(cx, |v, _| v.problems().cloned())
-        .expect("problems");
-    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
-    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
-    assert_eq!(row.diagnostic.code, DiagnosticCode::Vml001);
-    assert_eq!(row.diagnostic.severity, DiagnosticSeverity::Error);
+    let doc = open_doc(&fx, cx, "a.md");
     let live_underlines = fx.view.read_with(cx, |view, cx| {
         view.active_editor()
             .map(|editor| editor.read(cx).stats().diagnostic_underlines)
@@ -718,9 +712,21 @@ fn shared_lint_configuration_controls_problems_status_and_single_quickfix(cx: &m
         .read_with(cx, |v, _| v.status().cloned())
         .expect("status");
     assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(1));
+    show(&fx, cx, SidebarPanel::Problems);
+    let problems = fx
+        .view
+        .read_with(cx, |v, _| v.problems().cloned())
+        .expect("problems");
+    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    let row = problems.read_with(cx, |p, _| p.rows()[0].clone());
+    assert_eq!(row.diagnostic.code, DiagnosticCode::Vml001);
+    assert_eq!(row.diagnostic.severity, DiagnosticSeverity::Error);
     problems
         .update(cx, |p, cx| p.apply_quickfix(0, 0, cx))
         .expect("configured lint QuickFix");
+    fx.view
+        .update_in(cx, |v, window, cx| v.activate(doc, window, cx));
+    cx.run_until_parked();
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
     assert_eq!(status.update(cx, |s, cx| s.diagnostic_count(cx)), Some(0));
 }
@@ -1436,7 +1442,7 @@ fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
         .view
         .read_with(cx, |v, _| v.problems().cloned())
         .expect("problems");
-    assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+    assert_eq!(problems.update(cx, |p, cx| p.badge_count(cx)), 1);
     cx.simulate_keystrokes(DOC_END);
     cx.run_until_parked();
     let initial = fx.view.read_with(cx, |v, cx| {
@@ -1493,7 +1499,7 @@ fn runtime_theme_actions_rebuild_complex_frames_without_moving_the_viewport(
             initial_anchor,
             "viewport content moved after {expected:?}: {stats:?}"
         );
-        assert_eq!(problems.read_with(cx, |p, _| p.rows().len()), 1);
+        assert_eq!(problems.update(cx, |p, cx| p.badge_count(cx)), 1);
         assert_eq!(text(&fx, cx, doc), source);
     }
 }

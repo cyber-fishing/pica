@@ -1,4 +1,4 @@
-//! Sandboxed embedded-language and local-resource diagnostics.
+//! Revision-scoped Markdown diagnostics and sandboxed resource checks.
 //!
 //! The snapshot owns cheap clones of the immutable `Rope` and `SyntaxTree`.
 //! Link extraction, sub-language parsing and resource I/O therefore all run
@@ -10,8 +10,8 @@ use std::path::{Component, Path, PathBuf};
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
-    Diagnostic, DiagnosticCode, DiagnosticSet, RedNode, SyntaxKind, SyntaxTree, TokenKind,
-    decode_reference, unescape,
+    Diagnostic, DiagnosticCode, DiagnosticSet, LintConfig, RedNode, SyntaxKind, SyntaxTree,
+    TokenKind, decode_reference, diagnostics_with_lints, unescape,
 };
 
 use crate::embedded;
@@ -67,10 +67,9 @@ pub struct AnalysisSnapshot {
 /// The result of checking a [`AnalysisSnapshot`].
 #[derive(Clone, Debug)]
 pub struct AsyncDiagnostics {
-    /// The revision whose targets were checked.
+    /// The revision that was checked.
     pub revision: Revision,
-    /// Missing or unsafe local targets and invalid embedded languages, in
-    /// document order.
+    /// The findings in document order.
     pub diagnostics: DiagnosticSet,
 }
 
@@ -98,6 +97,16 @@ impl AnalysisSnapshot {
     #[must_use]
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    /// Checks Markdown, configured lints, embedded languages and local targets
+    /// against the same revision. Run this on a background executor in the UI.
+    #[must_use]
+    pub fn check_with_lints(&self, lint: &LintConfig) -> AsyncDiagnostics {
+        let local = diagnostics_with_lints(&self.syntax, &self.text, lint);
+        let mut report = self.check();
+        report.diagnostics = local.into_iter().chain(report.diagnostics).collect();
+        report
     }
 
     /// Parses embedded languages and checks local targets. Callers should run
@@ -142,18 +151,10 @@ impl WorkspaceSession {
     /// on a background executor.
     #[must_use]
     pub fn diagnostics_with_resources(&self, id: DocumentId) -> DiagnosticSet {
-        let Some(document) = self.document(id) else {
-            return DiagnosticSet::default();
-        };
-        let local = self.diagnostics(document);
-        let Some(snapshot) = self.analysis_snapshot(id) else {
-            return local;
-        };
-        local
-            .iter()
-            .cloned()
-            .chain(snapshot.check().diagnostics.iter().cloned())
-            .collect()
+        self.analysis_snapshot(id)
+            .map_or_else(DiagnosticSet::default, |snapshot| {
+                snapshot.check_with_lints(self.lint_config()).diagnostics
+            })
     }
 }
 

@@ -13,8 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pica_buffer::{BufferOffset, Revision, Timestamp, Transaction};
 use pica_editor::{DocumentSession, SessionError};
 use pica_markdown::{
-    CodeActionKind, Diagnostic, DiagnosticSet, LintConfig, LintFixError, diagnostics_with_lints,
-    preferred_diagnostic_edits,
+    CodeActionKind, Diagnostic, DiagnosticSet, LintConfig, LintFixError, preferred_diagnostic_edits,
 };
 
 use crate::error::WorkspaceError;
@@ -148,8 +147,7 @@ impl WorkspaceDiagnosticsSnapshot {
                 None => RecoveryBase::of(&document.metadata.encode(&document.text), None),
             };
             let syntax = document.syntax(self.workspace.config);
-            let local = diagnostics_with_lints(&syntax, &document.text, &self.lint);
-            let resources = AnalysisSnapshot::from_parts(
+            let diagnostics = AnalysisSnapshot::from_parts(
                 self.workspace.root.clone(),
                 self.workspace.config,
                 document.path.clone(),
@@ -157,13 +155,8 @@ impl WorkspaceDiagnosticsSnapshot {
                 document.text.clone(),
                 syntax,
             )
-            .check()
+            .check_with_lints(&self.lint)
             .diagnostics;
-            let diagnostics = local
-                .iter()
-                .cloned()
-                .chain(resources.iter().cloned())
-                .collect();
             files.push(WorkspaceDiagnosticFile {
                 path: document.path,
                 document: document.id,
