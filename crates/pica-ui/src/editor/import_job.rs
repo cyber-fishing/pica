@@ -1,15 +1,28 @@
 //! Shared state of one running media import: a cancel flag the worker checks
 //! and the progress the worker reports, readable from the UI thread.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
+
+use crate::task_center::Progress;
 
 /// One import's cancellation flag and progress counters.
 #[derive(Debug, Default)]
 pub(super) struct ImportJob {
     cancel: AtomicBool,
     finished: AtomicBool,
-    done: AtomicU64,
-    total: AtomicU64,
+    progress: Mutex<CopyProgress>,
+}
+
+#[derive(Debug, Default)]
+struct CopyProgress {
+    file: String,
+    files_done: usize,
+    files_total: usize,
+    done: u64,
+    total: u64,
 }
 
 impl ImportJob {
@@ -25,9 +38,19 @@ impl ImportJob {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    pub(super) fn start_file(&self, file: String, files_done: usize, files_total: usize) {
+        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = CopyProgress {
+            file,
+            files_done,
+            files_total,
+            ..CopyProgress::default()
+        };
+    }
+
     pub(super) fn record(&self, done: u64, total: u64) {
-        self.total.store(total, Ordering::Relaxed);
-        self.done.store(done, Ordering::Relaxed);
+        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        progress.total = total;
+        progress.done = done.min(total);
     }
 
     pub(super) fn finish(&self) {
@@ -38,14 +61,18 @@ impl ImportJob {
         self.finished.load(Ordering::Relaxed)
     }
 
-    /// Percent of the current file copied, once that file is at least
-    /// `min_total` bytes; `None` for small files and before any progress.
-    pub(super) fn percent_of_at_least(&self, min_total: u64) -> Option<u64> {
-        let total = self.total.load(Ordering::Relaxed);
-        if total < min_total {
+    pub(super) fn progress(&self, min_total: u64) -> Option<Progress> {
+        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if progress.total < min_total {
             return None;
         }
-        Some((self.done.load(Ordering::Relaxed).min(total) * 100) / total)
+        Some(Progress::Import {
+            file: progress.file.clone(),
+            files_done: progress.files_done,
+            files_total: progress.files_total,
+            bytes_done: progress.done,
+            bytes_total: progress.total,
+        })
     }
 }
 
@@ -82,13 +109,31 @@ mod tests {
     #[test]
     fn progress_is_reported_only_for_large_files() {
         let job = ImportJob::default();
-        assert_eq!(job.percent_of_at_least(100), None);
+        assert_eq!(job.progress(100), None);
         job.record(10, 50);
-        assert_eq!(job.percent_of_at_least(100), None);
+        assert_eq!(job.progress(100), None);
         job.record(150, 200);
-        assert_eq!(job.percent_of_at_least(100), Some(75));
+        assert_eq!(
+            job.progress(100),
+            Some(Progress::Import {
+                file: String::new(),
+                files_done: 0,
+                files_total: 0,
+                bytes_done: 150,
+                bytes_total: 200
+            })
+        );
         job.record(300, 200);
-        assert_eq!(job.percent_of_at_least(100), Some(100));
+        assert_eq!(
+            job.progress(100),
+            Some(Progress::Import {
+                file: String::new(),
+                files_done: 0,
+                files_total: 0,
+                bytes_done: 200,
+                bytes_total: 200
+            })
+        );
     }
 
     #[test]

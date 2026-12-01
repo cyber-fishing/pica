@@ -150,6 +150,7 @@ pub struct EditorView {
     pub(crate) players: PlayerStore,
     /// Media imports still running; closing the view cancels them.
     imports: Vec<Arc<import_job::ImportJob>>,
+    pub(crate) task_center: Option<gpui::WeakEntity<crate::task_center::TaskCenter>>,
     /// The progress or volume control a held mouse button drags.
     pub(crate) player_drag: Option<crate::media::PlayerDrag>,
     /// The slider under the pointer.
@@ -320,6 +321,7 @@ impl EditorView {
             focus_handle: cx.focus_handle(),
             dirty: DirtyFlags::all(),
             imports: Vec::new(),
+            task_center: None,
             map: None,
             map_revision: None,
             map_reveal: Vec::new(),

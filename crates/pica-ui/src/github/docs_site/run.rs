@@ -10,18 +10,21 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Window};
+use gpui::{App, AppContext as _, WeakEntity, Window};
 use pica_export::{
     DocsIndexJob, DocsSite, ExportEnvironment, ExportError, ExportTheme, SiteReport, require_ready,
 };
 use pica_git::GitConfig;
 
 use super::{BuiltSite, DocsError, DocsServices, DocsSitePublish, Preview, SiteBuilder};
-use crate::components::{ConfirmDialog, ProgressToast};
+use crate::components::ConfirmDialog;
 use crate::github::publish::GitSitePublisher;
 use crate::github::{self, folder_name};
 use crate::i18n;
-use crate::shell::site_export::SiteRequest;
+use crate::shell::site_export::{SiteRequest, issue_line};
+use crate::task_center::{
+    Completion, Phase, Progress, ResultAction, Scope, TaskCenter, TaskHandle, TaskKind,
+};
 use messages::{finish_error, preview_message, published};
 
 /// The workspace a site is built from.
@@ -117,16 +120,23 @@ impl SiteBuilder for WorkspaceSiteBuilder {
 
 /// Starts "Publish GitHub docs site…". Without a signed-in account, the sign-in
 /// dialog opens first and the publish starts once the sign-in succeeds.
-pub(crate) fn start(window: &mut Window, cx: &mut App, source: SiteSource) {
+pub(crate) fn start(
+    window: &mut Window,
+    cx: &mut App,
+    source: SiteSource,
+    tasks: WeakEntity<TaskCenter>,
+) {
     if github::is_signed_in(cx) {
-        begin(window, cx, source);
+        begin(window, cx, source, tasks);
     } else {
-        github::sign_in_then(window, cx, move |window, cx| begin(window, cx, source));
+        github::sign_in_then(window, cx, move |window, cx| {
+            begin(window, cx, source, tasks)
+        });
     }
 }
 
 /// Creates the publish and runs its first step.
-fn begin(window: &mut Window, cx: &mut App, source: SiteSource) {
+fn begin(window: &mut Window, cx: &mut App, source: SiteSource, center: WeakEntity<TaskCenter>) {
     let Some(repositories) = github::repositories(cx) else {
         return;
     };
@@ -143,36 +153,74 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource) {
         )),
     };
     let cache = pica_settings::user_data_dir().join("github-docs");
+    let Some(tasks) = center.upgrade() else {
+        return;
+    };
+    let task = tasks.update(cx, |tasks, cx| {
+        tasks.begin(TaskKind::Publish, Scope::Workspace, title.clone(), cx)
+    });
     match DocsSitePublish::new(services, title, cache) {
         Ok(flow) => lookup_step(
             PublishRun {
                 flow,
-                toast: ProgressToast::new(),
+                task,
+                center,
+                warnings: Vec::new(),
             },
             window,
             cx,
         ),
-        Err(error) => finish_error(error, window, cx),
+        Err(error) => record_failure(task, error, Vec::new(), window, cx),
     }
 }
 
 struct PublishRun {
     flow: DocsSitePublish,
-    toast: ProgressToast,
+    task: TaskHandle,
+    center: WeakEntity<TaskCenter>,
+    warnings: Vec<String>,
 }
 
-/// One step of the publish: the text of its progress toast, whether that toast
-/// offers Cancel, and the background work of the step.
+fn record_failure(
+    task: TaskHandle,
+    error: DocsError,
+    warnings: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    record_result_error(task, error, warnings, None, window, cx);
+}
+
+fn record_result_error(
+    task: TaskHandle,
+    error: DocsError,
+    warnings: Vec<String>,
+    retry: Option<ResultAction>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let outcome = if matches!(error, DocsError::Cancelled) {
+        Completion::Cancelled
+    } else {
+        Completion::Failed
+    };
+    let message = messages::error_status(&error).1.to_string();
+    if task.finish(outcome, message, warnings, retry, cx) {
+        finish_error(error, window, cx);
+    }
+}
+
+/// One of the publish stages and its background work.
 struct Step<T> {
     key: &'static str,
+    number: u8,
     cancellable: bool,
     work: fn(&mut DocsSitePublish) -> Result<T, DocsError>,
     /// Where to start over when the step finds the build stale.
     restart: Option<SiteSource>,
 }
 
-/// Runs `step` on the background executor behind its progress toast. `next` runs
-/// in the window with the publish and the step's value; a failure is shown instead.
+/// Tracks the stage while its work runs off the UI thread.
 fn run_step<T: Send + 'static>(
     window: &mut Window,
     cx: &mut App,
@@ -180,32 +228,73 @@ fn run_step<T: Send + 'static>(
     step: Step<T>,
     next: impl FnOnce(PublishRun, T, &mut Window, &mut App) + 'static,
 ) {
-    announce(window, cx, &run, &step);
-    let restart = step.restart.clone();
+    let cancel = step.cancellable.then(|| {
+        let canceller = run.flow.canceller();
+        Box::new(move || canceller.cancel()) as Box<dyn Fn()>
+    });
+    if !run.task.enter(
+        Phase::Running,
+        Progress::Stage {
+            label: step.key,
+            step: step.number,
+            total: 6,
+        },
+        cancel,
+        cx,
+    ) {
+        record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
+        return;
+    }
+    let restart = step.restart;
     let handle = window.window_handle();
+    let PublishRun {
+        mut flow,
+        task,
+        center,
+        warnings,
+    } = run;
     let work = cx.background_spawn(async move {
-        let outcome = (step.work)(&mut run.flow);
-        (run, outcome)
+        let outcome = (step.work)(&mut flow);
+        (flow, outcome)
     });
     cx.spawn(async move |cx| {
-        let (run, outcome) = work.await;
+        let (flow, outcome) = work.await;
         cx.update(|cx| {
             handle
                 .update(cx, |_, window, cx| match outcome {
-                    Ok(value) => {
+                    Ok(value) if !task.is_cancelling(cx) => {
                         github::show_pending_notices(window, cx);
-                        next(run, value, window, cx);
+                        next(
+                            PublishRun {
+                                flow,
+                                task,
+                                center,
+                                warnings,
+                            },
+                            value,
+                            window,
+                            cx,
+                        );
                     }
+                    Ok(_) => record_failure(task, DocsError::Cancelled, warnings, window, cx),
                     Err(DocsError::VisibilityChanged) => {
-                        run.toast.dismiss(window, cx);
-                        finish_error(DocsError::VisibilityChanged, window, cx);
+                        record_failure(task, DocsError::VisibilityChanged, warnings, window, cx);
                         if let Some(source) = restart {
-                            start(window, cx, source);
+                            start(window, cx, source, center);
                         }
                     }
                     Err(error) => {
-                        run.toast.dismiss(window, cx);
-                        finish_error(error, window, cx);
+                        let retry = flow
+                            .source()
+                            .filter(|_| !matches!(error, DocsError::Cancelled))
+                            .map(|source| ResultAction {
+                                label: "tasks.retry",
+                                run: Rc::new(move |window, cx| {
+                                    crate::components::close_dialog(window, cx);
+                                    start(window, cx, source.clone(), center.clone());
+                                }),
+                            });
+                        record_result_error(task, error, warnings, retry, window, cx);
                     }
                 })
                 .ok();
@@ -214,29 +303,10 @@ fn run_step<T: Send + 'static>(
     .detach();
 }
 
-/// Shows the progress toast of `step`. A cancellable step's Cancel stops the
-/// publish; a step that cannot be stopped shows no Cancel.
-fn announce<T>(window: &mut Window, cx: &mut App, run: &PublishRun, step: &Step<T>) {
-    let message = i18n::tr(step.key);
-    if step.cancellable {
-        let canceller = run.flow.canceller();
-        run.toast.show_with_action(
-            window,
-            cx,
-            message,
-            i18n::tr("site_export.cancel"),
-            move |_, _| {
-                canceller.cancel();
-            },
-        );
-    } else {
-        run.toast.show(window, cx, message);
-    }
-}
-
 fn lookup_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_checking",
+        number: 1,
         cancellable: true,
         work: DocsSitePublish::lookup,
         restart: None,
@@ -249,6 +319,7 @@ fn lookup_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 fn build_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_building",
+        number: 2,
         cancellable: true,
         work: DocsSitePublish::build,
         restart: None,
@@ -261,6 +332,7 @@ fn build_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 fn plan_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_planning",
+        number: 3,
         cancellable: true,
         work: DocsSitePublish::plan,
         restart: None,
@@ -272,25 +344,50 @@ fn plan_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 
 /// Asks the user to confirm what the publish creates and changes. Cancelling
 /// drops the publish and removes its private build.
-fn confirm(flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut App) {
-    flow.toast.dismiss(window, cx);
+fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut App) {
+    if !flow.task.enter(
+        Phase::WaitingForConfirmation,
+        Progress::Indeterminate,
+        None,
+        cx,
+    ) {
+        record_failure(flow.task, DocsError::Cancelled, flow.warnings, window, cx);
+        return;
+    }
+    flow.warnings = preview
+        .built
+        .issues
+        .iter()
+        .take(32)
+        .map(issue_line)
+        .collect();
     let message = preview_message(&preview);
     let source = flow.flow.source();
+    let center = flow.center.clone();
     let waiting = Rc::new(RefCell::new(Some(flow)));
     let dropped = Rc::clone(&waiting);
+    let cancelled = Rc::clone(&waiting);
     let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
-        .confirm_label(i18n::tr("github.docs_confirm"));
+        .confirm_label(i18n::tr("github.docs_confirm"))
+        .on_cancel(move |window, cx| {
+            if let Some(run) = cancelled.borrow_mut().take() {
+                record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
+            }
+        });
     if preview.plan.removed > 0 {
         dialog = dialog.danger();
     }
     if let Some(source) = source {
         dialog = dialog.extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
             // The build is stale once the list changes: drop it and start over.
-            dropped.borrow_mut().take();
+            if let Some(run) = dropped.borrow_mut().take() {
+                record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
+            }
             let source = source.clone();
+            let center = center.clone();
             let (root, config) = (source.root.clone(), source.config);
             crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
-                start(window, cx, source.clone());
+                start(window, cx, source.clone(), center.clone());
             });
         });
     }
@@ -306,6 +403,7 @@ fn confirm(flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut App
 fn push_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_publishing",
+        number: 5,
         cancellable: true,
         work: DocsSitePublish::push,
         restart: flow.flow.source(),
@@ -320,12 +418,27 @@ fn push_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 fn pages_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_enabling_pages",
+        number: 6,
         cancellable: false,
         work: DocsSitePublish::ensure_pages,
         restart: None,
     };
     run_step(window, cx, flow, step, |run, address, window, cx| {
-        run.toast.dismiss(window, cx);
-        published(&address, window, cx);
+        let url = address.clone();
+        let action = Rc::new(move |window: &mut Window, cx: &mut App| {
+            github::links::open_site_or_refuse(&url, window, cx);
+        });
+        if run.task.finish(
+            Completion::Succeeded,
+            address.clone(),
+            run.warnings,
+            Some(ResultAction {
+                label: "github.docs_open_site",
+                run: action,
+            }),
+            cx,
+        ) {
+            published(&address, window, cx);
+        }
     });
 }

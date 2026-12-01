@@ -9,6 +9,7 @@ use pica_editor::{TrackId, commands};
 use super::import::ImportBatch;
 use super::{EditorEvent, EditorView};
 use crate::i18n;
+use crate::task_center::{Completion, TaskHandle};
 
 /// How often a finished import checks whether IME composition has ended.
 const COMPOSITION_POLL: Duration = Duration::from_millis(250);
@@ -22,28 +23,63 @@ impl EditorView {
         batch: ImportBatch,
         track: TrackId,
         cancelled: bool,
+        task: Option<TaskHandle>,
         cx: &mut Context<Self>,
     ) {
         if self.marked_range(cx).is_some() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(COMPOSITION_POLL).await;
-                this.update(cx, |this, cx| {
-                    this.finish_import(batch, track, cancelled, cx)
-                })
-                .ok();
+                let detached = task.clone();
+                let complete = this.update(cx, |this, cx| {
+                    this.finish_import(batch, track, cancelled, task, cx);
+                });
+                if complete.is_err()
+                    && let Some(task) = detached
+                {
+                    cx.update(|cx| {
+                        task.finish(
+                            Completion::Cancelled,
+                            i18n::tr("editor.import_cancelled").to_string(),
+                            Vec::new(),
+                            None,
+                            cx,
+                        )
+                    });
+                }
             })
             .detach();
             return;
         }
-        for message in batch.failures {
-            self.fail(message, cx);
+        if let Some(task) = task {
+            let cancelled = cancelled || task.is_cancelling(cx);
+            let mut warnings = batch.failures;
+            let inserted = self.try_insert_at_track(&batch.markdown, track, cx);
+            let failed = inserted.is_err() || (batch.markdown.is_empty() && !warnings.is_empty());
+            warnings.extend(inserted.err());
+            let (outcome, key) = if cancelled {
+                (Completion::Cancelled, "editor.import_cancelled")
+            } else if failed {
+                (Completion::Failed, "tasks.import_failed")
+            } else if !warnings.is_empty() {
+                (Completion::Succeeded, "tasks.import_partial")
+            } else {
+                (Completion::Succeeded, "tasks.import_succeeded")
+            };
+            let message = i18n::tr(key).to_string();
+            if task.finish(outcome, message.clone(), warnings, None, cx) {
+                cx.emit(EditorEvent::Notice { message });
+            }
+        } else {
+            for message in batch.failures {
+                self.fail(message, cx);
+            }
+            if cancelled {
+                cx.emit(EditorEvent::Notice {
+                    message: i18n::tr("editor.import_cancelled").to_string(),
+                });
+            }
+            self.insert_at_track(&batch.markdown, track, cx);
         }
-        if cancelled {
-            cx.emit(EditorEvent::Notice {
-                message: i18n::tr("editor.import_cancelled").to_string(),
-            });
-        }
-        self.insert_at_track(&batch.markdown, track, cx);
     }
 
     /// Pastes `markdown` at the tracked selection in one transaction, pinned
@@ -54,6 +90,17 @@ impl EditorView {
         track: TrackId,
         cx: &mut Context<Self>,
     ) {
+        if let Err(error) = self.try_insert_at_track(markdown, track, cx) {
+            self.fail(error, cx);
+        }
+    }
+
+    fn try_insert_at_track(
+        &mut self,
+        markdown: &str,
+        track: TrackId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let (doc, model) = (self.doc, self.model.clone());
         let prepared = {
             let model = model.read(cx);
@@ -68,26 +115,19 @@ impl EditorView {
             model.configure_document(doc, |document| document.untrack(track));
         });
         if markdown.is_empty() {
-            return;
+            return Ok(());
         }
         let Some((transaction, revision)) = prepared else {
-            self.fail(
-                "The files were saved, but the document was replaced before they could be inserted."
-                    .to_owned(),
-                cx,
-            );
-            return;
+            return Err("The files were saved, but the document was replaced before they could be inserted.".to_owned());
         };
         let Some(transaction) = transaction else {
-            self.fail(
+            return Err(
                 "The files were saved, but could not be inserted at the captured position."
                     .to_owned(),
-                cx,
             );
-            return;
         };
-        if let Err(error) = self.commit_inner(&transaction, Some(revision), cx) {
-            self.fail(format!("Inserting the imported media failed: {error}"), cx);
-        }
+        self.commit_inner(&transaction, Some(revision), cx)
+            .map(|_| ())
+            .map_err(|error| format!("Inserting the imported media failed: {error}"))
     }
 }

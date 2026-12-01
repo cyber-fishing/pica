@@ -109,7 +109,12 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
     if let DocsError::Account(account) = &error {
         github::account_failed(account, window, cx);
     }
-    let (kind, message) = match &error {
+    let (kind, message) = error_status(&error);
+    toast(window, cx, kind, message);
+}
+
+pub(super) fn error_status(error: &DocsError) -> (ToastKind, SharedString) {
+    match error {
         DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
         DocsError::VisibilityChanged => (
             ToastKind::Warning,
@@ -123,8 +128,7 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
                 "The docs site could not be published.",
             ),
         ),
-    };
-    toast(window, cx, kind, message);
+    }
 }
 
 /// The reason a step failed, in the interface language.

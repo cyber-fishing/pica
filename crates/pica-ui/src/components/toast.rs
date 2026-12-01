@@ -60,7 +60,8 @@ impl ProgressToast {
         Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
     }
 
-    pub(crate) fn show(self, window: &mut Window, cx: &mut App, message: SharedString) {
+    #[cfg(test)]
+    fn show(self, window: &mut Window, cx: &mut App, message: SharedString) {
         window.push_notification(self.notification(message), cx);
     }
 
