@@ -250,6 +250,9 @@ activity:
     zh-CN: "问题"
 
 files:
+  open_entry:
+    en: Open
+    zh-CN: 打开
   export_site:
     en: "Export as Website…"
     zh-CN: "导出为网站…"
@@ -1045,6 +1048,18 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  file_open_gesture:
+    en: Open files
+    zh-CN: 打开文件
+  file_open_gesture_description:
+    en: Choose which click opens files in the sidebar. Enter always opens the selected file.
+    zh-CN: 选择在文件树中打开文件的手势。按 Enter 始终打开选中的文件。
+  file_single_click:
+    en: Single click
+    zh-CN: 单击
+  file_double_click:
+    en: Double click
+    zh-CN: 双击
   agent_skill:
     en: Install the Pica Agent skill
     zh-CN: 安装 Pica Agent skill
