@@ -17,7 +17,7 @@ use crate::block::{Resume, SyncProbe, TopBlock, parse_blocks};
 use crate::diagnostics::{DiagnosticCache, DiagnosticCacheStats};
 use crate::dialect::DialectFlags;
 use crate::green::{
-    BlockMeta, GreenChild, GreenChildIndex as BlockIndex, GreenChildSummary, GreenNode,
+    BlockCache, BlockMeta, GreenChild, GreenChildIndex as BlockIndex, GreenChildSummary, GreenNode,
 };
 use crate::inline::{InlineCache, InlineCacheStats, parse_inline_snapshot};
 use crate::red::RedNode;
@@ -114,6 +114,7 @@ pub struct SyntaxTree {
     id: SyntaxId,
     /// The latest reparses that led here, newest first.
     lineage: Arc<[LineageStep]>,
+    block_cache: Arc<BlockCache>,
     /// Resolved inline content, shared with the trees derived by `reparse`.
     inline_cache: Arc<InlineCache>,
     /// Per-block structural and semantic analyses, shared across reparses.
@@ -124,8 +125,9 @@ impl SyntaxTree {
     /// Parses a whole document.
     #[must_use]
     pub fn parse(source: &(impl TextSource + ?Sized), dialect: DialectFlags) -> Self {
-        let (top, _) = parse_blocks(source, dialect, Resume::default(), None);
-        Self::assemble(top, dialect, None, false)
+        let cache = Arc::default();
+        let (top, _) = parse_blocks(source, dialect, Resume::default(), None, Some(&cache));
+        Self::assemble(top, dialect, None, cache)
     }
 
     /// Reparses after an edit. `self` is the tree of the text before the edit
@@ -145,8 +147,14 @@ impl SyntaxTree {
                 == Some(new_source.len());
         let count = self.blocks.summary().count;
         if !consistent || count == 0 || old_len >= u32::MAX as usize {
-            let (top, _) = parse_blocks(new_source, self.dialect, Resume::default(), None);
-            return Self::assemble(top, self.dialect, Some(self), false);
+            let (top, _) = parse_blocks(
+                new_source,
+                self.dialect,
+                Resume::default(),
+                None,
+                Some(&self.block_cache),
+            );
+            return Self::assemble(top, self.dialect, Some(self), Arc::clone(&self.block_cache));
         }
 
         // The block containing the first changed byte, then back to the last
@@ -187,7 +195,13 @@ impl SyntaxTree {
             cursor: restart,
             synced: None,
         };
-        let (parsed, _) = parse_blocks(new_source, self.dialect, resume, Some(&mut probe));
+        let (parsed, _) = parse_blocks(
+            new_source,
+            self.dialect,
+            resume,
+            Some(&mut probe),
+            Some(&self.block_cache),
+        );
         let resume_at = probe.synced.unwrap_or(count);
         let references_touched = parsed.iter().any(|block| block.refs.is_some())
             || (keep..resume_at).any(|index| {
@@ -202,14 +216,14 @@ impl SyntaxTree {
         top: Vec<TopBlock>,
         dialect: DialectFlags,
         previous: Option<&Self>,
-        same_references: bool,
+        block_cache: Arc<BlockCache>,
     ) -> Self {
         let blocks: SumTree<BlockMeta> = top.into_iter().map(BlockMeta::from).collect();
         let change = previous.map(|previous| BlockChange {
             old: 0..previous.top_level_count(),
             new: 0..blocks.summary().count,
         });
-        Self::finish(blocks, dialect, previous, change, same_references)
+        Self::finish(blocks, dialect, previous, change, false, block_cache)
     }
 
     /// Splices only the changed top-level range into the shared block index.
@@ -236,6 +250,7 @@ impl SyntaxTree {
             Some(self),
             Some(change),
             same_references,
+            Arc::clone(&self.block_cache),
         )
     }
 
@@ -245,6 +260,7 @@ impl SyntaxTree {
         previous: Option<&Self>,
         change: Option<BlockChange>,
         same_references: bool,
+        block_cache: Arc<BlockCache>,
     ) -> Self {
         let lineage = match (previous, change) {
             (Some(previous), Some(change)) => std::iter::once(LineageStep {
@@ -279,6 +295,7 @@ impl SyntaxTree {
             dialect,
             id: SyntaxId::fresh(),
             lineage,
+            block_cache,
             inline_cache: previous
                 .map_or_else(Arc::default, |previous| Arc::clone(&previous.inline_cache)),
             diagnostic_cache: previous.map_or_else(Arc::default, |previous| {
@@ -288,12 +305,18 @@ impl SyntaxTree {
     }
 
     /// Heap bytes retained by the green CST and its persistent root index.
-    /// The source Rope, block metadata, red views and lazy inline/diagnostic
-    /// caches are deliberately excluded.
+    /// The source Rope, red views, and caches for expanded blocks, inline
+    /// content and diagnostics are tracked separately from the stored tree.
     #[must_use]
     pub fn green_memory_bytes(&self) -> usize {
         self.green
             .retained_bytes(&mut std::collections::HashSet::new())
+    }
+
+    /// Approximate byte weight of the read-through block expansion cache.
+    #[must_use]
+    pub fn expanded_block_cache_bytes(&self) -> usize {
+        self.block_cache.resident_bytes()
     }
 
     /// Returns the green `Document` node; its children are the top-level
@@ -425,15 +448,8 @@ impl SyntaxTree {
     /// byte before the block end, a character boundary because the last token
     /// is a one-byte line ending.
     fn ends_with_cr(&self, index: usize, source: &(impl TextSource + ?Sized)) -> bool {
-        let Some(mut node) = self.child(index).cloned() else {
+        let Some(token) = self.child(index).and_then(|node| node.last_token()) else {
             return false;
-        };
-        let token = loop {
-            match node.children().last() {
-                Some(GreenChild::Node(child)) => node = Arc::clone(child),
-                Some(GreenChild::Token(token)) => break *token,
-                None => return false,
-            }
         };
         let end = self
             .top_level_range(index)
@@ -544,12 +560,16 @@ impl SyntaxTree {
     /// Returns the red node of the top-level block at `index`.
     #[must_use]
     pub fn top_level_block(&self, index: usize) -> Option<RedNode> {
-        let green = Arc::clone(self.child(index)?);
-        let start = self.block_start(index)?;
-        Some(
-            self.root()
-                .child_node(green, BufferOffset::new(start), index),
-        )
+        let mut cursor = self.blocks.cursor();
+        cursor.seek(&BlockIndex(index), Bias::Right);
+        let green = Arc::clone(cursor.item()?.child.as_node()?);
+        let root = RedNode::root_with_cache(Arc::clone(&self.green), true);
+        Some(root.child_node(
+            green,
+            BufferOffset::new(cursor.start().text_len),
+            index,
+            None,
+        ))
     }
 
     /// Returns the red node of the top-level block containing `offset`.
@@ -595,5 +615,101 @@ impl SyncProbe for Probe<'_> {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> String {
+        let block = concat!(
+            "> ## 中文🙂 [label][ref]\r\n",
+            ">\r\n",
+            "> | Title | Value |\r\n",
+            "> | --- | ---: |\r\n",
+            "> | **payload** | `bar` |\r\n\r\n",
+        );
+        let mut source = block.repeat(140);
+        source.push_str("~~~\r\n");
+        source.push_str(&"x".repeat(512 * 1024));
+        source.push_str("\r\n~~~\r\n\r\n[ref]: example.md\r\n");
+        source
+    }
+
+    fn ordinary(source: &str) -> SyntaxTree {
+        let dialect = DialectFlags::pica();
+        let (blocks, _) = parse_blocks(source, dialect, Resume::default(), None, None);
+        SyntaxTree::assemble(blocks, dialect, None, Arc::default())
+    }
+
+    #[test]
+    fn block_expansion_preserves_structure_references_and_incremental_splices() {
+        let mut source = fixture();
+        let tree = SyntaxTree::parse(source.as_str(), DialectFlags::pica());
+        let eager = ordinary(&source);
+        let stored = tree.top_level_green(0).unwrap();
+        assert!(stored.expand_block(false).is_some());
+        assert_eq!(tree.green(), eager.green());
+        assert_eq!(tree.references(), eager.references());
+        assert_eq!(
+            crate::diagnostics(&tree, source.as_str()),
+            crate::diagnostics(&eager, source.as_str())
+        );
+        let layout = |tree: &SyntaxTree| {
+            tree.top_level_block(0)
+                .unwrap()
+                .descendant_tokens()
+                .into_iter()
+                .map(|token| (token.green(), token.range()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(layout(&tree), layout(&eager));
+        assert_eq!(tree.first_line_ending(source.as_str()), Some("\r\n"));
+
+        let offset = source.find("payload").unwrap();
+        source.insert(offset, '新');
+        let edited = tree.reparse(
+            source.as_str(),
+            InputEdit {
+                start: BufferOffset::new(offset),
+                old_end: BufferOffset::new(offset),
+                new_end: BufferOffset::new(offset + '新'.len_utf8()),
+            },
+        );
+        assert_eq!(edited.green(), ordinary(&source).green());
+        assert!(Arc::ptr_eq(
+            tree.top_level_green(20).unwrap(),
+            edited.top_level_green(20).unwrap()
+        ));
+    }
+
+    #[test]
+    fn streaming_reads_leave_the_expansion_cache_cold_and_visible_reads_are_bounded() {
+        let source = fixture();
+        let tree = SyntaxTree::parse(source.as_str(), DialectFlags::pica());
+        for block in tree.root().child_nodes() {
+            drop(block.child_nodes().next());
+        }
+        assert_eq!(tree.expanded_block_cache_bytes(), 0);
+
+        let first = tree
+            .top_level_block(0)
+            .unwrap()
+            .child_nodes()
+            .next()
+            .unwrap();
+        for index in 1..tree.top_level_count() {
+            let block = tree.top_level_block(index).unwrap();
+            drop(block.child_nodes().next());
+        }
+        assert!((1..=2 * 1024 * 1024).contains(&tree.expanded_block_cache_bytes()));
+        let revisited = tree
+            .top_level_block(0)
+            .unwrap()
+            .child_nodes()
+            .next()
+            .unwrap();
+        assert_eq!(first, revisited);
     }
 }

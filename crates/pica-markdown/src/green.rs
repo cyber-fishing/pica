@@ -5,6 +5,7 @@
 //! positions are computed on demand by the red tree.
 //! See `docs/markdown-frontend.zh-CN.md` §6.1.
 
+mod blocks;
 mod tokens;
 
 use std::fmt;
@@ -18,6 +19,8 @@ use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
 use crate::refs::BlockReferences;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
+use blocks::PackedBlock;
+pub(crate) use blocks::{BlockCache, Expansion};
 use tokens::TokenRun;
 
 bitflags! {
@@ -219,6 +222,7 @@ enum Children {
     One(GreenChild),
     Many(Box<[GreenChild]>),
     Tokens(Arc<TokenRun>),
+    Block(Arc<PackedBlock>),
     Document(Arc<DocumentChildren>),
 }
 
@@ -229,6 +233,7 @@ impl Children {
             Self::One(child) => std::slice::from_ref(child),
             Self::Many(children) => children,
             Self::Tokens(tokens) => tokens.flat(),
+            Self::Block(block) => block.flat(),
         }
     }
 }
@@ -276,7 +281,8 @@ struct ChildrenDebug<'a>(&'a GreenNode);
 
 impl fmt::Debug for ChildrenDebug<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.elements()).finish()
+        self.0
+            .with_elements(|children| f.debug_list().entries(children).finish())
     }
 }
 
@@ -306,10 +312,24 @@ impl fmt::Debug for GreenNode {
 
 impl PartialEq for GreenNode {
     fn eq(&self, other: &Self) -> bool {
-        self.kind == other.kind
-            && self.text_len == other.text_len
-            && self.flags == other.flags
-            && self.elements().eq(other.elements())
+        if self.kind != other.kind || self.text_len != other.text_len || self.flags != other.flags {
+            return false;
+        }
+        match (&self.children, &other.children) {
+            (Children::Block(a), Children::Block(b)) => a.same_records(b),
+            (Children::Block(_), _) | (_, Children::Block(_)) => self.with_elements(|left| {
+                other.with_elements(|right| {
+                    loop {
+                        match (left.next(), right.next()) {
+                            (Some(a), Some(b)) if a == b => {}
+                            (None, None) => return true,
+                            _ => return false,
+                        }
+                    }
+                })
+            }),
+            _ => self.elements().eq(other.elements()),
+        }
     }
 }
 
@@ -320,7 +340,7 @@ impl Hash for GreenNode {
         self.kind.hash(state);
         self.text_len.hash(state);
         self.flags.hash(state);
-        self.elements().for_each(|child| child.hash(state));
+        self.with_elements(|children| children.for_each(|child| child.hash(state)));
     }
 }
 
@@ -366,6 +386,21 @@ impl GreenNode {
         })
     }
 
+    pub(crate) fn pack_block(node: &mut Arc<Self>, cache: &Arc<BlockCache>) {
+        if let Some(node) = Arc::get_mut(node)
+            && let Some(packed) = PackedBlock::pack(node, cache)
+        {
+            node.children = Children::Block(packed);
+        }
+    }
+
+    pub(crate) fn expand_block(&self, retain: bool) -> Option<Arc<Expansion>> {
+        match &self.children {
+            Children::Block(block) => Some(block.expand(retain)),
+            _ => None,
+        }
+    }
+
     fn document(&self) -> Option<&DocumentChildren> {
         match &self.children {
             Children::Document(document) => Some(document),
@@ -396,6 +431,9 @@ impl GreenNode {
         if let Some(document) = self.document() {
             return document.tree.summary().first_line_ending;
         }
+        if let Children::Block(block) = &self.children {
+            return block.first_line_ending();
+        }
         let mut base = 0_u32;
         for child in self.elements() {
             let first = match child {
@@ -409,6 +447,13 @@ impl GreenNode {
             base = base.saturating_add(child.text_len());
         }
         None
+    }
+
+    pub(crate) fn last_token(&self) -> Option<GreenToken> {
+        self.with_elements(|children| match children.last()? {
+            ChildRef::Node(node) => node.last_token(),
+            ChildRef::Token(token) => Some(token),
+        })
     }
 
     /// Heap bytes retained by this green tree and its persistent root index.
@@ -431,6 +476,8 @@ impl GreenNode {
             }
         } else if let Children::Tokens(tokens) = &self.children {
             bytes += 2 * size_of::<usize>() + tokens.retained_bytes();
+        } else if let Children::Block(block) = &self.children {
+            bytes += block.retained_bytes(seen);
         } else {
             if let Children::Many(children) = &self.children {
                 bytes += size_of_val(&**children);
@@ -446,7 +493,7 @@ impl GreenNode {
 
     /// Returns the children in source order.
     ///
-    /// A document root or packed token run materializes a compatibility
+    /// A document root, packed block or packed token run materializes a compatibility
     /// slice on first use. Red-tree traversal works directly on compact data.
     #[must_use]
     pub fn children(&self) -> &[GreenChild] {
@@ -466,7 +513,7 @@ impl GreenNode {
     }
 
     /// Iterates over borrowed children without flattening a document root.
-    /// On a packed token run, this materializes the borrowed compatibility
+    /// On a packed block or token run, this materializes the borrowed compatibility
     /// slice, like [`children`](Self::children).
     pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
         self.borrowed_children()
@@ -484,6 +531,17 @@ impl GreenNode {
         match &self.children {
             Children::Tokens(tokens) => ChildRefs::Tokens(tokens.iter()),
             _ => ChildRefs::Borrowed(self.borrowed_children()),
+        }
+    }
+
+    fn with_elements<R>(
+        &self,
+        read: impl FnOnce(&mut dyn Iterator<Item = ChildRef<'_>>) -> R,
+    ) -> R {
+        if let Some(expanded) = self.expand_block(false) {
+            read(&mut expanded.children.iter().map(ChildRef::from))
+        } else {
+            read(&mut self.elements())
         }
     }
 

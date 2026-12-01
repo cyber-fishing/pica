@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use pica_buffer::sum_tree::SumTree;
 use pica_buffer::{Bias, Rope};
-use pica_markdown::SyntaxTree;
+use pica_markdown::{RedNode, SyntaxTree};
 
 use super::block::{BlockEntry, BytesDim, IndexDim};
 use super::candidates::BlockCache;
@@ -24,19 +24,18 @@ use crate::ProjectionPolicy;
 impl DisplayMap {
     /// Computes every block of `syntax`.
     pub(super) fn fresh(text: &Rope, syntax: &SyntaxTree, reveal: RevealSet) -> Self {
-        let entries: Option<Vec<_>> = (0..syntax.top_level_count())
-            .map(|index| computed_entry(text, syntax, index, &reveal))
+        let tree = syntax
+            .root()
+            .child_nodes()
+            .map(|block| project_block(text, syntax, &block, &reveal))
             .collect();
-        let Some(entries) = entries else {
-            return Self::identity(ProjectionPolicy::LiveWysiwyg, text.len());
-        };
         Self {
             policy: ProjectionPolicy::LiveWysiwyg,
             buffer_len: text.len(),
             reference_epoch: syntax.reference_epoch(),
             syntax_id: Some(syntax.id()),
             reveal,
-            tree: entries.into_iter().collect(),
+            tree,
         }
     }
 
@@ -157,16 +156,29 @@ fn computed_entry(
     index: usize,
     reveal: &RevealSet,
 ) -> Option<BlockEntry> {
-    let range = syntax.top_level_range(index)?;
-    let block = syntax.top_level_block(index)?;
-    let (candidates, references) = rules::block_candidates(text, syntax, &block);
+    Some(project_block(
+        text,
+        syntax,
+        &syntax.top_level_block(index)?,
+        reveal,
+    ))
+}
+
+fn project_block(
+    text: &Rope,
+    syntax: &SyntaxTree,
+    block: &RedNode,
+    reveal: &RevealSet,
+) -> BlockEntry {
+    let range = block.range();
+    let (candidates, references) = rules::block_candidates(text, syntax, block);
     let cache = Arc::new(BlockCache::new(candidates, references));
-    Some(revealed_entry(
+    revealed_entry(
         cache,
         range.start.get(),
         range.end.get() - range.start.get(),
         reveal,
-    ))
+    )
 }
 
 /// The entry of a block that starts at `start`, with the folds `reveal` leaves.

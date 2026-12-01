@@ -2,11 +2,9 @@
 
 use std::ops::Range;
 
-use std::sync::Arc;
-
 use pica_buffer::BufferOffset;
 use pica_markdown::cst::table_delimiters;
-use pica_markdown::{GreenNode, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 
 use crate::syntax_query::node_chain_at;
 
@@ -121,9 +119,9 @@ fn parse_cell(node: &RedNode) -> Cell {
 #[derive(Clone, Debug)]
 pub struct TableView {
     range: Range<BufferOffset>,
-    /// The table's green node: a rewrite is only valid against this exact
-    /// node of the current tree.
-    green: Arc<GreenNode>,
+    /// A rewrite targets this exact node. Holding the red view also keeps
+    /// the table's block expansion alive across cache eviction.
+    node: RedNode,
     /// `[0]` is the header, `[1]` the delimiter row, `[2..]` the body rows.
     rows: Vec<Row>,
     alignments: Vec<ColumnAlignment>,
@@ -155,7 +153,7 @@ impl TableView {
         let (alignments, dashes) = table_delimiters(&delimiter?).unzip();
         (rows.len() >= 2).then_some(Self {
             range: table.range(),
-            green: Arc::clone(table.green()),
+            node: table.clone(),
             rows,
             alignments,
             dashes,
@@ -174,9 +172,7 @@ impl TableView {
     /// Returns `true` when `syntax` holds this very table node at this range:
     /// the view was read from the current tree, not an older revision.
     pub(super) fn is_current(&self, syntax: &SyntaxTree) -> bool {
-        Self::at(syntax, self.range.start).is_some_and(|current| {
-            current.range == self.range && Arc::ptr_eq(&current.green, &self.green)
-        })
+        Self::at(syntax, self.range.start).is_some_and(|current| current.node == self.node)
     }
 
     /// The byte range of the whole table.

@@ -23,12 +23,8 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
     let block_count = tree.top_level_count();
     let cache = tree.diagnostic_cache();
     let reuse = cache.use_block_entries(block_count);
-    for index in 0..block_count {
-        let (Some(block), Some(owning)) =
-            (tree.top_level_block(index), tree.top_level_range(index))
-        else {
-            continue;
-        };
+    for block in tree.root().child_nodes() {
+        let owning = block.range();
         let cached = reuse
             .then(|| cache.get(block.green(), tree.reference_epoch(), newline, owning.start))
             .flatten();
