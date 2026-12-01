@@ -77,6 +77,8 @@
 
 ## 5. 设置
 
+编辑器行为及对照见 [Pica 交互偏好](editor-preferences.zh-CN.md)。
+
 | 设置 | 状态 | 说明 |
 | --- | --- | --- |
 | General：界面语言 | 已实装 | 点击保存后对所有窗口生效 |
@@ -88,6 +90,7 @@
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
 | Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，不改变默认文档清单、Quick Open、搜索、索引、普通链接、导出、媒体资源或 MCP 权限，hidden 规则不变且 `.git` 永远隐藏。ignored Markdown 可直接打开，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
 | Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
+| Editor：默认 Markdown 视图 | 已实装 | 保存后新标签可选 Live 或源码，已打开标签和新分屏的当前模式不变；恢复会话读取各标签记住的模式。 |
 | Editor：高亮与格式化能力说明 | 已实装（无独立偏好参数） | 设置页不再把 #98/#100 错列为计划功能；Live 代码块高亮与 CST Format Document 均已实装，格式化规则自定义仍未实装 |
 | Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅与实时编辑标注功能本身可用；多角色审阅设置见 #79 |
 | MCP 偏好设置 | 已实装 | 设置页提供 Live 启停、三级写权限、工作区/CLI/平台状态、已初始化连接数、待审数、最近 Agent 活动与连接错误，以及 Live/Headless stdio 配置复制；保存后立即作用于当前桌面，Headless 进程独立。Reviewer 设置见 #79 |

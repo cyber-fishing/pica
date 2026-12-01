@@ -357,6 +357,7 @@ fn tab(path: &str) -> pica_settings::TabSession {
             head: 0,
             scroll_offset: 0,
             scroll_y: 0.0,
+            markdown_view: None,
         }),
     }
 }
@@ -502,4 +503,45 @@ fn a_huge_session_reopens_only_the_cap_around_the_active_tab(cx: &mut TestAppCon
             .map(ToString::to_string)
     });
     assert_eq!(active.as_deref(), Some("n35.md"));
+}
+
+#[gpui::test]
+fn new_markdown_uses_the_saved_default_while_splits_and_sessions_keep_the_tab_mode(
+    cx: &mut TestAppContext,
+) {
+    use pica_editor::ProjectionPolicy::{LiveWysiwyg, RawSource};
+    let workspace = Workspace::new();
+    cx.update(|cx| {
+        let store = pica_settings::SettingsStore::load(workspace.data.path().join("settings.toml"));
+        pica_ui::settings::SettingsManager::install(store, cx);
+    });
+    let (view, visual) = launch(&workspace, cx);
+    let active_mode = |view: &Entity<WorkbenchView>, visual: &mut VisualTestContext| {
+        view.read_with(visual, |view, cx| {
+            view.active_editor()
+                .expect("editor")
+                .read(cx)
+                .projection(cx)
+        })
+    };
+    open(&view, visual, "a.md");
+    assert_eq!(active_mode(&view, visual), LiveWysiwyg);
+    visual.update(|_, cx| {
+        let settings = pica_ui::settings::SettingsManager::global(cx).expect("settings");
+        settings.update(cx, |manager, cx| {
+            let mut next = manager.settings().clone();
+            next.editor.default_markdown_view = pica_settings::MarkdownViewMode::Source;
+            manager.save(next, cx).expect("save preference");
+        });
+    });
+    assert_eq!(active_mode(&view, visual), LiveWysiwyg);
+    view.update_in(visual, |view, window, cx| view.split_right(window, cx));
+    assert_eq!(active_mode(&view, visual), LiveWysiwyg);
+    open(&view, visual, "long.md");
+    assert_eq!(active_mode(&view, visual), RawSource);
+    view.update(visual, |view, cx| view.toggle_projection(cx));
+    assert_eq!(active_mode(&view, visual), LiveWysiwyg);
+    save(&view, visual);
+    let (view, visual) = launch(&workspace, cx);
+    assert_eq!(active_mode(&view, visual), LiveWysiwyg);
 }

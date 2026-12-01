@@ -16,8 +16,8 @@ use std::time::Duration;
 use gpui::{Context, Window};
 use pica_buffer::BufferOffset;
 use pica_settings::{
-    PaneSession, ResourcePosition, SessionState, TabSession, TextPosition, ViewPosition as Saved,
-    session_path,
+    MarkdownViewMode, PaneSession, ResourcePosition, SessionState, TabSession, TextPosition,
+    ViewPosition as Saved, session_path,
 };
 use pica_workspace::WorkspacePath;
 
@@ -25,7 +25,7 @@ use super::session_cap::{MAX_RESTORED_TABS, tabs_to_restore};
 use super::split::MAX_PANES;
 use super::split_zones::Side;
 use super::{PaneTab, ShellError, WorkbenchView};
-use crate::editor::ViewPosition;
+use crate::editor::{ViewPosition, markdown_projection};
 
 /// How long the tabs stay unchanged before the session is written out.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(1500);
@@ -63,12 +63,13 @@ fn offset_from_saved(offset: u64) -> BufferOffset {
     BufferOffset::new(usize::try_from(offset).unwrap_or(usize::MAX))
 }
 
-fn text_to_saved(position: ViewPosition) -> Saved {
+fn text_to_saved(position: ViewPosition, markdown_view: Option<MarkdownViewMode>) -> Saved {
     Saved::Text(TextPosition {
         anchor: offset_to_saved(position.anchor),
         head: offset_to_saved(position.head),
         scroll_offset: offset_to_saved(position.scroll_offset),
         scroll_y: position.scroll_y,
+        markdown_view,
     })
 }
 
@@ -163,7 +164,18 @@ impl WorkbenchView {
                         let editor = pane.editors.get(&doc);
                         path.zip(editor).map(|(path, editor)| TabSession {
                             path: path.to_string(),
-                            view: text_to_saved(editor.read(cx).view_position(cx)),
+                            view: text_to_saved(
+                                editor.read(cx).view_position(cx),
+                                path.is_markdown()
+                                    .then(|| match editor.read(cx).projection(cx) {
+                                        pica_editor::ProjectionPolicy::LiveWysiwyg => {
+                                            MarkdownViewMode::Live
+                                        }
+                                        pica_editor::ProjectionPolicy::RawSource => {
+                                            MarkdownViewMode::Source
+                                        }
+                                    }),
+                            ),
                         })
                     }
                     PaneTab::Pdf(id) => pane.pdfs.get(&id).map(|pdf| {
@@ -357,6 +369,11 @@ impl WorkbenchView {
             (PaneTab::Document(doc), Saved::Text(position)) => {
                 let editor = target.editors.get(&doc)?.clone();
                 editor.update(cx, |editor, cx| {
+                    if path.is_markdown()
+                        && let Some(mode) = position.markdown_view
+                    {
+                        editor.set_projection(markdown_projection(mode), cx);
+                    }
                     editor.restore_view_position(&text_from_saved(position), cx);
                 });
             }

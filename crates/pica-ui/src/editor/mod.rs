@@ -177,6 +177,13 @@ pub struct EditorView {
     _blink: Task<()>,
 }
 
+pub(crate) fn markdown_projection(mode: pica_settings::MarkdownViewMode) -> ProjectionPolicy {
+    match mode {
+        pica_settings::MarkdownViewMode::Live => ProjectionPolicy::LiveWysiwyg,
+        pica_settings::MarkdownViewMode::Source => ProjectionPolicy::RawSource,
+    }
+}
+
 impl Drop for EditorView {
     fn drop(&mut self) {
         self.cancel_imports();
@@ -224,6 +231,9 @@ impl EditorView {
     ) -> Result<Entity<Self>, EditorError> {
         let theme = Theme::current(cx);
         let estimator = estimator_of(&theme);
+        let default_view = crate::settings::SettingsManager::global(cx)
+            .map(|settings| settings.read(cx).settings().editor.default_markdown_view)
+            .unwrap_or_default();
         let attached = model
             .update(cx, |model, _| {
                 let markdown = model
@@ -236,11 +246,15 @@ impl EditorView {
                         Some(source) => document.attach_pane_from(source),
                         None => Some(document.attach_pane()),
                     };
-                    if !markdown
+                    if (!markdown || source.is_none())
                         && let Some(pane) = attached
                         && let Some(state) = document.pane_mut(pane)
                     {
-                        state.set_projection(ProjectionPolicy::RawSource);
+                        state.set_projection(if markdown {
+                            markdown_projection(default_view)
+                        } else {
+                            ProjectionPolicy::RawSource
+                        });
                     }
                     attached
                 })

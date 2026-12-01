@@ -34,6 +34,8 @@ pub enum StatusBarEvent {
     OpenDocument(DocumentId),
     /// Returns focus to the active tab after its last notice is dismissed.
     RestoreFocus,
+    /// A user changed the active tab's view mode.
+    ProjectionChanged,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -312,6 +314,7 @@ impl StatusBar {
             };
             editor.set_projection(next, cx);
         });
+        cx.emit(StatusBarEvent::ProjectionChanged);
         cx.notify();
     }
 

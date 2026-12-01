@@ -374,6 +374,7 @@ fn saved_text(path: &str) -> TabSession {
             head: 0,
             scroll_offset: 0,
             scroll_y: 0.0,
+            markdown_view: None,
         }),
     }
 }

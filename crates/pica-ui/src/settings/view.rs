@@ -222,6 +222,7 @@ impl NumericField {
 enum DraftField {
     Language,
     Theme,
+    DefaultMarkdownView,
     Typography(NumericField),
     SidebarWidth,
     SidebarCollapsed,
@@ -238,6 +239,7 @@ impl DraftField {
         match self {
             Self::Language => draft.general.language == committed.general.language,
             Self::Theme => draft.appearance.theme == committed.appearance.theme,
+            Self::DefaultMarkdownView => draft.editor == committed.editor,
             Self::Typography(field) => {
                 field.get(&draft.typography) == field.get(&committed.typography)
             }
@@ -851,6 +853,14 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
+        merge_draft_value(
+            DraftField::DefaultMarkdownView,
+            &self.base.editor.default_markdown_view,
+            &committed.editor.default_markdown_view,
+            &mut self.draft.editor.default_markdown_view,
+            false,
+            &mut self.conflicts,
+        );
         let base_typography = self.base.typography;
         let committed_typography = committed.typography;
         let mut refresh_numbers = [false; 5];
@@ -930,7 +940,6 @@ impl SettingsPanel {
         );
         // Schema and the remaining empty sections have no independent UI draft.
         self.draft.version = committed.version;
-        self.draft.editor = committed.editor;
         self.draft.agent = committed.agent;
         self.base = committed;
 
@@ -1014,7 +1023,15 @@ impl SettingsPanel {
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Mcp => self.mcp_matches(&query),
             SettingsSection::Agent => matches(i18n::tr("settings.agent_skill")),
-            SettingsSection::Editor | SettingsSection::About => false,
+            SettingsSection::Editor => [
+                "settings.default_markdown_view",
+                "settings.default_markdown_view_description",
+                "settings.markdown_view_live",
+                "settings.markdown_view_source",
+            ]
+            .into_iter()
+            .any(|key| matches(i18n::tr(key))),
+            SettingsSection::About => false,
         }
     }
 

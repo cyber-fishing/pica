@@ -5,6 +5,18 @@ menu:
     en: "Pica"
     zh-CN: "Pica"
   settings:
+  default_markdown_view:
+    en: "Default Markdown view"
+    zh-CN: "Markdown 默认视图"
+  default_markdown_view_description:
+    en: "After saving, new Markdown tabs use this view. Open tabs keep their current view."
+    zh-CN: "保存后，新打开的 Markdown 标签使用此视图。已打开的标签保留当前视图。"
+  markdown_view_live:
+    en: "Live preview"
+    zh-CN: "实时预览"
+  markdown_view_source:
+    en: "Source"
+    zh-CN: "源码"
     en: "Settings…"
     zh-CN: "设置…"
   quit:
