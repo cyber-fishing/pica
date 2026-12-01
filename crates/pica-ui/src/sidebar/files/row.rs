@@ -39,10 +39,31 @@ impl Render for FilesPanel {
             .flex()
             .flex_row()
             .items_center()
-            .justify_end()
             .gap(px(shell.gap))
             .border_b_1()
             .border_color(shell.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(i18n::tr("activity.files")),
+            )
+            .child(
+                icon_button("files-new-note", Icon::FilePlus, i18n::tr("files.new_file")).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        let directory = this.selected.as_ref().and_then(|path| {
+                            if this.selected_kind == Some(EntryKind::Directory) {
+                                Some(path.clone())
+                            } else {
+                                path.parent()
+                            }
+                        });
+                        this.start_create(CreateKind::MarkdownFile, directory, window, cx);
+                    }),
+                ),
+            )
             .child(
                 icon_button("files-toggle-gitignored", ignore_icon, ignore_tooltip)
                     .selected(show_gitignored)

@@ -582,6 +582,15 @@ problems:
     zh-CN: "修复结果：%{changed} 个文件已更改，%{failed} 个失败"
 
 review:
+  change_offset:
+    en: "Change %{edit} at byte %{offset}"
+    zh-CN: "第 %{edit} 处更改，字节 %{offset}"
+  show_in_document:
+    en: Show in document
+    zh-CN: 在文档中定位
+  empty_chunk:
+    en: No text
+    zh-CN: 无文字
   ready:
     en: "ready for review"
     zh-CN: "可以审阅"
