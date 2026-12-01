@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
 use crate::history::{DecisionActor, ProposalHistory, ProposalRecord, ProposalState};
+use crate::identity::ProposalOwner;
 use crate::revision::RevisionToken;
 
 /// Identifies a pending proposal.
@@ -152,7 +153,7 @@ pub struct PendingAgentProposal {
     pub client: String,
     /// What it would do.
     pub action: ProposalAction,
-    pub(crate) session: Option<u64>,
+    pub(crate) owner: ProposalOwner,
     pub(crate) review: ProposalReview,
 }
 
@@ -160,7 +161,7 @@ impl PartialEq for PendingAgentProposal {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.client == other.client
-            && self.session == other.session
+            && self.owner == other.owner
             && self.action == other.action
             && self.review.plan_hash == other.review.plan_hash
             && self.review.base == other.review.base
@@ -394,7 +395,7 @@ impl ProposalStore {
     pub(crate) fn add(
         &mut self,
         client: &str,
-        session: Option<u64>,
+        owner: ProposalOwner,
         action: ProposalAction,
         review: ProposalReview,
     ) -> Result<ProposalId, ToolFailure> {
@@ -412,14 +413,14 @@ impl ProposalStore {
         self.history.begin(
             id,
             client,
-            session,
+            owner.clone(),
             action.base_revision(),
             &review.plan_hash,
         );
         self.pending.push(PendingAgentProposal {
             id,
             client: client.to_owned(),
-            session,
+            owner,
             action,
             review,
         });

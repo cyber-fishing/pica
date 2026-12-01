@@ -479,9 +479,14 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
-                    let mode = live_write_mode(change.current.mcp.write_mode);
+                    let mcp = &change.current.mcp;
                     if let Some(open) = &this.open {
-                        open.model.update(cx, |model, _| model.set_mcp_mode(mode));
+                        open.model.update(cx, |model, _| {
+                            model.set_mcp_policy(
+                                live_write_mode(mcp.write_mode),
+                                mcp.allow_agent_review,
+                            );
+                        });
                     }
                 }
                 _ => {}
@@ -549,14 +554,16 @@ impl WorkbenchView {
     ) {
         self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
-        let mode = live_write_mode(self.settings_manager.read(cx).settings().mcp.write_mode);
-        let server = pica_mcp::McpServer::new(
+        let mcp = &self.settings_manager.read(cx).settings().mcp;
+        let mode = live_write_mode(mcp.write_mode);
+        let mut server = pica_mcp::McpServer::new(
             session,
             pica_mcp::ServerConfig {
                 mode,
                 ..pica_mcp::ServerConfig::default()
             },
         );
+        server.set_agent_review(mcp.allow_agent_review);
         let model = cx.new(|_| WorkspaceModel::with_server(server));
         let workspace = model.read(cx).session().root().to_path_buf();
         self.settings.update(cx, |settings, cx| {

@@ -151,3 +151,55 @@ fn live_tool(server: &mut McpServer, session: u64, name: &str, arguments: Value)
 fn pico_id(raw: u64) -> pica_mcp::ProposalId {
     pica_mcp::ProposalId::new(raw)
 }
+
+#[test]
+fn authenticated_author_can_read_its_history_after_reconnect_and_revocation_blocks_calls() {
+    use pica_mcp::LiveAgent;
+
+    let mut f = fixture(WriteMode::ReviewRequired, &[]);
+    f.server.enable_live();
+    let mut request = |session, agent, method, params| {
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        let pica_mcp::LiveMessage::Response(Some(response)) =
+            f.server
+                .handle_live_message_as(session, agent, &request.to_string())
+        else {
+            panic!("expected an immediate response")
+        };
+        serde_json::from_str::<Value>(&response).unwrap()["result"].clone()
+    };
+    let init = json!({"protocolVersion":"2025-06-18","clientInfo":{"name":"same-name"}});
+    let author = LiveAgent::Author("author".to_owned());
+    let reviewer = LiveAgent::Reviewer("reviewer".to_owned());
+    for (session, identity) in [
+        (1, author.clone()),
+        (2, author.clone()),
+        (3, reviewer.clone()),
+    ] {
+        assert!(request(session, identity, "initialize", init.clone()).is_object());
+    }
+    let create = json!({"name":"doc_create","arguments":{"path":"example.md","content":"draft"}});
+    let pending = request(1, author.clone(), "tools/call", create.clone());
+    let id = pending["structuredContent"]["proposal_id"]
+        .as_u64()
+        .unwrap();
+    let query = json!({"name":"proposal_get","arguments":{"proposal_id":id}});
+    assert_eq!(
+        request(2, author, "tools/call", query)["structuredContent"]["author_principal"],
+        "author"
+    );
+    let listing = request(3, reviewer.clone(), "tools/list", json!({}));
+    let names = listing["tools"].as_array().unwrap();
+    assert!(names.iter().any(|tool| tool["name"] == "doc_read"));
+    for name in ["doc_create", "doc_export", "editor_reveal"] {
+        assert!(!names.iter().any(|tool| tool["name"] == name));
+    }
+    assert_eq!(
+        request(3, reviewer, "tools/call", create.clone())["structuredContent"]["code"],
+        "WRITE_FORBIDDEN"
+    );
+    assert_eq!(
+        request(2, LiveAgent::Revoked, "tools/call", create)["structuredContent"]["code"],
+        "REVIEWER_REQUIRED"
+    );
+}

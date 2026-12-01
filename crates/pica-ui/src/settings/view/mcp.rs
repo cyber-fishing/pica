@@ -244,7 +244,7 @@ impl SettingsPanel {
             .iter()
             .position(|mode| *mode == self.draft.mcp.write_mode)
             .unwrap_or(0);
-        let committed = self.manager.read(cx).settings().mcp;
+        let committed = &self.manager.read(cx).settings().mcp;
         let live_status = if !committed.enabled {
             i18n::tr("settings.mcp_status_disabled")
         } else if !cfg!(unix) {

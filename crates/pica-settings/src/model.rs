@@ -427,13 +427,17 @@ pub enum McpWriteMode {
 }
 
 /// Built-in Live MCP behaviour, separate from independent Headless processes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpSettings {
     /// Whether the desktop accepts and serves Live MCP requests.
     pub enabled: bool,
     /// The write policy shared by every Live client of the desktop.
     pub write_mode: McpWriteMode,
+    /// Whether registered Reviewers may decide proposals in review-required mode.
+    pub allow_agent_review: bool,
+    /// The local registry of hashes and role assignments.
+    pub credentials: crate::McpCredentials,
 }
 
 impl Default for McpSettings {
@@ -441,12 +445,24 @@ impl Default for McpSettings {
         Self {
             enabled: true,
             write_mode: McpWriteMode::default(),
+            allow_agent_review: false,
+            credentials: crate::McpCredentials::default(),
         }
     }
 }
 
 impl SettingsSectionModel for McpSettings {
     const KEY: &'static str = "mcp";
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        if !self.credentials.is_valid() {
+            return Err(SettingsError::InvalidValue {
+                field: "mcp.credentials",
+                reason: "invalid or duplicate credential binding",
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The interface language. The UI resolves [`Language::System`] against the

@@ -36,6 +36,8 @@ pub enum ErrorCode {
     ReadOnlyFile,
     /// The server runs in `read_only` mode.
     WriteForbidden,
+    /// The current Live connection cannot act as a Reviewer.
+    ReviewerRequired,
     /// An edit range is invalid or the edits overlap.
     InvalidEdit,
     /// An argument is semantically invalid.
@@ -72,6 +74,7 @@ impl ErrorCode {
             Self::ReviewUnavailable => "REVIEW_UNAVAILABLE",
             Self::ReadOnlyFile => "READ_ONLY_FILE",
             Self::WriteForbidden => "WRITE_FORBIDDEN",
+            Self::ReviewerRequired => "REVIEWER_REQUIRED",
             Self::InvalidEdit => "INVALID_EDIT",
             Self::InvalidArgument => "INVALID_ARGUMENT",
             Self::SectionNotFound => "SECTION_NOT_FOUND",

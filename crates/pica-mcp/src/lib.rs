@@ -13,6 +13,7 @@ mod convert;
 mod error;
 mod gate;
 mod history;
+mod identity;
 mod live;
 mod methods;
 mod policy;
@@ -30,6 +31,7 @@ mod views;
 
 pub use activity::{AgentChange, AgentEditRange};
 pub use error::{ErrorCode, McpError, ToolFailure};
+pub use identity::LiveAgent;
 pub use live::{LiveDiagnosticsReport, LiveMessage, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{

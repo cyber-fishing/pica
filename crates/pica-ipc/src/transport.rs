@@ -7,7 +7,7 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use crate::deadline::DeadlineReader;
-use crate::protocol::{ClientKind, Handshake, PROTOCOL_VERSION, Request, Response};
+use crate::protocol::{ClientKind, Handshake, LEGACY_VERSION, PROTOCOL_VERSION, Request, Response};
 use crate::{read_json, write_json};
 
 /// Largest handshake frame (4 KiB).
@@ -267,11 +267,24 @@ impl PendingConnection {
     ///
     /// Returns timeout, framing, version, or protocol failures.
     pub fn handshake(self) -> Result<IpcConnection, IpcError> {
+        self.handshake_with(|_, _| false)
+    }
+
+    /// Verifies a credential before sending Ready. The callback receives the
+    /// workspace and secret for an authenticated MCP handshake only.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as a legacy handshake, or a credential rejection.
+    pub fn handshake_with(
+        self,
+        authorize: impl FnOnce(&Path, String) -> bool,
+    ) -> Result<IpcConnection, IpcError> {
         // Accepted sockets may inherit the listener's nonblocking mode on some
         // Unix targets. The bounded background handshake needs ordinary
         // blocking reads with the explicit timeouts installed by `accept`.
         self.stream.set_nonblocking(false)?;
-        IpcConnection::accept(self.stream)
+        IpcConnection::accept(self.stream, authorize)
     }
 }
 
@@ -289,21 +302,30 @@ pub struct IpcConnection;
 
 #[cfg(unix)]
 impl IpcConnection {
-    fn accept(mut stream: std::os::unix::net::UnixStream) -> Result<Self, IpcError> {
+    fn accept(
+        mut stream: std::os::unix::net::UnixStream,
+        authorize: impl FnOnce(&Path, String) -> bool,
+    ) -> Result<Self, IpcError> {
         stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
         stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
         let handshake = read_json::<Handshake>(
             &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
             MAX_HANDSHAKE_BYTES,
-        )?
+        )
+        .map_err(|error| match error {
+            IpcError::Protocol(_) => IpcError::Protocol("invalid handshake".to_owned()),
+            other => other,
+        })?
         .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
-        if handshake.version != PROTOCOL_VERSION {
+        if !matches!(handshake.version, LEGACY_VERSION | PROTOCOL_VERSION) {
             let peer = handshake.version;
             write_json(
                 &mut stream,
                 &Response::Error {
                     code: "version_mismatch".to_owned(),
-                    message: format!("desktop requires IPC protocol {PROTOCOL_VERSION}"),
+                    message: format!(
+                        "desktop supports IPC protocols {LEGACY_VERSION} and {PROTOCOL_VERSION}"
+                    ),
                 },
                 MAX_HANDSHAKE_BYTES,
             )?;
@@ -312,10 +334,35 @@ impl IpcConnection {
                 peer,
             });
         }
+        let authorized = match (
+            handshake.version,
+            handshake.kind,
+            handshake.workspace.as_deref(),
+            handshake.credential,
+        ) {
+            (LEGACY_VERSION, _, _, None) => true,
+            (PROTOCOL_VERSION, ClientKind::Mcp, Some(workspace), Some(secret)) => {
+                authorize(workspace, secret)
+            }
+            _ => false,
+        };
+        if !authorized {
+            let code = "invalid_credential".to_owned();
+            let message = "the Live MCP credential was not accepted".to_owned();
+            write_json(
+                &mut stream,
+                &Response::Error {
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+                MAX_HANDSHAKE_BYTES,
+            )?;
+            return Err(IpcError::Remote { code, message });
+        }
         write_json(
             &mut stream,
             &Response::Ready {
-                version: PROTOCOL_VERSION,
+                version: handshake.version,
             },
             MAX_HANDSHAKE_BYTES,
         )?;
@@ -401,7 +448,7 @@ impl IpcClient {
     ///
     /// Returns connection, permission, timeout, or version failures.
     pub fn connect(endpoint: &Endpoint, kind: ClientKind) -> Result<Self, IpcError> {
-        Self::connect_inner(endpoint, kind, None)
+        Self::connect_inner(endpoint, Handshake::new(kind))
     }
 
     /// Connects an MCP client pinned to `workspace`.
@@ -410,30 +457,46 @@ impl IpcClient {
     ///
     /// Returns connection, permission, timeout, or version failures.
     pub fn connect_workspace(endpoint: &Endpoint, workspace: PathBuf) -> Result<Self, IpcError> {
-        Self::connect_inner(endpoint, ClientKind::Mcp, Some(workspace))
+        Self::connect_inner(
+            endpoint,
+            Handshake::new(ClientKind::Mcp).with_workspace(workspace),
+        )
     }
 
-    fn connect_inner(
+    /// Opens an authenticated Live MCP connection to the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns transport failures or a rejected credential. No legacy
+    /// fallback is attempted.
+    pub fn connect_authenticated(
         endpoint: &Endpoint,
-        kind: ClientKind,
-        workspace: Option<PathBuf>,
+        workspace: PathBuf,
+        credential: String,
     ) -> Result<Self, IpcError> {
+        let mut handshake = Handshake::new(ClientKind::Mcp).with_workspace(workspace);
+        handshake.version = PROTOCOL_VERSION;
+        handshake.credential = Some(credential);
+        Self::connect_inner(endpoint, handshake)
+    }
+
+    fn connect_inner(endpoint: &Endpoint, handshake: Handshake) -> Result<Self, IpcError> {
         let mut stream = std::os::unix::net::UnixStream::connect(endpoint.socket_path())?;
         stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
         stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
-        let mut handshake = Handshake::new(kind);
-        handshake.workspace = workspace;
+        let version_requested = handshake.version;
         write_json(&mut stream, &handshake, MAX_HANDSHAKE_BYTES)?;
+        drop(handshake);
         match read_json::<Response>(
             &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
             MAX_HANDSHAKE_BYTES,
         )? {
-            Some(Response::Ready { version }) if version == PROTOCOL_VERSION => Ok(Self {
+            Some(Response::Ready { version }) if version == version_requested => Ok(Self {
                 stream,
                 frame_timeout: FRAME_TIMEOUT,
             }),
             Some(Response::Ready { version }) => Err(IpcError::VersionMismatch {
-                local: PROTOCOL_VERSION,
+                local: version_requested,
                 peer: version,
             }),
             Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
@@ -779,6 +842,46 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn authenticated_handshake_verifies_before_ready_and_legacy_still_connects() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = SingleInstance::acquire(endpoint.clone()).unwrap().unwrap();
+        let workspace = dir.path().canonicalize().unwrap();
+        let worker = std::thread::spawn({
+            let workspace = workspace.clone();
+            move || {
+                let rejected =
+                    IpcClient::connect_authenticated(&endpoint, workspace.clone(), "bad".into());
+                assert!(
+                    matches!(rejected, Err(IpcError::Remote { code, .. }) if code == "invalid_credential")
+                );
+                assert!(
+                    IpcClient::connect_authenticated(&endpoint, workspace.clone(), "valid".into())
+                        .is_ok()
+                );
+                assert!(IpcClient::connect_workspace(&endpoint, workspace).is_ok());
+            }
+        });
+        let mut verified = 0;
+        for (index, expected) in [false, true, true].into_iter().enumerate() {
+            let pending = loop {
+                if let Some(pending) = primary.try_accept_pending().unwrap() {
+                    break pending;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let connection = pending.handshake_with(|root, secret| {
+                assert_eq!(root, workspace);
+                verified += 1;
+                secret == "valid"
+            });
+            assert_eq!(connection.is_ok(), expected, "connection {index}");
+        }
+        worker.join().unwrap();
+        assert_eq!(verified, 2);
     }
 
     /// An MCP agent thinks between tool calls; the connection must survive
