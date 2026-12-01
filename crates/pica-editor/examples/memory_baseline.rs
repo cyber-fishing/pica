@@ -142,6 +142,7 @@ fn report(
             "vm_hwm_bytes": memory.map(|value| value.vm_hwm_bytes),
             "green_bytes": green_bytes,
             "green_bytes_per_source_byte": green_bytes as f64 / source_bytes as f64,
+            "expanded_block_cache_bytes": tree.expanded_block_cache_bytes(),
             "diagnostic_cache_entries": diagnostics.entries,
             "diagnostic_cache_hits": diagnostics.hits,
             "diagnostic_cache_misses": diagnostics.misses,

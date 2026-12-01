@@ -7,7 +7,7 @@ use super::{GreenChild, GreenToken};
 use crate::syntax_kind::TokenKind;
 
 const KIND_BITS: u32 = 5;
-const KIND_MASK: u16 = (1 << KIND_BITS) - 1;
+pub(super) const KIND_MASK: u16 = (1 << KIND_BITS) - 1;
 const WIDE: u16 = u16::MAX >> KIND_BITS;
 
 const KINDS: [TokenKind; TokenKind::ByteOrderMark as usize + 1] = {
@@ -44,7 +44,17 @@ const KINDS: [TokenKind; TokenKind::ByteOrderMark as usize + 1] = {
         ByteOrderMark,
     ]
 };
-const _: () = assert!(KINDS.len() <= KIND_MASK as usize + 1);
+// The final kind value tags structural records in a packed block.
+const _: () = assert!(KINDS.len() <= KIND_MASK as usize);
+
+pub(super) fn write_token(words: &mut Vec<u16>, token: GreenToken) {
+    let len = u16::try_from(token.len).unwrap_or(WIDE).min(WIDE);
+    words.push((len << KIND_BITS) | token.kind as u16);
+    if len == WIDE {
+        let [a, b, c, d] = token.len.to_le_bytes();
+        words.extend([u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]);
+    }
+}
 
 pub(super) struct TokenRun {
     words: Box<[u16]>,
@@ -67,12 +77,7 @@ impl TokenRun {
         }
         let mut words = Vec::with_capacity(word_count);
         for token in children.iter().filter_map(GreenChild::as_token) {
-            let len = u16::try_from(token.len).unwrap_or(WIDE).min(WIDE);
-            words.push((len << KIND_BITS) | token.kind as u16);
-            if len == WIDE {
-                let [a, b, c, d] = token.len.to_le_bytes();
-                words.extend([u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]);
-            }
+            write_token(&mut words, token);
         }
         Some(Self {
             words: words.into_boxed_slice(),
@@ -82,6 +87,17 @@ impl TokenRun {
 
     pub(super) fn iter(&self) -> Tokens<'_> {
         Tokens(self.words.iter())
+    }
+
+    pub(super) fn words(&self) -> &[u16] {
+        &self.words
+    }
+
+    pub(super) fn from_words(words: &[u16]) -> Self {
+        Self {
+            words: words.into(),
+            flat: OnceLock::new(),
+        }
     }
 
     pub(super) fn flat(&self) -> &[GreenChild] {
@@ -101,18 +117,22 @@ impl Iterator for Tokens<'_> {
     type Item = GreenToken;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let word = *self.0.next()?;
-        let kind = KINDS[usize::from(word & KIND_MASK)];
-        let len = word >> KIND_BITS;
-        let len = if len == WIDE {
-            let low = *self.0.next()?;
-            let high = *self.0.next()?;
-            u32::from(low) | (u32::from(high) << u16::BITS)
-        } else {
-            u32::from(len)
-        };
-        Some(GreenToken::new(kind, len))
+        read_token(&mut self.0)
     }
+}
+
+pub(super) fn read_token(words: &mut std::slice::Iter<'_, u16>) -> Option<GreenToken> {
+    let word = *words.next()?;
+    let kind = *KINDS.get(usize::from(word & KIND_MASK))?;
+    let len = word >> KIND_BITS;
+    let len = if len == WIDE {
+        let low = *words.next()?;
+        let high = *words.next()?;
+        u32::from(low) | (u32::from(high) << u16::BITS)
+    } else {
+        u32::from(len)
+    };
+    Some(GreenToken::new(kind, len))
 }
 
 #[cfg(test)]

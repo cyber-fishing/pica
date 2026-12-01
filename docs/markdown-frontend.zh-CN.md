@@ -171,7 +171,7 @@ pub struct GreenNode {
     pub kind: SyntaxKind,
     pub text_len: u32,
     pub flags: NodeFlags,          // 例如 MISSING_CLOSE, HAS_REFERENCES, TIGHT_LIST
-    pub children: Arc<[GreenChild]>,
+    children: Children,           // 普通子节点、压缩记录或文档块索引
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,7 +181,9 @@ pub enum GreenChild {
 }
 ```
 
-普通节点保留扁平 child array；只有 `Document` 根额外持有持久 `SumTree<GreenChild>`，其摘要保存字节长度、子项数量和首个换行 token 的相对位置。顶层块元数据同样使用持久 `SumTree`。Red 遍历、Green 结构相等与 Hash 通过 `children_iter()` 直接消费持久索引的 iterator，不得在热路径物化第二份根 children 数组。根 `children()` 的扁平结果仅作为兼容 slice API 由 `OnceLock` 按需生成；块定位、增量 splice、诊断与编辑同步不得调用该兼容入口。持久索引与 lazy flat cache 不参与 Green 的结构语义；`green_memory_bytes` 会如实计入已经物化的兼容数组。
+`Document` 根和增量解析共用一份持久块索引，摘要保存字节长度、块数和首个换行 token 的相对位置。滚动估算、按字节定位和查找块类型直接读索引。需要借用子节点切片的调用可按需物化兼容数组。
+
+大文档解析到一个顶层块结束时，可以把该块的后代写成连续的无损记录。顶层节点保留原有类型、标志和字节长度，文档级引用继续由块摘要合并。点查和可见块展开记录并共享有字节和条数上限的缓存。全文遍历按块临时展开。过大的单块保留普通结构，以便在现有分组布局中直接定位。增量解析保留未触及块的身份，比较与哈希按相同的语法结构计算。
 
 ### 6.2 Red Tree（轻量视图、按需计算绝对 `BufferOffset`）
 
