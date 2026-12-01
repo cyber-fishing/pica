@@ -239,3 +239,25 @@ xvfb-run -a python3 scripts/desktop_memory_baseline.py \
 显示期间减少约 179 MiB RSS，匿名 PSS 从 252.8–252.9 MiB 降至 72.7–72.8 MiB。关闭后本轮新版仍多驻留约 12 MiB，保留为后续分析项。当前路径仍在受限解码器中先解出原尺寸像素再缩放，Mac physical footprint 和分配栈尚待采样。
 
 对照时在 §7 命令末尾传入 `picture.png`，单独打开图片，避免此前打开的大文档影响采样。
+
+
+## 9. Linux 关闭大文档后的分配器保留（#243）
+
+在 Linux x86_64、glibc、Xvfb 1280 × 900 和 Vulkan lavapipe 环境里，使用包含 #265 的 release 桌面构建做两次冷启动。每次只打开同一份 10 MiB 富 Markdown。关闭标签后继续采样，并在已独立隔离的测试进程内调用一次 glibc `malloc_trim(0)`。所有数值单位为 MiB。
+
+| 时点 | 进程 RSS | 匿名 PSS |
+| --- | ---: | ---: |
+| 工作区已打开，尚无标签 | 182.5–182.7 | 61.1 |
+| 笔记打开后 3 秒 | 568.8–569.1 | 447.3 |
+| 关闭后 2 秒 | 730.5–730.7 | 602.5 |
+| 关闭后 14 秒 | 704.6–704.8 | 576.6 |
+| trim 后 2 秒 | 199.0–199.1 | 70.9–71.0 |
+
+同一进程里，trim 前后的匿名 PSS 相差约 506 MiB，文件映射 PSS 基本持平。关闭以后观察到的大部分匿名驻留可由 glibc 归还，剩余约 10 MiB 的匿名 PSS 增量仍待分解。打开文件时的 CST、编辑器布局、渲染峰值和 macOS physical footprint 需要各自独立采样。
+
+复现实验需 Linux glibc、`cc` 和 §7 的桌面基准依赖。探针仅注入本次合成实验的单个 Pica 进程。
+
+```sh
+xvfb-run -a -s '-screen 0 1280x900x24' python3 scripts/desktop_memory_baseline.py \
+  --trim-after-close target/release/pica-desktop target/release/examples/memory_baseline rich_10_mib.md
+```
