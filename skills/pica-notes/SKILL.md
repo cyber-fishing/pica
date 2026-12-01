@@ -19,3 +19,9 @@ Use the connected Pica MCP server for workspace reads and writes. Live uses the 
 - A `pending_review` result gives a `proposal_id`. Tell the user which files are awaiting review in Pica's Agent Review Center. Use `proposal_get` on the same connection to read the result. Report what was proposed separately from what has been applied or saved.
 - On a revision conflict or stale proposal, read the current document, check whether the requested change still applies, and prepare a fresh proposal if needed. User edits take precedence over a guessed merge.
 - Check `saved` and `save_error` when the tool returns them. When a transaction applied in memory and saving failed, report both facts so the user can avoid submitting a duplicate edit.
+
+## Check and format a draft
+
+- For a new draft on disk, run `pica format --workspace /path/to/drafts draft.md` to preview the desktop formatter's output. Use `--check` to list unformatted files (exit 1 means changes are needed), or `--write` when you own the draft and intend to update it. If available, use the bundled `pica` executable listed in Settings → MCP.
+- Run `pica check --workspace /path/to/notes --format json path/to/draft.md` for the workspace's lint and link diagnostics. It uses `.pica-lint.toml` and resolves paths relative to the file. JSON ranges are UTF-8 byte offsets. Exit 1 means errors, while warnings alone may exit 0.
+- For a note open in Live MCP, use `doc_diagnostics` to check unsaved text. Use `doc_apply_quickfix` with the reported diagnostic and revision, or propose the prepared edits through MCP. Use CLI write-back only for a file you intend to change directly on disk.

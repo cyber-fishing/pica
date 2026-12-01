@@ -20,6 +20,8 @@ pub enum Command {
     Mcp(McpArgs),
     /// Report Markdown diagnostics (exit code 1 when any is an error).
     Check(CheckArgs),
+    /// Format Markdown with the same CST rules as the desktop editor.
+    Format(FormatArgs),
     /// Export a Markdown file through the Pandoc JSON AST, using the Pandoc and
     /// Typst installed with Pica (no other copy is ever used).
     Export(ExportArgs),
@@ -129,6 +131,24 @@ pub struct CheckArgs {
     /// Files to check, workspace-relative or absolute inside it
     /// (default: every Markdown file of the workspace).
     #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+}
+
+/// Arguments of `pica format`.
+#[derive(Debug, Args)]
+pub struct FormatArgs {
+    /// Workspace root, also used to resolve relative file paths.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Print paths that would change and exit with code 1 if any need formatting.
+    #[arg(long, conflicts_with = "write")]
+    pub check: bool,
+    /// Save changed files in place. Each write is atomic.
+    #[arg(long)]
+    pub write: bool,
+    /// Markdown paths inside the workspace. Without --check or --write,
+    /// provide one path to print its formatted bytes to stdout.
+    #[arg(value_name = "PATH", required = true)]
     pub paths: Vec<PathBuf>,
 }
 
