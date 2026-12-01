@@ -433,6 +433,7 @@ pub(crate) fn fixed_bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> 
     fixed.extend(crate::pdf::bindings_for(platform));
     fixed.extend(crate::sidebar::files::bindings_for(platform));
     fixed.extend(crate::quick_open::bindings());
+    fixed.extend(crate::findbar::bindings());
     fixed.extend(crate::command_palette::bindings());
     fixed.extend(crate::export::bindings_for(platform));
     fixed

@@ -13,7 +13,7 @@ use gpui::{
     AppContext as _, Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels,
     TestAppContext, VisualTestContext, px, size,
 };
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_ui::components::TextInput;
 use pica_ui::{FindBar, Theme, WorkbenchView};
 use pica_workspace::DocumentId;
@@ -161,9 +161,7 @@ fn find_icon_buttons_keep_field_focus_and_drive_every_action(cx: &mut TestAppCon
     for (id, label) in [
         ("find-prev", "Previous Match (Shift+Enter)"),
         ("find-next", "Next Match (Enter)"),
-        ("find-regex", "Use Regular Expression"),
-        ("find-case", "Match Case"),
-        ("find-word", "Match Whole Word"),
+        ("find-options", "Find options"),
         ("find-close", "Close Find Bar (Escape)"),
         ("find-replace", "Replace (Enter)"),
         ("find-replace-all", "Replace All"),
@@ -177,10 +175,13 @@ fn find_icon_buttons_keep_field_focus_and_drive_every_action(cx: &mut TestAppCon
     cx.run_until_parked();
     cx.executor().advance_clock(pica_ui::findbar::DEBOUNCE);
     cx.run_until_parked();
-    for id in ["find-regex", "find-case", "find-word"] {
-        cx.update(|window, cx| window.click(id, cx));
+    for label in ["Use Regular Expression", "Match Case", "Match Whole Word"] {
+        cx.update(|window, cx| window.click("find-options", cx));
         frame(cx);
-        assert!(focused(cx, &query), "{id} must not take field focus");
+        let item = cx.update(|window, _| window.find_by_label(label).bounds().center());
+        cx.simulate_click(item, Modifiers::default());
+        frame(cx);
+        assert!(focused(cx, &query), "{label} returns to the query field");
     }
     let options = bar.read_with(cx, |bar, _| bar.options());
     assert!(options.regex && options.case_sensitive && options.whole_word);
@@ -230,4 +231,59 @@ fn clicking_the_editor_below_the_find_bar_still_focuses_it(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(editor_focused(&fx, cx), "the editor took focus back");
+}
+
+#[gpui::test]
+fn escape_closes_find_options_before_closing_find(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (doc, bar) = open_with_find(&fx, cx);
+    let replacement = bar.read_with(cx, |bar, _| bar.replacement_field().clone());
+    click(cx, "find-replacement");
+    cx.simulate_input("正文🙂");
+    cx.update(|window, cx| window.click("find-options", cx));
+    frame(cx);
+    cx.update(|window, _| window.find_by_label("Match Case"));
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert!(fx.view.read_with(cx, |view, _| view.find_visible()));
+    assert!(focused(cx, &replacement));
+    assert_eq!(value(cx, &replacement), "正文🙂");
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.find_visible()));
+    assert!(editor_focused(&fx, cx));
+    assert_eq!(document_text(&fx, cx, doc), NOTE);
+}
+
+#[gpui::test]
+fn find_options_are_reachable_and_dismissible_without_a_pointer(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (doc, bar) = open_with_find(&fx, cx);
+    for _ in 0..12 {
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        if cx.update(|window, _| window.find("find-options").focused()) == Some(true) {
+            break;
+        }
+    }
+    assert_eq!(
+        cx.update(|window, _| window.find("find-options").focused()),
+        Some(true)
+    );
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    cx.update(|window, _| window.find_by_label("Use Regular Expression"));
+    cx.simulate_keystrokes("down enter");
+    frame(cx);
+    assert!(bar.read_with(cx, |bar, _| bar.options().regex));
+    assert_eq!(
+        cx.update(|window, _| window.find("find-options").focused()),
+        Some(true)
+    );
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert!(editor_focused(&fx, cx));
+    assert_eq!(document_text(&fx, cx, doc), NOTE);
 }

@@ -7,7 +7,7 @@ use gpui::{
     SharedString, Styled as _, Window, px,
 };
 use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 
 use crate::theme::Theme;
@@ -326,28 +326,7 @@ impl RenderOnce for Button {
         }
         if let Some(build) = self.menu {
             button
-                .dropdown_menu(move |mut popup, window, cx| {
-                    for entry in build(window, cx).entries {
-                        popup = match entry {
-                            super::menu::Entry::Separator => popup.separator(),
-                            super::menu::Entry::Item {
-                                label,
-                                icon,
-                                disabled,
-                                handler,
-                            } => {
-                                let mut item = PopupMenuItem::new(label)
-                                    .disabled(disabled)
-                                    .on_click(move |_, window, cx| handler(window, cx));
-                                if let Some(icon) = icon {
-                                    item = item.icon(icon.component());
-                                }
-                                popup.item(item)
-                            }
-                        };
-                    }
-                    popup
-                })
+                .dropdown_menu(move |popup, window, cx| build(window, cx).append_to(popup))
                 .into_any_element()
         } else {
             button.into_any_element()

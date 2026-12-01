@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_ui::findbar::DEBOUNCE;
 use pica_ui::{FindBar, Theme, WorkbenchView};
@@ -234,7 +234,15 @@ fn an_invalid_regex_reports_an_error_and_finds_nothing_new(cx: &mut TestAppConte
     let (_, bar) = open_with_find(&fx, cx);
     type_query(&bar, "foo", cx);
     settle(cx);
-    cx.update(|window, cx| window.click("find-regex", cx));
+    cx.update(|window, cx| window.click("find-options", cx));
+    frame(cx);
+    let item = cx.update(|window, _| {
+        window
+            .find_by_label("Use Regular Expression")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(item, gpui::Modifiers::default());
     type_query(&bar, "(", cx);
     settle(cx);
     frame(cx);

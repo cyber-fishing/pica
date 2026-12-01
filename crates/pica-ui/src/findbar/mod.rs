@@ -12,7 +12,9 @@ pub use search::DEBOUNCE;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use gpui::{AppContext, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window};
+use gpui::{
+    AppContext, Context, Entity, EventEmitter, KeyBinding, SharedString, Subscription, Task, Window,
+};
 use pica_buffer::{Revision, Rope, Selection, SelectionSet, Timestamp, Transaction};
 use pica_editor::{FindOptions, FindState, PaneId};
 use pica_workspace::DocumentId;
@@ -22,6 +24,19 @@ use crate::components::{TextInput, TextInputEvent};
 use crate::editor::EditorView;
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
+
+const KEY_CONTEXT: &str = "PicaFind";
+gpui::actions!(
+    pica_find,
+    [
+        /// Dismisses Find when one of its controls has keyboard focus.
+        CloseFind,
+    ]
+);
+
+pub(crate) fn bindings() -> [KeyBinding; 1] {
+    [KeyBinding::new("escape", CloseFind, Some(KEY_CONTEXT))]
+}
 
 /// What the find bar announces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,4 +353,56 @@ fn now() -> Timestamp {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
     Timestamp::from_millis(millis)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{TestAppContext, px, size};
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+
+    use super::*;
+    use crate::{Theme, components};
+
+    #[gpui::test]
+    fn closing_find_by_key_waits_until_composition_ends(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("workspace folder");
+        let workspace = WorkspaceSession::open(directory.path(), WorkspaceConfig::default())
+            .expect("workspace");
+        let model = cx.new(|_| {
+            WorkspaceModel::with_server(pica_mcp::McpServer::new(
+                workspace,
+                pica_mcp::ServerConfig::default(),
+            ))
+        });
+        cx.update(|cx| {
+            Theme::light().install(cx);
+            components::init(cx);
+            crate::keymap::install(cx);
+        });
+        let (bar, cx) = cx.add_window_view(move |window, cx| FindBar::new(model, window, cx));
+        cx.simulate_resize(size(px(520.0), px(160.0)));
+        let closed = Rc::new(Cell::new(false));
+        let seen = closed.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&bar, move |_, _: &FindBarEvent, _| seen.set(true))
+                .detach();
+            window.activate_window();
+        });
+        bar.update_in(cx, |bar, window, cx| bar.focus(window, cx));
+        cx.run_until_parked();
+        let field = bar.read_with(cx, |bar, _| bar.query.clone());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let mut input = components::test_input(field.read(cx), window);
+            input.compose_text(None, "文", Some(1..1), cx);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(!closed.get());
+        cx.simulate_keystrokes("escape");
+        assert!(closed.get());
+    }
 }
