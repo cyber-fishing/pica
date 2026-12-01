@@ -323,8 +323,7 @@ impl WorkspaceModel {
         .detach();
     }
 
-    /// The shared MCP server and its proposal store. This is not exposed as an
-    /// MCP method; accepting or rejecting remains a local human action.
+    /// The shared MCP server and the Live workspace's proposal store.
     #[must_use]
     pub fn server(&self) -> &McpServer {
         &self.server

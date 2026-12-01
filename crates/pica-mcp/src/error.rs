@@ -38,6 +38,16 @@ pub enum ErrorCode {
     WriteForbidden,
     /// The current Live connection cannot act as a Reviewer.
     ReviewerRequired,
+    /// Live Agent decisions are disabled by the current workspace policy.
+    AgentReviewDisabled,
+    /// The current Reviewer principal submitted the proposal.
+    SelfReviewForbidden,
+    /// A previous decision is already final.
+    AlreadyResolved,
+    /// The exact reviewed plan hash differs from the pending proposal.
+    PlanHashMismatch,
+    /// The current Reviewer session has not read the full exact diff.
+    ReviewIncomplete,
     /// An edit range is invalid or the edits overlap.
     InvalidEdit,
     /// An argument is semantically invalid.
@@ -75,6 +85,11 @@ impl ErrorCode {
             Self::ReadOnlyFile => "READ_ONLY_FILE",
             Self::WriteForbidden => "WRITE_FORBIDDEN",
             Self::ReviewerRequired => "REVIEWER_REQUIRED",
+            Self::AgentReviewDisabled => "AGENT_REVIEW_DISABLED",
+            Self::SelfReviewForbidden => "SELF_REVIEW_FORBIDDEN",
+            Self::AlreadyResolved => "ALREADY_RESOLVED",
+            Self::PlanHashMismatch => "PLAN_HASH_MISMATCH",
+            Self::ReviewIncomplete => "REVIEW_INCOMPLETE",
             Self::InvalidEdit => "INVALID_EDIT",
             Self::InvalidArgument => "INVALID_ARGUMENT",
             Self::SectionNotFound => "SECTION_NOT_FOUND",

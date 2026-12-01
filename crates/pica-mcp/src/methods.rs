@@ -80,6 +80,9 @@ impl McpServer {
         {
             return Some(ErrorCode::ReviewerRequired);
         }
+        if tool.kind() == ToolKind::Approval {
+            return (!self.agent_review_enabled()).then_some(ErrorCode::AgentReviewDisabled);
+        }
         if self.live_agent.is_reviewer()
             && (tool.kind() != ToolKind::Read || tool.name() == "editor_reveal")
         {
@@ -177,10 +180,12 @@ impl McpServer {
                 RpcError::new(INVALID_PARAMS, format!("unknown tool: {}", params.name))
             })?;
         if let Some(code) = self.tool_denial(&**tool) {
-            let message = if code == ErrorCode::ReviewerRequired {
-                "this tool requires a registered Live Reviewer"
-            } else {
-                "the Reviewer role can read documents but cannot change the workspace or editor"
+            let message = match code {
+                ErrorCode::ReviewerRequired => "this tool requires a registered Live Reviewer",
+                ErrorCode::AgentReviewDisabled => "Live Reviewer decisions are disabled by policy",
+                _ => {
+                    "the Reviewer role can read documents but cannot change the workspace or editor"
+                }
             };
             let failure = ToolFailure::new(code, message);
             return tools::call_result(Err(failure.into()))
@@ -201,6 +206,7 @@ impl McpServer {
                 principal: self.live_agent.principal().map(str::to_owned),
             },
             reviewer: self.live_agent.is_reviewer(),
+            review_reads: &mut self.review_reads,
             proposals: &mut self.proposals,
             agent_changes: &mut agent_changes,
             max_payload_bytes: self.config.max_payload_bytes,

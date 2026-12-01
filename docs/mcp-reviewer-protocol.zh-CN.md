@@ -42,7 +42,7 @@
 | `proposal_accept` | `proposal_id`, `expected_plan_hash`, `expected_base_revisions` | Reviewer 比较精确提案和各文档的提交时版本，前台再次通过 `policy::apply` 的 revision 与磁盘对账。对产物路径及只在磁盘上的基线，使用 `plan_hash` 所覆盖的指纹 |
 | `proposal_reject` | `proposal_id`, `expected_plan_hash`, `reason` | Reviewer 拒绝精确提案，允许拒绝 stale。原因以 UTF-8 计最多 1 KiB，供人和同一提案的授权查询者读取 |
 
-Author 直接调用审批返回 `REVIEWER_REQUIRED`，已验证 Reviewer 在审批关闭时返回 `AGENT_REVIEW_DISABLED`，已吊销返回 `REVIEWER_REQUIRED` 并且不再暴露工具。授权后检查同 principal 返回 `SELF_REVIEW_FORBIDDEN`。已结束且调用者有权审批的提案返回 `ALREADY_RESOLVED` 与当前终态。计划摘要和基线不匹配沿用计划哈希、revision 与冲突错误。找不到提案或已从历史淘汰返回 `NOT_FOUND`。游标无效沿用分页错误。
+Author 直接调用审批返回 `REVIEWER_REQUIRED`，已验证 Reviewer 在审批关闭时返回 `AGENT_REVIEW_DISABLED`，已吊销返回 `REVIEWER_REQUIRED` 并且不再暴露工具。授权后检查同 principal 返回 `SELF_REVIEW_FORBIDDEN`。已结束且调用者有权审批的提案返回 `ALREADY_RESOLVED` 与当前终态。计划摘要和基线不匹配沿用计划哈希、revision 与冲突错误。找不到提案或已从历史淘汰返回 `NOT_FOUND`。游标无效沿用分页错误。 Accept 还要求同一连接从第一页顺序读取到该提案的末页，未读完返回 `REVIEW_INCOMPLETE`。重连后从第一页重新读取。决策成功和重复调用的响应包含可轮询的审计记录。
 
 ## 顺序与反馈
 

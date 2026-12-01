@@ -2,8 +2,8 @@
 //!
 //! Exposes workspace resources and semantic read/write tools to external agents
 //! over newline-delimited JSON-RPC on stdio. Every write passes one gate that
-//! applies the workspace's [`WriteMode`]; accepting a pending proposal is a
-//! human action on [`McpServer`], never an MCP method.
+//! applies the workspace's [`WriteMode`]. The desktop and registered Live
+//! Reviewers resolve pending proposals through the same commit gate.
 //! See `docs/mcp-server.zh-CN.md` §3–§6. This crate must never depend on `gpui`.
 
 mod activity;

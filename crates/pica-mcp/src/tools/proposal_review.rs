@@ -169,6 +169,10 @@ impl Tool for ProposalRead {
                 ToolFailure::new(code, err.to_string())
             },
         )?;
+        if let Some(session) = ctx.owner.session {
+            ctx.review_reads
+                .observe(session, &page, args.cursor.as_deref());
+        }
         Ok(page.to_value(proposal))
     }
 }

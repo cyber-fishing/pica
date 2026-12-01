@@ -160,7 +160,7 @@ Live 和 Headless 共用 `pica_mcp::stdio` 的输入分帧、解析错误响应�
 
 ## 6. 权限模型、人机协同审阅与安全边界
 
-设计中的 Live Reviewer 扩展另见 [多角色审阅协议](mcp-reviewer-protocol.zh-CN.md)。以下章节记录当前可用的工具与人工审阅行为。
+Live 的 Author、Reviewer 和人工审批共享同一提案存储。方法参数、角色和错误码见 [多角色审阅协议](mcp-reviewer-protocol.zh-CN.md)。
 
 ### 6.1 三级工作区写入策略（可按工作区配置）
 1. **`read_only`**：开放查询、大纲与诊断，拦截文档写入；`doc_export` 仅允许立即新建产物，覆盖已有非 Markdown 目标返回 `WRITE_FORBIDDEN`（见 §5.3）；
@@ -171,7 +171,7 @@ Live 和 Headless 共用 `pica_mcp::stdio` 的输入分帧、解析错误响应�
 
 `review_required` 的提案在提交时同时捕获不可变审阅基线：普通编辑保存廉价 CoW `Rope` 句柄，rename 引用计划为每篇打开或仅磁盘文档保存其原始 `Rope`；仅在 `policy::apply` 时才重新检查真实文档的 revision、磁盘 preimage、沙箱与 rename 前置条件。若提交时无法取得与 edits 精确对应的表示，工具以 `REVIEW_UNAVAILABLE` 失败且不创建提案，绝不退化为空 `before`、截断文本或从当前新文本猜测旧文本。该捕获只发生在 `review_required`；`auto_apply` 与 `read_only` 不执行捕获，也不会被审阅可用性阻塞。
 
-本地人类审阅 API（不是 MCP tool、JSON-RPC method 或 agent 可读的 MCP resource）如下：
+桌面在前台通过以下 Rust API 完成人工审阅。Live Reviewer 通过协议中的工具访问同一份审阅数据。
 
 ```rust
 McpServer::review_manifests(&mut self) -> Vec<ProposalManifest>
@@ -194,11 +194,11 @@ McpServer::accept_proposal(
 
 审阅列表只构造 manifest，不克隆整个队列的 diff；单页除 manifest 与游标外只持有有界 hunk 元数据及最多 8 KiB 文本。普通编辑提案只增加 CoW 基线；rename 复用计划捕获的原始 `Rope` 及既有磁盘 preimage/更新字节。UI 可以逐提案、逐页审阅，不能以“响应太大”为理由隐藏第 65 项或长 replacement 的后续内容。
 
-Agent 可轮询 `proposal_get` 查看自己发起的提案。Live 以宿主分配的连接身份关联提案，客户端显示名只用于界面归因。连接断开后提案仍可人工处理，重连会分配新身份；Headless 的查询范围是当前 stdio 进程。状态包含 `pending`、`accepted`、`partially_applied` 和 `rejected`。待审编辑额外返回按当前 revision 派生的 `freshness`，审批前置条件失败时返回 `last_error`。审批完成后 `resolved_by` 记录决策者（现有人工审批为 `{"kind":"human"}`），`outcome` 返回编辑的新 revision、`saved` 和 `save_error`，跨文件 rename 仅保留汇总及重试提案 ID。历史保存在内存中，按有界容量淘汰最早结束的记录。
+Author 可轮询 `proposal_get` 查看自己发起的提案，Reviewer 可查询其有权审批的提案。Live 使用宿主分配的连接身份及已登记 principal。已登记 Author 重连后可查询同一 principal 的提案，匿名连接按单次连接隔离。Headless 的查询范围是当前 stdio 进程。状态包含 `pending`、`accepted`、`partially_applied` 和 `rejected`。待审编辑额外返回按当前 revision 派生的 `freshness`，审批前置条件失败时返回 `last_error`。审批完成后 `resolved_by` 记录决策者（人工为 `{"kind":"human"}`，Reviewer 另附 principal 和显示名），`outcome` 返回编辑的新 revision、`saved` 和 `save_error`，跨文件 rename 仅保留汇总及重试提案 ID。历史保存在内存中，按有界容量淘汰最早结束的记录。
 
-同一 Live socket 按请求顺序返回响应；不同客户端的提交和人工审批都在桌面前台串行处理，写入由 revision 校验决定。两个客户端基于同一 revision 提案时，接受一笔后另一笔会进入 Stale，人工仍可拒绝它或让作者按当前 revision 重新提交。
+同一 Live socket 按请求顺序返回响应；不同客户端的提交、Reviewer 审批和人工审批都在桌面前台串行处理，写入由 revision 校验决定。两个客户端基于同一 revision 提案时，接受一笔后另一笔会进入 Stale，人工仍可拒绝它或让作者按当前 revision 重新提交。
 
-`doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 仍须回传 `expected_plan_hash`，并只能经由上述本地人类审阅 API 完成，不提供任何 Agent 可调用的 accept RPC。多角色（Author / Reviewer / Human Confirm）扩展见 `docs/mcp-review-roles.zh-CN.md`。
+`doc_export` 覆盖提案在本地审阅 manifest 与预览中按**文件操作**表示，不为导出产物伪造文本 diff、`before`/`after` 或 `PreviewHunk`。其 `plan_hash` 绑定操作类别、输出路径、源 revision 与当前输出指纹；Accept 须回传 `expected_plan_hash`。Agent 审批还需有效的 Live Reviewer 授权，并经过同一提案执行闸门。
 
 ### 6.3 严格安全护栏
 - **工作区路径沙箱**：所有文件路径先做规范化解析（含穿透符号链接校验），严格限制在当前 Workspace 根目录内；越界路径一律拒绝；
@@ -211,7 +211,7 @@ Agent 可轮询 `proposal_get` 查看自己发起的提案。Live 以宿主分�
 
 - `enabled = true` 保持现有默认可用行为；关闭后，桌面拒绝所有 Live MCP 请求（包括已有连接上的后续请求），错误码为 `mcp_disabled`。同一 Single-Instance socket 仍处理桌面激活/打开文件请求，不能为了关闭 MCP 破坏二次启动；
 - `write_mode = "read_only" | "review_required" | "auto_apply"` 默认 `review_required`。保存后当前工作区的 `McpServer` 立即更换策略，所有现有及后续 Live 客户端共享这一策略；不能只写入文件、等待下次启动；
-- 启停或切换策略不清空待审提案、已结束提案历史、文档或 Undo。已有连接可以有界报错并保持传输生命周期；重新启用后不必伪造新的 Agent 身份。人类 Accept/Reject 仍是本地 API，权限变化不赋予 Agent 审批能力；
+- `allow_agent_review = false` 默认由用户处理待审提案。在 `review_required` 下开启后，已登记的 Reviewer 可以审批其他 principal 的提案。前台每次决定前复核当前设置和角色，已有提案继续等待决定；
 - 开关只管桌面 **Live-Attached**。`pica mcp --headless` 是用户显式启动、独立读写磁盘的进程，其 `--mode` 只属于该进程；桌面设置不能停止或修改已运行的 Headless 进程，也不得把 Headless 显示成桌面实时连接。
 
 设置页显示当前 canonical 工作区、Live 可用性、当前用户 Unix socket / stdio 边界和实际解析到的随包 `pica` 路径。`pica` 从桌面可执行文件旁解析（macOS `Contents/MacOS/pica`，Linux `bin/pica`，Windows 同目录 `pica.exe`），不假定 PATH 已配置；找不到时禁用复制并给出安装提示。
