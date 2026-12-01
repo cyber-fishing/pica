@@ -350,7 +350,7 @@ impl SiteJob {
         self.preview_model(self.model()?, &budget)
     }
 
-    fn preview_model(&self, model: Model, budget: &Budget<'_>) -> Result<SitePreview, ExportError> {
+    fn preview_model(&self, model: Model, budget: &Budget) -> Result<SitePreview, ExportError> {
         let build = pages::Build {
             job: self,
             map: &model.map,
