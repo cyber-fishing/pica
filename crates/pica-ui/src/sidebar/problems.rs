@@ -275,8 +275,8 @@ pub struct ProblemsPanel {
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
 
 impl ProblemsPanel {
-    /// Creates the page and starts its first background workspace scan so the
-    /// activity badge is global even before the page is opened.
+    /// Creates the page. The workbench starts the first workspace scan when
+    /// a pane shows it.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
             let (ModelEvent::DocumentChanged(id) | ModelEvent::DiagnosticsChanged(id)) = event
@@ -288,7 +288,7 @@ impl ProblemsPanel {
             }
             this.schedule_workspace_scan(cx);
         });
-        let mut panel = Self {
+        Self {
             model,
             doc: None,
             revision: None,
@@ -307,9 +307,7 @@ impl ProblemsPanel {
             workspace_scroll: ScrollHandle::new(),
             last_fix: None,
             _model_events: events,
-        };
-        panel.scan_workspace(cx);
-        panel
+        }
     }
 
     /// Shows cached active-document diagnostics for `doc`.
@@ -339,6 +337,8 @@ impl ProblemsPanel {
         }
         if visible && !was_visible {
             self.scan_workspace(cx);
+        } else if was_visible && !visible {
+            self.cancel_workspace_scan(cx);
         }
     }
 
@@ -359,10 +359,12 @@ impl ProblemsPanel {
         self.gate.runs()
     }
 
-    /// The global activity-bar count after a scan. Before the first result it
-    /// falls back to the active document's cached diagnostics.
+    /// Workspace count while the Problems page is visible, or the active
+    /// document's diagnostics while it is closed.
     pub fn badge_count(&mut self, cx: &mut Context<Self>) -> usize {
-        if let Some(report) = &self.workspace {
+        if self.gate.is_visible()
+            && let Some(report) = &self.workspace
+        {
             if !self.is_scanning() {
                 return report.problem_count();
             }
@@ -731,6 +733,9 @@ impl ProblemsPanel {
     }
 
     fn schedule_workspace_scan(&mut self, cx: &mut Context<Self>) {
+        if !self.gate.is_visible() {
+            return;
+        }
         self.invalidate_scan();
         self.rescan = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESCAN_DEBOUNCE).await;
