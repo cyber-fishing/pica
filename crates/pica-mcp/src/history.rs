@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -12,9 +13,12 @@ use crate::proposal::ProposalId;
 
 /// How many records are kept; the oldest resolved ones are dropped first.
 const HISTORY_LIMIT: usize = 1024;
+/// Full path lists are included in the selected proposal's exact manifest.
+const SUMMARY_PATH_LIMIT: usize = 20;
 
 /// Where a proposal stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ProposalState {
     /// Waiting for a human decision.
     Pending,
@@ -27,7 +31,7 @@ pub(crate) enum ProposalState {
 }
 
 impl ProposalState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Accepted => "accepted",
@@ -60,6 +64,7 @@ pub(crate) struct ProposalRecord {
     owner: ProposalOwner,
     base_revision: Option<u64>,
     plan_hash: String,
+    paths: Vec<String>,
     state: ProposalState,
     created_ms: u64,
     resolved_ms: Option<u64>,
@@ -73,6 +78,24 @@ impl ProposalRecord {
         self.owner.matches(owner)
     }
 
+    pub(crate) fn id(&self) -> ProposalId {
+        self.id
+    }
+
+    pub(crate) fn author_principal(&self) -> Option<&str> {
+        self.owner.principal.as_deref()
+    }
+
+    pub(crate) fn state(&self) -> ProposalState {
+        self.state
+    }
+
+    pub(crate) fn touches(&self, path: &pica_workspace::WorkspacePath) -> bool {
+        self.paths
+            .binary_search_by(|entry| entry.as_str().cmp(path.as_str()))
+            .is_ok()
+    }
+
     /// The tool result: author, base revision, plan hash, outcome, timestamps.
     pub(crate) fn to_value(&self) -> Value {
         json!({
@@ -80,6 +103,8 @@ impl ProposalRecord {
             "client": self.client,
             "author_principal": self.owner.principal,
             "base_revision": self.base_revision,
+            "paths": &self.paths[..self.paths.len().min(SUMMARY_PATH_LIMIT)],
+            "path_count": self.paths.len(),
             "plan_hash": self.plan_hash,
             "state": self.state.as_str(),
             "created_at_ms": self.created_ms,
@@ -106,6 +131,7 @@ impl ProposalHistory {
         owner: ProposalOwner,
         base_revision: Option<u64>,
         plan_hash: &str,
+        paths: Vec<String>,
     ) {
         if self.records.len() >= HISTORY_LIMIT
             && let Some(index) = self
@@ -121,6 +147,7 @@ impl ProposalHistory {
             owner,
             base_revision,
             plan_hash: plan_hash.to_owned(),
+            paths,
             state: ProposalState::Pending,
             created_ms: clock::now().as_millis(),
             resolved_ms: None,
@@ -160,6 +187,10 @@ impl ProposalHistory {
             .find(|record| record.id == id && record.state == ProposalState::Pending)
     }
 
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ProposalRecord> {
+        self.records.iter()
+    }
+
     /// The record of `id`, if it is still kept.
     pub(crate) fn get(&self, id: ProposalId) -> Option<&ProposalRecord> {
         self.records.iter().find(|record| record.id == id)
@@ -180,6 +211,7 @@ mod tests {
                 ProposalOwner::default(),
                 Some(raw),
                 "h",
+                Vec::new(),
             );
         }
         history.resolve(
@@ -194,6 +226,7 @@ mod tests {
             ProposalOwner::default(),
             None,
             "h",
+            Vec::new(),
         );
         assert_eq!(history.records.len(), HISTORY_LIMIT);
         assert!(history.get(ProposalId::new(3)).is_none());
@@ -210,6 +243,7 @@ mod tests {
             ProposalOwner::default(),
             Some(7),
             "abc",
+            Vec::new(),
         );
         assert_eq!(
             history.get(ProposalId::new(1)).unwrap().to_value()["state"],

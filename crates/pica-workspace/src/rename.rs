@@ -30,6 +30,18 @@ pub struct ReferenceUpdate {
 }
 
 impl ReferenceUpdate {
+    /// The open document and revision captured together in this rename plan.
+    #[must_use]
+    pub fn document_revision(&self) -> Option<(DocumentId, Revision)> {
+        self.id.zip(self.revision)
+    }
+
+    /// The exact on-disk baseline for a disk-only document, including its BOM.
+    #[must_use]
+    pub fn original_disk_bytes(&self) -> Option<&[u8]> {
+        self.original_bytes.as_deref()
+    }
+
     /// Exact immutable source text captured with the plan, for both open and
     /// disk-only documents. Cloning the returned rope shares its storage.
     #[must_use]

@@ -79,6 +79,35 @@ pub enum ProposalAction {
 }
 
 impl ProposalAction {
+    pub(crate) fn review_details(&self) -> Value {
+        match self {
+            Self::Edits { path, .. } => json!({ "kind": "edits", "path": path.as_str() }),
+            Self::Create { path, .. } => json!({ "kind": "create", "path": path.as_str() }),
+            Self::Export(action) => json!({
+                "kind": "export",
+                "source_path": action.path.as_str(),
+                "output_path": action.output_path.as_str(),
+                "format": action.format.as_pandoc_writer(),
+                "theme": match action.theme {
+                    ExportTheme::Light => "light",
+                    ExportTheme::Dark => "dark",
+                },
+                "expected_output_fingerprint": action.expected_output_fingerprint,
+            }),
+            Self::Rename {
+                from,
+                to,
+                references,
+            } => json!({
+                "kind": "rename",
+                "from_path": from.as_str(),
+                "to_path": to.as_str(),
+                "updates_only": references.as_ref().is_some_and(RenameReferences::is_resumed),
+                "allow_incomplete": references.as_ref().is_some_and(RenameReferences::incomplete_allowed),
+            }),
+        }
+    }
+
     /// The revision token the plan was written against, if it has one.
     pub(crate) fn base_revision(&self) -> Option<u64> {
         match self {
@@ -116,6 +145,8 @@ impl ProposalAction {
 pub(crate) struct ProposalReview {
     /// Stable SHA-256 hash of the complete plan and its exact diff base.
     pub(crate) plan_hash: String,
+    /// Opaque MCP revisions of every open document the exact plan depends on.
+    pub(crate) base_revisions: std::collections::BTreeMap<String, u64>,
     /// Cheap source handle for ordinary edits; rename plans carry their own.
     pub(crate) base: ReviewBase,
 }
@@ -410,20 +441,23 @@ impl ProposalStore {
         }
         let id = ProposalId(self.next);
         self.next = self.next.saturating_add(1);
-        self.history.begin(
-            id,
-            client,
-            owner.clone(),
-            action.base_revision(),
-            &review.plan_hash,
-        );
-        self.pending.push(PendingAgentProposal {
+        let proposal = PendingAgentProposal {
             id,
             client: client.to_owned(),
             owner,
             action,
             review,
-        });
+        };
+        let paths = crate::preview::ProposalManifest::build(&proposal, None).paths;
+        self.history.begin(
+            id,
+            client,
+            proposal.owner.clone(),
+            proposal.action.base_revision(),
+            proposal.plan_hash(),
+            paths,
+        );
+        self.pending.push(proposal);
         Ok(id)
     }
 
@@ -454,6 +488,10 @@ impl ProposalStore {
 
     pub(crate) fn record_error(&mut self, id: ProposalId, error: &ToolFailure) {
         self.history.record_error(id, error);
+    }
+
+    pub(crate) fn records(&self) -> impl Iterator<Item = &ProposalRecord> {
+        self.history.iter()
     }
 
     /// What is remembered about a proposal, pending or already resolved.

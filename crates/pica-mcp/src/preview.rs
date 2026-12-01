@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{ErrorCode, McpError, ToolFailure};
@@ -33,10 +34,34 @@ pub enum PreviewStatus {
     FileOperation,
 }
 
+impl PreviewStatus {
+    pub(crate) fn from_revision(
+        proposal: &PendingAgentProposal,
+        current: Option<RevisionToken>,
+    ) -> Self {
+        let Some(base) = proposal.action.base_revision() else {
+            return Self::FileOperation;
+        };
+        if current.map(RevisionToken::get) == Some(base) {
+            Self::Ready
+        } else {
+            Self::Stale { current }
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Stale { .. } => "stale",
+            Self::FileOperation => "file_operation",
+        }
+    }
+}
+
 /// A complete lightweight description of a plan, without its diff text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProposalManifest {
-    /// Human-only proposal id.
+    /// Identifier shared by local and Live review.
     pub id: ProposalId,
     /// Agent that requested the change.
     pub client: String,
@@ -63,33 +88,19 @@ impl ProposalManifest {
     pub(crate) fn build(proposal: &PendingAgentProposal, current: Option<RevisionToken>) -> Self {
         let mut paths = Vec::new();
         let mut skipped = Vec::new();
-        let (kind, file_count, edit_count, status) = match &proposal.action {
-            ProposalAction::Edits {
-                path,
-                base_revision,
-                edits,
-            } => {
+        let (kind, file_count, edit_count) = match &proposal.action {
+            ProposalAction::Edits { path, edits, .. } => {
                 paths.push(path.as_str().to_owned());
-                let status = if current == Some(*base_revision) {
-                    PreviewStatus::Ready
-                } else {
-                    PreviewStatus::Stale { current }
-                };
-                ("edits", 1, edits.len(), status)
+                ("edits", 1, edits.len())
             }
             ProposalAction::Create { path, .. } => {
                 paths.push(path.as_str().to_owned());
-                ("create", 1, 1, PreviewStatus::FileOperation)
+                ("create", 1, 1)
             }
             ProposalAction::Export(action) => {
                 paths.push(action.path.as_str().to_owned());
                 paths.push(action.output_path.as_str().to_owned());
-                let status = if current == Some(action.base_revision) {
-                    PreviewStatus::Ready
-                } else {
-                    PreviewStatus::Stale { current }
-                };
-                ("export", 1, 0, status)
+                ("export", 1, 0)
             }
             ProposalAction::Rename {
                 from,
@@ -108,12 +119,7 @@ impl ProposalManifest {
                         edit_count += update.edits.len();
                     }
                 }
-                (
-                    "rename",
-                    files.len(),
-                    edit_count,
-                    PreviewStatus::FileOperation,
-                )
+                ("rename", files.len(), edit_count)
             }
         };
         paths.sort();
@@ -127,7 +133,7 @@ impl ProposalManifest {
             file_count,
             edit_count,
             plan_hash: proposal.review.plan_hash.clone(),
-            status,
+            status: PreviewStatus::from_revision(proposal, current),
         }
     }
 }
@@ -208,6 +214,44 @@ impl LogicalEdit<'_> {
 }
 
 impl ProposalPreviewPage {
+    pub(crate) fn to_value(&self, proposal: &PendingAgentProposal) -> Value {
+        let manifest = &self.manifest;
+        let hunks = self
+            .hunks
+            .iter()
+            .map(|hunk| {
+                json!({
+                    "edit_index": hunk.edit_index,
+                    "path": hunk.path,
+                    "start": hunk.start.get(),
+                    "before": hunk.before,
+                    "after": hunk.after,
+                    "before_offset": hunk.before_offset.get(),
+                    "after_offset": hunk.after_offset.get(),
+                    "before_complete": hunk.before_complete,
+                    "after_complete": hunk.after_complete,
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "proposal_id": manifest.id.get(),
+            "author": manifest.client,
+            "author_principal": proposal.owner.principal,
+            "action": proposal.action.review_details(),
+            "manifest": {
+                "paths": manifest.paths,
+                "skipped": manifest.skipped,
+                "file_count": manifest.file_count,
+                "edit_count": manifest.edit_count,
+                "freshness": manifest.status.as_str(),
+            },
+            "plan_hash": manifest.plan_hash,
+            "base_revisions": proposal.review.base_revisions,
+            "hunks": hunks,
+            "next_cursor": self.next_cursor,
+        })
+    }
+
     pub(crate) fn build(
         proposal: &PendingAgentProposal,
         current: Option<RevisionToken>,
@@ -261,6 +305,7 @@ impl ProposalReview {
         gate: &mut DocGate<'_>,
         action: &ProposalAction,
     ) -> Result<Self, ToolFailure> {
+        let mut base_revisions = std::collections::BTreeMap::new();
         let base = match action {
             ProposalAction::Edits {
                 path,
@@ -284,6 +329,7 @@ impl ProposalReview {
                 }
                 text.validate_edits(edits)
                     .map_err(|_| unavailable("the edits do not match their captured source"))?;
+                base_revisions.insert(path.as_str().to_owned(), current.get());
                 ReviewBase::Edits(text)
             }
             ProposalAction::Create { .. } => ReviewBase::FileOperation,
@@ -301,11 +347,16 @@ impl ProposalReview {
                         "the export source revision changed during exact capture",
                     ));
                 }
+                base_revisions.insert(action.path.as_str().to_owned(), action.base_revision.get());
                 ReviewBase::FileOperation
             }
             ProposalAction::Rename { references, .. } => {
                 if let Some(plan) = references {
                     for update in plan.updates() {
+                        if let Some((id, revision)) = update.document_revision() {
+                            let token = gate.ledger.token(id, revision);
+                            base_revisions.insert(update.path.as_str().to_owned(), token.get());
+                        }
                         update
                             .original_text()
                             .validate_edits(&update.edits)
@@ -318,7 +369,11 @@ impl ProposalReview {
             }
         };
         let plan_hash = hash_plan(action, &base)?;
-        Ok(Self { plan_hash, base })
+        Ok(Self {
+            plan_hash,
+            base_revisions,
+            base,
+        })
     }
 }
 
@@ -465,7 +520,7 @@ fn string_prefix(text: &str, offset: usize, budget: usize) -> String {
 
 fn hash_plan(action: &ProposalAction, base: &ReviewBase) -> Result<String, ToolFailure> {
     let mut hash = Sha256::new();
-    hash.update(b"pica/agent-review-plan/v1\0");
+    hash.update(b"pica/agent-review-plan/v2\0");
     match action {
         ProposalAction::Edits {
             path,
@@ -533,6 +588,14 @@ fn hash_plan(action: &ProposalAction, base: &ReviewBase) -> Result<String, ToolF
                     hash.update([u8::from(update.revision.is_some())]);
                     if let Some(revision) = update.revision {
                         hash_u64(&mut hash, revision.get());
+                    }
+                    if let Some(bytes) = update.original_disk_bytes() {
+                        hash_bytes(&mut hash, bytes);
+                    } else {
+                        hash_u64(&mut hash, text.len() as u64);
+                        for chunk in text.chunks() {
+                            hash.update(chunk.as_bytes());
+                        }
                     }
                     hash_u64(&mut hash, update.edits.len() as u64);
                     for edit in &update.edits {
@@ -605,7 +668,7 @@ fn decode_cursor(cursor: &str, plan_hash: &str) -> Option<StreamPosition> {
     })
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
@@ -666,7 +729,11 @@ mod tests {
             id: ProposalId::new(0),
             client: "test-agent".to_owned(),
             action,
-            review: ProposalReview { plan_hash, base },
+            review: ProposalReview {
+                plan_hash,
+                base_revisions: std::collections::BTreeMap::new(),
+                base,
+            },
         }
     }
 
@@ -714,7 +781,11 @@ mod tests {
             id: ProposalId::new(0),
             client: "test".to_owned(),
             action,
-            review: ProposalReview { plan_hash, base },
+            review: ProposalReview {
+                plan_hash,
+                base_revisions: std::collections::BTreeMap::new(),
+                base,
+            },
         };
         let mut cursor = None;
         let mut assembled = String::new();

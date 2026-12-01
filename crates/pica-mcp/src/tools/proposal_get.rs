@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
-use crate::proposal::{ProposalAction, ProposalId};
+use crate::gate::DocGate;
+use crate::history::ProposalRecord;
+use crate::proposal::{ProposalId, ProposalStore};
 use crate::server::McpServer;
 
 pub(super) struct ProposalGet;
@@ -22,9 +24,8 @@ impl Tool for ProposalGet {
     }
 
     fn description(&self) -> &'static str {
-        "Look up one of your own review proposals by proposal_id: its state (pending, accepted, \
-         partially_applied, rejected), revision freshness, plan hash, timestamps and result. \
-         Read-only; only the human can accept or reject."
+        "Look up an authorized review proposal by proposal_id, with its state, revision freshness, \
+         plan hash, timestamps and final result. Authors can poll their own proposals."
     }
 
     fn input_schema(&self) -> Value {
@@ -41,27 +42,30 @@ impl Tool for ProposalGet {
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
         let id = ProposalId::new(args.proposal_id);
-        let mut value = ctx
+        let record = ctx
             .proposals
             .record(id)
-            .filter(|record| record.belongs_to(&ctx.owner))
-            .map(|record| record.to_value())
+            .filter(|record| ctx.reviewer != record.belongs_to(&ctx.owner))
             .ok_or_else(|| {
                 ToolFailure::new(
                     ErrorCode::NotFound,
-                    format!("no proposal {} from this client", args.proposal_id),
+                    format!("no accessible proposal {}", args.proposal_id),
                 )
             })?;
-        if let Some(proposal) = ctx.proposals.get(id)
-            && let ProposalAction::Edits { base_revision, .. } = &proposal.action
-        {
-            let current = McpServer::review_current(ctx.gate.workspace, ctx.gate.ledger, proposal);
-            value["freshness"] = json!(if current == Some(*base_revision) {
-                "ready"
-            } else {
-                "stale"
-            });
-        }
-        Ok(value)
+        Ok(summary(record, &mut ctx.gate, ctx.proposals))
     }
+}
+
+pub(super) fn summary(
+    record: &ProposalRecord,
+    gate: &mut DocGate<'_>,
+    proposals: &ProposalStore,
+) -> Value {
+    let mut value = record.to_value();
+    if let Some(proposal) = proposals.get(record.id()) {
+        let current = McpServer::review_current(gate.workspace, gate.ledger, proposal);
+        let status = crate::preview::PreviewStatus::from_revision(proposal, current);
+        value["freshness"] = json!(status.as_str());
+    }
+    value
 }
