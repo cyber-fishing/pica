@@ -13,7 +13,7 @@
 - 外部媒体/图片/二进制变文本，以及干净普通文本变媒体/二进制，都经重新分类处理；后者在所有 pane 一起替换，分类期间出现 dirty 或保存中状态时保留文本和冲突保护。只有长度与 mtime 都不变的覆盖仍是 fingerprint 已知限制。
 - `resource_shell` 集成测试覆盖 RawSource、Save/Save As/Find、无媒体 DocumentSession、默认暂停、隐藏暂停、独立 split、位置历史、最近关闭、session v2、显式 Retry、重复 pending、队列上限、确定性 timeout 清理、rename/delete/recreate、连续 refresh、旧 workspace/pane 隔离和双向外部类型变化。FakeBackend 不证明真实 decode。
 - **结构偏差**：当前独立视图直接持有一个只装单资源的 `PlayerStore`，复用播放内核，但尚未完成 §10 所描述的正式 `PlayerController` 类型提取。不得把这一复用描述成 P0 命名与边界已全部完成。
-- macOS `Info.plist` 已加入 `public.plain-text` / `public.utf8-plain-text`（Editor）和 `public.audio` / `public.movie`（Viewer），全部 `Alternate`。源 plist 的跨平台测试通过；实际 app/DMG 的 `plutil`、LaunchServices、TCC、AVFoundation 和原生读屏仍须在 macOS 验收。
+- macOS `Info.plist` 将纯文本注册为 Editor，并将 PNG、JPEG、GIF、WebP、BMP、音频和视频注册为 Viewer。所有这些关联使用 `Alternate`。应用内由资源路由探测实际内容。静态声明有跨平台测试，Finder 打开、TCC、AVFoundation 和原生读屏仍须在 macOS 验收。
 - Linux/Windows 仍只有 `NullBackend`；独立图片查看器、远程媒体、字幕/音轨/倍速、性能目标和 release 体积 A/B 测量不在已完成范围内。
 
 ---
