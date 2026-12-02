@@ -27,6 +27,7 @@ impl WorkbenchView {
         let problems = page_shown(PaneTab::Problems);
         let review = page_shown(PaneTab::Review);
         let git = shown(SidebarPanel::Git);
+        let publish = shown(SidebarPanel::Publish);
         open.outline
             .update(cx, |panel, cx| panel.set_visible(outline, cx));
         open.problems
@@ -34,5 +35,7 @@ impl WorkbenchView {
         open.review
             .update(cx, |panel, cx| panel.set_visible(review, cx));
         open.git.update(cx, |panel, cx| panel.set_visible(git, cx));
+        open.publish
+            .update(cx, |panel, cx| panel.set_visible(publish, cx));
     }
 }

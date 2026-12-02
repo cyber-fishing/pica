@@ -391,6 +391,7 @@ impl WorkbenchView {
                 SidebarPanel::Review => Icon::Bot,
                 SidebarPanel::Problems => Icon::Error,
                 SidebarPanel::Git => Icon::GitBranch,
+                SidebarPanel::Publish => Icon::Export,
             };
             let label = activity_label(panel);
             bar = match panel {
@@ -618,6 +619,7 @@ impl WorkbenchView {
             // restored/in-memory state rather than mounting the page twice.
             SidebarPanel::Review | SidebarPanel::Problems => open.files.clone().into_any_element(),
             SidebarPanel::Git => open.git.clone().into_any_element(),
+            SidebarPanel::Publish => open.publish.clone().into_any_element(),
         };
         div()
             .w_full()
@@ -805,6 +807,7 @@ fn activity_label(panel: SidebarPanel) -> gpui::SharedString {
         SidebarPanel::Review => "activity.agent",
         SidebarPanel::Problems => "activity.problems",
         SidebarPanel::Git => "git.activity",
+        SidebarPanel::Publish => "publish_center.activity",
     })
 }
 

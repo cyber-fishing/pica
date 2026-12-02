@@ -25,7 +25,7 @@ pub(super) fn is_https_link(url: &str) -> bool {
 /// (a Pages site on a custom domain can answer with http), through the same
 /// safe-URL policy.
 #[must_use]
-pub(super) fn is_site_link(url: &str) -> bool {
+pub(crate) fn is_site_link(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && pica_markdown::is_safe_url(url, false)
 }

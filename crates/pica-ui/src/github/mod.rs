@@ -17,7 +17,7 @@ pub(crate) mod docs_site;
 #[cfg(any(test, feature = "test-support"))]
 mod fake;
 mod flow;
-mod links;
+pub(crate) mod links;
 mod live;
 mod menu;
 mod publish;

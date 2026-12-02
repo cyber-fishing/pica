@@ -6123,6 +6123,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pica-publish"
+version = "0.1.0"
+dependencies = [
+ "pica-export",
+ "pica-git",
+ "pica-settings",
+ "pica-workspace",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "temp-env",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "pica-release"
 version = "0.1.0"
 dependencies = [
@@ -6170,6 +6187,7 @@ dependencies = [
  "pica-media",
  "pica-media-avf",
  "pica-pdf",
+ "pica-publish",
  "pica-release",
  "pica-settings",
  "pica-ui",

@@ -94,6 +94,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - [ADR 0005：统一产品 ActionRegistry 与渐进迁移](adr/0005-action-registry.zh-CN.md) — **已接受**：封闭的产品动作元数据统一菜单、图标、右键、默认/用户键位和命令面板；明确文档/revision 目标、不可用状态与 key-context 冲突规则；#137 迁移 Export，#138 接入独立命令面板并登记 Insert Media、Settings 与 Source/Live，后续改键和新命令复用同一注册表。
 - [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：新增无 GPUI 的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认的计划，推送命令跟随设置页 Git 分类（`git push`，或 #222 的 `git send-pack`，够不着的传输在计划阶段拒绝、不退回 `git push`）；提交与拉取前先保存，拉取后走既有外部变更流程；Agent/MCP 无 Git 写工具。
 - [ADR 0008：GitHub 账号（设备码登录、令牌存储、REST 客户端、askpass 桥）](adr/0008-github-account.zh-CN.md) — **已接受（#216）**：新增无 GPUI 的 `pica-github`：设备码登录；令牌只存系统凭据库（不可用时仅内存，并提示重启后需重新登录）；REST 只访问 `github.com` 与 `api.github.com`，HTTPS、30 秒超时、1 MiB 上限，不跟随重定向、不保存 cookie；UI 经 `AccountService` / `RepositoryService` 调用，`LiveGitHub` 为唯一真实后端；HTTPS 令牌只经 askpass 交给 git。
+- [ADR 0010：发布适配层（`pica-publish`）](adr/0010-publish-adapter-layer.zh-CN.md) — **已接受（#212 第二期）**：无 GPUI 的 `pica-publish`，`PublishTarget`（能力、schema 生成设置表单、离线预览 → 只读计划 → 发布 → 回执、撤下）、注册表、`.pica-publish/state.json` 状态与笔记↔远端 ID 映射、`CredentialStore`（密钥只进钥匙串/内存）；Git 远端与 GitHub 文档站为首批适配器；桌面“发布”面板与统一向导。
 - [ADR 0009：Cargo Workspace 依赖边界](adr/0009-workspace-dependency-policy.zh-CN.md) — **已接受**。Cargo 解析图用于检查生产、构建、测试依赖及所有目标平台的 GPUI 和 Markdown parser 隔离。
 
 ## 设计提案（未验收）

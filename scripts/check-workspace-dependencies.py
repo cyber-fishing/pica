@@ -27,12 +27,13 @@ PRODUCTION = {
     "pica-media": set(),
     "pica-media-avf": {"pica-media"},
     "pica-pdf": set(),
+    "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
     "pica-settings": set(),
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
         "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
-        "pica-pdf", "pica-release", "pica-settings", "pica-workspace",
+        "pica-pdf", "pica-publish", "pica-release", "pica-settings", "pica-workspace",
     },
     "pica-workspace": {"pica-buffer", "pica-editor", "pica-markdown", "pica-media"},
 }

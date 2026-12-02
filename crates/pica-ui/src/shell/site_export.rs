@@ -10,115 +10,22 @@
 //! (the same step Git commits use). The folder must be new or empty, or the
 //! output of an earlier site export; `pica-export` refuses anything else.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{
-    CancelToken, ExportEnvironment, ExportError, ExportTheme, SiteBuildProgress, SiteIssue,
-    SiteIssueKind, SiteJob, SitePreview, SiteReport, collect_listed_files,
-    collect_pages_cancellable, collect_visibility, require_ready,
+    CancelToken, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SitePreview, SiteReport,
 };
-use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
 use super::WorkbenchView;
 use crate::components::{self, ConfirmDialog, ProgressToast, ToastKind};
 use crate::i18n;
 
-/// The longest a site export may run before its converters are killed.
-const DEADLINE: Duration = Duration::from_secs(600);
-
 /// How many broken links the confirmation lists before "and N more".
 pub(crate) const LISTED_ISSUES: usize = 5;
 
-/// Everything the background jobs need, owned.
-pub(crate) struct SiteRequest {
-    /// The workspace folder the site is built from.
-    pub(crate) root: PathBuf,
-    /// The workspace settings the folder was opened with.
-    pub(crate) config: WorkspaceConfig,
-    /// The folder the site is written to.
-    pub(crate) output: PathBuf,
-    /// The name shown on the site's contents page.
-    pub(crate) title: String,
-    /// The export runtime.
-    pub(crate) environment: Arc<dyn ExportEnvironment>,
-    /// The public address of the site, when it has one (GitHub Pages).
-    pub(crate) base_url: Option<String>,
-    /// The output site's theme.
-    pub(crate) theme: ExportTheme,
-    /// Refuse to build a site with broken links.
-    pub(crate) strict: bool,
-}
-
-impl SiteRequest {
-    /// Collects the current saved pages for either preview or export.
-    fn job(&self, cancel: &CancelToken) -> Result<SiteJob, ExportError> {
-        let session =
-            WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
-                context: "opening the workspace".to_owned(),
-                source: std::io::Error::other(error),
-            })?;
-        Ok(SiteJob {
-            root: session.root().to_path_buf(),
-            pages: collect_pages_cancellable(&session, cancel)?,
-            visibility: collect_visibility(&session)?,
-            listed_files: collect_listed_files(&session)?,
-            output: self.output.clone(),
-            title: self.title.clone(),
-            theme: self.theme,
-            base_url: self.base_url.clone(),
-            nojekyll: true,
-            strict: self.strict,
-            timeout: DEADLINE,
-        })
-    }
-
-    /// The fingerprint of what decides which pages the site leaves out, for
-    /// the GitHub docs publish to compare before it pushes.
-    pub(crate) fn visibility_digest(&self) -> Result<String, ExportError> {
-        let session =
-            WorkspaceSession::open(&self.root, self.config).map_err(|error| ExportError::Io {
-                context: "opening the workspace".to_owned(),
-                source: std::io::Error::other(error),
-            })?;
-        pica_export::visibility_digest(&session)
-    }
-
-    pub(crate) fn preview(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
-        let status = self.environment.status();
-        require_ready(&status)?;
-        self.job(cancel)?.preview(cancel)
-    }
-
-    pub(crate) fn preview_content(&self, cancel: &CancelToken) -> Result<SitePreview, ExportError> {
-        self.job(cancel)?.preview_content(cancel)
-    }
-
-    pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        self.job(cancel)?
-            .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
-    }
-
-    pub(crate) fn run_for_publish(
-        &self,
-        cancel: &CancelToken,
-        progress: &mut dyn FnMut(SiteBuildProgress),
-    ) -> Result<SiteReport, ExportError> {
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        self.job(cancel)?.run_cached(
-            self.environment.as_ref(),
-            runtime,
-            cancel,
-            &pica_settings::site_render_cache_dir(),
-            progress,
-        )
-    }
-}
+pub(crate) use pica_publish::SiteRequest;
 
 impl WorkbenchView {
     /// Asks for a folder, shows what the export would do, and exports the

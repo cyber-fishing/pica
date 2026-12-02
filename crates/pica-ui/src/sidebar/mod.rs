@@ -1,10 +1,11 @@
-//! The sidebar panels: Files, Outline, Search, Review, Problems and Git.
+//! The sidebar panels: Files, Outline, Search, Review, Problems, Git and Publish.
 
 use gpui::SharedString;
 
 pub mod files;
 pub mod outline;
 pub mod problems;
+pub mod publish;
 pub mod review;
 pub mod search;
 pub(crate) mod visibility;
@@ -13,6 +14,7 @@ pub(crate) use files::DraggedEntry;
 pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
 pub use outline::{OutlineEvent, OutlinePanel, OutlinePart, OutlineRow, outline_rows};
 pub use problems::{ProblemRow, ProblemsEvent, ProblemsPanel, QuickFixError};
+pub use publish::{PublishPanel, PublishPanelEvent};
 pub use review::{ReviewEvent, ReviewPanel};
 pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
 
@@ -32,17 +34,20 @@ pub enum SidebarPanel {
     Problems,
     /// The workspace's Git repository.
     Git,
+    /// Publish targets and their last results.
+    Publish,
 }
 
 impl SidebarPanel {
     /// The panels in switcher order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Files,
         Self::Outline,
         Self::Search,
         Self::Review,
         Self::Problems,
         Self::Git,
+        Self::Publish,
     ];
 
     /// The switcher label in the current interface language.
@@ -55,6 +60,7 @@ impl SidebarPanel {
             Self::Review => "panels.agent",
             Self::Problems => "panels.problems",
             Self::Git => "git.panel",
+            Self::Publish => "publish_center.panel",
         };
         crate::i18n::tr(key)
     }
