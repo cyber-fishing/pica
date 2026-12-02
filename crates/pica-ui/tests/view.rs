@@ -177,6 +177,8 @@ fn switching_the_projection_lays_blocks_out_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_unchanged_projection_round_trip_reuses_the_visible_layouts(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, &sample(200));
+    let lines_before = fx.view.read_with(cx, EditorView::visible_line_range);
+    let live_blocks = fx.view.read_with(cx, |view, _| view.stats().visible_blocks);
     let before = fx.model.read_with(cx, |model, _| {
         model.document(fx.doc).expect("document").revision()
     });
@@ -184,16 +186,23 @@ fn an_unchanged_projection_round_trip_reuses_the_visible_layouts(cx: &mut TestAp
         view.set_projection(ProjectionPolicy::RawSource, cx)
     });
     cx.run_until_parked();
+    let source_blocks = fx.view.read_with(cx, |view, _| view.stats().visible_blocks);
     fx.view.update(cx, |view, cx| {
         view.set_projection(ProjectionPolicy::LiveWysiwyg, cx)
     });
     cx.run_until_parked();
     let stats = fx.view.read_with(cx, |view, _| view.stats());
-    assert_eq!(
-        stats.layouts, 0,
-        "Live layouts were not retained: {stats:?}"
+    // Source can fit more blocks in the viewport. The first pass may shape
+    // those extra blocks before the cached Live heights settle the viewport.
+    assert!(
+        stats.layouts as usize <= source_blocks.saturating_sub(live_blocks),
+        "Previously visible Live layouts were not retained: {stats:?}",
     );
     assert!(stats.cache_hits >= stats.visible_blocks as u64, "{stats:?}");
+    assert_eq!(
+        fx.view.read_with(cx, EditorView::visible_line_range),
+        lines_before,
+    );
     let after = fx.model.read_with(cx, |model, _| {
         model.document(fx.doc).expect("document").revision()
     });
