@@ -34,6 +34,9 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        // Prompt buttons are answered by their English labels; the default
+        // "follow the system" language must not depend on this machine.
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(SettingsStore::load(&settings_path), cx);
         pica_ui::shell::install_app_state(pica_settings::AppState::default(), None, cx);
         keymap::install(cx);
