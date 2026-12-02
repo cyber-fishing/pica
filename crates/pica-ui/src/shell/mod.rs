@@ -11,6 +11,7 @@ mod disk;
 mod documents;
 mod events;
 mod export_host;
+mod external_drop;
 mod frame;
 mod git_host;
 mod github_host;
@@ -119,6 +120,13 @@ pub enum ShellError {
     /// Crash recovery failed without changing the file on disk.
     #[error(transparent)]
     Recovery(#[from] RecoveryError),
+    /// An explicit open named a file the workspace keeps out of reach:
+    /// hidden, ignored, or inside `.git` or a `.pica-*` directory.
+    #[error("{path} is hidden or excluded from the workspace")]
+    Hidden {
+        /// The refused path.
+        path: WorkspacePath,
+    },
     /// A native URL open event does not name a usable local path.
     #[error("cannot open URL {url:?}: {reason}")]
     OpenUrl {
@@ -306,6 +314,8 @@ pub(crate) struct Open {
     pub(crate) next_resource_id: u64,
     pub(crate) generation: u64,
     pub(crate) resource_opens: resources::ResourceOpens,
+    /// Finder files waiting to open in drop order.
+    pub(crate) external_drops: external_drop::DropQueue,
     pub(crate) panel: SidebarPanel,
     pub(crate) files: Entity<FilesPanel>,
     pub(crate) folders: Entity<crate::folders::FolderBrowser>,
@@ -829,6 +839,7 @@ impl WorkbenchView {
                 NEXT_WORKSPACE_GENERATION.fetch_add(1, Ordering::Relaxed)
             },
             resource_opens: resources::ResourceOpens::default(),
+            external_drops: external_drop::DropQueue::default(),
             panel: SidebarPanel::Files,
             files,
             folders,

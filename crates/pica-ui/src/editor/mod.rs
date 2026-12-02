@@ -34,6 +34,7 @@ use pica_workspace::DocumentId;
 pub use actions::*;
 pub use activity::AgentDecorationSnapshot;
 pub use dirty::DirtyFlags;
+pub(crate) use drop::{dropped_name, skipped_drop_message};
 pub use import_job::ImportCancel;
 pub use metadata::ToggleDraft;
 pub use motion::Motion;
@@ -87,6 +88,11 @@ pub enum EditorEvent {
     LinkActivated {
         /// The resolved destination of the link.
         destination: String,
+    },
+    /// Files were dropped on a document that cannot import or link them.
+    FilesDropped {
+        /// The dropped paths, in drop order.
+        paths: Vec<std::path::PathBuf>,
     },
 }
 

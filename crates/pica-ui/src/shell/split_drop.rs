@@ -3,8 +3,8 @@
 //! drop to the pane operations.
 
 use gpui::{
-    App, Bounds, Context, DragMoveEvent, InteractiveElement, IntoElement, Pixels, Point,
-    SharedString, Styled, div, px, relative,
+    App, Bounds, Context, DragMoveEvent, ExternalPaths, InteractiveElement, IntoElement, Pixels,
+    Point, SharedString, Styled, div, px, relative,
 };
 
 use super::split_zones::{DropZone, tab_zone, zone_at};
@@ -29,7 +29,8 @@ enum Payload {
 }
 
 /// Makes `element`, the body of the pane `pane_id`, accept tree files and
-/// tabs. Finder files (`ExternalPaths`) are left to the editor beneath it.
+/// tabs. Finder files (`ExternalPaths`) are taken by a Markdown editor beneath
+/// it first; otherwise the pane opens them as resources.
 pub(super) fn accepting_pane_drops<E: InteractiveElement>(
     element: E,
     pane_id: u64,
@@ -37,9 +38,10 @@ pub(super) fn accepting_pane_drops<E: InteractiveElement>(
 ) -> E {
     element
         .can_drop(|value, _, _| {
-            value
-                .downcast_ref::<DraggedEntry>()
-                .map_or_else(|| value.is::<DraggedTab>(), DraggedEntry::opens_in_tab)
+            value.downcast_ref::<DraggedEntry>().map_or_else(
+                || value.is::<DraggedTab>() || value.is::<ExternalPaths>(),
+                DraggedEntry::opens_in_tab,
+            )
         })
         .on_drag_move(
             cx.listener(move |this, event: &DragMoveEvent<DraggedEntry>, _, cx| {
@@ -72,6 +74,11 @@ pub(super) fn accepting_pane_drops<E: InteractiveElement>(
         .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
             if let Some((pane, Some(zone))) = this.take_drop(pane_id) {
                 this.drop_tab_on_body(tab, pane, zone, window, cx);
+            }
+        }))
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            if let Some(pane) = this.open.as_ref().and_then(|open| open.pane_index(pane_id)) {
+                this.open_external_paths(paths.paths(), pane, window, cx);
             }
         }))
 }
