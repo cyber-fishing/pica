@@ -3,24 +3,25 @@
 //!
 //! Choosing a folder first runs a dry run in the background; its result
 //! (pages, resources, broken links, skipped resources) is shown in a
-//! confirmation, and only a confirmed export writes anything. The dry run and
-//! the export each show a toast with a Cancel button.
+//! confirmation, and only a confirmed export writes anything. One task tracks
+//! the dry run, confirmation and build.
 //!
 //! The site is built from the files on disk, so unsaved edits are saved first
 //! (the same step Git commits use). The folder must be new or empty, or the
 //! output of an earlier site export; `pica-export` refuses anything else.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
-use pica_export::{
-    CancelToken, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SitePreview, SiteReport,
-};
+use pica_export::{CancelToken, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SitePreview};
 
 use super::WorkbenchView;
-use crate::components::{self, ConfirmDialog, ProgressToast, ToastKind};
+use crate::components::{self, ConfirmDialog, ToastKind};
 use crate::i18n;
+use crate::task_center::work::{self, ProgressReporter};
+use crate::task_center::{Completion, Phase, Progress, ResultAction, Scope, TaskHandle, TaskKind};
 
 /// How many broken links the confirmation lists before "and N more".
 pub(crate) const LISTED_ISSUES: usize = 5;
@@ -35,6 +36,16 @@ impl WorkbenchView {
             self.report(i18n::tr("site_export.no_workspace"), cx);
             return;
         };
+        if components::has_dialog(window, cx)
+            || open
+                .status
+                .read(cx)
+                .tasks()
+                .read(cx)
+                .has_active(TaskKind::Export, Scope::Workspace)
+        {
+            return;
+        }
         let session = open.model.read(cx).session();
         let root = session.root().to_path_buf();
         let config = *session.config();
@@ -83,55 +94,82 @@ impl WorkbenchView {
         .detach();
     }
 
-    /// Runs the dry run behind a progress toast and shows its result. Also
-    /// the refresh after the user changed what the website shows.
+    /// Checks the saved source before asking to write the site.
     fn preview_site(
         &mut self,
         request: Arc<SiteRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cancel = CancelToken::new();
-        let progress = cancellable_toast(window, cx, "site_export.checking", &cancel);
-        cx.spawn_in(window, async move |this, cx| {
-            let preview = {
-                let (request, cancel) = (Arc::clone(&request), cancel.clone());
-                cx.background_executor()
-                    .spawn(async move { request.preview(&cancel) })
-                    .await
-            };
-            this.update_in(cx, |this, window, cx| {
-                progress.dismiss(window, cx);
-                this.confirm_site_export(request, preview, window, cx);
-            })
-            .ok();
-        })
-        .detach();
+        let Some(center) = self
+            .open
+            .as_ref()
+            .map(|open| open.status.read(cx).tasks().clone())
+        else {
+            return;
+        };
+        if center
+            .read(cx)
+            .has_active(TaskKind::Export, Scope::Workspace)
+        {
+            return;
+        }
+        let title = request.output.file_name().map_or_else(
+            || request.title.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let task = center.update(cx, |center, cx| {
+            center.begin(TaskKind::Export, Scope::Workspace, title, cx)
+        });
+        let preview = Arc::clone(&request);
+        run_site_task(
+            task,
+            "site_export.checking",
+            window,
+            cx,
+            move |cancel, _| preview.preview(cancel),
+            move |this, task, preview, window, cx| {
+                this.confirm_site_export(request, task, preview, window, cx)
+            },
+        );
     }
 
-    /// Shows the dry run's result; only the confirmation starts the export.
     fn confirm_site_export(
         &mut self,
         request: Arc<SiteRequest>,
+        mut task: TaskHandle,
         preview: Result<SitePreview, ExportError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let preview = match preview {
             Ok(preview) => preview,
-            Err(error) => {
-                let (kind, message) = failure_toast(&error);
-                components::toast(window, cx, kind, message);
-                return;
-            }
+            Err(error) => return finish_site_failure(task, &error, cx),
         };
+        if task.is_cancelling(cx) {
+            return finish_site_failure(task, &ExportError::Cancelled, cx);
+        }
+        if !task.enter(
+            Phase::WaitingForConfirmation,
+            Progress::Indeterminate,
+            None,
+            cx,
+        ) {
+            return;
+        }
         let message = preview_message(&request.output, &preview);
         let view = cx.weak_entity();
         let manage_view = view.clone();
         let manage_request = Arc::clone(&request);
+        let cancel_task = task.clone();
+        let manage_task = task.clone();
         ConfirmDialog::new(i18n::tr("site_export.confirm_title"), message)
             .confirm_label(i18n::tr("site_export.confirm_export"))
+            .on_cancel(move |_, cx| {
+                finish_site_failure(cancel_task.clone(), &ExportError::Cancelled, cx)
+            })
             .extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
+                finish_site_failure(manage_task.clone(), &ExportError::Cancelled, cx);
                 let (view, request) = (manage_view.clone(), Arc::clone(&manage_request));
                 let (root, config) = (request.root.clone(), request.config);
                 crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
@@ -142,43 +180,37 @@ impl WorkbenchView {
             })
             .open(window, cx, move |window, cx| {
                 let request = Arc::clone(&request);
-                view.update(cx, |this, cx| this.write_site(request, window, cx))
-                    .ok();
+                view.update(cx, |this, cx| {
+                    this.write_site(request, task.clone(), window, cx)
+                })
+                .ok();
             });
     }
 
-    /// Writes the site in the background; the toast's Cancel stops it and
-    /// leaves nothing at the output folder.
     fn write_site(
         &mut self,
         request: Arc<SiteRequest>,
+        task: TaskHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cancel = CancelToken::new();
-        let progress = cancellable_toast(window, cx, "site_export.exporting", &cancel);
-        cx.spawn_in(window, async move |this, cx| {
-            let output = request.output.clone();
-            let root = request.root.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { request.run(&cancel) })
-                .await;
-            this.update_in(cx, |_, window, cx| {
-                progress.dismiss(window, cx);
-                let exported = result.is_ok();
-                let (kind, message) = outcome_toast(&output, result);
-                let action = crate::action_registry::registry()
-                    .descriptor(crate::action_registry::SITE_PUBLISH_ID);
-                if let (true, Some(action)) = (exported, action) {
-                    let workbench = this.clone();
-                    components::toast_with_action(
-                        window,
-                        cx,
-                        kind,
-                        message,
-                        action.title(),
-                        move |window, cx| {
+        let root = request.root.clone();
+        let workbench = cx.weak_entity();
+        run_site_task(
+            task,
+            "site_export.exporting",
+            window,
+            cx,
+            move |cancel, report| {
+                request.run_with_progress(cancel, &mut |progress| {
+                    report.report(Progress::Operation(work::Operation::Build(progress)))
+                })
+            },
+            move |_, task, result, _, cx| match result {
+                Ok(report) => {
+                    let publish = ResultAction {
+                        label: "site_publish.title",
+                        run: Rc::new(move |window, cx| {
                             let _ = workbench.update(cx, |view, cx| {
                                 if view
                                     .model()
@@ -187,36 +219,69 @@ impl WorkbenchView {
                                     view.publish_site(window, cx);
                                 }
                             });
-                        },
+                        }),
+                    };
+                    task.finish(
+                        Completion::Succeeded,
+                        String::new(),
+                        report.issues.iter().map(issue_line).collect(),
+                        [ResultAction::reveal(report.output), publish],
+                        cx,
                     );
-                } else {
-                    components::toast(window, cx, kind, message);
                 }
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => finish_site_failure(task, &error, cx),
+            },
+        );
     }
 }
 
-/// A toast with `key`'s text that stays until `cancel` is pressed or it is
-/// cleared.
-fn cancellable_toast(
+fn run_site_task<R: Send + 'static>(
+    mut task: TaskHandle,
+    label: &'static str,
     window: &mut Window,
-    cx: &mut gpui::App,
-    key: &str,
-    cancel: &CancelToken,
-) -> ProgressToast {
-    let progress = ProgressToast::new();
-    let cancel = cancel.clone();
-    progress.show_with_action(
-        window,
+    cx: &mut Context<WorkbenchView>,
+    work: impl FnOnce(&CancelToken, &dyn ProgressReporter<Progress>) -> Result<R, ExportError>
+    + Send
+    + 'static,
+    done: impl FnOnce(
+        &mut WorkbenchView,
+        TaskHandle,
+        Result<R, ExportError>,
+        &mut Window,
+        &mut Context<WorkbenchView>,
+    ) + 'static,
+) {
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    if !task.enter(
+        Phase::Running,
+        Progress::Label(label),
+        Some(Box::new(move || stop.cancel())),
         cx,
-        i18n::tr(key),
-        i18n::tr("site_export.cancel"),
-        move |_, _| cancel.cancel(),
+    ) {
+        return;
+    }
+    let work = work::spawn(
+        cx.background_executor().clone(),
+        move |progress: &dyn ProgressReporter<Progress>| work(&cancel, progress),
     );
-    progress
+    cx.spawn_in(window, async move |this, cx| {
+        let result = work
+            .observe(|progress| {
+                let _ = this.update(cx, |_, cx| task.report(progress, cx));
+            })
+            .await;
+        let _ = this.update_in(cx, |this, window, cx| done(this, task, result, window, cx));
+    })
+    .detach();
+}
+
+fn finish_site_failure(task: TaskHandle, error: &ExportError, cx: &mut gpui::App) {
+    let (completion, message) = match error {
+        ExportError::Cancelled => (Completion::Cancelled, String::new()),
+        _ => (Completion::Failed, failure_message(error).to_string()),
+    };
+    task.finish(completion, message, Vec::new(), None, cx);
 }
 
 /// The keyword-argument list of an `i18n` template.
@@ -313,102 +378,22 @@ pub(crate) fn issue_line(issue: &SiteIssue) -> String {
 }
 
 /// The kind and text of the toast for a failed site export.
-pub(crate) fn failure_toast(error: &ExportError) -> (ToastKind, SharedString) {
+pub(crate) fn failure_message(error: &ExportError) -> SharedString {
     if matches!(error, ExportError::Cancelled) {
-        return (ToastKind::Info, i18n::tr("site_export.cancelled"));
+        return i18n::tr("site_export.cancelled");
     }
-    (
-        ToastKind::Error,
-        i18n::text(
-            "site_export.failed",
-            &args(&[("message", error.to_string())]),
-            "The website export failed.",
-        ),
+    i18n::text(
+        "site_export.failed",
+        &args(&[("message", error.to_string())]),
+        "The website export failed.",
     )
-}
-
-/// The toast that tells how a site export ended.
-fn outcome_toast(
-    output: &Path,
-    result: Result<SiteReport, ExportError>,
-) -> (ToastKind, SharedString) {
-    match result {
-        Ok(report) if report.issues.is_empty() => (
-            ToastKind::Success,
-            i18n::text(
-                "site_export.done",
-                &args(&[
-                    ("path", output.display().to_string()),
-                    ("pages", report.pages.to_string()),
-                    ("assets", report.assets.to_string()),
-                ]),
-                "Website exported.",
-            ),
-        ),
-        Ok(report) => (
-            ToastKind::Warning,
-            i18n::text(
-                "site_export.done_with_warnings",
-                &args(&[
-                    ("path", output.display().to_string()),
-                    ("pages", report.pages.to_string()),
-                    ("warnings", report.issues.len().to_string()),
-                ]),
-                "Website exported with warnings.",
-            ),
-        ),
-        Err(error) => failure_toast(&error),
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
-
-    fn report(issues: Vec<SiteIssue>) -> SiteReport {
-        SiteReport {
-            output: PathBuf::from("/out"),
-            files: Vec::new(),
-            pages: 3,
-            hidden: 0,
-            unmatched: Vec::new(),
-            assets: 1,
-            bytes: 10,
-            issues,
-        }
-    }
-
-    #[test]
-    fn the_toast_kind_follows_the_outcome() {
-        let out = Path::new("/out/网站");
-        let (kind, message) = outcome_toast(out, Ok(report(Vec::new())));
-        assert_eq!(kind, ToastKind::Success);
-        assert!(message.contains("/out/网站"), "{message}");
-        let issue = SiteIssue {
-            page: "a.md".to_owned(),
-            kind: SiteIssueKind::BrokenLink,
-            target: "x.md".to_owned(),
-        };
-        assert_eq!(
-            outcome_toast(out, Ok(report(vec![issue]))).0,
-            ToastKind::Warning
-        );
-        let error = ExportError::OutputExists {
-            path: out.to_path_buf(),
-        };
-        assert_eq!(outcome_toast(out, Err(error)).0, ToastKind::Error);
-    }
-
-    #[test]
-    fn a_cancelled_export_is_information_not_an_error() {
-        let out = Path::new("/out");
-        assert_eq!(
-            outcome_toast(out, Err(ExportError::Cancelled)).0,
-            ToastKind::Info
-        );
-    }
 
     #[test]
     fn the_confirmation_shows_counts_the_folder_and_the_first_problems() {

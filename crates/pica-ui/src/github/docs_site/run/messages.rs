@@ -1,13 +1,11 @@
 //! The words of the docs-site flow: what the confirmation says, why a step
 //! stopped, and the success.
 
-use gpui::{App, SharedString, Window};
+use gpui::SharedString;
 
 use super::super::{DocsError, Preview};
-use crate::components::{ToastKind, toast, toast_with_action};
 use crate::git;
-use crate::github::links;
-use crate::github::{self, text};
+use crate::github::text;
 use crate::i18n;
 use crate::shell::site_export;
 use crate::task_center::work;
@@ -87,60 +85,21 @@ pub(super) fn preview_message(preview: &Preview) -> SharedString {
     message.into()
 }
 
-/// The success toast, with a button that opens the site.
-pub(super) fn published(address: &str, window: &mut Window, cx: &mut App) {
-    let address = address.to_owned();
-    let message = i18n::text(
-        "github.docs_published",
-        &site_export::args(&[("address", address.clone())]),
-        "The site was published.",
-    );
-    toast_with_action(
-        window,
-        cx,
-        ToastKind::Success,
-        message,
-        i18n::tr("github.docs_open_site"),
-        move |window, cx| links::open_site_or_refuse(&address, window, cx),
-    );
-}
-
-/// Shows why the publish stopped. An expired sign-in also signs the account out.
-pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) {
-    if let DocsError::Account(account) | DocsError::Pages(account) = &error {
-        github::account_failed(account, window, cx);
-    }
-    let (kind, message) = error_status(&error);
-    toast(window, cx, kind, message);
-}
-
-pub(super) fn error_status(error: &DocsError) -> (ToastKind, SharedString) {
+pub(super) fn error_message(error: &DocsError) -> SharedString {
     match error {
-        DocsError::PushCancelled => (
-            ToastKind::Warning,
-            i18n::tr("publish_progress.upload_cancelled"),
+        DocsError::PushCancelled => i18n::tr("publish_progress.upload_cancelled"),
+        DocsError::PushTimeout(duration) => work::push_timeout(*duration),
+        DocsError::Pages(error) => i18n::text(
+            "github.docs_pages_failed",
+            &site_export::args(&[("message", text::explain(error).to_string())]),
+            "The site was pushed. GitHub Pages configuration failed.",
         ),
-        DocsError::PushTimeout(duration) => (ToastKind::Error, work::push_timeout(*duration)),
-        DocsError::Pages(error) => (
-            ToastKind::Warning,
-            i18n::text(
-                "github.docs_pages_failed",
-                &site_export::args(&[("message", text::explain(error).to_string())]),
-                "The site was pushed. GitHub Pages configuration failed.",
-            ),
-        ),
-        DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
-        DocsError::VisibilityChanged => (
-            ToastKind::Warning,
-            i18n::tr("site_visibility.changed_while_building"),
-        ),
-        other => (
-            ToastKind::Error,
-            i18n::text(
-                "github.docs_failed",
-                &site_export::args(&[("message", failure_text(other))]),
-                "The docs site could not be published.",
-            ),
+        DocsError::Cancelled => i18n::tr("github.docs_cancelled"),
+        DocsError::VisibilityChanged => i18n::tr("site_visibility.changed_while_building"),
+        other => i18n::text(
+            "github.docs_failed",
+            &site_export::args(&[("message", failure_text(other))]),
+            "The docs site could not be published.",
         ),
     }
 }
@@ -149,7 +108,7 @@ pub(super) fn error_status(error: &DocsError) -> (ToastKind, SharedString) {
 fn failure_text(error: &DocsError) -> String {
     match error {
         DocsError::Account(error) => text::explain(error).to_string(),
-        DocsError::Build(error) => site_export::failure_toast(error).1.to_string(),
+        DocsError::Build(error) => site_export::failure_message(error).to_string(),
         DocsError::Git(pica_git::GitError::Timeout(duration)) => {
             work::git_timeout(*duration).to_string()
         }

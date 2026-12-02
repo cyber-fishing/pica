@@ -1102,6 +1102,12 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  section_export:
+    en: "Export"
+    zh-CN: "导出"
+  section_export_description:
+    en: "Status of the bundled PDF and document export tools (Pandoc and Typst)."
+    zh-CN: "查看随包 PDF 和文档导出工具（Pandoc、Typst）的状态。"
   default_markdown_view:
     en: "Default Markdown view"
     zh-CN: "Markdown 默认视图"
@@ -1919,12 +1925,18 @@ export:
   close:
     en: "Close the export panel"
     zh-CN: "关闭导出面板"
-  close_cancels:
-    en: "Close the panel and cancel the running export"
-    zh-CN: "关闭面板并取消正在进行的导出"
-  closing_cancels_hint:
-    en: "Closing this panel cancels the export. Switching tabs lets it finish."
-    zh-CN: "关闭此面板会取消导出；切换标签页不会影响它。"
+  runtime_blocked:
+    en: "Export tools are unavailable."
+    zh-CN: "导出工具不可用。"
+  runtime_settings:
+    en: "Open export settings"
+    zh-CN: "打开导出设置"
+  task_preparing:
+    en: "Preparing document…"
+    zh-CN: "正在准备文档…"
+  task_converting:
+    en: "Writing file…"
+    zh-CN: "正在生成文件…"
   format:
     en: "Format"
     zh-CN: "格式"
@@ -1997,15 +2009,6 @@ export:
   export:
     en: "Export"
     zh-CN: "导出"
-  cancel:
-    en: "Cancel"
-    zh-CN: "取消"
-  progress_preparing:
-    en: "Exporting %{name}: preparing revision %{revision}…"
-    zh-CN: "正在导出 %{name}：准备修订 %{revision}…"
-  progress_converting:
-    en: "Exporting %{name}: converting revision %{revision}…"
-    zh-CN: "正在导出 %{name}：转换修订 %{revision}…"
   unavailable_no_document:
     en: "Open a Markdown document to export it."
     zh-CN: "请先打开一个 Markdown 文档再导出。"
@@ -2018,18 +2021,6 @@ export:
   unavailable_settings:
     en: "The settings page cannot be exported. Switch to a Markdown document."
     zh-CN: "设置页无法导出，请切换到 Markdown 文档。"
-  done:
-    en: "Exported revision %{revision} to %{path}"
-    zh-CN: "已导出修订 %{revision} 到 %{path}"
-  done_portable:
-    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files)"
-    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）"
-  done_portable_skipped:
-    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files); %{skipped} missing or oversized files were left out and appear as their description text."
-    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）；%{skipped} 个缺失或过大的文件未导出，正文中只保留其说明文字。"
-  done_edited_since:
-    en: "The document has changed since (now revision %{current}); the file does not include those edits."
-    zh-CN: "文档此后已被修改（当前为修订 %{current}），导出的文件不包含这些改动。"
   reveal:
     en: "Reveal in file manager"
     zh-CN: "在文件管理器中显示"
@@ -2573,12 +2564,6 @@ site_export:
   exporting:
     en: "Exporting the website…"
     zh-CN: "正在导出网站…"
-  done:
-    en: "Website exported to %{path}: %{pages} pages, %{assets} assets."
-    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，%{assets} 个资源。"
-  done_with_warnings:
-    en: "Website exported to %{path}: %{pages} pages, but %{warnings} links or resources are broken. Run pica export-site to list them."
-    zh-CN: "网站已导出到 %{path}：%{pages} 个页面，其中 %{warnings} 处链接或资源有问题。运行 pica export-site 可查看详情。"
   failed:
     en: "The website export failed: %{message}"
     zh-CN: "网站导出失败：%{message}"
@@ -2588,9 +2573,6 @@ site_export:
   checking:
     en: "Checking the website…"
     zh-CN: "正在检查网站…"
-  cancel:
-    en: "Cancel"
-    zh-CN: "取消"
   cancelled:
     en: "Website export cancelled. Nothing was written."
     zh-CN: "已取消网站导出，未写入任何内容。"
@@ -2926,9 +2908,6 @@ github:
   docs_enabling_pages:
     en: "Configuring GitHub Pages"
     zh-CN: "正在配置 GitHub Pages"
-  docs_published:
-    en: "The site was published at %{address}. The first GitHub Pages build can take a few minutes."
-    zh-CN: "网站已发布到 %{address}。GitHub Pages 首次构建可能需要几分钟。"
   docs_retry_pages:
     en: "Recheck Pages"
     zh-CN: "重新检查 Pages"
@@ -3006,12 +2985,9 @@ tasks:
   title:
     en: "Task Center"
     zh-CN: "任务中心"
-  short_title:
-    en: "Tasks"
-    zh-CN: "任务"
-  status_count:
-    en: "Tasks (%{count})"
-    zh-CN: "任务 (%{count})"
+  new_results:
+    en: "Task Center · New results"
+    zh-CN: "任务中心 · 有新结果"
   active_label:
     en: "Tasks (%{count} active)\n%{status}"
     zh-CN: "任务（%{count} 项正在处理）\n%{status}"
@@ -3048,9 +3024,6 @@ tasks:
   pages_cannot_cancel:
     en: "The Git push was confirmed. GitHub may take a few minutes to build the site."
     zh-CN: "Git 推送已确认。GitHub 构建网站可能需要几分钟。"
-  workspace_site:
-    en: "Workspace site"
-    zh-CN: "工作区网站"
   queued:
     en: "Queued"
     zh-CN: "已排队"
@@ -3244,9 +3217,6 @@ site_publish:
   failed:
     en: "Publishing failed. %{error}"
     zh-CN: "发布失败。%{error}"
-  published:
-    en: "Website published at %{commit}."
-    zh-CN: "站点已发布，提交为 %{commit}。"
   up_to_date:
     en: "The remote site is up to date."
     zh-CN: "远端站点已是最新。"

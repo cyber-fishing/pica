@@ -5,9 +5,10 @@ mod view;
 pub(crate) mod work;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{App, Context, FocusHandle, WeakEntity, Window};
+use gpui::{App, Context, Entity, FocusHandle, WeakEntity, Window};
 
 pub(crate) use model::{Completion, Phase, Progress, Scope, TaskKind};
 use model::{Registry, TaskId, TaskToken};
@@ -21,11 +22,22 @@ pub(crate) struct ResultAction {
     pub(crate) run: ResultCallback,
 }
 
+impl ResultAction {
+    pub(crate) fn reveal(path: PathBuf) -> Self {
+        Self {
+            label: "export.reveal",
+            run: Rc::new(move |_, cx| cx.reveal_path(&path)),
+        }
+    }
+}
+
 pub(crate) struct TaskCenter {
     focus: FocusHandle,
+    list: Option<Entity<view::TaskList>>,
+    new_results: bool,
     tasks: Registry,
     cancellations: HashMap<TaskId, Cancel>,
-    results: HashMap<TaskId, ResultAction>,
+    results: HashMap<TaskId, Vec<ResultAction>>,
 }
 
 impl Drop for TaskCenter {
@@ -46,10 +58,19 @@ impl TaskCenter {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            list: None,
+            new_results: false,
             tasks: Registry::default(),
             cancellations: HashMap::new(),
             results: HashMap::new(),
         }
+    }
+
+    pub(crate) fn has_active(&self, kind: TaskKind, scope: Scope) -> bool {
+        self.tasks
+            .active()
+            .iter()
+            .any(|task| task.kind == kind && task.scope == scope)
     }
 
     pub(crate) fn begin(
@@ -78,6 +99,12 @@ impl TaskCenter {
 }
 
 impl TaskHandle {
+    pub(crate) fn cancel(&self, cx: &mut App) {
+        let _ = self
+            .center
+            .update(cx, |center, cx| center.cancel(self.token, cx));
+    }
+
     pub(crate) fn enter(
         &mut self,
         phase: Phase,
@@ -128,7 +155,7 @@ impl TaskHandle {
         outcome: Completion,
         message: String,
         warnings: Vec<String>,
-        action: Option<ResultAction>,
+        actions: impl IntoIterator<Item = ResultAction>,
         cx: &mut App,
     ) -> bool {
         self.center
@@ -137,8 +164,10 @@ impl TaskHandle {
                     return false;
                 }
                 center.cancellations.remove(&self.token.id);
-                if let Some(action) = action {
-                    center.results.insert(self.token.id, action);
+                center.new_results |= center.list.is_none();
+                let actions: Vec<_> = actions.into_iter().collect();
+                if !actions.is_empty() {
+                    center.results.insert(self.token.id, actions);
                 }
                 center.results.retain(|id, _| {
                     center
@@ -218,7 +247,7 @@ mod tests {
         });
         visual.simulate_event(KeyUpEvent { keystroke });
         visual.run_until_parked();
-        assert!(visual.update(crate::components::has_dialog));
+        assert!(center.read_with(visual, |center, _| center.list.is_some()));
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.click(("task-cancel", import.token.id.0), cx);
@@ -289,7 +318,7 @@ mod tests {
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(window.find("task-center-recent").visible());
-            assert!(window.find("content-dialog-close").visible());
+            assert!(window.find("task-center-close").visible());
             assert_eq!(window.find(("task-message", id)).label(), Some(error));
             assert!(window.find_all(("task-copy-details", id)).is_empty());
             window.click(("task-details-toggle", id), cx);
@@ -313,6 +342,6 @@ mod tests {
         });
         visual.simulate_event(KeyUpEvent { keystroke });
         visual.run_until_parked();
-        assert!(!visual.update(crate::components::has_dialog));
+        assert!(center.read_with(visual, |center, _| center.list.is_none()));
     }
 }

@@ -28,7 +28,7 @@ use crate::task_center::work::{self, Operation, ProgressReporter, PublishProgres
 use crate::task_center::{
     Completion, Phase, Progress, ResultAction, Scope, TaskCenter, TaskHandle, TaskKind,
 };
-use messages::{finish_error, preview_message, published};
+use messages::preview_message;
 
 /// The workspace a site is built from.
 #[derive(Clone)]
@@ -217,9 +217,11 @@ fn record_result_error(
     } else {
         Completion::Failed
     };
-    let message = messages::error_status(&error).1.to_string();
-    if task.finish(outcome, message, warnings, retry, cx) {
-        finish_error(error, window, cx);
+    let message = messages::error_message(&error).to_string();
+    if task.finish(outcome, message, warnings, retry, cx)
+        && let DocsError::Account(account) | DocsError::Pages(account) = error
+    {
+        github::account_failed(&account, window, cx);
     }
 }
 
@@ -627,18 +629,16 @@ impl PagesRecovery {
         let action = Rc::new(move |window: &mut Window, cx: &mut App| {
             github::links::open_site_or_refuse(&url, window, cx);
         });
-        if task.finish(
+        task.finish(
             Completion::Succeeded,
-            address.clone(),
+            String::new(),
             self.warnings,
             Some(ResultAction {
                 label: "github.docs_open_site",
                 run: action,
             }),
             cx,
-        ) {
-            published(&address, window, cx);
-        }
+        );
     }
 }
 

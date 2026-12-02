@@ -614,10 +614,7 @@ fn the_runtime_status_follows_the_machine_and_retry_verifies_again(cx: &mut Test
     ));
     assert_eq!(blocker(&panel, cx), Some(Blocker::Runtime));
     assert_eq!(fx.environment.rechecks(), 0, "opening reuses the cache");
-    assert!(
-        cx.debug_bounds("export-runtime-status").is_some(),
-        "the status line is shown"
-    );
+    assert!(cx.debug_bounds("export-runtime-status").is_none());
 
     for machine in [Machine::Corrupt, Machine::Incompatible] {
         fx.environment.set(machine);
@@ -645,6 +642,11 @@ fn an_unusable_runtime_offers_retry_and_reinstall_only(cx: &mut TestAppContext) 
     open_note(&fx, cx);
     open_panel(&fx, cx);
     settle(cx);
+    assert!(cx.debug_bounds("export-runtime-status").is_none());
+    cx.update(|window, cx| window.click("export-runtime-settings", cx));
+    settle(cx);
+    assert!(!panel_open(&fx, cx));
+    assert!(cx.debug_bounds("export-runtime-status").is_some());
     let before = fx.environment.rechecks();
     cx.update(|window, cx| window.click("export-recheck", cx));
     settle(cx);
@@ -724,7 +726,7 @@ fn the_exported_revision_is_the_one_captured_while_editing_goes_on(cx: &mut Test
     let written = std::fs::read_to_string(default_output(&fx)).expect("output");
     assert!(written.contains("未保存的段落"));
     assert!(!written.contains("导出之后的编辑"));
-    assert_eq!(cx.update(toast_count), 1);
+    assert_eq!(cx.update(toast_count), 0);
 }
 
 #[gpui::test]
@@ -768,7 +770,7 @@ fn the_source_document_is_never_an_output(cx: &mut TestAppContext) {
 
     assert!(matches!(
         run_of(&panel, cx),
-        Run::Failed(Failure::OutputIsSource)
+        Run::Rejected(Failure::OutputIsSource)
     ));
     assert_eq!(
         std::fs::read_to_string(&source).unwrap(),
@@ -784,7 +786,7 @@ fn a_cancelled_export_leaves_nothing_and_reports_it(cx: &mut TestAppContext) {
     let panel = open_panel(&fx, cx);
 
     start(&panel, cx);
-    panel.update(cx, |panel, _| panel.cancel_export());
+    panel.update(cx, |panel, cx| panel.cancel_export(cx));
     settle(cx);
 
     assert!(matches!(
@@ -842,6 +844,29 @@ fn a_running_export_is_labelled_with_its_document_and_survives_another_tab(
     assert!(matches!(run_of(&panel, cx), Run::Succeeded(_)));
     assert!(default_output(&fx).exists());
     assert!(!fx.root.join("第二 篇.html").exists());
+}
+
+#[gpui::test]
+fn an_open_export_form_uses_the_new_workspaces_task_center(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    let other = tempfile::tempdir().expect("another workspace");
+    std::fs::write(other.path().join(NOTE), "# In another workspace\n").expect("note");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_folder(other.path(), window, cx)
+            .expect("replace workspace");
+        view.open_file_named(NOTE, window, cx)
+            .expect("open note in the new folder");
+    });
+    settle(cx);
+    start(&panel, cx);
+    settle(cx);
+    assert!(other.path().join("笔记 📝.html").is_file());
+    assert!(!default_output(&fx).exists());
+    cx.update(|window, cx| window.click("task-center-button", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("task-center-recent").visible()));
 }
 
 #[gpui::test]
@@ -915,7 +940,7 @@ fn a_failed_export_keeps_the_choices_and_the_existing_file(cx: &mut TestAppConte
         ExportFormat::Docx
     );
     assert!(!fx.root.join("笔记 📝.docx").exists());
-    assert_eq!(cx.update(toast_count), 1);
+    assert_eq!(cx.update(toast_count), 0);
 }
 
 #[gpui::test]
@@ -934,18 +959,31 @@ fn the_keyboard_exports_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn closing_the_panel_stops_the_export_before_the_converter_starts(cx: &mut TestAppContext) {
+fn closing_the_panel_leaves_the_export_and_its_result_in_tasks(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
     open_note(&fx, cx);
     let panel = open_panel(&fx, cx);
 
+    let closed = panel.downgrade();
     start(&panel, cx);
+    drop(panel);
     cx.simulate_keystrokes("escape");
     settle(cx);
 
     assert!(!panel_open(&fx, cx));
-    assert_eq!(fx.environment.runs(), 0);
-    assert!(!default_output(&fx).exists());
+    assert!(
+        closed.upgrade().is_none(),
+        "a completed export releases the closed form"
+    );
+    assert_eq!(fx.environment.runs(), 1);
+    assert!(default_output(&fx).exists());
+    assert_eq!(cx.update(toast_count), 0);
+    cx.update(|window, cx| window.click("task-center-button", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.find("task-center-recent").visible());
+        assert!(window.find_by_label("Reveal in file manager").visible());
+    });
 }
 
 #[gpui::test]
@@ -993,7 +1031,7 @@ fn a_portable_folder_that_has_content_is_never_merged_into(cx: &mut TestAppConte
     settle(cx);
     assert!(matches!(
         run_of(&panel, cx),
-        Run::Failed(Failure::OutputOccupied)
+        Run::Rejected(Failure::OutputOccupied)
     ));
     assert!(
         !cx.update(has_dialog),
@@ -1155,10 +1193,13 @@ fn publishing_from_workspace_surfaces_opens_the_same_offline_preview(cx: &mut Te
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     settle(cx);
     assert!(output.join("index.html").exists());
+    assert_eq!(cx.update(toast_count), 0);
+    cx.update(|window, cx| window.click("task-center-button", cx));
+    settle(cx);
     click_menu_item(&label, cx);
     assert!(
         cx.update(has_dialog),
-        "the export toast opens the same dialog"
+        "the task opens the same publish dialog"
     );
 }
 

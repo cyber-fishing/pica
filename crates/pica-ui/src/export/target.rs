@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 
-use gpui::Entity;
+use gpui::{Entity, WeakEntity};
 use pica_workspace::DocumentId;
 
 use crate::model::WorkspaceModel;
+use crate::task_center::TaskCenter;
 
 /// Why the active tab cannot be exported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub enum Unavailable {
 #[derive(Clone)]
 pub(crate) struct ExportTarget {
     pub model: Entity<WorkspaceModel>,
+    pub tasks: WeakEntity<TaskCenter>,
     pub doc: DocumentId,
     /// The document's file, absolute.
     pub source: PathBuf,
@@ -61,7 +63,7 @@ pub(crate) type TargetState = Result<ExportTarget, Unavailable>;
 /// Whether two states name the same document (or the same reason).
 pub(crate) fn same_target(a: &TargetState, b: &TargetState) -> bool {
     match (a, b) {
-        (Ok(a), Ok(b)) => a.doc == b.doc && a.source == b.source,
+        (Ok(a), Ok(b)) => a.model == b.model && a.doc == b.doc && a.source == b.source,
         (Err(a), Err(b)) => a == b,
         _ => false,
     }

@@ -7,13 +7,13 @@ use gpui::{
     AnyElement, App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pica_export::{ExportStage, ExportTheme, RuntimeStatus};
+use pica_export::ExportTheme;
 
 use super::keys::{CloseExport, KEY_CONTEXT, StartExport};
 use super::messages;
 use super::panel::{ExportEvent, ExportPanel};
-use super::state::{Check, Failure, Run};
-use crate::components::{Button, Icon, SegmentedControl, Switch, icon_button};
+use super::state::{Blocker, Run};
+use crate::components::{Button, Icon, SegmentedControl, Switch, icon_button, tooltip};
 use crate::i18n;
 use crate::theme::{ShellTheme, Theme};
 
@@ -48,9 +48,7 @@ impl Render for ExportPanel {
                     }));
             }
         }
-        body = body
-            .child(self.runtime_section(&shell, cx))
-            .children(self.outcome_section(&shell, cx));
+        body = body.children(self.form_error(&shell, cx));
         // The panel hangs below the tab bar, so "full height" would push its
         // footer past the window's bottom edge.
         let top = shell.tab_height + shell.space_sm;
@@ -126,11 +124,6 @@ impl ExportPanel {
             .as_ref()
             .map(|target| target.name())
             .unwrap_or_default();
-        let close_tooltip = if self.is_running() {
-            i18n::tr("export.close_cancels")
-        } else {
-            i18n::tr("export.close")
-        };
         div()
             .flex()
             .flex_row()
@@ -150,7 +143,7 @@ impl ExportPanel {
                     .child(div().truncate().child(muted(shell, name))),
             )
             .child(
-                icon_button("export-close", Icon::Close, close_tooltip)
+                icon_button("export-close", Icon::Close, i18n::tr("export.close"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Close))),
             )
             .into_any_element()
@@ -168,11 +161,16 @@ impl ExportPanel {
             .gap(px(shell.space_sm))
             .child(
                 div()
+                    .id("export-output-name")
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(shell.ui_font_size_small))
-                    .child(self.output.display().to_string()),
+                    .tooltip(tooltip(self.output.display().to_string()))
+                    .child(self.output.file_name().map_or_else(
+                        || self.output.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )),
             )
             .child(
                 Button::new("export-choose")
@@ -255,136 +253,43 @@ impl ExportPanel {
         sections
     }
 
-    /// The bundled runtime's health: its status line, a Retry button and,
-    /// when it is unusable, the only remedy (reinstall Pica). Read-only: no
-    /// path to choose, nothing to download.
-    fn runtime_section(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> AnyElement {
-        let check = self.check();
-        let tone = match check {
-            Check::Checking => shell.text_muted,
-            Check::Done(RuntimeStatus::Ready(_)) => shell.success,
-            Check::Done(_) => shell.danger,
-        };
-        let mut section = div().flex().flex_col().gap(px(shell.space_xs)).child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(shell.space_sm))
-                .child(
-                    div()
-                        .id("export-runtime-status")
-                        .debug_selector(|| "export-runtime-status".to_owned())
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(shell.ui_font_size_small))
-                        .text_color(tone)
-                        .child(messages::check_message(check)),
-                )
-                .child(
-                    Button::new("export-recheck")
-                        .label(i18n::tr("export.recheck"))
-                        .small()
-                        .on_click(cx.listener(|this, _, window, cx| this.recheck(window, cx))),
-                ),
-        );
-        if messages::needs_repair_hint(check) {
-            section = section.child(muted(shell, i18n::tr("export.runtime_repair_hint")));
-        }
-        section.into_any_element()
-    }
-
-    /// Progress, the result of the last export, or why Export is disabled.
-    fn outcome_section(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let blocked = self.blocker().and_then(messages::blocker_message);
-        let line = |color, text: SharedString| {
-            div()
-                .text_size(px(shell.ui_font_size_small))
-                .text_color(color)
-                .child(text)
-        };
-        match self.run() {
-            Run::Running {
-                name,
-                revision,
-                stage,
-            } => {
-                let key = match stage {
-                    ExportStage::Preparing => "export.progress_preparing",
-                    ExportStage::Converting => "export.progress_converting",
-                };
-                let progress = line(
-                    shell.text,
-                    i18n::text(
-                        key,
-                        &[
-                            ("name".to_owned(), name.clone()),
-                            ("revision".to_owned(), revision.get().to_string()),
-                        ],
-                        "Exporting…",
-                    ),
-                );
-                Some(
+    fn form_error(&self, shell: &ShellTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = match self.blocker() {
+            Some(Blocker::Runtime) => {
+                return Some(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap(px(shell.space_xs))
-                        .child(progress)
-                        .child(muted(shell, i18n::tr("export.closing_cancels_hint")))
-                        .into_any_element(),
-                )
-            }
-            Run::Succeeded(report) => {
-                let mut column = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(shell.space_xs))
-                    .child(line(shell.success, messages::success_message(report)));
-                if let Some(current) = self.current_revision(cx).filter(|c| *c != report.revision) {
-                    column = column.child(line(
-                        shell.text_muted,
-                        messages::edited_since_message(current.get()),
-                    ));
-                }
-                Some(
-                    column
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(shell.space_sm))
+                        .child(muted(shell, i18n::tr("export.runtime_blocked")))
                         .child(
-                            Button::new("export-reveal")
-                                .label(i18n::tr("export.reveal"))
+                            Button::new("export-runtime-settings")
                                 .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.reveal_output(cx))),
+                                .ghost()
+                                .label(i18n::tr("export.runtime_settings"))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(ExportEvent::OpenSettings)),
+                                ),
                         )
                         .into_any_element(),
-                )
+                );
             }
-            Run::Failed(failure) => {
-                let color = if *failure == Failure::Cancelled {
-                    shell.text_muted
-                } else {
-                    shell.danger
-                };
-                Some(line(color, messages::failure_message(failure)).into_any_element())
-            }
-            Run::Idle => blocked.map(|text| line(shell.warning, text).into_any_element()),
-        }
+            Some(Blocker::Checking) => i18n::tr("export.runtime_checking"),
+            _ => match self.run() {
+                Run::Rejected(failure) => messages::failure_message(failure),
+                _ => return None,
+            },
+        };
+        Some(muted(shell, text).into_any_element())
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let running = self.is_running();
-        let action = if running {
-            Button::new("export-cancel")
-                .label(i18n::tr("export.cancel"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.cancel_export();
-                    cx.notify();
-                }))
-        } else {
-            Button::new("export-run")
-                .label(i18n::tr("export.export"))
-                .primary()
-                .disabled(self.blocker().is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.start_export(window, cx)))
-        };
+        let action = Button::new("export-run")
+            .label(i18n::tr("export.export"))
+            .primary()
+            .disabled(self.blocker().is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.start_export(window, cx)));
         div()
             .debug_selector(|| "export-footer".to_owned())
             .flex()

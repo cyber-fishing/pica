@@ -21,12 +21,17 @@ use super::target::{TargetState, same_target};
 use super::tasks::Latch;
 use crate::components::{ConfirmDialog, Select, SelectEvent};
 use crate::i18n;
+use crate::task_center::TaskHandle;
 
 /// What the panel asks of the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportEvent {
     /// Close the panel.
     Close,
+    /// Open the export runtime settings.
+    OpenSettings,
+    /// A submitted task finished, so the workbench can release a closed form.
+    Finished,
 }
 
 /// The non-modal export panel of one workbench window.
@@ -40,8 +45,7 @@ pub struct ExportPanel {
     pub(super) format_select: Entity<Select>,
     pub(super) check_task: Task<()>,
     pub(super) run_task: Task<()>,
-    /// The document the latest export was started for.
-    pub(super) run_doc: Option<DocumentId>,
+    pub(super) active: Option<TaskHandle>,
     /// Whether the target's text has emoji, per document revision: the PDF
     /// fonts have none, so the panel warns.
     emoji: Option<(DocumentId, Revision, bool)>,
@@ -98,7 +102,7 @@ impl ExportPanel {
             format_select,
             check_task: Task::ready(()),
             run_task: Task::ready(()),
-            run_doc: None,
+            active: None,
             emoji: None,
             finished: None,
             _format_events: format_events,
@@ -296,19 +300,6 @@ impl ExportPanel {
         found
     }
 
-    /// The revision of the document the panel would export now.
-    pub(super) fn current_revision(&self, cx: &App) -> Option<Revision> {
-        let target = self.target.as_ref().ok()?;
-        if self.run_doc != Some(target.doc) {
-            return None;
-        }
-        target
-            .model
-            .read(cx)
-            .document(target.doc)
-            .map(|document| document.revision())
-    }
-
     /// Starts the export after the checks that need no confirmation. An
     /// existing output is replaced only after the user confirms.
     pub fn start_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,7 +347,7 @@ impl ExportPanel {
         let Ok(target) = &self.target else {
             return;
         };
-        let asked = (target.doc, self.output.clone());
+        let asked = (target.model.entity_id(), target.doc, self.output.clone());
         let this = cx.weak_entity();
         let name = self
             .output
@@ -374,11 +365,9 @@ impl ExportPanel {
         .danger()
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
-                let unchanged = this
-                    .target
-                    .as_ref()
-                    .is_ok_and(|target| target.doc == asked.0)
-                    && this.output == asked.1;
+                let unchanged = this.target.as_ref().is_ok_and(|target| {
+                    (target.model.entity_id(), target.doc) == (asked.0, asked.1)
+                }) && this.output == asked.2;
                 if unchanged {
                     this.start_checked(true, window, cx);
                 }
@@ -387,16 +376,10 @@ impl ExportPanel {
         });
     }
 
-    /// Stops the running export. Its process is killed and its temporary
-    /// files are removed; the panel then shows it as cancelled.
-    pub fn cancel_export(&mut self) {
-        self.state.cancel();
-    }
-
-    /// Shows the written file in the platform's file manager.
-    pub fn reveal_output(&self, cx: &App) {
-        if let Run::Succeeded(report) = self.state.run() {
-            cx.reveal_path(&report.output);
+    /// Requests cancellation of the background export.
+    pub fn cancel_export(&self, cx: &mut App) {
+        if let Some(task) = &self.active {
+            task.cancel(cx);
         }
     }
 }

@@ -7,7 +7,7 @@ use gpui::{
 use pica_publish::{ConfigError, FailureKind, PublishError};
 
 use super::wizard::{PublishWizard, Step};
-use crate::components::{self, Button, ButtonKind, ToastKind};
+use crate::components::{self, Button, ButtonKind};
 use crate::task_center::work;
 use crate::{Theme, i18n};
 
@@ -26,20 +26,8 @@ impl PublishWizard {
                     "documents.cancel"
                 }))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    let was_pushing = this
-                        .pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.label == "site_publish.pushing");
                     this.cancel();
                     components::close_dialog(window, cx);
-                    if was_pushing {
-                        components::toast(
-                            window,
-                            cx,
-                            ToastKind::Warning,
-                            i18n::tr("publish_progress.upload_cancelled"),
-                        );
-                    }
                 })),
         );
         footer.children(primary)
