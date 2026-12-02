@@ -145,8 +145,6 @@ pub struct Theme {
     pub line_height_ratio: f32,
     /// Extra advance between grapheme clusters, in logical pixels.
     pub letter_spacing: f32,
-    /// Height of an empty line in Live mode as a multiple of a line.
-    pub blank_line_ratio: f32,
     /// Vertical space below every top-level block.
     pub block_spacing: f32,
     /// Vertical space between the leaves of one block.
@@ -231,7 +229,6 @@ impl Theme {
             base_font_size: 16.0,
             line_height_ratio: 1.6,
             letter_spacing: 0.0,
-            blank_line_ratio: 0.5,
             block_spacing: 6.0,
             leaf_spacing: 3.0,
             container_indent: 26.0,

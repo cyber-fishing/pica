@@ -21,18 +21,6 @@ impl SizeRole {
     }
 }
 
-/// Live compresses whitespace-only rows. A container marker reserves a
-/// regular editing row even when its source text is folded.
-pub(super) fn compact_blank_height(
-    theme: &Theme,
-    mode: Mode,
-    kind: &LeafKind,
-    line_height: f32,
-) -> Option<f32> {
-    (mode == Mode::Live && matches!(kind, LeafKind::Blank))
-        .then_some(line_height * theme.blank_line_ratio)
-}
-
 /// The space after a top-level block. An explicit blank block can supply
 /// some or all of the space at a section boundary.
 #[derive(Clone, Copy, Debug)]
@@ -112,7 +100,7 @@ pub(crate) fn block_gap(theme: &Theme, mode: Mode, tree: &SyntaxTree, index: usi
 }
 
 fn heading_gap_before_blank(theme: &Theme, after: f32) -> f32 {
-    let blank_row = theme.base_font_size * theme.line_height_ratio * theme.blank_line_ratio;
+    let (_, blank_row) = SizeRole::Body.text_metrics(theme);
     (after - blank_row).max(0.0)
 }
 
