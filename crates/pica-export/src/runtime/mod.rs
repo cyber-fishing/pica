@@ -32,6 +32,7 @@ pub struct ReadyRuntime {
     pub(crate) root: PathBuf,
     pub(crate) pandoc: ToolInfo,
     pub(crate) typst: ToolInfo,
+    pub(crate) fingerprint: [u8; 32],
 }
 
 impl ReadyRuntime {
@@ -49,6 +50,7 @@ impl ReadyRuntime {
             pandoc: tool("pandoc", PANDOC_VERSION),
             typst: tool("typst", TYPST_VERSION),
             root,
+            fingerprint: [0; 32],
         }
     }
 

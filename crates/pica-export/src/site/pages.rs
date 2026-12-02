@@ -12,6 +12,7 @@ use super::base::BaseUrl;
 use super::layout::{self, Here};
 use super::links::LinkRewriter;
 use super::paths::{HOME_OUTPUT, PageMap, parent_dir, root_prefix};
+use super::render_cache::{self, RenderCache};
 use super::summary::{SITE_SUMMARY, SUMMARY_PAPERS, SiteSummary};
 use super::tree::{Folder, PageInfo, SiteTree};
 use super::{
@@ -54,6 +55,7 @@ pub(super) struct Writer<'a> {
     pub runtime: &'a ReadyRuntime,
     pub cancel: &'a CancelToken,
     pub directory: &'a Path,
+    pub cache: Option<&'a RenderCache<'a>>,
 }
 
 /// A page after its links and resources were rewritten, before it is framed.
@@ -394,7 +396,9 @@ impl Build<'_> {
             std::fs::create_dir_all(folder)
                 .map_err(|error| ExportError::io("creating a site folder", error))?;
         }
-        writer.environment.run(
+        render_cache::render(
+            writer.cache,
+            writer.environment,
             writer.runtime,
             &ExportRequest {
                 document: &*document,

@@ -34,8 +34,8 @@ pub use session::{
 pub use site_publish::SitePublishRecord;
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
-    SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, user_config_path,
-    user_data_dir,
+    SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, site_render_cache_dir,
+    user_config_path, user_data_dir,
 };
 
 pub use zoom::{ZoomStep, zoomed_font_size};

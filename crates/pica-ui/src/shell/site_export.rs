@@ -97,18 +97,26 @@ impl SiteRequest {
     }
 
     pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
-        self.run_with_progress(cancel, &mut |_| {})
+        let status = self.environment.status();
+        let runtime = require_ready(&status)?;
+        self.job(cancel)?
+            .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
     }
 
-    pub(crate) fn run_with_progress(
+    pub(crate) fn run_for_publish(
         &self,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
         let status = self.environment.status();
         let runtime = require_ready(&status)?;
-        self.job(cancel)?
-            .run_with_progress(self.environment.as_ref(), runtime, cancel, progress)
+        self.job(cancel)?.run_cached(
+            self.environment.as_ref(),
+            runtime,
+            cancel,
+            &pica_settings::site_render_cache_dir(),
+            progress,
+        )
     }
 }
 

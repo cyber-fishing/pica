@@ -31,6 +31,7 @@ mod output;
 mod pages;
 mod paths;
 mod preview;
+mod render_cache;
 mod summary;
 mod tree;
 mod workspace;
@@ -419,6 +420,41 @@ impl SiteJob {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
+        self.build(environment, runtime, cancel, None, progress)
+    }
+
+    /// Builds the complete site, reusing HTML with identical converter inputs
+    /// from the trusted application cache directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::run].
+    pub fn run_cached(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        cache_directory: &Path,
+        progress: &mut dyn FnMut(SiteBuildProgress),
+    ) -> Result<SiteReport, ExportError> {
+        self.build(
+            environment,
+            runtime,
+            cancel,
+            Some(cache_directory),
+            progress,
+        )
+    }
+
+    fn build(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        cache_directory: Option<&Path>,
+        progress: &mut dyn FnMut(SiteBuildProgress),
+    ) -> Result<SiteReport, ExportError> {
+        let cache = cache_directory.map(render_cache::RenderCache::new);
         let budget = Budget::starting_now(self.timeout, cancel);
         let model = self.model()?;
         let existing = output::check(&self.root, &self.output)?;
@@ -446,6 +482,7 @@ impl SiteJob {
                 runtime,
                 cancel,
                 directory: stage.path(),
+                cache: cache.as_ref(),
             }),
         };
         let mut issues = Self::unclear_issues(&model.unclear);

@@ -50,7 +50,7 @@ pub(crate) fn verify(root: &Path) -> RuntimeStatus {
 }
 
 fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
-    let manifest = read_manifest(root)?;
+    let (manifest, fingerprint) = read_manifest(root)?;
     check_pins(&manifest)?;
     check_layout(&manifest)?;
     let listed: BTreeSet<&str> = manifest.entries().map(|(path, _)| path).collect();
@@ -64,6 +64,7 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
     check_version(&typst, "typst", TYPST_VERSION)?;
     Ok(ReadyRuntime {
         root: root.to_path_buf(),
+        fingerprint,
         pandoc: ToolInfo {
             path: pandoc,
             version: manifest.pandoc.version,
@@ -75,7 +76,7 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
     })
 }
 
-fn read_manifest(root: &Path) -> Result<Manifest, RuntimeStatus> {
+fn read_manifest(root: &Path) -> Result<(Manifest, [u8; 32]), RuntimeStatus> {
     let path = root.join(MANIFEST_FILE);
     match std::fs::symlink_metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -113,7 +114,7 @@ fn read_manifest(root: &Path) -> Result<Manifest, RuntimeStatus> {
             manifest.target
         )));
     }
-    Ok(manifest)
+    Ok((manifest, Sha256::digest(text.as_bytes()).into()))
 }
 
 fn check_pins(manifest: &Manifest) -> Result<(), RuntimeStatus> {

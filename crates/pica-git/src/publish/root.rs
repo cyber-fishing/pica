@@ -205,14 +205,14 @@ impl Publisher {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(dir.join(file), &target)?;
+            tree::copy_if_changed(&dir.join(file), &target, cancel)?;
         }
         let mut text = format!("{HEADER}\n");
         for file in &files {
             text.push_str(file);
             text.push('\n');
         }
-        fs::write(tree::contained(clone, MANIFEST)?, text)?;
+        tree::write_if_changed(&tree::contained(clone, MANIFEST)?, text.as_bytes(), cancel)?;
         self.git(
             &repo,
             Kind::Write,

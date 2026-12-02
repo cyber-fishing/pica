@@ -4,12 +4,13 @@
 //! every other page; summaries read from the branch are untrusted and are
 //! checked by [`SiteSummary::parse`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::cards;
 use super::generated::document;
 use super::pages::SITE_CSS;
+use super::render_cache::{self, RenderCache};
 use super::summary::{Paper, SiteSummary};
 use crate::assets::ExportTheme;
 use crate::ast::node;
@@ -59,6 +60,32 @@ impl DocsIndexJob {
         runtime: &ReadyRuntime,
         cancel: &CancelToken,
     ) -> Result<Vec<String>, ExportError> {
+        self.build(environment, runtime, cancel, None)
+    }
+
+    /// Writes the complete overview and its assets using the application cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::run].
+    pub fn run_cached(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        cache_directory: &Path,
+    ) -> Result<Vec<String>, ExportError> {
+        let cache = RenderCache::new(cache_directory);
+        self.build(environment, runtime, cancel, Some(&cache))
+    }
+
+    fn build(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        cache: Option<&RenderCache<'_>>,
+    ) -> Result<Vec<String>, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
         let cards = self.cards();
         let count = cards::count_label(cards.len(), "site", "sites");
@@ -82,7 +109,9 @@ impl DocsIndexJob {
             place_theme(&self.output, &budget, self.theme, "")?,
             place_stylesheet_text(&self.output, &budget, "pica-site.css", SITE_CSS, "")?,
         ];
-        environment.run(
+        render_cache::render(
+            cache,
+            environment,
             runtime,
             &ExportRequest {
                 document: &page,

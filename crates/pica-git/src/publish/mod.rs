@@ -243,7 +243,7 @@ impl Publisher {
             Some(dir) => tree::contained(&repo.root, dir)?,
             None => repo.root.clone(),
         };
-        tree::apply(&root, request.site, &files)?;
+        tree::apply(&root, request.site, &files, cancel)?;
         self.git(
             &repo,
             Kind::Write,

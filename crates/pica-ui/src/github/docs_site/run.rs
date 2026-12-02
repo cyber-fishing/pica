@@ -84,7 +84,7 @@ impl SiteBuilder for WorkspaceSiteBuilder {
             assets,
             issues,
             ..
-        } = request.run_with_progress(cancel, progress)?;
+        } = request.run_for_publish(cancel, progress)?;
         Ok(BuiltSite {
             pages,
             hidden,
@@ -120,7 +120,12 @@ impl SiteBuilder for WorkspaceSiteBuilder {
             theme: ExportTheme::Light,
             timeout: INDEX_DEADLINE,
         }
-        .run(environment.as_ref(), runtime, cancel)
+        .run_cached(
+            environment.as_ref(),
+            runtime,
+            cancel,
+            &pica_settings::site_render_cache_dir(),
+        )
     }
 }
 

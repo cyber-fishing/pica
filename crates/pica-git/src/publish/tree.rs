@@ -7,8 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufRead as _, BufReader, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+use crate::CancelToken;
 use crate::error::GitError;
 
 /// The first line of the manifest file.
@@ -107,11 +109,17 @@ pub(super) fn contained(root: &Path, relative: &str) -> Result<PathBuf, GitError
 
 /// Makes `root` hold exactly the previous publish's foreign files plus the
 /// site: files the manifest lists but the site no longer has are deleted,
-/// every site file is copied in, and a new manifest is written. Files the
+/// changed site files are copied in, and the manifest is updated. Files the
 /// manifest does not list are never touched, except that a site file with the
 /// same path replaces them.
-pub(super) fn apply(root: &Path, site: &Path, files: &BTreeSet<String>) -> Result<(), GitError> {
+pub(super) fn apply(
+    root: &Path,
+    site: &Path,
+    files: &BTreeSet<String>,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
     for stale in read_manifest(root).difference(files) {
+        check_cancelled(cancel)?;
         let path = contained(root, stale)?;
         match fs::remove_file(&path) {
             Ok(()) => prune_empty_parents(root, &path),
@@ -121,6 +129,7 @@ pub(super) fn apply(root: &Path, site: &Path, files: &BTreeSet<String>) -> Resul
     }
     fs::create_dir_all(root)?;
     for file in files {
+        check_cancelled(cancel)?;
         let target = contained(root, file)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
@@ -128,10 +137,96 @@ pub(super) fn apply(root: &Path, site: &Path, files: &BTreeSet<String>) -> Resul
         if target.is_dir() {
             return Err(unsafe_path(&target));
         }
-        fs::copy(site.join(file), &target)?;
+        copy_if_changed(&site.join(file), &target, cancel)?;
     }
-    fs::write(contained(root, MANIFEST)?, manifest_text(files))?;
+    write_if_changed(
+        &contained(root, MANIFEST)?,
+        manifest_text(files).as_bytes(),
+        cancel,
+    )
+}
+
+pub(super) fn copy_if_changed(
+    source: &Path,
+    target: &Path,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    if let Some(old) = target_metadata(target)? {
+        let new = fs::metadata(source)?;
+        if old.len() == new.len()
+            && same_git_mode(&old, &new)
+            && same_bytes(fs::File::open(source)?, fs::File::open(target)?, cancel)?
+        {
+            return Ok(());
+        }
+    }
+    check_cancelled(cancel)?;
+    fs::copy(source, target)?;
     Ok(())
+}
+
+pub(super) fn write_if_changed(
+    target: &Path,
+    bytes: &[u8],
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    if target_metadata(target)?.is_some_and(|old| old.len() == bytes.len() as u64)
+        && same_bytes(bytes, fs::File::open(target)?, cancel)?
+    {
+        return Ok(());
+    }
+    check_cancelled(cancel)?;
+    fs::write(target, bytes)?;
+    Ok(())
+}
+
+fn target_metadata(path: &Path) -> Result<Option<fs::Metadata>, GitError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Err(unsafe_path(path)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+fn same_git_mode(old: &fs::Metadata, new: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Git's regular-file modes differ only by the owner's executable bit.
+    old.permissions().mode() & 0o100 == new.permissions().mode() & 0o100
+}
+
+#[cfg(not(unix))]
+fn same_git_mode(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    true
+}
+
+fn check_cancelled(cancel: &CancelToken) -> Result<(), GitError> {
+    if cancel.is_cancelled() {
+        Err(GitError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn same_bytes(left: impl Read, right: impl Read, cancel: &CancelToken) -> Result<bool, GitError> {
+    let mut left = BufReader::new(left);
+    let mut right = BufReader::new(right);
+    loop {
+        check_cancelled(cancel)?;
+        let a = left.fill_buf()?;
+        let b = right.fill_buf()?;
+        let matched = a.len().min(b.len());
+        if matched == 0 {
+            return Ok(a.is_empty() && b.is_empty());
+        }
+        if a[..matched] != b[..matched] {
+            return Ok(false);
+        }
+        left.consume(matched);
+        right.consume(matched);
+    }
 }
 
 /// Removes the empty directories above `path`, up to but excluding `root`.
@@ -204,7 +299,7 @@ mod tests {
         write(site.path(), "keep.html", "new");
         write(site.path(), "笔记/n.html", "n");
         let files = site_files(site.path()).expect("files");
-        apply(root.path(), site.path(), &files).expect("apply");
+        apply(root.path(), site.path(), &files, &CancelToken::new()).expect("apply");
         assert_eq!(
             fs::read_to_string(root.path().join("CNAME")).expect("cname"),
             "example.org"
@@ -224,6 +319,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn staging_leaves_unchanged_file_and_manifest_timestamps_alone() {
+        let root = tempfile::tempdir().expect("root");
+        let site = tempfile::tempdir().expect("site");
+        write(site.path(), "unchanged.html", "same");
+        write(site.path(), "changed.html", "after");
+        write(root.path(), "unchanged.html", "same");
+        write(root.path(), "changed.html", "prior");
+        let files = site_files(site.path()).expect("files");
+        let manifest = root.path().join(MANIFEST);
+        fs::write(&manifest, manifest_text(&files)).expect("manifest");
+        let unchanged = root.path().join("unchanged.html");
+        for path in [&manifest, &unchanged] {
+            let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("file")
+                .set_times(fs::FileTimes::new().set_modified(old))
+                .expect("timestamp");
+        }
+        let modified = |path: &Path| fs::metadata(path).expect("file").modified().expect("mtime");
+        let before = (modified(&manifest), modified(&unchanged));
+        apply(root.path(), site.path(), &files, &CancelToken::new()).expect("apply");
+        assert_eq!((modified(&manifest), modified(&unchanged)), before);
+        assert_eq!(
+            fs::read_to_string(root.path().join("changed.html")).expect("changed"),
+            "after"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn equal_content_with_a_changed_executable_bit_is_copied() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        fs::write(&source, "same").expect("source");
+        fs::write(&target, "same").expect("target");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).expect("source mode");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("target mode");
+        copy_if_changed(&source, &target, &CancelToken::new()).expect("copy");
+        assert_ne!(
+            fs::metadata(target).expect("target").permissions().mode() & 0o100,
+            0
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_in_the_work_tree_never_redirects_a_write() {
@@ -233,7 +378,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), root.path().join("docs")).expect("link");
         write(site.path(), "docs/x.html", "x");
         let files = site_files(site.path()).expect("files");
-        let error = apply(root.path(), site.path(), &files);
+        let error = apply(root.path(), site.path(), &files, &CancelToken::new());
         assert!(
             matches!(error, Err(GitError::UnsafePublishPath(_))),
             "{error:?}"

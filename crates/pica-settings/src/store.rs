@@ -236,6 +236,12 @@ pub fn user_data_dir() -> PathBuf {
     base.unwrap_or_default().join("pica")
 }
 
+/// The private application cache of generated site HTML.
+#[must_use]
+pub fn site_render_cache_dir() -> PathBuf {
+    user_data_dir().join("site-html")
+}
+
 fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsError {
     SettingsError::Io {
         action,

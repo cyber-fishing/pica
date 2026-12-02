@@ -182,7 +182,7 @@ impl Source {
         let site = self.site(&destination, site_dir.clone());
         progress.report(Operation::CollectPages);
         let visibility = site.visibility_digest()?;
-        site.run_with_progress(&cancel.export, &mut |event| {
+        site.run_for_publish(&cancel.export, &mut |event| {
             progress.report(Operation::Build(event));
         })?;
         progress.report(Operation::CheckVisibility);

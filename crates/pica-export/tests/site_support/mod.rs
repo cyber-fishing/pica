@@ -32,6 +32,10 @@ impl ExportEnvironment for Fake {
         self.status()
     }
 
+    fn html_cache_fingerprint(&self, _: &ReadyRuntime) -> Option<[u8; 32]> {
+        Some([1; 32])
+    }
+
     fn run(&self, _: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
         assert!(request.standalone, "site pages are complete documents");
         assert!(!request.embed_resources, "a site links, never embeds");
