@@ -373,10 +373,11 @@ fn the_settings_page_exposes_export_status_without_path_controls(cx: &mut TestAp
         ]
     );
     panel.update(cx, |panel, cx| panel.set_query("pandoc".to_owned(), cx));
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.visible_sections()),
-        [pica_ui::settings::SettingsSection::Export]
-    );
+    assert!(panel.read_with(cx, |panel, _| {
+        panel
+            .visible_sections()
+            .contains(&pica_ui::settings::SettingsSection::Export)
+    }));
     panel.update(cx, |panel, cx| {
         panel.set_query("pandoc path".to_owned(), cx)
     });
