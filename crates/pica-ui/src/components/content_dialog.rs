@@ -147,7 +147,7 @@ mod tests {
             );
             window.draw(cx).clear(cx);
         });
-        let escape = || {
+        let escape = |visual: &mut gpui::VisualTestContext| {
             let keystroke = Keystroke::parse("escape").expect("key");
             visual.simulate_event(KeyDownEvent {
                 keystroke: keystroke.clone(),
@@ -157,13 +157,13 @@ mod tests {
             visual.simulate_event(KeyUpEvent { keystroke });
             visual.run_until_parked();
         };
-        escape();
+        escape(visual);
         assert!(visual.update(super::super::has_dialog));
         visual.simulate_click(point(px(20.), px(300.)), Modifiers::default());
         visual.run_until_parked();
         assert!(visual.update(super::super::has_dialog));
         busy.set(false);
-        escape();
+        escape(visual);
         assert!(!visual.update(super::super::has_dialog));
     }
 }
