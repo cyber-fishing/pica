@@ -278,9 +278,13 @@ fn live_headings_have_tighter_wrapping_and_share_the_margin_with_explicit_blanks
                 wrapped.height - heading.height,
                 build.theme.heading_space_after,
             );
+            let body_line = build.theme.base_font_size * build.theme.line_height_ratio;
             near(
                 body.height - body.leaves[0].height + blank.height,
-                build.theme.heading_space_before,
+                build
+                    .theme
+                    .heading_space_before
+                    .max(body_line + build.theme.block_spacing),
             );
             near(
                 next.height - next.leaves[0].height,
@@ -290,7 +294,7 @@ fn live_headings_have_tighter_wrapping_and_share_the_margin_with_explicit_blanks
             assert!(list.leaves.len() > 1, "the list owns its trailing blank");
             near(
                 list.height - list.leaves[0].height,
-                build.theme.heading_space_before,
+                build.theme.heading_space_before.max(body_line),
             );
 
             // The same geometry places the caret and candidate window and
@@ -484,7 +488,7 @@ fn empty_live_rows_keep_their_carets_in_the_clickable_line(cx: &mut TestAppConte
     use pica_buffer::{Bias, TextSource as _};
     use pica_editor::LeafKind;
 
-    for (source, line, compact) in [
+    for (source, line, blank) in [
         ("1. First\n2. \n3. Next\n", "2. \n", false),
         ("- First\n- \n- Next\n", "- \n", false),
         ("- First\n  1. Nested\n  2. \n  3. Next\n", "  2. \n", false),
@@ -493,6 +497,7 @@ fn empty_live_rows_keep_their_carets_in_the_clickable_line(cx: &mut TestAppConte
         ("> [!NOTE]\n>\n> Next\n", ">\n", false),
         ("[^n]: \n\nNext\n", "[^n]: \n", false),
         ("First\n\nNext\n", "\n", true),
+        ("First\n\n", "\n", true),
         ("- First\n\n  Next\n", "\n", true),
     ] {
         let fixture = Fixture::new(source);
@@ -508,7 +513,7 @@ fn empty_live_rows_keep_their_carets_in_the_clickable_line(cx: &mut TestAppConte
                 })
                 .unwrap_or_else(|| panic!("missing {line:?} in {source:?}"));
             let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, index).unwrap();
-            let kind = if compact {
+            let kind = if blank {
                 LeafKind::Blank
             } else {
                 LeafKind::ContainerLine
@@ -517,12 +522,7 @@ fn empty_live_rows_keep_their_carets_in_the_clickable_line(cx: &mut TestAppConte
             let layout = eager_block(build, fixture, index);
             let leaf = &layout.leaves[leaf_index];
             let row = &leaf.rows[0];
-            let body = build.theme.base_font_size * build.theme.line_height_ratio;
-            let expected = if compact {
-                body * build.theme.blank_line_ratio
-            } else {
-                body
-            };
+            let expected = build.theme.base_font_size * build.theme.line_height_ratio;
             assert!((row.height - expected).abs() < 0.02, "{source:?}");
             assert!((row.line_height - expected).abs() < 0.02, "{source:?}");
             let offset = leaf.map.to_block(row.range.start, Bias::Right);
@@ -557,7 +557,8 @@ fn an_empty_list_marker_does_not_count_toward_heading_margin(cx: &mut TestAppCon
         let layout = eager(build, fixture);
         let leaf = &layout.leaves[marker];
         let heading_gap = layout.height - leaf.top - leaf.height;
-        assert!((heading_gap - build.theme.heading_space_before).abs() < 0.02);
+        let line = build.theme.base_font_size * build.theme.line_height_ratio;
+        assert!((heading_gap - build.theme.heading_space_before.max(line)).abs() < 0.02);
     });
 }
 
