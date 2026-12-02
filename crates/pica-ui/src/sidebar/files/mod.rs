@@ -47,6 +47,12 @@ pub enum FilesEvent {
     PublishSite,
     /// Publish the whole workspace as the GitHub docs site (context menu).
     PublishGitHubDocs,
+    /// Import a Feishu online document into this folder (None is the root).
+    ImportFromFeishu(Option<WorkspacePath>),
+    /// Sync this note with its Feishu document.
+    SyncWithFeishu(WorkspacePath),
+    /// Unlink this note from its Feishu document.
+    UnlinkFromFeishu(WorkspacePath),
     /// The interactive tree's Git-ignore display preference changed. This
     /// never changes the default document list or workspace access gates.
     GitIgnoreVisibilityChanged(bool),

@@ -1,7 +1,7 @@
 # 飞书云空间原生 Markdown 同步
 
-> 对应 issue：#183。
-> 当前交付包括同步核心与桌面端连接检查。普通测试使用 fake transport / fake CLI。文档链接、同步审阅与真实账户验收仍由 #183 跟踪。
+> 对应 issue：#183（原生 `.md`）、#325（在线 Docx / 知识库）。
+> 当前交付：原生 `.md` 的同步核心与桌面连接检查（#183）；在线文档的导入、再次拉取与合并、推送、新建和桌面界面（#325，见第 12 节）。普通测试使用 fake transport / 脚本化 fake CLI。原生 `.md` 的桌面同步界面、链接已有文件的初始工作流与真实账户验收仍由 #183 跟踪。
 
 ## 1. 目标与边界
 
@@ -170,3 +170,55 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 1. **普通单元/集成测试**：fake transport、临时 fake CLI 可执行文件和合成文本；无真实网络。覆盖 argv/stdin/env/cwd、结构化错误、损坏/超大输出、超时/取消、孤儿管道写端有界返回、history 分页与直接版本链竞态、lone-CR/CRLF/LF 与连续两轮三方合并、CJK/emoji/长行、计划 stale、canonical rename/delete、完整 record 身份变化、单事务/Undo/dirty、多 Pane、写后 Base 保存失败恢复、并发私有存储与全局恢复上限。
 2. **GPUI 集成测试**：所有文档状态和冲突操作、跨窗口串行、窄窗口和 i18n。当前尚未实现。
 3. **真实 CLI/账户验收**：独立 opt-in，核实 v1.0.100+ 的版本、账户探测、version-get/diff、scope、原生 `.md` 类型、双客户端竞态和重启恢复。当前未运行，不得以 fake 结果代替。
+
+## 12. 在线文档（Docx / 知识库，#325）
+
+在线文档与第 1–11 节的原生 `.md` 是两种远端：`SyncRecord.remote_kind = docx`，`file_token` 是 Docx 的 `document_id`，`file_name` 是标题，`base.remote_version` 是整数 `revision_id`，额外的 `docx.source_url` 保存用户给的链接（已去掉 query 和 fragment）。两种链接共用同一个私有存储、`LinkId`、条件替换和恢复记录；Agent 与 MCP 仍没有任何飞书写入工具。
+
+### 12.1 模块（`pica-lark::docx`，全部无 GPUI）
+
+| 模块 | 责任 |
+| --- | --- |
+| `transport` / `cli_docs` | `DocxTransport`：`docs +fetch --doc-format markdown`、`+media-download`、`+create`、`+update --command overwrite --revision-id`。参数数组、`--as user`、私有 cwd、有界输出；媒体与待上传文件通过任务私有目录交换 |
+| `normalize` / `scan` | 对 CLI 输出做规范化：`<title>` 变成元数据；行首的 `\- ` 还原成列表标记；定位 `![…](https://feishu.cn/file/<token>)` 与 `<figure><source …/></figure>`。围栏代码不处理；只作用于远端文本，从不改用户本地内容 |
+| `localize` / `media` | 经 `MediaSink` 下载媒体并改写成相对链接；文件名保留 CJK/emoji/空格，并在名字里带 token（图片 `<token>.<ext>`，视频与附件 `<名字>.<token>.<ext>`），所以再次拉取不重复下载。有单文件、总量、数量上限，可取消，超限或不可用的媒体保持在线引用并写入报告 |
+| `front` | front matter：导入时写带引号的 `title`，推送时读回 |
+| `sync` | 以 revision 判断远端是否变化（不变就不下载、不比较文本），再用 `decide` 做 Base/Local/Remote 三方判定；`DocxPull::apply` 与原生同步共用单事务提交 |
+| `push` / `upload` / `loss` | 覆盖已链接文档的计划：列出覆盖可能丢失的富内容、要求逐类确认、`--revision-id` 乐观锁、写后核对新 revision |
+| `create` | 用本地笔记新建文档，本地图片与视频随同一次写入上传，核对后保存链接 |
+
+宿主边界：`pica-workspace::MediaFiles` 是可跨线程的工作区媒体句柄（沙箱校验、原子写入、永不覆盖），`pica-ui` 把它适配成 `MediaSink` 与 `LocalMediaResolver`。`pica-lark` 不依赖 `pica-workspace`。
+
+### 12.2 导入后的本地形态
+
+```markdown
+---
+title: "项目 进度 🙂"
+---
+
+**阶段目标**
+
+- 完成导入
+![前 80 个字符…](assets/feishu/<document_id>/<token>.png) <!-- feishu-alt: 完整的长描述 -->
+<td>![演示 录屏.mp4](<assets/feishu/<document_id>/演示 录屏.<token>.mp4>)</td>
+```
+
+- 媒体统一放在工作区的 `assets/feishu/<document_id>/`，链接相对笔记所在目录；含空格的路径用 `<…>` 目的地。视频改写为 Pica 的媒体 embed（ADR 0004）；其他附件改写为普通链接。
+- 超过 80 个字符的 alt 截短，原文保存在紧随其后的 `<!-- feishu-alt: … -->` 注释里（`-->` 会被替换）；推送时注释被还原成 alt。
+- 嵌在 HTML `<table>` 里的视频被替换成同样的 embed 文本；原始块级 HTML 表格仍是 Pica 里的原始 HTML，embed 不会在表格里渲染。这是已知限制。
+
+### 12.3 再次拉取、推送与新建
+
+- **拉取**：先取最新 revision。与 Base 相同则远端视为没有变化，只比较本地与 Base（本地改动 → 可推送）。不同则下载新媒体、规范化，再做三方判定：只有远端改 → 拉取；不相交 → 合并；相交 → 冲突，由用户整体选择“保留我的笔记”或“采用飞书的版本”；两边不改文字但 revision 变了 → 只重设 Base。合并结果不会成为 Base：Base 仍是远端正文与 revision，所以下一轮必然提示推送。冲突的按块选择仍待接入现有差异审阅界面。
+- **推送（覆盖）**：计划只在远端 revision 等于链接 Base 时生成，否则拒绝并提示先拉取。计划列出远端当前文档中覆盖可能丢失的内容：视频与附件、含媒体的表格、画板、电子表格、多维表格、同步块、会话卡片、任务、评论。用户必须逐类确认（`OverwriteApproval`），确认只对应这一份计划。执行前再次取 revision；写入使用 `--revision-id <Base>`；写后再取指定 revision，新 revision 必须大于 Base 且与回执一致，否则保留旧 Base 并写恢复记录。来自该文档的媒体以 token 引用写回，不重新上传；新的本地媒体放进任务私有目录，用 `@./media/<n>.<ext>` 随写入上传。取消后不写任何内容。
+- **新建**：`create_document` 以 `--title` 传标题，正文里的本地图片与视频一起上传，随后核对新 revision 并保存链接（Base 是实际发送的文本）。核对或保存失败时返回 `CreatedUnlinked`，提示用户按链接重新关联。
+- push 之后下一次拉取：因为 Base 是已发送的本地文本而飞书会重新排版，所以只有在远端 revision 确实变化时才会出现文本差异，不会无故报告“远端有更新”。
+
+### 12.4 桌面入口
+
+命令面板与文件树右键菜单：从飞书导入…、与飞书同步、解除飞书链接。导入、检查、应用与推送都是 TaskCenter 任务（有进度和取消）；覆盖前有确认框，冲突有两个整体选项，解除链接前先确认。CLI 缺失或未登录时给出指向“设置 → 飞书”的提示。
+
+### 12.5 尚未完成与未验证
+
+- 链接**已有**在线文档到**现有**笔记（首次链接没有共同祖先，需要 Keep Local/Keep Remote 的一次性选择）、查看差异、同步状态指示（已同步 / 本地有改动 / 远端有更新 / 冲突）、新建在线文档的界面（选择文件夹或知识库位置）、冲突的按块审阅：核心或部分核心已具备，界面未接入。
+- 对真实 lark-cli 1.0.100 的未验证假设：`+media-download --output ./download` 无扩展名时的自动补全；`+update --revision-id` 对过期 revision 的拒绝行为（核心另有客户端检查）；`@./media/…` 本地引用在 `--content -` 的 stdin 内是否生效；覆盖时 `<title>`、`<img token>`、`<figure><source token>` 的复用是否保留原媒体。这些只能由真实账户验收确认。

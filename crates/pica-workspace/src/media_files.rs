@@ -1,0 +1,226 @@
+//! A thread-safe handle on a workspace's media files: listing and storing
+//! downloaded files, and resolving a note's media links for upload. Every
+//! operation re-validates against the workspace sandbox right before touching
+//! the disk, like the other file APIs.
+
+use std::path::{Component, Path, PathBuf};
+
+use crate::atomic::write_atomic;
+use crate::error::WorkspaceError;
+use crate::path::WorkspacePath;
+use crate::sandbox;
+use crate::session::{WorkspaceSession, shown};
+use crate::uri::decode_link_component_lossy;
+
+/// Owned, `Send` access to media files below one workspace root.
+#[derive(Clone, Debug)]
+pub struct MediaFiles {
+    root: PathBuf,
+    note_dir: Vec<String>,
+}
+
+impl WorkspaceSession {
+    /// A media handle for the note at `note`; link destinations are resolved
+    /// relative to its directory.
+    #[must_use]
+    pub fn media_files(&self, note: &WorkspacePath) -> MediaFiles {
+        MediaFiles {
+            root: self.root().to_path_buf(),
+            note_dir: note
+                .parent()
+                .map(|parent| parent.components().map(str::to_owned).collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl MediaFiles {
+    /// Names of the regular files directly inside the workspace-relative
+    /// `directory`; empty when it does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sandbox errors for `directory` and [`WorkspaceError::Io`].
+    pub fn names(&self, directory: &str) -> Result<Vec<String>, WorkspaceError> {
+        let path = sandbox::resolve(&self.root, directory)?;
+        let real = sandbox::check_real(&self.root, &path, &shown(&path))?;
+        let entries = match std::fs::read_dir(&real) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(WorkspaceError::from_io(shown(&path), error)),
+        };
+        Ok(entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect())
+    }
+
+    /// Atomically stores `bytes` as `directory/name`, creating `directory`.
+    /// An existing entry is never replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::InvalidPath`] for a name that is not one plain
+    /// file name, [`WorkspaceError::AlreadyExists`], the sandbox errors and
+    /// [`WorkspaceError::Io`].
+    pub fn store(&self, directory: &str, name: &str, bytes: &[u8]) -> Result<(), WorkspaceError> {
+        let invalid = |reason: &'static str| WorkspaceError::InvalidPath {
+            path: PathBuf::from(name),
+            reason,
+        };
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+            return Err(invalid("media name must be one plain file name"));
+        }
+        let target = sandbox::resolve(&self.root, &format!("{directory}/{name}"))?;
+        let real = sandbox::check_real(&self.root, &target, &shown(&target))?;
+        if std::fs::symlink_metadata(&real).is_ok() {
+            return Err(WorkspaceError::AlreadyExists {
+                path: shown(&target),
+            });
+        }
+        if let Some(parent) = real.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| WorkspaceError::from_io(shown(&target), error))?;
+        }
+        let real = sandbox::check_real(&self.root, &target, &shown(&target))?;
+        write_atomic(&real, bytes)
+    }
+
+    /// The regular file a note-relative Markdown `destination` refers to, or
+    /// `None` for URLs, anchors, missing files, symlinks leaving the workspace
+    /// and anything that is not a regular file.
+    #[must_use]
+    pub fn resolve(&self, destination: &str) -> Option<PathBuf> {
+        if destination.contains("://") || destination.starts_with(['#', '/']) {
+            return None;
+        }
+        let decoded = decode_link_component_lossy(destination);
+        let mut parts = self.note_dir.clone();
+        for component in Path::new(&decoded).components() {
+            match component {
+                Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
+                Component::ParentDir => {
+                    parts.pop()?;
+                }
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        let path = sandbox::resolve(&self.root, &parts.join("/")).ok()?;
+        let real = sandbox::check_real(&self.root, &path, &shown(&path)).ok()?;
+        std::fs::metadata(&real).ok()?.is_file().then_some(real)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::session::WorkspaceConfig;
+
+    fn handle(dir: &Path, note: &str) -> (WorkspaceSession, MediaFiles) {
+        let session = WorkspaceSession::open(dir, WorkspaceConfig::default()).expect("session");
+        let note = session.resolve(note).expect("note path");
+        let files = session.media_files(&note);
+        (session, files)
+    }
+
+    #[test]
+    fn store_lists_and_never_overwrites_cjk_emoji_and_spaced_names() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (_session, files) = handle(dir.path(), "笔记/a.md");
+        assert!(files.names("assets/feishu/doc1").expect("names").is_empty());
+        files
+            .store("assets/feishu/doc1", "演示 视频 🙂.tok.mp4", b"v")
+            .expect("store");
+        assert_eq!(
+            files.names("assets/feishu/doc1").expect("names"),
+            ["演示 视频 🙂.tok.mp4"]
+        );
+        let again = files.store("assets/feishu/doc1", "演示 视频 🙂.tok.mp4", b"w");
+        assert!(
+            matches!(again, Err(WorkspaceError::AlreadyExists { .. })),
+            "{again:?}"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("assets/feishu/doc1/演示 视频 🙂.tok.mp4")).expect("file"),
+            b"v"
+        );
+    }
+
+    #[test]
+    fn hostile_names_and_directories_are_rejected() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (_session, files) = handle(dir.path(), "a.md");
+        for name in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(
+                matches!(
+                    files.store("assets", name, b"x"),
+                    Err(WorkspaceError::InvalidPath { .. })
+                ),
+                "{name:?}"
+            );
+        }
+        assert!(files.store("../outside", "a.png", b"x").is_err());
+        assert!(
+            !dir.path()
+                .parent()
+                .expect("parent")
+                .join("outside")
+                .exists()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_asset_directory_cannot_escape_the_workspace() {
+        let dir = tempfile::tempdir().expect("dir");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::create_dir_all(dir.path().join("assets")).expect("assets");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("assets/feishu")).expect("link");
+        let (_session, files) = handle(dir.path(), "a.md");
+        assert!(files.store("assets/feishu/doc1", "a.png", b"x").is_err());
+        assert!(files.names("assets/feishu").is_err());
+        assert!(
+            fs::read_dir(outside.path())
+                .expect("outside")
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn resolve_follows_note_relative_encoded_links_inside_the_workspace() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("笔记 本")).expect("notes");
+        fs::create_dir_all(dir.path().join("assets")).expect("assets");
+        fs::write(dir.path().join("assets/封面 🙂.png"), b"x").expect("image");
+        fs::write(dir.path().join("笔记 本/near.png"), b"x").expect("near");
+        let (_session, files) = handle(dir.path(), "笔记 本/a.md");
+        let canonical = fs::canonicalize(dir.path()).expect("canonical");
+        assert_eq!(
+            files.resolve("../assets/封面 🙂.png"),
+            Some(canonical.join("assets/封面 🙂.png"))
+        );
+        assert_eq!(
+            files.resolve("../assets/%E5%B0%81%E9%9D%A2%20%F0%9F%99%82.png"),
+            Some(canonical.join("assets/封面 🙂.png"))
+        );
+        assert_eq!(
+            files.resolve("./near.png"),
+            Some(canonical.join("笔记 本/near.png"))
+        );
+        for refused in [
+            "../../etc/passwd",
+            "../assets",
+            "missing.png",
+            "https://x/a.png",
+            "#a",
+            "/abs.png",
+        ] {
+            assert_eq!(files.resolve(refused), None, "{refused}");
+        }
+    }
+}

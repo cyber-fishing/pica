@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# A scripted fake `lark-cli` for tests of this crate and its hosts.
+test-support = []
+
 [dependencies]
 pica-buffer.workspace = true
 pica-editor.workspace = true
@@ -19,6 +23,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+pica-lark = { path = ".", features = ["test-support"] }
 pica-markdown.workspace = true
 proptest.workspace = true
 

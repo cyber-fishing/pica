@@ -240,6 +240,8 @@ pub enum RemoteKind {
     /// A plain `.md` file in Feishu Drive, not an online Docx document.
     #[default]
     NativeMarkdown,
+    /// An online Docx / Wiki document imported as local Markdown.
+    Docx,
 }
 
 /// Last common synchronized body and its remote version.

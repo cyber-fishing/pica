@@ -6044,6 +6044,7 @@ version = "0.1.0"
 dependencies = [
  "pica-buffer",
  "pica-editor",
+ "pica-lark",
  "pica-markdown",
  "proptest",
  "rustix",

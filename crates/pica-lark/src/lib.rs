@@ -7,6 +7,7 @@
 //! workspace file, or handle CLI credentials. See `docs/lark-sync.zh-CN.md`.
 
 mod cli;
+pub mod docx;
 mod env;
 mod error;
 mod gate;
@@ -16,6 +17,8 @@ mod process;
 mod remote;
 mod session;
 mod store;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod testing;
 mod types;
 
 pub use cli::{CliTimeouts, FeishuMarkdownCli, MINIMUM_CLI_VERSION};
@@ -30,7 +33,7 @@ pub use remote::{
     WriteReceipt, snapshot_with_retries, version_history,
 };
 pub use session::{AppliedPull, apply_pull};
-pub use store::{RecoveryReason, RecoveryRecord, SyncRecord, SyncStore};
+pub use store::{DocxLink, RecoveryReason, RecoveryRecord, SyncRecord, SyncStore};
 pub use types::{
     AccountId, BaseSnapshot, ContentHash, FileToken, LinkId, MAX_CONTENT_BYTES, RemoteKind,
     RemoteVersion,

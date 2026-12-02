@@ -20,6 +20,7 @@ use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
 use crate::shell::site_publish::PublishSite;
+use crate::shell::{ImportFromFeishu, SyncWithFeishu, UnlinkFromFeishu};
 use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
@@ -50,6 +51,12 @@ pub const SITE_PUBLISH_GITHUB_DOCS_ID: &str = "site.publish_github_docs";
 pub const SITE_TOGGLE_VISIBILITY_ID: &str = "site.toggle_visibility";
 /// Stable identifier of the command that toggles the standard draft field.
 pub const TOGGLE_DRAFT_ID: &str = "editor.toggle_draft";
+/// Stable identifier of the command that imports a Feishu online document.
+pub const FEISHU_IMPORT_ID: &str = "feishu.import";
+/// Stable identifier of the command that syncs the open note with Feishu.
+pub const FEISHU_SYNC_ID: &str = "feishu.sync";
+/// Stable identifier of the command that unlinks the open note from Feishu.
+pub const FEISHU_UNLINK_ID: &str = "feishu.unlink";
 
 #[derive(Clone, Copy)]
 struct ActionFactory {
@@ -876,7 +883,52 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ToggleDraft>(),
 };
 
-static ACTIONS: [ActionDescriptor; 13] = [
+const FEISHU_IMPORT: ActionDescriptor = ActionDescriptor {
+    id: FEISHU_IMPORT_ID,
+    title_key: "feishu_sync.import_title",
+    accessibility_key: "feishu_sync.import_title",
+    icon: Icon::FilePlus,
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: ActionFactory::of::<ImportFromFeishu>(),
+};
+
+const FEISHU_SYNC: ActionDescriptor = ActionDescriptor {
+    id: FEISHU_SYNC_ID,
+    title_key: "feishu_sync.sync_title",
+    accessibility_key: "feishu_sync.sync_title",
+    icon: Icon::ExternalLink,
+    default_binding: None,
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: ActionFactory::of::<SyncWithFeishu>(),
+};
+
+const FEISHU_UNLINK: ActionDescriptor = ActionDescriptor {
+    id: FEISHU_UNLINK_ID,
+    title_key: "feishu_sync.unlink_title",
+    accessibility_key: "feishu_sync.unlink_title",
+    icon: Icon::ExternalLink,
+    default_binding: None,
+    target: MARKDOWN_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: Some("command_palette.unavailable_markdown"),
+    menu: false,
+    command_palette: true,
+    rebindable: true,
+    action: ActionFactory::of::<UnlinkFromFeishu>(),
+};
+
+static ACTIONS: [ActionDescriptor; 16] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
@@ -890,6 +942,9 @@ static ACTIONS: [ActionDescriptor; 13] = [
     SITE_PUBLISH_GITHUB_DOCS,
     SITE_TOGGLE_VISIBILITY,
     TOGGLE_DRAFT,
+    FEISHU_IMPORT,
+    FEISHU_SYNC,
+    FEISHU_UNLINK,
 ];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 

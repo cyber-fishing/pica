@@ -12,6 +12,7 @@ mod documents;
 mod events;
 mod export_host;
 mod external_drop;
+mod feishu;
 mod frame;
 mod git_host;
 mod github_host;
@@ -83,6 +84,7 @@ pub use app_state::{
     clear_recents, install as install_app_state, recent_label, recents, record_recent,
 };
 #[cfg(unix)]
+pub use feishu::{ImportFromFeishu, SyncWithFeishu, UnlinkFromFeishu};
 pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
@@ -443,6 +445,8 @@ pub struct WorkbenchView {
     pub(crate) command_palette: command_palette::CommandPaletteHost,
     /// The export panel while it is showing.
     pub(crate) export: export_host::ExportHost,
+    /// Feishu online-document links (#325).
+    pub(crate) feishu: feishu::FeishuHost,
     /// Back/forward places and the recently closed tabs.
     nav: navigation::Navigation,
     _activation: Subscription,
@@ -557,6 +561,7 @@ impl WorkbenchView {
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
+            feishu: feishu::FeishuHost::default(),
             nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,
@@ -739,6 +744,15 @@ impl WorkbenchView {
                     FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::PublishSite => this.publish_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
+                    FilesEvent::ImportFromFeishu(directory) => {
+                        this.import_from_feishu(directory.clone(), window, cx);
+                    }
+                    FilesEvent::SyncWithFeishu(path) => {
+                        this.sync_with_feishu(Some(path.clone()), window, cx);
+                    }
+                    FilesEvent::UnlinkFromFeishu(path) => {
+                        this.unlink_from_feishu(Some(path.clone()), window, cx);
+                    }
                     FilesEvent::GitIgnoreVisibilityChanged(show) => {
                         if let Some(open) = &this.open {
                             open.folders

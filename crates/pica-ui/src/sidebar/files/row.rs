@@ -432,6 +432,17 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             git_site_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishSite));
         });
     }
+    {
+        let feishu_files = files.clone();
+        let directory = target.as_ref().and_then(|target| target.directory.clone());
+        menu = menu
+            .separator()
+            .item(i18n::tr("feishu_sync.import_title"), move |_, cx| {
+                feishu_files.update(cx, |_, cx| {
+                    cx.emit(FilesEvent::ImportFromFeishu(directory.clone()));
+                });
+            });
+    }
     if let Some(target) = target
         && let Some(entry) = target.entry
     {
@@ -500,6 +511,24 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                     menu = menu.disabled_item(action.title());
                 }
             }
+        }
+        if entry.is_markdown() {
+            let sync_files = files.clone();
+            let sync_entry = entry.clone();
+            let unlink_files = files.clone();
+            let unlink_entry = entry.clone();
+            menu = menu
+                .separator()
+                .item(i18n::tr("feishu_sync.sync_title"), move |_, cx| {
+                    sync_files.update(cx, |_, cx| {
+                        cx.emit(FilesEvent::SyncWithFeishu(sync_entry.clone()));
+                    });
+                })
+                .item(i18n::tr("feishu_sync.unlink_title"), move |_, cx| {
+                    unlink_files.update(cx, |_, cx| {
+                        cx.emit(FilesEvent::UnlinkFromFeishu(unlink_entry.clone()));
+                    });
+                });
         }
         let rename_files = files.clone();
         let rename_entry = entry.clone();

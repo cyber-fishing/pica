@@ -69,12 +69,8 @@ struct Drained {
     error: Option<io::Error>,
 }
 
-/// Runs one command in a newly created private directory. Nothing from the
-/// parent environment or workspace is inherited implicitly.
-pub(crate) fn run(job: &Job<'_>) -> Result<Captured, LarkError> {
-    if job.cancel.is_cancelled() {
-        return Err(LarkError::Cancelled);
-    }
+/// Creates a fresh, empty directory only the current user can enter.
+pub(crate) fn private_dir() -> Result<tempfile::TempDir, LarkError> {
     let directory = tempfile::Builder::new()
         .prefix(".pica-lark-")
         .tempdir()
@@ -85,13 +81,31 @@ pub(crate) fn run(job: &Job<'_>) -> Result<Captured, LarkError> {
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
             .map_err(|error| LarkError::io("protecting the private CLI directory", error))?;
     }
+    Ok(directory)
+}
 
+/// Runs one command in a newly created private directory. Nothing from the
+/// parent environment or workspace is inherited implicitly.
+pub(crate) fn run(job: &Job<'_>) -> Result<Captured, LarkError> {
+    if job.cancel.is_cancelled() {
+        return Err(LarkError::Cancelled);
+    }
+    let directory = private_dir()?;
+    run_in(job, directory.path())
+}
+
+/// Runs one command with `directory` as its working directory. The caller owns
+/// the directory, so it can stage inputs before and collect outputs after.
+pub(crate) fn run_in(job: &Job<'_>, directory: &Path) -> Result<Captured, LarkError> {
+    if job.cancel.is_cancelled() {
+        return Err(LarkError::Cancelled);
+    }
     let mut command = Command::new(job.program);
     command
         .args(job.args)
         .env_clear()
         .envs(job.env.iter())
-        .current_dir(directory.path())
+        .current_dir(directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

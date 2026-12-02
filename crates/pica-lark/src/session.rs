@@ -18,6 +18,31 @@ pub struct AppliedPull {
     pub record: SyncRecord,
 }
 
+/// Replaces the whole document with `text` as one undoable agent transaction,
+/// then checks that the committed Rope is exactly `text`.
+pub(crate) fn commit_full_text(
+    session: &mut DocumentSession,
+    text: &str,
+    expected: pica_buffer::Revision,
+    at: Timestamp,
+) -> Result<DocumentChange, LarkError> {
+    let transaction = Transaction::new(vec![TextEdit::replace(
+        BufferOffset::ZERO..session.text().end(),
+        text.to_owned(),
+    )])
+    .with_undo_policy(UndoPolicy::Boundary)
+    .with_origin(TransactionOrigin::Agent {
+        client: "feishu-sync".to_owned(),
+    });
+    let change = session.commit(None, &transaction, Some(expected), at)?;
+    if session.text() != text {
+        return Err(LarkError::InvalidOutput(
+            "committed Rope differs from the approved result",
+        ));
+    }
+    Ok(change)
+}
+
 /// Revalidates and applies one approved plan. The local disk is never written
 /// and `saved_revision` is never moved by this function.
 ///
@@ -47,20 +72,7 @@ pub fn apply_pull(
 
     let needs_commit = plan.kind != PullKind::Converged && session.text() != plan.result.as_str();
     let change = if needs_commit {
-        let transaction = Transaction::new(vec![TextEdit::replace(
-            BufferOffset::ZERO..session.text().end(),
-            plan.result.clone(),
-        )])
-        .with_undo_policy(UndoPolicy::Boundary)
-        .with_origin(TransactionOrigin::Agent {
-            client: "feishu-sync".to_owned(),
-        });
-        let change = session.commit(None, &transaction, Some(plan.local.revision), at)?;
-        if session.text() != plan.result.as_str() {
-            return Err(LarkError::InvalidOutput(
-                "committed Rope differs from the approved result",
-            ));
-        }
+        let change = commit_full_text(session, &plan.result, plan.local.revision, at)?;
         Some(change)
     } else {
         if session.text() != plan.result.as_str() {

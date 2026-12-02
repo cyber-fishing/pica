@@ -3488,3 +3488,176 @@ workbench:
   recent_denied:
     en: "Permission denied. Check file permissions or choose another location."
     zh-CN: "没有读取权限。请检查文件权限，或重新定位。"
+
+feishu_sync:
+  import_title:
+    en: "Import from Feishu…"
+    zh-CN: "从飞书导入…"
+  import_url_label:
+    en: "Feishu document or Wiki link"
+    zh-CN: "飞书文档或知识库链接"
+  import_placeholder:
+    en: "https://your-team.feishu.cn/docx/…"
+    zh-CN: "https://你的团队.feishu.cn/docx/…"
+  import_hint:
+    en: "The online document becomes a local Markdown note. Pictures and videos are downloaded into assets/feishu. Nothing is written to Feishu."
+    zh-CN: "在线文档会变成本地 Markdown 笔记，图片和视频下载到 assets/feishu。不会向飞书写入任何内容。"
+  import_start:
+    en: "Import"
+    zh-CN: "导入"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  invalid_url:
+    en: "Enter a link like https://…feishu.cn/docx/… or …/wiki/…."
+    zh-CN: "请输入形如 https://…feishu.cn/docx/… 或 …/wiki/… 的链接。"
+  task_import:
+    en: "Importing from Feishu"
+    zh-CN: "正在从飞书导入"
+  task_check:
+    en: "Checking Feishu sync"
+    zh-CN: "正在检查飞书同步"
+  task_apply:
+    en: "Applying Feishu changes"
+    zh-CN: "正在应用飞书更改"
+  task_push:
+    en: "Updating the Feishu document"
+    zh-CN: "正在更新飞书文档"
+  media_progress:
+    en: "Media %{done} of %{total}"
+    zh-CN: "媒体 %{done} / %{total}"
+  imported:
+    en: "Imported “%{name}”"
+    zh-CN: "已导入“%{name}”"
+  imported_skipped:
+    en: "%{count} pictures or videos stayed online because they were too large or unavailable."
+    zh-CN: "有 %{count} 个图片或视频因过大或无法下载而保留在线链接。"
+  checked:
+    en: "Checked"
+    zh-CN: "已检查"
+  sync_title:
+    en: "Sync with Feishu"
+    zh-CN: "与飞书同步"
+  no_note:
+    en: "Open a note first."
+    zh-CN: "请先打开一篇笔记。"
+  not_linked:
+    en: "This note is not linked to a Feishu document."
+    zh-CN: "这篇笔记还没有链接到飞书文档。"
+  up_to_date:
+    en: "This note matches its Feishu document."
+    zh-CN: "笔记与飞书文档一致。"
+  review_title:
+    en: "Sync with Feishu"
+    zh-CN: "与飞书同步"
+  pull_summary:
+    en: "The Feishu document changed. Apply its changes to this note? You can undo it."
+    zh-CN: "飞书文档有更新。要把更改应用到这篇笔记吗？可以撤销。"
+  merge_summary:
+    en: "Both sides changed, in different places. Apply the merged result to this note? You can undo it, and the merge still has to be pushed."
+    zh-CN: "两边都有修改，但位置不同。要把合并结果应用到这篇笔记吗？可以撤销，合并结果之后仍需推送。"
+  rebase_summary:
+    en: "The Feishu document was saved again without text changes. Update the link to its latest revision?"
+    zh-CN: "飞书文档重新保存过，但文字没有变化。要把链接更新到最新版本吗？"
+  conflict_summary:
+    en: "Both sides changed the same lines (%{count} regions). Choose one whole version. Nothing is lost: Undo restores your note, and Feishu keeps its history."
+    zh-CN: "两边修改了相同的行（%{count} 处）。请整体选择一个版本。不会丢失内容：撤销可以恢复你的笔记，飞书保留历史版本。"
+  keep_local:
+    en: "Keep my note"
+    zh-CN: "保留我的笔记"
+  keep_remote:
+    en: "Use Feishu's version"
+    zh-CN: "采用飞书的版本"
+  apply:
+    en: "Apply"
+    zh-CN: "应用"
+  applied:
+    en: "Feishu changes applied."
+    zh-CN: "已应用飞书的更改。"
+  push_summary:
+    en: "Overwrite the Feishu document with this note? The document is replaced as a whole."
+    zh-CN: "要用这篇笔记覆盖飞书文档吗？整篇文档会被替换。"
+  losses_heading:
+    en: "Content in the online document that may not survive an overwrite:"
+    zh-CN: "在线文档中下列内容可能无法在覆盖后保留："
+  loss_attachment:
+    en: "%{count} video or attachment blocks"
+    zh-CN: "%{count} 个视频或附件"
+  loss_table_media:
+    en: "%{count} tables containing media"
+    zh-CN: "%{count} 个含媒体的表格"
+  loss_whiteboard:
+    en: "%{count} whiteboards"
+    zh-CN: "%{count} 个画板"
+  loss_sheet:
+    en: "%{count} embedded spreadsheets"
+    zh-CN: "%{count} 个内嵌电子表格"
+  loss_bitable:
+    en: "%{count} embedded Bitables"
+    zh-CN: "%{count} 个内嵌多维表格"
+  loss_synced:
+    en: "%{count} synced blocks"
+    zh-CN: "%{count} 个同步块"
+  loss_chat_card:
+    en: "%{count} chat cards"
+    zh-CN: "%{count} 个会话卡片"
+  loss_task:
+    en: "%{count} tasks or OKRs"
+    zh-CN: "%{count} 个任务或 OKR"
+  loss_comments:
+    en: "%{count} comment threads"
+    zh-CN: "%{count} 组评论"
+  uploads:
+    en: "%{count} local files will be uploaded to the document."
+    zh-CN: "有 %{count} 个本地文件会随文档上传。"
+  acknowledge:
+    en: "I understand these may be lost"
+    zh-CN: "我已了解这些内容可能丢失"
+  push_confirm:
+    en: "Overwrite document"
+    zh-CN: "覆盖文档"
+  pushed:
+    en: "The Feishu document was updated."
+    zh-CN: "飞书文档已更新。"
+  unlink_title:
+    en: "Unlink from Feishu"
+    zh-CN: "解除飞书链接"
+  unlink_summary:
+    en: "Unlink this note? Neither the note nor the Feishu document is deleted, and the stored sync copy is removed."
+    zh-CN: "要解除链接吗？笔记和飞书文档都不会被删除，保存的同步副本会被移除。"
+  unlink:
+    en: "Unlink"
+    zh-CN: "解除链接"
+  unlinked:
+    en: "The note is no longer linked to Feishu."
+    zh-CN: "已解除与飞书的链接。"
+  err_cli:
+    en: "lark-cli is missing or too old. Check Settings → Feishu."
+    zh-CN: "找不到 lark-cli，或版本过旧。请在设置 → 飞书中检查。"
+  err_auth:
+    en: "You are not signed in to Feishu. Sign in with lark-cli, then check Settings → Feishu."
+    zh-CN: "尚未登录飞书。请先用 lark-cli 登录，再到设置 → 飞书中检查。"
+  err_permission:
+    en: "Feishu denied access to this document."
+    zh-CN: "飞书拒绝访问这篇文档。"
+  err_not_found:
+    en: "The Feishu document was not found."
+    zh-CN: "找不到这篇飞书文档。"
+  err_account:
+    en: "The signed-in Feishu account differs from the one this note was linked with."
+    zh-CN: "当前登录的飞书账号与链接时使用的账号不同。"
+  err_changed:
+    en: "The Feishu document or the note changed meanwhile. Sync again."
+    zh-CN: "飞书文档或笔记在此期间有变化。请重新同步。"
+  err_timeout:
+    en: "Feishu did not answer in time."
+    zh-CN: "飞书没有及时响应。"
+  err_unlinked:
+    en: "The document was created, but it could not be verified or linked. Link it from its URL."
+    zh-CN: "文档已创建，但无法核对或建立链接。请用它的链接重新关联。"
+  err_link_not_saved:
+    en: "The note was imported, but its sync link could not be saved."
+    zh-CN: "笔记已导入，但无法保存同步链接。"
+  err_other:
+    en: "Feishu sync failed."
+    zh-CN: "飞书同步失败。"

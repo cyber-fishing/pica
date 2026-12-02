@@ -44,7 +44,7 @@ DEV_ONLY = {
     "pica-editor": {"pica-export"},
     "pica-export": {"pica-export", "pica-pdf"},
     "pica-git": {"pica-git"},
-    "pica-lark": {"pica-markdown"},
+    "pica-lark": {"pica-lark", "pica-markdown"},
     "pica-ui": {"pica-ui"},
 }
 
