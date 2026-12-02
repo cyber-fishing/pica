@@ -280,6 +280,10 @@ fn a_native_file_url_opens_the_parent_workspace_and_target_from_an_empty_window(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        // The interface locale is process-wide: letting "follow the system"
+        // resolve to this machine's language here would switch every other
+        // test in this binary away from English while they run.
+        pica_ui::i18n::assume_system_languages(&["en"], cx);
         SettingsManager::install(SettingsStore::load(config.path().join("settings.toml")), cx);
         pica_ui::shell::install_app_state(pica_settings::AppState::default(), None, cx);
     });
