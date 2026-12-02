@@ -28,10 +28,14 @@ pub struct ToolInfo {
 
 /// A runtime that passed every check.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadyRuntime {
-    pub(crate) root: PathBuf,
-    pub(crate) pandoc: ToolInfo,
-    pub(crate) typst: ToolInfo,
+pub struct ReadyRuntime(Arc<ReadyRuntimeData>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReadyRuntimeData {
+    root: PathBuf,
+    pandoc: ToolInfo,
+    typst: ToolInfo,
+    fingerprint: [u8; 32],
 }
 
 impl ReadyRuntime {
@@ -45,37 +49,42 @@ impl ReadyRuntime {
             path: root.join("bin").join(name),
             version: version.to_owned(),
         };
-        Self {
+        Self(Arc::new(ReadyRuntimeData {
             pandoc: tool("pandoc", PANDOC_VERSION),
             typst: tool("typst", TYPST_VERSION),
             root,
-        }
+            fingerprint: [0; 32],
+        }))
     }
 
     /// The bundled Pandoc.
     #[must_use]
     pub fn pandoc(&self) -> &ToolInfo {
-        &self.pandoc
+        &self.0.pandoc
     }
 
     /// The bundled Typst, the only PDF engine.
     #[must_use]
     pub fn typst(&self) -> &ToolInfo {
-        &self.typst
+        &self.0.typst
     }
 
     /// The runtime directory.
     #[must_use]
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.0.root
+    }
+
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        self.0.fingerprint
     }
 
     pub(crate) fn data_dir(&self) -> PathBuf {
-        self.root.join(DATA_DIR)
+        self.0.root.join(DATA_DIR)
     }
 
     pub(crate) fn fonts_dir(&self) -> PathBuf {
-        self.root.join(FONTS_DIR)
+        self.0.root.join(FONTS_DIR)
     }
 }
 

@@ -217,7 +217,78 @@ fn an_incremental_publish_removes_deleted_pages_but_never_foreign_files() {
         fixture.sandbox.raw(remote, &["show", "gh-pages:a.html"]),
         "a2"
     );
+    let changed = fixture.sandbox.raw(
+        remote,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            "gh-pages",
+        ],
+    );
+    assert_eq!(
+        changed.split_terminator('\0').collect::<Vec<_>>(),
+        [".pica-published", "a.html", "gone/b.html", "新.html"]
+    );
     assert_eq!(done.counts, (1, 1, 1));
+}
+
+#[test]
+fn repairing_remote_drift_changes_only_the_affected_generated_page() {
+    let fixture = Fixture::new();
+    write(fixture.site.path(), "repair.html", "correct");
+    write(fixture.site.path(), "untouched.html", "same");
+    let first = fixture.plan("gh-pages");
+    published(
+        fixture
+            .publisher()
+            .push(&first, &never_cancelled(), None)
+            .unwrap(),
+    );
+
+    let other = fixture.sandbox.clone_remote("other");
+    fixture.sandbox.raw(
+        &other,
+        &["checkout", "-q", "-b", "gh-pages", "origin/gh-pages"],
+    );
+    write(&other, "repair.html", "changed");
+    fixture
+        .sandbox
+        .raw(&other, &["commit", "-qam", "manual edit"]);
+    fixture.sandbox.push(&other, &["-q", "origin", "gh-pages"]);
+
+    let repair = fixture.plan("gh-pages");
+    assert_eq!(repair.modified, ["repair.html"]);
+    assert!(repair.added.is_empty() && repair.removed.is_empty());
+    published(
+        fixture
+            .publisher()
+            .push(&repair, &never_cancelled(), None)
+            .unwrap(),
+    );
+
+    let remote = &fixture.sandbox.remote;
+    assert_eq!(
+        fixture.sandbox.raw(
+            remote,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "gh-pages"
+            ],
+        ),
+        "repair.html"
+    );
+    assert_eq!(
+        fixture
+            .sandbox
+            .raw(remote, &["show", "gh-pages:repair.html"]),
+        "correct"
+    );
 }
 
 #[test]

@@ -614,3 +614,99 @@ fn build_reports_actual_page_counts_before_finalizing() {
         ]
     );
 }
+
+#[test]
+fn warm_site_builds_convert_only_pages_with_new_html_inputs() {
+    let notes = workspace(&[
+        ("stable.md", b"# Stable\n\nThis page stays the same."),
+        ("changed.md", b"# Changing\n\nSame excerpt.\n\nOld details."),
+    ]);
+    let output = tempfile::tempdir().unwrap();
+    let cache = output.path().join("cache");
+    let environment = Fake::default();
+    let build = |name: &str| {
+        let destination = output.path().join(name);
+        job(notes.path(), &destination)
+            .run_cached(
+                &environment,
+                &runtime(),
+                &CancelToken::new(),
+                &cache,
+                &mut |_| {},
+            )
+            .unwrap();
+        destination
+    };
+    let calls = || std::mem::take(&mut *environment.calls.lock().unwrap());
+    let first = build("first");
+    assert_eq!(calls().len(), 4, "two notes, a folder page and 404");
+    let original = snapshot(&first);
+    let stable = std::fs::read(first.join("stable.html")).unwrap();
+
+    // The browser's private build owns its files independently of the cache.
+    std::fs::write(first.join("stable.html"), b"edited local snapshot").unwrap();
+    assert_eq!(snapshot(&build("unchanged")), original);
+    assert!(calls().is_empty());
+
+    std::fs::write(
+        notes.path().join("changed.md"),
+        "# Changing\n\nSame excerpt.\n\nNew details.",
+    )
+    .unwrap();
+    let edited = build("edited");
+    let converted = calls();
+    assert_eq!(converted.len(), 1);
+    assert!(converted[0].ends_with("changed.html"));
+    assert_eq!(std::fs::read(edited.join("stable.html")).unwrap(), stable);
+    assert_ne!(
+        std::fs::read(edited.join("changed.html")).unwrap(),
+        std::fs::read(first.join("changed.html")).unwrap()
+    );
+
+    std::fs::write(
+        notes.path().join("changed.md"),
+        "# Renamed\n\nSame excerpt.\n\nNew details.",
+    )
+    .unwrap();
+    let renamed = build("renamed");
+    assert!(
+        calls().iter().any(|path| path.ends_with("stable.html")),
+        "a changed title invalidates the other page's navigation"
+    );
+    let clean = output.path().join("uncached");
+    run(&job(notes.path(), &clean)).unwrap();
+    assert_eq!(snapshot(&renamed), snapshot(&clean));
+
+    std::fs::write(
+        notes.path().join(pica_workspace::SITE_CONFIG_FILE),
+        "hidden = [\"changed.md\"]",
+    )
+    .unwrap();
+    let hidden = build("hidden");
+    assert!(!hidden.join("changed.html").exists());
+    assert!(calls().iter().any(|path| path.ends_with("stable.html")));
+    let clean_hidden = output.path().join("uncached-hidden");
+    run(&job(notes.path(), &clean_hidden)).unwrap();
+    assert_eq!(snapshot(&hidden), snapshot(&clean_hidden));
+}
+
+#[test]
+fn a_disabled_or_unwritable_cache_still_produces_the_complete_site() {
+    let notes = workspace(&[("index.md", b"# Home")]);
+    let output = tempfile::tempdir().unwrap();
+    let cache = output.path().join("cache");
+    std::fs::write(&cache, b"a file occupies the cache directory").unwrap();
+    let first = output.path().join("cached");
+    let second = output.path().join("ordinary");
+    job(notes.path(), &first)
+        .run_cached(
+            &Fake::default(),
+            &runtime(),
+            &CancelToken::new(),
+            &cache,
+            &mut |_| {},
+        )
+        .unwrap();
+    run(&job(notes.path(), &second)).unwrap();
+    assert_eq!(snapshot(&first), snapshot(&second));
+}

@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -21,7 +22,7 @@ use super::manifest::{
     TYPST_VERSION, executable_path, is_contained, target_matches,
 };
 use super::sandbox::PrivateWorld;
-use super::{ReadyRuntime, RuntimeStatus, ToolInfo};
+use super::{ReadyRuntime, ReadyRuntimeData, RuntimeStatus, ToolInfo};
 use crate::process::{Job, run};
 
 /// The most bytes of `runtime.toml` that are read.
@@ -50,7 +51,7 @@ pub(crate) fn verify(root: &Path) -> RuntimeStatus {
 }
 
 fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
-    let manifest = read_manifest(root)?;
+    let (manifest, fingerprint) = read_manifest(root)?;
     check_pins(&manifest)?;
     check_layout(&manifest)?;
     let listed: BTreeSet<&str> = manifest.entries().map(|(path, _)| path).collect();
@@ -62,8 +63,9 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
     let typst = root.join(&manifest.typst.path);
     check_version(&pandoc, "pandoc", PANDOC_VERSION)?;
     check_version(&typst, "typst", TYPST_VERSION)?;
-    Ok(ReadyRuntime {
+    Ok(ReadyRuntime(Arc::new(ReadyRuntimeData {
         root: root.to_path_buf(),
+        fingerprint,
         pandoc: ToolInfo {
             path: pandoc,
             version: manifest.pandoc.version,
@@ -72,10 +74,10 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
             path: typst,
             version: manifest.typst.version,
         },
-    })
+    })))
 }
 
-fn read_manifest(root: &Path) -> Result<Manifest, RuntimeStatus> {
+fn read_manifest(root: &Path) -> Result<(Manifest, [u8; 32]), RuntimeStatus> {
     let path = root.join(MANIFEST_FILE);
     match std::fs::symlink_metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -113,7 +115,7 @@ fn read_manifest(root: &Path) -> Result<Manifest, RuntimeStatus> {
             manifest.target
         )));
     }
-    Ok(manifest)
+    Ok((manifest, Sha256::digest(text.as_bytes()).into()))
 }
 
 fn check_pins(manifest: &Manifest) -> Result<(), RuntimeStatus> {

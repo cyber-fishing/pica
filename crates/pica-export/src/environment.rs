@@ -20,6 +20,13 @@ pub trait ExportEnvironment: Send + Sync {
     /// Verifies the runtime again, replacing the cached result (Retry).
     fn recheck(&self) -> RuntimeStatus;
 
+    /// Identifies the HTML renderer and its inputs outside the export request.
+    /// Returning `None` opts out of reuse. The same identity promises
+    /// byte-identical standalone HTML for the same document and options.
+    fn html_cache_fingerprint(&self, _runtime: &ReadyRuntime) -> Option<[u8; 32]> {
+        None
+    }
+
     /// Runs one export with a ready runtime.
     ///
     /// # Errors
@@ -61,6 +68,10 @@ impl ExportEnvironment for BundledEnvironment {
 
     fn recheck(&self) -> RuntimeStatus {
         self.runtime.recheck()
+    }
+
+    fn html_cache_fingerprint(&self, runtime: &ReadyRuntime) -> Option<[u8; 32]> {
+        Some(runtime.fingerprint())
     }
 
     fn run(&self, runtime: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
