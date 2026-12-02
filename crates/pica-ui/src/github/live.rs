@@ -89,7 +89,14 @@ impl AccountService for LiveGitHub {
 
     fn restore(&self) -> Result<Option<AccountInfo>, AccountError> {
         self.slot
-            .restore()
+            .restore(|store| store.load())
+            .map(|session| session.as_ref().map(account_info))
+            .map_err(map_error)
+    }
+
+    fn restore_on_startup(&self) -> Result<Option<AccountInfo>, AccountError> {
+        self.slot
+            .restore(|store| store.load_on_startup())
             .map(|session| session.as_ref().map(account_info))
             .map_err(map_error)
     }

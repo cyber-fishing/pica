@@ -17,6 +17,16 @@ pub trait TokenStore: Send + Sync {
     /// [`GitHubError::Store`] when the store cannot be read.
     fn load(&self) -> Result<Option<Session>, GitHubError>;
 
+    /// Restores the stored session on startup. On macOS the keychain must
+    /// answer without showing an authorization dialog.
+    ///
+    /// # Errors
+    ///
+    /// [`GitHubError::Store`] when the store cannot be read.
+    fn load_on_startup(&self) -> Result<Option<Session>, GitHubError> {
+        self.load()
+    }
+
     /// Replaces the stored session.
     ///
     /// # Errors
@@ -63,8 +73,8 @@ impl TokenStore for MemoryStore {
 /// The store to use: the keychain when it answers, otherwise memory. The flag
 /// is `true` when the store keeps the session across runs.
 ///
-/// The keychain is probed here, which can prompt or block. Call this only off
-/// the main thread (the UI runs it on the background executor).
+/// Store discovery can block. Call this off the main thread. On macOS,
+/// discovery checks for the user's keychain without prompting or reading a secret.
 #[must_use]
 pub fn default_store() -> (Box<dyn TokenStore>, bool) {
     choose(KeychainStore::reachable())

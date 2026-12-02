@@ -106,6 +106,7 @@ impl Attempts {
 pub struct AccountState {
     phase: AccountPhase,
     attempts: Attempts,
+    restoring: bool,
     /// Ticks once a second while a code is waiting, so the time left stays current.
     countdown: Option<Task<()>>,
 }
@@ -117,6 +118,7 @@ impl AccountState {
         Self {
             phase,
             attempts: Attempts::default(),
+            restoring: false,
             countdown: None,
         }
     }
@@ -195,7 +197,12 @@ impl AccountState {
         self.set_phase(AccountPhase::SignedOut, cx);
     }
 
-    /// Applies the saved sign-in that was read at startup, or the failure to read
+    /// Allows one credential read at a time, including explicit retries.
+    pub(super) fn begin_restore(&mut self) -> bool {
+        !std::mem::replace(&mut self.restoring, true)
+    }
+
+    /// Applies the saved sign-in that was read, or the failure to read
     /// it. It changes only an account that is not signing in, so a sign-in the
     /// user started first is not overwritten.
     pub(super) fn restored(
@@ -203,6 +210,7 @@ impl AccountState {
         outcome: Result<Option<AccountInfo>, AccountError>,
         cx: &mut Context<Self>,
     ) {
+        self.restoring = false;
         if !matches!(
             self.phase,
             AccountPhase::SignedOut | AccountPhase::Unreadable

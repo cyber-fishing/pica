@@ -6,6 +6,9 @@ use crate::error::GitHubError;
 use crate::session::Session;
 use crate::store::TokenStore;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const SERVICE: &str = "dev.pica.github";
 const ACCOUNT: &str = "session";
 
@@ -15,24 +18,35 @@ pub struct KeychainStore;
 
 impl KeychainStore {
     /// Whether the credential store answers. An empty store counts as reachable.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn reachable() -> bool {
         let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT) else {
             return false;
         };
         matches!(entry.get_password(), Ok(_) | Err(keyring::Error::NoEntry))
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reachable() -> bool {
+        macos::reachable()
+    }
 }
 
 impl TokenStore for KeychainStore {
     fn load(&self) -> Result<Option<Session>, GitHubError> {
-        match entry()?.get_password() {
-            Ok(text) => Session::decode(&text).map(Some),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(store_error(&error)),
-        }
+        #[cfg(target_os = "macos")]
+        let _access = crate::lock_or_recover(&macos::ACCESS);
+        load_session()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn load_on_startup(&self) -> Result<Option<Session>, GitHubError> {
+        macos::without_interaction(load_session)
     }
 
     fn save(&self, session: &Session) -> Result<(), GitHubError> {
+        #[cfg(target_os = "macos")]
+        let _access = crate::lock_or_recover(&macos::ACCESS);
         let json = session.encode()?;
         // The keychain write is the one place where the session leaves the process.
         entry()?
@@ -41,10 +55,20 @@ impl TokenStore for KeychainStore {
     }
 
     fn clear(&self) -> Result<(), GitHubError> {
+        #[cfg(target_os = "macos")]
+        let _access = crate::lock_or_recover(&macos::ACCESS);
         match entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(store_error(&error)),
         }
+    }
+}
+
+fn load_session() -> Result<Option<Session>, GitHubError> {
+    match entry()?.get_password() {
+        Ok(text) => Session::decode(&text).map(Some),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(store_error(&error)),
     }
 }
 

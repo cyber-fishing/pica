@@ -2794,6 +2794,9 @@ github:
   unreadable:
     en: "Could not read your saved GitHub sign-in"
     zh-CN: "无法读取已保存的 GitHub 登录信息"
+  restore_saved:
+    en: "Restore saved sign-in…"
+    zh-CN: "恢复已保存的登录…"
   menu_sign_in_again:
     en: "Sign in again"
     zh-CN: "重新登录"

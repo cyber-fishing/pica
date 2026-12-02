@@ -454,8 +454,8 @@ impl TokenStore for Keep {
     }
 }
 
-/// A credential store whose read waits until the test releases it, as a keychain
-/// that prompts does. A read reports itself on `started` before it waits.
+/// A credential store whose startup read waits until the test releases it. A
+/// read reports itself on `started` before it waits.
 struct Gated {
     keep: Keep,
     started: mpsc::Sender<()>,
@@ -464,6 +464,12 @@ struct Gated {
 
 impl TokenStore for Gated {
     fn load(&self) -> Result<Option<Session>, GitHubError> {
+        Err(GitHubError::Store {
+            detail: "startup must use the noninteractive read".into(),
+        })
+    }
+
+    fn load_on_startup(&self) -> Result<Option<Session>, GitHubError> {
         self.started.send(()).ok();
         if let Ok(release) = self.release.lock() {
             // Bounded, so that a read on the window's thread fails the test rather than hangs it.
@@ -478,6 +484,29 @@ impl TokenStore for Gated {
 
     fn clear(&self) -> Result<(), GitHubError> {
         self.keep.clear()
+    }
+}
+
+/// An existing credential that needs the user's approval before it can be read.
+struct Locked(Keep);
+
+impl TokenStore for Locked {
+    fn load(&self) -> Result<Option<Session>, GitHubError> {
+        self.0.load()
+    }
+
+    fn load_on_startup(&self) -> Result<Option<Session>, GitHubError> {
+        Err(GitHubError::Store {
+            detail: "user interaction is required".into(),
+        })
+    }
+
+    fn save(&self, session: &Session) -> Result<(), GitHubError> {
+        self.0.save(session)
+    }
+
+    fn clear(&self) -> Result<(), GitHubError> {
+        self.0.clear()
     }
 }
 
@@ -549,10 +578,14 @@ fn installing_the_account_reads_the_saved_sign_in_only_in_the_background(cx: &mu
 
 #[gpui::test]
 fn an_unreadable_saved_sign_in_offers_a_retry_and_a_new_sign_in(cx: &mut TestAppContext) {
-    let fake = Arc::new(FakeAccountService::new());
-    fake.queue_restore(Err(AccountError::Store));
-    fake.queue_restore(Ok(Some(octocat())));
-    let (_fx, cx) = app(cx, fake.clone());
+    let server = Server::start(Vec::new()).expect("a loopback server");
+    let github = Arc::new(LiveGitHub::with_parts(
+        Client::new(server.endpoints()),
+        Box::new(Locked(Keep(saved_sign_in()))),
+        true,
+        None,
+    ));
+    let (_fx, cx) = app(cx, github);
     assert_eq!(phase(cx), Some(AccountPhase::Unreadable));
 
     click_account(cx);
@@ -560,15 +593,20 @@ fn an_unreadable_saved_sign_in_offers_a_retry_and_a_new_sign_in(cx: &mut TestApp
         menu_labels(cx),
         [
             "Could not read your saved GitHub sign-in",
-            "Retry",
+            "Restore saved sign-in…",
             "Sign in again"
         ]
     );
-    let point = cx.update(|window, _| window.find_by_label("Retry").bounds().center());
+    let point = cx.update(|window, _| {
+        window
+            .find_by_label("Restore saved sign-in…")
+            .bounds()
+            .center()
+    });
     cx.simulate_click(point, Modifiers::default());
     cx.run_until_parked();
     assert_eq!(phase(cx), Some(AccountPhase::SignedIn(octocat())));
-    assert_eq!(fake.restore_calls(), 2, "Retry reads the store again");
+    assert!(server.seen().is_empty());
 }
 
 #[gpui::test]
