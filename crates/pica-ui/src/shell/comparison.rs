@@ -162,6 +162,7 @@ impl WorkbenchView {
             title,
             view.into(),
             Some(880.),
+            None,
             |_, _| {},
         );
     }

@@ -40,6 +40,8 @@ mod tooltip;
 mod window_menu;
 
 use gpui::{AnyWindowHandle, App, Entity, Render, Result, Window, WindowOptions};
+#[cfg(test)]
+pub(crate) use gpui_kit::test::TestWindowExt;
 
 pub use assets::Assets;
 /// The locale the component library formats its own strings in. `pica_ui::i18n`
@@ -63,7 +65,7 @@ pub use menu::{ContextMenuExt, Menu};
 pub use palette::Palette;
 pub(crate) use palette::{PaletteSelection, palette_match_text};
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
-pub(crate) use primitives::{focused_test_target, test_target};
+pub(crate) use primitives::{focused_test_target, progress_bar, test_target};
 pub use resizable::{
     ResizableGroup, ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
 };

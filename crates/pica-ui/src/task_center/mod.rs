@@ -159,6 +159,8 @@ mod tests {
     use gpui::{AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, px, size};
     use std::cell::Cell;
 
+    use crate::components::TestWindowExt as _;
+
     #[gpui::test]
     fn cancelling_an_import_leaves_a_publish_waiting_for_confirmation(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -216,8 +218,11 @@ mod tests {
         visual.simulate_event(KeyUpEvent { keystroke });
         visual.run_until_parked();
         assert!(visual.update(crate::components::has_dialog));
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click(("task-cancel", import.token.id.0), cx);
+        });
         center.update(visual, |center, cx| {
-            center.cancel(import.token, cx);
             center.cancel(import.token, cx);
             assert_eq!(cancelled.get(), 1);
             assert_eq!(center.tasks.active()[0].token, publish.token);
@@ -244,5 +249,69 @@ mod tests {
                 Phase::Finished(Completion::Cancelled)
             );
         });
+    }
+
+    #[gpui::test]
+    fn recent_failure_exposes_details_and_result_action(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::components::init(cx);
+            crate::theme::Theme::light().install(cx);
+        });
+        let center = cx.new(TaskCenter::new);
+        let entity = center.clone();
+        let (_, visual) = cx
+            .add_window_view(move |window, cx| crate::components::window_root(entity, window, cx));
+        visual.simulate_resize(size(px(430.0), px(480.0)));
+        let task = center.update(visual, |center, cx| {
+            center.begin(TaskKind::Publish, Scope::Workspace, "Notes site".into(), cx)
+        });
+        let id = task.token.id.0;
+        let retried = Rc::new(Cell::new(false));
+        let error = "Could not publish. Check your repository access.";
+        let warning = "The existing site is still available.";
+        visual.update(|window, cx| {
+            let called = retried.clone();
+            assert!(task.finish(
+                Completion::Failed,
+                error.into(),
+                vec![warning.into()],
+                Some(ResultAction {
+                    label: "tasks.retry",
+                    run: Rc::new(move |_, _| called.set(true)),
+                }),
+                cx,
+            ));
+            window.draw(cx).clear(cx);
+            window.click("task-center-button", cx);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.find("task-center-recent").visible());
+            assert!(window.find("content-dialog-close").visible());
+            assert_eq!(window.find(("task-message", id)).label(), Some(error));
+            assert!(window.find_all(("task-copy-details", id)).is_empty());
+            window.click(("task-details-toggle", id), cx);
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click(("task-copy-details", id), cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(format!("{error}\n{warning}"))
+            );
+            window.click(("task-result", id), cx);
+            assert!(retried.get());
+        });
+        let keystroke = Keystroke::parse("escape").expect("key");
+        visual.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        visual.simulate_event(KeyUpEvent { keystroke });
+        visual.run_until_parked();
+        assert!(!visual.update(crate::components::has_dialog));
     }
 }
