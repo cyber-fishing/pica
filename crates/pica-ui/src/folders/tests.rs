@@ -15,7 +15,9 @@ fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
 
     let session = WorkspaceSession::open(dir.path(), Default::default()).unwrap();
     let source = Source {
-        root: dir.path().into(),
+        // The session's canonical root, as production passes it: on macOS the
+        // temporary directory is reached through the `/var` → `/private/var` link.
+        root: session.root().into(),
         files: session.file_lister(),
         dialect: session.config().dialect,
         ignored: false,
