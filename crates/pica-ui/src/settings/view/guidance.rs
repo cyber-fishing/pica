@@ -141,6 +141,7 @@ mod tests {
                     | SettingsSection::Editor
                     | SettingsSection::Files
                     | SettingsSection::Git
+                    | SettingsSection::Export
                     | SettingsSection::Keybindings
                     | SettingsSection::Mcp
                     | SettingsSection::Feishu
