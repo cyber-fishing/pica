@@ -51,6 +51,15 @@ fn publish(
     (flow, builder, publisher)
 }
 
+pub(super) fn planned_review() -> (DocsSitePublish, Preview, Log) {
+    let (log, mut flow, _, _) = logged(present());
+    flow.lookup().expect("lookup");
+    flow.build().expect("build");
+    assert!(flow.local_preview().is_none());
+    let preview = flow.plan().expect("plan");
+    (flow, preview, log)
+}
+
 /// A publish whose every fake records into one log.
 fn logged(docs: DocsRepository) -> (Log, DocsSitePublish, Arc<FakeBuilder>, Arc<FakePublisher>) {
     let log: Log = Arc::default();

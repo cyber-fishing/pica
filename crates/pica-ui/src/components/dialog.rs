@@ -1,7 +1,7 @@
 //! Modal dialogs: a confirmation and a one-field prompt.
 //!
 //! A dialog traps focus while open, closes on Escape or Cancel, confirms on
-//! Enter, and gives focus back to whatever held it before it opened.
+//! Enter by default, and gives focus back to whatever held it before it opened.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button as ComponentButton, ButtonVariants as _
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 
-use super::{Icon, TextInput, TextInputEvent, UiStrings};
+use super::{Button, Icon, TextInput, TextInputEvent, UiStrings};
 use crate::theme::Theme;
 
 /// The element id of a dialog's cancel button.
@@ -35,7 +35,8 @@ pub struct ConfirmDialog {
     confirm_label: Option<SharedString>,
     cancel_label: Option<SharedString>,
     danger: bool,
-    extra: Option<ExtraAction>,
+    extra: Option<ConfirmAction>,
+    review: Option<ConfirmAction>,
     on_cancel: Option<OnConfirmCancel>,
 }
 
@@ -48,18 +49,17 @@ impl std::fmt::Debug for OnConfirmCancel {
     }
 }
 
-/// A third button between Cancel and the confirm button: it closes the dialog
-/// and runs its handler, for a choice that leads elsewhere ("Manage…").
+/// An action alongside the confirm and cancel controls.
 #[derive(Clone)]
-struct ExtraAction {
+struct ConfirmAction {
     label: SharedString,
     run: CancelHandler,
 }
 
-impl std::fmt::Debug for ExtraAction {
+impl std::fmt::Debug for ConfirmAction {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ExtraAction")
+            .debug_struct("ConfirmAction")
             .field("label", &self.label)
             .finish()
     }
@@ -76,6 +76,7 @@ impl ConfirmDialog {
             cancel_label: None,
             danger: false,
             extra: None,
+            review: None,
             on_cancel: None,
         }
     }
@@ -87,7 +88,22 @@ impl ConfirmDialog {
         label: impl Into<SharedString>,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.extra = Some(ExtraAction {
+        self.extra = Some(ConfirmAction {
+            label: label.into(),
+            run: Rc::new(run),
+        });
+        self
+    }
+
+    /// Adds a review button that leaves the dialog open. The main action
+    /// then requires activating the confirm button itself.
+    #[must_use]
+    pub fn review_action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.review = Some(ConfirmAction {
             label: label.into(),
             run: Rc::new(run),
         });
@@ -139,11 +155,13 @@ impl ConfirmDialog {
         let cancel = self.cancel_label.unwrap_or(strings.cancel);
         let (title, message, danger) = (self.title, self.message, self.danger);
         let extra = self.extra;
+        let review = self.review;
+        let reviewing = review.is_some();
         let cancelled = self.on_cancel;
         let on_confirm = Rc::new(on_confirm);
         let first_render = Rc::new(Cell::new(true));
         let cancel_focus = danger.then(|| cx.focus_handle());
-        let explicit_confirm = danger.then(|| Rc::new(Cell::new(false)));
+        let explicit_confirm = (danger || reviewing).then(|| Rc::new(Cell::new(false)));
         window.open_dialog(cx, move |dialog, window, cx| {
             if first_render.replace(false)
                 && let Some(focus) = &cancel_focus
@@ -156,6 +174,20 @@ impl ConfirmDialog {
             let explicit_confirm_for_ok = explicit_confirm.clone();
             let cancelled = cancelled.clone();
             let cancel_for_ok = cancelled.clone();
+            let mut body = div().flex_1().min_w_0();
+            if let Some(ConfirmAction { label, run }) = review.clone() {
+                body = body
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(shell.space_sm))
+                    .child(
+                        Button::new("pica-dialog-review")
+                            .icon(Icon::ExternalLink)
+                            .label(label)
+                            .on_click(move |_, window, cx| run(window, cx)),
+                    );
+            }
             dialog
                 .title(title.clone())
                 .w(px(shell.dialog_width))
@@ -175,15 +207,17 @@ impl ConfirmDialog {
                                     .color(shell.danger),
                             )
                         }))
-                        .child(div().flex_1().min_w_0().child(message.clone())),
+                        .child(body.child(message.clone())),
                 )
                 .on_ok(move |_, window, cx| {
-                    // Pointer activation deliberately leaves Cancel focused, so
-                    // only the confirm button's own click may override the
-                    // danger dialog's safe Enter behavior.
+                    // A review stays open until the confirm button is activated.
+                    // The danger dialog otherwise keeps its safe Enter behavior.
                     let explicit_confirm = explicit_confirm_for_ok
                         .as_ref()
-                        .is_some_and(|clicked| clicked.get());
+                        .is_some_and(|clicked| clicked.replace(false));
+                    if reviewing && !explicit_confirm {
+                        return false;
+                    }
                     let cancel_focused = cancel_focus_for_ok
                         .as_ref()
                         .is_some_and(|focus| focus.is_focused(window));
@@ -519,7 +553,7 @@ fn footer(
     confirm_disabled: bool,
     cancel_focus: Option<FocusHandle>,
     explicit_confirm: Option<Rc<Cell<bool>>>,
-    extra: Option<ExtraAction>,
+    extra: Option<ConfirmAction>,
 ) -> DialogFooter {
     let confirm_button = ComponentButton::new(CONFIRM_BUTTON)
         .label(confirm)
@@ -542,7 +576,7 @@ fn footer(
             button
         }
     }));
-    if let Some(ExtraAction { label, run }) = extra {
+    if let Some(ConfirmAction { label, run }) = extra {
         footer = footer.child(ComponentButton::new(EXTRA_BUTTON).label(label).on_click(
             move |_, window, cx| {
                 window.close_dialog(cx);

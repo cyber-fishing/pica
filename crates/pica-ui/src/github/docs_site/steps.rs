@@ -178,6 +178,18 @@ impl DocsSitePublish {
         Ok(preview)
     }
 
+    /// Entry point of the generated workspace site while the plan is in review.
+    pub(super) fn local_preview(&self) -> Option<url::Url> {
+        if !matches!(self.stage, Stage::Planned(_)) {
+            return None;
+        }
+        let index = self.work.path().join(SITE_FOLDER).join("index.html");
+        if !index.is_file() {
+            return None;
+        }
+        url::Url::from_file_path(index).ok()
+    }
+
     /// Step 4, after the user confirmed the preview: creates the repository if
     /// it is missing, then pushes the change that was shown. Returns the
     /// repository the site went to.

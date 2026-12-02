@@ -19,7 +19,7 @@ use pica_git::{GitConfig, Timeouts};
 
 use super::steps::PagesCheckpoint;
 use super::{BuiltSite, DocsError, DocsServices, DocsSitePublish, Preview, SiteBuilder};
-use crate::components::ConfirmDialog;
+use crate::components::{ConfirmDialog, ToastKind, toast};
 use crate::github::publish::GitSitePublisher;
 use crate::github::{self, AccountError, AccountPhase, folder_name};
 use crate::i18n;
@@ -371,7 +371,7 @@ fn plan_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut App) {
     if !flow.task.enter(
         Phase::WaitingForConfirmation,
-        stage("tasks.waiting", 4, WorkStatus::default()),
+        stage("github.docs_reviewing", 4, WorkStatus::default()),
         None,
         cx,
     ) {
@@ -391,8 +391,26 @@ fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut
     let waiting = Rc::new(RefCell::new(Some(flow)));
     let dropped = Rc::clone(&waiting);
     let cancelled = Rc::clone(&waiting);
-    let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_confirm_title"), message)
+    let local = Rc::clone(&waiting);
+    let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_reviewing"), message)
         .confirm_label(i18n::tr("github.docs_confirm"))
+        .cancel_label(i18n::tr("github.docs_back_to_editor"))
+        .review_action(i18n::tr("github.docs_preview_local"), move |window, cx| {
+            let address = local
+                .borrow()
+                .as_ref()
+                .and_then(|run| run.flow.local_preview());
+            if let Some(address) = address {
+                cx.open_url(address.as_str());
+            } else {
+                toast(
+                    window,
+                    cx,
+                    ToastKind::Error,
+                    i18n::tr("github.docs_preview_unavailable"),
+                );
+            }
+        })
         .on_cancel(move |window, cx| {
             if let Some(run) = cancelled.borrow_mut().take() {
                 record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
@@ -585,5 +603,71 @@ impl PagesRecovery {
         ) {
             published(&address, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, px, size};
+
+    use super::*;
+    use crate::components::TestWindowExt as _;
+
+    #[gpui::test]
+    fn browser_preview_keeps_the_build_in_review_and_cancel_releases_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::components::init(cx);
+            crate::theme::Theme::dark().install(cx);
+        });
+        let center = cx.new(TaskCenter::new);
+        let root = center.clone();
+        let (_, visual) =
+            cx.add_window_view(move |window, cx| crate::components::window_root(root, window, cx));
+        visual.simulate_resize(size(px(720.0), px(600.0)));
+        let (flow, preview, log) = super::super::tests::planned_review();
+        let address = flow.local_preview().expect("generated home page");
+        let index = address.to_file_path().expect("local file URL");
+        let before = github::lock_or_recover(&log).clone();
+
+        visual.update(|window, cx| {
+            let task = center.update(cx, |center, cx| {
+                center.begin(TaskKind::Publish, Scope::Workspace, "Docs".into(), cx)
+            });
+            confirm(
+                PublishRun {
+                    flow,
+                    task,
+                    center: center.downgrade(),
+                    warnings: Vec::new(),
+                },
+                preview,
+                window,
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        assert!(visual.update(crate::components::has_dialog));
+        for _ in 0..2 {
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.click("pica-dialog-review", cx);
+            });
+            assert_eq!(visual.opened_url().as_deref(), Some(address.as_str()));
+            assert!(visual.update(crate::components::has_dialog));
+            assert_eq!(
+                std::fs::read_to_string(&index).expect("previewed output"),
+                "<main>Docs fixture</main>"
+            );
+        }
+        assert_eq!(*github::lock_or_recover(&log), before);
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click(crate::components::CANCEL_BUTTON, cx);
+        });
+        visual.run_until_parked();
+        assert!(!visual.update(crate::components::has_dialog));
+        assert!(!index.exists());
+        assert_eq!(*github::lock_or_recover(&log), before);
     }
 }
