@@ -325,6 +325,7 @@ mod rendering {
     }
 
     include!("rendering/workbench_bench.rs");
+    include!("rendering/acceptance_stats.rs");
     include!("rendering/acceptance_path.rs");
 
     pub fn run() {

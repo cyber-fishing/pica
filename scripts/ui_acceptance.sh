@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # Issue #295 path measurement: find note -> edit -> review -> return.
-# Usage: ui_acceptance.sh [OUT_CSV]   (default: ui-acceptance-path.csv in the cwd)
-# Generates the synthetic samples, runs the release rendering harness (one
-# discarded warm-up round, then three measured rounds per sample), writes the
-# per-round CSV, OUT_CSV.meta (build, machine, load), OUT_CSV.log (raw harness
-# output) and prints a Markdown summary.
+# Usage: ui_acceptance.sh [OUT_CSV]
+#   (default: path.csv in a new pica-ui-acceptance-out.* directory under $TMPDIR)
+# Generates the synthetic samples, builds the release rendering harness first
+# (--no-run), then runs it once per sample group (one discarded warm-up round,
+# then three measured rounds), sampling `uptime` right before and right after
+# each group. Writes the per-round CSV (with each group's load), OUT_CSV.meta
+# (build, machine), OUT_CSV.log (raw harness output) and prints a Markdown
+# summary that marks groups whose 1-minute load exceeded 0.5 x CPU count.
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-OUT="${1:-ui-acceptance-path.csv}"
+if [[ $# -ge 1 ]]; then
+    OUT="$1"
+else
+    OUT="$(mktemp -d "${TMPDIR:-/tmp}/pica-ui-acceptance-out.XXXXXX")/path.csv"
+fi
+CASES=(small tree long)
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pica-ui-acceptance.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
@@ -20,23 +28,32 @@ machine() {
     fi
 }
 
+ncpu() {
+    if [[ "$(uname -s)" == Darwin ]]; then sysctl -n hw.ncpu; else nproc; fi
+}
+
 python3 -I "$ROOT/scripts/ui_acceptance_samples.py" "$WORK/samples"
+cargo test --manifest-path "$ROOT/Cargo.toml" --release -p pica-ui --test rendering \
+    --no-run --message-format=json >"$WORK/build.json"
+BIN="$(python3 -I "$ROOT/scripts/ui_acceptance_groups.py" executable "$WORK/build.json")"
+NCPU="$(ncpu)"
 {
     echo "build=$(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet HEAD || echo '+dirty')"
     echo "machine=$(machine)"
+    echo "ncpu=$NCPU"
     echo "rustc=$(rustc --version)"
-    echo "settings=1200x800 light zh-CN zoom-reset headless-renderer"
+    echo "settings=1200x800 light zh-CN zoom-reset headless-renderer TestDispatcher"
     echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "load=$(uptime | sed "s/.*load averages*: //")"
 } >"$OUT.meta"
 cat "$OUT.meta" >&2
-LOAD1="$(uptime | sed 's/.*load averages*: //' | awk '{gsub(",", ""); print $1}')"
-if awk -v load="$LOAD1" 'BEGIN { exit !(load > 12) }'; then
-    echo "warning: 1-min load $LOAD1 > 12; record these numbers as 高负载下测得，需重测" >&2
-fi
-PICA_UI_ACCEPTANCE_PATH="$WORK/samples" cargo test --manifest-path "$ROOT/Cargo.toml" \
-    --release -p pica-ui --test rendering -- --nocapture 2>&1 \
-    | tee "$OUT.log" \
-    | sed -n 's/^UI295_PATH_HEADER,//p;s/^UI295_PATH,//p' >"$OUT"
+
+: >"$OUT.log"
+for case in "${CASES[@]}"; do
+    echo "UI295_LOAD,$case,before,$(uptime)" >>"$OUT.log"
+    (cd "$ROOT/crates/pica-ui" && PICA_UI_ACCEPTANCE_PATH="$WORK/samples" \
+        PICA_UI_ACCEPTANCE_CASES="$case" "$BIN") >>"$OUT.log" 2>&1
+    echo "UI295_LOAD,$case,after,$(uptime)" >>"$OUT.log"
+done
+python3 -I "$ROOT/scripts/ui_acceptance_groups.py" merge "$OUT.log" "$NCPU" >"$OUT"
 echo "wrote $OUT" >&2
 python3 -I "$ROOT/scripts/ui_acceptance_summary.py" "$OUT"

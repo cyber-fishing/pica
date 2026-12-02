@@ -7,53 +7,11 @@ use pica_ui::{EditorView, WorkspaceModel};
 const PATH_ROUNDS: usize = 3;
 const PATH_KEYSTROKES: usize = 12;
 const PATH_SCROLL_STEPS: usize = 48;
-const PATH_CASES: [&str; 3] = ["small", "tree", "long"];
+/// Sample name and whether its target note is taller than the viewport. Only
+/// notes that overflow are scrolled; the others record no scroll frames.
+const PATH_CASES: [(&str, bool); 3] = [("small", false), ("tree", false), ("long", true)];
 const PATH_TARGET: &str = "00-target.md";
 const PROPOSAL_TEXT: &str = "Agent proposal 🙂\n\n";
-
-/// Timings and frame samples of one pass over the path.
-#[derive(Default)]
-struct PathRound {
-    first_ms: f64,
-    interactive_ms: f64,
-    review_ms: f64,
-    return_ms: f64,
-    restored: bool,
-    /// Every timed draw of the round: scroll, input, review and return frames.
-    frames: Vec<f64>,
-    /// Draws that followed a keystroke.
-    edit_frames: Vec<f64>,
-    /// `FrameStats::elapsed` of the editor after each scroll and input frame.
-    prepares: Vec<f64>,
-}
-
-impl PathRound {
-    fn csv(&self, case: &str, round: usize, chars: usize, files: usize) -> String {
-        let sorted = sorted_ms(&self.frames);
-        let over = |budget: f64| sorted.iter().filter(|&&m| m > budget).count();
-        format!(
-            "UI295_PATH,{case},{round},{chars},{files},{:.2},{:.2},{:.2},{:.2},{},{},{:.3},{:.3},{:.3},{:.3},{},{}",
-            self.first_ms,
-            self.interactive_ms,
-            self.review_ms,
-            self.return_ms,
-            self.restored,
-            sorted.len(),
-            percentile_ms(&sorted, 0.5),
-            percentile_ms(&sorted, 0.95),
-            percentile_ms(&sorted_ms(&self.edit_frames), 0.95),
-            percentile_ms(&sorted_ms(&self.prepares), 0.95),
-            over(1000. / 60.),
-            over(1000. / 120.)
-        )
-    }
-}
-
-fn sorted_ms(values: &[f64]) -> Vec<f64> {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    sorted
-}
 
 fn timed_draw(window: &mut gpui::Window, cx: &mut gpui::App) -> f64 {
     let start = Instant::now();
@@ -63,6 +21,47 @@ fn timed_draw(window: &mut gpui::Window, cx: &mut gpui::App) -> f64 {
 
 fn prepare_ms(editor: &Entity<EditorView>, cx: &gpui::App) -> f64 {
     editor.read(cx).stats().elapsed.as_secs_f64() * 1000.
+}
+
+/// Times `input` from before the event until the frame has settled: the first
+/// draw, every task it queued (`run_until_parked`) and a final draw.
+fn settled_frame(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    editor: &Entity<EditorView>,
+    input: impl FnOnce(&mut gpui::Window, &mut gpui::App),
+) -> InputFrame {
+    let start = Instant::now();
+    let (paint, prepare) = cx
+        .update_window(window, |_, w, cx| {
+            input(w, cx);
+            (timed_draw(w, cx), prepare_ms(editor, cx))
+        })
+        .expect("input frame");
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx))
+        .expect("settled frame");
+    InputFrame {
+        settled: millis(start),
+        paint,
+        prepare,
+    }
+}
+
+/// Runs `action` and draws once; returns when it started and how long the
+/// action plus that first (transition) frame took.
+fn transition_frame(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    action: impl FnOnce(&mut gpui::Window, &mut gpui::App),
+) -> (Instant, f64) {
+    let start = Instant::now();
+    cx.update_window(window, |_, w, cx| {
+        action(w, cx);
+        w.draw(cx).clear(cx);
+    })
+    .expect("transition frame");
+    (start, millis(start))
 }
 
 fn rpc_result(
@@ -127,7 +126,9 @@ fn open_path_window(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Entity<Wor
     .expect("path window")
 }
 
-/// Opens the workspace, clicks the first file row and waits for an editable body.
+/// Opens the workspace outside the timer, then times clicking the first file
+/// row: `first_ms` ends at the first frame drawn with that row selected, and
+/// `interactive_ms` once the target is open in an editable editor.
 fn open_target(
     cx: &mut HeadlessAppContext,
     window: AnyWindowHandle,
@@ -135,66 +136,72 @@ fn open_target(
     root: &Path,
     round: &mut PathRound,
 ) -> Entity<EditorView> {
-    let expected_bytes = std::fs::metadata(root.join(PATH_TARGET))
-        .expect("target")
-        .len();
+    let (opened, _) = transition_frame(cx, window, |window, cx| {
+        view.update(cx, |view, cx| view.open_folder(root, window, cx))
+            .expect("open folder");
+    });
+    cx.run_until_parked();
+    render_frames(cx, window);
+    round.open_ms = millis(opened);
+
     let started = Instant::now();
-    cx.update_window(window, |_, window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_folder(root, window, cx).expect("open folder");
-            let panel = view.files().expect("files panel").clone();
+    // The frame is drawn after the selection changed, so a visible target
+    // row plus the panel's selection means the frame shows the selected row.
+    let (row, selected) = cx
+        .update_window(window, |_, window, cx| {
+            let panel = view.read(cx).files().expect("files panel").clone();
             panel.update(cx, |p, cx| p.click_row(0, cx));
-        });
-        window.draw(cx).clear(cx);
-    })
-    .expect("open note");
+            window.draw(cx).clear(cx);
+            let selected = panel.read(cx).selected_path().map(ToString::to_string);
+            (window.find(("file-row", 0usize)), selected)
+        })
+        .expect("click target row");
     round.first_ms = millis(started);
+    assert!(
+        row.visible() && row.label() == Some(PATH_TARGET),
+        "the first frame must show the target row: {row:?}"
+    );
+    assert_eq!(selected.as_deref(), Some(PATH_TARGET), "the clicked row must be selected");
     cx.run_until_parked();
     render_frames(cx, window);
     let editor = cx.update(|cx| view.read(cx).active_editor().expect("note opened").clone());
     round.interactive_ms = millis(started);
-    let opened_bytes = cx.update(|cx| {
+    let opened_path = cx.update(|cx| {
         let doc = editor.read(cx).document_id();
         let model = view.read(cx).model().expect("workspace model").read(cx);
-        model.document(doc).expect("document").text().len() as u64
+        model.session().document_path(doc).map(ToString::to_string)
     });
-    assert_eq!(
-        opened_bytes, expected_bytes,
-        "row 0 must open {PATH_TARGET}"
-    );
+    assert_eq!(opened_path.as_deref(), Some(PATH_TARGET), "row 0 must open the target");
     editor
 }
 
+/// Scrolls down then back up; asserts the viewport really moved.
 fn scroll_frames(
     cx: &mut HeadlessAppContext,
     window: AnyWindowHandle,
     editor: &Entity<EditorView>,
     round: &mut PathRound,
 ) {
+    let top = cx.update(|cx| editor.read(cx).scroll_anchor(cx));
     for step in 0..PATH_SCROLL_STEPS {
-        let dy = if step < PATH_SCROLL_STEPS / 2 {
-            -85.
-        } else {
-            85.
-        };
-        let (ms, prepare) = cx
-            .update_window(window, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(890.), px(420.)),
-                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
-                        touch_phase: TouchPhase::Moved,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                (timed_draw(window, cx), prepare_ms(editor, cx))
-            })
-            .expect("scroll frame");
-        round.frames.push(ms);
-        round.prepares.push(prepare);
+        let dy = if step < PATH_SCROLL_STEPS / 2 { -85. } else { 85. };
+        let frame = settled_frame(cx, window, editor, |window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(890.), px(420.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        round.scroll.push(frame);
+        if step + 1 == PATH_SCROLL_STEPS / 2 {
+            let lower = cx.update(|cx| editor.read(cx).scroll_anchor(cx));
+            assert_ne!(lower, top, "scrolling must move the viewport");
+        }
     }
-    cx.run_until_parked();
 }
 
 fn type_frames(
@@ -205,16 +212,10 @@ fn type_frames(
 ) {
     for i in 0..PATH_KEYSTROKES {
         let text = if i % 2 == 0 { "河" } else { "a" };
-        let (ms, prepare) = cx
-            .update_window(window, |_, w, cx| {
-                assert!(editor.update(cx, |e, cx| e.insert_text(text, cx)));
-                (timed_draw(w, cx), prepare_ms(editor, cx))
-            })
-            .expect("keystroke frame");
-        cx.run_until_parked();
-        round.frames.push(ms);
-        round.edit_frames.push(ms);
-        round.prepares.push(prepare);
+        let frame = settled_frame(cx, window, editor, |_, cx| {
+            assert!(editor.update(cx, |e, cx| e.insert_text(text, cx)));
+        });
+        round.input.push(frame);
     }
 }
 
@@ -231,38 +232,29 @@ fn review_and_return(
         let model = view.read(cx).model().cloned().expect("workspace model");
         model.update(cx, queue_agent_proposal);
     });
-    let review_start = Instant::now();
-    cx.update_window(window, |_, window, cx| {
+    let (review_start, frame) = transition_frame(cx, window, |window, cx| {
         view.update(cx, |view, cx| view.open_review(window, cx));
-    })
-    .expect("open review");
+    });
+    round.review_frame_ms = frame;
     cx.run_until_parked();
     render_frames(cx, window);
     round.review_ms = millis(review_start);
-    let draw = cx.update_window(window, |_, w, cx| {
-        assert!(
-            w.find("agent-diff").visible(),
-            "review diff must be visible"
-        );
-        timed_draw(w, cx)
-    });
-    round.frames.push(draw.expect("review frame"));
+    cx.update_window(window, |_, w, _| {
+        assert!(w.find("agent-diff").visible(), "review diff must be visible");
+    })
+    .expect("review frame");
 
-    let return_start = Instant::now();
-    cx.update_window(window, |_, window, cx| {
+    let (return_start, frame) = transition_frame(cx, window, |_, cx| {
         let review = view.read(cx).review().cloned().expect("review panel");
         let id = review.read(cx).manifests()[0].id;
         review
             .update(cx, |panel, cx| panel.accept(id, cx))
             .expect("accept proposal");
-        window.draw(cx).clear(cx);
-    })
-    .expect("accept and return");
+    });
+    round.return_frame_ms = frame;
     cx.run_until_parked();
     render_frames(cx, window);
     round.return_ms = millis(return_start);
-    let draw = cx.update_window(window, |_, w, cx| timed_draw(w, cx));
-    round.frames.push(draw.expect("return frame"));
     round.restored = cx.update(|cx| {
         view.read(cx).active_editor().is_some_and(|e| {
             e.read(cx).selections(cx).primary().head == head_before + PROPOSAL_TEXT.len()
@@ -271,11 +263,15 @@ fn review_and_return(
 }
 
 /// One full pass over the path in a fresh default-size window.
-fn run_path_round(cx: &mut HeadlessAppContext, root: &Path) -> PathRound {
+fn run_path_round(cx: &mut HeadlessAppContext, root: &Path, scrolls: bool) -> PathRound {
     let mut round = PathRound::default();
     let (window, view) = open_path_window(cx);
     let editor = open_target(cx, window, &view, root, &mut round);
-    scroll_frames(cx, window, &editor, &mut round);
+    let overflows = cx.update(|cx| editor.read(cx).scrollbar().is_some());
+    assert_eq!(overflows, scrolls, "{PATH_TARGET} overflow under {root:?}");
+    if scrolls {
+        scroll_frames(cx, window, &editor, &mut round);
+    }
     type_frames(cx, window, &editor, &mut round);
     review_and_return(cx, window, &view, &editor, &mut round);
     cx.update_window(window, |_, w, _| w.remove_window())
@@ -284,16 +280,28 @@ fn run_path_round(cx: &mut HeadlessAppContext, root: &Path) -> PathRound {
     round
 }
 
+/// The cases named in `PICA_UI_ACCEPTANCE_CASES` (comma-separated), or all.
+fn selected_cases() -> Vec<(&'static str, bool)> {
+    let Ok(names) = std::env::var("PICA_UI_ACCEPTANCE_CASES") else {
+        return PATH_CASES.to_vec();
+    };
+    let wanted: Vec<&str> = names.split(',').map(str::trim).collect();
+    let picked: Vec<_> = PATH_CASES
+        .into_iter()
+        .filter(|(case, _)| wanted.contains(case))
+        .collect();
+    assert_eq!(picked.len(), wanted.len(), "unknown acceptance case in {names:?}");
+    picked
+}
+
 fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
     cx.update(|cx| {
         SettingsManager::zoom_editor(pica_settings::ZoomStep::Reset, cx);
         set_locale("zh-CN", cx);
         Theme::light().install(cx);
     });
-    println!(
-        "UI295_PATH_HEADER,case,round,chars,files,first_ms,interactive_ms,review_ms,return_ms,caret_restored,frames,p50_ms,p95_ms,edit_p95_ms,prepare_p95_ms,over_16_7,over_8_3"
-    );
-    for case in PATH_CASES {
+    println!("{PATH_HEADER}");
+    for (case, scrolls) in selected_cases() {
         let source = samples.join(case);
         let files = std::fs::read_dir(&source)
             .expect("sample directory")
@@ -305,7 +313,7 @@ fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
         // Round 0 warms caches and the renderer; its numbers are discarded.
         for round in 0..=PATH_ROUNDS {
             let copy = copy_case(&source);
-            let row = run_path_round(cx, copy.path()).csv(case, round, chars, files);
+            let row = run_path_round(cx, copy.path(), scrolls).csv(case, round, chars, files);
             if round > 0 {
                 println!("{row}");
             }
