@@ -560,3 +560,36 @@ fn an_empty_list_marker_does_not_count_toward_heading_margin(cx: &mut TestAppCon
         assert!((heading_gap - build.theme.heading_space_before).abs() < 0.02);
     });
 }
+
+#[gpui::test]
+fn live_empty_tasks_draw_a_checkbox_at_full_line_height(cx: &mut TestAppContext) {
+    use pica_editor::{Container, ListMarker};
+
+    use crate::canvas::decor::Decoration;
+
+    let fixture = Fixture::new("- [ ]\n- [x] \n- Next\n");
+    with_context(cx, &fixture, |build, fixture| {
+        let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, 0).unwrap();
+        let layout = eager(build, fixture);
+        let expected_height = build.theme.base_font_size * build.theme.line_height_ratio;
+        for (index, checked) in [false, true].into_iter().enumerate() {
+            let presentation = &block.leaves[index];
+            let rendered = &layout.leaves[index];
+            assert!(matches!(
+                presentation.containers.as_slice(),
+                [Container::ListItem {
+                    marker: ListMarker::Task { checked: actual, .. },
+                    first: true,
+                }] if *actual == checked
+            ));
+            assert!(rendered.decorations.iter().any(|decoration| {
+                if checked {
+                    matches!(decoration, Decoration::Label { .. })
+                } else {
+                    matches!(decoration, Decoration::Outline { .. })
+                }
+            }));
+            assert!((rendered.rows[0].height - expected_height).abs() < 0.02);
+        }
+    });
+}

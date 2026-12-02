@@ -201,6 +201,7 @@ Buffer-First 架构下，通过 **“视觉块盒模型 + 光标响应投影 + �
 ### 7.1 块级容器呈现与结构化命令
 
 - Live 布局区分实际的空白行和只有容器标记的行（#320）。后者保留正常编辑行高，普通空白行仍使用主题的紧凑行高。绘制、光标、选区与点击命中使用同一份实际行高，离屏估算采用相同规则。标题前只有真正的空白行参与留白补足。
+- 开启任务列表语法时，列表项行首的 `[ ]`、`[x]` 与 `[X]` 可以以行尾或文件尾结束（#321）。空任务仍生成复选框语法节点，可点击切换，在末尾按 Enter 按空项规则退出或反缩进。
 - 标题（`# `）、引用（`> `）、Callout（`> [!NOTE]`）、无序/有序/任务列表（`- `、`1. `、`- [x] `）、脚注定义（`[^id]: `）的行首标记由 `DisplayMap` 折叠，视觉块携带对应布局盒模型（字号、左缩进、引用竖条、Callout 卡片框、列表符号/复选框）；文档首行 Frontmatter（`---`/`+++`）以紧凑元数据卡片呈现。CalloutHeader 将 `[!TYPE]`、可选 `+`/`-` 与自定义标题保留为独立源范围：Live 默认折叠类型标记并呈现语义标题/图标，标题获焦时揭示原标记；卡片 tint 与左边条按 CST 容器源范围跨 leaf 连续绘制，内部空行不产生条纹，自定义标题及行内公式仍走统一 inline CST 管线，Source 模式不做折叠。
 - **Frontmatter Metadata Island**：只有合法、闭合且解析为映射的 YAML/TOML Frontmatter 才在 Live 中显示结构化卡片；Canvas 为整个原子块预留与 Island 共用的高度，命中、光标和选区仍映射到原始 `BufferOffset` 范围，不维护第二份元数据文本。卡片直接切换标准 `draft` 字段；无 Frontmatter 时同一命令可创建最小 YAML 块。`frontmatter_set_draft` 通过一次共享 `Transaction` 保留正文、注释、其他字段格式与 CRLF/LF，所有 Pane 同步且只需一次 Undo；无法安全保留式编辑的布局和歧义重复键拒绝修改。Source 模式始终显示原始文件头，malformed/unclosed Frontmatter 回退为源码并保留诊断；合法但 `draft` 含义不明确时仍显示元数据，只禁用开关。卡片中的网站提示只描述 Frontmatter 的作用，最终可见性仍由 `.pica-site.toml` 的文件/文件夹规则共同决定。
 - `pica-markdown::frontmatter` 从 CST 读取闭合的 Frontmatter，并解析为统一的元数据映射。编辑器、工作区索引和导出共享读取规则。编辑器负责源码改写和事务，导出负责生成 Pandoc `Meta`。

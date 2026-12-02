@@ -314,9 +314,12 @@ const CASES: &[(&str, &str, Option<&str>)] = &[
     ),
     (
         "- [ ]\n- [y] u\n",
-        "(Document (List[TIGHT_LIST] (ListItem ListMarker (Paragraph InlineContent)) (ListItem \
-         ListMarker (Paragraph InlineContent))))",
-        None,
+        "(Document (List[TIGHT_LIST] (ListItem ListMarker TaskCheckbox (Paragraph InlineContent)) \
+         (ListItem ListMarker (Paragraph InlineContent))))",
+        Some(
+            "(Document (List[TIGHT_LIST] (ListItem ListMarker (Paragraph InlineContent)) \
+             (ListItem ListMarker (Paragraph InlineContent))))",
+        ),
     ),
     (
         "- a\n  [x] b\n",
@@ -439,6 +442,37 @@ fn each_extension_switch_is_independent() {
             off.green(),
             SyntaxTree::parse(input, DialectFlags::commonmark()).green(),
             "{switch} off must parse as CommonMark"
+        );
+    }
+}
+
+#[test]
+fn task_markers_can_end_the_first_line_of_an_item() {
+    for source in [
+        "- [ ]",
+        "- [x] \n",
+        "1. [X]\r\n",
+        "> - [ ]\n> - Next\n",
+        "- [ ]\n  Next\n",
+    ] {
+        let tree = SyntaxTree::parse(source, DialectFlags::pica());
+        assert!(
+            contains_kind(tree.green(), &[SyntaxKind::TaskCheckbox]),
+            "{source:?}"
+        );
+        assert_lossless(&tree, source);
+        let commonmark = SyntaxTree::parse(source, DialectFlags::commonmark());
+        assert!(
+            !contains_kind(commonmark.green(), &[SyntaxKind::TaskCheckbox]),
+            "{source:?}"
+        );
+    }
+
+    for source in ["- [x]word", "- [y]", "[x]", "- A [x]"] {
+        let tree = SyntaxTree::parse(source, DialectFlags::pica());
+        assert!(
+            !contains_kind(tree.green(), &[SyntaxKind::TaskCheckbox]),
+            "{source:?}"
         );
     }
 }
