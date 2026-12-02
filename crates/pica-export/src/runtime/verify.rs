@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -21,7 +22,7 @@ use super::manifest::{
     TYPST_VERSION, executable_path, is_contained, target_matches,
 };
 use super::sandbox::PrivateWorld;
-use super::{ReadyRuntime, RuntimeStatus, ToolInfo};
+use super::{ReadyRuntime, ReadyRuntimeData, RuntimeStatus, ToolInfo};
 use crate::process::{Job, run};
 
 /// The most bytes of `runtime.toml` that are read.
@@ -62,7 +63,7 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
     let typst = root.join(&manifest.typst.path);
     check_version(&pandoc, "pandoc", PANDOC_VERSION)?;
     check_version(&typst, "typst", TYPST_VERSION)?;
-    Ok(ReadyRuntime {
+    Ok(ReadyRuntime(Arc::new(ReadyRuntimeData {
         root: root.to_path_buf(),
         fingerprint,
         pandoc: ToolInfo {
@@ -73,7 +74,7 @@ fn verify_inner(root: &Path) -> Result<ReadyRuntime, RuntimeStatus> {
             path: typst,
             version: manifest.typst.version,
         },
-    })
+    })))
 }
 
 fn read_manifest(root: &Path) -> Result<(Manifest, [u8; 32]), RuntimeStatus> {

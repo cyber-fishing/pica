@@ -71,7 +71,7 @@ impl ExportEnvironment for BundledEnvironment {
     }
 
     fn html_cache_fingerprint(&self, runtime: &ReadyRuntime) -> Option<[u8; 32]> {
-        Some(runtime.fingerprint)
+        Some(runtime.fingerprint())
     }
 
     fn run(&self, runtime: &ReadyRuntime, request: &ExportRequest<'_>) -> Result<(), ExportError> {
