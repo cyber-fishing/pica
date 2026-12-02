@@ -352,8 +352,8 @@ impl<F: FoldSource> Flattener<'_, F> {
         self.containers.pop();
     }
 
-    /// Records a `Blank` leaf for one line holding only container markers; the
-    /// line ending is its last one, like any other leaf's.
+    /// Records an empty line, including any container markers ahead of its
+    /// line ending.
     fn blank_line(&mut self, ending: Range<BufferOffset>) {
         let span = Span {
             range: ending.clone(),
@@ -367,7 +367,7 @@ impl<F: FoldSource> Flattener<'_, F> {
 
     /// Gives every line between the previous leaf and `until` that holds no
     /// leaf of its own (the opening line of a container whose first child
-    /// starts later) a `Blank` leaf in the containers open at that line, so
+    /// starts later) a leaf in the containers open at that line, so
     /// each line that starts a container maps to a distinct leaf.
     fn flush_lines(&mut self, until: BufferOffset) {
         let first = self
@@ -448,6 +448,17 @@ impl<F: FoldSource> Flattener<'_, F> {
             }
         }
         let lead = self.cursor..content_range.start;
+        let kind = if matches!(kind, LeafKind::Blank)
+            && !containers.is_empty()
+            && self
+                .text
+                .chunks_in_range(lead.start..content_range.end)
+                .any(|chunk| !chunk.trim().is_empty())
+        {
+            LeafKind::ContainerLine
+        } else {
+            kind
+        };
         self.cursor = content_range.end;
         self.pending.push(Pending {
             content_range,

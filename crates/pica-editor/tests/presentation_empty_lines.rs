@@ -38,18 +38,21 @@ fn expect(text: &str, live: &[&str], raw: &[&str]) {
 fn empty_item_before_a_nested_empty_item_keeps_its_own_leaf() {
     expect(
         "- \n  - \n",
-        &["0..3 L:b^ | Blank", "3..8 L:b L:b^ | Blank"],
+        &["0..3 L:b^ | ContainerLine", "3..8 L:b L:b^ | ContainerLine"],
         &[
-            "0..3 L:b^ | Blank | SYNTAX:\"- \"",
-            "3..8 L:b L:b^ | Blank | SYNTAX:\"  - \"",
+            "0..3 L:b^ | ContainerLine | SYNTAX:\"- \"",
+            "3..8 L:b L:b^ | ContainerLine | SYNTAX:\"  - \"",
         ],
     );
     expect(
         "- \r\n  - \r\n",
-        &["0..4 L:b^ | Blank", "4..10 L:b L:b^ | Blank"],
         &[
-            "0..4 L:b^ | Blank | SYNTAX:\"- \"",
-            "4..10 L:b L:b^ | Blank | SYNTAX:\"  - \"",
+            "0..4 L:b^ | ContainerLine",
+            "4..10 L:b L:b^ | ContainerLine",
+        ],
+        &[
+            "0..4 L:b^ | ContainerLine | SYNTAX:\"- \"",
+            "4..10 L:b L:b^ | ContainerLine | SYNTAX:\"  - \"",
         ],
     );
 }
@@ -58,17 +61,23 @@ fn empty_item_before_a_nested_empty_item_keeps_its_own_leaf() {
 fn empty_item_before_a_nested_item_with_content() {
     expect(
         "- \n  - a\n",
-        &["0..3 L:b^ | Blank", "3..9 L:b L:b^ | Paragraph | _:\"a\""],
         &[
-            "0..3 L:b^ | Blank | SYNTAX:\"- \"",
+            "0..3 L:b^ | ContainerLine",
+            "3..9 L:b L:b^ | Paragraph | _:\"a\"",
+        ],
+        &[
+            "0..3 L:b^ | ContainerLine | SYNTAX:\"- \"",
             "3..9 L:b L:b^ | Paragraph | SYNTAX:\"  - \" _:\"a\"",
         ],
     );
     expect(
         "- \r\n  - a\r\n",
-        &["0..4 L:b^ | Blank", "4..11 L:b L:b^ | Paragraph | _:\"a\""],
         &[
-            "0..4 L:b^ | Blank | SYNTAX:\"- \"",
+            "0..4 L:b^ | ContainerLine",
+            "4..11 L:b L:b^ | Paragraph | _:\"a\"",
+        ],
+        &[
+            "0..4 L:b^ | ContainerLine | SYNTAX:\"- \"",
             "4..11 L:b L:b^ | Paragraph | SYNTAX:\"  - \" _:\"a\"",
         ],
     );
@@ -78,9 +87,12 @@ fn empty_item_before_a_nested_item_with_content() {
 fn item_whose_content_starts_on_the_next_line() {
     expect(
         "- \n  a\n",
-        &["0..3 L:b^ | Blank", "3..7 L:b | Paragraph | _:\"a\""],
         &[
-            "0..3 L:b^ | Blank | SYNTAX:\"- \"",
+            "0..3 L:b^ | ContainerLine",
+            "3..7 L:b | Paragraph | _:\"a\"",
+        ],
+        &[
+            "0..3 L:b^ | ContainerLine | SYNTAX:\"- \"",
             "3..7 L:b | Paragraph | SYNTAX:\"  \" _:\"a\"",
         ],
     );
@@ -91,26 +103,26 @@ fn empty_quote_line_before_a_nested_empty_quote() {
     expect(
         ">\n> > \nx\n",
         &[
-            "0..2 Q | Blank",
-            "2..7 Q Q | Blank",
+            "0..2 Q | ContainerLine",
+            "2..7 Q Q | ContainerLine",
             "7..9 - | Paragraph | _:\"x\"",
         ],
         &[
-            "0..2 Q | Blank | SYNTAX:\">\"",
-            "2..7 Q Q | Blank | SYNTAX:\"> > \"",
+            "0..2 Q | ContainerLine | SYNTAX:\">\"",
+            "2..7 Q Q | ContainerLine | SYNTAX:\"> > \"",
             "7..9 - | Paragraph | _:\"x\"",
         ],
     );
     expect(
         ">\r\n> > \r\nx\r\n",
         &[
-            "0..3 Q | Blank",
-            "3..9 Q Q | Blank",
+            "0..3 Q | ContainerLine",
+            "3..9 Q Q | ContainerLine",
             "9..12 - | Paragraph | _:\"x\"",
         ],
         &[
-            "0..3 Q | Blank | SYNTAX:\">\"",
-            "3..9 Q Q | Blank | SYNTAX:\"> > \"",
+            "0..3 Q | ContainerLine | SYNTAX:\">\"",
+            "3..9 Q Q | ContainerLine | SYNTAX:\"> > \"",
             "9..12 - | Paragraph | _:\"x\"",
         ],
     );
@@ -121,13 +133,13 @@ fn ordered_item_with_an_empty_nested_quote() {
     expect(
         "1. \n   > \n   x\n",
         &[
-            "0..4 L:o1^ | Blank",
-            "4..10 L:o1 Q | Blank",
+            "0..4 L:o1^ | ContainerLine",
+            "4..10 L:o1 Q | ContainerLine",
             "10..15 L:o1 | Paragraph | _:\"x\"",
         ],
         &[
-            "0..4 L:o1^ | Blank | SYNTAX:\"1. \"",
-            "4..10 L:o1 Q | Blank | SYNTAX:\"   > \"",
+            "0..4 L:o1^ | ContainerLine | SYNTAX:\"1. \"",
+            "4..10 L:o1 Q | ContainerLine | SYNTAX:\"   > \"",
             "10..15 L:o1 | Paragraph | SYNTAX:\"   \" _:\"x\"",
         ],
     );

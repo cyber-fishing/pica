@@ -237,7 +237,6 @@ fn prepare(
         font_size,
         line_height: font_size * theme.line_height_ratio,
         width: NO_WRAP,
-        blank_row: None,
     };
     let (rows, height) = shape_rows(cx, &shaped, &style, &metrics, &placeholders);
     let natural = rows
@@ -261,7 +260,6 @@ fn rewrap(cx: &BuildContext<'_>, cell: &mut Prepared, width: f32, line_height: f
         font_size: cx.theme.base_font_size,
         line_height,
         width: width.max(1.0),
-        blank_row: None,
     };
     let (rows, height) = shape_rows(cx, &cell.shaped, &cell.style, &metrics, &cell.placeholders);
     cell.rows = rows;
