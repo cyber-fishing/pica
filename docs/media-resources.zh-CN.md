@@ -28,7 +28,9 @@
 
 ### 入口一致性
 
-所有入口最终进入同一个 `open_resource_request`：沙箱与 explicit-open 检查、后台内容分类、同 pane 内按路径复用标签、`resource.open_failed` / `media.*` / `resource.image_failed` 稳定反馈。已打开的同一文件只激活原标签，不再创建播放器。
+每个接收外部路径的入口（笔记链接、Finder 拖放、`open_named` 及其背后的 Finder「打开方式」/命令行/IPC）都做 explicit-open 检查（`WorkspaceSession::is_explicit_open_target`）：hidden、被忽略或位于 `.git`、`.pica-*` 下的文件一律拒绝，与笔记链接的规则相同。图片、音视频和其他非 Markdown/PDF 文件由同一个 `open_resource_request` 在后台分类时检查（任何入口都经过它）；Markdown 与 PDF 不经过资源路由、同步打开，由入口自己检查（链接在 `links.rs`，Finder 拖放与 `open_named` 共用 `require_explicit_open`）。文件树与 Quick Open 只提供已列出的文件；会话恢复、重新打开已关闭标签和导航历史只重开先前经上述入口打开过的路径，不再单独检查 Markdown/PDF。资源路由统一提供后台内容分类、同 pane 内按路径复用标签以及 `resource.open_failed` / `media.*` / `resource.image_failed` 稳定反馈。
+
+标签复用只在同一 pane 内：同一文件在同一 pane 再次打开只激活原标签，不再创建播放器；在另一个 pane（分屏）打开会按设计得到第二个标签和第二个播放器，两者各自释放。
 
 | 入口 | 行为 | 与目标的差异 |
 | --- | --- | --- |
@@ -37,9 +39,9 @@
 | 文件树拖到 pane 正文/标签栏 | `DragDrop` 进路由，可选分屏 | 一致 |
 | 笔记内链接 `[x](clip.wav)` | 先拒绝缺失或 hidden 目标并给出带目的地的提示，其余 `MarkdownLink` 进路由 | 缺失文件的提示文字与其他入口不同，但都是 notice，不回退源码 |
 | 系统 Finder 拖入 Markdown 编辑器 | 媒体按资产导入并插入 `![]()`，其他文件插入链接 | 这是插入语义，不是打开，保持不变 |
-| 系统 Finder 拖入资源/PDF/RawSource/空 pane | 此前被静默忽略；现在工作区内的普通文件进路由，其余报 `editor_drop.skipped` | 本轮修复 |
-| macOS Finder「打开方式」、Dock、`open -a` | `open_file_urls` → `open_place` → `open_named` → 路由 | 一致 |
-| `pica-desktop PATH` / 二次启动 IPC | `resolve_target` → `open_named` → 路由 | 一致 |
+| 系统 Finder 拖入资源/PDF/RawSource/空 pane | 此前被静默忽略；现在工作区内通过 explicit-open 检查的文件按拖入顺序逐个打开（前一个资源分类完成后才打开下一个）；hidden/`.git`/`.pica-*` 报 `documents.cannot_open`，文件夹报 `editor_drop.folder`，工作区外的文件报 `editor_drop.skipped` | 本轮修复 |
+| macOS Finder「打开方式」、Dock、`open -a` | `open_file_urls` → `open_place` → `open_named`；Markdown/PDF 先过 `require_explicit_open`，其余进路由 | 一致 |
+| `pica-desktop PATH` / 二次启动 IPC | `resolve_target` → `open_named`，同上 | 一致 |
 | 恢复会话、重新打开已关闭标签、导航历史 | 重新分类后进路由，位置保留但不自动播放 | 一致 |
 
 ### 支持格式与平台回退
@@ -50,7 +52,7 @@
 
 ### 资源释放契约
 
-关闭标签、重复打开同一文件和多个窗口都不会累积解码器：每个 `ResourceView` 独占一个播放器并随实体释放（含图片 `drop_image`）；窗口之间不共享。回归见 `crates/pica-ui/tests/resource_release.rs`，使用 `FakeBackend::live_players()` 与实体弱引用，合成 WAV/PNG 由测试现场生成。
+关闭标签、重复打开同一文件和多个窗口都不会累积解码器：每个 `ResourceView` 独占一个播放器并随实体释放；图片解码完成（`Slot::Ready`）后，关闭标签经 `drop_image` 释放像素；窗口之间不共享，关闭整个窗口同样释放其播放器。回归见 `crates/pica-ui/tests/resource_release.rs`：使用 `FakeBackend::live_players()`、实体弱引用和解码图像的弱引用，测试现场用 `image` crate 生成真实的 1×1 PNG 与合成 WAV。Finder 拖放的顺序、隐藏路径与文件夹提示见 `crates/pica-ui/tests/external_drop.rs`。
 
 ### macOS 手动验收清单
 

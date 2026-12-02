@@ -161,26 +161,25 @@ impl WorkbenchView {
                 );
             }
             EditorEvent::LinkActivated { destination } => {
-                if let Some(pane) = self.open.as_ref().and_then(|open| {
-                    open.panes
-                        .iter()
-                        .position(|pane| pane.editors.values().any(|candidate| candidate == editor))
-                }) {
+                if let Some(pane) = self.pane_of_editor(editor) {
                     open_link_from_pane(self, pane, destination, window, cx);
                 }
             }
             EditorEvent::FilesDropped { paths } => {
-                let pane_id = self.open.as_ref().and_then(|open| {
-                    open.panes
-                        .iter()
-                        .find(|pane| pane.editors.values().any(|candidate| candidate == editor))
-                        .map(|pane| pane.id)
-                });
-                if let Some(pane_id) = pane_id {
-                    self.open_external_paths(paths, pane_id, window, cx);
+                if let Some(pane) = self.pane_of_editor(editor) {
+                    self.open_external_paths(paths, pane, window, cx);
                 }
             }
         }
+    }
+
+    /// The index of the pane that holds `editor`.
+    fn pane_of_editor(&self, editor: &Entity<EditorView>) -> Option<usize> {
+        self.open
+            .as_ref()?
+            .panes
+            .iter()
+            .position(|pane| pane.editors.values().any(|candidate| candidate == editor))
     }
 }
 

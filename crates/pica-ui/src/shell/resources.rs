@@ -93,6 +93,21 @@ impl ResourceOpens {
             .any(|pending| pending.request.source == OpenSource::SessionRestore)
     }
 
+    /// The pending request that opens `path` in pane `pane_id`.
+    pub(super) fn pending_id(&self, pane_id: u64, path: &WorkspacePath) -> Option<u64> {
+        self.pending
+            .iter()
+            .find(|(_, pending)| {
+                pending.request.pane_id == pane_id && pending.request.path == *path
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// Whether the request `id` has not finished, expired or been cancelled.
+    pub(super) fn is_pending(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
+    }
+
     fn rebase(&mut self, from: &WorkspacePath, to: &WorkspacePath) {
         for pending in self.pending.values_mut() {
             if let Some(path) = pending.request.path.rebase(from, to) {
@@ -443,6 +458,9 @@ impl WorkbenchView {
     ) {
         self.finish_resource_open_inner(request, outcome, window, cx);
         self.finish_restore_tracking(cx);
+        // Every classification ends here, even an expired or cancelled one,
+        // so a dropped file waiting for this one never waits forever.
+        self.open_next_dropped(window, cx);
     }
 
     fn finish_resource_open_inner(

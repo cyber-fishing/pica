@@ -800,6 +800,17 @@ impl ResourceView {
         }
     }
 
+    /// Test seam: the decoded image while it is shown, as a weak handle that
+    /// dies once the view has released its pixels.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn preview_image_for_test(&self) -> Option<std::sync::Weak<gpui::RenderImage>> {
+        match &self.body {
+            Body::Image(Some(Slot::Ready(image))) => Some(Arc::downgrade(&image.image)),
+            _ => None,
+        }
+    }
+
     /// Test seam: whether this pane's backend player is alive.
     #[doc(hidden)]
     #[must_use]

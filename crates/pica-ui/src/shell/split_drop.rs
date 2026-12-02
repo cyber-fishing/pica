@@ -77,7 +77,9 @@ pub(super) fn accepting_pane_drops<E: InteractiveElement>(
             }
         }))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-            this.open_external_paths(paths.paths(), pane_id, window, cx);
+            if let Some(pane) = this.open.as_ref().and_then(|open| open.pane_index(pane_id)) {
+                this.open_external_paths(paths.paths(), pane, window, cx);
+            }
         }))
 }
 

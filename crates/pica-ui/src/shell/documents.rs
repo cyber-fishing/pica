@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui::{AppContext, Context, PathPromptOptions, PromptLevel, Window};
 use pica_buffer::{BufferOffset, Selection, SelectionSet};
-use pica_workspace::{DocumentId, WorkspacePath};
+use pica_workspace::{DocumentId, WorkspacePath, WorkspaceSession};
 
 use super::tab_ops::{PaneCloseTarget, SaveChoice};
 use super::{NoticeDraft, NoticeKind, NoticeSeverity, PdfId, ShellError, WorkbenchView};
@@ -272,7 +272,12 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
-        let path = open.model.read(cx).session().resolve(relative)?;
+        let session = open.model.read(cx).session();
+        let path = session.resolve(relative)?;
+        if path.is_pdf() || path.is_markdown() {
+            // Other files are checked by the resource router's classification.
+            require_explicit_open(session, &path)?;
+        }
         if path.is_pdf() {
             self.open_pdf(&path, window, cx)
         } else if path.is_markdown() {
@@ -1352,5 +1357,25 @@ impl WorkbenchView {
             .ok();
         })
         .detach();
+    }
+}
+
+/// Refuses a file that an explicit open may not reach: hidden, ignored, or
+/// inside `.git` or a `.pica-*` directory, the rule a Markdown link follows.
+/// A path that is not an existing file is left to the route that opens it,
+/// which reports it as missing in its own words.
+///
+/// # Errors
+///
+/// [`ShellError::Hidden`] for such a file, or the workspace error when the
+/// path cannot be checked, for example because it leaves the workspace.
+pub(super) fn require_explicit_open(
+    session: &WorkspaceSession,
+    path: &WorkspacePath,
+) -> Result<(), ShellError> {
+    if !session.absolute(path).is_file() || session.is_explicit_open_target(path)? {
+        Ok(())
+    } else {
+        Err(ShellError::Hidden { path: path.clone() })
     }
 }

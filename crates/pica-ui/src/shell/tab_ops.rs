@@ -215,6 +215,21 @@ impl WorkbenchView {
         }
     }
 
+    /// Test seam: the workspace paths of pane `pane`'s tabs, in display order.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn pane_tab_paths_for_test(&self, pane: usize, cx: &App) -> Vec<String> {
+        self.open
+            .as_ref()
+            .and_then(|open| open.panes.get(pane))
+            .map(|pane| pane.all_tabs.tabs().to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|tab| self.tab_path(tab, cx))
+            .map(|path| path.to_string())
+            .collect()
+    }
+
     /// Copies the absolute path of a document or PDF tab to the clipboard.
     pub(crate) fn copy_tab_path(&mut self, tab: PaneTab, cx: &mut Context<Self>) {
         let Some(path) = self.tab_path(tab, cx) else {

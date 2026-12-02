@@ -34,6 +34,7 @@ use pica_workspace::DocumentId;
 pub use actions::*;
 pub use activity::AgentDecorationSnapshot;
 pub use dirty::DirtyFlags;
+pub(crate) use drop::{dropped_name, skipped_drop_message};
 pub use import_job::ImportCancel;
 pub use metadata::ToggleDraft;
 pub use motion::Motion;

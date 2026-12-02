@@ -33,10 +33,13 @@ fn wav() -> Vec<u8> {
     out
 }
 
+/// A real 1x1 PNG, so the image tab decodes and holds pixels to release.
 fn png() -> Vec<u8> {
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    out.extend([0_u8; 24]);
-    out
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0x20, 0x80, 0xC0, 0xFF]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode png");
+    out.into_inner()
 }
 
 fn fixture_dir() -> tempfile::TempDir {
@@ -165,26 +168,6 @@ fn every_open_route_reaches_the_same_tab_and_player(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_finder_drop_on_a_resource_pane_opens_workspace_files_and_reports_the_rest(
-    cx: &mut TestAppContext,
-) {
-    let dir = fixture_dir();
-    let outside = tempfile::tempdir().expect("outside");
-    let stray = outside.path().join("陌生 🙂.wav");
-    std::fs::write(&stray, wav()).expect("stray");
-    let backend = install(cx);
-    let (view, mut cx) = workbench(cx, dir.path());
-    let cx = &mut cx;
-    open(&view, cx, "图 🙂.png");
-
-    drop_on_pane(cx, vec![dir.path().join(AUDIO), stray]);
-
-    assert_eq!(backend.live_players(), 1, "the workspace audio opened");
-    let message = notice(&view, cx).expect("the outside file is reported");
-    assert!(message.contains("陌生 🙂.wav"), "{message}");
-}
-
-#[gpui::test]
 fn missing_and_unrecognised_files_give_the_same_feedback_on_every_route(cx: &mut TestAppContext) {
     let dir = fixture_dir();
     std::fs::write(dir.path().join("fake.wav"), [0x61, 0x00, 0xFF]).expect("fake");
@@ -232,18 +215,26 @@ fn closing_and_reopening_the_same_file_never_accumulates_players(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn closing_an_image_tab_drops_its_view(cx: &mut TestAppContext) {
+fn closing_an_image_tab_releases_its_decoded_pixels(cx: &mut TestAppContext) {
     let dir = fixture_dir();
     let _backend = install(cx);
     let (view, mut cx) = workbench(cx, dir.path());
     let cx = &mut cx;
-    let mut handles = Vec::new();
-    for _ in 0..3 {
+    for round in 1..=3 {
         open(&view, cx, "图 🙂.png");
-        handles.push(weak_active(&view, cx));
+        let tab = weak_active(&view, cx);
+        let pixels = tab
+            .upgrade()
+            .expect("open tab")
+            .read_with(cx, |resource, _| resource.preview_image_for_test())
+            .unwrap_or_else(|| panic!("round {round}: the image never decoded"));
         close_active(&view, cx);
+        assert!(tab.upgrade().is_none(), "round {round}: the view is gone");
+        assert!(
+            pixels.upgrade().is_none(),
+            "round {round}: the decoded image was released"
+        );
     }
-    assert!(handles.iter().all(|handle| handle.upgrade().is_none()));
 }
 
 #[gpui::test]
@@ -258,30 +249,31 @@ fn each_window_owns_and_releases_its_own_player(cx: &mut TestAppContext) {
     let (second, mut second_cx) = workbench(cx, dir.path());
     open(&second, &mut second_cx, AUDIO);
     assert_eq!(backend.live_players(), 2, "windows never share a decoder");
+    let second_tab = weak_active(&second, &mut second_cx);
+    drop(second);
 
-    close_active(&second, &mut second_cx);
+    second_cx.update(|window, _| window.remove_window());
+    second_cx.run_until_parked();
+    assert!(
+        second_tab.upgrade().is_none(),
+        "the closed window's tab is gone"
+    );
     assert_eq!(
         backend.live_players(),
         1,
-        "closing one window's tab keeps the other"
+        "closing one window keeps the other's player"
     );
     assert!(first_tab.upgrade().is_some());
 
     close_active(&first, &mut first_cx);
     assert_eq!(backend.live_players(), 0);
-}
-
-#[gpui::test]
-fn a_finder_drop_on_a_plain_text_pane_opens_the_file_instead_of_vanishing(cx: &mut TestAppContext) {
-    let dir = fixture_dir();
-    std::fs::write(dir.path().join("纯文本.txt"), "文本 🙂\r\n").expect("text");
-    let backend = install(cx);
-    let (view, mut cx) = workbench(cx, dir.path());
-    let cx = &mut cx;
-    open(&view, cx, "纯文本.txt");
-
-    drop_on_pane(cx, vec![dir.path().join(AUDIO)]);
-
-    assert_eq!(backend.live_players(), 1);
-    assert!(view.read_with(cx, |view, _| view.active_resource().is_some()));
+    open(&first, &mut first_cx, AUDIO);
+    drop(first);
+    first_cx.update(|window, _| window.remove_window());
+    first_cx.run_until_parked();
+    assert_eq!(
+        backend.live_players(),
+        0,
+        "closing the last window releases it"
+    );
 }

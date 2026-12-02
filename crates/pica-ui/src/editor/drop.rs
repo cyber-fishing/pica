@@ -2,7 +2,7 @@
 //! every other file inside the workspace becomes a Markdown link. Both kinds
 //! of one drop are inserted by a single transaction.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::Context;
 
@@ -39,18 +39,44 @@ impl EditorView {
             }
         }
         for path in skipped {
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            let message = i18n::text(
-                "editor_drop.skipped",
-                &[("name".to_owned(), name.clone())],
-                &format!("{name} is not a file inside the workspace; skipped."),
-            );
             cx.emit(EditorEvent::OperationFailed {
-                message: message.to_string(),
+                message: skipped_drop_message(&path),
             });
         }
         self.import_files(media, links, cx);
+    }
+}
+
+/// The file name of a dropped path, as notices show it.
+pub(crate) fn dropped_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// The notice for a dropped file that does not lie inside the workspace.
+pub(crate) fn skipped_drop_message(path: &Path) -> String {
+    let name = dropped_name(path);
+    i18n::text(
+        "editor_drop.skipped",
+        &[("name".to_owned(), name.clone())],
+        &format!("{name} is not a file inside the workspace; skipped."),
+    )
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{dropped_name, skipped_drop_message};
+
+    #[test]
+    fn the_skipped_notice_names_the_file_whatever_its_script() {
+        for name in ["陌生 🙂.wav", "a b.md", "笔记.pdf"] {
+            let path = Path::new("/elsewhere").join(name);
+            assert_eq!(dropped_name(&path), name);
+            assert!(skipped_drop_message(&path).contains(name));
+        }
+        assert_eq!(dropped_name(Path::new("/")), "");
     }
 }

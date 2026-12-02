@@ -1872,6 +1872,9 @@ editor_drop:
   skipped:
     en: "%{name} is not a file inside the workspace; skipped."
     zh-CN: "%{name} 不是工作区内的文件，已跳过。"
+  folder:
+    en: "%{name} is a folder; drop the files inside it instead."
+    zh-CN: "%{name} 是文件夹，请拖入其中的文件。"
 
 quick_open:
   title:
