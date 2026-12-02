@@ -261,9 +261,8 @@ fn typography_combinations_relayout_blocks_tables_math_images_and_source(cx: &mu
 
         let list = block_height(&fx, cx, list_at);
         // The blank line separating the list from the table belongs to the list
-        // block and uses Live mode's half-height blank-leaf contract.
-        let expected_list =
-            2.0 * line + theme.leaf_spacing + line * theme.blank_line_ratio + theme.block_spacing;
+        // block and occupies a normal editing line.
+        let expected_list = 3.0 * line + theme.leaf_spacing + theme.block_spacing;
         assert!(
             (list - expected_list).abs() < 0.5,
             "{list} vs {expected_list}"

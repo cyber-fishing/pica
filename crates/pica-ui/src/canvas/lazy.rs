@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{BlockPresentation, Leaf, ViewportProjection, present_block_selected};
+use pica_editor::{BlockPresentation, Leaf, LeafKind, ViewportProjection, present_block_selected};
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ use crate::canvas::lazy_plan::{self, GROUP_LEAVES, Measured};
 pub use crate::canvas::lazy_heights::{Focus, LazyHeights, Viewing};
 use crate::canvas::style::leaf_style;
 use crate::canvas::textmap::{BlockOffset, LeafText};
-use crate::canvas::vertical::{BlockGap, compact_blank_height, leaf_gap};
+use crate::canvas::vertical::{BlockGap, leaf_gap};
 
 /// Blocks at least this long (in bytes) are laid out by window.
 pub const LAZY_MIN_BYTES: usize = 64 * 1024;
@@ -351,9 +351,21 @@ impl Estimate {
                 .text_metrics(theme);
             let per_line = ((source.build.width / (size * 0.55)) as usize).max(8);
             let bytes = BufferOffset::range_len(&leaf.range);
-            let height = compact_blank_height(theme, source.build.mode, &leaf.kind, line)
-                .unwrap_or_else(|| line * bytes.div_ceil(per_line).max(1) as f32);
-            leaf_heights.push(height);
+            let rows = if matches!(leaf.kind, LeafKind::Blank) {
+                // A blank leaf may contain consecutive source lines. The final
+                // line break also owns an EOF caret if it ends the document.
+                let starts = source.text.offset_to_point(leaf.range.start).row;
+                let end = if source.at_document_end && leaf.range.end == source.text.end() {
+                    leaf.range.end
+                } else {
+                    leaf.range.end.saturating_sub(1).max(leaf.range.start)
+                };
+                let ends = source.text.offset_to_point(end).row;
+                (ends.saturating_sub(starts) + 1) as usize
+            } else {
+                bytes.div_ceil(per_line).max(1)
+            };
+            leaf_heights.push(line * rows as f32);
             leaf_gaps.push(leaf_gap(
                 theme,
                 source.build.mode,

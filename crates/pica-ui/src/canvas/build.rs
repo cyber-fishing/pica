@@ -20,7 +20,7 @@ use crate::canvas::layout::{
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, leaf_style};
 use crate::canvas::textmap::BlockOffset;
-use crate::canvas::vertical::{BlockGap, compact_blank_height, leaf_gap};
+use crate::canvas::vertical::{BlockGap, leaf_gap};
 use crate::highlight::{BufferScopeSpan, CodeSource, HighlightSlot, HighlightStore};
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
@@ -293,8 +293,6 @@ fn layout_leaf(
     let live = cx.mode == Mode::Live;
     let style = leaf_style(&leaf.kind, cx.mode);
     let (font_size, line_height) = style.size.text_metrics(theme);
-    let line_height =
-        compact_blank_height(theme, cx.mode, &leaf.kind, line_height).unwrap_or(line_height);
     let indent = if live {
         leaf.containers.len() as f32 * theme.container_indent
     } else {
