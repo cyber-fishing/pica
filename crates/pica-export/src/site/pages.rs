@@ -15,7 +15,8 @@ use super::paths::{HOME_OUTPUT, PageMap, parent_dir, root_prefix};
 use super::summary::{SITE_SUMMARY, SUMMARY_PAPERS, SiteSummary};
 use super::tree::{Folder, PageInfo, SiteTree};
 use super::{
-    SiteIssue, SiteIssueKind, SiteJob, SitePage, SiteProgress, cards, generated, notes, preview,
+    SiteBuildProgress, SiteIssue, SiteIssueKind, SiteJob, SitePage, SiteProgress, cards, generated,
+    notes, preview,
 };
 use crate::ast::{PandocDocument, node};
 use crate::budget::Budget;
@@ -70,28 +71,38 @@ impl Build<'_> {
     /// cards know every title and preview before the first page is written.
     pub(super) fn write_site(
         &self,
-        progress: &mut dyn FnMut(SiteProgress),
+        progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<Vec<SiteIssue>, ExportError> {
         let mut prepared = Vec::new();
         let mut infos = Vec::new();
-        let (issues, _) = self.prepare_pages(|page, info| {
-            prepared.push(page);
-            infos.push(info);
-        })?;
+        let (issues, _) = self.prepare_pages(
+            |page, info| {
+                prepared.push(page);
+                infos.push(info);
+            },
+            |pages| progress(SiteBuildProgress::Preparing(pages)),
+        )?;
         let tree = SiteTree::new(infos);
         let total = prepared.len();
         for (index, page) in prepared.into_iter().enumerate() {
             self.budget.check()?;
-            progress(SiteProgress { done: index, total });
+            progress(SiteBuildProgress::Writing(SiteProgress {
+                done: index,
+                total,
+            }));
             self.write_page(index, page, &tree)?;
         }
-        progress(SiteProgress { done: total, total });
+        progress(SiteBuildProgress::Writing(SiteProgress {
+            done: total,
+            total,
+        }));
+        progress(SiteBuildProgress::Finishing);
         self.write_generated(&tree)?;
         Ok(issues)
     }
 
     pub(super) fn preview(&self) -> Result<(Vec<SiteIssue>, Vec<String>), ExportError> {
-        let (issues, mut assets) = self.prepare_pages(|_, _| {})?;
+        let (issues, mut assets) = self.prepare_pages(|_, _| {}, |_| {})?;
         assets.insert(PortableStore::asset_name(
             "pica-site.css",
             SITE_CSS.as_bytes(),
@@ -111,6 +122,7 @@ impl Build<'_> {
     fn prepare_pages(
         &self,
         mut visit: impl FnMut(Prepared, PageInfo),
+        mut progress: impl FnMut(SiteProgress),
     ) -> Result<(Vec<SiteIssue>, HashSet<String>), ExportError> {
         let by_path = self.job.by_path();
         let pages: Vec<&SitePage> = self
@@ -119,7 +131,13 @@ impl Build<'_> {
             .iter()
             .filter_map(|entry| by_path.get(entry.source.as_str()).copied())
             .collect();
-        let facts: Vec<Facts> = pages.iter().map(|page| facts_of(page)).collect();
+        let total = pages.len();
+        progress(SiteProgress { done: 0, total });
+        let mut facts = Vec::with_capacity(total);
+        for page in &pages {
+            self.budget.check()?;
+            facts.push(facts_of(page));
+        }
         let anchors: Vec<HashSet<String>> = facts.iter().map(|fact| fact.anchors.clone()).collect();
         let mut issues = Vec::new();
         let mut assets = HashSet::new();
@@ -129,6 +147,10 @@ impl Build<'_> {
                 self.prepare_page(index, page, &anchors, &facts[index], &mut assets)?;
             visit(page, info);
             issues.extend(found);
+            progress(SiteProgress {
+                done: index + 1,
+                total,
+            });
         }
         Ok((issues, assets))
     }

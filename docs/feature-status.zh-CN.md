@@ -119,6 +119,8 @@
 
 GitHub 文档站发布与长媒体导入在状态栏任务中心显示。任务中心先展示活动任务，再列出最近结果。导入使用执行层提供的字节进度和批次顺序，取消复制保留已入库文件。发布预览等待确认期间保留任务身份。失败原因在列表中可见，详细错误和警告可以展开并复制。历史限当前工作区、最近 24 条。任务中心核对基于 `main` 的 `c07b300`。 [PR #311](https://github.com/shihuaidexianyu/pica/pull/311)
 
+发布进度包含真实构建页数、当前步骤与耗时。GitHub 文档站的任务历史保留中断现场，推送成功后可单独重新检查 Pages。通用 Git 发布向导显示进行中的步骤，执行期间使用「取消任务」主动中止。见 `static-site-export.zh-CN.md`。 [Issue #312](https://github.com/shihuaidexianyu/pica/issues/312)
+
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |

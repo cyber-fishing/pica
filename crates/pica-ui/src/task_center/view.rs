@@ -148,7 +148,7 @@ impl TaskList {
                 (task.kind == TaskKind::Publish && task.scope == Scope::Workspace)
                     .then(|| secondary(shell).child(i18n::tr("tasks.workspace_site"))),
             )
-            .children(running(task, shell))
+            .children(work_progress(task, shell))
             .children(task_details(task, expanded, failed, shell));
         if task.cancellable || result.is_some() || can_expand {
             let center = self.center.clone();
@@ -198,11 +198,24 @@ impl TaskList {
                         }))
                 }))
                 .children((can_expand && expanded).then(|| {
-                    let text = std::iter::once(task.message.as_str())
-                        .chain(task.warnings.iter().map(String::as_str))
-                        .filter(|line| !line.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let mut lines = Vec::new();
+                    if let Progress::Stage {
+                        label,
+                        step,
+                        total,
+                        status,
+                    } = task.progress
+                    {
+                        lines.push(stage(label, step, total).to_string());
+                        lines.push(status.detail().to_string());
+                    }
+                    lines.extend(
+                        std::iter::once(&task.message)
+                            .chain(&task.warnings)
+                            .filter(|line| !line.is_empty())
+                            .cloned(),
+                    );
+                    let text = lines.join("\n");
                     Button::new(("task-copy-details", token.id.0))
                         .small()
                         .ghost()
@@ -344,28 +357,38 @@ fn secondary(shell: ShellTheme) -> gpui::Div {
         .text_color(shell.text_muted)
 }
 
-fn running(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
-    if task.phase != Phase::Running {
-        return None;
-    }
+fn work_progress(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
     match &task.progress {
-        Progress::Stage { label, step, total } => {
-            let status = stage(label, *step, *total);
-            Some(secondary(shell).whitespace_normal().child(status).children(
-                (*label == "github.docs_enabling_pages").then(|| {
-                    div()
-                        .mt(px(shell.space_xs))
-                        .child(i18n::tr("tasks.pages_cannot_cancel"))
-                }),
-            ))
-        }
+        Progress::Stage {
+            label,
+            step,
+            total,
+            status,
+        } if task.phase != Phase::Finished(Completion::Succeeded) => Some(
+            secondary(shell)
+                .whitespace_normal()
+                .child(stage(label, *step, *total))
+                .children(
+                    (task.phase != Phase::WaitingForConfirmation)
+                        .then(|| div().mt(px(shell.space_xs)).child(status.detail())),
+                )
+                .children(
+                    (task.phase == Phase::Running && *label == "github.docs_enabling_pages").then(
+                        || {
+                            div()
+                                .mt(px(shell.space_xs))
+                                .child(i18n::tr("tasks.pages_cannot_cancel"))
+                        },
+                    ),
+                ),
+        ),
         Progress::Import {
             file,
             files_done,
             files_total,
             bytes_done,
             bytes_total,
-        } => {
+        } if task.phase == Phase::Running => {
             let value = import_percent(*bytes_done, *bytes_total);
             let batch = current_file(*files_done, *files_total, file);
             let reading = div()
@@ -403,7 +426,7 @@ fn running(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
                     })),
             )
         }
-        Progress::Indeterminate => None,
+        _ => None,
     }
 }
 
@@ -478,7 +501,9 @@ fn activity(task: &Task, shell: ShellTheme) -> SharedString {
         return i18n::tr(phase_style(task.phase, shell).0);
     }
     match &task.progress {
-        Progress::Stage { label, step, total } => stage(label, *step, *total),
+        Progress::Stage {
+            label, step, total, ..
+        } => stage(label, *step, *total),
         Progress::Import {
             file,
             files_done,

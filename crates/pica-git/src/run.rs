@@ -36,6 +36,18 @@ impl Default for Timeouts {
     }
 }
 
+impl Timeouts {
+    /// Budgets for the desktop site publisher, where a transfer can include
+    /// the entire generated site and its assets.
+    #[must_use]
+    pub fn site_publish() -> Self {
+        Self {
+            network: Duration::from_secs(600),
+            ..Self::default()
+        }
+    }
+}
+
 /// How to run git: which program, with which environment and budgets, and
 /// which command pushes.
 #[derive(Clone, Debug)]

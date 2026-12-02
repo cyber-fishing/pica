@@ -183,7 +183,11 @@ fn a_missing_repository_is_created_only_at_the_push_and_planned_against_it() {
     flow.plan().expect("planned");
     let repository = flow.push().expect("pushed");
     assert_eq!(repository, docs_repository());
-    let pages = flow.ensure_pages().expect("Pages is on");
+    let pages = flow
+        .pages_checkpoint()
+        .expect("acknowledged push")
+        .ensure()
+        .expect("Pages is on");
     assert_eq!(pages, SITE);
     assert_eq!(
         entries(&log),
@@ -200,7 +204,10 @@ fn an_existing_repository_is_planned_before_the_confirmation_and_pushed_after_it
     flow.build().expect("built");
     flow.plan().expect("planned");
     flow.push().expect("pushed");
-    flow.ensure_pages().expect("Pages is on");
+    flow.pages_checkpoint()
+        .expect("acknowledged push")
+        .ensure()
+        .expect("Pages is on");
     assert_eq!(
         entries(&log),
         ["lookup", "build", "pages_address", "plan", "push", "pages"],

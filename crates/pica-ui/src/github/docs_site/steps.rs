@@ -2,6 +2,7 @@
 //! the background executor; `docs_site.rs` states the order and the rules.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError, SITE_SUMMARY};
 use pica_git::{CancelToken, GitError};
@@ -11,8 +12,11 @@ use super::stage::{Built, Stage};
 use super::{BuiltSite, Canceller, DocsError, DocsServices, Preview};
 use crate::git;
 use crate::github::publish::{PlanSummary, PublishTarget};
-use crate::github::service::{CreatedRepository, DOCS_NAME, DocsRepository, PAGES_BRANCH};
+use crate::github::service::{
+    AccountError, CreatedRepository, DOCS_NAME, DocsRepository, PAGES_BRANCH, RepositoryService,
+};
 use crate::i18n;
+use crate::task_center::work::{Operation, ProgressReporter, PublishProgress};
 
 /// The name of the private folder the built site is written to.
 const SITE_FOLDER: &str = "site";
@@ -28,6 +32,7 @@ pub struct DocsSitePublish {
     work: tempfile::TempDir,
     canceller: Canceller,
     stage: Stage,
+    progress: Option<PublishProgress>,
 }
 
 impl DocsSitePublish {
@@ -47,6 +52,7 @@ impl DocsSitePublish {
                 export: ExportCancel::new(),
             },
             stage: Stage::Started,
+            progress: None,
         })
     }
 
@@ -60,6 +66,16 @@ impl DocsSitePublish {
     #[must_use]
     pub fn canceller(&self) -> Canceller {
         self.canceller.clone()
+    }
+
+    pub(super) fn set_progress(&mut self, progress: PublishProgress) {
+        self.progress = Some(progress);
+    }
+
+    fn report(&self, operation: Operation) {
+        if let Some(progress) = &self.progress {
+            progress.report(operation);
+        }
     }
 
     /// Step 1: looks up `<login>/docs` and asks whether its push is possible
@@ -76,6 +92,8 @@ impl DocsSitePublish {
         }
         self.check_cancelled()?;
         let docs = self.services.repositories.find_docs_repository()?;
+        self.check_cancelled()?;
+        self.report(Operation::CheckTarget);
         self.check_target(&docs)?;
         self.stage = Stage::Looked(docs.clone());
         Ok(docs)
@@ -96,7 +114,8 @@ impl DocsSitePublish {
         };
         self.services
             .publisher
-            .check_target(&target, &self.canceller.git)?;
+            .check_target(&target, &self.canceller.git)
+            .map_err(git_error)?;
         Ok(())
     }
 
@@ -114,14 +133,14 @@ impl DocsSitePublish {
         self.check_cancelled()?;
         let address = site_address(&pages_root(&docs.clone_url())?, &self.folder);
         let output = self.work.path().join(SITE_FOLDER);
+        self.report(Operation::CollectPages);
         let site = self
             .services
             .builder
-            .build(&output, &address, &self.canceller.export)
-            .map_err(|error| match error {
-                ExportError::Cancelled => DocsError::Cancelled,
-                other => DocsError::Build(other),
-            })?;
+            .build(&output, &address, &self.canceller.export, &mut |progress| {
+                self.report(Operation::Build(progress));
+            })
+            .map_err(build_error)?;
         self.stage = Stage::Built(Built {
             docs,
             site: site.clone(),
@@ -174,11 +193,15 @@ impl DocsSitePublish {
             return Err(DocsError::OutOfOrder);
         };
         self.check_cancelled()?;
+        self.report(Operation::CheckVisibility);
         self.ensure_visibility_unchanged(&built)?;
+        self.check_cancelled()?;
         let repository = match built.docs {
             DocsRepository::Present(repository) => repository,
             DocsRepository::Absent { .. } => {
+                self.report(Operation::CreateRepository);
                 let created = self.services.repositories.create_docs_repository()?;
+                self.check_cancelled()?;
                 // The new repository has no branch yet, so the site is staged
                 // on it again, as the push will see it.
                 self.stage_on(&created.clone_url, &built.docs)?;
@@ -186,9 +209,16 @@ impl DocsSitePublish {
             }
         };
         let auth = self.services.repositories.git_auth()?;
+        self.check_cancelled()?;
+        self.report(Operation::Upload);
         self.services
             .publisher
-            .push(auth.as_ref(), &self.canceller.git)?;
+            .push(auth.as_ref(), &self.canceller.git)
+            .map_err(|error| match error {
+                GitError::Timeout(duration) => DocsError::PushTimeout(duration),
+                GitError::Cancelled => DocsError::PushCancelled,
+                other => DocsError::Git(other),
+            })?;
         self.stage = Stage::Pushed(repository.clone());
         Ok(repository)
     }
@@ -209,19 +239,16 @@ impl DocsSitePublish {
         }
     }
 
-    /// Step 5: turns Pages on for the docs repository, unless it is on already,
-    /// and returns the address of this folder's site. Pages builds from the
-    /// branch the push updated, so this comes after the push.
-    ///
-    /// # Errors
-    ///
-    /// [`DocsError::OutOfOrder`] and [`DocsError::Account`].
-    pub fn ensure_pages(&mut self) -> Result<String, DocsError> {
-        let Stage::Pushed(repository) = self.stage.clone() else {
-            return Err(DocsError::OutOfOrder);
+    /// A confirmed push can proceed to Pages independently of the build.
+    pub(super) fn pages_checkpoint(&self) -> Option<PagesCheckpoint> {
+        let Stage::Pushed(repository) = &self.stage else {
+            return None;
         };
-        let root = self.services.repositories.ensure_pages(&repository)?;
-        Ok(site_address(&root, &self.folder))
+        Some(PagesCheckpoint {
+            repository: repository.clone(),
+            repositories: Arc::clone(&self.services.repositories),
+            folder: self.folder.clone(),
+        })
     }
 
     /// The change a plan of `built` makes, whether Pages must be turned on, and
@@ -229,6 +256,7 @@ impl DocsSitePublish {
     fn describe(&self, built: &Built) -> Result<(PlanSummary, bool, RootNote), DocsError> {
         match &built.docs {
             DocsRepository::Present(repository) => {
+                self.report(Operation::CheckPages);
                 let pages_on = self
                     .services
                     .repositories
@@ -265,11 +293,14 @@ impl DocsSitePublish {
             branch: PAGES_BRANCH.to_owned(),
             folder: self.folder.clone(),
         };
+        self.check_cancelled()?;
+        self.report(Operation::CompareBranch);
         let auth = self.services.repositories.git_auth()?;
         let summary = self
             .services
             .publisher
-            .plan(&target, auth.as_ref(), &self.canceller.git)?;
+            .plan(&target, auth.as_ref(), &self.canceller.git)
+            .map_err(git_error)?;
         self.add_root(summary, docs)
     }
 
@@ -282,6 +313,7 @@ impl DocsSitePublish {
         docs: &DocsRepository,
     ) -> Result<(PlanSummary, RootNote), DocsError> {
         self.check_cancelled()?;
+        self.report(Operation::BuildOverview);
         let sites = self.services.publisher.sites().map_err(git_error)?;
         let sites = sites
             .into_iter()
@@ -327,6 +359,7 @@ impl DocsSitePublish {
     /// would add: the page for this folder's own site alone.
     fn new_root_file_count(&self, built: &Built) -> Result<usize, DocsError> {
         self.check_cancelled()?;
+        self.report(Operation::BuildOverview);
         let summary =
             std::fs::read_to_string(self.work.path().join(SITE_FOLDER).join(SITE_SUMMARY)).ok();
         let sites = summary
@@ -380,7 +413,30 @@ impl DocsSitePublish {
     }
 }
 
-/// A git failure of the root step; a cancel stays a cancel.
+/// The only data needed to recheck Pages after an acknowledged push.
+#[derive(Clone)]
+pub(super) struct PagesCheckpoint {
+    repository: CreatedRepository,
+    repositories: Arc<dyn RepositoryService>,
+    folder: String,
+}
+
+impl PagesCheckpoint {
+    pub(super) fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    pub(super) fn owner(&self) -> &str {
+        &self.repository.owner
+    }
+
+    pub(super) fn ensure(&self) -> Result<String, AccountError> {
+        let root = self.repositories.ensure_pages(&self.repository)?;
+        Ok(site_address(&root, &self.folder))
+    }
+}
+
+/// A git failure, preserving cancellation.
 fn git_error(error: GitError) -> DocsError {
     match error {
         GitError::Cancelled => DocsError::Cancelled,

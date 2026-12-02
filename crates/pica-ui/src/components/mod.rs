@@ -51,7 +51,7 @@ pub fn set_locale(locale: &str) {
 }
 pub use button::{Button, ButtonKind, ControlSize, icon_button};
 pub use content_dialog::open_content_dialog;
-pub(crate) use content_dialog::open_sized_content_dialog;
+pub(crate) use content_dialog::{open_guarded_content_dialog, open_sized_content_dialog};
 pub(crate) use dialog::PromptDecision;
 pub use dialog::{
     CANCEL_BUTTON, CONFIRM_BUTTON, ConfirmDialog, EXTRA_BUTTON, PromptDialog, close_dialog,

@@ -8,6 +8,8 @@ use pica_workspace::WorkspaceConfig;
 
 use crate::shell::site_export::SiteRequest;
 
+use crate::task_center::work::{Operation, ProgressReporter};
+
 #[derive(Clone)]
 pub(super) struct Source {
     pub root: PathBuf,
@@ -49,6 +51,8 @@ impl Cancellation {
 pub(super) enum Failure {
     #[error(transparent)]
     Git(#[from] GitError),
+    #[error("the push exceeded its {0:?} deadline")]
+    PushTimeout(std::time::Duration),
     #[error(transparent)]
     Export(#[from] ExportError),
     #[error("could not allocate a temporary folder: {0}")]
@@ -158,6 +162,7 @@ impl Source {
         &self,
         destination: Destination,
         cancel: &Cancellation,
+        progress: &dyn ProgressReporter<Operation>,
     ) -> Result<Comparison, Failure> {
         destination.validate()?;
         let scratch = tempfile::tempdir()?;
@@ -172,13 +177,19 @@ impl Source {
             replace_history: destination.replace_history,
         };
         let publisher = Publisher::new(self.git.clone());
+        progress.report(Operation::CheckTarget);
         publisher.check_target(&request, &cancel.git)?;
         let site = self.site(&destination, site_dir.clone());
+        progress.report(Operation::CollectPages);
         let visibility = site.visibility_digest()?;
-        site.run(&cancel.export)?;
+        site.run_with_progress(&cancel.export, &mut |event| {
+            progress.report(Operation::Build(event));
+        })?;
+        progress.report(Operation::CheckVisibility);
         if visibility != site.visibility_digest()? {
             return Err(Failure::VisibilityChanged);
         }
+        progress.report(Operation::CompareBranch);
         let plan = publisher.plan(&request, &cancel.git, None)?;
         Ok(Comparison {
             plan,
@@ -205,12 +216,24 @@ impl Source {
 }
 
 impl Comparison {
-    pub(super) fn publish(&self, cancel: &Cancellation) -> Result<(PublishOutcome, bool), Failure> {
+    pub(super) fn publish(
+        &self,
+        cancel: &Cancellation,
+        progress: &dyn ProgressReporter<Operation>,
+    ) -> Result<(PublishOutcome, bool), Failure> {
+        progress.report(Operation::CheckVisibility);
         let site = self.source.site(&self.destination, PathBuf::new());
         if site.visibility_digest()? != self.visibility {
             return Err(Failure::VisibilityChanged);
         }
-        let result = self.publisher.push(&self.plan, &cancel.git, None)?;
+        progress.report(Operation::Upload);
+        let result =
+            self.publisher
+                .push(&self.plan, &cancel.git, None)
+                .map_err(|error| match error {
+                    GitError::Timeout(duration) => Failure::PushTimeout(duration),
+                    other => Failure::Git(other),
+                })?;
         let remembered = !matches!(result, PublishOutcome::Published(_))
             || self.destination.record().save(&self.source.root).is_ok();
         Ok((result, remembered))
@@ -226,6 +249,7 @@ mod tests {
     use pica_git::PushCommand;
 
     use super::*;
+    use crate::task_center::work::PublishProgress;
 
     struct FakeExport;
 
@@ -322,7 +346,9 @@ mod tests {
         let source = source(workspace.path());
         let proposed = destination(remote.path());
         let cancel = Cancellation::default();
-        let comparison = source.compare(proposed.clone(), &cancel).expect("compare");
+        let comparison = source
+            .compare(proposed.clone(), &cancel, &PublishProgress::default())
+            .expect("compare");
         let scratch = comparison._scratch.path().to_owned();
         assert!(scratch.exists());
         assert!(comparison.plan.added.contains(&"index.html".to_owned()));
@@ -334,11 +360,11 @@ mod tests {
         assert!(!git_at(remote.path(), &["show-ref", "--verify", branch]));
         let cancel = Cancellation::default();
         let confirmed = source
-            .compare(proposed, &cancel)
+            .compare(proposed, &cancel, &PublishProgress::default())
             .expect("read remote again");
         let scratch = confirmed._scratch.path().to_owned();
         assert!(matches!(
-            confirmed.publish(&cancel),
+            confirmed.publish(&cancel, &PublishProgress::default()),
             Ok((PublishOutcome::Published(_), true))
         ));
         assert!(git_at(remote.path(), &["show-ref", "--verify", branch]));
@@ -363,11 +389,13 @@ mod tests {
         let cancel = Cancellation::default();
         let publish = |destination, text| {
             std::fs::write(&home, text).expect("homepage");
-            source.compare(destination, &cancel).expect("compare")
+            source
+                .compare(destination, &cancel, &PublishProgress::default())
+                .expect("compare")
         };
         let initial = publish(destination.clone(), "# Initial\n");
         assert!(matches!(
-            initial.publish(&cancel),
+            initial.publish(&cancel, &PublishProgress::default()),
             Ok((PublishOutcome::Published(_), true))
         ));
         let stale = publish(destination.clone(), "# Older normal plan\n");
@@ -376,12 +404,12 @@ mod tests {
         let stale_force = publish(force, "# Older replacement plan\n");
         let newer = publish(destination, "# Newer\n");
         assert!(matches!(
-            newer.publish(&cancel),
+            newer.publish(&cancel, &PublishProgress::default()),
             Ok((PublishOutcome::Published(_), true))
         ));
         for old in [stale, stale_force] {
             assert!(matches!(
-                old.publish(&cancel),
+                old.publish(&cancel, &PublishProgress::default()),
                 Err(Failure::Git(GitError::PushRejected { .. }))
             ));
         }
@@ -389,7 +417,7 @@ mod tests {
             .preview(newer.destination.clone(), &cancel)
             .expect("preview");
         let latest = source
-            .compare(current.destination, &cancel)
+            .compare(current.destination, &cancel, &PublishProgress::default())
             .expect("recompare");
         assert!(
             latest.plan.is_empty(),

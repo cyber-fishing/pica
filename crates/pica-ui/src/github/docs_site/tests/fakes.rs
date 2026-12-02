@@ -48,6 +48,7 @@ pub(super) struct FakeRepositories {
     pub(super) pages_elsewhere: bool,
     /// Whether Pages is on from the right branch already.
     pub(super) pages_on: bool,
+    pub(super) pages_timeout_once: AtomicBool,
 }
 
 impl FakeRepositories {
@@ -60,6 +61,7 @@ impl FakeRepositories {
             name_taken: false,
             pages_elsewhere: false,
             pages_on: false,
+            pages_timeout_once: AtomicBool::new(false),
         }
     }
 }
@@ -99,6 +101,9 @@ impl RepositoryService for FakeRepositories {
 
     fn ensure_pages(&self, repo: &CreatedRepository) -> Result<String, AccountError> {
         record(&self.log, "pages");
+        if self.pages_timeout_once.swap(false, Ordering::SeqCst) {
+            return Err(AccountError::Timeout);
+        }
         assert_eq!(repo, &docs_repository(), "Pages is for the docs repository");
         Ok(PAGES_ROOT.to_owned())
     }
@@ -133,6 +138,7 @@ impl SiteBuilder for FakeBuilder {
         output: &Path,
         base_url: &str,
         cancel: &ExportCancel,
+        _progress: &mut dyn FnMut(pica_export::SiteBuildProgress),
     ) -> Result<BuiltSite, ExportError> {
         if let Some(log) = &self.log {
             record(log, "build");

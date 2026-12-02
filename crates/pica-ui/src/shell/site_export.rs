@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{
-    CancelToken, ExportEnvironment, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SiteJob,
-    SitePreview, SiteReport, collect_listed_files, collect_pages_cancellable, collect_visibility,
-    require_ready,
+    CancelToken, ExportEnvironment, ExportError, ExportTheme, SiteBuildProgress, SiteIssue,
+    SiteIssueKind, SiteJob, SitePreview, SiteReport, collect_listed_files,
+    collect_pages_cancellable, collect_visibility, require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
@@ -97,10 +97,18 @@ impl SiteRequest {
     }
 
     pub(crate) fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
+        self.run_with_progress(cancel, &mut |_| {})
+    }
+
+    pub(crate) fn run_with_progress(
+        &self,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SiteBuildProgress),
+    ) -> Result<SiteReport, ExportError> {
         let status = self.environment.status();
         let runtime = require_ready(&status)?;
         self.job(cancel)?
-            .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
+            .run_with_progress(self.environment.as_ref(), runtime, cancel, progress)
     }
 }
 

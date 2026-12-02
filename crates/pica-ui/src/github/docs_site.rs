@@ -24,7 +24,9 @@ mod tests;
 use std::path::Path;
 use std::sync::Arc;
 
-use pica_export::{CancelToken as ExportCancel, DocsSite, ExportError, SiteIssue};
+use pica_export::{
+    CancelToken as ExportCancel, DocsSite, ExportError, SiteBuildProgress, SiteIssue,
+};
 use pica_git::{CancelToken, GitError};
 
 pub(crate) use run::{SiteSource, start};
@@ -65,6 +67,7 @@ pub trait SiteBuilder: Send + Sync + 'static {
         output: &Path,
         base_url: &str,
         cancel: &ExportCancel,
+        progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<BuiltSite, ExportError>;
 
     /// The fingerprint of what decides which pages the site leaves out right
@@ -147,6 +150,15 @@ pub enum DocsError {
     /// The private folder for the build could not be made.
     #[error("cannot prepare the site folder: {0}")]
     Io(#[from] std::io::Error),
+    /// The transfer deadline passed before Git acknowledged the push.
+    #[error("the push exceeded its {0:?} deadline")]
+    PushTimeout(std::time::Duration),
+    /// The user stopped the transfer before Git acknowledged the push.
+    #[error("the push was cancelled")]
+    PushCancelled,
+    /// The branch was pushed and the Pages configuration failed.
+    #[error("the branch was pushed, but Pages could not be configured: {0}")]
+    Pages(AccountError),
     /// The user cancelled the publish.
     #[error("the publish was cancelled")]
     Cancelled,

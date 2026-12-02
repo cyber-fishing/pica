@@ -10,6 +10,7 @@ use crate::github::links;
 use crate::github::{self, text};
 use crate::i18n;
 use crate::shell::site_export;
+use crate::task_center::work;
 
 /// The confirmation text: the pages and assets, the address, the change on the
 /// branch, what gets created or turned on, and the first problems the build found.
@@ -106,7 +107,7 @@ pub(super) fn published(address: &str, window: &mut Window, cx: &mut App) {
 
 /// Shows why the publish stopped. An expired sign-in also signs the account out.
 pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) {
-    if let DocsError::Account(account) = &error {
+    if let DocsError::Account(account) | DocsError::Pages(account) = &error {
         github::account_failed(account, window, cx);
     }
     let (kind, message) = error_status(&error);
@@ -115,6 +116,19 @@ pub(super) fn finish_error(error: DocsError, window: &mut Window, cx: &mut App) 
 
 pub(super) fn error_status(error: &DocsError) -> (ToastKind, SharedString) {
     match error {
+        DocsError::PushCancelled => (
+            ToastKind::Warning,
+            i18n::tr("publish_progress.upload_cancelled"),
+        ),
+        DocsError::PushTimeout(duration) => (ToastKind::Error, work::push_timeout(*duration)),
+        DocsError::Pages(error) => (
+            ToastKind::Warning,
+            i18n::text(
+                "github.docs_pages_failed",
+                &site_export::args(&[("message", text::explain(error).to_string())]),
+                "The site was pushed. GitHub Pages configuration failed.",
+            ),
+        ),
         DocsError::Cancelled => (ToastKind::Info, i18n::tr("github.docs_cancelled")),
         DocsError::VisibilityChanged => (
             ToastKind::Warning,
@@ -136,6 +150,9 @@ fn failure_text(error: &DocsError) -> String {
     match error {
         DocsError::Account(error) => text::explain(error).to_string(),
         DocsError::Build(error) => site_export::failure_toast(error).1.to_string(),
+        DocsError::Git(pica_git::GitError::Timeout(duration)) => {
+            work::git_timeout(*duration).to_string()
+        }
         DocsError::Git(error) => git::describe(error).to_string(),
         other => other.to_string(),
     }
