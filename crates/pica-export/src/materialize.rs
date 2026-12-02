@@ -292,8 +292,13 @@ impl Materializer {
     }
 
     /// Places a generated file that is not an `Image` target (a stylesheet).
-    pub(crate) fn place_asset(&mut self, real: &Path) -> Result<Option<String>, ExportError> {
-        self.place(real.to_path_buf(), None, "asset")
+    pub(crate) fn place_css(&mut self, css: &str) -> Result<PathBuf, ExportError> {
+        let Store::Portable(store) = &mut self.store else {
+            return Err(ExportError::invalid_argument(
+                "expected a portable asset store",
+            ));
+        };
+        store.place_css("pica-theme.css", css)
     }
 
     /// Copies the visible file a link points at (a PDF, an archive) into the
