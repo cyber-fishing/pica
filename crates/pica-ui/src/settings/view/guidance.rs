@@ -55,7 +55,7 @@ impl SettingsSection {
             Self::Agent => "settings.state_agent",
             Self::Mcp => "settings.state_mcp",
             Self::Feishu => "settings.state_feishu",
-            Self::About => return None,
+            Self::Export | Self::About => return None,
         };
         Some(i18n::tr(key))
     }
@@ -70,7 +70,7 @@ impl SettingsSection {
             Self::Git => "settings.scope_git",
             Self::Mcp => "settings.scope_mcp",
             Self::Keybindings => "keybindings.scope",
-            Self::Editor | Self::Agent | Self::Feishu | Self::About => return None,
+            Self::Editor | Self::Agent | Self::Feishu | Self::Export | Self::About => return None,
         };
         Some(i18n::tr(key))
     }

@@ -94,6 +94,8 @@ pub enum Run {
     },
     /// The last export wrote a file.
     Succeeded(ExportReport),
+    /// The export form needs a different target before a task can start.
+    Rejected(Failure),
     /// The last export did not write a file.
     Failed(Failure),
 }
@@ -219,7 +221,7 @@ impl ExportState {
     /// alone.
     pub(crate) fn reject(&mut self, failure: Failure) {
         if !self.is_running() {
-            self.run = Run::Failed(failure);
+            self.run = Run::Rejected(failure);
         }
     }
 

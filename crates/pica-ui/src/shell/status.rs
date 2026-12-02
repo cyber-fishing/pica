@@ -651,7 +651,6 @@ impl Render for StatusBar {
             }
             None => bar.child(div().flex_1().min_w_0()),
         };
-        bar = bar.child(self.tasks.clone());
         if let (Some((feishu, _)), Some(editor)) = (&self.feishu, &self.target)
             && let Some(state) = feishu.read(cx).state(editor.read(cx).document_id(), cx)
         {
@@ -771,7 +770,7 @@ impl Render for StatusBar {
             .flex_none()
             .w_full()
             .children(self.notice_center_open.then(|| self.notice_center(cx)))
-            .child(bar)
+            .child(bar.child(self.tasks.clone()))
     }
 }
 

@@ -13,10 +13,11 @@ use pica_publish::{
 };
 
 use super::form::Form;
-use crate::components::{self, ToastKind};
+use crate::components;
 use crate::github::links::is_site_link;
 use crate::i18n;
 use crate::task_center::work::{StepSink, WorkStatus};
+use crate::task_center::{Completion, ResultAction, TaskCenter, TaskHandle};
 
 /// What the wizard opens with.
 pub(crate) struct Launch {
@@ -36,6 +37,7 @@ pub(crate) type GuidedStart = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// What the wizard calls back into the workbench for.
 #[derive(Clone)]
 pub(crate) struct Hooks {
+    pub(super) tasks: Option<gpui::WeakEntity<TaskCenter>>,
     /// Starts a target's own guided flow, with its kind, once the wizard has
     /// closed.
     pub guided: GuidedStart,
@@ -59,7 +61,7 @@ pub(super) struct Pending {
 
 pub(crate) struct PublishWizard {
     pub(super) service: PublishService,
-    hooks: Hooks,
+    pub(super) hooks: Hooks,
     pub(super) kind: Option<String>,
     pub(super) form: Option<Form>,
     pub(super) step: Step,
@@ -187,7 +189,8 @@ impl PublishWizard {
             move |cancel, progress| {
                 service.preview(&kind, &values, cancel, &StepSink(progress.clone()))
             },
-            move |this, preview, _, _| {
+            move |this, preview, task, _, cx| {
+                complete_step(task, cx);
                 this.set_step(Step::Preview(Box::new(preview)));
                 this.error = notice;
             },
@@ -210,7 +213,10 @@ impl PublishWizard {
             move |cancel, progress| {
                 service.plan(&kind, &values, cancel, &StepSink(progress.clone()))
             },
-            |this, plan, _, _| this.set_step(Step::Plan(Arc::new(plan))),
+            |this, plan, task, _, cx| {
+                complete_step(task, cx);
+                this.set_step(Step::Plan(Arc::new(plan)));
+            },
         );
     }
 
@@ -230,51 +236,46 @@ impl PublishWizard {
             window,
             cx,
             move |cancel, progress| service.publish(&plan, cancel, &StepSink(progress.clone())),
-            |this, receipt, window, cx| this.published(&receipt, window, cx),
+            |this, receipt, task, window, cx| this.published(receipt, task, window, cx),
         );
     }
 
-    fn published(&mut self, receipt: &Receipt, window: &mut Window, cx: &mut Context<Self>) {
+    fn published(
+        &mut self,
+        receipt: Receipt,
+        task: Option<TaskHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         (self.hooks.published)(cx);
+        if let Some(task) = task {
+            let message = if receipt.outcome == Outcome::NothingToPublish {
+                i18n::tr("site_publish.up_to_date").to_string()
+            } else {
+                String::new()
+            };
+            let warnings = receipt
+                .notes
+                .contains(&ReceiptNote::NotRemembered)
+                .then(|| i18n::tr("site_publish.save_failed").to_string())
+                .into_iter()
+                .collect();
+            let action = receipt
+                .url
+                .filter(|url| is_site_link(url))
+                .map(|url| ResultAction {
+                    label: "site_publish.open",
+                    run: Rc::new(move |_, cx| cx.open_url(&url)),
+                });
+            task.finish(Completion::Succeeded, message, warnings, action, cx);
+        }
         components::close_dialog(window, cx);
-        if receipt.outcome == Outcome::NothingToPublish {
-            components::toast(
-                window,
-                cx,
-                ToastKind::Info,
-                i18n::tr("site_publish.up_to_date"),
-            );
-            return;
-        }
-        if receipt.notes.contains(&ReceiptNote::NotRemembered) {
-            components::toast(
-                window,
-                cx,
-                ToastKind::Warning,
-                i18n::tr("site_publish.save_failed"),
-            );
-        }
-        let commit: String = receipt
-            .detail
-            .iter()
-            .flat_map(|detail| detail.chars().take(12))
-            .collect();
-        let message = i18n::text(
-            "site_publish.published",
-            &[("commit".to_owned(), commit)],
-            "Website published",
-        );
-        match receipt.url.clone().filter(|url| is_site_link(url)) {
-            Some(url) => components::toast_with_action(
-                window,
-                cx,
-                ToastKind::Success,
-                message,
-                i18n::tr("site_publish.open"),
-                move |_, cx| cx.open_url(&url),
-            ),
-            None => components::toast(window, cx, ToastKind::Success, message),
-        }
+    }
+}
+
+fn complete_step(task: Option<TaskHandle>, cx: &mut App) {
+    if let Some(task) = task {
+        task.finish(Completion::Succeeded, String::new(), Vec::new(), None, cx);
     }
 }
 

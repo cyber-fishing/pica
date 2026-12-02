@@ -2,9 +2,9 @@
 //! state it describes.
 
 use gpui::SharedString;
-use pica_export::{ExportReport, RuntimeStatus};
+use pica_export::RuntimeStatus;
 
-use super::state::{Blocker, Check, Failure};
+use super::state::{Check, Failure};
 use super::target::Unavailable;
 use crate::i18n;
 
@@ -69,15 +69,6 @@ pub(crate) fn unavailable_message(reason: Unavailable) -> SharedString {
     })
 }
 
-/// A sentence for a blocker that the runtime status line does not already
-/// explain.
-pub(crate) fn blocker_message(blocker: Blocker) -> Option<SharedString> {
-    match blocker {
-        Blocker::Target(reason) => Some(unavailable_message(reason)),
-        Blocker::Checking | Blocker::Runtime | Blocker::Busy => None,
-    }
-}
-
 /// Why an export did not produce a file.
 pub(crate) fn failure_message(failure: &Failure) -> SharedString {
     match failure {
@@ -119,30 +110,4 @@ pub(crate) fn failure_message(failure: &Failure) -> SharedString {
             "The export failed",
         ),
     }
-}
-
-/// The success sentence: which revision went where, and for a portable
-/// directory how many media files came with it and what was left out.
-pub(crate) fn success_message(report: &ExportReport) -> SharedString {
-    let args = [
-        arg("revision", report.revision.get()),
-        arg("path", report.output.display()),
-        arg("assets", report.assets),
-        arg("skipped", report.skipped.len()),
-    ];
-    let key = match (report.portable, report.skipped.is_empty()) {
-        (false, _) => "export.done",
-        (true, true) => "export.done_portable",
-        (true, false) => "export.done_portable_skipped",
-    };
-    i18n::text(key, &args, "Exported")
-}
-
-/// The note that the document moved on after an export.
-pub(crate) fn edited_since_message(current: u64) -> SharedString {
-    i18n::text(
-        "export.done_edited_since",
-        &[arg("current", current)],
-        "The document has changed since",
-    )
 }

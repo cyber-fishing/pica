@@ -1,32 +1,25 @@
 //! The panel's background work: the runtime check and the export itself.
 //!
 //! An export is bound to the document revision it captured. It keeps running
-//! when the user switches tabs and only stops when the user cancels it, the
-//! panel closes or the application quits.
+//! when the user switches tabs or closes the panel. The task center owns the
+//! progress and the file action.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Window};
 use pica_export::{ExportError, ExportJob, ExportReport, ExportStage};
 
 use super::messages;
 use super::options::portable_file_name;
-use super::panel::ExportPanel;
-use super::state::{Failure, Run};
+use super::panel::{ExportEvent, ExportPanel};
+use super::state::Failure;
 use super::target::ExportTarget;
-use crate::components::{ToastKind, toast, toast_with_action};
-use crate::i18n;
+use crate::task_center::work::{self, ProgressReporter};
+use crate::task_center::{Completion, Phase, Progress, ResultAction, Scope, TaskHandle, TaskKind};
 
 /// How long one export may run.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// What the background export reports to the panel.
-enum Progress {
-    Stage(ExportStage),
-    Done(Result<ExportReport, ExportError>),
-}
 
 /// Opens when the background job has returned, so a quitting application can
 /// wait until the converter processes are gone.
@@ -108,31 +101,56 @@ impl ExportPanel {
             return;
         };
         let runtime = ready.clone();
-        let doc = target.doc;
+        let Some(center) = self.center.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+            return;
+        };
         let Some((generation, cancel)) = self.state.begin_run(target.name(), job.revision) else {
             return;
         };
-        self.run_doc = Some(doc);
+        let title = job
+            .output
+            .file_name()
+            .map_or_else(|| target.name(), |name| name.to_string_lossy().into_owned());
+        let mut task = center.update(cx, |center, cx| {
+            center.begin(TaskKind::Export, Scope::Document(target.doc), title, cx)
+        });
+        let stop = cancel.clone();
+        task.enter(
+            Phase::Running,
+            stage_label(ExportStage::Preparing),
+            Some(Box::new(move || stop.cancel())),
+            cx,
+        );
+        self.active = Some(task.clone());
         let finished = Arc::new(Latch::default());
         self.finished = Some(finished.clone());
         let environment = self.environment.clone();
-        let (sender, mut receiver) = futures::channel::mpsc::unbounded();
-        let work = cx.background_spawn(async move {
-            let stages = sender.clone();
+        let work = move |report: &dyn ProgressReporter<ExportStage>| {
             let result = job.run(&*environment, &runtime, &cancel, &mut |stage| {
-                stages.unbounded_send(Progress::Stage(stage)).ok();
+                report.report(stage)
             });
             finished.open();
-            sender.unbounded_send(Progress::Done(result)).ok();
-        });
+            result
+        };
+        let work = work::spawn(cx.background_executor().clone(), work);
         self.run_task = cx.spawn_in(window, async move |this, cx| {
-            let _work = work;
-            while let Some(progress) = receiver.next().await {
-                this.update_in(cx, |this, window, cx| {
-                    this.apply(generation, progress, window, cx);
+            let result = work
+                .observe(|stage| {
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.state.set_stage(generation, stage);
+                        task.report(stage_label(stage), cx);
+                    });
                 })
-                .ok();
-            }
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                finish_task(task, &result, cx);
+                if panel.state.finish_run(generation, result) {
+                    panel.active = None;
+                    panel.finished = None;
+                    cx.emit(ExportEvent::Finished);
+                    cx.notify();
+                }
+            });
         });
         cx.notify();
     }
@@ -163,63 +181,6 @@ impl ExportPanel {
         })
     }
 
-    fn apply(
-        &mut self,
-        generation: u64,
-        progress: Progress,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match progress {
-            Progress::Stage(stage) => {
-                if self.state.set_stage(generation, stage) {
-                    cx.notify();
-                }
-            }
-            Progress::Done(result) => {
-                if !self.state.finish_run(generation, result) {
-                    return;
-                }
-                self.announce(window, cx);
-                cx.notify();
-            }
-        }
-    }
-
-    /// Tells the user, outside the panel, how the export ended.
-    fn announce(&self, window: &mut Window, cx: &mut App) {
-        match self.state.run() {
-            Run::Succeeded(report) => {
-                let output = report.output.clone();
-                toast_with_action(
-                    window,
-                    cx,
-                    ToastKind::Success,
-                    messages::success_message(report),
-                    i18n::tr("export.reveal"),
-                    move |_, cx| cx.reveal_path(&output),
-                );
-            }
-            Run::Failed(Failure::Cancelled) => {
-                toast(
-                    window,
-                    cx,
-                    ToastKind::Info,
-                    messages::failure_message(&Failure::Cancelled),
-                );
-            }
-            Run::Failed(failure) => {
-                toast(
-                    window,
-                    cx,
-                    ToastKind::Error,
-                    messages::failure_message(failure),
-                );
-            }
-            Run::Idle | Run::Running { .. } => {}
-        }
-    }
-
     /// Cancels the running export and waits, for a short while, until its
     /// converter processes are gone and its temporary file removed. For quitting.
     pub fn cancel_and_wait(&mut self, timeout: Duration) {
@@ -228,6 +189,32 @@ impl ExportPanel {
             finished.wait(timeout);
         }
     }
+}
+
+fn stage_label(stage: ExportStage) -> Progress {
+    Progress::Label(match stage {
+        ExportStage::Preparing => "export.task_preparing",
+        ExportStage::Converting => "export.task_converting",
+    })
+}
+
+fn finish_task(task: TaskHandle, result: &Result<ExportReport, ExportError>, cx: &mut App) {
+    let (completion, message, warnings, action) = match result {
+        Ok(report) => (
+            Completion::Succeeded,
+            String::new(),
+            report.skipped.clone(),
+            Some(ResultAction::reveal(report.output.clone())),
+        ),
+        Err(ExportError::Cancelled) => (Completion::Cancelled, String::new(), Vec::new(), None),
+        Err(error) => (
+            Completion::Failed,
+            messages::failure_message(&Failure::from(error)).to_string(),
+            Vec::new(),
+            None,
+        ),
+    };
+    task.finish(completion, message, warnings, action, cx);
 }
 
 #[cfg(test)]

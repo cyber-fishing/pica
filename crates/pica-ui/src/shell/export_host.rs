@@ -26,6 +26,7 @@ struct Showing {
 pub(crate) struct ExportHost {
     environment: Arc<dyn ExportEnvironment>,
     showing: Option<Showing>,
+    background: Option<Showing>,
 }
 
 impl Default for ExportHost {
@@ -33,6 +34,7 @@ impl Default for ExportHost {
         Self {
             environment: Arc::new(BundledEnvironment::installed()),
             showing: None,
+            background: None,
         }
     }
 }
@@ -74,10 +76,43 @@ impl WorkbenchView {
         let target = self.export_target(cx);
         let environment = self.export.environment.clone();
         let previous_focus = window.focused(cx);
-        let view = cx.new(|cx| ExportPanel::new(environment, target, window, cx));
-        let events = cx.subscribe_in(&view, window, |this, _, ExportEvent::Close, window, cx| {
-            this.close_export(window, cx)
-        });
+        let center = self
+            .open
+            .as_ref()
+            .map(|open| open.status.read(cx).tasks().downgrade());
+        let view = match self.export.background.take() {
+            Some(showing) if showing.view.read(cx).is_running() => {
+                showing
+                    .view
+                    .update(cx, |panel, cx| panel.set_target(target, cx));
+                showing.view
+            }
+            _ => cx.new(|cx| ExportPanel::new(environment, target, center, window, cx)),
+        };
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, source, event: &ExportEvent, window, cx| match event {
+                ExportEvent::Finished => {
+                    if this
+                        .export
+                        .background
+                        .as_ref()
+                        .is_some_and(|state| &state.view == source)
+                    {
+                        this.export.background = None;
+                    }
+                }
+                ExportEvent::Close => this.close_export(window, cx),
+                ExportEvent::OpenSettings => {
+                    this.close_export(window, cx);
+                    this.open_settings(window, cx);
+                    this.settings.update(cx, |settings, cx| {
+                        settings.select_section(crate::settings::SettingsSection::Export, cx);
+                    });
+                }
+            },
+        );
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
         self.export.showing = Some(Showing {
@@ -186,13 +221,16 @@ impl WorkbenchView {
         }
     }
 
-    /// Closes the panel, which stops a running export, and gives focus back.
+    /// Closes the form and gives focus back while a submitted job continues.
     pub(crate) fn close_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.export.showing.take() else {
             return;
         };
-        state.view.update(cx, |panel, _| panel.cancel_export());
-        match state.previous_focus {
+        let previous_focus = state.previous_focus.clone();
+        if state.view.read(cx).is_running() {
+            self.export.background = Some(state);
+        }
+        match previous_focus {
             Some(handle) => window.focus(&handle, cx),
             None => self.restore_focus(window, cx),
         }
@@ -202,10 +240,12 @@ impl WorkbenchView {
     /// Cancels the running export, if any, and waits briefly until its
     /// converters have stopped and its temporary file is gone. For quitting.
     pub(crate) fn stop_exports(&mut self, cx: &mut Context<Self>) {
-        if let Some(showing) = &self.export.showing {
-            showing
-                .view
-                .update(cx, |panel, _| panel.cancel_and_wait(QUIT_WAIT));
+        if let Some(panel) = self
+            .export
+            .view()
+            .or_else(|| self.export.background.as_ref().map(|state| &state.view))
+        {
+            panel.update(cx, |panel, _| panel.cancel_and_wait(QUIT_WAIT));
         }
     }
 

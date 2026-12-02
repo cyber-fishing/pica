@@ -73,7 +73,6 @@ pub use select::{Select, SelectEvent};
 pub use slider::{Slider, SliderEvent};
 pub use strings::UiStrings;
 pub use theme::sync_theme;
-pub(crate) use toast::ProgressToast;
 pub use toast::{ToastKind, clear_toasts, toast, toast_count, toast_with_action};
 pub use toggle::{Checkbox, SegmentedControl, Switch};
 pub use tooltip::tooltip;

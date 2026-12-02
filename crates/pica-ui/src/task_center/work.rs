@@ -1,4 +1,4 @@
-//! Progress from background publish workers. Each stage has one latest value;
+//! Progress from background workers. Each task has one latest value;
 //! a fast worker cannot make the UI queue a notification per page.
 
 use std::sync::{Arc, Mutex};
@@ -14,11 +14,37 @@ pub(crate) trait ProgressReporter<P>: Send + Sync {
     fn report(&self, progress: P);
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct PublishProgress(Arc<Mutex<Option<Operation>>>);
+pub(crate) trait BackgroundTask<P>: Send + 'static {
+    type Output: Send + 'static;
 
-impl ProgressReporter<Operation> for PublishProgress {
-    fn report(&self, progress: Operation) {
+    fn run(self, progress: &dyn ProgressReporter<P>) -> Self::Output;
+}
+
+impl<P, F, R> BackgroundTask<P> for F
+where
+    F: FnOnce(&dyn ProgressReporter<P>) -> R + Send + 'static,
+    R: Send + 'static,
+{
+    type Output = R;
+
+    fn run(self, progress: &dyn ProgressReporter<P>) -> R {
+        self(progress)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ProgressSlot<P>(Arc<Mutex<Option<P>>>);
+
+impl<P> Default for ProgressSlot<P> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+pub(crate) type PublishProgress = ProgressSlot<Operation>;
+
+impl<P: Send> ProgressReporter<P> for ProgressSlot<P> {
+    fn report(&self, progress: P) {
         *self
             .0
             .lock()
@@ -65,13 +91,19 @@ impl pica_publish::ProgressSink for StepSink {
 
 impl Operation {
     pub(crate) fn text(self) -> SharedString {
-        use SiteBuildProgress::{Finishing, Preparing, Writing};
-        let key = match self {
+        use SiteBuildProgress::{Preparing, Writing};
+        match self {
+            Self::Build(Preparing(pages)) => page_count("publish_progress.prepare", pages),
+            Self::Build(Writing(pages)) => page_count("publish_progress.write", pages),
+            _ => i18n::tr(self.label()),
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
             Self::CheckTarget => "publish_progress.check_target",
             Self::CollectPages => "publish_progress.collect",
-            Self::Build(Preparing(pages)) => return page_count("publish_progress.prepare", pages),
-            Self::Build(Writing(pages)) => return page_count("publish_progress.write", pages),
-            Self::Build(Finishing) => "publish_progress.finish",
+            Self::Build(_) => "publish_progress.finish",
             Self::CheckPages => "publish_progress.check_pages",
             Self::ConfigurePages => "publish_progress.configure_pages",
             Self::CompareBranch => "publish_progress.compare",
@@ -79,8 +111,7 @@ impl Operation {
             Self::CheckVisibility => "publish_progress.visibility",
             Self::CreateRepository => "publish_progress.create",
             Self::Upload => "publish_progress.upload",
-        };
-        i18n::tr(key)
+        }
     }
 }
 
@@ -128,22 +159,73 @@ pub(crate) async fn observe<T: 'static>(
     mut report: impl FnMut(WorkStatus),
 ) -> T {
     let start = Instant::now();
-    let mut work = Box::pin(work);
     let mut previous = WorkStatus::default();
-    loop {
-        let timer = Box::pin(executor.timer(Duration::from_millis(250)));
-        let event = select(work, timer).await;
+    watch(executor, work, progress, |operation| {
         let status = WorkStatus {
-            operation: *progress
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            operation,
             seconds: start.elapsed().as_secs(),
         };
         if status != previous {
             report(status);
             previous = status;
         }
+    })
+    .await
+}
+
+/// A worker running on the shared background executor with a bounded progress slot.
+pub(crate) struct RunningWork<P, R> {
+    executor: BackgroundExecutor,
+    worker: Task<R>,
+    progress: ProgressSlot<P>,
+}
+
+pub(crate) fn spawn<P, W>(executor: BackgroundExecutor, work: W) -> RunningWork<P, W::Output>
+where
+    P: Clone + Send + 'static,
+    W: BackgroundTask<P>,
+{
+    let progress = ProgressSlot::default();
+    let sender = progress.clone();
+    let worker = executor.spawn(async move { work.run(&sender) });
+    RunningWork {
+        executor,
+        worker,
+        progress,
+    }
+}
+
+impl<P: Clone + PartialEq, R: 'static> RunningWork<P, R> {
+    pub(crate) async fn observe(self, mut report: impl FnMut(P)) -> R {
+        let mut previous = None;
+        watch(self.executor, self.worker, self.progress, |value| {
+            if value != previous {
+                previous.clone_from(&value);
+                if let Some(value) = value {
+                    report(value);
+                }
+            }
+        })
+        .await
+    }
+}
+
+async fn watch<P: Clone, T: 'static>(
+    executor: BackgroundExecutor,
+    work: Task<T>,
+    progress: ProgressSlot<P>,
+    mut sample: impl FnMut(Option<P>),
+) -> T {
+    let mut work = Box::pin(work);
+    loop {
+        let timer = Box::pin(executor.timer(Duration::from_millis(250)));
+        let event = select(work, timer).await;
+        let value = progress
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        sample(value);
         match event {
             Either::Left((result, _)) => return result,
             Either::Right(((), pending)) => work = pending,

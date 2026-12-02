@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use pica_workspace::DocumentId;
 
-use super::work::WorkStatus;
+use super::work::{Operation, WorkStatus};
 
 const HISTORY_LIMIT: usize = 24;
 
@@ -19,6 +19,7 @@ pub(crate) struct TaskToken {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TaskKind {
+    Export,
     Publish,
     Import,
 }
@@ -33,6 +34,8 @@ pub(crate) enum Scope {
 pub(crate) enum Progress {
     #[default]
     Indeterminate,
+    Label(&'static str),
+    Operation(Operation),
     Stage {
         label: &'static str,
         step: u8,

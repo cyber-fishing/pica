@@ -96,10 +96,23 @@ impl SiteRequest {
     ///
     /// A missing export runtime and the errors of [`SiteJob::run`].
     pub fn run(&self, cancel: &CancelToken) -> Result<SiteReport, ExportError> {
+        self.run_with_progress(cancel, &mut |_| {})
+    }
+
+    /// Builds the local site and reports progress as pages are written.
+    ///
+    /// # Errors
+    ///
+    /// A missing export runtime and the errors of [`SiteJob::run_with_progress`].
+    pub fn run_with_progress(
+        &self,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SiteBuildProgress),
+    ) -> Result<SiteReport, ExportError> {
         let status = self.environment.status();
         let runtime = require_ready(&status)?;
         self.job(cancel)?
-            .run(self.environment.as_ref(), runtime, cancel, &mut |_| {})
+            .run_with_progress(self.environment.as_ref(), runtime, cancel, progress)
     }
 
     /// Builds the site into `output` for a publish, reusing cached pages and

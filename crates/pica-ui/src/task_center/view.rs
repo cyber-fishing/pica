@@ -1,75 +1,104 @@
 //! The status indicator and the task list observe the same lifecycle state.
 
 use gpui::{
-    AppContext as _, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    Anchor, AppContext as _, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, point, px,
 };
 
 use super::model::{Task, TaskId};
 use super::{Completion, Phase, Progress, ResultAction, Scope, TaskCenter, TaskKind};
 use crate::components::{
-    Button, EmptyState, Icon, open_sized_content_dialog, progress_bar, test_target, tooltip,
+    Button, EmptyState, Icon, icon_button, progress_bar, test_target, tooltip,
 };
 use crate::i18n;
 use crate::theme::{ShellTheme, Theme};
 
+impl TaskCenter {
+    fn close_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+}
+
 impl Render for TaskCenter {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.tasks.active();
         let shell = Theme::current(cx).shell;
         let count = active.len().to_string();
-        let label = if active.is_empty() {
-            i18n::tr("tasks.short_title")
-        } else {
-            i18n::text(
-                "tasks.status_count",
-                &[("count".into(), count.clone())],
-                "Tasks",
-            )
-        };
         let description = active.last().map_or_else(
-            || i18n::tr("tasks.title"),
+            || {
+                i18n::tr(if self.new_results {
+                    "tasks.new_results"
+                } else {
+                    "tasks.title"
+                })
+            },
             |task| {
                 i18n::text(
                     "tasks.active_label",
                     &[
-                        ("count".into(), count),
+                        ("count".into(), count.clone()),
                         ("status".into(), activity(task, shell).to_string()),
                     ],
                     "Active tasks",
                 )
             },
         );
-        div().children(
-            (!active.is_empty() || !self.tasks.history().is_empty()).then(|| {
-                Button::new("task-center-button")
-                    .icon(Icon::Inbox)
-                    .label(label)
-                    .tooltip(description.clone())
-                    .accessibility_label(description)
-                    .track_focus(&self.focus)
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        let center = cx.entity();
-                        let list = cx.new(|cx| TaskList::new(center, cx));
-                        open_sized_content_dialog(
-                            window,
-                            cx,
-                            i18n::tr("tasks.title"),
-                            list.into(),
-                            Some(520.0),
-                            Some(i18n::tr("tasks.close")),
-                            |_, _| {},
-                        );
-                    }))
-            }),
-        )
+        let mut toggle = icon_button("task-center-button", Icon::Inbox, description)
+            .track_focus(&self.focus)
+            .small()
+            .ghost()
+            .selected(self.list.is_some())
+            .toggled(self.list.is_some())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.list.is_some() {
+                    this.close_list(window, cx);
+                } else {
+                    let center = cx.entity();
+                    let list = cx.new(|cx| TaskList::new(center, cx));
+                    let focus = list.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                    this.list = Some(list);
+                    this.new_results = false;
+                    cx.notify();
+                }
+            }));
+        if !active.is_empty() {
+            toggle = toggle.label(count);
+        }
+        let viewport = window.viewport_size();
+        div()
+            .relative()
+            .flex_none()
+            .child(toggle)
+            .children((self.new_results && active.is_empty()).then(|| {
+                div()
+                    .absolute()
+                    .top(px(3.0))
+                    .right(px(3.0))
+                    .size(px(5.0))
+                    .rounded_full()
+                    .bg(shell.accent)
+            }))
+            .children(self.list.clone().map(|list| {
+                deferred(
+                    anchored()
+                        .anchor(Anchor::BottomRight)
+                        .position(point(
+                            viewport.width - px(shell.space_sm),
+                            viewport.height - px(shell.status_height + shell.space_sm),
+                        ))
+                        .child(list),
+                )
+            }))
     }
 }
 
-struct TaskList {
+pub(super) struct TaskList {
     center: gpui::WeakEntity<TaskCenter>,
+    focus: FocusHandle,
     expanded: Option<TaskId>,
     _updated: Subscription,
 }
@@ -79,15 +108,22 @@ impl TaskList {
         let updated = cx.observe(&center, |_, _, cx| cx.notify());
         Self {
             center: center.downgrade(),
+            focus: cx.focus_handle(),
             expanded: None,
             _updated: updated,
         }
     }
 
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self
+            .center
+            .update(cx, |center, cx| center.close_list(window, cx));
+    }
+
     fn row(
         &self,
         task: &Task,
-        result: Option<&ResultAction>,
+        results: &[ResultAction],
         divider: bool,
         shell: ShellTheme,
         cx: &Context<Self>,
@@ -106,9 +142,11 @@ impl TaskList {
         if divider {
             row = row.border_t_1().border_color(shell.border);
         }
-        let icon = match task.kind {
-            TaskKind::Publish => Icon::ExternalLink,
-            TaskKind::Import => Icon::FilePlus,
+        let icon = match (task.kind, task.scope) {
+            (TaskKind::Export, Scope::Workspace) => Icon::FolderOpen,
+            (TaskKind::Export, Scope::Document(_)) => Icon::Export,
+            (TaskKind::Publish, _) => Icon::ExternalLink,
+            (TaskKind::Import, _) => Icon::FilePlus,
         };
         let (state, tone) = phase_style(task.phase, shell);
         let headline = div()
@@ -144,13 +182,9 @@ impl TaskList {
             .min_w_0()
             .gap(px(shell.space_xs))
             .child(headline)
-            .children(
-                (task.kind == TaskKind::Publish && task.scope == Scope::Workspace)
-                    .then(|| secondary(shell).child(i18n::tr("tasks.workspace_site"))),
-            )
             .children(work_progress(task, shell))
             .children(task_details(task, expanded, failed, shell));
-        if task.cancellable || result.is_some() || can_expand {
+        if task.cancellable || !results.is_empty() || can_expand {
             let center = self.center.clone();
             let actions = div()
                 .flex()
@@ -166,16 +200,29 @@ impl TaskList {
                             let _ = center.update(cx, |center, cx| center.cancel(token, cx));
                         })
                 }))
-                .children(result.cloned().map(|action| {
+                .children(results.iter().cloned().enumerate().map(|(index, action)| {
                     let icon = match action.label {
                         "tasks.retry" => Icon::Refresh,
+                        "export.reveal" => Icon::Folder,
                         _ => Icon::ExternalLink,
                     };
-                    Button::new(("task-result", token.id.0))
+                    let id = if index == 0 {
+                        "task-result"
+                    } else {
+                        "task-followup"
+                    };
+                    let owner = self.center.clone();
+                    Button::new((id, token.id.0))
                         .small()
                         .icon(icon)
                         .label(i18n::tr(action.label))
-                        .on_click(move |_, window, cx| (action.run)(window, cx))
+                        .on_click(move |_, window, cx| {
+                            if action.label != "export.reveal" {
+                                let _ =
+                                    owner.update(cx, |center, cx| center.close_list(window, cx));
+                            }
+                            (action.run)(window, cx);
+                        })
                 }))
                 .children(can_expand.then(|| {
                     Button::new(("task-details-toggle", token.id.0))
@@ -249,7 +296,9 @@ impl TaskList {
 impl Render for TaskList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
-        let height = (f32::from(window.viewport_size().height) * 0.9 - 72.0).clamp(96.0, 520.0);
+        let viewport = window.viewport_size();
+        let height = (f32::from(viewport.height) - shell.status_height - 88.0).clamp(56.0, 380.0);
+        let width = (f32::from(viewport.width) - 2.0 * shell.space_sm).clamp(120.0, 420.0);
         let mut list = div()
             .id("task-center-entries")
             .overflow_y_scroll()
@@ -272,7 +321,7 @@ impl Render for TaskList {
                         active
                             .iter()
                             .enumerate()
-                            .map(|(index, task)| self.row(task, None, index != 0, shell, cx)),
+                            .map(|(index, task)| self.row(task, &[], index != 0, shell, cx)),
                     )
                 }))
                 .children((!history.is_empty()).then(|| {
@@ -284,7 +333,10 @@ impl Render for TaskList {
                         history.iter().enumerate().map(|(index, task)| {
                             self.row(
                                 task,
-                                center.results.get(&task.token.id),
+                                center
+                                    .results
+                                    .get(&task.token.id)
+                                    .map_or(&[], Vec::as_slice),
                                 index != 0,
                                 shell,
                                 cx,
@@ -297,11 +349,44 @@ impl Render for TaskList {
             true
         };
         div()
+            .id("task-center-popover")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close(window, cx);
+                }
+            }))
+            .w(px(width))
             .flex()
             .flex_col()
-            .min_w_0()
+            .gap(px(shell.space_sm))
+            .p(px(shell.space_md))
+            .rounded(px(shell.radius_lg))
+            .border_1()
+            .border_color(shell.border)
+            .bg(shell.surface)
+            .shadow(shell.elevation())
+            .occlude()
             .text_color(shell.text)
             .text_size(px(shell.ui_font_size))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(i18n::tr("tasks.title")),
+                    )
+                    .child(
+                        icon_button("task-center-close", Icon::Close, i18n::tr("tasks.close"))
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    ),
+            )
             .child(
                 list.children(empty.then(|| EmptyState::new(Icon::Inbox, i18n::tr("tasks.empty")))),
             )
@@ -359,6 +444,12 @@ fn secondary(shell: ShellTheme) -> gpui::Div {
 
 fn work_progress(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
     match &task.progress {
+        Progress::Label(label) if task.phase == Phase::Running => {
+            Some(secondary(shell).child(i18n::tr(label)))
+        }
+        Progress::Operation(operation) if task.phase == Phase::Running => {
+            Some(secondary(shell).child(operation.text()))
+        }
         Progress::Stage {
             label,
             step,
@@ -370,7 +461,9 @@ fn work_progress(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
                 .child(stage(label, *step, *total))
                 .children(
                     (task.phase != Phase::WaitingForConfirmation)
-                        .then(|| div().mt(px(shell.space_xs)).child(status.detail())),
+                        .then_some(status.operation)
+                        .flatten()
+                        .map(|operation| div().mt(px(shell.space_xs)).child(operation.text())),
                 )
                 .children(
                     (task.phase == Phase::Running && *label == "github.docs_enabling_pages").then(
@@ -501,6 +594,8 @@ fn activity(task: &Task, shell: ShellTheme) -> SharedString {
         return i18n::tr(phase_style(task.phase, shell).0);
     }
     match &task.progress {
+        Progress::Label(label) => i18n::tr(label),
+        Progress::Operation(operation) => operation.text(),
         Progress::Stage {
             label, step, total, ..
         } => stage(label, *step, *total),

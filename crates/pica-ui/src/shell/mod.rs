@@ -932,6 +932,10 @@ impl WorkbenchView {
             self.settings
                 .update(cx, |settings, cx| settings.reload(window, cx));
         }
+        let environment = self.export.environment();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_export_environment(environment, cx)
+        });
         self.retarget(window, cx);
         cx.notify();
     }

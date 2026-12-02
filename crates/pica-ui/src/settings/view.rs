@@ -23,6 +23,7 @@ use crate::theme::Theme;
 
 mod about;
 mod auto_save;
+mod export_runtime;
 mod feishu;
 mod guidance;
 mod keybindings;
@@ -46,8 +47,7 @@ pub enum SettingsPanelEvent {
     SitePublishRecordCleared,
 }
 
-/// A navigation destination. Every settings destination except About maps
-/// directly to one independent `pica-settings` TOML table.
+/// A navigation destination for preferences or capability information.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
     /// Language and future launch preferences (`[general]`).
@@ -63,7 +63,8 @@ pub enum SettingsSection {
     Files,
     /// Git behaviour (`[git]`).
     Git,
-    /// External export programs (`[export]`).
+    /// The bundled document and site export tools.
+    Export,
     /// User key bindings for registered commands (`keybindings.toml`).
     Keybindings,
     /// Agent review behaviour (`[agent]`).
@@ -77,13 +78,14 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
         Self::Editor,
         Self::Files,
         Self::Git,
+        Self::Export,
         Self::Keybindings,
         Self::Agent,
         Self::Mcp,
@@ -99,6 +101,7 @@ impl SettingsSection {
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
             Self::Git => "settings.section_git",
+            Self::Export => "settings.section_export",
             Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
@@ -115,6 +118,7 @@ impl SettingsSection {
             Self::Editor => "settings.section_editor_description",
             Self::Files => "settings.section_files_description",
             Self::Git => "settings.section_git_description",
+            Self::Export => "settings.section_export_description",
             Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
@@ -370,6 +374,7 @@ pub struct SettingsPanel {
     asset_directory: Entity<TextInput>,
     feishu_cli_path: Entity<TextInput>,
     feishu_probe: feishu::Probe,
+    export_runtime: export_runtime::RuntimeProbe,
     keybindings: KeybindingsState,
     query: String,
     numbers: [NumberControl; 5],
@@ -539,6 +544,7 @@ impl SettingsPanel {
             asset_directory,
             feishu_cli_path,
             feishu_probe: feishu::Probe::default(),
+            export_runtime: export_runtime::RuntimeProbe::default(),
             keybindings: KeybindingsState::default(),
             query: String::new(),
             numbers,
@@ -639,8 +645,10 @@ impl SettingsPanel {
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.keybindings.cancel();
         self.section = section;
-        if section == SettingsSection::Git {
-            self.refresh_publish_record(cx);
+        match section {
+            SettingsSection::Git => self.refresh_publish_record(cx),
+            SettingsSection::Export => self.check_export_runtime(false, cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -1145,7 +1153,7 @@ impl SettingsPanel {
             ]
             .into_iter()
             .any(|key| matches(i18n::tr(key))),
-            SettingsSection::About => false,
+            SettingsSection::Export | SettingsSection::About => false,
         }
     }
 
@@ -1579,6 +1587,7 @@ impl Render for SettingsPanel {
                 SettingsSection::Typography => self.typography_section(cx),
                 SettingsSection::Files => self.files_section(cx),
                 SettingsSection::Git => self.git_section(cx),
+                SettingsSection::Export => self.export_section(cx).into_any_element(),
                 SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor => self.editor_section(cx),

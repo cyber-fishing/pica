@@ -113,7 +113,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hooks = self.wizard_hooks();
+        let hooks = self.wizard_hooks(cx);
         let guided = launch.kind.as_deref().filter(|kind| {
             service
                 .registry()
@@ -142,10 +142,14 @@ impl WorkbenchView {
 
     /// Guided targets start their own flow; a publish refreshes the Git and
     /// Publish panels.
-    fn wizard_hooks(&self) -> Hooks {
+    fn wizard_hooks(&self, cx: &gpui::App) -> Hooks {
         let git = self.git().map(Entity::downgrade);
         let panel = self.open.as_ref().map(|open| open.publish.downgrade());
         Hooks {
+            tasks: self
+                .open
+                .as_ref()
+                .map(|open| open.status.read(cx).tasks().downgrade()),
             guided: Rc::new(|kind, window, cx| {
                 if kind == GITHUB_PAGES_KIND {
                     window.dispatch_action(Box::new(crate::github::PublishDocsSite), cx);
