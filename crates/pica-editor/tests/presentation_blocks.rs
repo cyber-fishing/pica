@@ -331,13 +331,13 @@ fn callout_blank_lines_and_multiple_paragraphs_keep_their_container() {
         &[
             "C:note | CalloutTitle",
             "C:note | Paragraph | _:\"first\"",
-            "C:note | Blank",
+            "C:note | ContainerLine",
             "C:note | Paragraph | _:\"second\"",
         ],
         &[
             "C:note | CalloutTitle | SYNTAX:\"> [!NOTE]\"",
             "C:note | Paragraph | SYNTAX:\"> \" _:\"first\"",
-            "C:note | Blank | SYNTAX:\">\"",
+            "C:note | ContainerLine | SYNTAX:\">\"",
             "C:note | Paragraph | SYNTAX:\"> \" _:\"second\"",
         ],
     );
@@ -395,12 +395,12 @@ fn loose_items_first_only_on_first_leaf() {
 }
 
 #[test]
-fn empty_items_get_a_blank_leaf() {
+fn empty_items_get_a_container_line() {
     check(
         "-\n- x",
-        &["L:b^ | Blank", "L:b^ | Paragraph | _:\"x\""],
+        &["L:b^ | ContainerLine", "L:b^ | Paragraph | _:\"x\""],
         &[
-            "L:b^ | Blank | SYNTAX:\"-\"",
+            "L:b^ | ContainerLine | SYNTAX:\"-\"",
             "L:b^ | Paragraph | SYNTAX:\"- \" _:\"x\"",
         ],
     );

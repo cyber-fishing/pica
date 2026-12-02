@@ -36,9 +36,6 @@ pub struct Row {
     pub line_height: f32,
     /// Where each visual line starts.
     pub line_starts: Vec<ShapedIndex>,
-    /// How far the caret moves vertically: negative in a row shorter than a
-    /// line (a blank line in Live mode), which centres it.
-    pub caret_dy: f32,
 }
 
 impl RowShape for Row {
@@ -261,7 +258,7 @@ impl LeafLayout {
         let (x, y) = geometry::caret_origin(row, index);
         Some(Rect {
             x: self.text_left + x,
-            y: self.text_top + row.top + y + row.caret_dy,
+            y: self.text_top + row.top + y,
             w: width,
             h: row.line_height,
         })

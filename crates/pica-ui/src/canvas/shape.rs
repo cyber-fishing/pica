@@ -103,8 +103,6 @@ pub(super) struct RowMetrics {
     pub font_size: f32,
     pub line_height: f32,
     pub width: f32,
-    /// The fixed height of a row in a blank leaf (Live mode).
-    pub blank_row: Option<f32>,
 }
 
 /// Shapes every line of `shaped` into rows stacked from the top; returns them
@@ -141,7 +139,6 @@ fn shape_row(
         font_size,
         line_height,
         width,
-        blank_row,
     } = *metrics;
     let runs: Vec<TextRun> = shaped
         .spans_in(line)
@@ -198,7 +195,7 @@ fn shape_row(
         .filter(|room| line.start <= room.range.start && room.range.start < line.end)
         .map(|room| room.line_height_for(ascent, descent))
         .fold(line_height, f32::max);
-    let height = blank_row.unwrap_or(line_height * line_starts.len() as f32);
+    let height = line_height * line_starts.len() as f32;
     Some(Row {
         line: wrapped,
         range: line.clone(),
@@ -206,7 +203,6 @@ fn shape_row(
         height,
         line_height,
         line_starts,
-        caret_dy: (height - line_height).min(0.0) / 2.0,
     })
 }
 

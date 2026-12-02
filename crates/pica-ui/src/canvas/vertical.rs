@@ -21,6 +21,18 @@ impl SizeRole {
     }
 }
 
+/// Live compresses whitespace-only rows. A container marker reserves a
+/// regular editing row even when its source text is folded.
+pub(super) fn compact_blank_height(
+    theme: &Theme,
+    mode: Mode,
+    kind: &LeafKind,
+    line_height: f32,
+) -> Option<f32> {
+    (mode == Mode::Live && matches!(kind, LeafKind::Blank))
+        .then_some(line_height * theme.blank_line_ratio)
+}
+
 /// The space after a top-level block. An explicit blank block can supply
 /// some or all of the space at a section boundary.
 #[derive(Clone, Copy, Debug)]

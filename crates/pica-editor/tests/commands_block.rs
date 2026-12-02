@@ -110,6 +110,8 @@ fn task(input: &str, expected: &str) {
 #[test]
 fn toggle_task_flips_the_checkbox() {
     task("- [| ] a", "- [|x] a");
+    task("- [| ]", "- [|x]");
+    task("1. [x|]\n2. Next", "1. [ |]\n2. Next");
     task("- |[ ] a", "- |[x] a");
     task("- [ |] a", "- [x|] a");
     task("- [ ]| a", "- [x]| a");

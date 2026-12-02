@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::{BlockPresentation, Leaf, LeafKind, ViewportProjection, present_block_selected};
+use pica_editor::{BlockPresentation, Leaf, ViewportProjection, present_block_selected};
 
 use std::sync::Arc;
 
@@ -33,9 +33,9 @@ use crate::canvas::lazy_heights::{BlockState, group_for};
 use crate::canvas::lazy_plan::{self, GROUP_LEAVES, Measured};
 
 pub use crate::canvas::lazy_heights::{Focus, LazyHeights, Viewing};
-use crate::canvas::style::{Mode, leaf_style};
+use crate::canvas::style::leaf_style;
 use crate::canvas::textmap::{BlockOffset, LeafText};
-use crate::canvas::vertical::{BlockGap, leaf_gap};
+use crate::canvas::vertical::{BlockGap, compact_blank_height, leaf_gap};
 
 /// Blocks at least this long (in bytes) are laid out by window.
 pub const LAZY_MIN_BYTES: usize = 64 * 1024;
@@ -343,7 +343,6 @@ struct Estimate {
 impl Estimate {
     fn of(source: &LazySource<'_>, leaves: &[Leaf]) -> Self {
         let theme = source.build.theme;
-        let live = source.build.mode == Mode::Live;
         let mut leaf_heights = Vec::with_capacity(leaves.len());
         let mut leaf_gaps = Vec::with_capacity(leaves.len());
         for (index, leaf) in leaves.iter().enumerate() {
@@ -352,11 +351,8 @@ impl Estimate {
                 .text_metrics(theme);
             let per_line = ((source.build.width / (size * 0.55)) as usize).max(8);
             let bytes = BufferOffset::range_len(&leaf.range);
-            let height = if live && matches!(leaf.kind, LeafKind::Blank) {
-                line * theme.blank_line_ratio
-            } else {
-                line * bytes.div_ceil(per_line).max(1) as f32
-            };
+            let height = compact_blank_height(theme, source.build.mode, &leaf.kind, line)
+                .unwrap_or_else(|| line * bytes.div_ceil(per_line).max(1) as f32);
             leaf_heights.push(height);
             leaf_gaps.push(leaf_gap(
                 theme,

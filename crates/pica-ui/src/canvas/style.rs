@@ -188,7 +188,10 @@ pub fn leaf_style(kind: &LeafKind, mode: Mode) -> LeafStyle {
             semibold: true,
             ..plain
         },
-        LeafKind::Paragraph | LeafKind::ThematicBreak | LeafKind::Blank => plain,
+        LeafKind::Paragraph
+        | LeafKind::ThematicBreak
+        | LeafKind::Blank
+        | LeafKind::ContainerLine => plain,
     }
 }
 

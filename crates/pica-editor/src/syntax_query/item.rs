@@ -62,9 +62,8 @@ impl ItemParts {
         })
     }
 
-    /// Returns `true` when the item has no text: only a marker, or a marker
-    /// followed by a bare `[ ]` / `[x]` that is not a task checkbox because
-    /// nothing follows it.
+    /// Whether the item has no body after its markers. A literal bare
+    /// checkbox is also accepted for dialects without task list recognition.
     pub(crate) fn is_empty(&self, item: &RedNode, text: &Rope) -> bool {
         let mut blocks = item.child_nodes().filter(|child| {
             !matches!(
@@ -82,7 +81,9 @@ impl ItemParts {
                     && block
                         .child_nodes()
                         .find(|child| child.kind() == SyntaxKind::InlineContent)
-                        .is_some_and(|content| is_bare_checkbox(&content, text))
+                        .is_none_or(|content| {
+                            content.range().is_empty() || is_bare_checkbox(&content, text)
+                        })
             }
             _ => false,
         }

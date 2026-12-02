@@ -478,3 +478,118 @@ fn an_edited_block_keeps_the_extents_measured_before_the_edit(cx: &mut TestAppCo
     );
     assert!(edited.drift.abs() < 0.01, "drift {}", edited.drift);
 }
+
+#[gpui::test]
+fn empty_live_rows_keep_their_carets_in_the_clickable_line(cx: &mut TestAppContext) {
+    use pica_buffer::{Bias, TextSource as _};
+    use pica_editor::LeafKind;
+
+    for (source, line, compact) in [
+        ("1. First\n2. \n3. Next\n", "2. \n", false),
+        ("- First\n- \n- Next\n", "- \n", false),
+        ("- First\n  1. Nested\n  2. \n  3. Next\n", "  2. \n", false),
+        ("1. First\n2. ", "2. ", false),
+        ("> First\n>\n> Next\n", ">\n", false),
+        ("> [!NOTE]\n>\n> Next\n", ">\n", false),
+        ("[^n]: \n\nNext\n", "[^n]: \n", false),
+        ("First\n\nNext\n", "\n", true),
+        ("- First\n\n  Next\n", "\n", true),
+    ] {
+        let fixture = Fixture::new(source);
+        with_context(cx, &fixture, |build, fixture| {
+            let (index, leaf_index) = (0..fixture.syntax.top_level_count())
+                .find_map(|index| {
+                    let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, index)?;
+                    block
+                        .leaves
+                        .iter()
+                        .position(|leaf| fixture.rope.slice(leaf.range.clone()) == line)
+                        .map(|leaf_index| (index, leaf_index))
+                })
+                .unwrap_or_else(|| panic!("missing {line:?} in {source:?}"));
+            let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, index).unwrap();
+            let kind = if compact {
+                LeafKind::Blank
+            } else {
+                LeafKind::ContainerLine
+            };
+            assert_eq!(block.leaves[leaf_index].kind, kind, "{source:?}");
+            let layout = eager_block(build, fixture, index);
+            let leaf = &layout.leaves[leaf_index];
+            let row = &leaf.rows[0];
+            let body = build.theme.base_font_size * build.theme.line_height_ratio;
+            let expected = if compact {
+                body * build.theme.blank_line_ratio
+            } else {
+                body
+            };
+            assert!((row.height - expected).abs() < 0.02, "{source:?}");
+            assert!((row.line_height - expected).abs() < 0.02, "{source:?}");
+            let offset = leaf.map.to_block(row.range.start, Bias::Right);
+            let caret = leaf.caret_rect(offset, 1.0).unwrap();
+            assert!((caret.h - expected).abs() < 0.02, "{source:?}");
+            assert!(caret.y >= leaf.top - 0.02, "{source:?}");
+            assert!(
+                caret.y + caret.h <= leaf.top + leaf.height + 0.02,
+                "{source:?}"
+            );
+            assert_eq!(
+                layout.leaf_at_y(caret.y + caret.h - 0.25).unwrap().range,
+                leaf.range,
+                "{source:?}",
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn an_empty_list_marker_does_not_count_toward_heading_margin(cx: &mut TestAppContext) {
+    use pica_editor::LeafKind;
+
+    let fixture = Fixture::new("- First\n- \n\n## Next\n");
+    with_context(cx, &fixture, |build, fixture| {
+        let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, 0).unwrap();
+        let marker = block
+            .leaves
+            .iter()
+            .position(|leaf| matches!(leaf.kind, LeafKind::ContainerLine))
+            .expect("empty list item");
+        let layout = eager(build, fixture);
+        let leaf = &layout.leaves[marker];
+        let heading_gap = layout.height - leaf.top - leaf.height;
+        assert!((heading_gap - build.theme.heading_space_before).abs() < 0.02);
+    });
+}
+
+#[gpui::test]
+fn live_empty_tasks_draw_a_checkbox_at_full_line_height(cx: &mut TestAppContext) {
+    use pica_editor::{Container, ListMarker};
+
+    use crate::canvas::decor::Decoration;
+
+    let fixture = Fixture::new("- [ ]\n- [x] \n- Next\n");
+    with_context(cx, &fixture, |build, fixture| {
+        let block = present_block(&fixture.rope, &fixture.syntax, &fixture.map, 0).unwrap();
+        let layout = eager(build, fixture);
+        let expected_height = build.theme.base_font_size * build.theme.line_height_ratio;
+        for (index, checked) in [false, true].into_iter().enumerate() {
+            let presentation = &block.leaves[index];
+            let rendered = &layout.leaves[index];
+            assert!(matches!(
+                presentation.containers.as_slice(),
+                [Container::ListItem {
+                    marker: ListMarker::Task { checked: actual, .. },
+                    first: true,
+                }] if *actual == checked
+            ));
+            assert!(rendered.decorations.iter().any(|decoration| {
+                if checked {
+                    matches!(decoration, Decoration::Label { .. })
+                } else {
+                    matches!(decoration, Decoration::Outline { .. })
+                }
+            }));
+            assert!((rendered.rows[0].height - expected_height).abs() < 0.02);
+        }
+    });
+}

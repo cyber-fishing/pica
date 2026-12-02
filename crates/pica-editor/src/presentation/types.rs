@@ -75,11 +75,11 @@ pub enum LeafKind {
     Frontmatter,
     /// A link reference definition.
     Definition,
-    /// Blank lines, or a line that holds only container markers: the opening
-    /// line of a list item, footnote or quote whose content starts on a later
-    /// line or that has none. Such a line is a leaf of its own, so every line
-    /// that starts a container maps to a distinct leaf.
+    /// One or more lines with only whitespace.
     Blank,
+    /// A line holding only container markers, such as an empty list item,
+    /// quote or footnote. It still owns a visible marker or an editing row.
+    ContainerLine,
 }
 
 /// A container a leaf sits in.

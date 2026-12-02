@@ -224,8 +224,8 @@ fn parse_callout(content: &str, from: usize) -> Option<usize> {
     matches!(content.as_bytes().get(end), None | Some(b' ' | b'\t')).then_some(end)
 }
 
-/// Parses a task checkbox `[ ]`, `[x]` or `[X]` at `from`, which must be
-/// followed by spaces or tabs and then content; returns its end.
+/// Parses a task checkbox `[ ]`, `[x]` or `[X]` at `from`, ending the
+/// line or separated from following content by a space or tab.
 fn parse_task(content: &str, from: usize) -> Option<usize> {
     let bytes = content.as_bytes();
     let checked = matches!(bytes.get(from + 1), Some(b' ' | b'\t' | b'x' | b'X'));
@@ -233,8 +233,7 @@ fn parse_task(content: &str, from: usize) -> Option<usize> {
         return None;
     }
     let end = from + 3;
-    let content_start = skip_spaces(content, end);
-    (content_start > end && content_start < content.len()).then_some(end)
+    matches!(bytes.get(end), None | Some(b' ' | b'\t')).then_some(end)
 }
 
 impl<S: TextSource + ?Sized> Parser<'_, S> {
@@ -456,8 +455,8 @@ mod tests {
         assert_eq!(parse_callout("[!]", 0), None);
         assert_eq!(parse_task("[ ] a", 0), Some(3));
         assert_eq!(parse_task("[X]\tb", 0), Some(3));
-        assert_eq!(parse_task("[x]", 0), None);
-        assert_eq!(parse_task("[x]  ", 0), None);
+        assert_eq!(parse_task("[x]", 0), Some(3));
+        assert_eq!(parse_task("[x]  ", 0), Some(3));
         assert_eq!(parse_task("[y] a", 0), None);
     }
 }
