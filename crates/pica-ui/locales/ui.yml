@@ -2924,11 +2924,38 @@ github:
 
 tasks:
   title:
+    en: "Task Center"
+    zh-CN: "任务中心"
+  short_title:
     en: "Tasks"
     zh-CN: "任务"
+  status_count:
+    en: "Tasks (%{count})"
+    zh-CN: "任务 (%{count})"
   active_label:
-    en: "%{count} active · %{status}"
-    zh-CN: "%{count} 个任务 · %{status}"
+    en: "Tasks (%{count} active)\n%{status}"
+    zh-CN: "任务（%{count} 项正在处理）\n%{status}"
+  active:
+    en: "Active"
+    zh-CN: "活动任务"
+  recent:
+    en: "Recent"
+    zh-CN: "最近任务"
+  empty:
+    en: "No recent tasks"
+    zh-CN: "暂无最近任务"
+  show_details:
+    en: "Show details"
+    zh-CN: "查看详情"
+  hide_details:
+    en: "Hide details"
+    zh-CN: "收起详情"
+  copy_details:
+    en: "Copy details"
+    zh-CN: "复制详情"
+  warnings:
+    en: "Warnings (%{count})"
+    zh-CN: "警告（%{count} 条）"
   cancel:
     en: "Cancel task"
     zh-CN: "取消任务"
@@ -2941,9 +2968,9 @@ tasks:
   pages_cannot_cancel:
     en: "GitHub is applying the Pages settings. This step cannot be cancelled."
     zh-CN: "GitHub 正在应用 Pages 设置，这一步无法取消。"
-  workspace_publish:
-    en: "Publish workspace site"
-    zh-CN: "发布工作区网站"
+  workspace_site:
+    en: "Workspace site"
+    zh-CN: "工作区网站"
   queued:
     en: "Queued"
     zh-CN: "已排队"
@@ -2951,8 +2978,8 @@ tasks:
     en: "Working"
     zh-CN: "正在处理"
   stage:
-    en: "%{step}/%{total} · %{name}"
-    zh-CN: "%{step}/%{total} · %{name}"
+    en: "%{name} (%{step}/%{total})"
+    zh-CN: "%{name}（%{step}/%{total}）"
   waiting:
     en: "Waiting for confirmation"
     zh-CN: "等待确认"
@@ -2972,11 +2999,11 @@ tasks:
     en: "Import media"
     zh-CN: "导入媒体"
   import_file:
-    en: "%{index}/%{total} · %{file}"
-    zh-CN: "%{index}/%{total} · %{file}"
-  import_percent:
-    en: "%{index}/%{total} · %{file} · %{percent}%"
-    zh-CN: "%{index}/%{total} · %{file} · %{percent}%"
+    en: "%{index}/%{total}  %{file}"
+    zh-CN: "%{index}/%{total}  %{file}"
+  status_progress:
+    en: "%{file}\n%{percent}% complete"
+    zh-CN: "%{file}\n已完成 %{percent}%"
   import_failed:
     en: "The media import could not finish."
     zh-CN: "媒体导入未能完成。"

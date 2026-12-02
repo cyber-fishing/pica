@@ -11,9 +11,9 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{Progress, ProgressIndicator, ProgressTrack, TestSupportExt as _};
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 use gpui_kit::component::list::ListItem;
@@ -38,6 +38,39 @@ pub(crate) fn focused_test_target(
     focus: &gpui::FocusHandle,
 ) -> gpui::AnyElement {
     element.test_support().track_focus(focus).into_any_element()
+}
+
+/// Draws a determinate progress indicator without scheduling animation frames.
+pub(crate) fn progress_bar(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    percent: u8,
+    shell: ShellTheme,
+) -> impl IntoElement {
+    let value = f32::from(percent.min(100));
+    Progress::new(id)
+        .accessibility_label(label)
+        .value(value)
+        .w_full()
+        .relative()
+        .h(px(shell.space_xs))
+        .child(
+            ProgressTrack::new()
+                .absolute()
+                .size_full()
+                .rounded_full()
+                .bg(shell.accent.opacity(0.18)),
+        )
+        .child(
+            ProgressIndicator::new()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(relative(value / 100.0))
+                .rounded_full()
+                .bg(shell.accent),
+        )
 }
 
 /// The tone of a [`CountBadge`].
