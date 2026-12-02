@@ -101,7 +101,6 @@ impl PublishTarget for FakeBlog {
             whole_site: false,
             single_note: true,
             can_update: true,
-            can_unpublish: true,
             uploads_media: false,
             themes: ThemeSupport::Site,
             offline_preview: false,
@@ -190,21 +189,6 @@ impl PublishTarget for FakeBlog {
             url: None,
             detail: None,
             items: done,
-            notes: Vec::new(),
-        })
-    }
-
-    fn unpublish(&self, _run: &Run<'_>, ids: &[String]) -> Result<Receipt, PublishError> {
-        self.remote
-            .0
-            .lock()
-            .unwrap()
-            .retain(|(id, _)| !ids.contains(id));
-        Ok(Receipt {
-            outcome: Outcome::Published,
-            url: None,
-            detail: None,
-            items: Vec::new(),
             notes: Vec::new(),
         })
     }

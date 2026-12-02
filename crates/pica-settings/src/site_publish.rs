@@ -1,16 +1,19 @@
-//! Last completed Git publication, scoped to the current workspace.
+//! The last Git publication as earlier versions remembered it, in the
+//! workspace's `.pica-publish.toml`. Pica now keeps destinations in the publish
+//! state (`pica-publish`), which reads this record once, moves it over and
+//! clears it.
 
 use std::io::Read as _;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 const FILE: &str = ".pica-publish.toml";
 const LIMIT: u64 = 16 * 1024;
 
 /// The destination and appearance of the last successful publication.
 /// Credentials and permission to replace history are never part of this record.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct SitePublishRecord {
     /// Validated Git remote address.
     pub remote: String,
@@ -49,24 +52,6 @@ impl SitePublishRecord {
         (text.len() as u64 <= LIMIT)
             .then(|| toml::from_str(&text).ok())
             .flatten()
-    }
-
-    /// Atomically saves a record after the publisher has validated the remote
-    /// and reported success.
-    ///
-    /// # Errors
-    /// Returns an error for I/O errors or if the record exceeds its size limit.
-    pub fn save(&self, root: &Path) -> Result<(), crate::SettingsError> {
-        let path = root.join(FILE);
-        let text = toml::to_string(self)?;
-        if text.len() as u64 > LIMIT {
-            return Err(crate::SettingsError::Io {
-                action: "save oversized publish record in",
-                path,
-                source: std::io::ErrorKind::InvalidData.into(),
-            });
-        }
-        crate::store::write_atomic(&path, text.as_bytes())
     }
 
     /// Removes this workspace's publication record, if any.

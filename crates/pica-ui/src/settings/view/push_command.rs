@@ -1,7 +1,7 @@
 //! The Git section's row: the command behind every push Pica makes (#222).
 
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
-use pica_settings::{GitSettings, PushCommand, SitePublishRecord};
+use pica_settings::{GitSettings, PushCommand};
 
 use super::{SettingsPanel, SettingsPanelEvent, choice_row};
 use crate::components::{Button, ButtonKind, SegmentedControl};
@@ -62,15 +62,20 @@ impl SettingsPanel {
         .detach();
     }
 
+    /// Forgets the shown publish target in the workspace's publish state, so
+    /// that neither "Publish website…" nor the Publish panel fill it in again.
     fn clear_publish_record(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.mcp_workspace.clone() else {
+        let (Some(root), Some(shown)) = (self.mcp_workspace.clone(), self.published_site.clone())
+        else {
             return;
         };
         cx.spawn(async move |this, cx| {
             let clear_root = root.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { SitePublishRecord::clear(&clear_root) })
+                .spawn(async move {
+                    crate::shell::site_publish::forget_publication(&clear_root, &shown.id)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.mcp_workspace.as_ref() != Some(&root) {
@@ -125,8 +130,7 @@ impl SettingsPanel {
                 .child(i18n::tr("site_publish.workspace_record"));
             if let Some(record) = &self.published_site {
                 group = group
-                    .child(record.remote.clone())
-                    .child(record.branch.clone())
+                    .child(record.title.clone())
                     .children(record.url.iter().cloned())
                     .child(
                         div().child(

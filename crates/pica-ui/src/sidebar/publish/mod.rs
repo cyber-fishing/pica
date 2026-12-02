@@ -1,35 +1,54 @@
 //! The Publish panel: the workspace's configured publish targets with the
 //! result of the last publish and the buttons that open the wizard.
+//!
+//! The state file may be committed by someone else, so nothing it says is
+//! shown or reused unchecked: each target's settings go through its schema
+//! ([`Registry::restore`]) and its title is described from those settings,
+//! never taken from the name stored in the file.
+
+mod row;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
+    AnyElement, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement as _, Styled, Window, div,
 };
-use pica_publish::{LastResult, PublishState, Registry, StateStore, TargetRecord};
+use pica_publish::{ConfigValues, Registry, StateStore, TargetId};
 use pica_workspace::WorkspaceConfig;
 
+pub use row::TargetRow;
+
 use crate::components::{Button, ButtonKind, EmptyState, Icon, SectionHeader, icon_button};
-use crate::github::links::is_site_link;
-use crate::shell::site_publish::age_text;
-use crate::{Theme, i18n};
+use crate::i18n;
 
 /// What the panel asks the workbench to do.
 #[derive(Clone, Debug)]
 pub enum PublishPanelEvent {
     /// Open the wizard at its first step, to add a target.
     New,
-    /// Open the wizard for this target.
-    Publish(TargetRecord),
-    /// Open the wizard for this target and run its offline preview.
-    Preview(TargetRecord),
+    /// Open the wizard for a target of `kind` with its restored settings.
+    Publish {
+        /// The target kind.
+        kind: String,
+        /// The settings, already restored through the target's schema.
+        values: ConfigValues,
+    },
+    /// Like [`PublishPanelEvent::Publish`], and run the offline preview.
+    Preview {
+        /// The target kind.
+        kind: String,
+        /// The settings, already restored through the target's schema.
+        values: ConfigValues,
+    },
+    /// A target was removed from the publish state.
+    Removed,
 }
 
 enum Load {
     Loading,
-    Ready(PublishState),
+    Ready(Vec<TargetRow>),
     Failed(String),
 }
 
@@ -58,18 +77,48 @@ impl PublishPanel {
 
     /// Reads the state again, in the background.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let (store, registry) = (self.store.clone(), Arc::clone(&self.registry));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    store.load().map(|state| {
+                        state
+                            .targets()
+                            .iter()
+                            .map(|record| TargetRow::of(record, &registry))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.load = match result {
+                    Ok(rows) => Load::Ready(rows),
+                    Err(error) => Load::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Forgets the target `id` in the background, then reads the state again.
+    /// The destination itself is not touched.
+    pub fn remove(&mut self, id: TargetId, cx: &mut Context<Self>) {
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { store.load() })
+                .spawn(async move { store.remove(&id) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.load = match result {
-                    Ok(state) => Load::Ready(state),
-                    Err(error) => Load::Failed(error.to_string()),
-                };
-                cx.notify();
+                if let Err(error) = result {
+                    this.load = Load::Failed(error.to_string());
+                    cx.notify();
+                    return;
+                }
+                cx.emit(PublishPanelEvent::Removed);
+                this.refresh(cx);
             });
         })
         .detach();
@@ -87,9 +136,9 @@ impl PublishPanel {
 
     /// The configured targets, once the state has been read.
     #[must_use]
-    pub fn targets(&self) -> Option<&[TargetRecord]> {
+    pub fn targets(&self) -> Option<&[TargetRow]> {
         match &self.load {
-            Load::Ready(state) => Some(state.targets()),
+            Load::Ready(rows) => Some(rows),
             Load::Loading | Load::Failed(_) => None,
         }
     }
@@ -101,72 +150,6 @@ impl PublishPanel {
             Load::Failed(detail) => Some(detail),
             Load::Loading | Load::Ready(_) => None,
         }
-    }
-
-    fn row(&self, index: usize, target: &TargetRecord, cx: &mut Context<Self>) -> AnyElement {
-        let shell = Theme::current(cx).shell;
-        let kind = self.registry.get(&target.kind).map_or_else(
-            || SharedString::from(target.kind.clone()),
-            |entry| i18n::tr(entry.name()),
-        );
-        let url = target
-            .last
-            .as_ref()
-            .and_then(|last| last.url.clone())
-            .filter(|url| is_site_link(url))
-            .map(|url| {
-                let open = url.clone();
-                Button::new(("publish-panel-url", index))
-                    .kind(ButtonKind::Ghost)
-                    .label(url)
-                    .on_click(move |_, _, cx| cx.open_url(&open))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(shell.gap))
-            .px(px(shell.panel_padding))
-            .py(px(shell.space_sm))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(target.name.clone()),
-            )
-            .child(
-                div()
-                    .text_color(shell.text_muted)
-                    .text_size(px(shell.ui_font_size_small))
-                    .child(format!("{kind} · {}", result_text(target.last.as_ref()))),
-            )
-            .children(url)
-            .child(self.actions(index, target, cx))
-            .into_any_element()
-    }
-
-    /// "Publish", and "Preview" for a target that previews offline.
-    fn actions(&self, index: usize, target: &TargetRecord, cx: &mut Context<Self>) -> Div {
-        let shell = Theme::current(cx).shell;
-        let offline = self
-            .registry
-            .get(&target.kind)
-            .is_some_and(|entry| entry.capabilities().offline_preview);
-        let (publish, preview) = (target.clone(), target.clone());
-        let actions = div().flex().gap(px(shell.gap)).child(
-            Button::new(("publish-panel-publish", index))
-                .label(i18n::tr("publish_center.publish"))
-                .kind(ButtonKind::Primary)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PublishPanelEvent::Publish(publish.clone()));
-                })),
-        );
-        actions.children(offline.then(|| {
-            Button::new(("publish-panel-preview", index))
-                .label(i18n::tr("publish_center.preview"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PublishPanelEvent::Preview(preview.clone()));
-                }))
-        }))
     }
 
     fn empty(cx: &mut Context<Self>) -> AnyElement {
@@ -183,20 +166,6 @@ impl PublishPanel {
             )
             .into_any_element()
     }
-}
-
-/// "Never published", or how long ago the last publish succeeded or failed.
-fn result_text(last: Option<&LastResult>) -> SharedString {
-    let Some(last) = last else {
-        return i18n::tr("publish_center.never");
-    };
-    let key = if last.ok {
-        "publish_center.published_ago"
-    } else {
-        "publish_center.failed_ago"
-    };
-    let age = age_text(last.at).to_string();
-    i18n::text(key, &[("age".to_owned(), age)], "")
 }
 
 impl Render for PublishPanel {
@@ -216,13 +185,12 @@ impl Render for PublishPanel {
                         .description(detail.clone()),
                 )
                 .into_any_element(),
-            Load::Ready(state) if state.targets().is_empty() => Self::empty(cx),
-            Load::Ready(state) => {
-                let rows: Vec<_> = state
-                    .targets()
+            Load::Ready(rows) if rows.is_empty() => Self::empty(cx),
+            Load::Ready(rows) => {
+                let rows: Vec<_> = rows
                     .iter()
                     .enumerate()
-                    .map(|(index, target)| self.row(index, target, cx))
+                    .map(|(index, row)| self.row(index, row, cx))
                     .collect();
                 div()
                     .id("publish-panel-list")

@@ -123,11 +123,58 @@ fn addresses_with_credentials_queries_or_other_schemes_are_refused() {
 }
 
 #[test]
-fn one_shot_fields_are_not_remembered() {
+fn one_shot_and_advanced_fields_are_not_remembered() {
     let mut values = named("a");
     values.set_flag("force", true);
     values.set_flag("strict", true);
     let kept = schema().remembered(&values);
     assert_eq!(kept.get("force"), None);
-    assert!(kept.flag("strict"));
+    assert_eq!(kept.get("strict"), None);
+    assert_eq!(kept.text("name"), "a");
+}
+
+#[test]
+fn a_restored_state_never_presets_a_hidden_or_one_run_choice() {
+    let advanced = Field::text("mode", "label.mode")
+        .kind(FieldKind::Choice(THEMES))
+        .initial(Initial::Text("dark"))
+        .advanced();
+    let mut schema = schema();
+    schema.fields.push(advanced);
+    let mut forged = named("  笔记 🙂 站点 ");
+    forged.set_flag("force", true);
+    forged.set_flag("strict", true);
+    forged.set_text("mode", "light");
+    forged.set_text("theme", "dark");
+    let restored = schema.restore(&forged).expect("valid");
+    assert_eq!(restored.text("name"), "笔记 🙂 站点");
+    assert_eq!(restored.text("theme"), "dark", "a kept choice is restored");
+    assert!(!restored.flag("force"));
+    assert!(!restored.flag("strict"));
+    assert_eq!(
+        restored.text("mode"),
+        "dark",
+        "advanced starts at its initial value"
+    );
+    assert_eq!(restored.get("site"), None);
+}
+
+#[test]
+fn a_restored_state_must_still_be_valid() {
+    let mut forged = named("a");
+    forged.set_text("site", "https://example.org/?token=x");
+    assert!(matches!(
+        schema().restore(&forged),
+        Err(ConfigError::InvalidUrl { .. })
+    ));
+    let mut unknown = named("a");
+    unknown.set_text("elsewhere", "x");
+    assert!(matches!(
+        schema().restore(&unknown),
+        Err(ConfigError::UnknownField { .. })
+    ));
+    assert!(matches!(
+        schema().restore(&ConfigValues::new()),
+        Err(ConfigError::Missing { .. })
+    ));
 }

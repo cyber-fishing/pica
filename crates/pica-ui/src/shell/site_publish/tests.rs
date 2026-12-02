@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use pica_export::{ExportError, ExportRequest, ReadyRuntime, RuntimeStatus};
-use pica_publish::PublishError;
+use pica_publish::{PublishError, StateStore};
 
 use super::wizard::{Hooks, Launch, PublishWizard, Step};
 use super::*;
@@ -82,11 +82,13 @@ fn open<'a>(
 }
 
 #[gpui::test]
-fn remembered_settings_fill_the_form_and_one_shot_choices_can_be_cleared(cx: &mut TestAppContext) {
+fn remembered_settings_fill_the_form_but_never_tick_replace_history(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().expect("workspace");
+    let mut forged = remote_values("/srv/远端 🙂/site.git");
+    forged.set_flag("strict", true);
     let launch = Launch {
         kind: Some(GIT_REMOTE_KIND.to_owned()),
-        values: Some(remote_values("/srv/远端 🙂/site.git")),
+        values: Some(forged),
         preview_now: false,
     };
     let (wizard, visual, started) = open(root.path(), launch, cx);
@@ -97,11 +99,13 @@ fn remembered_settings_fill_the_form_and_one_shot_choices_can_be_cleared(cx: &mu
             assert_eq!(values.text("remote"), "/srv/远端 🙂/site.git");
             assert_eq!(values.text("folder"), "站点 🌱 docs");
             assert_eq!(values.text("theme"), "dark");
-            assert!(values.flag("force"));
+            assert!(!values.flag("force"), "a stored force flag is ignored");
+            assert!(
+                !values.flag("strict"),
+                "advanced settings start at defaults"
+            );
             let form = wizard.form.as_mut().expect("form");
             assert!(form.has_advanced());
-            form.clear_one_shots();
-            assert!(!wizard.current_values(cx).flag("force"));
         });
     });
     assert!(started.borrow().is_empty());
@@ -125,7 +129,7 @@ fn the_offline_preview_reads_the_workspace_in_the_background(cx: &mut TestAppCon
             panic!("the preview step, error {:?}", wizard.error);
         };
         assert_eq!(preview.pages, 1);
-        assert!(preview.values.flag("force"), "kept for this run");
+        assert!(!preview.values.flag("force"), "never preset from memory");
     });
 }
 
@@ -145,7 +149,31 @@ fn an_invalid_site_address_stays_on_the_settings_step(cx: &mut TestAppContext) {
         let wizard = wizard.read(cx);
         assert!(matches!(wizard.step, Step::Settings));
         assert!(matches!(wizard.error, Some(PublishError::Config(_))));
+        let values = wizard.current_values(cx);
+        assert_eq!(
+            values.text("remote"),
+            "",
+            "the defaults replace unusable settings"
+        );
+        assert!(!values.text("url").contains("token"));
     });
+}
+
+#[test]
+fn failures_are_worded_by_their_kind() {
+    let second = std::time::Duration::from_secs(3);
+    assert_eq!(
+        view::error_text(&PublishError::VisibilityChanged),
+        i18n::tr("site_publish.stale")
+    );
+    assert_eq!(
+        view::error_text(&PublishError::PushTimeout(second)),
+        crate::task_center::work::push_timeout(second)
+    );
+    assert_eq!(
+        view::error_text(&PublishError::NoOrigin),
+        i18n::tr("site_publish.no_origin")
+    );
 }
 
 #[gpui::test]
@@ -171,31 +199,53 @@ fn choosing_the_docs_site_starts_its_guided_flow(cx: &mut TestAppContext) {
     assert_eq!(*started.borrow(), [GITHUB_PAGES_KIND.to_owned()]);
 }
 
+const LEGACY_RECORD: &str = "remote = \"/srv/site.git\"\nbranch = \"gh-pages\"\n\
+    folder = \"站点 🌱 docs\"\nurl = \"https://example.org/notes/\"\ntitle = \"笔记 🙂\"\n\
+    dark = true\nstrict = true\npublished_at = 1\n";
+
 #[test]
-fn only_a_valid_remembered_destination_fills_the_form() {
+fn the_last_publication_comes_from_the_state_and_clearing_forgets_it_everywhere() {
     let root = tempfile::tempdir().expect("workspace");
-    assert!(remembered_git_values(root.path()).is_none());
-    let record = |remote: &str| pica_settings::SitePublishRecord {
-        remote: remote.to_owned(),
-        branch: "gh-pages".to_owned(),
-        folder: Some("站点 🌱 docs".to_owned()),
-        url: None,
-        title: "笔记 🙂".to_owned(),
-        dark: true,
-        strict: false,
-        published_at: 1,
-    };
-    record("/srv/site.git").save(root.path()).expect("save");
-    let values = remembered_git_values(root.path()).expect("remembered");
-    assert_eq!(values.text("theme"), "dark");
+    assert!(last_publication(root.path()).is_none());
+    std::fs::write(root.path().join(".pica-publish.toml"), LEGACY_RECORD).expect("legacy");
+    let last = last_publication(root.path()).expect("moved from an earlier version");
+    assert_eq!(last.title, "/srv/site.git:gh-pages/站点 🌱 docs");
+    assert_eq!(last.url.as_deref(), Some("https://example.org/notes/"));
+    assert_eq!(last.values.text("theme"), "dark");
     assert!(
-        !values.flag("force"),
+        !last.values.flag("force"),
         "replacing history is never remembered"
     );
-    record("https://example.org/site.git?token=x")
-        .save(root.path())
-        .expect("save");
-    assert!(remembered_git_values(root.path()).is_none());
+    forget_publication(root.path(), &last.id).expect("clear");
+    assert!(last_publication(root.path()).is_none());
+    let state = StateStore::new(root.path(), WorkspaceConfig::default())
+        .load()
+        .expect("state");
+    assert!(
+        state.targets().is_empty(),
+        "the Publish panel forgets it too"
+    );
+    assert!(!root.path().join(".pica-publish.toml").exists());
+}
+
+#[test]
+fn a_remembered_publication_with_unsafe_settings_is_not_offered() {
+    let root = tempfile::tempdir().expect("workspace");
+    let mut values = remote_values("/srv/site.git");
+    values.remove("force");
+    values.set_text("url", "https://example.org/?token=example-secret");
+    StateStore::new(root.path(), WorkspaceConfig::default())
+        .update(|state| {
+            let id = state.upsert(GIT_REMOTE_KIND, "origin:gh-pages", &values);
+            let last = pica_publish::LastResult {
+                at: 1,
+                ok: true,
+                url: Some("javascript:alert(1)".to_owned()),
+                message: String::new(),
+            };
+            state.record_result(&id, last, &[]);
+        })
+        .expect("forge");
     assert!(last_publication(root.path()).is_none());
 }
 

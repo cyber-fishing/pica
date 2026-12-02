@@ -23,6 +23,8 @@ pub(crate) struct Launch {
     /// The target kind to start at, or `None` to start by choosing one.
     pub kind: Option<String>,
     /// Remembered settings for `kind`; the target's defaults when `None`.
+    /// They are restored through the target's schema before the form sees
+    /// them, so a stored file can never pre-set a one-run or advanced choice.
     pub values: Option<ConfigValues>,
     /// Run the offline preview as soon as the form is shown.
     pub preview_now: bool,
@@ -92,7 +94,7 @@ impl PublishWizard {
         };
         if let Some(kind) = launch.kind {
             wizard.choose(&kind, launch.values, window, cx);
-            if launch.preview_now && wizard.kind.is_some() {
+            if launch.preview_now && wizard.kind.is_some() && wizard.error.is_none() {
                 wizard.preview(window, cx);
             }
         }
@@ -104,6 +106,8 @@ impl PublishWizard {
     }
 
     /// Picks a target. A guided target closes the wizard and starts its flow.
+    /// Remembered `values` that no longer fit the target's form are dropped
+    /// for its defaults, with the reason shown.
     pub(super) fn choose(
         &mut self,
         kind: &str,
@@ -119,7 +123,16 @@ impl PublishWizard {
             (self.hooks.guided)(kind, window, cx);
             return;
         }
-        let values = values.unwrap_or_else(|| target.defaults(self.service.context()));
+        let restored = values.map(|stored| self.service.registry().restore(kind, &stored));
+        let values = match restored {
+            Some(Ok(restored)) => restored.values,
+            Some(Err(error)) => {
+                self.remembered = false;
+                self.error = Some(error);
+                target.defaults(self.service.context())
+            }
+            None => target.defaults(self.service.context()),
+        };
         self.form = Some(Form::new(&target.schema(), &values, window, cx));
         self.kind = Some(kind.to_owned());
         self.set_step(Step::Settings);

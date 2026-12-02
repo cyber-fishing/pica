@@ -50,7 +50,9 @@ pub struct Field {
     pub kind: FieldKind,
     /// The field may not be empty.
     pub required: bool,
-    /// The form shows it only after the user asks for advanced settings.
+    /// The form shows it only after the user asks for advanced settings. Like
+    /// a one-shot value it is not kept with the target, so nothing hidden in
+    /// the form can be set in advance by a stored state file.
     pub advanced: bool,
     /// The value is meant for one run: it is not kept with the target (for
     /// example "replace the remote history").
@@ -108,6 +110,11 @@ impl Field {
         self.initial = initial;
         self
     }
+
+    /// Whether the value is kept with the target between runs.
+    const fn kept(&self) -> bool {
+        !self.one_shot && !self.advanced
+    }
 }
 
 /// The fields of a target's settings form, in display order.
@@ -156,14 +163,36 @@ impl ConfigSchema {
         Ok(checked)
     }
 
-    /// `values` without the one-shot fields, to keep with the target.
+    /// `values` without the one-shot and advanced fields, to keep with the
+    /// target.
     #[must_use]
     pub fn remembered(&self, values: &ConfigValues) -> ConfigValues {
         let mut kept = values.clone();
-        for field in self.fields.iter().filter(|field| field.one_shot) {
+        for field in self.fields.iter().filter(|field| !field.kept()) {
             kept.remove(field.key);
         }
         kept
+    }
+
+    /// Settings read back from the publish state, as a form may start with
+    /// them. The stored file is not trusted: fields that are never remembered
+    /// (one-shot and advanced) start at their initial value whatever the file
+    /// says, and the rest must pass [`ConfigSchema::validate`].
+    ///
+    /// # Errors
+    ///
+    /// The [`ConfigError`] of [`ConfigSchema::validate`].
+    pub fn restore(&self, stored: &ConfigValues) -> Result<ConfigValues, ConfigError> {
+        let mut values = self.validate(&self.remembered(stored))?;
+        let initial = self.initial_values();
+        for field in self.fields.iter().filter(|field| !field.kept()) {
+            match initial.get(field.key) {
+                Some(Value::Flag(flag)) => values.set_flag(field.key, *flag),
+                Some(Value::Text(text)) => values.set_text(field.key, text.clone()),
+                None => values.remove(field.key),
+            }
+        }
+        Ok(values)
     }
 
     fn check_field(

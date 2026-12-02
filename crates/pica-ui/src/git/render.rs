@@ -784,8 +784,7 @@ impl Render for GitPanel {
                             .flex_col()
                             .gap(px(theme.shell.gap))
                             .child(crate::shell::site_publish::publication_age(record))
-                            .child(div().truncate().child(record.remote.clone()))
-                            .child(div().truncate().child(record.branch.clone()))
+                            .child(div().truncate().child(record.title.clone()))
                             .children(
                                 record
                                     .url

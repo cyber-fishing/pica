@@ -81,7 +81,7 @@ pub struct GitPanel {
     pub(crate) rows: Vec<FileRow>,
     pub(crate) selected: Option<FileRow>,
     pub(crate) diff: Option<DiffView>,
-    pub(crate) published_site: Option<pica_settings::SitePublishRecord>,
+    pub(crate) published_site: Option<crate::shell::site_publish::Publication>,
     pub(crate) notice: Option<Notice>,
     pub(crate) pending_push: Option<PushPlan>,
     /// A "keep local" / "take remote" waiting for the user's confirmation.

@@ -15,13 +15,14 @@ use gpui::{Context, Entity, SharedString, Window};
 use pica_export::ExportEnvironment;
 use pica_git::{GitConfig, PushCommand, Timeouts};
 use pica_publish::{
-    ConfigValues, CredentialStore, GIT_REMOTE_KIND, GITHUB_PAGES_KIND, GitRemoteTarget,
-    MemoryCredentials, PublishContext, PublishService, Registry,
+    ConfigValues, CredentialStore, GIT_REMOTE_KIND, GITHUB_PAGES_KIND, MemoryCredentials,
+    PublishContext, PublishService, Registry, StateError, StateStore, TargetId,
 };
 use pica_workspace::WorkspaceConfig;
 
 use super::WorkbenchView;
 use crate::components;
+use crate::github::links::is_site_link;
 use crate::i18n;
 use crate::sidebar::PublishPanelEvent;
 use wizard::{Hooks, Launch};
@@ -44,7 +45,7 @@ impl WorkbenchView {
             let read_root = root.clone();
             let values = cx
                 .background_executor()
-                .spawn(async move { remembered_git_values(&read_root) })
+                .spawn(async move { last_publication(&read_root).map(|last| last.values) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if components::has_dialog(window, cx)
@@ -71,6 +72,13 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(event, PublishPanelEvent::Removed) {
+            // The Git panel shows the last publish, which may be the one removed.
+            if let Some(git) = self.git() {
+                git.update(cx, |git, cx| git.refresh(cx));
+            }
+            return;
+        }
         let Some(service) = self.publish_service(cx) else {
             return;
         };
@@ -78,15 +86,21 @@ impl WorkbenchView {
             return;
         }
         let launch = match event {
+            PublishPanelEvent::Removed => return,
             PublishPanelEvent::New => Launch {
                 kind: None,
                 values: None,
                 preview_now: false,
             },
-            PublishPanelEvent::Publish(target) | PublishPanelEvent::Preview(target) => Launch {
-                kind: Some(target.kind.clone()),
-                values: Some(target.values.clone()),
-                preview_now: matches!(event, PublishPanelEvent::Preview(_)),
+            PublishPanelEvent::Publish { kind, values } => Launch {
+                kind: Some(kind.clone()),
+                values: Some(values.clone()),
+                preview_now: false,
+            },
+            PublishPanelEvent::Preview { kind, values } => Launch {
+                kind: Some(kind.clone()),
+                values: Some(values.clone()),
+                preview_now: true,
             },
         };
         self.open_publish_wizard(service, launch, window, cx);
@@ -199,20 +213,48 @@ pub(crate) fn service(
     PublishService::new(registry(), context)
 }
 
-/// The settings of the last Git remote publish, as remembered for the Git
-/// panel and the settings page (which can clear them), when still valid.
-fn remembered_git_values(root: &Path) -> Option<ConfigValues> {
-    pica_settings::SitePublishRecord::load(root)
-        .and_then(|record| GitRemoteTarget::values_from_record(&record))
+/// The last successful Git remote publish of a workspace, as the Git panel,
+/// the settings page and "Publish website…" show and reuse it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Publication {
+    /// The target in the publish state.
+    pub id: TargetId,
+    /// Where it went, described from the checked settings.
+    pub title: String,
+    /// The site's address, when it is a web link.
+    pub url: Option<String>,
+    /// When, in Unix seconds.
+    pub at: u64,
+    /// The settings, restored for a new run.
+    pub values: ConfigValues,
 }
 
-pub(crate) fn last_publication(root: &Path) -> Option<pica_settings::SitePublishRecord> {
-    pica_settings::SitePublishRecord::load(root)
-        .filter(|record| GitRemoteTarget::values_from_record(record).is_some())
+/// The last Git remote publish remembered in the workspace's publish state,
+/// when its settings are still valid.
+pub(crate) fn last_publication(root: &Path) -> Option<Publication> {
+    let state = StateStore::new(root, WorkspaceConfig::default())
+        .load()
+        .ok()?;
+    let record = state.latest(GIT_REMOTE_KIND)?;
+    let last = record.last.as_ref()?;
+    let restored = registry().restore(&record.kind, &record.values).ok()?;
+    Some(Publication {
+        id: record.id.clone(),
+        title: restored.title,
+        url: last.url.clone().filter(|url| is_site_link(url)),
+        at: last.at,
+        values: restored.values,
+    })
 }
 
-pub(crate) fn publication_age(record: &pica_settings::SitePublishRecord) -> SharedString {
-    age_text(record.published_at)
+/// Forgets a remembered publish target, and the record of earlier versions,
+/// so that nothing is filled in from it again.
+pub(crate) fn forget_publication(root: &Path, id: &TargetId) -> Result<(), StateError> {
+    StateStore::new(root, WorkspaceConfig::default()).remove(id)
+}
+
+pub(crate) fn publication_age(publication: &Publication) -> SharedString {
+    age_text(publication.at)
 }
 
 /// "5 minutes ago" for a time in Unix seconds.

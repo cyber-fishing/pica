@@ -107,23 +107,6 @@ impl Destination {
         Publisher::validate_destination(&self.remote, &self.branch, self.folder.as_deref())
     }
 
-    /// The record kept for the Git panel and earlier versions.
-    pub(super) fn record(&self) -> SitePublishRecord {
-        SitePublishRecord {
-            remote: self.remote.clone(),
-            branch: self.branch.clone(),
-            folder: self.folder.clone(),
-            url: self.url.clone(),
-            title: self.title.clone(),
-            dark: self.theme == ExportTheme::Dark,
-            strict: self.strict,
-            published_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        }
-    }
-
     /// The remote, then the branch and folder, for the plan.
     pub(super) fn lines(&self) -> Vec<Line> {
         let folder = self.folder.clone().unwrap_or_else(|| "/".to_owned());
@@ -193,9 +176,19 @@ mod tests {
     }
 
     #[test]
-    fn a_record_round_trips_without_replacing_history() {
+    fn an_earlier_record_never_replaces_history() {
         let destination = destination();
-        let back = Destination::from_record(&destination.record());
+        let record = SitePublishRecord {
+            remote: destination.remote.clone(),
+            branch: destination.branch.clone(),
+            folder: destination.folder.clone(),
+            url: destination.url.clone(),
+            title: destination.title.clone(),
+            dark: true,
+            strict: true,
+            published_at: 1,
+        };
+        let back = Destination::from_record(&record);
         assert!(!back.replace_history);
         assert_eq!(
             Destination {

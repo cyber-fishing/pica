@@ -499,6 +499,9 @@ impl WorkbenchView {
                     if let Some(panel) = this.git() {
                         panel.update(cx, |panel, cx| panel.refresh(cx));
                     }
+                    if let Some(open) = &this.open {
+                        open.publish.update(cx, |panel, cx| panel.refresh(cx));
+                    }
                 }
             },
         );

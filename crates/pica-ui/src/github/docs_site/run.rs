@@ -506,6 +506,8 @@ fn record_published(source: Option<SiteSource>, address: &str, cx: &mut App) {
     };
     let address = address.to_owned();
     cx.background_spawn(async move {
+        // Recording only writes the publish state; it runs no git, so the push
+        // command and timeouts of the configured GitConfig do not apply.
         let service = crate::shell::site_publish::service(
             source.root,
             source.config,

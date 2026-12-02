@@ -4,7 +4,8 @@
 //! properties: the site comes from the site exporter ([`SiteRequest`]), staging
 //! and pushing from `pica-git`'s [`Publisher`] (a private clone, one commit,
 //! never forced unless replacing history is asked for and confirmed twice,
-//! authentication left to the user's own git).
+//! authentication left to the user's own git). The destination is remembered
+//! only in the publish state, by the service.
 //!
 //! [`SiteRequest`]: crate::SiteRequest
 
@@ -20,7 +21,7 @@ use crate::schema::{Choice, ConfigSchema, Field, FieldKind, Initial};
 use crate::service::PublishContext;
 use crate::target::{
     Capabilities, Changes, Notice, Outcome, PlanHandle, Preview, PublishPlan, PublishTarget,
-    Receipt, ReceiptNote, Run, Step, ThemeSupport,
+    Receipt, Run, Step, ThemeSupport,
 };
 use crate::values::ConfigValues;
 use destination::{Destination, Source};
@@ -55,9 +56,8 @@ struct Staged {
 }
 
 impl GitRemoteTarget {
-    /// The settings a remembered publish had, when they are still valid.
-    #[must_use]
-    pub fn values_from_record(record: &SitePublishRecord) -> Option<ConfigValues> {
+    /// The settings an earlier version remembered, when they are still valid.
+    pub(crate) fn values_from_record(record: &SitePublishRecord) -> Option<ConfigValues> {
         let destination = Destination::from_record(record);
         let values = destination.to_values();
         GitRemoteTarget.schema().validate(&values).ok()?;
@@ -127,22 +127,13 @@ fn stage(run: &Run<'_>, destination: Destination) -> Result<Staged, PublishError
     })
 }
 
-fn receipt(
-    outcome: Outcome,
-    url: Option<String>,
-    detail: Option<String>,
-    remembered: bool,
-) -> Receipt {
+fn receipt(outcome: Outcome, url: Option<String>, detail: Option<String>) -> Receipt {
     Receipt {
         outcome,
         url,
         detail,
         items: Vec::new(),
-        notes: if remembered {
-            Vec::new()
-        } else {
-            vec![ReceiptNote::NotRemembered]
-        },
+        notes: Vec::new(),
     }
 }
 
@@ -160,7 +151,6 @@ impl PublishTarget for GitRemoteTarget {
             whole_site: true,
             single_note: false,
             can_update: true,
-            can_unpublish: false,
             uploads_media: true,
             themes: ThemeSupport::Local,
             offline_preview: true,
@@ -268,18 +258,18 @@ impl PublishTarget for GitRemoteTarget {
             })?;
         let url = staged.destination.url.clone();
         let PublishOutcome::Published(published) = outcome else {
-            return Ok(receipt(Outcome::NothingToPublish, url, None, true));
+            return Ok(receipt(Outcome::NothingToPublish, url, None));
         };
-        let remembered = staged
-            .destination
-            .record()
-            .save(staged.source.root())
-            .is_ok();
-        Ok(receipt(
-            Outcome::Published,
-            url,
-            Some(published.commit),
-            remembered,
+        Ok(receipt(Outcome::Published, url, Some(published.commit)))
+    }
+
+    /// `git ls-remote` of the remote, quoted for a POSIX shell, so that the
+    /// user's own credential helper or SSH agent can ask for a sign-in.
+    fn sign_in_command(&self, values: &ConfigValues) -> Option<String> {
+        let remote = values.optional("remote")?;
+        Some(format!(
+            "git ls-remote -- '{}'",
+            remote.replace('\'', "'\"'\"'")
         ))
     }
 }

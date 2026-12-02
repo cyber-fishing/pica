@@ -1,8 +1,7 @@
 //! Running one wizard step in the background with progress and cancel.
 
 use gpui::{Context, Window};
-use pica_git::GitError;
-use pica_publish::{Cancellation, PublishError};
+use pica_publish::{Cancellation, FailureKind, PublishError};
 
 use super::wizard::{Pending, PublishWizard, Step};
 use crate::task_center::work::{self, PublishProgress, WorkStatus};
@@ -68,18 +67,13 @@ impl PublishWizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            error,
-            PublishError::Git(GitError::StalePlan) | PublishError::VisibilityChanged
-        ) {
+        let kind = error.kind();
+        if kind == FailureKind::NeedsPreview {
             self.set_step(Step::Settings);
             self.preview_with_notice(Some(error), window, cx);
             return;
         }
-        if matches!(
-            error,
-            PublishError::Git(GitError::PushRejected { .. }) | PublishError::PushTimeout(_)
-        ) {
+        if matches!(kind, FailureKind::Rejected | FailureKind::UploadTimedOut(_)) {
             self.set_step(Step::Settings);
             if let Some(form) = &mut self.form {
                 form.clear_one_shots();

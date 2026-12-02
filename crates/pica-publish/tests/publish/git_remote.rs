@@ -9,7 +9,6 @@ use pica_publish::{
     ConfigError, ConfigValues, GitRemoteTarget, MemoryCredentials, NoProgress, Notice, Outcome,
     PublishError, PublishPlan, PublishService, PublishTarget, SiteRequest,
 };
-use pica_settings::SitePublishRecord;
 
 use super::common::{FakeBlog, cancellation, context, service};
 
@@ -186,10 +185,10 @@ fn only_a_confirmed_publish_creates_the_branch_and_it_is_remembered_without_the_
         assert!(receipt.notes.is_empty());
         assert!(git_ok(remote.path(), &["show-ref", "--verify", branch]));
 
-        let record = SitePublishRecord::load(root.path()).expect("the destination is remembered");
-        assert_eq!(record.folder.as_deref(), Some("站点 🌱 docs"));
-        let again = GitRemoteTarget::values_from_record(&record).expect("valid record");
-        assert_eq!(again.text("folder"), "站点 🌱 docs");
+        assert!(
+            !root.path().join(".pica-publish.toml").exists(),
+            "the publish state is the only record"
+        );
         let state = service.state().expect("state");
         let target = &state.targets()[0];
         assert_eq!(target.kind, "git-remote");
@@ -293,23 +292,14 @@ fn a_plan_from_another_target_is_not_published_by_the_git_remote() {
 }
 
 #[test]
-fn a_record_with_credentials_or_a_bad_address_is_not_reused() {
-    let record = |remote: &str, url: Option<&str>| SitePublishRecord {
-        remote: remote.to_owned(),
-        branch: "gh-pages".to_owned(),
-        folder: None,
-        url: url.map(str::to_owned),
-        title: "t".to_owned(),
-        dark: false,
-        strict: false,
-        published_at: 1,
-    };
-    assert!(GitRemoteTarget::values_from_record(&record("/tmp/remote.git", None)).is_some());
-    assert!(
-        GitRemoteTarget::values_from_record(&record("https://e.org/r?token=abc", None)).is_none()
+fn the_sign_in_command_quotes_the_remote_for_a_shell() {
+    let mut values = ConfigValues::new();
+    assert_eq!(GitRemoteTarget.sign_in_command(&values), None);
+    values.set_text("remote", "https://example.org/it's 笔记 🙂.git");
+    assert_eq!(
+        GitRemoteTarget.sign_in_command(&values).as_deref(),
+        Some("git ls-remote -- 'https://example.org/it'\"'\"'s 笔记 🙂.git'")
     );
-    assert!(
-        GitRemoteTarget::values_from_record(&record("/tmp/remote.git", Some("ftp://e.org/")))
-            .is_none()
-    );
+    let (blog, _) = FakeBlog::new();
+    assert_eq!(blog.sign_in_command(&values), None, "no command by default");
 }

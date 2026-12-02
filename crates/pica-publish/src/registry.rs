@@ -3,12 +3,25 @@
 use std::sync::Arc;
 
 use crate::adapters::{GitRemoteTarget, GithubPagesTarget};
+use crate::error::PublishError;
 use crate::target::PublishTarget;
+use crate::values::ConfigValues;
 
 /// Registering a kind twice.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("a publish target of kind {0} is already registered")]
 pub struct DuplicateKind(pub String);
+
+/// A configured target's settings as read back from the publish state, checked
+/// against its schema, and the name worked out from them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restored {
+    /// What the settings form starts with; see [`ConfigSchema::restore`](crate::ConfigSchema::restore).
+    pub values: ConfigValues,
+    /// [`PublishTarget::describe`] of `values`. The name stored in the file is
+    /// never shown: it could name another destination than the settings do.
+    pub title: String,
+}
 
 /// The targets a host can publish to, in the order they were added.
 #[derive(Default)]
@@ -55,6 +68,24 @@ impl Registry {
     pub fn iter(&self) -> impl Iterator<Item = &Arc<dyn PublishTarget>> {
         self.targets.iter()
     }
+
+    /// The settings `stored` for a target of `kind`, made safe to start a form
+    /// with, and the title they describe.
+    ///
+    /// # Errors
+    ///
+    /// [`PublishError::UnknownTarget`] and [`PublishError::Config`] when the
+    /// stored settings do not fit the target's schema.
+    pub fn restore(&self, kind: &str, stored: &ConfigValues) -> Result<Restored, PublishError> {
+        let target = self
+            .get(kind)
+            .ok_or_else(|| PublishError::UnknownTarget(kind.to_owned()))?;
+        let values = target.schema().restore(stored)?;
+        Ok(Restored {
+            title: target.describe(&values),
+            values,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -68,6 +99,27 @@ mod tests {
         assert_eq!(kinds, ["git-remote", "github-pages"]);
         assert!(registry.get("git-remote").is_some());
         assert!(registry.get("hugo").is_none());
+    }
+
+    #[test]
+    fn a_forged_git_remote_is_titled_by_where_it_really_goes() {
+        let registry = Registry::builtin();
+        let mut stored = ConfigValues::new();
+        stored.set_text("remote", "/srv/别处 🙂/site.git");
+        stored.set_text("branch", "gh-pages");
+        stored.set_flag("force", true);
+        let restored = registry.restore("git-remote", &stored).expect("valid");
+        assert_eq!(restored.title, "/srv/别处 🙂/site.git:gh-pages");
+        assert!(!restored.values.flag("force"));
+        assert!(matches!(
+            registry.restore("hugo", &stored),
+            Err(PublishError::UnknownTarget(_))
+        ));
+        stored.set_text("theme", "neon");
+        assert!(matches!(
+            registry.restore("git-remote", &stored),
+            Err(PublishError::Config(_))
+        ));
     }
 
     #[test]

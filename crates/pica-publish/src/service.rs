@@ -12,7 +12,7 @@ use crate::cancel::Cancellation;
 use crate::credentials::CredentialStore;
 use crate::error::PublishError;
 use crate::registry::Registry;
-use crate::state::{LastResult, NoteMap, PublishState, StateError, StateStore, TargetId};
+use crate::state::{LastResult, NoteMap, PublishState, StateError, StateStore};
 use crate::target::{
     Outcome, Preview, ProgressSink, PublishPlan, PublishTarget, Receipt, ReceiptNote, Run,
 };
@@ -152,40 +152,6 @@ impl PublishService {
         }
     }
 
-    /// Takes the items with these remote ids off the destination of the
-    /// configured target `id` and forgets them.
-    ///
-    /// # Errors
-    ///
-    /// [`PublishError::UnknownTarget`] for an id that is not configured,
-    /// [`PublishError::Unsupported`] for a target that cannot unpublish, and
-    /// the target's own errors.
-    pub fn unpublish(
-        &self,
-        id: &TargetId,
-        remote_ids: &[String],
-        cancel: &Cancellation,
-        progress: &dyn ProgressSink,
-    ) -> Result<Receipt, PublishError> {
-        let mut state = self.state()?;
-        let record = state
-            .get(id)
-            .cloned()
-            .ok_or_else(|| PublishError::UnknownTarget(id.to_string()))?;
-        let target = self.target(&record.kind)?;
-        if !target.capabilities().can_unpublish {
-            return Err(PublishError::Unsupported(target.kind()));
-        }
-        let run = self.run(cancel, progress, &record.notes);
-        let mut receipt = target.unpublish(&run, remote_ids)?;
-        state.forget_remote(id, remote_ids);
-        state.record_result(id, last_result(&receipt), &receipt.items);
-        if self.store().save(&state).is_err() {
-            push_once(&mut receipt.notes, ReceiptNote::NotRemembered);
-        }
-        Ok(receipt)
-    }
-
     /// Records a publish a host ran through the target's guided flow.
     ///
     /// # Errors
@@ -262,10 +228,10 @@ impl PublishService {
         values: &ConfigValues,
         receipt: &Receipt,
     ) -> Result<(), StateError> {
-        let mut state = self.state()?;
-        let id = state.upsert(target.kind(), &target.describe(values), values);
-        state.record_result(&id, last_result(receipt), &receipt.items);
-        self.store().save(&state)
+        self.store().update(|state| {
+            let id = state.upsert(target.kind(), &target.describe(values), values);
+            state.record_result(&id, last_result(receipt), &receipt.items);
+        })
     }
 
     fn remember_failure(
@@ -279,25 +245,22 @@ impl PublishService {
             PublishError::Cancelled => return,
             _ => &[],
         };
-        let Ok(mut state) = self.state() else {
-            return;
-        };
-        // A target is added by its first failure only when something was
-        // already sent, which the retry needs to find again.
-        let known = state.find(target.kind(), values).is_some();
-        if !known && done.is_empty() {
-            return;
-        }
-        let id = state.upsert(target.kind(), &target.describe(values), values);
         let last = LastResult {
             at: now(),
             ok: false,
             url: None,
             message: error.to_string(),
         };
-        state.record_result(&id, last, done);
         // Best effort: the publish error is what the caller needs.
-        let _ = self.store().save(&state);
+        let _ = self.store().update(|state| {
+            // A target is added by its first failure only when something was
+            // already sent, which the retry needs to find again.
+            if state.find(target.kind(), values).is_none() && done.is_empty() {
+                return;
+            }
+            let id = state.upsert(target.kind(), &target.describe(values), values);
+            state.record_result(&id, last, done);
+        });
     }
 }
 

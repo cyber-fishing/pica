@@ -125,9 +125,10 @@ fn a_renamed_note_still_maps_to_its_remote_post() {
     std::fs::rename(root.path().join(FIRST), root.path().join(renamed)).expect("move");
     let store =
         pica_publish::StateStore::new(root.path(), pica_workspace::WorkspaceConfig::default());
-    let mut state = store.load().expect("load");
-    assert_eq!(state.rename_note("笔记 🙂", "归档 📦"), 1);
-    store.save(&state).expect("save");
+    let moved = store
+        .update(|state| state.rename_note("笔记 🙂", "归档 📦"))
+        .expect("update");
+    assert_eq!(moved, 1);
 
     let plan = service
         .plan("fake-blog", &values, &cancellation(), &NoProgress)
@@ -200,49 +201,6 @@ fn a_partial_failure_keeps_what_was_sent_so_a_retry_does_not_duplicate_it() {
             .map(|last| last.ok),
         Some(true)
     );
-}
-
-#[test]
-fn unpublish_takes_the_post_off_and_forgets_the_mapping() {
-    let root = workspace();
-    let (blog, remote) = FakeBlog::new();
-    let service = service(root.path(), blog, credentials());
-    let plan = service
-        .plan("fake-blog", &blog_values("b"), &cancellation(), &NoProgress)
-        .expect("plan");
-    service
-        .publish(&plan, &cancellation(), &NoProgress)
-        .expect("publish");
-    let id = service.state().expect("state").targets()[0].id.clone();
-    service
-        .unpublish(&id, &["post-1".to_owned()], &cancellation(), &NoProgress)
-        .expect("unpublish");
-    assert_eq!(remote.ids(), ["post-2"]);
-    assert_eq!(service.state().expect("state").targets()[0].notes.len(), 1);
-    let mut other = pica_publish::PublishState::default();
-    let missing = other.upsert("nowhere", "elsewhere", &blog_values("elsewhere"));
-    assert!(matches!(
-        service.unpublish(&missing, &[], &cancellation(), &NoProgress),
-        Err(PublishError::UnknownTarget(_))
-    ));
-}
-
-#[test]
-fn a_target_without_unpublish_refuses_it() {
-    let root = workspace();
-    let (blog, _) = FakeBlog::new();
-    let service = service(root.path(), blog, credentials());
-    let mut git = pica_publish::ConfigValues::new();
-    git.set_text("branch", "gh-pages");
-    let store =
-        pica_publish::StateStore::new(root.path(), pica_workspace::WorkspaceConfig::default());
-    let mut state = store.load().expect("load");
-    let id = state.upsert("git-remote", "x", &git);
-    store.save(&state).expect("save");
-    assert!(matches!(
-        service.unpublish(&id, &[], &cancellation(), &NoProgress),
-        Err(PublishError::Unsupported("git-remote"))
-    ));
 }
 
 #[test]

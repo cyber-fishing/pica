@@ -4,8 +4,7 @@ use gpui::{
     ClipboardItem, Context, Div, InteractiveElement as _, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
-use pica_git::GitError;
-use pica_publish::{ConfigError, PublishError};
+use pica_publish::{ConfigError, FailureKind, PublishError};
 
 use super::wizard::{PublishWizard, Step};
 use crate::components::{self, Button, ButtonKind, ToastKind};
@@ -105,25 +104,26 @@ impl PublishWizard {
         }
     }
 
+    /// "Copy sign-in command" when the destination needs a sign-in and the
+    /// target knows a command for it.
     fn auth_hint(&self) -> Option<Div> {
-        let Some(PublishError::Git(GitError::AuthenticationNeeded { .. })) = &self.error else {
+        if self.error.as_ref()?.kind() != FailureKind::NeedsAuthentication {
             return None;
-        };
-        let remote = match &self.step {
-            Step::Plan(plan) | Step::ConfirmReplace(plan) => plan.values.text("remote").to_owned(),
-            Step::Preview(preview) => preview.values.text("remote").to_owned(),
+        }
+        let values = match &self.step {
+            Step::Plan(plan) | Step::ConfirmReplace(plan) => &plan.values,
+            Step::Preview(preview) => &preview.values,
             _ => return None,
         };
-        let url = remote.replace('\'', "'\"'\"'");
+        let target = self.service.registry().get(self.kind.as_deref()?)?;
+        let command = target.sign_in_command(values)?;
         Some(
             div().child(
                 Button::new("publish-site-copy-auth-command")
                     .kind(ButtonKind::Ghost)
                     .label(i18n::tr("site_publish.copy_auth"))
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                            "git ls-remote -- '{url}'"
-                        )));
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                     }),
             ),
         )
@@ -204,18 +204,18 @@ impl Render for PublishWizard {
     }
 }
 
-fn error_text(error: &PublishError) -> SharedString {
-    match error {
-        PublishError::PushTimeout(duration) => work::push_timeout(*duration),
-        PublishError::Git(GitError::Timeout(duration)) => work::git_timeout(*duration),
-        PublishError::NoOrigin => i18n::tr("site_publish.no_origin"),
-        PublishError::VisibilityChanged | PublishError::Git(GitError::StalePlan) => {
-            i18n::tr("site_publish.stale")
-        }
-        PublishError::Git(GitError::AuthenticationNeeded { .. }) => i18n::tr("site_publish.auth"),
-        PublishError::Git(GitError::PushRejected { .. }) => i18n::tr("site_publish.diverged"),
-        PublishError::Git(GitError::CredentialsInUrl) => i18n::tr("site_publish.credentials"),
-        PublishError::Config(ConfigError::InvalidUrl { .. }) => {
+/// The message of a failure, by its kind; only errors of the publish layer
+/// itself are named, never a target's own.
+pub(super) fn error_text(error: &PublishError) -> SharedString {
+    match (error.kind(), error) {
+        (FailureKind::UploadTimedOut(duration), _) => work::push_timeout(duration),
+        (FailureKind::TimedOut(duration), _) => work::git_timeout(duration),
+        (FailureKind::NeedsPreview, _) => i18n::tr("site_publish.stale"),
+        (FailureKind::NeedsAuthentication, _) => i18n::tr("site_publish.auth"),
+        (FailureKind::Rejected, _) => i18n::tr("site_publish.diverged"),
+        (FailureKind::CredentialsInAddress, _) => i18n::tr("site_publish.credentials"),
+        (_, PublishError::NoOrigin) => i18n::tr("site_publish.no_origin"),
+        (_, PublishError::Config(ConfigError::InvalidUrl { .. })) => {
             i18n::tr("site_publish.invalid_site_address")
         }
         _ => i18n::text(

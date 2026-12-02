@@ -35,7 +35,6 @@ impl PublishTarget for GithubPagesTarget {
             whole_site: true,
             single_note: false,
             can_update: true,
-            can_unpublish: false,
             uploads_media: true,
             themes: ThemeSupport::Local,
             offline_preview: false,

@@ -3137,6 +3137,18 @@ publish_center:
   target_github_pages:
     en: "GitHub docs site"
     zh-CN: "GitHub 文档站"
+  remove:
+    en: "Remove"
+    zh-CN: "移除"
+  remove_title:
+    en: "Remove this publish target?"
+    zh-CN: "移除这个发布目标？"
+  remove_message:
+    en: "Pica forgets the settings and results of %{name}. What is already published stays where it is."
+    zh-CN: "Pica 将忘记 %{name} 的设置和发布结果。已发布的内容保持不变。"
+  invalid_target:
+    en: "Settings that can no longer be used"
+    zh-CN: "无法再使用的设置"
 
 site_publish:
   theme:

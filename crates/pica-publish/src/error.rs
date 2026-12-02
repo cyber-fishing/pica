@@ -9,7 +9,7 @@ use crate::state::StateError;
 use crate::target::RemoteItem;
 use crate::values::ConfigError;
 
-/// Why a preview, plan, publish or unpublish step failed.
+/// Why a preview, plan or publish step failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
     /// Git refused or failed. Its messages never hold a secret.
@@ -61,4 +61,96 @@ pub enum PublishError {
     /// The target runs as a guided flow in the app instead of these steps.
     #[error("{0} is published through its guided flow")]
     GuidedFlowOnly(&'static str),
+}
+
+/// What a host can do about a failed step, without knowing any target's own
+/// errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The destination or what the site shows changed since the plan was
+    /// made: preview and compare again.
+    NeedsPreview,
+    /// The destination asked for a sign-in the target cannot do itself; see
+    /// [`PublishTarget::sign_in_command`](crate::PublishTarget::sign_in_command).
+    NeedsAuthentication,
+    /// The destination refused the publish because it moved on; one-run
+    /// choices should be made again.
+    Rejected,
+    /// Sending did not finish in time; whether it arrived is unknown, so the
+    /// destination has to be compared again.
+    UploadTimedOut(Duration),
+    /// Reading or checking the destination did not finish in time.
+    TimedOut(Duration),
+    /// The destination address holds credentials, a query or a fragment.
+    CredentialsInAddress,
+    /// Anything else; the error's message says what happened.
+    Other,
+}
+
+impl PublishError {
+    /// How a host should treat this failure. A partial publish is treated as
+    /// the failure that stopped it.
+    #[must_use]
+    pub fn kind(&self) -> FailureKind {
+        match self {
+            Self::Partial { source, .. } => source.kind(),
+            Self::VisibilityChanged | Self::Git(GitError::StalePlan) => FailureKind::NeedsPreview,
+            Self::Git(GitError::AuthenticationNeeded { .. }) => FailureKind::NeedsAuthentication,
+            Self::Git(GitError::PushRejected { .. }) => FailureKind::Rejected,
+            Self::PushTimeout(duration) => FailureKind::UploadTimedOut(*duration),
+            Self::Git(GitError::Timeout(duration)) => FailureKind::TimedOut(*duration),
+            Self::Git(GitError::CredentialsInUrl) => FailureKind::CredentialsInAddress,
+            _ => FailureKind::Other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_are_classified_without_the_host_knowing_git() {
+        let second = Duration::from_secs(1);
+        let rejected = PublishError::Git(GitError::PushRejected {
+            detail: "远端 🙂".to_owned(),
+        });
+        let cases = [
+            (PublishError::VisibilityChanged, FailureKind::NeedsPreview),
+            (
+                PublishError::Git(GitError::StalePlan),
+                FailureKind::NeedsPreview,
+            ),
+            (rejected, FailureKind::Rejected),
+            (
+                PublishError::Git(GitError::AuthenticationNeeded {
+                    detail: String::new(),
+                }),
+                FailureKind::NeedsAuthentication,
+            ),
+            (
+                PublishError::PushTimeout(second),
+                FailureKind::UploadTimedOut(second),
+            ),
+            (
+                PublishError::Git(GitError::Timeout(second)),
+                FailureKind::TimedOut(second),
+            ),
+            (
+                PublishError::Git(GitError::CredentialsInUrl),
+                FailureKind::CredentialsInAddress,
+            ),
+            (PublishError::NoOrigin, FailureKind::Other),
+            (
+                PublishError::Partial {
+                    done: Vec::new(),
+                    source: Box::new(PublishError::VisibilityChanged),
+                },
+                FailureKind::NeedsPreview,
+            ),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(error.kind(), kind, "{error}");
+        }
+    }
 }

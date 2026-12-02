@@ -29,8 +29,6 @@ pub struct Capabilities {
     pub single_note: bool,
     /// A later publish updates what is there instead of creating it again.
     pub can_update: bool,
-    /// [`PublishTarget::unpublish`] works.
-    pub can_unpublish: bool,
     /// It uploads images and attachments to the target.
     pub uploads_media: bool,
     /// Which themes apply.
@@ -206,7 +204,7 @@ pub enum ReceiptNote {
     NotRemembered,
 }
 
-/// The result of a publish or unpublish.
+/// The result of a publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
     /// How it ended.
@@ -271,13 +269,11 @@ pub trait PublishTarget: Send + Sync + 'static {
     /// that changed since the plan, and [`PublishError::Cancelled`].
     fn publish(&self, run: &Run<'_>, plan: &PublishPlan) -> Result<Receipt, PublishError>;
 
-    /// Takes the items with these remote ids off the destination.
-    ///
-    /// # Errors
-    ///
-    /// [`PublishError::Unsupported`] unless `capabilities().can_unpublish`.
-    fn unpublish(&self, _run: &Run<'_>, _ids: &[String]) -> Result<Receipt, PublishError> {
-        Err(PublishError::Unsupported(self.kind()))
+    /// A command the user can run in a terminal to sign in to the destination
+    /// of `values`, offered when a step fails with
+    /// [`FailureKind::NeedsAuthentication`](crate::FailureKind::NeedsAuthentication).
+    fn sign_in_command(&self, _values: &ConfigValues) -> Option<String> {
+        None
     }
 }
 

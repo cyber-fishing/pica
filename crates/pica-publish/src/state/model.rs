@@ -115,6 +115,17 @@ impl PublishState {
             .find(|target| target.kind == kind && &target.values == values)
     }
 
+    /// The target of `kind` whose last publish succeeded most recently.
+    #[must_use]
+    pub fn latest(&self, kind: &str) -> Option<&TargetRecord> {
+        self.targets
+            .iter()
+            .filter(|target| target.kind == kind)
+            .filter_map(|target| Some((target.last.as_ref().filter(|last| last.ok)?.at, target)))
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, target)| target)
+    }
+
     /// The id of the target with these settings, adding the target when there
     /// is none. The name of an existing target is refreshed.
     pub fn upsert(&mut self, kind: &str, name: &str, values: &ConfigValues) -> TargetId {
@@ -157,15 +168,6 @@ impl PublishState {
             }
         }
         true
-    }
-
-    /// Forgets the notes of `id` whose remote ids are in `ids`.
-    pub fn forget_remote(&mut self, id: &TargetId, ids: &[String]) {
-        if let Some(target) = self.targets.iter_mut().find(|target| &target.id == id) {
-            target
-                .notes
-                .retain(|_, remote| !ids.contains(&remote.remote_id));
-        }
     }
 
     /// Follows a rename or move: a note, or every note under a folder, keeps
@@ -274,8 +276,6 @@ mod tests {
         assert_eq!(target.last, Some(ok(7)));
         assert_eq!(target.notes.len(), 1, "a whole-site item has no note");
         assert!(!state.record_result(&TargetId("missing".to_owned()), ok(1), &[]));
-        state.forget_remote(&id, &["r1".to_owned()]);
-        assert!(state.get(&id).expect("target").notes.is_empty());
     }
 
     #[test]
@@ -299,6 +299,24 @@ mod tests {
         assert_eq!(notes["其他.md"].remote_id, "r3");
         assert_eq!(notes.len(), 3);
         assert_eq!(state.rename_note("没有", "x"), 0);
+    }
+
+    #[test]
+    fn the_latest_target_is_the_last_successful_publish_of_that_kind() {
+        let mut state = PublishState::default();
+        assert!(state.latest("fake").is_none());
+        let older = state.upsert("fake", "旧 🙂", &values("a"));
+        let newer = state.upsert("fake", "新", &values("b"));
+        let failed = state.upsert("fake", "失败", &values("c"));
+        let other = state.upsert("other", "x", &values("d"));
+        state.record_result(&older, ok(5), &[]);
+        state.record_result(&newer, ok(9), &[]);
+        state.record_result(&other, ok(20), &[]);
+        let mut failure = ok(30);
+        failure.ok = false;
+        state.record_result(&failed, failure, &[]);
+        assert_eq!(state.latest("fake").map(|t| &t.id), Some(&newer));
+        assert_eq!(state.latest("other").map(|t| &t.id), Some(&other));
     }
 
     #[test]
