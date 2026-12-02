@@ -11,6 +11,7 @@ mod disk;
 mod documents;
 mod events;
 mod export_host;
+mod external_drop;
 mod frame;
 mod git_host;
 mod github_host;

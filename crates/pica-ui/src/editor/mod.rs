@@ -88,6 +88,11 @@ pub enum EditorEvent {
         /// The resolved destination of the link.
         destination: String,
     },
+    /// Files were dropped on a document that cannot import or link them.
+    FilesDropped {
+        /// The dropped paths, in drop order.
+        paths: Vec<std::path::PathBuf>,
+    },
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}

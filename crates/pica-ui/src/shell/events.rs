@@ -169,6 +169,17 @@ impl WorkbenchView {
                     open_link_from_pane(self, pane, destination, window, cx);
                 }
             }
+            EditorEvent::FilesDropped { paths } => {
+                let pane_id = self.open.as_ref().and_then(|open| {
+                    open.panes
+                        .iter()
+                        .find(|pane| pane.editors.values().any(|candidate| candidate == editor))
+                        .map(|pane| pane.id)
+                });
+                if let Some(pane_id) = pane_id {
+                    self.open_external_paths(paths, pane_id, window, cx);
+                }
+            }
         }
     }
 }
