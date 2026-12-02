@@ -99,6 +99,10 @@ fn fixture_sized_configured<'a>(
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
         let opened = EditorView::open(&model, doc, window, cx).expect("view");
+        // Give this view its own render gate: tests in this binary run in
+        // parallel, and a shared gate that is full makes a view wait on a
+        // retry timer that `run_until_parked` never fires.
+        opened.update(cx, |view, _| view.hold_async_for_test(false));
         view = Some(opened.clone());
         Root(opened)
     });
