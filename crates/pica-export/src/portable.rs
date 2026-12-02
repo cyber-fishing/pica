@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
@@ -85,13 +86,54 @@ pub(crate) fn safe_extension(path: &Path) -> String {
         .map_or_else(|| "bin".to_owned(), str::to_ascii_lowercase)
 }
 
+#[derive(Clone)]
+struct StagedAsset {
+    name: String,
+    bytes: u64,
+}
+
+/// Resources already hashed in this site's build. Only lookups within the
+/// workspace are shared; generated files belong to their own page.
+#[derive(Clone)]
+pub(crate) struct SharedAssets {
+    root: Arc<Path>,
+    placed: Arc<Mutex<HashMap<PathBuf, StagedAsset>>>,
+}
+
+impl SharedAssets {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: Arc::from(root),
+            placed: Arc::default(),
+        }
+    }
+
+    fn get(&self, path: &Path) -> Option<StagedAsset> {
+        self.placed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path)
+            .cloned()
+    }
+
+    fn insert(&self, path: &Path, asset: StagedAsset) {
+        if path.starts_with(&*self.root) {
+            self.placed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.to_path_buf(), asset);
+        }
+    }
+}
+
 /// Copies resources into `<stage>/assets` under their content-hash names.
 pub(crate) struct PortableStore {
     assets: Option<PathBuf>,
     /// Written before `assets/` in every URL: `../` for a page in a folder.
     prefix: String,
     budget: Budget,
-    placed: HashMap<PathBuf, String>,
+    placed: HashMap<PathBuf, StagedAsset>,
+    shared: Option<SharedAssets>,
     names: HashSet<String>,
     parts: usize,
 }
@@ -103,9 +145,29 @@ impl PortableStore {
             prefix: prefix.to_owned(),
             budget: budget.clone(),
             placed: HashMap::new(),
+            shared: None,
             names: HashSet::new(),
             parts: 0,
         }
+    }
+
+    fn with_shared(mut self, shared: Option<&SharedAssets>) -> Self {
+        self.shared = shared.cloned();
+        self
+    }
+
+    pub(crate) fn place_css(&mut self, filename: &str, css: &str) -> Result<PathBuf, ExportError> {
+        self.budget.check()?;
+        let name = Self::asset_name(filename, css.as_bytes());
+        if let Some(assets) = &self.assets {
+            let target = assets.join(&name);
+            if !target.is_file() {
+                std::fs::create_dir_all(assets)
+                    .and_then(|()| std::fs::write(target, css))
+                    .map_err(|error| ExportError::io("placing a stylesheet", error))?;
+            }
+        }
+        Ok(PathBuf::from(self.record_name(name)))
     }
 
     /// How many distinct files were written.
@@ -159,10 +221,16 @@ impl PortableStore {
         real: &Path,
         kind: Option<MediaKind>,
     ) -> Result<Option<String>, ExportError> {
-        if let Some(url) = self.placed.get(real) {
-            return Ok(Some(url.clone()));
-        }
         self.budget.check()?;
+        let budget = kind.unwrap_or(MediaKind::Image).max_copy_bytes();
+        let existing = self
+            .placed
+            .get(real)
+            .cloned()
+            .or_else(|| self.shared.as_ref()?.get(real));
+        if let Some(asset) = existing {
+            return Ok((asset.bytes <= budget).then(|| self.record_name(asset.name)));
+        }
         let io =
             |context: &str, error| ExportError::io(format!("{context} {}", real.display()), error);
         let mut input = File::open(real).map_err(|error| io("opening", error))?;
@@ -170,7 +238,6 @@ impl PortableStore {
             .metadata()
             .map_err(|error| io("inspecting", error))?
             .len();
-        let budget = kind.unwrap_or(MediaKind::Image).max_copy_bytes();
         if length > budget {
             return Ok(None);
         }
@@ -218,16 +285,24 @@ impl PortableStore {
         };
         let name = Self::content_name(real, &copied.digest);
         if let (Some(assets), Some(part)) = (&self.assets, part) {
-            if self.names.contains(&name) {
+            let target = assets.join(&name);
+            if target.is_file() {
                 std::fs::remove_file(&part)
                     .map_err(|error| ExportError::io("removing a duplicate resource", error))?;
             } else {
-                std::fs::rename(&part, assets.join(&name))
+                std::fs::rename(&part, target)
                     .map_err(|error| ExportError::io("placing a resource", error))?;
             }
         }
-        let url = self.record_name(name);
-        self.placed.insert(real.to_path_buf(), url.clone());
+        let url = self.record_name(name.clone());
+        let asset = StagedAsset {
+            name,
+            bytes: length,
+        };
+        if let Some(shared) = &self.shared {
+            shared.insert(real, asset.clone());
+        }
+        self.placed.insert(real.to_path_buf(), asset);
         Ok(Some(url))
     }
 }
@@ -247,6 +322,7 @@ pub(crate) struct PortableInput<'a> {
     pub asset_prefix: &'a str,
     /// Files that are never copied into the output.
     pub deny: Option<crate::materialize::Deny>,
+    pub shared_assets: Option<&'a SharedAssets>,
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -308,7 +384,8 @@ pub(crate) fn prepare_portable(
             ..AstOptions::default()
         },
     );
-    let store = PortableStore::new(stage, budget, input.asset_prefix);
+    let store =
+        PortableStore::new(stage, budget, input.asset_prefix).with_shared(input.shared_assets);
     let generated_path = generated.as_ref().map(TempDir::path);
     let mut images = Materializer::portable(
         input.document_dir,
@@ -338,8 +415,8 @@ pub(crate) fn prepare_portable(
     }
     rewrite_images(document.as_value_mut(), &mut images)?;
     let mut stylesheets = Vec::new();
-    if html && let Some(path) = generated_path {
-        stylesheets.push(place_stylesheet(&mut images, path, input.theme)?);
+    if html && stage.is_some() {
+        stylesheets.push(images.place_css(input.theme.css())?);
     }
     Ok(PreparedPortable {
         document,
@@ -369,28 +446,7 @@ pub(crate) fn place_stylesheet_text(
     css: &str,
     asset_prefix: &str,
 ) -> Result<PathBuf, ExportError> {
-    let scratch = TempDir::new()
-        .map_err(|error| ExportError::io("creating the stylesheet directory", error))?;
-    let path = scratch.path().join(file_name);
-    std::fs::write(&path, css).map_err(|error| ExportError::io("writing a stylesheet", error))?;
-    PortableStore::new(Some(stage), budget, asset_prefix)
-        .place(&path, None)?
-        .map(PathBuf::from)
-        .ok_or_else(|| ExportError::invalid_argument("a stylesheet is too large"))
-}
-
-fn place_stylesheet(
-    images: &mut Materializer,
-    generated: &Path,
-    theme: ExportTheme,
-) -> Result<PathBuf, ExportError> {
-    let path = generated.join("pica-theme.css");
-    std::fs::write(&path, theme.css())
-        .map_err(|error| ExportError::io("writing the export theme", error))?;
-    images
-        .place_asset(&path)?
-        .map(PathBuf::from)
-        .ok_or_else(|| ExportError::invalid_argument("the export theme is too large"))
+    PortableStore::new(Some(stage), budget, asset_prefix).place_css(file_name, css)
 }
 
 impl ExportJob {
@@ -429,6 +485,7 @@ impl ExportJob {
                 resource_root: target.resource_root,
                 asset_prefix: "",
                 deny: None,
+                shared_assets: None,
             },
             budget,
             Some(stage.path()),
@@ -557,4 +614,40 @@ pub(crate) fn directory_size(directory: &Path) -> Result<u64, ExportError> {
         };
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_pages_share_one_staged_asset_with_page_relative_links() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let output = tempfile::tempdir().expect("stage");
+        let attachment = workspace.path().join("attachment.pdf");
+        std::fs::write(&attachment, b"the staged attachment").expect("attachment");
+        let shared = SharedAssets::new(workspace.path());
+        let cancel = CancelToken::new();
+        let budget = Budget::starting_now(std::time::Duration::from_secs(30), &cancel);
+
+        let stage = Some(output.path());
+        let mut first = PortableStore::new(stage, &budget, "").with_shared(Some(&shared));
+        let link = first
+            .place(&attachment, None)
+            .expect("place")
+            .expect("link");
+        // This store has already resolved the same workspace path. A second
+        // reader would fail, while the build can safely use its staged copy.
+        std::fs::remove_file(&attachment).expect("remove source");
+        let mut nested = PortableStore::new(stage, &budget, "../").with_shared(Some(&shared));
+        assert_eq!(
+            nested.place(&attachment, None).expect("reuse"),
+            Some(format!("../{link}"))
+        );
+        assert_eq!(nested.written(), 1);
+        assert_eq!(
+            std::fs::read(output.path().join(&link)).expect("staged file"),
+            b"the staged attachment"
+        );
+    }
 }

@@ -710,3 +710,43 @@ fn a_disabled_or_unwritable_cache_still_produces_the_complete_site() {
     run(&job(notes.path(), &second)).unwrap();
     assert_eq!(snapshot(&first), snapshot(&second));
 }
+
+#[test]
+fn cached_article_tracks_changed_asset_bytes_without_a_markdown_edit() {
+    let notes = workspace(&[
+        ("index.md", b"# Home\n\n[Attachment](attachment.pdf)"),
+        (
+            "nested/note.md",
+            b"# Note\n\n[Same attachment](../attachment.pdf)",
+        ),
+        ("attachment.pdf", b"%PDF-before"),
+    ]);
+    let output = tempfile::tempdir().unwrap();
+    let cache = output.path().join("cache");
+    let environment = Fake::default();
+    let build = |name: &str| {
+        let destination = output.path().join(name);
+        job(notes.path(), &destination)
+            .run_cached(
+                &environment,
+                &runtime(),
+                &CancelToken::new(),
+                &cache,
+                &mut |_| {},
+            )
+            .unwrap();
+        destination
+    };
+
+    let first = build("first");
+    environment.calls.lock().unwrap().clear();
+    std::fs::write(notes.path().join("attachment.pdf"), b"%PDF-edited").unwrap();
+    let changed = build("changed");
+    let calls = environment.calls.lock().unwrap();
+    assert!(calls.iter().any(|path| path.ends_with("index.html")));
+    assert!(calls.iter().any(|path| path.ends_with("nested/note.html")));
+    assert_ne!(snapshot(&first), snapshot(&changed));
+    let clean = output.path().join("clean");
+    run(&job(notes.path(), &clean)).unwrap();
+    assert_eq!(snapshot(&changed), snapshot(&clean));
+}

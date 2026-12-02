@@ -25,8 +25,8 @@ use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::{CancelToken, ExportFormat, ExportRequest};
 use crate::portable::{
-    ASSETS_DIRECTORY, PortableInput, PortableStore, PreparedPortable, place_stylesheet_text,
-    place_theme, prepare_portable,
+    ASSETS_DIRECTORY, PortableInput, PortableStore, PreparedPortable, SharedAssets,
+    place_stylesheet_text, place_theme, prepare_portable,
 };
 use crate::runtime::ReadyRuntime;
 
@@ -85,6 +85,14 @@ impl Build<'_> {
             |pages| progress(SiteBuildProgress::Preparing(pages)),
         )?;
         let tree = SiteTree::new(infos);
+        let navigation = self.writer()?.cache.and_then(|_| {
+            let pages: Vec<_> = tree
+                .pages
+                .iter()
+                .map(|page| (&page.output, &page.paper.title))
+                .collect();
+            render_cache::fingerprint(&(self.job.title.as_str(), pages))
+        });
         let total = prepared.len();
         for (index, page) in prepared.into_iter().enumerate() {
             self.budget.check()?;
@@ -92,7 +100,7 @@ impl Build<'_> {
                 done: index,
                 total,
             }));
-            self.write_page(index, page, &tree)?;
+            self.write_page(index, page, &tree, navigation.as_ref())?;
         }
         progress(SiteBuildProgress::Writing(SiteProgress {
             done: total,
@@ -143,10 +151,17 @@ impl Build<'_> {
         let anchors: Vec<HashSet<String>> = facts.iter().map(|fact| fact.anchors.clone()).collect();
         let mut issues = Vec::new();
         let mut assets = HashSet::new();
+        let shared_assets = SharedAssets::new(&self.job.root);
         for (index, page) in pages.iter().enumerate() {
             self.budget.check()?;
-            let (page, info, found) =
-                self.prepare_page(index, page, &anchors, &facts[index], &mut assets)?;
+            let (page, info, found) = self.prepare_page(
+                index,
+                page,
+                &anchors,
+                &facts[index],
+                &mut assets,
+                &shared_assets,
+            )?;
             visit(page, info);
             issues.extend(found);
             progress(SiteProgress {
@@ -164,6 +179,7 @@ impl Build<'_> {
         anchors: &[HashSet<String>],
         facts: &Facts,
         assets: &mut HashSet<String>,
+        shared_assets: &SharedAssets,
     ) -> Result<(Prepared, PageInfo, Vec<SiteIssue>), ExportError> {
         let entry = &self.map.entries()[index];
         let prefix = root_prefix(&entry.output);
@@ -182,6 +198,7 @@ impl Build<'_> {
                 resource_root: &self.job.root,
                 asset_prefix: &prefix,
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
+                shared_assets: Some(shared_assets),
             },
             self.budget,
             self.writer.as_ref().map(|writer| writer.directory),
@@ -243,32 +260,61 @@ impl Build<'_> {
 
     /// Frames a prepared page — sidebar, breadcrumbs, article, previous and
     /// next — and converts it.
-    fn write_page(&self, index: usize, page: Prepared, tree: &SiteTree) -> Result<(), ExportError> {
+    fn write_page(
+        &self,
+        index: usize,
+        page: Prepared,
+        tree: &SiteTree,
+        navigation: Option<&[u8; 32]>,
+    ) -> Result<(), ExportError> {
         let Prepared {
             mut document,
             stylesheets,
             had_title,
         } = page;
         let info = &tree.pages[index];
-        let here = Here {
-            site_title: &self.job.title,
-            output: &info.output,
-        };
-        let title = info.paper.title.clone();
-        let mut article = notes::inline_footnotes(take_blocks(&mut document));
-        if had_title {
-            article.insert(
-                0,
-                node::header(1, node::attr("", &["title"], &[]), vec![node::str_(&title)]),
-            );
-        }
-        let mut main = vec![
-            layout::crumbs(tree, &here, parent_dir(&info.output), Some(&title)),
-            node::div(node::attr("", &["pica-article"], &[]), article),
-        ];
-        main.extend(layout::pager(tree, &here, index));
-        set_blocks(&mut document, layout::shell(tree, &here, main));
-        self.convert(&mut document, &info.output, &stylesheets, &title)
+        let title = &info.paper.title;
+        let writer = self.writer()?;
+        let output = writer.directory.join(&info.output);
+        // The shared navigation is derived from ordered output paths and
+        // titles. This page's path selects the current item, crumbs and pager.
+        // Bump the recipe when article framing changes.
+        let entry = navigation.and_then(|navigation| {
+            render_cache::entry(
+                writer.cache,
+                writer.environment,
+                writer.runtime,
+                &(
+                    "article-shell-v1",
+                    navigation,
+                    &info.output,
+                    title,
+                    had_title,
+                    &stylesheets,
+                    document.as_value(),
+                ),
+            )
+        });
+        render_cache::render_entry(entry, &output, || {
+            let here = Here {
+                site_title: &self.job.title,
+                output: &info.output,
+            };
+            let mut article = notes::inline_footnotes(take_blocks(&mut document));
+            if had_title {
+                article.insert(
+                    0,
+                    node::header(1, node::attr("", &["title"], &[]), vec![node::str_(title)]),
+                );
+            }
+            let mut main = vec![
+                layout::crumbs(tree, &here, parent_dir(&info.output), Some(title)),
+                node::div(node::attr("", &["pica-article"], &[]), article),
+            ];
+            main.extend(layout::pager(tree, &here, index));
+            set_blocks(&mut document, layout::shell(tree, &here, main));
+            self.convert(&mut document, &output, &stylesheets, title, None)
+        })
     }
 
     /// The folder pages, the 404 page, the sitemap, the summary and the small
@@ -293,7 +339,14 @@ impl Build<'_> {
             self.site_css(base_path)?,
         ];
         let mut missing = generated::not_found_document(site_title, base_path);
-        self.convert(&mut missing, "404.html", &stylesheets, site_title)?;
+        let writer = self.writer()?;
+        self.convert(
+            &mut missing,
+            &writer.directory.join("404.html"),
+            &stylesheets,
+            site_title,
+            writer.cache,
+        )?;
         if let Some(base) = self.base {
             let mut outputs: Vec<String> = tree
                 .folders()
@@ -353,7 +406,14 @@ impl Build<'_> {
             )?,
             self.site_css(&prefix)?,
         ];
-        self.convert(&mut document, &output, &stylesheets, name)
+        let writer = self.writer()?;
+        self.convert(
+            &mut document,
+            &writer.directory.join(output),
+            &stylesheets,
+            name,
+            writer.cache,
+        )
     }
 
     /// The site stylesheet in `assets/`, as linked from a page `prefix` below
@@ -385,25 +445,25 @@ impl Build<'_> {
     fn convert(
         &self,
         document: &mut PandocDocument,
-        output: &str,
+        output: &Path,
         stylesheets: &[PathBuf],
         title: &str,
+        cache: Option<&RenderCache<'_>>,
     ) -> Result<(), ExportError> {
         document.set_pagetitle(title);
         let writer = self.writer()?;
-        let path = writer.directory.join(output);
-        if let Some(folder) = path.parent() {
+        if let Some(folder) = output.parent() {
             std::fs::create_dir_all(folder)
                 .map_err(|error| ExportError::io("creating a site folder", error))?;
         }
         render_cache::render(
-            writer.cache,
+            cache,
             writer.environment,
             writer.runtime,
             &ExportRequest {
                 document: &*document,
                 format: ExportFormat::Html,
-                output: &path,
+                output,
                 standalone: true,
                 resource_paths: &[writer.directory.to_path_buf()],
                 stylesheets,

@@ -8,6 +8,7 @@ use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::environment::ExportEnvironment;
@@ -34,21 +35,11 @@ impl<'a> RenderCache<'a> {
         }
     }
 
-    fn entry(&self, fingerprint: [u8; 32], request: &ExportRequest<'_>) -> Option<PathBuf> {
+    fn entry(&self, identity: [u8; 32], input: &impl Serialize) -> Option<PathBuf> {
         let mut hash = Sha256::new();
         hash.update(FORMAT);
-        hash.update(fingerprint);
-        // These paths are the CSS hrefs. The output and temporary resource
-        // directory do not affect the bytes of non-embedded HTML.
-        serde_json::to_writer(
-            HashWriter(&mut hash),
-            &(
-                request.stylesheets,
-                request.metadata,
-                request.document.as_value(),
-            ),
-        )
-        .ok()?;
+        hash.update(identity);
+        serde_json::to_writer(HashWriter(&mut hash), input).ok()?;
         let mut name = String::with_capacity(69);
         for byte in hash.finalize() {
             write!(&mut name, "{byte:02x}").ok()?;
@@ -61,6 +52,9 @@ impl<'a> RenderCache<'a> {
         fs::symlink_metadata(path).is_ok_and(|metadata| {
             metadata.is_file()
                 && (1..=ENTRY_BYTES).contains(&metadata.len())
+                && output
+                    .parent()
+                    .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
                 && fs::copy(path, output).is_ok()
         })
     }
@@ -89,6 +83,32 @@ impl Drop for RenderCache<'_> {
     }
 }
 
+/// Hashes shared layout input once instead of serializing it per document.
+pub(super) fn fingerprint(input: &impl Serialize) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(HashWriter(&mut hash), input).ok()?;
+    Some(hash.finalize().into())
+}
+
+pub(super) struct Entry<'a> {
+    cache: &'a RenderCache<'a>,
+    path: PathBuf,
+}
+
+pub(super) fn entry<'a>(
+    cache: Option<&'a RenderCache<'a>>,
+    environment: &dyn ExportEnvironment,
+    runtime: &ReadyRuntime,
+    input: &impl Serialize,
+) -> Option<Entry<'a>> {
+    let cache = cache?;
+    let identity = environment.html_cache_fingerprint(runtime)?;
+    Some(Entry {
+        cache,
+        path: cache.entry(identity, input)?,
+    })
+}
+
 /// Runs a site HTML conversion or copies its previous output. The caller's
 /// staging directory always receives its own file. Cache I/O is best effort.
 pub(super) fn render(
@@ -97,18 +117,32 @@ pub(super) fn render(
     runtime: &ReadyRuntime,
     request: &ExportRequest<'_>,
 ) -> Result<(), ExportError> {
-    let entry = cache.and_then(|cache| {
-        let identity = environment.html_cache_fingerprint(runtime)?;
-        cache.entry(identity, request).map(|path| (cache, path))
-    });
-    if let Some((_, path)) = &entry
-        && RenderCache::restore(path, request.output)
+    let entry = entry(
+        cache,
+        environment,
+        runtime,
+        &(
+            request.stylesheets,
+            request.metadata,
+            request.document.as_value(),
+        ),
+    );
+    render_entry(entry, request.output, || environment.run(runtime, request))
+}
+
+pub(super) fn render_entry(
+    entry: Option<Entry<'_>>,
+    output: &Path,
+    convert: impl FnOnce() -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    if let Some(entry) = &entry
+        && RenderCache::restore(&entry.path, output)
     {
         return Ok(());
     }
-    environment.run(runtime, request)?;
-    if let Some((cache, path)) = entry {
-        let _ = cache.store(&path, request.output);
+    convert()?;
+    if let Some(entry) = entry {
+        let _ = entry.cache.store(&entry.path, output);
     }
     Ok(())
 }
