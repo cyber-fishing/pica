@@ -12,6 +12,7 @@ mod documents;
 mod events;
 mod export_host;
 mod external_drop;
+mod feishu;
 mod frame;
 mod git_host;
 mod github_host;
@@ -81,6 +82,10 @@ use crate::sidebar::{
 pub use app_actions::install_app_actions;
 pub use app_state::{
     clear_recents, install as install_app_state, recent_label, recents, record_recent,
+};
+pub use feishu::{
+    CreateFeishuDocument, ImportFromFeishu, LinkToFeishu, ShowFeishuDiff, SyncWithFeishu,
+    UnlinkFromFeishu,
 };
 #[cfg(unix)]
 pub use launch::serve_ipc;
@@ -443,6 +448,8 @@ pub struct WorkbenchView {
     pub(crate) command_palette: command_palette::CommandPaletteHost,
     /// The export panel while it is showing.
     pub(crate) export: export_host::ExportHost,
+    /// Feishu online-document links (#325).
+    pub(crate) feishu: feishu::FeishuHost,
     /// Back/forward places and the recently closed tabs.
     nav: navigation::Navigation,
     _activation: Subscription,
@@ -557,6 +564,7 @@ impl WorkbenchView {
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
+            feishu: feishu::FeishuHost::default(),
             nav: navigation::Navigation::new(),
             _activation: activation,
             _appearance: appearance,
@@ -739,6 +747,9 @@ impl WorkbenchView {
                     FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::PublishSite => this.publish_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
+                    FilesEvent::Feishu(command, path) => {
+                        this.run_feishu_command(*command, path.clone(), window, cx);
+                    }
                     FilesEvent::GitIgnoreVisibilityChanged(show) => {
                         if let Some(open) = &this.open {
                             open.folders
@@ -877,6 +888,7 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.attach_feishu_status(cx);
         self.sync_panel_visibility(cx);
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();

@@ -74,12 +74,15 @@ impl FileToken {
             input
         };
         if candidate.is_empty()
+            || candidate.starts_with('-')
             || candidate.len() > 256
             || !candidate
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         {
-            return Err("file token must contain only ASCII alphanumerics, '_' or '-' ");
+            return Err(
+                "file token must contain only ASCII alphanumerics, '_' or '-' and not start with '-'",
+            );
         }
         Ok(Self(candidate.to_owned()))
     }
@@ -240,6 +243,8 @@ pub enum RemoteKind {
     /// A plain `.md` file in Feishu Drive, not an online Docx document.
     #[default]
     NativeMarkdown,
+    /// An online Docx / Wiki document imported as local Markdown.
+    Docx,
 }
 
 /// Last common synchronized body and its remote version.
@@ -315,6 +320,9 @@ mod tests {
             "https://example.com/file/boxcnabc",
             "https://tenant.feishu.cn.evil.example/file/boxcnabc",
             "token;echo secret",
+            "-rf",
+            "--output=/tmp/x",
+            "https://tenant.feishu.cn/file/-tok",
             "",
         ] {
             assert!(FileToken::parse(invalid).is_err(), "accepted {invalid}");

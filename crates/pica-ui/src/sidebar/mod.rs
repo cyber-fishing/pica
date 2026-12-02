@@ -11,7 +11,7 @@ pub mod search;
 pub(crate) mod visibility;
 
 pub(crate) use files::DraggedEntry;
-pub use files::{CreateKind, FileTree, FilesEvent, FilesPanel, TreeRow};
+pub use files::{CreateKind, FeishuCommand, FileTree, FilesEvent, FilesPanel, TreeRow};
 pub use outline::{OutlineEvent, OutlinePanel, OutlinePart, OutlineRow, outline_rows};
 pub use problems::{ProblemRow, ProblemsEvent, ProblemsPanel, QuickFixError};
 pub use publish::{PublishPanel, PublishPanelEvent};

@@ -113,6 +113,18 @@ pub enum LarkError {
         #[source]
         source: StoreError,
     },
+    /// The online document was created but could not be verified or linked.
+    #[error("the Feishu document was created but could not be linked; link it from its URL")]
+    CreatedUnlinked,
+    /// A downloaded media file is larger than the configured limit.
+    #[error("downloaded media exceeds the {limit}-byte limit")]
+    MediaTooLarge {
+        /// Per-file budget in bytes.
+        limit: u64,
+    },
+    /// The host's media store refused a downloaded file.
+    #[error("storing downloaded media failed: {0}")]
+    MediaStore(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A local editor transaction was rejected.
     #[error(transparent)]
     Session(#[from] SessionError),

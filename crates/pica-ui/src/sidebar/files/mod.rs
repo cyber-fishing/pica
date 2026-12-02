@@ -47,6 +47,9 @@ pub enum FilesEvent {
     PublishSite,
     /// Publish the whole workspace as the GitHub docs site (context menu).
     PublishGitHubDocs,
+    /// A Feishu command on this note, or for Import this folder (None is
+    /// the root).
+    Feishu(FeishuCommand, Option<WorkspacePath>),
     /// The interactive tree's Git-ignore display preference changed. This
     /// never changes the default document list or workspace access gates.
     GitIgnoreVisibilityChanged(bool),
@@ -58,6 +61,23 @@ pub enum FilesEvent {
         /// The path after the rename.
         to: WorkspacePath,
     },
+}
+
+/// The Feishu commands of the Files context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeishuCommand {
+    /// Import a document into the folder.
+    Import,
+    /// Link the note to an existing document.
+    Link,
+    /// Create a document from the note.
+    Create,
+    /// Sync the note.
+    Sync,
+    /// Show how the note differs from its document.
+    Diff,
+    /// Unlink the note.
+    Unlink,
 }
 
 /// The kind of entry a create form will make.

@@ -50,6 +50,17 @@ pub struct SyncRecord {
     pub last_local_hash: ContentHash,
     /// Informational runtime revision; never durable authority.
     pub last_runtime_revision: Option<u64>,
+    /// Online-document details; present only when `remote_kind` is `Docx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docx: Option<DocxLink>,
+}
+
+/// Extra link data of an online Docx document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocxLink {
+    /// The URL the user linked, without query or fragment.
+    pub source_url: String,
 }
 
 impl SyncRecord {
@@ -80,6 +91,7 @@ impl SyncRecord {
             base,
             last_local_hash,
             last_runtime_revision,
+            docx: None,
         };
         record.validate()?;
         Ok(record)
@@ -97,7 +109,11 @@ impl SyncRecord {
             .map_err(StoreError::Corrupt)?;
         self.base.validate().map_err(StoreError::Corrupt)?;
         validate_location(&self.workspace_root, &self.local_path)?;
-        validate_remote_name(&self.file_name)?;
+        match (self.remote_kind, &self.docx) {
+            (RemoteKind::NativeMarkdown, None) => validate_remote_name(&self.file_name)?,
+            (RemoteKind::Docx, Some(docx)) => validate_docx_link(&self.file_name, docx)?,
+            _ => return Err(StoreError::Corrupt("remote kind and link data disagree")),
+        }
         Ok(())
     }
 
@@ -214,6 +230,8 @@ pub enum RecoveryReason {
     SnapshotUnavailable,
     /// The remote write was verified, but the local Base could not be replaced.
     BasePersist,
+    /// The note's text just before a pull or conflict resolution replaced it.
+    BeforePull,
 }
 
 /// Private recovery data for an ambiguous or failed remote write.
@@ -631,7 +649,17 @@ fn validate_remote_name(name: &str) -> Result<(), StoreError> {
     }
 }
 
-fn path_text(path: &Path) -> Result<String, StoreError> {
+fn validate_docx_link(title: &str, docx: &DocxLink) -> Result<(), StoreError> {
+    if title.len() > 1024 || title.chars().any(char::is_control) {
+        return Err(StoreError::Corrupt("online document title is invalid"));
+    }
+    if docx.source_url.len() > 2048 || docx.source_url.chars().any(char::is_control) {
+        return Err(StoreError::Corrupt("online document URL is invalid"));
+    }
+    Ok(())
+}
+
+pub(crate) fn path_text(path: &Path) -> Result<String, StoreError> {
     path.to_str()
         .map(str::to_owned)
         .ok_or(StoreError::Invalid("canonical path must be valid UTF-8"))

@@ -1,7 +1,7 @@
 # 飞书云空间原生 Markdown 同步
 
-> 对应 issue：#183。
-> 当前交付包括同步核心与桌面端连接检查。普通测试使用 fake transport / fake CLI。文档链接、同步审阅与真实账户验收仍由 #183 跟踪。
+> 对应 issue：#183（原生 `.md`）、#325（在线 Docx / 知识库）。
+> 当前交付：原生 `.md` 的同步核心与桌面连接检查（#183）；在线文档的导入、再次拉取与合并、推送、新建和桌面界面（#325，见第 12 节）。普通测试使用 fake transport / 脚本化 fake CLI。原生 `.md` 的桌面同步界面、链接已有文件的初始工作流与真实账户验收仍由 #183 跟踪。
 
 ## 1. 目标与边界
 
@@ -24,7 +24,7 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 | `store` | 用户级私有链接、Base 正文和竞态恢复记录；权限、原子替换、有界读取/清理 | 写入工作区/Git、保存 CLI 凭证、记录日志正文 |
 | `session` | 将批准的拉取/合并结果作为一个 `DocumentSession::commit` 提交 | 后台直接覆盖 Rope 或本地文件、静默 `mark_saved` |
 
-`pica-lark` 可以依赖 `pica-buffer` 与 `pica-editor`，不得依赖 GPUI。桌面通过 `pica-ui` 调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
+`pica-lark` 可以依赖 `pica-buffer`、`pica-editor` 与 `pica-markdown`，不得依赖 GPUI。桌面通过 `pica-ui` 调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser：在线文档需要定位图片、代码与 HTML 时只读取它的 CST；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
 
 在「设置 → 飞书」可填写官方 `lark-cli` 的绝对路径，留空时使用 PATH。点击「检查连接」才会在后台检查版本，并调用 `lark-cli auth status --json --verify` 核验当前账号。检查可以取消，返回的账号和授权结果只显示在当前设置窗口。持久化的 `[feishu]` 表只有 `cli_path`。
 
@@ -170,3 +170,67 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 1. **普通单元/集成测试**：fake transport、临时 fake CLI 可执行文件和合成文本；无真实网络。覆盖 argv/stdin/env/cwd、结构化错误、损坏/超大输出、超时/取消、孤儿管道写端有界返回、history 分页与直接版本链竞态、lone-CR/CRLF/LF 与连续两轮三方合并、CJK/emoji/长行、计划 stale、canonical rename/delete、完整 record 身份变化、单事务/Undo/dirty、多 Pane、写后 Base 保存失败恢复、并发私有存储与全局恢复上限。
 2. **GPUI 集成测试**：所有文档状态和冲突操作、跨窗口串行、窄窗口和 i18n。当前尚未实现。
 3. **真实 CLI/账户验收**：独立 opt-in，核实 v1.0.100+ 的版本、账户探测、version-get/diff、scope、原生 `.md` 类型、双客户端竞态和重启恢复。当前未运行，不得以 fake 结果代替。
+
+## 12. 在线文档（Docx / 知识库，#325）
+
+在线文档与第 1–11 节的原生 `.md` 是两种远端：`SyncRecord.remote_kind = docx`，`file_token` 是 Docx 的 `document_id`，`file_name` 是标题，`base.remote_version` 是整数 `revision_id`，额外的 `docx.source_url` 保存用户给的链接（已去掉 query 和 fragment）。两种链接共用同一个私有存储、`LinkId`、条件替换和恢复记录；Agent 与 MCP 仍没有任何飞书写入工具。
+
+**Base 的定义**：在线文档链接的 Base 永远是“飞书对某个 revision 的渲染”，即把该 revision 取回、规范化、下载媒体后得到的本地文本，而不是本地发送出去的源文本。推送、新建和首次链接之后都会重新取回文档，用它的渲染作 Base；本地与渲染不同时，界面单独请用户确认是否把笔记更新成飞书的写法（可撤销）。这样下一次同步比较的是同一种写法，不会出现凭空的冲突。
+
+### 12.1 模块（`pica-lark::docx`，全部无 GPUI）
+
+| 模块 | 责任 |
+| --- | --- |
+| `transport` / `cli_docs` / `download` | `DocxTransport`：`docs +fetch --doc-format markdown [--revision-id]`、`+media-download --token=<token>`、`+create`、`+update --command overwrite --revision-id <Base>`。参数数组、`--as user`、私有 cwd、有界输出。下载时监视私有目录大小，超过上限立即取消 CLI 进程（下载中而不是下载后拦截）。`FileToken` 拒绝以 `-` 开头的值 |
+| `syntax` / `html` | 所有结构都从 `pica-markdown` 的 CST 读取：图片、链接、原始 HTML 节点，以及代码块、行内代码、缩进代码、列表/引用里的围栏、数学和自动链接等“字面区域”。`html` 只在 CST 给出的非字面区域内读取飞书 XML 标签的名字与属性，不解析 Markdown |
+| `normalize` | 只处理能证明是 CLI 产物的部分：`<title>` 变成元数据。导出的所有转义（`\-`、`\[`、`\<` 等）原样保留——CLI 文档明确要求不要反转义，`\- x` 是用户写在段落里的字面文字，改成列表会改变含义 |
+| `localize` / `media` | 经 `MediaSink` 下载媒体并改写成相对链接；文件名保留 CJK/emoji/空格，并在名字里带 token，再次拉取不重复下载。整块 HTML 的 `<figure>` 改成 Markdown embed；嵌在表格等更大 HTML 块里的改成 `<a href>`（HTML 里不解析 Markdown） |
+| `front` | `title` front matter 通过 `pica-editor::frontmatter_rewrite` 写入、`pica-markdown` 读取，不再手写 YAML |
+| `loss` | 覆盖前的风险清单，失败即报告（fail closed）：图片、视频/附件、含媒体的表格、画板、电子表格、多维表格、同步块、会话卡片、任务/OKR、分栏、内嵌网页/HTML 块、思维笔记、@人/@文档、`reference_map` 中评论以外的每个引用组、评论（不计 `comments.tips`）、笔记里仍为在线链接的飞书媒体；其余任何不在白名单上的标签或 Markdown 结构都以“其他”列出并带名字 |
+| `upload` / `markup` | 发送内容使用 `lark-doc-md.md` / `lark-doc-xml.md` 文档化的写法：来自本文档的图片 `<img src="token"/>`，视频与附件 `<source token name/>`（视频放在 `<figure view-type="Preview">` 里），新的本地媒体 `![alt](<@./media/n.ext>)` 或 `<source path="@./…"/>`。只上传宿主解析器接受的媒体文件；被拒绝的本地引用逐个列在确认框里 |
+| `sync` / `rendering` | 以 revision 判断远端是否变化（不变就不下载），再做三方判定。冲突用 `resolve` 拆成块，逐块选择；只有一边改动的内容总会保留。应用任何会替换笔记文字的拉取前，先把笔记当前文字写入私有恢复记录（`RecoveryReason::BeforePull`） |
+| `push` | 计划只在远端 revision 等于 Base 时生成；执行前再核对一次；写入锁定 `--revision-id <Base>`；写后取最新版本，必须正是回执 revision 且大于 Base（锁保证它直接接在 Base 之后，之后也没有别人写入），否则保留旧 Base 并写恢复记录 |
+| `create` / `first_link` | 新建：先 `prepare_create` 生成待确认的上传清单，再 `create_document`；首次链接：`prepare_link` 取回渲染，用户一次性选择保留本地或采用飞书 |
+
+宿主边界：`pica-workspace::MediaFiles` 是可跨线程的工作区媒体句柄（沙箱校验、原子写入、永不覆盖）。上传解析只接受工作区内、对文件树可见（不隐藏、不被 `.gitignore` 忽略，且不受用户“显示隐藏/忽略文件”设置影响）的图片、音频和视频扩展名。`pica-lark` 新增对 `pica-markdown` 的生产依赖（ADR 0009 的允许边由 `scripts/check-workspace-dependencies.py` 维护），仍不依赖 `pica-workspace`。
+
+### 12.2 导入后的本地形态
+
+```markdown
+---
+title: 项目 进度 🙂
+---
+
+**阶段目标**
+
+\- 完成导入
+![前 80 个字符…](assets/feishu/<document_id>/<token>.png) <!-- feishu-alt: 完整的长描述 -->
+<table><tr><td><a href="assets/feishu/<document_id>/演示 录屏.<token>.mp4">演示 录屏.mp4</a></td></tr></table>
+```
+
+- 媒体统一放在 `assets/feishu/<document_id>/`，链接相对笔记所在目录。
+- 超过 80 个字符的 alt 截短，原文保存在紧随其后的 `<!-- feishu-alt: … -->` 注释里；推送时注释被消费。用 token 复制的图片不再发送 alt：Markdown 写入会把 alt 当成可见题注，而原图未必有题注。
+- 表格里的视频在 Pica 中显示为链接，不能内嵌播放（Pica 的 HTML 安全策略没有 `<video>`）。
+
+### 12.3 桌面入口
+
+命令面板与文件树右键菜单：从飞书导入…、与飞书同步、查看与飞书的差异、链接到飞书文档…、从笔记新建飞书文档…、解除飞书链接。
+
+- 状态栏显示当前笔记的同步状态：已同步 / 本地有改动 / 远端有更新 / 冲突。本地一侧按 Base 哈希实时计算；远端一侧只记录用户最近一次检查的结果，不在后台访问飞书。点击即同步。
+- 冲突对话框逐块显示两边内容，每块选“我的笔记”或“飞书”，也可一键全部保留一边。
+- 首次链接先显示差异，再选“保留我的笔记”（不改笔记，下次同步提示推送）或“采用飞书的版本”（一次可撤销的替换，并保留恢复副本）。内容相同则直接链接为已同步。
+- 新建先选位置（我的空间、我的文档库、粘贴文件夹或知识库节点链接），再确认标题、上传的每个文件和不上传的引用。
+- 所有写入都有确认；导入、检查、应用、推送、链接、比较和新建都是可取消的 TaskCenter 任务。
+
+### 12.4 验证
+
+全部测试只用 `pica_lark::testing::FakeLark`。假 CLI 会按 `--revision-id` 读取历史版本，并拒绝锁定到过期 revision 的 `+update`，所以乐观锁有测试覆盖；`--token=` 形式、`reference_map` 计数、下载中途超限、CST 下的代码区域、`\- x` 往返保持字面、逐块冲突与恢复副本、首次链接、渲染作为 Base 都有回归测试；桌面部分有对应的 GPUI 测试。
+
+### 12.5 只能用真实账户手动验收的步骤
+
+- `+update --revision-id` 对过期 revision 的真实错误形态（目前任何写入失败后都会重新取回：仍在 Base 则原样报错，否则保留恢复记录并报告无法核实）。
+- 覆盖后 `<img src="token"/>`、`<source token=…/>` 复制出的媒体是否保留原媒体；新 token 会让下一次拉取重新下载一份。
+- 一次覆盖是否只产生一个新 revision 编号以外的副作用（评论锚点、块 ID 会重建，这是已列出的风险）。
+- `@./media/…` 本地引用在 `--content -` 的 stdin 内是否生效；`+media-download --output ./download` 无扩展名时的自动补全。
+- 飞书 Markdown 导出对 `<grid>`、`<callout>`、`<cite>` 等扩展块的实际写法（未知的一律按“其他”列为风险）。
+- 在真实知识库文档上完成一次：导入 → 本地修改 → 推送确认 → 远端修改 → 拉取合并 → 冲突逐块选择 → 首次链接 → 新建到知识库节点。

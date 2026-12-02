@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use crate::types::{AccountId, FileToken, MAX_CONTENT_BYTES, RemoteVersion};
 
 /// Investigation baseline for the pinned JSON contract.
 pub const MINIMUM_CLI_VERSION: &str = "1.0.100";
-const STDOUT_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const STDOUT_LIMIT: usize = 64 * 1024 * 1024;
 const HISTORY_STDOUT_LIMIT: usize = 4 * 1024 * 1024;
 const AUTH_STDOUT_LIMIT: usize = 256 * 1024;
 
@@ -108,7 +108,7 @@ impl FeishuMarkdownCli {
         Ok(found)
     }
 
-    fn ensure_checked(&mut self, cancel: &CancelToken) -> Result<(), LarkError> {
+    pub(crate) fn ensure_checked(&mut self, cancel: &CancelToken) -> Result<(), LarkError> {
         if self.checked {
             Ok(())
         } else {
@@ -116,7 +116,7 @@ impl FeishuMarkdownCli {
         }
     }
 
-    fn run<T: DeserializeOwned>(
+    pub(crate) fn run<T: DeserializeOwned>(
         &self,
         args: Vec<OsString>,
         stdin: Option<Arc<Feed>>,
@@ -124,7 +124,22 @@ impl FeishuMarkdownCli {
         stdout_limit: usize,
         cancel: &CancelToken,
     ) -> Result<T, LarkError> {
-        let captured = self.capture(&args, stdin, timeout, stdout_limit, cancel)?;
+        let directory = process::private_dir()?;
+        self.run_in(directory.path(), args, stdin, timeout, stdout_limit, cancel)
+    }
+
+    /// Like [`Self::run`], but in a caller-owned private directory so staged
+    /// inputs and downloaded outputs can be exchanged with the command.
+    pub(crate) fn run_in<T: DeserializeOwned>(
+        &self,
+        directory: &Path,
+        args: Vec<OsString>,
+        stdin: Option<Arc<Feed>>,
+        timeout: Duration,
+        stdout_limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<T, LarkError> {
+        let captured = self.capture_in(directory, &args, stdin, timeout, stdout_limit, cancel)?;
         if captured.status.success() {
             decode_success(&captured.stdout)
         } else {
@@ -140,20 +155,40 @@ impl FeishuMarkdownCli {
         stdout_limit: usize,
         cancel: &CancelToken,
     ) -> Result<process::Captured, LarkError> {
-        let captured = process::run(&Job {
-            program: &self.program,
-            args,
-            env: &self.env,
-            stdin,
-            timeout,
-            stdout_limit,
-            cancel,
-        })?;
+        let directory = process::private_dir()?;
+        self.capture_in(directory.path(), args, stdin, timeout, stdout_limit, cancel)
+    }
+
+    fn capture_in(
+        &self,
+        directory: &Path,
+        args: &[OsString],
+        stdin: Option<Arc<Feed>>,
+        timeout: Duration,
+        stdout_limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<process::Captured, LarkError> {
+        let captured = process::run_in(
+            &Job {
+                program: &self.program,
+                args,
+                env: &self.env,
+                stdin,
+                timeout,
+                stdout_limit,
+                cancel,
+            },
+            directory,
+        )?;
         ensure_not_truncated(&captured, stdout_limit)?;
         Ok(captured)
     }
 
-    fn feed_rope(content: &Rope) -> Result<Arc<Feed>, LarkError> {
+    pub(crate) fn timeouts(&self) -> CliTimeouts {
+        self.timeouts
+    }
+
+    pub(crate) fn feed_rope(content: &Rope) -> Result<Arc<Feed>, LarkError> {
         if content.len() > MAX_CONTENT_BYTES {
             return Err(LarkError::InvalidInput("local body exceeds the size limit"));
         }
@@ -398,7 +433,7 @@ fn decode_envelope(bytes: &[u8]) -> Result<Envelope, LarkError> {
     serde_json::from_slice(bytes).map_err(|_| LarkError::InvalidOutput("invalid JSON envelope"))
 }
 
-fn decode_success<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, LarkError> {
+pub(crate) fn decode_success<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, LarkError> {
     let envelope = decode_envelope(bytes)?;
     if envelope.identity != "user" {
         return Err(LarkError::IdentityMismatch);
@@ -412,7 +447,7 @@ fn decode_success<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, LarkError> {
     serde_json::from_value(data).map_err(|_| LarkError::InvalidOutput("unexpected data payload"))
 }
 
-fn decode_failure(bytes: &[u8]) -> LarkError {
+pub(crate) fn decode_failure(bytes: &[u8]) -> LarkError {
     let envelope = match decode_envelope(bytes) {
         Ok(envelope) => envelope,
         Err(error) => return error,

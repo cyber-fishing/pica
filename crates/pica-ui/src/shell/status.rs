@@ -65,6 +65,7 @@ pub struct StatusBar {
     notice_focus: FocusHandle,
     notice_center_focus: FocusHandle,
     diagnostics: Option<(DocumentId, Revision, DiagnosticCounts)>,
+    feishu: Option<(Entity<super::feishu::FeishuStatus>, Subscription)>,
     _model_changed: Subscription,
     _model_events: Subscription,
 }
@@ -92,6 +93,7 @@ impl StatusBar {
             notice_focus: cx.focus_handle(),
             notice_center_focus: cx.focus_handle(),
             diagnostics: None,
+            feishu: None,
             _model_changed: model_changed,
             _model_events: model_events,
         }
@@ -119,6 +121,19 @@ impl StatusBar {
         self.pdf_target = pdf;
         self.resource_target = resource;
         self.diagnostics = None;
+        cx.notify();
+    }
+
+    /// Shows the Feishu sync state of linked notes from `status`.
+    pub(crate) fn set_feishu(
+        &mut self,
+        status: Option<Entity<super::feishu::FeishuStatus>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.feishu = status.map(|status| {
+            let watch = cx.observe(&status, |_, _, cx| cx.notify());
+            (status, watch)
+        });
         cx.notify();
     }
 
@@ -637,6 +652,11 @@ impl Render for StatusBar {
             None => bar.child(div().flex_1().min_w_0()),
         };
         bar = bar.child(self.tasks.clone());
+        if let (Some((feishu, _)), Some(editor)) = (&self.feishu, &self.target)
+            && let Some(state) = feishu.read(cx).state(editor.read(cx).document_id(), cx)
+        {
+            bar = bar.child(super::feishu::badge(state));
+        }
         if let Some(counts) = diagnostics {
             let problem_label = |count: usize| {
                 crate::i18n::text(
