@@ -82,6 +82,7 @@ fn shown(cx: &mut VisualTestContext, prefix: &str, text: &str) -> bool {
 #[gpui::test]
 fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
+    let all = panel.read_with(cx, |panel, _| panel.visible_sections());
     assert!(sections_for(&panel, cx, "no setting matches this").is_empty());
     cx.update(|window, cx| window.render_frame(cx));
     assert!(shown(
@@ -92,14 +93,15 @@ fn an_empty_search_is_announced_and_cleared_by_click(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("settings-clear-search", cx));
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
-        panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        11
+        panel.read_with(cx, |panel, _| panel.visible_sections()),
+        all
     );
 }
 
 #[gpui::test]
 fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
+    let all = panel.read_with(cx, |panel, _| panel.visible_sections());
     panel.update_in(cx, |panel, window, cx| panel.focus(window, cx));
     assert!(sections_for(&panel, cx, "no setting matches this").is_empty());
     cx.update(|window, cx| window.render_frame(cx));
@@ -124,8 +126,8 @@ fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "");
     assert_eq!(
-        panel.read_with(cx, |panel, _| panel.visible_sections().len()),
-        11
+        panel.read_with(cx, |panel, _| panel.visible_sections()),
+        all
     );
 }
 

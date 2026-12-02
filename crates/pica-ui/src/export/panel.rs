@@ -21,7 +21,7 @@ use super::target::{TargetState, same_target};
 use super::tasks::Latch;
 use crate::components::{ConfirmDialog, Select, SelectEvent};
 use crate::i18n;
-use crate::task_center::{TaskCenter, TaskHandle};
+use crate::task_center::TaskHandle;
 
 /// What the panel asks of the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,6 @@ pub struct ExportPanel {
     pub(super) format_select: Entity<Select>,
     pub(super) check_task: Task<()>,
     pub(super) run_task: Task<()>,
-    pub(super) center: Option<gpui::WeakEntity<TaskCenter>>,
     pub(super) active: Option<TaskHandle>,
     /// Whether the target's text has emoji, per document revision: the PDF
     /// fonts have none, so the panel warns.
@@ -70,7 +69,6 @@ impl ExportPanel {
     pub(crate) fn new(
         environment: Arc<dyn ExportEnvironment>,
         target: TargetState,
-        center: Option<gpui::WeakEntity<TaskCenter>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -104,7 +102,6 @@ impl ExportPanel {
             format_select,
             check_task: Task::ready(()),
             run_task: Task::ready(()),
-            center,
             active: None,
             emoji: None,
             finished: None,
@@ -350,7 +347,7 @@ impl ExportPanel {
         let Ok(target) = &self.target else {
             return;
         };
-        let asked = (target.doc, self.output.clone());
+        let asked = (target.model.entity_id(), target.doc, self.output.clone());
         let this = cx.weak_entity();
         let name = self
             .output
@@ -368,11 +365,9 @@ impl ExportPanel {
         .danger()
         .open(window, cx, move |window, cx| {
             this.update(cx, |this, cx| {
-                let unchanged = this
-                    .target
-                    .as_ref()
-                    .is_ok_and(|target| target.doc == asked.0)
-                    && this.output == asked.1;
+                let unchanged = this.target.as_ref().is_ok_and(|target| {
+                    (target.model.entity_id(), target.doc) == (asked.0, asked.1)
+                }) && this.output == asked.2;
                 if unchanged {
                     this.start_checked(true, window, cx);
                 }

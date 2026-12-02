@@ -847,6 +847,29 @@ fn a_running_export_is_labelled_with_its_document_and_survives_another_tab(
 }
 
 #[gpui::test]
+fn an_open_export_form_uses_the_new_workspaces_task_center(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    let other = tempfile::tempdir().expect("another workspace");
+    std::fs::write(other.path().join(NOTE), "# In another workspace\n").expect("note");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_folder(other.path(), window, cx)
+            .expect("replace workspace");
+        view.open_file_named(NOTE, window, cx)
+            .expect("open note in the new folder");
+    });
+    settle(cx);
+    start(&panel, cx);
+    settle(cx);
+    assert!(other.path().join("笔记 📝.html").is_file());
+    assert!(!default_output(&fx).exists());
+    cx.update(|window, cx| window.click("task-center-button", cx));
+    settle(cx);
+    cx.update(|window, _| assert!(window.find("task-center-recent").visible()));
+}
+
+#[gpui::test]
 fn confirming_a_replacement_after_a_tab_change_exports_nothing(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
     open_note(&fx, cx);

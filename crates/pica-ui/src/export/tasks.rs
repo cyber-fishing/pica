@@ -101,7 +101,7 @@ impl ExportPanel {
             return;
         };
         let runtime = ready.clone();
-        let Some(center) = self.center.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+        let Some(center) = target.tasks.upgrade() else {
             return;
         };
         let Some((generation, cancel)) = self.state.begin_run(target.name(), job.revision) else {

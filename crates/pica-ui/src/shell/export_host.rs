@@ -76,10 +76,6 @@ impl WorkbenchView {
         let target = self.export_target(cx);
         let environment = self.export.environment.clone();
         let previous_focus = window.focused(cx);
-        let center = self
-            .open
-            .as_ref()
-            .map(|open| open.status.read(cx).tasks().downgrade());
         let view = match self.export.background.take() {
             Some(showing) if showing.view.read(cx).is_running() => {
                 showing
@@ -87,7 +83,7 @@ impl WorkbenchView {
                     .update(cx, |panel, cx| panel.set_target(target, cx));
                 showing.view
             }
-            _ => cx.new(|cx| ExportPanel::new(environment, target, center, window, cx)),
+            _ => cx.new(|cx| ExportPanel::new(environment, target, window, cx)),
         };
         let events = cx.subscribe_in(
             &view,
@@ -270,7 +266,13 @@ impl WorkbenchView {
                     return Err(Unavailable::Resource);
                 }
                 let source = model.read(cx).session().absolute(&path);
-                Ok(ExportTarget { model, doc, source })
+                let tasks = open.status.read(cx).tasks().downgrade();
+                Ok(ExportTarget {
+                    model,
+                    tasks,
+                    doc,
+                    source,
+                })
             }
             Some(PaneTab::Pdf(_)) => Err(Unavailable::Pdf),
             Some(PaneTab::Resource(_)) => Err(Unavailable::Resource),

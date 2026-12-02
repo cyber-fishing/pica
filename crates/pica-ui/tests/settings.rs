@@ -341,7 +341,7 @@ fn an_old_pandoc_path_is_dropped_on_load_and_never_comes_back(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_settings_page_has_no_export_category_and_no_path_controls(cx: &mut TestAppContext) {
+fn the_settings_page_exposes_export_status_without_path_controls(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("tempdir");
     let (view, cx) = app(
         cx,
@@ -364,12 +364,18 @@ fn the_settings_page_has_no_export_category_and_no_path_controls(cx: &mut TestAp
             "Editor",
             "Files",
             "Git",
+            "Export",
             "Keybindings",
             "Agent",
             "Mcp",
             "Feishu",
             "About"
         ]
+    );
+    panel.update(cx, |panel, cx| panel.set_query("pandoc".to_owned(), cx));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.visible_sections()),
+        [SettingsSection::Export]
     );
     panel.update(cx, |panel, cx| {
         panel.set_query("pandoc path".to_owned(), cx)
