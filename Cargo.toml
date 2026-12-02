@@ -23,6 +23,7 @@ pica-ipc = { path = "crates/pica-ipc" }
 pica-lark = { path = "crates/pica-lark" }
 pica-settings = { path = "crates/pica-settings" }
 pica-pdf = { path = "crates/pica-pdf" }
+pica-publish = { path = "crates/pica-publish" }
 pica-release = { path = "crates/pica-release" }
 pica-media = { path = "crates/pica-media" }
 pica-media-avf = { path = "crates/pica-media-avf" }

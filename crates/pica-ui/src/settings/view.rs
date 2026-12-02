@@ -381,7 +381,7 @@ pub struct SettingsPanel {
     update_task: Option<Task<()>>,
     /// Canonical workspace used by this window's MCP client configurations.
     mcp_workspace: Option<PathBuf>,
-    published_site: Option<pica_settings::SitePublishRecord>,
+    published_site: Option<crate::shell::site_publish::Publication>,
     /// The packaged CLI resolved beside this desktop executable.
     mcp_cli: Option<PathBuf>,
     /// The desktop workspace whose real Live status this panel reports.

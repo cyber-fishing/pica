@@ -297,6 +297,7 @@ fn run_step<T: Send + 'static>(
                                 checkpoint,
                                 center,
                                 warnings,
+                                source: flow.source(),
                             };
                             task.finish(
                                 Completion::Cancelled,
@@ -466,11 +467,13 @@ fn pages_step(run: PublishRun, window: &mut Window, cx: &mut App) {
         record_failure(run.task, DocsError::OutOfOrder, run.warnings, window, cx);
         return;
     };
+    let source = run.flow.source();
     cx.background_spawn(async move { drop(run.flow) }).detach();
     PagesRecovery {
         checkpoint,
         center: run.center,
         warnings: run.warnings,
+        source,
     }
     .run(run.task, window, cx);
 }
@@ -491,6 +494,33 @@ struct PagesRecovery {
     checkpoint: PagesCheckpoint,
     center: WeakEntity<TaskCenter>,
     warnings: Vec<String>,
+    /// The workspace, to record the result in its publish state.
+    source: Option<SiteSource>,
+}
+
+/// Records a finished docs-site publish in the workspace's publish state, in
+/// the background; a failure to record never affects the publish.
+fn record_published(source: Option<SiteSource>, address: &str, cx: &mut App) {
+    let Some(source) = source else {
+        return;
+    };
+    let address = address.to_owned();
+    cx.background_spawn(async move {
+        // Recording only writes the publish state; it runs no git, so the push
+        // command and timeouts of the configured GitConfig do not apply.
+        let service = crate::shell::site_publish::service(
+            source.root,
+            source.config,
+            source.environment,
+            GitConfig::system(),
+        );
+        let _ = service.record_published(
+            pica_publish::GITHUB_PAGES_KIND,
+            &pica_publish::ConfigValues::new(),
+            Some(address),
+        );
+    })
+    .detach();
 }
 
 impl PagesRecovery {
@@ -592,6 +622,7 @@ impl PagesRecovery {
                 return;
             }
         };
+        record_published(self.source.clone(), &address, cx);
         let url = address.clone();
         let action = Rc::new(move |window: &mut Window, cx: &mut App| {
             github::links::open_site_or_refuse(&url, window, cx);

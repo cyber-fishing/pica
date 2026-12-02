@@ -737,7 +737,8 @@ impl WorkbenchView {
             SidebarPanel::Files
             | SidebarPanel::Outline
             | SidebarPanel::Search
-            | SidebarPanel::Git => {}
+            | SidebarPanel::Git
+            | SidebarPanel::Publish => {}
         }
         if self.layout.sidebar_collapsed {
             self.set_sidebar_collapsed(false, window, cx);

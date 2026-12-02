@@ -1224,7 +1224,14 @@ fn publishing_with_history_replacement_requires_two_confirmations(cx: &mut TestA
     click("publish-site-send", cx);
     assert!(!cx.update(has_dialog));
     let first = head().expect("published once");
-    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_some());
+    let remembered = || {
+        pica_publish::StateStore::new(&fx.root, pica_workspace::WorkspaceConfig::default())
+            .load()
+            .expect("publish state")
+            .targets()
+            .len()
+    };
+    assert_eq!(remembered(), 1, "the destination is remembered");
 
     std::fs::write(fx.root.join("index.md"), "# Updated front page\n").expect("updated note");
     click("git-panel-publish-site", cx);
@@ -1264,7 +1271,7 @@ fn publishing_with_history_replacement_requires_two_confirmations(cx: &mut TestA
     });
     settle(cx);
     click("settings-clear-site-publish-record", cx);
-    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_none());
+    assert_eq!(remembered(), 0, "clearing forgets the target everywhere");
 }
 
 #[gpui::test]
@@ -1324,5 +1331,11 @@ fn a_git_authentication_challenge_offers_a_copyable_terminal_command(cx: &mut Te
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some(format!("git ls-remote -- '{address}'")),
     );
-    assert!(pica_settings::SitePublishRecord::load(&fx.root).is_none());
+    let state = pica_publish::StateStore::new(&fx.root, pica_workspace::WorkspaceConfig::default())
+        .load()
+        .expect("publish state");
+    assert!(
+        state.targets().is_empty(),
+        "a failed first publish is not remembered"
+    );
 }

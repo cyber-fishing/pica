@@ -40,6 +40,29 @@ pub(crate) enum Operation {
     Upload,
 }
 
+impl From<pica_publish::Step> for Operation {
+    fn from(step: pica_publish::Step) -> Self {
+        use pica_publish::Step;
+        match step {
+            Step::CheckTarget => Self::CheckTarget,
+            Step::CollectPages => Self::CollectPages,
+            Step::Build(event) => Self::Build(event),
+            Step::CheckVisibility => Self::CheckVisibility,
+            Step::CompareBranch => Self::CompareBranch,
+            Step::Upload => Self::Upload,
+        }
+    }
+}
+
+/// Lets a publish target report its steps to a [`PublishProgress`].
+pub(crate) struct StepSink(pub(crate) PublishProgress);
+
+impl pica_publish::ProgressSink for StepSink {
+    fn report(&self, step: pica_publish::Step) {
+        self.0.report(Operation::from(step));
+    }
+}
+
 impl Operation {
     pub(crate) fn text(self) -> SharedString {
         use SiteBuildProgress::{Finishing, Preparing, Writing};

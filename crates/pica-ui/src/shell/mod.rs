@@ -323,6 +323,7 @@ pub(crate) struct Open {
     pub(crate) problems: Entity<ProblemsPanel>,
     pub(crate) review: Entity<ReviewPanel>,
     pub(crate) git: Entity<GitPanel>,
+    pub(crate) publish: Entity<crate::sidebar::PublishPanel>,
     pub(crate) search: Entity<SearchPanel>,
     pub(crate) find: Entity<FindBar>,
     pub(crate) find_visible: bool,
@@ -498,6 +499,9 @@ impl WorkbenchView {
                     if let Some(panel) = this.git() {
                         panel.update(cx, |panel, cx| panel.refresh(cx));
                     }
+                    if let Some(open) = &this.open {
+                        open.publish.update(cx, |panel, cx| panel.refresh(cx));
+                    }
                 }
             },
         );
@@ -635,6 +639,14 @@ impl WorkbenchView {
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
         let review = cx.new(|cx| ReviewPanel::new(model.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(model.clone(), window, cx));
+        let publish = cx.new(|cx| {
+            let session = model.read(cx).session();
+            crate::sidebar::PublishPanel::new(
+                session.root().to_path_buf(),
+                *session.config(),
+                site_publish::registry(),
+            )
+        });
         let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
         let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
@@ -804,6 +816,13 @@ impl WorkbenchView {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &publish,
+                window,
+                |this, _, event: &crate::sidebar::PublishPanelEvent, window, cx| {
+                    this.on_publish_panel_event(event, window, cx);
+                },
+            ),
             cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| {
                 this.on_git_event(event, window, cx);
             }),
@@ -847,6 +866,7 @@ impl WorkbenchView {
             problems,
             review,
             git,
+            publish,
             search,
             find,
             find_visible: false,

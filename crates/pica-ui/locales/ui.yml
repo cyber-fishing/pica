@@ -3094,7 +3094,66 @@ tasks:
     en: "Media imported."
     zh-CN: "已导入媒体。"
 
+publish_center:
+  panel:
+    en: "Publish"
+    zh-CN: "发布"
+  activity:
+    en: "Publish"
+    zh-CN: "发布"
+  new:
+    en: "Add a publish target"
+    zh-CN: "添加发布目标"
+  publish:
+    en: "Publish"
+    zh-CN: "发布"
+  preview:
+    en: "Preview"
+    zh-CN: "预览"
+  change_target:
+    en: "Change target"
+    zh-CN: "更换目标"
+  never:
+    en: "Not published yet"
+    zh-CN: "尚未发布"
+  published_ago:
+    en: "Published %{age}"
+    zh-CN: "已发布，%{age}"
+  failed_ago:
+    en: "Failed %{age}"
+    zh-CN: "发布失败，%{age}"
+  failed_title:
+    en: "Publish settings could not be read"
+    zh-CN: "无法读取发布设置"
+  empty:
+    en: "No publish targets yet"
+    zh-CN: "还没有发布目标"
+  empty_description:
+    en: "Add a target to publish this workspace as a website."
+    zh-CN: "添加一个目标，把这个工作区发布为网站。"
+  target_git_remote:
+    en: "Git remote (any host)"
+    zh-CN: "Git 远端（任意托管）"
+  target_github_pages:
+    en: "GitHub docs site"
+    zh-CN: "GitHub 文档站"
+  remove:
+    en: "Remove"
+    zh-CN: "移除"
+  remove_title:
+    en: "Remove this publish target?"
+    zh-CN: "移除这个发布目标？"
+  remove_message:
+    en: "Pica forgets the settings and results of %{name}. What is already published stays where it is."
+    zh-CN: "Pica 将忘记 %{name} 的设置和发布结果。已发布的内容保持不变。"
+  invalid_target:
+    en: "Settings that can no longer be used"
+    zh-CN: "无法再使用的设置"
+
 site_publish:
+  theme:
+    en: "Site theme"
+    zh-CN: "站点主题"
   title:
     en: "Publish website…"
     zh-CN: "发布网站…"
