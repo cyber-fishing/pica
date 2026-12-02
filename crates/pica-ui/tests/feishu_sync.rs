@@ -21,7 +21,8 @@ use pica_lark::SyncStore;
 use pica_lark::testing::FakeLark;
 use pica_settings::SettingsStore;
 use pica_ui::action_registry::{
-    ActionSurface, ActionTarget, FEISHU_IMPORT_ID, FEISHU_SYNC_ID, FEISHU_UNLINK_ID, registry,
+    ActionSurface, ActionTarget, FEISHU_CREATE_ID, FEISHU_DIFF_ID, FEISHU_IMPORT_ID,
+    FEISHU_LINK_ID, FEISHU_SYNC_ID, FEISHU_UNLINK_ID, registry,
 };
 use pica_ui::{
     ImportFromFeishu, SettingsManager, SyncWithFeishu, Theme, UnlinkFromFeishu, WorkbenchView,
@@ -90,7 +91,7 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let folder = root.clone();
     let store = private.clone();
     view.update_in(visual, |view, window, cx| {
-        view.set_feishu_store_root(&store);
+        view.set_feishu_store_root(&store, cx);
         view.open_folder(&folder, window, cx).unwrap();
     });
     visual.update(|window, _| window.activate_window());
@@ -178,6 +179,34 @@ fn edit_active(fx: &Fixture, cx: &mut VisualTestContext, from: &str, to: &str) {
     });
 }
 
+fn has_label(cx: &mut VisualTestContext, label: &str) -> bool {
+    cx.update(|window, _| {
+        window
+            .find_all_by_role(gpui::Role::Button)
+            .iter()
+            .any(|item| item.label() == Some(label))
+    })
+}
+
+fn open_alpha(fx: &Fixture, cx: &mut VisualTestContext) {
+    fx.view.update_in(cx, |view, window, cx| {
+        let path = view
+            .model()
+            .unwrap()
+            .read(cx)
+            .session()
+            .resolve("a.md")
+            .unwrap();
+        view.open_file(&path, None, window, cx).unwrap();
+    });
+    settle(cx);
+}
+
+fn dispatch(cx: &mut VisualTestContext, action: impl gpui::Action) {
+    cx.update(|window, cx| window.dispatch_action(Box::new(action), cx));
+    settle(cx);
+}
+
 fn imported(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let (fx, cx) = fixture(cx);
     import(&fx, cx, "https://team.feishu.cn/wiki/doc1");
@@ -200,7 +229,7 @@ fn importing_a_wiki_link_writes_a_linked_note_and_its_media(cx: &mut TestAppCont
     let text = std::fs::read_to_string(fx.root.join(NOTE)).unwrap();
     assert!(
         text.starts_with(
-            "---\ntitle: \"项目 进度 🙂\"\n---\n\n**阶段目标**\n\n- 完成导入\n- 完成推送\n"
+            "---\ntitle: 项目 进度 🙂\n---\n\n**阶段目标**\n\n\\- 完成导入\n\\- 完成推送\n"
         ),
         "{text}"
     );
@@ -209,7 +238,9 @@ fn importing_a_wiki_link_writes_a_linked_note_and_its_media(cx: &mut TestAppCont
         "{text}"
     );
     assert!(
-        text.contains("![演示 录屏 🙂.mp4](<assets/feishu/doc1/演示 录屏 🙂.vid_tok1.mp4>)"),
+        text.contains(
+            "<a href=\"assets/feishu/doc1/演示 录屏 🙂.vid_tok1.mp4\">演示 录屏 🙂.mp4</a>"
+        ),
         "{text}"
     );
     assert_eq!(
@@ -274,7 +305,7 @@ fn a_remote_edit_is_pulled_after_confirmation_as_one_undoable_change(cx: &mut Te
     );
     click(cx, "feishu-apply");
     assert!(!has_dialog(cx));
-    assert!(active_text(&fx, cx).contains("- 完成导入 并同步\n"));
+    assert!(active_text(&fx, cx).contains("\\- 完成导入 并同步\n"));
     assert_eq!(records(&fx)[0].base.remote_version.as_str(), "2");
     let on_disk = std::fs::read_to_string(fx.root.join(NOTE)).unwrap();
     assert!(
@@ -317,7 +348,15 @@ fn a_local_edit_is_pushed_only_after_acknowledging_what_may_be_lost(cx: &mut Tes
     assert_eq!(fx.fake.recorded("update.args"), "", "nothing was written");
     click(cx, "feishu-acknowledge");
     click(cx, "feishu-push-confirm");
-    assert!(!has_dialog(cx));
+    assert!(
+        has_dialog(cx),
+        "Feishu's rendering differs from the note, so updating the note is offered"
+    );
+    click(cx, "feishu-review-cancel");
+    assert!(
+        active_text(&fx, cx).contains("完成推送 ✅"),
+        "declining keeps the note"
+    );
     let args = fx.fake.recorded("update.args");
     assert!(
         args.contains("--command overwrite") && args.contains("--revision-id 1"),
@@ -340,7 +379,7 @@ fn cancelling_the_overwrite_review_writes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn overlapping_edits_offer_two_whole_choices_and_keep_the_note_on_request(cx: &mut TestAppContext) {
+fn overlapping_edits_can_keep_the_note_in_every_region(cx: &mut TestAppContext) {
     let (fx, cx) = imported(cx);
     edit_active(&fx, cx, "完成导入", "本地改了");
     fx.fake
@@ -406,7 +445,14 @@ fn the_commands_are_in_the_palette_and_the_file_tree_menu(cx: &mut TestAppContex
             .resolve(NOTE)
             .unwrap()
     }));
-    for id in [FEISHU_IMPORT_ID, FEISHU_SYNC_ID, FEISHU_UNLINK_ID] {
+    for id in [
+        FEISHU_IMPORT_ID,
+        FEISHU_SYNC_ID,
+        FEISHU_UNLINK_ID,
+        FEISHU_LINK_ID,
+        FEISHU_DIFF_ID,
+        FEISHU_CREATE_ID,
+    ] {
         let action = registry()
             .resolve(id, ActionSurface::CommandPalette, &target)
             .expect("registered");
@@ -433,6 +479,9 @@ fn the_commands_are_in_the_palette_and_the_file_tree_menu(cx: &mut TestAppContex
     for wanted in [
         "Import from Feishu…",
         "Sync with Feishu",
+        "View Difference with Feishu",
+        "Link to Feishu Document…",
+        "Create Feishu Document from Note…",
         "Unlink from Feishu",
     ] {
         assert!(
@@ -444,4 +493,157 @@ fn the_commands_are_in_the_palette_and_the_file_tree_menu(cx: &mut TestAppContex
     cx.simulate_click(point, Modifiers::default());
     settle(cx);
     assert!(!has_dialog(cx), "an unchanged note only gets a toast");
+}
+
+#[gpui::test]
+fn the_status_bar_shows_synced_local_changes_and_remote_updates(cx: &mut TestAppContext) {
+    let (fx, cx) = imported(cx);
+    assert!(has_label(cx, "Feishu: Synced"));
+    edit_active(&fx, cx, "完成推送", "完成推送 ✅");
+    settle(cx);
+    assert!(has_label(cx, "Feishu: Local changes"));
+    fx.fake.set_doc("doc1", 2, &remote(" 并同步"), 0).unwrap();
+    dispatch(cx, SyncWithFeishu);
+    click(cx, "feishu-review-cancel");
+    assert!(
+        has_label(cx, "Feishu: Remote updated"),
+        "the check is remembered"
+    );
+    dispatch(cx, SyncWithFeishu);
+    click(cx, "feishu-apply");
+    assert!(
+        has_label(cx, "Feishu: Local changes"),
+        "the merge still has to be pushed"
+    );
+}
+
+#[gpui::test]
+fn a_conflict_is_decided_per_region_and_keeps_edits_only_the_note_made(cx: &mut TestAppContext) {
+    let (fx, cx) = imported(cx);
+    edit_active(&fx, cx, "完成导入", "本地改了");
+    edit_active(&fx, cx, "**阶段目标**", "**阶段目标 🙂**");
+    fx.fake
+        .set_doc("doc1", 2, &remote("").replace("完成导入", "远端改了"), 0)
+        .unwrap();
+    dispatch(cx, SyncWithFeishu);
+    assert!(has_label(cx, "Feishu: Conflict"));
+    assert!(cx.debug_bounds("feishu-conflict-block").is_some());
+    cx.update(|window, cx| window.click(components::SegmentedControl::option_id(1), cx));
+    settle(cx);
+    click(cx, "feishu-conflict-apply");
+    let text = active_text(&fx, cx);
+    assert!(
+        text.contains("远端改了") && !text.contains("本地改了"),
+        "{text}"
+    );
+    assert!(
+        text.contains("**阶段目标 🙂**"),
+        "the other local edit survives: {text}"
+    );
+    let record = &records(&fx)[0];
+    let kept = SyncStore::new(&fx.private)
+        .unwrap()
+        .recoveries(&record.id)
+        .unwrap();
+    assert!(
+        kept[0].attempted_content.contains("本地改了"),
+        "a recovery copy is kept"
+    );
+}
+
+#[gpui::test]
+fn viewing_the_difference_changes_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = imported(cx);
+    fx.fake.set_doc("doc1", 2, &remote(" 并同步"), 0).unwrap();
+    let before = active_text(&fx, cx);
+    cx.update(|window, cx| window.dispatch_action(Box::new(pica_ui::ShowFeishuDiff), cx));
+    settle(cx);
+    assert!(has_dialog(cx));
+    assert!(
+        cx.debug_bounds("feishu-diff-change").is_some(),
+        "the change is shown"
+    );
+    click(cx, "feishu-diff-close");
+    assert_eq!(active_text(&fx, cx), before);
+    assert_eq!(records(&fx)[0].base.remote_version.as_str(), "1");
+    assert_eq!(fx.fake.recorded("update.args"), "");
+}
+
+fn link_alpha(fx: &Fixture, cx: &mut VisualTestContext) {
+    open_alpha(fx, cx);
+    dispatch(cx, pica_ui::LinkToFeishu);
+    assert!(has_dialog(cx), "the link dialog asks for the document");
+    cx.simulate_input("https://team.feishu.cn/docx/doc1");
+    click(cx, "feishu-import-start");
+    assert!(has_dialog(cx), "the first link asks which side to keep");
+    assert!(cx.debug_bounds("feishu-diff-change").is_some());
+}
+
+#[gpui::test]
+fn linking_an_existing_note_and_keeping_it_writes_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    link_alpha(&fx, cx);
+    click(cx, "feishu-link-local");
+    assert_eq!(active_text(&fx, cx), "# Alpha\n");
+    let records = records(&fx);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].local_path.ends_with("a.md"));
+    assert!(
+        records[0].base.content.contains("\\- 完成导入"),
+        "Base is the document"
+    );
+    assert!(has_label(cx, "Feishu: Local changes"));
+    assert_eq!(fx.fake.recorded("update.args"), "");
+}
+
+#[gpui::test]
+fn linking_and_keeping_feishu_replaces_the_note_undoably(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    link_alpha(&fx, cx);
+    click(cx, "feishu-link-remote");
+    let text = active_text(&fx, cx);
+    assert!(text.starts_with("---\ntitle: 项目 进度 🙂\n"), "{text}");
+    assert!(has_label(cx, "Feishu: Synced"));
+    let record = &records(&fx)[0];
+    let kept = SyncStore::new(&fx.private)
+        .unwrap()
+        .recoveries(&record.id)
+        .unwrap();
+    assert_eq!(kept[0].attempted_content, "# Alpha\n");
+}
+
+#[gpui::test]
+fn creating_a_document_from_a_note_asks_where_and_lists_uploads(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    fx.fake.set_create_reply("newdoc", 1).unwrap();
+    fx.fake
+        .set_doc("newdoc", 1, "<title>a</title>\n\n# Alpha\n", 0)
+        .unwrap();
+    open_alpha(&fx, cx);
+    dispatch(cx, pica_ui::CreateFeishuDocument);
+    assert!(has_dialog(cx));
+    cx.update(|window, cx| window.click(components::SegmentedControl::option_id(2), cx));
+    settle(cx);
+    click(cx, "feishu-create-next");
+    assert!(
+        cx.debug_bounds("feishu-create-error").is_some(),
+        "a folder needs a link"
+    );
+    cx.update(|window, cx| window.click(components::SegmentedControl::option_id(1), cx));
+    settle(cx);
+    click(cx, "feishu-create-next");
+    assert_eq!(
+        fx.fake.recorded("create.args"),
+        "",
+        "nothing is created before confirming"
+    );
+    click(cx, "feishu-create-confirm");
+    let args = fx.fake.recorded("create.args");
+    assert!(
+        args.contains("--title a --content - --parent-position my_library"),
+        "{args}"
+    );
+    let records = records(&fx);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].file_token.as_str(), "newdoc");
 }

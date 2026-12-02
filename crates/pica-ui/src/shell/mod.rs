@@ -83,8 +83,11 @@ pub use app_actions::install_app_actions;
 pub use app_state::{
     clear_recents, install as install_app_state, recent_label, recents, record_recent,
 };
+pub use feishu::{
+    CreateFeishuDocument, ImportFromFeishu, LinkToFeishu, ShowFeishuDiff, SyncWithFeishu,
+    UnlinkFromFeishu,
+};
 #[cfg(unix)]
-pub use feishu::{ImportFromFeishu, SyncWithFeishu, UnlinkFromFeishu};
 pub use launch::serve_ipc;
 pub use launch::{LaunchTarget, ThemeChoice, WorkbenchWindow, launch, resolve_target};
 pub use links::{LinkAction, heading_for_fragment, link_action};
@@ -744,14 +747,8 @@ impl WorkbenchView {
                     FilesEvent::ExportSite => this.export_site(window, cx),
                     FilesEvent::PublishSite => this.publish_site(window, cx),
                     FilesEvent::PublishGitHubDocs => this.publish_github_docs(window, cx),
-                    FilesEvent::ImportFromFeishu(directory) => {
-                        this.import_from_feishu(directory.clone(), window, cx);
-                    }
-                    FilesEvent::SyncWithFeishu(path) => {
-                        this.sync_with_feishu(Some(path.clone()), window, cx);
-                    }
-                    FilesEvent::UnlinkFromFeishu(path) => {
-                        this.unlink_from_feishu(Some(path.clone()), window, cx);
+                    FilesEvent::Feishu(command, path) => {
+                        this.run_feishu_command(*command, path.clone(), window, cx);
                     }
                     FilesEvent::GitIgnoreVisibilityChanged(show) => {
                         if let Some(open) = &this.open {
@@ -891,6 +888,7 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         });
         self.error = None;
+        self.attach_feishu_status(cx);
         self.sync_panel_visibility(cx);
         self.nav = navigation::Navigation::new();
         self.recovery_drafts.clear();

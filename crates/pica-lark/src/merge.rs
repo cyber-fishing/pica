@@ -225,7 +225,7 @@ pub fn three_way_merge(base: &str, local: &str, remote: &str) -> MergeOutcome {
     }
 }
 
-fn conflicts(left: &ChangeHunk, right: &ChangeHunk) -> bool {
+pub(crate) fn conflicts(left: &ChangeHunk, right: &ChangeHunk) -> bool {
     let left_empty = left.range.is_empty();
     let right_empty = right.range.is_empty();
     match (left_empty, right_empty) {
@@ -240,7 +240,7 @@ fn conflicts(left: &ChangeHunk, right: &ChangeHunk) -> bool {
     }
 }
 
-fn change_hunks(base: &str, changed: &str) -> Option<Vec<ChangeHunk>> {
+pub(crate) fn change_hunks(base: &str, changed: &str) -> Option<Vec<ChangeHunk>> {
     let base_offsets = line_offsets(base);
     let changed_offsets = line_offsets(changed);
     if base_offsets.len() > MAX_MERGE_LINES + 1 || changed_offsets.len() > MAX_MERGE_LINES + 1 {

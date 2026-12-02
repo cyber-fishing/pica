@@ -71,7 +71,7 @@ fn a_remote_edit_pulls_into_one_undoable_transaction_and_advances_base() {
         panic!("expected a pull");
     };
     assert_eq!(pull.kind, PullKind::Pull);
-    assert!(pull.result.contains("- 完成推送与同步\n"));
+    assert!(pull.result.contains("\\- 完成推送与同步\n"));
     let mut session = session(&base);
     pull.recheck_remote(&mut fake.cli(), &CancelToken::new())
         .unwrap();
@@ -134,8 +134,9 @@ fn overlapping_edits_are_a_conflict_and_nothing_is_overwritten() {
     let DocxPlan::Conflict(conflict) = plan(&fake, &link, &local).unwrap() else {
         panic!("expected a conflict");
     };
-    assert_eq!(conflict.conflicts.len(), 1);
-    assert!(conflict.remote_text.contains("远端改了") && local.contains("本地改了"));
+    assert_eq!(conflict.blocks.len(), 1);
+    assert!(conflict.blocks[0].remote.contains("远端改了"));
+    assert!(conflict.blocks[0].local.contains("本地改了"));
     assert_eq!(
         fs::read_to_string(&link.note).unwrap(),
         base,
@@ -204,7 +205,52 @@ fn another_account_or_document_stops_the_plan() {
 }
 
 #[test]
-fn a_conflict_resolves_to_either_whole_side_without_losing_the_other() {
+fn keeping_feishu_for_a_block_keeps_the_other_local_edits_and_a_recovery_copy() {
+    use pica_lark::RecoveryReason;
+    use pica_lark::docx::Keep;
+    let fake = fake_with_document();
+    let dir = tempfile::tempdir().unwrap();
+    let link = linked(&fake, dir.path());
+    let base = link.record.base.content.clone();
+    fake.set_doc("doc1", 2, &remote_v1().replace("完成导入", "远端改了"), 0)
+        .unwrap();
+    let local = edit(
+        &edit(&base, "完成导入", "本地改了"),
+        "**阶段目标**",
+        "**阶段目标 🙂**",
+    );
+    let DocxPlan::Conflict(conflict) = plan(&fake, &link, &local).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert!(conflict.resolve(&[]).is_err(), "one choice per block");
+    let pull = conflict.resolve(&[Keep::Remote]).unwrap();
+    assert!(pull.result.contains("远端改了") && !pull.result.contains("本地改了"));
+    assert!(
+        pull.result.contains("**阶段目标 🙂**"),
+        "the edit only the note made survives"
+    );
+    let mut note = session(&local);
+    let record = pull
+        .apply(&mut note, &link.store, Timestamp::from_millis(1))
+        .unwrap();
+    assert_eq!(note.text(), pull.result.as_str());
+    assert_eq!(
+        record.base.content, conflict.pull.remote_text,
+        "Base is the remote"
+    );
+    let kept = link.store.recoveries(&link.record.id).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].reason, RecoveryReason::BeforePull);
+    assert_eq!(
+        kept[0].attempted_content, local,
+        "the replaced text is retained"
+    );
+    assert!(note.undo(None).unwrap().is_some());
+    assert_eq!(note.text(), local.as_str());
+}
+
+#[test]
+fn keeping_the_note_for_every_block_changes_nothing_locally() {
     use pica_lark::docx::Keep;
     let fake = fake_with_document();
     let dir = tempfile::tempdir().unwrap();
@@ -216,33 +262,15 @@ fn a_conflict_resolves_to_either_whole_side_without_losing_the_other() {
     let DocxPlan::Conflict(conflict) = plan(&fake, &link, &local).unwrap() else {
         panic!("expected a conflict");
     };
-
-    let mut keep_local = session(&local);
-    let kept = conflict.resolve(Keep::Local);
-    let record = kept
-        .apply(&mut keep_local, &link.store, Timestamp::from_millis(1))
+    let pull = conflict.resolve(&[Keep::Local]).unwrap();
+    let mut note = session(&local);
+    let record = pull
+        .apply(&mut note, &link.store, Timestamp::from_millis(1))
         .unwrap();
-    assert_eq!(keep_local.text(), local.as_str(), "the note is untouched");
+    assert_eq!(note.text(), local.as_str(), "the note is untouched");
     assert_eq!(record.base.remote_version.as_str(), "2");
     assert!(
-        record.base.content.contains("远端改了"),
-        "Base is the remote text, so the next sync pushes"
+        link.store.recoveries(&link.record.id).unwrap().is_empty(),
+        "nothing was replaced"
     );
-
-    let link2_dir = tempfile::tempdir().unwrap();
-    let link2 = linked(&fake_with_document(), link2_dir.path());
-    let mut take_remote = session(&local);
-    let taken = conflict.resolve(Keep::Remote);
-    let mut taken = taken;
-    taken.link_id = link2.record.id.clone();
-    taken.base = link2.record.base.clone();
-    taken
-        .apply(&mut take_remote, &link2.store, Timestamp::from_millis(1))
-        .unwrap();
-    assert_eq!(take_remote.text(), conflict.remote_text.as_str());
-    assert!(
-        take_remote.undo(None).unwrap().is_some(),
-        "Undo brings the local text back"
-    );
-    assert_eq!(take_remote.text(), local.as_str());
 }

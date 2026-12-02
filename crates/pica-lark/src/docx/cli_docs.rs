@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use super::download::{DOWNLOAD_STEM, guarded, read_download};
 use super::transport::{
     CreateParent, DocReceipt, DocSource, DocxTransport, Downloaded, RawDoc, StagedMedia,
 };
@@ -18,8 +19,7 @@ use crate::process::{self, CancelToken};
 use crate::remote::LarkTransport;
 use crate::types::{AccountId, FileToken, MAX_CONTENT_BYTES, RemoteVersion};
 
-const MAX_COMMENT_GROUPS: usize = 1_000_000;
-const DOWNLOAD_STEM: &str = "download";
+const MAX_SIDECAR_ENTRIES: usize = 1_000_000;
 
 #[derive(Deserialize)]
 struct FetchData {
@@ -91,15 +91,13 @@ impl DocxTransport for FeishuMarkdownCli {
         if body.content.len() > MAX_CONTENT_BYTES {
             return Err(LarkError::InvalidOutput("document exceeds the size limit"));
         }
-        let groups = body
-            .reference_map
-            .get("comments")
-            .and_then(|value| value.as_object());
+        let (comment_groups, references) = sidecar_counts(&body.reference_map);
         Ok(RawDoc {
             document_id: FileToken::parse(&body.document_id).map_err(LarkError::InvalidOutput)?,
             revision: body.revision_id.parse()?,
             content: body.content,
-            comment_groups: groups.map_or(0, |groups| groups.len().min(MAX_COMMENT_GROUPS)),
+            comment_groups,
+            references,
         })
     }
 
@@ -112,24 +110,27 @@ impl DocxTransport for FeishuMarkdownCli {
         self.ensure_checked(cancel)?;
         let directory = process::private_dir()?;
         let output = format!("./{DOWNLOAD_STEM}");
+        // `--token=` keeps a token that starts with `-` from reading as a flag.
+        let token_arg = format!("--token={}", token.as_str());
         let args = strings([
             "docs",
             "+media-download",
-            "--token",
-            token.as_str(),
+            &token_arg,
             "--output",
             &output,
             "--as",
             "user",
         ]);
-        let _: IgnoredAny = self.run_in(
-            directory.path(),
-            args,
-            None,
-            self.timeouts().write,
-            STDOUT_LIMIT,
-            cancel,
-        )?;
+        let _: IgnoredAny = guarded(directory.path(), max_bytes, cancel, |inner| {
+            self.run_in(
+                directory.path(),
+                args,
+                None,
+                self.timeouts().write,
+                STDOUT_LIMIT,
+                inner,
+            )
+        })?;
         read_download(directory.path(), max_bytes)
     }
 
@@ -227,6 +228,29 @@ impl FeishuMarkdownCli {
     }
 }
 
+/// Comments (the `comments` group without its truncation `tips` entry) and
+/// the entries of every other reference group.
+fn sidecar_counts(reference_map: &serde_json::Value) -> (usize, usize) {
+    let Some(groups) = reference_map.as_object() else {
+        return (0, 0);
+    };
+    let entries = |group: &serde_json::Value| {
+        group
+            .as_object()
+            .map_or(1, |refs| refs.keys().filter(|key| *key != "tips").count())
+    };
+    let comments = groups.get("comments").map_or(0, entries);
+    let references: usize = groups
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "comments" | "tips"))
+        .map(|(_, group)| entries(group))
+        .sum();
+    (
+        comments.min(MAX_SIDECAR_ENTRIES),
+        references.min(MAX_SIDECAR_ENTRIES),
+    )
+}
+
 fn receipt(data: WriteData, document: &str) -> Result<DocReceipt, LarkError> {
     if data
         .result
@@ -281,124 +305,5 @@ fn stage(directory: &Path, media: &StagedMedia) -> Result<(), LarkError> {
     Ok(())
 }
 
-fn read_download(directory: &Path, max_bytes: u64) -> Result<Downloaded, LarkError> {
-    let entries =
-        fs::read_dir(directory).map_err(|error| LarkError::io("reading the download", error))?;
-    let mut found = None;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|name| name.starts_with(DOWNLOAD_STEM)) else {
-            continue;
-        };
-        if found.replace((entry.path(), name.to_owned())).is_some() {
-            return Err(LarkError::InvalidOutput("download produced several files"));
-        }
-    }
-    let (path, name) = found.ok_or(LarkError::InvalidOutput("download produced no file"))?;
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|error| LarkError::io("reading the download", error))?;
-    if !metadata.is_file() {
-        return Err(LarkError::InvalidOutput("download is not a regular file"));
-    }
-    if metadata.len() > max_bytes {
-        return Err(LarkError::MediaTooLarge { limit: max_bytes });
-    }
-    let bytes = fs::read(&path).map_err(|error| LarkError::io("reading the download", error))?;
-    let extension = name
-        .strip_prefix(DOWNLOAD_STEM)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .filter(|extension| !extension.is_empty() && extension.len() <= 12)
-        .map(str::to_ascii_lowercase);
-    Ok(Downloaded { extension, bytes })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn staged_paths_must_stay_inside_the_private_directory() {
-        let directory = tempfile::tempdir().expect("dir");
-        let source = directory.path().join("src.png");
-        fs::write(&source, b"png").expect("source");
-        for bad in ["../x.png", "/abs.png", "a/../../x.png"] {
-            let media = StagedMedia {
-                stage_path: bad.to_owned(),
-                source: source.clone(),
-            };
-            assert!(
-                matches!(
-                    stage(directory.path(), &media),
-                    Err(LarkError::InvalidInput(_))
-                ),
-                "{bad}"
-            );
-        }
-        let media = StagedMedia {
-            stage_path: "media/0.png".to_owned(),
-            source: directory.path().to_path_buf(),
-        };
-        assert!(
-            stage(directory.path(), &media).is_err(),
-            "a directory is not uploadable"
-        );
-        let media = StagedMedia {
-            stage_path: "media/0.png".to_owned(),
-            source,
-        };
-        stage(directory.path(), &media).expect("stage");
-        assert_eq!(
-            fs::read(directory.path().join("media/0.png")).expect("copy"),
-            b"png"
-        );
-    }
-
-    #[test]
-    fn downloads_report_detected_extension_and_enforce_the_limit() {
-        let directory = tempfile::tempdir().expect("dir");
-        assert!(read_download(directory.path(), 10).is_err(), "no file");
-        fs::write(directory.path().join("download.PNG"), b"12345").expect("file");
-        let ok = read_download(directory.path(), 5).expect("download");
-        assert_eq!((ok.extension.as_deref(), ok.bytes.len()), (Some("png"), 5));
-        assert!(matches!(
-            read_download(directory.path(), 4),
-            Err(LarkError::MediaTooLarge { limit: 4 })
-        ));
-        fs::write(directory.path().join("download.jpg"), b"x").expect("second");
-        assert!(
-            read_download(directory.path(), 100).is_err(),
-            "ambiguous output"
-        );
-    }
-
-    #[test]
-    fn revisions_parse_numbers_and_strings_and_reject_junk() {
-        assert_eq!(Revision::Number(12).parse().expect("n").as_str(), "12");
-        assert_eq!(
-            Revision::Text("7".to_owned()).parse().expect("s").as_str(),
-            "7"
-        );
-        assert!(Revision::Text("x".to_owned()).parse().is_err());
-    }
-
-    #[test]
-    fn partial_or_foreign_writes_are_not_receipts() {
-        let data = |result: Option<&str>, id: Option<&str>| WriteData {
-            document: WriteBody {
-                document_id: id.map(str::to_owned),
-                revision_id: Revision::Number(3),
-                url: None,
-            },
-            result: result.map(str::to_owned),
-        };
-        assert_eq!(
-            receipt(data(Some("success"), Some("d1")), "d1")
-                .expect("ok")
-                .revision
-                .as_str(),
-            "3"
-        );
-        assert!(receipt(data(Some("partial_success"), None), "d1").is_err());
-        assert!(receipt(data(None, Some("other")), "d1").is_err());
-    }
-}
+mod tests;

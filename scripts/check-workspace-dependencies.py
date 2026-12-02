@@ -21,7 +21,7 @@ PRODUCTION = {
     "pica-git": set(),
     "pica-github": set(),
     "pica-ipc": set(),
-    "pica-lark": {"pica-buffer", "pica-editor"},
+    "pica-lark": {"pica-buffer", "pica-editor", "pica-markdown"},
     "pica-markdown": {"pica-buffer"},
     "pica-mcp": {"pica-buffer", "pica-editor", "pica-export", "pica-markdown", "pica-workspace"},
     "pica-media": set(),
@@ -39,12 +39,12 @@ PRODUCTION = {
 }
 
 # The self edges enable test-only fixtures. Cross-layer edges exercise the
-# editor's formatted AST, PDF exports, and Lark's Markdown integration.
+# editor's formatted AST and PDF exports.
 DEV_ONLY = {
     "pica-editor": {"pica-export"},
     "pica-export": {"pica-export", "pica-pdf"},
     "pica-git": {"pica-git"},
-    "pica-lark": {"pica-lark", "pica-markdown"},
+    "pica-lark": {"pica-lark"},
     "pica-ui": {"pica-ui"},
 }
 

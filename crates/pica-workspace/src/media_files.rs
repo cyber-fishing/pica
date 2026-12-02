@@ -1,15 +1,18 @@
 //! A thread-safe handle on a workspace's media files: listing and storing
 //! downloaded files, and resolving a note's media links for upload. Every
 //! operation re-validates against the workspace sandbox right before touching
-//! the disk, like the other file APIs.
+//! the disk, like the other file APIs. Upload resolution only ever yields a
+//! listed image, audio or video file: never a hidden, ignored or other file.
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::asset::is_importable_media_path;
 use crate::atomic::write_atomic;
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::sandbox;
-use crate::session::{WorkspaceSession, shown};
+use crate::session::{WorkspaceConfig, WorkspaceSession, shown};
+use crate::tree;
 use crate::uri::decode_link_component_lossy;
 
 /// Owned, `Send` access to media files below one workspace root.
@@ -17,6 +20,7 @@ use crate::uri::decode_link_component_lossy;
 pub struct MediaFiles {
     root: PathBuf,
     note_dir: Vec<String>,
+    config: WorkspaceConfig,
 }
 
 impl WorkspaceSession {
@@ -25,6 +29,13 @@ impl WorkspaceSession {
     #[must_use]
     pub fn media_files(&self, note: &WorkspacePath) -> MediaFiles {
         MediaFiles {
+            // Uploads ignore the tree's display choices: hidden and ignored
+            // files are never sent anywhere.
+            config: WorkspaceConfig {
+                show_hidden: false,
+                respect_gitignore: true,
+                ..self.config
+            },
             root: self.root().to_path_buf(),
             note_dir: note
                 .parent()
@@ -87,9 +98,10 @@ impl MediaFiles {
         write_atomic(&real, bytes)
     }
 
-    /// The regular file a note-relative Markdown `destination` refers to, or
-    /// `None` for URLs, anchors, missing files, symlinks leaving the workspace
-    /// and anything that is not a regular file.
+    /// The media file a note-relative Markdown `destination` refers to, or
+    /// `None` for URLs, anchors, missing files, symlinks leaving the
+    /// workspace, hidden or git-ignored entries, and anything that is not a
+    /// regular image, audio or video file.
     #[must_use]
     pub fn resolve(&self, destination: &str) -> Option<PathBuf> {
         if destination.contains("://") || destination.starts_with(['#', '/']) {
@@ -107,7 +119,13 @@ impl MediaFiles {
                 Component::RootDir | Component::Prefix(_) => return None,
             }
         }
-        let path = sandbox::resolve(&self.root, &parts.join("/")).ok()?;
+        let relative = parts.join("/");
+        let path = sandbox::resolve(&self.root, &relative).ok()?;
+        if !is_importable_media_path(Path::new(&relative))
+            || !tree::is_listed(&self.root, &self.config, &path).ok()?
+        {
+            return None;
+        }
         let real = sandbox::check_real(&self.root, &path, &shown(&path)).ok()?;
         std::fs::metadata(&real).ok()?.is_file().then_some(real)
     }
@@ -222,5 +240,54 @@ mod tests {
         ] {
             assert_eq!(files.resolve(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn only_listed_media_files_resolve_for_upload() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join(".secret")).expect("hidden dir");
+        fs::create_dir_all(dir.path().join("build 🙂")).expect("ignored dir");
+        fs::write(dir.path().join(".gitignore"), "build 🙂/\n*.tmp.png\n").expect("ignore");
+        for name in [
+            ".env",
+            "notes.txt",
+            "report.pdf",
+            ".hidden.png",
+            ".secret/a.png",
+            "build 🙂/out.png",
+            "x.tmp.png",
+            "ok 图.PNG",
+            "clip.mov",
+            "voice.m4a",
+        ] {
+            fs::write(dir.path().join(name), b"x").expect("file");
+        }
+        let config = WorkspaceConfig {
+            show_hidden: true,
+            respect_gitignore: false,
+            ..WorkspaceConfig::default()
+        };
+        let session = WorkspaceSession::open(dir.path(), config).expect("session");
+        let files = session.media_files(&session.resolve("a.md").expect("note"));
+        let resolved: Vec<&str> = [
+            ".env",
+            "notes.txt",
+            "report.pdf",
+            ".hidden.png",
+            ".secret/a.png",
+            "build 🙂/out.png",
+            "x.tmp.png",
+            "ok 图.PNG",
+            "clip.mov",
+            "voice.m4a",
+        ]
+        .into_iter()
+        .filter(|name| files.resolve(name).is_some())
+        .collect();
+        assert_eq!(
+            resolved,
+            ["ok 图.PNG", "clip.mov", "voice.m4a"],
+            "even a workspace that shows hidden and ignored files never uploads them"
+        );
     }
 }

@@ -4,16 +4,17 @@
 use pica_buffer::Timestamp;
 use pica_editor::DocumentSession;
 
-use super::import::render;
-use super::link::note_directory;
 use super::localize::{ImportProgress, MediaLimits, MediaReport, MediaSink};
+use super::rendering::render_for;
 use super::transport::{DocSource, DocxTransport};
 use crate::error::LarkError;
-use crate::merge::{MergeConflict, SyncDecision, decide};
+use crate::merge::{SyncDecision, decide};
 use crate::plan::{LocalSnapshot, PullKind};
 use crate::process::CancelToken;
+use crate::recovery::{Outcome, RecoveryTarget};
+use crate::resolve::{Blocks, ConflictBlock, Keep, conflict_blocks};
 use crate::session::commit_full_text;
-use crate::store::{SyncRecord, SyncStore};
+use crate::store::{RecoveryReason, SyncRecord, SyncStore};
 use crate::types::{BaseSnapshot, LinkId, RemoteVersion};
 
 /// Result of comparing Base, the note and the online document.
@@ -26,7 +27,7 @@ pub enum DocxPlan {
     /// The document changed (alone, merged, or to the same text) and the
     /// result can be applied locally.
     Pull(Box<DocxPull>),
-    /// Both sides edited the same lines; the user must decide.
+    /// Both sides edited the same lines; the user must decide per block.
     Conflict(Box<DocxConflict>),
     /// Text or merge size exceeds a hard budget.
     ResourceLimit(&'static str),
@@ -60,20 +61,11 @@ pub struct DocxPull {
 /// Both sides changed overlapping lines.
 #[derive(Clone, Debug)]
 pub struct DocxConflict {
-    /// Link to advance once the user decided.
-    pub link_id: LinkId,
-    /// Document used for the re-check.
-    pub source: DocSource,
-    /// Frozen note text.
-    pub local: LocalSnapshot,
-    /// Common ancestor.
-    pub base: BaseSnapshot,
-    /// Remote text in the local representation.
-    pub remote_text: String,
-    /// Remote revision.
-    pub remote_revision: RemoteVersion,
-    /// Overlapping regions.
-    pub conflicts: Vec<MergeConflict>,
+    /// The pull this conflict becomes once decided.
+    pub pull: DocxPull,
+    /// The regions both sides changed, in document order.
+    pub blocks: Vec<ConflictBlock>,
+    merge: Blocks,
 }
 
 /// Everything a status check or sync needs besides the record.
@@ -108,93 +100,95 @@ pub fn plan_docx_sync(
     }
     let moved = raw.revision != record.base.remote_version;
     let (remote_text, media) = if moved {
-        let note_dir = note_directory(&record.workspace_root, &record.local_path)
-            .ok_or(LarkError::InvalidInput("the note is outside its workspace"))?;
-        let rendered = render(
-            context.transport,
-            context.sink,
-            &raw,
-            &note_dir,
-            context.limits,
-            progress,
-            context.cancel,
-        )?;
-        (rendered.text, rendered.report)
+        render_for(record, &raw, context, progress)?
     } else {
         (record.base.content.clone(), MediaReport::default())
     };
     let local_text = local.rope.to_string();
+    let candidate = DocxPull {
+        link_id: record.id.clone(),
+        source,
+        local,
+        base: record.base.clone(),
+        remote_revision: raw.revision,
+        remote_text,
+        result: String::new(),
+        kind: PullKind::Pull,
+        media,
+    };
     let pull = |result: String, kind: PullKind| {
         DocxPlan::Pull(Box::new(DocxPull {
-            link_id: record.id.clone(),
-            source: source.clone(),
-            local: local.clone(),
-            base: record.base.clone(),
-            remote_revision: raw.revision.clone(),
-            remote_text: remote_text.clone(),
             result,
             kind,
-            media: media.clone(),
+            ..candidate.clone()
         }))
     };
-    Ok(
-        match decide(&record.base.content, &local_text, &remote_text) {
-            SyncDecision::UpToDate if moved => pull(local_text, PullKind::Converged),
-            SyncDecision::UpToDate => DocxPlan::UpToDate,
-            SyncDecision::PushRequired if moved => pull(local_text, PullKind::Merge),
-            SyncDecision::PushRequired => DocxPlan::LocalChanges,
-            SyncDecision::PullRequired => pull(remote_text.clone(), PullKind::Pull),
-            SyncDecision::MergeRequired(result) => pull(result, PullKind::Merge),
-            SyncDecision::Converged => pull(local_text, PullKind::Converged),
-            SyncDecision::Conflict(conflicts) => DocxPlan::Conflict(Box::new(DocxConflict {
-                link_id: record.id.clone(),
-                source: source.clone(),
-                local,
-                base: record.base.clone(),
-                remote_text,
-                remote_revision: raw.revision,
-                conflicts,
-            })),
-            SyncDecision::ResourceLimit(reason) => DocxPlan::ResourceLimit(reason),
-            SyncDecision::RelinkRequired(reason) => DocxPlan::RelinkRequired(reason),
-        },
-    )
-}
-
-/// The whole-file resolution of a conflict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keep {
-    /// Keep the note as it is; the next sync offers to push it.
-    Local,
-    /// Replace the note with the document's text.
-    Remote,
+    let remote = candidate.remote_text.as_str();
+    Ok(match decide(&record.base.content, &local_text, remote) {
+        SyncDecision::UpToDate if moved => pull(local_text, PullKind::Converged),
+        SyncDecision::UpToDate => DocxPlan::UpToDate,
+        SyncDecision::PushRequired if moved => pull(local_text, PullKind::Merge),
+        SyncDecision::PushRequired => DocxPlan::LocalChanges,
+        SyncDecision::PullRequired => pull(remote.to_owned(), PullKind::Pull),
+        SyncDecision::MergeRequired(result) => pull(result, PullKind::Merge),
+        SyncDecision::Converged => pull(local_text, PullKind::Converged),
+        SyncDecision::Conflict(_) => {
+            match conflict_blocks(&record.base.content, &local_text, remote) {
+                Some(merge) => DocxPlan::Conflict(Box::new(DocxConflict {
+                    blocks: merge.blocks.clone(),
+                    merge,
+                    pull: candidate,
+                })),
+                None => DocxPlan::ResourceLimit("merge input exceeds the line or hunk budget"),
+            }
+        }
+        SyncDecision::ResourceLimit(reason) => DocxPlan::ResourceLimit(reason),
+        SyncDecision::RelinkRequired(reason) => DocxPlan::RelinkRequired(reason),
+    })
 }
 
 impl DocxConflict {
-    /// Turns the user's whole-file choice into an applicable pull. Nothing is
-    /// decided for the user: both ways keep the other side recoverable (the
-    /// remote in the document, the local text through Undo).
-    #[must_use]
-    pub fn resolve(&self, keep: Keep) -> DocxPull {
-        let (result, kind) = match keep {
-            Keep::Local => (self.local.rope.to_string(), PullKind::Merge),
-            Keep::Remote => (self.remote_text.clone(), PullKind::Pull),
-        };
-        DocxPull {
-            link_id: self.link_id.clone(),
-            source: self.source.clone(),
-            local: self.local.clone(),
-            base: self.base.clone(),
-            remote_revision: self.remote_revision.clone(),
-            remote_text: self.remote_text.clone(),
+    /// Turns one choice per block into an applicable merge. Every edit only
+    /// one side made is kept whatever the choices; the note's previous text
+    /// is retained as a recovery copy when the pull is applied.
+    pub fn resolve(&self, choices: &[Keep]) -> Result<DocxPull, LarkError> {
+        let result =
+            self.merge
+                .resolve(&self.pull.base.content, choices)
+                .ok_or(LarkError::InvalidInput(
+                    "one choice per conflict block is required",
+                ))?;
+        Ok(DocxPull {
             result,
-            kind,
-            media: MediaReport::default(),
-        }
+            kind: PullKind::Merge,
+            ..self.pull.clone()
+        })
     }
 }
 
 impl DocxPull {
+    /// After a write, Base holds Feishu's rendering of it. When that differs
+    /// from the note, this is the pull that brings the note to it.
+    pub(super) fn to_rendering(
+        record: &SyncRecord,
+        source: &DocSource,
+        local: &LocalSnapshot,
+        media: MediaReport,
+    ) -> Option<Self> {
+        let rendered = &record.base.content;
+        (local.rope != rendered.as_str()).then(|| Self {
+            link_id: record.id.clone(),
+            source: source.clone(),
+            local: local.clone(),
+            base: record.base.clone(),
+            remote_revision: record.base.remote_version.clone(),
+            remote_text: rendered.clone(),
+            result: rendered.clone(),
+            kind: PullKind::Pull,
+            media,
+        })
+    }
+
     /// Confirms the document has not moved since planning. Run it in the
     /// background just before applying.
     pub fn recheck_remote(
@@ -211,7 +205,8 @@ impl DocxPull {
     }
 
     /// Applies the approved result as one undoable transaction and advances
-    /// Base. Never touches the disk or the saved revision.
+    /// Base. A copy of the note's text is retained in the private recovery
+    /// store first. Never touches the disk or the saved revision.
     pub fn apply(
         &self,
         session: &mut DocumentSession,
@@ -225,6 +220,7 @@ impl DocxPull {
         }
         stored.validate_current_location()?;
         if self.kind != PullKind::Converged && session.text() != self.result.as_str() {
+            self.retain_local(&stored, store)?;
             commit_full_text(session, &self.result, self.local.revision, at)?;
         } else if session.text() != self.result.as_str() {
             return Err(LarkError::StalePlan);
@@ -248,5 +244,16 @@ impl DocxPull {
         .and_then(|()| store.compare_and_save(&stored, &record));
         persist.map_err(|source| LarkError::BasePersist { revision, source })?;
         Ok(record)
+    }
+
+    fn retain_local(&self, record: &SyncRecord, store: &SyncStore) -> Result<(), LarkError> {
+        let target = RecoveryTarget {
+            link_id: &record.id,
+            account: &record.account,
+            file_token: &record.file_token,
+            base_version: Some(&self.base.remote_version),
+        };
+        let outcome = Outcome::reason(RecoveryReason::BeforePull);
+        target.retain(store, self.local.rope.to_string(), outcome)
     }
 }

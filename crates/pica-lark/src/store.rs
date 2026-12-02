@@ -230,6 +230,8 @@ pub enum RecoveryReason {
     SnapshotUnavailable,
     /// The remote write was verified, but the local Base could not be replaced.
     BasePersist,
+    /// The note's text just before a pull or conflict resolution replaced it.
+    BeforePull,
 }
 
 /// Private recovery data for an ambiguous or failed remote write.

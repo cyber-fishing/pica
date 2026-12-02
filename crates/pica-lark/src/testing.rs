@@ -17,12 +17,13 @@ if [ "$1" = "--version" ]; then printf 'lark-cli v1.0.100'; exit 0; fi
 printf '%s\n' "$*" >> "$S/log"
 if [ "$1" = "auth" ]; then /bin/cat "$S/auth.json"; exit 0; fi
 fail() { printf '{"ok":false,"identity":"user","error":{"type":"api","subtype":"%s"}}' "$1" >&2; exit 1; }
-arg() { n="$1"; shift; while [ $# -gt 0 ]; do if [ "$1" = "$n" ]; then printf '%s' "$2"; return; fi; shift; done; }
+arg() { n="$1"; shift; while [ $# -gt 0 ]; do case "$1" in "$n") printf '%s' "$2"; return;; "$n="*) printf '%s' "${1#*=}"; return;; esac; shift; done; }
 case "$2" in
 +fetch)
-  id=$(arg --doc "$@"); id="${id##*/}"
+  id=$(arg --doc "$@"); id="${id##*/}"; r=$(arg --revision-id "$@")
   [ -f "$S/doc/$id.json" ] || fail not_found
-  /bin/cat "$S/doc/$id.json" ;;
+  if [ -n "$r" ]; then [ -f "$S/doc/$id@$r.json" ] || fail not_found; /bin/cat "$S/doc/$id@$r.json"
+  else /bin/cat "$S/doc/$id.json"; fi ;;
 +media-download)
   t=$(arg --token "$@")
   [ -f "$S/media/$t.denied" ] && fail permission_denied
@@ -36,11 +37,17 @@ case "$2" in
   /usr/bin/find . -type f | /usr/bin/sort > "$S/create.files"
   /bin/cat "$S/create.json" ;;
 +update)
+  id=$(arg --doc "$@"); r=$(arg --revision-id "$@")
+  if [ -n "$r" ] && [ "$r" != "$(/bin/cat "$S/doc/$id.rev")" ]; then /bin/cat > /dev/null; fail revision_conflict; fi
   printf '%s\n' "$*" > "$S/update.args"
   /bin/cat > "$S/update.stdin"
   /usr/bin/find . -type f | /usr/bin/sort > "$S/update.files"
-  id=$(arg --doc "$@")
-  [ -f "$S/doc/$id.after" ] && /bin/mv "$S/doc/$id.after" "$S/doc/$id.json"
+  if [ -f "$S/doc/$id.after.json" ]; then
+    n=$(/bin/cat "$S/doc/$id.after.rev")
+    /bin/cp "$S/doc/$id.after.json" "$S/doc/$id@$n.json"
+    /bin/mv "$S/doc/$id.after.json" "$S/doc/$id.json"
+    /bin/mv "$S/doc/$id.after.rev" "$S/doc/$id.rev"
+  fi
   /bin/cat "$S/update.json" ;;
 *) fail unknown_command ;;
 esac
@@ -86,7 +93,8 @@ impl FakeLark {
         self.dir.path().join("lark-cli")
     }
 
-    /// Serves `content` as `id` at `revision`.
+    /// Serves `content` as `id` at `revision`, which becomes the latest and
+    /// stays readable with `--revision-id`.
     pub fn set_doc(
         &self,
         id: &str,
@@ -94,14 +102,30 @@ impl FakeLark {
         content: &str,
         comments: usize,
     ) -> io::Result<()> {
-        let json = fetch_json(id, revision, content, comments);
-        fs::write(self.state().join(format!("doc/{id}.json")), json)
+        self.set_doc_sidecar(id, revision, content, comment_map(comments))
     }
 
-    /// The state `id` takes after the next `+update`.
+    /// [`FakeLark::set_doc`] with an explicit `reference_map` sidecar.
+    pub fn set_doc_sidecar(
+        &self,
+        id: &str,
+        revision: u64,
+        content: &str,
+        reference_map: serde_json::Value,
+    ) -> io::Result<()> {
+        let json = fetch_json(id, revision, content, reference_map);
+        let doc = self.state().join("doc");
+        fs::write(doc.join(format!("{id}@{revision}.json")), &json)?;
+        fs::write(doc.join(format!("{id}.rev")), revision.to_string())?;
+        fs::write(doc.join(format!("{id}.json")), json)
+    }
+
+    /// The state `id` takes after the next accepted `+update`.
     pub fn set_doc_after_update(&self, id: &str, revision: u64, content: &str) -> io::Result<()> {
-        let json = fetch_json(id, revision, content, 0);
-        fs::write(self.state().join(format!("doc/{id}.after")), json)
+        let json = fetch_json(id, revision, content, comment_map(0));
+        let doc = self.state().join("doc");
+        fs::write(doc.join(format!("{id}.after.rev")), revision.to_string())?;
+        fs::write(doc.join(format!("{id}.after.json")), json)
     }
 
     /// Serves a media file `<token>.<extension>`.
@@ -146,12 +170,16 @@ impl FakeLark {
     }
 }
 
-fn fetch_json(id: &str, revision: u64, content: &str, comment_groups: usize) -> String {
+fn comment_map(comment_groups: usize) -> serde_json::Value {
     let comments: serde_json::Map<String, serde_json::Value> = (0..comment_groups)
         .map(|index| (format!("c{index}"), json!({"data": "<comment/>"})))
         .collect();
+    json!({ "comments": comments })
+}
+
+fn fetch_json(id: &str, revision: u64, content: &str, reference_map: serde_json::Value) -> String {
     json!({"ok": true, "identity": "user", "data": {"document": {
         "document_id": id, "revision_id": revision, "content": content,
-        "reference_map": {"comments": comments}}}})
+        "reference_map": reference_map}}})
     .to_string()
 }

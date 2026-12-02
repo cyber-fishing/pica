@@ -20,7 +20,10 @@ use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
 use crate::shell::site_publish::PublishSite;
-use crate::shell::{ImportFromFeishu, SyncWithFeishu, UnlinkFromFeishu};
+use crate::shell::{
+    CreateFeishuDocument, ImportFromFeishu, LinkToFeishu, ShowFeishuDiff, SyncWithFeishu,
+    UnlinkFromFeishu,
+};
 use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
@@ -57,6 +60,12 @@ pub const FEISHU_IMPORT_ID: &str = "feishu.import";
 pub const FEISHU_SYNC_ID: &str = "feishu.sync";
 /// Stable identifier of the command that unlinks the open note from Feishu.
 pub const FEISHU_UNLINK_ID: &str = "feishu.unlink";
+/// Stable identifier of the command that links the open note to a document.
+pub const FEISHU_LINK_ID: &str = "feishu.link";
+/// Stable identifier of the command that shows the difference from Feishu.
+pub const FEISHU_DIFF_ID: &str = "feishu.diff";
+/// Stable identifier of the command that creates a document from the note.
+pub const FEISHU_CREATE_ID: &str = "feishu.create";
 
 #[derive(Clone, Copy)]
 struct ActionFactory {
@@ -928,7 +937,46 @@ const FEISHU_UNLINK: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<UnlinkFromFeishu>(),
 };
 
-static ACTIONS: [ActionDescriptor; 16] = [
+const fn feishu_note_command(
+    id: &'static str,
+    title_key: &'static str,
+    action: ActionFactory,
+) -> ActionDescriptor {
+    ActionDescriptor {
+        id,
+        title_key,
+        accessibility_key: title_key,
+        icon: Icon::ExternalLink,
+        default_binding: None,
+        target: MARKDOWN_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: Some("command_palette.unavailable_markdown"),
+        menu: false,
+        command_palette: true,
+        rebindable: true,
+        action,
+    }
+}
+
+const FEISHU_LINK: ActionDescriptor = feishu_note_command(
+    FEISHU_LINK_ID,
+    "feishu_sync.link_title",
+    ActionFactory::of::<LinkToFeishu>(),
+);
+
+const FEISHU_DIFF: ActionDescriptor = feishu_note_command(
+    FEISHU_DIFF_ID,
+    "feishu_sync.diff_title",
+    ActionFactory::of::<ShowFeishuDiff>(),
+);
+
+const FEISHU_CREATE: ActionDescriptor = feishu_note_command(
+    FEISHU_CREATE_ID,
+    "feishu_sync.create_title",
+    ActionFactory::of::<CreateFeishuDocument>(),
+);
+
+static ACTIONS: [ActionDescriptor; 19] = [
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
     FORMAT_DOCUMENT,
@@ -945,6 +993,9 @@ static ACTIONS: [ActionDescriptor; 16] = [
     FEISHU_IMPORT,
     FEISHU_SYNC,
     FEISHU_UNLINK,
+    FEISHU_LINK,
+    FEISHU_DIFF,
+    FEISHU_CREATE,
 ];
 static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
 

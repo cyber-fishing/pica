@@ -2,11 +2,11 @@
 //! workspace as media store, the user's CLI settings, the private link store
 //! and user-facing error text.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
-use pica_lark::docx::{LocalMediaResolver, MediaSink, SinkError};
-use pica_lark::{FeishuMarkdownCli, LarkEnv, LarkError, StoreError, SyncStore};
+use pica_lark::docx::{LocalMediaResolver, MediaLimits, MediaSink, SinkError, SyncContext};
+use pica_lark::{CancelToken, FeishuMarkdownCli, LarkEnv, LarkError, StoreError, SyncStore};
 use pica_workspace::MediaFiles;
 
 use crate::i18n;
@@ -33,6 +33,25 @@ impl LocalMediaResolver for NoteMedia {
     }
 }
 
+/// Runs `job` against the configured CLI, with downloads going into the
+/// workspace through `files`. For background executors.
+pub(super) fn with_context<T>(
+    cli_path: &str,
+    files: MediaFiles,
+    cancel: &CancelToken,
+    job: impl FnOnce(&mut SyncContext<'_>) -> T,
+) -> T {
+    let mut cli = lark_cli(cli_path);
+    let mut sink = WorkspaceSink(files);
+    let mut context = SyncContext {
+        transport: &mut cli,
+        sink: &mut sink,
+        limits: MediaLimits::default(),
+        cancel,
+    };
+    job(&mut context)
+}
+
 /// The CLI configured in Settings (an empty path means `PATH`).
 pub(super) fn lark_cli(configured: &str) -> FeishuMarkdownCli {
     if configured.is_empty() {
@@ -45,10 +64,15 @@ pub(super) fn lark_cli(configured: &str) -> FeishuMarkdownCli {
 /// The private link store: under `root` in tests, else in the user data
 /// directory (never in the workspace).
 pub(super) fn link_store(root: Option<&Path>) -> Result<SyncStore, StoreError> {
-    match root {
-        Some(root) => SyncStore::new(root),
-        None => SyncStore::new(pica_settings::user_data_dir().join("feishu")),
-    }
+    SyncStore::new(store_path(root))
+}
+
+/// Where the private link store lives.
+pub(super) fn store_path(root: Option<&Path>) -> PathBuf {
+    root.map_or_else(
+        || pica_settings::user_data_dir().join("feishu"),
+        Path::to_path_buf,
+    )
 }
 
 /// A note name from a document title: one plain file name with `.md`.
@@ -87,6 +111,7 @@ pub(super) fn failure_text(error: &LarkError) -> SharedString {
         }
         LarkError::Timeout(_) => "feishu_sync.err_timeout",
         LarkError::CreatedUnlinked => "feishu_sync.err_unlinked",
+        LarkError::MediaTooLarge { .. } => "feishu_sync.err_too_large",
         _ => "feishu_sync.err_other",
     };
     i18n::tr(key)

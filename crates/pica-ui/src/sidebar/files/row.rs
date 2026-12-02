@@ -10,7 +10,7 @@ use pica_workspace::{EntryKind, WorkspacePath};
 
 use super::dnd::{DragPreview, DraggedEntry, accepting_drops, watching_hover};
 use super::keys::{KEY_CONTEXT, handle_keys};
-use super::{CreateKind, FilesEvent, FilesPanel, TreeRow};
+use super::{CreateKind, FeishuCommand, FilesEvent, FilesPanel, TreeRow};
 use crate::action_registry::{
     self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID, SITE_PUBLISH_ID,
 };
@@ -401,6 +401,15 @@ fn move_menu_item(
 
 /// The floating menu of a row or of blank space: creation in the target
 /// directory, then entry operations captured for the exact row (#33/#34).
+/// The Feishu commands a Markdown note's context menu offers, with labels.
+const FEISHU_NOTE_COMMANDS: [(FeishuCommand, &str); 5] = [
+    (FeishuCommand::Sync, "feishu_sync.sync_title"),
+    (FeishuCommand::Diff, "feishu_sync.diff_title"),
+    (FeishuCommand::Link, "feishu_sync.link_title"),
+    (FeishuCommand::Create, "feishu_sync.create_title"),
+    (FeishuCommand::Unlink, "feishu_sync.unlink_title"),
+];
+
 fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut App) -> Menu {
     // Capture the target in the actions, then clear the panel's transient
     // state immediately. Escape/outside dismissal therefore cannot leave a
@@ -439,7 +448,7 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             .separator()
             .item(i18n::tr("feishu_sync.import_title"), move |_, cx| {
                 feishu_files.update(cx, |_, cx| {
-                    cx.emit(FilesEvent::ImportFromFeishu(directory.clone()));
+                    cx.emit(FilesEvent::Feishu(FeishuCommand::Import, directory.clone()));
                 });
             });
     }
@@ -513,22 +522,16 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             }
         }
         if entry.is_markdown() {
-            let sync_files = files.clone();
-            let sync_entry = entry.clone();
-            let unlink_files = files.clone();
-            let unlink_entry = entry.clone();
-            menu = menu
-                .separator()
-                .item(i18n::tr("feishu_sync.sync_title"), move |_, cx| {
-                    sync_files.update(cx, |_, cx| {
-                        cx.emit(FilesEvent::SyncWithFeishu(sync_entry.clone()));
-                    });
-                })
-                .item(i18n::tr("feishu_sync.unlink_title"), move |_, cx| {
-                    unlink_files.update(cx, |_, cx| {
-                        cx.emit(FilesEvent::UnlinkFromFeishu(unlink_entry.clone()));
+            menu = menu.separator();
+            for (command, key) in FEISHU_NOTE_COMMANDS {
+                let feishu_files = files.clone();
+                let path = entry.clone();
+                menu = menu.item(i18n::tr(key), move |_, cx| {
+                    feishu_files.update(cx, |_, cx| {
+                        cx.emit(FilesEvent::Feishu(command, Some(path.clone())));
                     });
                 });
+            }
         }
         let rename_files = files.clone();
         let rename_entry = entry.clone();

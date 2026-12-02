@@ -2,11 +2,14 @@
 
 use std::path::PathBuf;
 
-use super::transport::{CreateParent, DocSource, DocxTransport};
-use super::upload::{LocalMediaResolver, compose_upload};
+use super::link::note_directory;
+use super::push::WriteOutcome;
+use super::rendering::render_for;
+use super::sync::{DocxPull, SyncContext};
+use super::transport::{CreateParent, DocReceipt, DocSource, RawDoc};
+use super::upload::{LocalMediaResolver, Upload, compose_upload};
 use crate::error::LarkError;
 use crate::plan::LocalSnapshot;
-use crate::process::CancelToken;
 use crate::store::{SyncRecord, SyncStore};
 use crate::types::BaseSnapshot;
 
@@ -23,56 +26,83 @@ pub struct NewDocument {
     pub parent: CreateParent,
 }
 
-/// Creates the document (uploading local media with it), verifies the new
-/// revision and stores the link with the sent text as Base.
-pub fn create_document(
+/// Builds what a create would send, for the confirmation. Nothing is written.
+pub fn prepare_create(
     request: &NewDocument,
-    local: LocalSnapshot,
+    local: &LocalSnapshot,
     resolver: &dyn LocalMediaResolver,
-    transport: &mut dyn DocxTransport,
-    store: &SyncStore,
-    cancel: &CancelToken,
-) -> Result<SyncRecord, LarkError> {
+) -> Result<Upload, LarkError> {
     local.validate()?;
     SyncRecord::validate_new_location(&request.workspace_root, &request.local_path)?;
-    let account = transport.current_account(cancel)?;
-    let upload = compose_upload(
+    note_directory(&request.workspace_root, &request.local_path)
+        .ok_or(LarkError::InvalidInput("the note is outside its workspace"))?;
+    compose_upload(
         &local.rope.to_string(),
         &request.fallback_title,
         None,
         resolver,
-    )?;
-    let receipt = transport.create_doc(
+    )
+}
+
+/// Creates the document with the confirmed `upload` (uploading its staged
+/// media), fetches it back and stores the link with Feishu's rendering as
+/// Base. A document that exists but cannot be verified or linked is
+/// reported as [`LarkError::CreatedUnlinked`].
+pub fn create_document(
+    request: &NewDocument,
+    local: &LocalSnapshot,
+    upload: &Upload,
+    context: &mut SyncContext<'_>,
+    store: &SyncStore,
+) -> Result<WriteOutcome, LarkError> {
+    let account = context.transport.current_account(context.cancel)?;
+    let receipt = context.transport.create_doc(
         &upload.title,
         &request.parent,
         &upload.body,
         &upload.staged,
-        cancel,
+        context.cancel,
     )?;
-    let source = receipt
-        .url
-        .as_deref()
-        .and_then(|url| DocSource::parse(url).ok())
-        .map_or_else(|| DocSource::parse(receipt.document_id.as_str()), Ok)
-        .map_err(|_| LarkError::CreatedUnlinked)?;
-    let verified = transport
-        .fetch_doc(&source, Some(&receipt.revision), cancel)
-        .map_err(|_| LarkError::CreatedUnlinked)?;
-    if verified.document_id != receipt.document_id || verified.revision != receipt.revision {
-        return Err(LarkError::CreatedUnlinked);
-    }
-    let base = BaseSnapshot::new(local.rope.to_string(), receipt.revision.clone());
-    let record = SyncRecord::new_docx(
+    let (source, raw) = verify(&receipt, context).map_err(|_| LarkError::CreatedUnlinked)?;
+    let mut record = SyncRecord::new_docx(
         request.workspace_root.clone(),
         request.local_path.clone(),
         account,
         (&receipt.document_id, &source, &upload.title),
-        base,
+        BaseSnapshot::new(local.rope.to_string(), receipt.revision.clone()),
         Some(local.revision.get()),
     )
     .map_err(|_| LarkError::CreatedUnlinked)?;
-    store
-        .save(&record)
+    let (rendered, media) =
+        render_for(&record, &raw, context, &mut |_| {}).map_err(|_| LarkError::CreatedUnlinked)?;
+    record
+        .advance_merged_base(
+            rendered,
+            &local.rope.to_string(),
+            raw.revision,
+            Some(local.revision.get()),
+        )
+        .and_then(|()| store.save(&record))
         .map_err(|_| LarkError::CreatedUnlinked)?;
-    Ok(record)
+    Ok(WriteOutcome {
+        follow_up: DocxPull::to_rendering(&record, &source, local, media),
+        record,
+    })
+}
+
+/// The new document, fetched as the latest revision and matching the receipt.
+fn verify(
+    receipt: &DocReceipt,
+    context: &mut SyncContext<'_>,
+) -> Result<(DocSource, RawDoc), LarkError> {
+    let source = receipt
+        .url
+        .as_deref()
+        .and_then(|url| DocSource::parse(url).ok())
+        .map_or_else(|| DocSource::parse(receipt.document_id.as_str()), Ok)?;
+    let raw = context.transport.fetch_doc(&source, None, context.cancel)?;
+    if raw.document_id != receipt.document_id || raw.revision != receipt.revision {
+        return Err(LarkError::VerificationFailed);
+    }
+    Ok((source, raw))
 }

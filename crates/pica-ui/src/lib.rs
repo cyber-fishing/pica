@@ -56,9 +56,10 @@ pub use pdf::{PdfEvent, PdfView};
 pub use resource::{ResourceEvent, ResourceView};
 pub use settings::{SettingsEvent, SettingsManager, SettingsPanel};
 pub use shell::{
-    DocumentSaveState, ImportFromFeishu, LaunchTarget, LineColumn, NoticeDraft, NoticeEntry,
-    NoticeKind, NoticeSeverity, ShellError, StatusBar, SyncWithFeishu, TabStrip, ThemeChoice,
-    UnlinkFromFeishu, WorkbenchView, launch, line_column, resolve_target,
+    CreateFeishuDocument, DocumentSaveState, ImportFromFeishu, LaunchTarget, LineColumn,
+    LinkToFeishu, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity, ShellError, ShowFeishuDiff,
+    StatusBar, SyncWithFeishu, TabStrip, ThemeChoice, UnlinkFromFeishu, WorkbenchView, launch,
+    line_column, resolve_target,
 };
 pub use sidebar::{FilesPanel, OutlinePanel, ReviewPanel, SearchPanel, SidebarPanel};
 pub use site_visibility::ToggleSiteVisibility;

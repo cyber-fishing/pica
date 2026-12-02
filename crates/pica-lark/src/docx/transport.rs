@@ -58,8 +58,11 @@ pub struct RawDoc {
     pub revision: RemoteVersion,
     /// Markdown exactly as the CLI printed it.
     pub content: String,
-    /// Number of comment groups the sidecar carried.
+    /// Number of comments the sidecar carried.
     pub comment_groups: usize,
+    /// Number of entries in the sidecar's other reference groups: structured
+    /// data the Markdown text only points to.
+    pub references: usize,
 }
 
 impl std::fmt::Debug for RawDoc {
@@ -98,6 +101,8 @@ pub struct Downloaded {
 pub struct StagedMedia {
     /// Directory-relative path the Markdown refers to as `@./<stage_path>`.
     pub stage_path: String,
+    /// The local file name, shown in the confirmation.
+    pub name: String,
     /// Validated local source file.
     pub source: PathBuf,
 }
@@ -111,6 +116,33 @@ pub enum CreateParent {
     Token(FileToken),
     /// A named position such as `my_library`.
     Position(String),
+}
+
+impl CreateParent {
+    /// A folder or Wiki node from its token or its `https://*.feishu.cn`
+    /// `/drive/folder/<token>` or `/wiki/<token>` link.
+    pub fn from_link(input: &str) -> Result<Self, LarkError> {
+        let input = input.trim();
+        let Some(rest) = input.strip_prefix("https://") else {
+            return FileToken::parse(input)
+                .map(Self::Token)
+                .map_err(LarkError::InvalidInput);
+        };
+        let (host, path) = rest
+            .split_once('/')
+            .ok_or(LarkError::InvalidInput("folder link has no path"))?;
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let host_ok = host == "feishu.cn" || host.ends_with(".feishu.cn");
+        match (host_ok, segments.as_slice()) {
+            (true, ["drive", "folder", token] | ["wiki", token]) => FileToken::parse(token)
+                .map(Self::Token)
+                .map_err(LarkError::InvalidInput),
+            _ => Err(LarkError::InvalidInput(
+                "only https://*.feishu.cn/drive/folder/… or /wiki/… links are accepted",
+            )),
+        }
+    }
 }
 
 /// Online-document transport; the CLI implements it, tests fake it.
@@ -180,6 +212,33 @@ mod tests {
             "",
         ] {
             assert!(DocSource::parse(bad).is_err(), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn create_parents_accept_folder_and_wiki_links_or_tokens() {
+        let token = |text: &str| CreateParent::Token(FileToken::parse(text).expect("token"));
+        assert_eq!(
+            CreateParent::from_link("https://t.feishu.cn/drive/folder/fldAbc?from=x")
+                .expect("folder"),
+            token("fldAbc")
+        );
+        assert_eq!(
+            CreateParent::from_link(" https://t.feishu.cn/wiki/wikNode#h ").expect("wiki"),
+            token("wikNode")
+        );
+        assert_eq!(
+            CreateParent::from_link("fld_1").expect("bare"),
+            token("fld_1")
+        );
+        for bad in [
+            "https://evil.example/drive/folder/x",
+            "https://t.feishu.cn/docx/x",
+            "https://t.feishu.cn/drive/folder/",
+            "-flag",
+            "",
+        ] {
+            assert!(CreateParent::from_link(bad).is_err(), "accepted {bad}");
         }
     }
 }

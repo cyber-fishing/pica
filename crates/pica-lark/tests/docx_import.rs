@@ -24,20 +24,19 @@ fn import_writes_normalized_text_front_matter_and_relative_media() {
     let text = &imported.text;
     assert!(
         text.starts_with(
-            "---\ntitle: \"项目 进度 🙂\"\n---\n\n**阶段目标**\n\n- 完成导入\n- 完成推送\n\n"
+            "---\ntitle: 项目 进度 🙂\n---\n\n**阶段目标**\n\n\\- 完成导入\n\\- 完成推送\n\n"
         ),
-        "{text}"
+        "the title is front matter and exported escapes stay literal: {text}"
     );
-    assert!(!text.contains("\\-"));
     assert!(
         text.contains("…](../assets/feishu/doc1/img_tok1.png) <!-- feishu-alt: 这是一段"),
         "{text}"
     );
     assert!(
         text.contains(
-            "<td>![演示 录屏 🙂.mp4](<../assets/feishu/doc1/演示 录屏 🙂.vid_tok1.mp4>)</td>"
+            "<td><a href=\"../assets/feishu/doc1/演示 录屏 🙂.vid_tok1.mp4\">演示 录屏 🙂.mp4</a></td>"
         ),
-        "{text}"
+        "media inside an HTML table stays HTML: {text}"
     );
     assert!(!text.contains("feishu.cn/file"), "{text}");
 
@@ -55,7 +54,7 @@ fn import_writes_normalized_text_front_matter_and_relative_media() {
         "{log}"
     );
     assert!(
-        log.contains("docs +media-download --token img_tok1 --output ./download --as user"),
+        log.contains("docs +media-download --token=img_tok1 --output ./download --as user"),
         "{log}"
     );
 }

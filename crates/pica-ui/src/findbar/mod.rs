@@ -346,7 +346,7 @@ impl FindBar {
 
 /// The wall clock as an undo-history timestamp; the history never reads a
 /// clock itself.
-fn now() -> Timestamp {
+pub(crate) fn now() -> Timestamp {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {

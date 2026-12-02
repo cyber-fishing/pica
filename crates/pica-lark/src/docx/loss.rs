@@ -1,14 +1,22 @@
-//! What an overwrite may destroy: rich content of the current remote document
-//! that Markdown cannot express. Listed for confirmation before any write.
+//! What an overwrite may destroy: content of the current remote document that
+//! a rebuild from Markdown cannot be trusted to keep. Detection fails closed:
+//! the whole text is read through the CST, and every tag or construct that is
+//! not on an explicit allow-list is reported.
 
-use super::scan::prose_lines;
+use pica_markdown::SyntaxKind;
+
+use super::html::{Tag, elements, tags};
+use super::normalize::split_title;
+use super::syntax::{Scan, scan};
 use super::transport::RawDoc;
 
 /// A class of remote content at risk when the document is rebuilt from
 /// Markdown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RichKind {
-    /// Videos and other attachments (`<source>`).
+    /// Images (rebuilt blocks lose size, crop and anchored comments).
+    Image,
+    /// Videos, audio and file attachments (`<source>`).
     Attachment,
     /// Tables that contain media.
     TableMedia,
@@ -24,126 +32,249 @@ pub enum RichKind {
     ChatCard,
     /// Tasks and OKRs.
     Task,
+    /// Column layouts (`<grid>`).
+    Layout,
+    /// Embedded pages, HTML blocks and bookmarks.
+    Embed,
+    /// Mind notes.
+    Mindnote,
+    /// Mentions of people and documents.
+    Mention,
+    /// Structured data the text only references (`reference_map`).
+    Reference,
     /// Comments attached to the document.
     Comments,
+    /// Feishu media links the note could not keep locally; they are sent as
+    /// token copies, which may fail.
+    RemoteReference,
+    /// Anything not known to survive; `names` says what was seen.
+    Other,
 }
 
-/// One class and how many items of it the remote document holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One class, how many items of it are at risk and, for
+/// [`RichKind::Other`], the tag or construct names.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RichLoss {
     /// Content class.
     pub kind: RichKind,
     /// Number of items.
     pub count: usize,
+    /// Sorted names of unknown tags or constructs.
+    pub names: Vec<String>,
 }
 
-const TAGS: &[(&str, RichKind)] = &[
-    ("source", RichKind::Attachment),
-    ("whiteboard", RichKind::Whiteboard),
-    ("sheet", RichKind::Sheet),
-    ("bitable", RichKind::Bitable),
-    ("synced_reference", RichKind::SyncedBlock),
-    ("synced_source", RichKind::SyncedBlock),
-    ("chat_card", RichKind::ChatCard),
-    ("task", RichKind::Task),
-    ("okr", RichKind::Task),
+/// Tags known to round-trip through Markdown overwrite unchanged.
+const SAFE_TAGS: &[&str] = &[
+    "a",
+    "b",
+    "blockquote",
+    "br",
+    "checkbox",
+    "code",
+    "col",
+    "colgroup",
+    "del",
+    "em",
+    "figure",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "h7",
+    "h8",
+    "h9",
+    "hr",
+    "i",
+    "latex",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "s",
+    "span",
+    "strong",
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "u",
+    "ul",
 ];
 
-/// Lists the rich content in `remote` that an overwrite would put at risk.
-#[must_use]
-pub fn detect_losses(remote: &RawDoc) -> Vec<RichLoss> {
-    let mut counts: Vec<RichLoss> = Vec::new();
-    let mut add = |kind: RichKind, count: usize| {
+/// Children counted with their parent.
+const PART_TAGS: &[&str] = &["column", "okr-objective", "okr-key-result", "okr-progress"];
+
+fn tag_kind(name: &str) -> Option<RichKind> {
+    Some(match name {
+        "img" => RichKind::Image,
+        "source" => RichKind::Attachment,
+        "whiteboard" => RichKind::Whiteboard,
+        "sheet" => RichKind::Sheet,
+        "bitable" => RichKind::Bitable,
+        "synced_reference" | "synced_source" => RichKind::SyncedBlock,
+        "chat_card" => RichKind::ChatCard,
+        "task" | "okr" => RichKind::Task,
+        "grid" => RichKind::Layout,
+        "iframe" | "html5-block" | "bookmark" => RichKind::Embed,
+        "mindnote" => RichKind::Mindnote,
+        "cite" => RichKind::Mention,
+        _ => return None,
+    })
+}
+
+/// Markdown constructs the export writes and the import reads back as is.
+fn safe_kind(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    matches!(
+        kind,
+        K::Document
+            | K::BlockQuote
+            | K::List
+            | K::ListItem
+            | K::BlankLines
+            | K::Paragraph
+            | K::Heading
+            | K::ThematicBreak
+            | K::FencedCodeBlock
+            | K::IndentedCodeBlock
+            | K::MathBlock
+            | K::HtmlBlock
+            | K::Table
+            | K::TableHeaderRow
+            | K::TableDelimiterRow
+            | K::TableBodyRow
+            | K::TableCell
+            | K::ContainerPrefix
+            | K::HeadingMarker
+            | K::QuoteMarker
+            | K::ListMarker
+            | K::TaskCheckbox
+            | K::OpenFence
+            | K::CloseFence
+            | K::InfoString
+            | K::CodeBody
+            | K::OpenMathFence
+            | K::CloseMathFence
+            | K::MathBody
+            | K::Destination
+            | K::Title
+            | K::InlineContent
+            | K::Emphasis
+            | K::Strong
+            | K::Strikethrough
+            | K::CodeSpan
+            | K::InlineMath
+            | K::Link
+            | K::Image
+            | K::LinkText
+            | K::Autolink
+            | K::InlineHtml
+            | K::Escape
+            | K::CharacterReference
+            | K::HardBreak
+            | K::SoftBreak
+            | K::OpenDelim
+            | K::CloseDelim
+            | K::OpenMathDelim
+            | K::CloseMathDelim
+    )
+}
+
+/// Accumulates counts per class.
+#[derive(Default)]
+pub(super) struct Losses(Vec<RichLoss>);
+
+impl From<Vec<RichLoss>> for Losses {
+    fn from(losses: Vec<RichLoss>) -> Self {
+        Self(losses)
+    }
+}
+
+impl Losses {
+    pub(super) fn add(&mut self, kind: RichKind, count: usize) {
+        self.add_named(kind, count, None);
+    }
+
+    fn add_named(&mut self, kind: RichKind, count: usize, name: Option<String>) {
         if count == 0 {
             return;
         }
-        match counts.iter_mut().find(|entry| entry.kind == kind) {
-            Some(entry) => entry.count += count,
-            None => counts.push(RichLoss { kind, count }),
+        let index = match self.0.iter().position(|entry| entry.kind == kind) {
+            Some(index) => index,
+            None => {
+                self.0.push(RichLoss {
+                    kind,
+                    count: 0,
+                    names: Vec::new(),
+                });
+                self.0.len() - 1
+            }
+        };
+        let entry = &mut self.0[index];
+        entry.count += count;
+        if let Some(name) = name.filter(|name| !entry.names.contains(name)) {
+            entry.names.push(name);
+            entry.names.sort();
         }
-    };
-    let prose: String = prose_lines(&remote.content)
-        .into_iter()
-        .map(|range| &remote.content[range])
-        .collect();
-    for (tag, kind) in TAGS {
-        add(*kind, count_tag(&prose, tag));
     }
-    add(RichKind::TableMedia, tables_with_media(&prose));
-    add(RichKind::Comments, remote.comment_groups);
-    counts
+
+    pub(super) fn into_vec(self) -> Vec<RichLoss> {
+        self.0
+    }
 }
 
-fn count_tag(text: &str, tag: &str) -> usize {
-    let open = format!("<{tag}");
-    text.match_indices(&open)
-        .filter(|(index, _)| {
-            text[index + open.len()..].starts_with([' ', '/', '>', '\n', '\t', '\r'])
+/// Lists the content in `remote` that an overwrite would put at risk.
+#[must_use]
+pub fn detect_losses(remote: &RawDoc) -> Vec<RichLoss> {
+    let (_, body) = split_title(&remote.content);
+    let found = scan(body);
+    let all = tags(body, &found);
+    let mut losses = Losses::default();
+    losses.add(RichKind::Image, found.images.len());
+    count_tags(&all, &mut losses);
+    losses.add(RichKind::TableMedia, tables_with_media(body, &found, &all));
+    for kind in found.kinds.iter().filter(|kind| !safe_kind(**kind)) {
+        losses.add_named(RichKind::Other, 1, Some(format!("{kind:?}")));
+    }
+    losses.add(RichKind::Reference, remote.references);
+    losses.add(RichKind::Comments, remote.comment_groups);
+    losses.into_vec()
+}
+
+fn count_tags(all: &[Tag], losses: &mut Losses) {
+    for tag in all.iter().filter(|tag| !tag.closing) {
+        let name = tag.name.as_str();
+        if SAFE_TAGS.contains(&name) || PART_TAGS.contains(&name) {
+            continue;
+        }
+        match tag_kind(name) {
+            Some(kind) => losses.add(kind, 1),
+            None => losses.add_named(RichKind::Other, 1, Some(format!("<{name}>"))),
+        }
+    }
+}
+
+fn tables_with_media(body: &str, found: &Scan, all: &[Tag]) -> usize {
+    elements(all, "table")
+        .iter()
+        .filter(|table| {
+            table
+                .inner
+                .iter()
+                .any(|tag| matches!(tag.name.as_str(), "figure" | "source" | "img"))
+                || found
+                    .images
+                    .iter()
+                    .any(|image| table.range.contains(&image.range.start))
+                || body[table.range.clone()].contains("/file/")
         })
         .count()
 }
 
-fn tables_with_media(text: &str) -> usize {
-    let mut count = 0;
-    let mut cursor = 0;
-    while let Some(start) = text[cursor..].find("<table") {
-        let begin = cursor + start;
-        let end = text[begin..]
-            .find("</table>")
-            .map_or(text.len(), |length| begin + length);
-        let table = &text[begin..end];
-        if ["<figure", "<source", "<img", "![", "feishu.cn/file/"]
-            .iter()
-            .any(|marker| table.contains(marker))
-        {
-            count += 1;
-        }
-        cursor = end.max(begin + 1);
-    }
-    count
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::{FileToken, RemoteVersion};
-
-    fn doc(content: &str, comments: usize) -> RawDoc {
-        RawDoc {
-            document_id: FileToken::parse("doc1").expect("id"),
-            revision: RemoteVersion::parse("3").expect("revision"),
-            content: content.to_owned(),
-            comment_groups: comments,
-        }
-    }
-
-    #[test]
-    fn videos_table_media_blocks_and_comments_are_listed() {
-        let content = "<table><tr><td><figure view-type=\"Preview\"><source name=\"录屏 🙂.mp4\" token=\"t\"/></figure></td></tr></table>\n<table><tr><td>plain</td></tr></table>\n<whiteboard token=\"w\"/>\n<sheet token=\"s\"></sheet>\n<synced_reference a=\"1\"/>\n<sources/>\n";
-        let losses = detect_losses(&doc(content, 2));
-        let get = |kind| losses.iter().find(|l| l.kind == kind).map(|l| l.count);
-        assert_eq!(get(RichKind::Attachment), Some(1));
-        assert_eq!(
-            get(RichKind::TableMedia),
-            Some(1),
-            "only the table with media counts"
-        );
-        assert_eq!(get(RichKind::Whiteboard), Some(1));
-        assert_eq!(get(RichKind::Sheet), Some(1));
-        assert_eq!(get(RichKind::SyncedBlock), Some(1));
-        assert_eq!(get(RichKind::Comments), Some(2));
-        assert_eq!(get(RichKind::Bitable), None, "<sources/> is not <source>");
-    }
-
-    #[test]
-    fn plain_documents_and_code_samples_lose_nothing() {
-        assert!(
-            detect_losses(&doc(
-                "# 标题\n\n- 列表 🙂\n![i](https://feishu.cn/file/x)\n",
-                0
-            ))
-            .is_empty()
-        );
-        assert!(detect_losses(&doc("```\n<whiteboard token=\"w\"/>\n```\n", 0)).is_empty());
-    }
-}
+mod tests;

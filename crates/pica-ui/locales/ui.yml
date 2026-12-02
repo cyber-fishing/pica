@@ -3560,8 +3560,8 @@ feishu_sync:
     en: "The Feishu document was saved again without text changes. Update the link to its latest revision?"
     zh-CN: "飞书文档重新保存过，但文字没有变化。要把链接更新到最新版本吗？"
   conflict_summary:
-    en: "Both sides changed the same lines (%{count} regions). Choose one whole version. Nothing is lost: Undo restores your note, and Feishu keeps its history."
-    zh-CN: "两边修改了相同的行（%{count} 处）。请整体选择一个版本。不会丢失内容：撤销可以恢复你的笔记，飞书保留历史版本。"
+    en: "Both sides changed the same lines in %{count} regions. Choose a side for each region; changes only one side made are kept either way. Your note's current text is kept as a recovery copy, and Undo restores it."
+    zh-CN: "两边在 %{count} 处修改了相同的行。请逐处选择保留哪一边；只有一边改动的内容都会保留。笔记当前的文字会存一份恢复副本，也可以撤销。"
   keep_local:
     en: "Keep my note"
     zh-CN: "保留我的笔记"
@@ -3608,8 +3608,8 @@ feishu_sync:
     en: "%{count} comment threads"
     zh-CN: "%{count} 组评论"
   uploads:
-    en: "%{count} local files will be uploaded to the document."
-    zh-CN: "有 %{count} 个本地文件会随文档上传。"
+    en: "%{count} local files will be uploaded:"
+    zh-CN: "将上传 %{count} 个本地文件："
   acknowledge:
     en: "I understand these may be lost"
     zh-CN: "我已了解这些内容可能丢失"
@@ -3661,3 +3661,129 @@ feishu_sync:
   err_other:
     en: "Feishu sync failed."
     zh-CN: "飞书同步失败。"
+  state_synced:
+    en: "Feishu: Synced"
+    zh-CN: "飞书：已同步"
+  state_local:
+    en: "Feishu: Local changes"
+    zh-CN: "飞书：本地有改动"
+  state_remote:
+    en: "Feishu: Remote updated"
+    zh-CN: "飞书：远端有更新"
+  state_conflict:
+    en: "Feishu: Conflict"
+    zh-CN: "飞书：冲突"
+  link_title:
+    en: "Link to Feishu Document…"
+    zh-CN: "链接到飞书文档…"
+  link_start:
+    en: "Link"
+    zh-CN: "链接"
+  link_summary:
+    en: "This note and the Feishu document differ and were never synced. Choose which one to keep; nothing is written to Feishu. Lines starting with - are only in the note, + only in the document."
+    zh-CN: "这篇笔记与飞书文档内容不同，且从未同步过。请选择保留哪一边；不会向飞书写入任何内容。以 - 开头的行只在笔记里，以 + 开头的行只在文档里。"
+  linked:
+    en: "The note is linked to its Feishu document."
+    zh-CN: "笔记已链接到飞书文档。"
+  already_linked:
+    en: "This note is already linked to a Feishu document."
+    zh-CN: "这篇笔记已经链接到飞书文档。"
+  diff_title:
+    en: "View Difference with Feishu"
+    zh-CN: "查看与飞书的差异"
+  diff_legend:
+    en: "Lines starting with - are only in the note; lines starting with + are only in the Feishu document. Nothing is changed."
+    zh-CN: "以 - 开头的行只在笔记里，以 + 开头的行只在飞书文档里。不会修改任何一边。"
+  diff_skipped:
+    en: "… %{count} unchanged lines …"
+    zh-CN: "…… %{count} 行未变 ……"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  create_title:
+    en: "Create Feishu Document from Note…"
+    zh-CN: "从笔记新建飞书文档…"
+  create_location:
+    en: "Where should the new document go?"
+    zh-CN: "新文档放在哪里？"
+  parent_root:
+    en: "My space"
+    zh-CN: "我的空间"
+  parent_library:
+    en: "My library (Wiki)"
+    zh-CN: "我的文档库（知识库）"
+  parent_token:
+    en: "Folder or Wiki node"
+    zh-CN: "文件夹或知识库节点"
+  parent_placeholder:
+    en: "https://….feishu.cn/drive/folder/… or …/wiki/…"
+    zh-CN: "https://….feishu.cn/drive/folder/… 或 …/wiki/…"
+  invalid_parent:
+    en: "Paste a Feishu folder or Wiki node link, or its token."
+    zh-CN: "请粘贴飞书文件夹或知识库节点的链接，或它的 token。"
+  create_next:
+    en: "Next"
+    zh-CN: "下一步"
+  create_summary:
+    en: "Create the Feishu document “%{title}” from this note and link them?"
+    zh-CN: "要用这篇笔记新建飞书文档“%{title}”并建立链接吗？"
+  create_confirm:
+    en: "Create document"
+    zh-CN: "创建文档"
+  created:
+    en: "The Feishu document was created and linked."
+    zh-CN: "已新建飞书文档并建立链接。"
+  refused:
+    en: "%{count} local references will not be uploaded (not a media file, missing, hidden, ignored or outside the workspace):"
+    zh-CN: "有 %{count} 个本地引用不会上传（不是媒体文件、不存在、隐藏、被忽略或在工作区外）："
+  rendering_summary:
+    en: "Feishu stores this note slightly differently (for example its media links). Update the note to Feishu's version so the next sync compares like with like? You can undo it."
+    zh-CN: "飞书保存这篇笔记的写法略有不同（例如媒体链接）。要把笔记更新为飞书的版本，让下次同步按同一写法比较吗？可以撤销。"
+  conflict_apply:
+    en: "Apply choices"
+    zh-CN: "应用所选"
+  conflict_block:
+    en: "Region %{number}"
+    zh-CN: "第 %{number} 处"
+  block_local:
+    en: "My note"
+    zh-CN: "我的笔记"
+  block_remote:
+    en: "Feishu"
+    zh-CN: "飞书"
+  loss_image:
+    en: "%{count} images"
+    zh-CN: "%{count} 张图片"
+  loss_layout:
+    en: "%{count} column layouts"
+    zh-CN: "%{count} 个分栏"
+  loss_embed:
+    en: "%{count} embedded pages or HTML blocks"
+    zh-CN: "%{count} 个内嵌网页或 HTML 块"
+  loss_mindnote:
+    en: "%{count} mind notes"
+    zh-CN: "%{count} 个思维笔记"
+  loss_mention:
+    en: "%{count} mentions of people or documents"
+    zh-CN: "%{count} 个 @人或 @文档"
+  loss_reference:
+    en: "%{count} items of structured data the text only refers to"
+    zh-CN: "%{count} 项正文只引用的结构化数据"
+  loss_remote_reference:
+    en: "%{count} Feishu media links that stayed online (sent as copies, which may fail)"
+    zh-CN: "%{count} 个仍为在线链接的飞书媒体（会以副本方式写入，可能失败）"
+  loss_other:
+    en: "Other content not known to survive: %{names}"
+    zh-CN: "其他无法确认能保留的内容：%{names}"
+  task_link:
+    en: "Linking with Feishu"
+    zh-CN: "正在链接飞书文档"
+  task_diff:
+    en: "Comparing with Feishu"
+    zh-CN: "正在与飞书比较"
+  task_create:
+    en: "Creating a Feishu document"
+    zh-CN: "正在新建飞书文档"
+  err_too_large:
+    en: "A media file is larger than the allowed limit."
+    zh-CN: "有媒体文件超过允许的大小。"

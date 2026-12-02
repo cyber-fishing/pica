@@ -1,19 +1,23 @@
 //! Overwriting a linked online document. Pushing is never silent: the plan
-//! lists the rich content at risk, the user must acknowledge exactly those
-//! classes, and the write is locked to the revision the link is based on.
+//! lists the content at risk, the user must acknowledge exactly those classes,
+//! and the write is locked to the revision the link is based on. Afterwards
+//! the document is fetched again: Base becomes Feishu's own rendering of what
+//! was written, so the next sync compares like with like.
 
 use sha2::{Digest, Sha256};
 
-use super::loss::{RichKind, RichLoss, detect_losses};
-use super::transport::{DocxTransport, StagedMedia};
+use super::localize::MediaReport;
+use super::loss::{Losses, RichKind, RichLoss, detect_losses};
+use super::rendering::render_for;
+use super::sync::{DocxPull, SyncContext};
+use super::transport::{DocSource, DocxTransport, StagedMedia};
 use super::upload::{LocalMediaResolver, Upload, compose_upload};
 use crate::error::LarkError;
 use crate::plan::LocalSnapshot;
 use crate::process::CancelToken;
-use crate::store::{RecoveryReason, RecoveryRecord, SyncRecord, SyncStore};
+use crate::recovery::{Outcome, RecoveryTarget};
+use crate::store::{RecoveryReason, SyncRecord, SyncStore};
 use crate::types::{AccountId, ContentHash, FileToken, LinkId, RemoteVersion};
-
-use super::transport::DocSource;
 
 /// A reviewed overwrite waiting for the user's confirmation.
 #[derive(Clone, Debug)]
@@ -28,10 +32,11 @@ pub struct DocxPush {
     pub local: LocalSnapshot,
     /// Revision the write is locked to; equals the link's Base revision.
     pub base_revision: RemoteVersion,
-    /// What will be sent.
+    /// What will be sent, including each uploaded and refused file.
     pub upload: Upload,
-    /// Remote rich content an overwrite puts at risk.
+    /// Content an overwrite puts at risk.
     pub losses: Vec<RichLoss>,
+    record: SyncRecord,
     source: DocSource,
     plan_hash: ContentHash,
 }
@@ -39,6 +44,16 @@ pub struct DocxPush {
 /// Proof that the user acknowledged every class of content at risk.
 #[derive(Debug)]
 pub struct OverwriteApproval(ContentHash);
+
+/// A verified create or overwrite.
+#[derive(Clone, Debug)]
+pub struct WriteOutcome {
+    /// The link with Base at the written revision.
+    pub record: SyncRecord,
+    /// When Feishu's rendering of the written text differs from the note,
+    /// the pull that brings the note to it (for the user to review).
+    pub follow_up: Option<DocxPull>,
+}
 
 impl DocxPush {
     /// Records the user's confirmation. `acknowledged` must include every
@@ -61,102 +76,148 @@ impl DocxPush {
         self.local.verify_current(session)
     }
 
-    /// Writes the document and advances Base after verifying the new revision.
+    /// Writes the document, verifies the written revision is the latest and
+    /// directly follows Base (the write was locked to it), and advances Base
+    /// to Feishu's rendering of it.
     pub fn execute(
         &self,
         approval: &OverwriteApproval,
-        transport: &mut dyn DocxTransport,
+        context: &mut SyncContext<'_>,
         store: &SyncStore,
-        cancel: &CancelToken,
-    ) -> Result<SyncRecord, LarkError> {
+    ) -> Result<WriteOutcome, LarkError> {
         if approval.0 != self.plan_hash {
             return Err(LarkError::WrongPlan);
         }
         let record = store.load(&self.link_id)?;
-        if record.id != self.link_id
-            || record.account != self.account
-            || record.file_token != self.document
-            || record.base.remote_version != self.base_revision
-        {
+        if record != self.record {
             return Err(LarkError::StalePlan);
         }
         record.validate_current_location()?;
+        let (transport, cancel) = (&mut *context.transport, context.cancel);
         if transport.current_account(cancel)? != self.account {
             return Err(LarkError::AccountMismatch);
         }
-        let current = transport.fetch_doc(&self.source, None, cancel)?;
-        if current.revision != self.base_revision {
-            return Err(LarkError::RemoteChanged);
-        }
+        self.expect_revision(transport, &self.base_revision, cancel)
+            .map_err(|_| LarkError::RemoteChanged)?;
+        let content = self.upload.with_title();
+        let staged = &self.upload.staged;
         let receipt = match transport.overwrite_doc(
             &self.document,
             &self.base_revision,
-            &self.upload.with_title(),
-            &self.upload.staged,
+            &content,
+            staged,
             cancel,
         ) {
             Ok(receipt) => receipt,
-            Err(error) => {
-                self.retain_recovery(store, None, RecoveryReason::Transport)?;
-                return Err(error);
-            }
+            Err(error) => return Err(self.write_failed(transport, store, error, cancel)),
         };
         let advanced = revision_number(&receipt.revision)? > revision_number(&self.base_revision)?;
-        let verified = transport.fetch_doc(&self.source, Some(&receipt.revision), cancel);
-        if !advanced
-            || verified
-                .as_ref()
-                .map_or(true, |doc| doc.revision != receipt.revision)
-        {
-            self.retain_recovery(
+        let latest = self.expect_revision(transport, &receipt.revision, cancel);
+        let raw = match latest {
+            Ok(raw) if advanced => raw,
+            _ => {
+                return Err(self.unverified(
+                    store,
+                    Some(receipt.revision),
+                    RecoveryReason::VersionMismatch,
+                ));
+            }
+        };
+        let (rendered, media) = render_for(&record, &raw, context, &mut |_| {}).map_err(|_| {
+            self.unverified(
                 store,
-                Some(receipt.revision),
-                RecoveryReason::VersionMismatch,
-            )?;
-            return Err(LarkError::VerificationFailed);
-        }
+                Some(raw.revision.clone()),
+                RecoveryReason::SnapshotUnavailable,
+            )
+        })?;
+        self.advance(record, store, rendered, raw.revision, media)
+    }
+
+    fn advance(
+        &self,
+        record: SyncRecord,
+        store: &SyncStore,
+        rendered: String,
+        revision: RemoteVersion,
+        media: MediaReport,
+    ) -> Result<WriteOutcome, LarkError> {
+        let local = self.local.rope.to_string();
         let mut updated = record.clone();
         updated
-            .advance_base_from_rope(
-                &self.local.rope,
-                receipt.revision.clone(),
+            .advance_merged_base(
+                rendered,
+                &local,
+                revision.clone(),
                 Some(self.local.revision.get()),
             )
             .and_then(|()| store.compare_and_save(&record, &updated))
             .map_err(|source| {
-                let _ = self.retain_recovery(
-                    store,
-                    Some(receipt.revision.clone()),
-                    RecoveryReason::BasePersist,
-                );
+                let _ = self.unverified(store, Some(revision.clone()), RecoveryReason::BasePersist);
                 LarkError::from(source)
             })?;
-        Ok(updated)
+        let follow_up = DocxPull::to_rendering(&updated, &self.source, &self.local, media);
+        Ok(WriteOutcome {
+            record: updated,
+            follow_up,
+        })
     }
 
-    fn retain_recovery(
+    /// The latest revision must be `expected` and belong to the document.
+    fn expect_revision(
+        &self,
+        transport: &mut dyn DocxTransport,
+        expected: &RemoteVersion,
+        cancel: &CancelToken,
+    ) -> Result<super::transport::RawDoc, LarkError> {
+        let raw = transport.fetch_doc(&self.source, None, cancel)?;
+        if raw.document_id == self.document && raw.revision == *expected {
+            Ok(raw)
+        } else {
+            Err(LarkError::RemoteChanged)
+        }
+    }
+
+    /// A failed write: if the document still sits at Base nothing was
+    /// written and the error stands; otherwise the outcome is unknown and the
+    /// note's text is retained.
+    fn write_failed(
+        &self,
+        transport: &mut dyn DocxTransport,
+        store: &SyncStore,
+        error: LarkError,
+        cancel: &CancelToken,
+    ) -> LarkError {
+        match self.expect_revision(transport, &self.base_revision, cancel) {
+            Ok(_) => error,
+            Err(_) => self.unverified(store, None, RecoveryReason::Transport),
+        }
+    }
+
+    fn unverified(
         &self,
         store: &SyncStore,
         receipt_version: Option<RemoteVersion>,
         reason: RecoveryReason,
-    ) -> Result<(), LarkError> {
-        let attempted_content = self.local.rope.to_string();
-        store.save_recovery(RecoveryRecord {
-            link_id: self.link_id.clone(),
-            account: self.account.clone(),
-            file_token: self.document.clone(),
-            base_version: Some(self.base_revision.clone()),
-            attempted_hash: ContentHash::from_bytes(attempted_content.as_bytes()),
-            attempted_content,
+    ) -> LarkError {
+        let target = RecoveryTarget {
+            link_id: &self.link_id,
+            account: &self.account,
+            file_token: &self.document,
+            base_version: Some(&self.base_revision),
+        };
+        let outcome = Outcome {
             receipt_version,
             observed: None,
             reason,
-        })?;
-        Ok(())
+        };
+        match target.retain(store, self.local.rope.to_string(), outcome) {
+            Ok(()) => LarkError::VerificationFailed,
+            Err(error) => error,
+        }
     }
 }
 
-pub(super) fn revision_number(revision: &RemoteVersion) -> Result<u64, LarkError> {
+fn revision_number(revision: &RemoteVersion) -> Result<u64, LarkError> {
     revision
         .as_str()
         .parse()
@@ -185,22 +246,24 @@ pub fn prepare_push(
     if raw.revision != record.base.remote_version {
         return Err(LarkError::RemoteChanged);
     }
-    let fallback = record.file_name.clone();
     let upload = compose_upload(
         &local.rope.to_string(),
-        &fallback,
+        &record.file_name,
         Some(&record.file_token),
         resolver,
     )?;
+    let mut losses = Losses::from(detect_losses(&raw));
+    losses.add(RichKind::RemoteReference, upload.remote_references);
     let plan_hash = push_hash(record, &local, &upload.staged, &upload.with_title());
     Ok(DocxPush {
         link_id: record.id.clone(),
         account: record.account.clone(),
         document: record.file_token.clone(),
         base_revision: raw.revision.clone(),
-        losses: detect_losses(&raw),
+        losses: losses.into_vec(),
         local,
         upload,
+        record: record.clone(),
         source,
         plan_hash,
     })
@@ -225,6 +288,7 @@ fn push_hash(
     }
     for media in staged {
         hasher.update(media.stage_path.as_bytes());
+        hasher.update(media.source.as_os_str().as_encoded_bytes());
     }
     ContentHash::from_bytes(&hasher.finalize())
 }

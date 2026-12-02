@@ -5,7 +5,10 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::feishu::{ImportFromFeishu, SyncWithFeishu, UnlinkFromFeishu};
+use super::feishu::{
+    CreateFeishuDocument, ImportFromFeishu, LinkToFeishu, ShowFeishuDiff, SyncWithFeishu,
+    UnlinkFromFeishu,
+};
 use super::site_publish::PublishSite;
 use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
@@ -72,6 +75,15 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &UnlinkFromFeishu, window, cx| {
             this.unlink_from_feishu(None, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &LinkToFeishu, window, cx| {
+            this.link_to_feishu(None, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowFeishuDiff, window, cx| {
+            this.show_feishu_diff(None, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CreateFeishuDocument, window, cx| {
+            this.create_feishu_document(None, window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
             this.toggle_active_site_visibility(window, cx);

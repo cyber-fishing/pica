@@ -10,10 +10,11 @@ use sha2::{Digest, Sha256};
 use crate::error::{LarkError, StoreError};
 use crate::merge::{MergeConflict, SyncDecision, decide};
 use crate::process::CancelToken;
+use crate::recovery::{Outcome, RecoveryTarget};
 use crate::remote::{
     CreateReceipt, LarkTransport, RemoteSnapshot, snapshot_with_retries, version_history,
 };
-use crate::store::{RecoveryReason, RecoveryRecord, SyncRecord, SyncStore};
+use crate::store::{RecoveryReason, SyncRecord, SyncStore};
 use crate::types::{
     AccountId, BaseSnapshot, ContentHash, FileToken, LinkId, MAX_CONTENT_BYTES, RemoteVersion,
 };
@@ -241,20 +242,18 @@ impl PushPlan {
         observed: Option<RemoteSnapshot>,
         reason: RecoveryReason,
     ) -> Result<(), LarkError> {
-        let attempted_content = self.local.rope.to_string();
-        let recovery = RecoveryRecord {
-            link_id: self.link_id.clone(),
-            account: self.account.clone(),
-            file_token: self.file_token.clone(),
-            base_version: Some(self.base.remote_version.clone()),
-            attempted_hash: ContentHash::from_bytes(attempted_content.as_bytes()),
-            attempted_content,
+        let target = RecoveryTarget {
+            link_id: &self.link_id,
+            account: &self.account,
+            file_token: &self.file_token,
+            base_version: Some(&self.base.remote_version),
+        };
+        let outcome = Outcome {
             receipt_version,
             observed,
             reason,
         };
-        store.save_recovery(recovery)?;
-        Ok(())
+        target.retain(store, self.local.rope.to_string(), outcome)
     }
 }
 
@@ -567,19 +566,19 @@ fn retain_create_recovery(
     observed: Option<RemoteSnapshot>,
     reason: RecoveryReason,
 ) -> Result<(), LarkError> {
-    let attempted_content = plan.local.rope.to_string();
-    store.save_recovery(RecoveryRecord {
-        link_id: link_id.clone(),
-        account: plan.account.clone(),
-        file_token: receipt.file_token.clone(),
-        base_version: observed.as_ref().map(|snapshot| snapshot.version.clone()),
-        attempted_hash: ContentHash::from_bytes(attempted_content.as_bytes()),
-        attempted_content,
+    let base_version = observed.as_ref().map(|snapshot| snapshot.version.clone());
+    let target = RecoveryTarget {
+        link_id,
+        account: &plan.account,
+        file_token: &receipt.file_token,
+        base_version: base_version.as_ref(),
+    };
+    let outcome = Outcome {
         receipt_version: None,
         observed,
         reason,
-    })?;
-    Ok(())
+    };
+    target.retain(store, plan.local.rope.to_string(), outcome)
 }
 
 fn direct_descendant(

@@ -73,7 +73,7 @@ pub(super) fn render(
     };
     let (body, report) = localizer.run(&normalized.body, &normalized.media, progress)?;
     Ok(Rendered {
-        text: front::compose(normalized.title.as_deref(), &body),
+        text: front::compose(normalized.title.as_deref(), &body)?,
         title: normalized.title,
         report,
     })

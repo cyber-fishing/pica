@@ -3,25 +3,8 @@
 
 use std::ops::Range;
 
+use super::html::escape_xml;
 use crate::types::FileToken;
-
-/// MIME type announced for a media attachment of the given extension.
-pub(super) fn mime_for_extension(extension: &str) -> &'static str {
-    match extension.to_ascii_lowercase().as_str() {
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "flac" => "audio/flac",
-        "aac" => "audio/aac",
-        _ => "application/octet-stream",
-    }
-}
 
 /// Alt texts longer than this many characters are shortened on import.
 pub const MAX_ALT_CHARS: usize = 80;
@@ -71,6 +54,16 @@ impl MediaKind {
     }
 }
 
+/// Where a reference sits, which decides the markup that replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Embedding {
+    /// In Markdown prose (or a figure that is a whole HTML block).
+    Markdown,
+    /// Inside a larger HTML block such as a table cell, where Markdown is not
+    /// parsed; the local reference is an HTML link.
+    Html,
+}
+
 /// One remote media reference found in fetched Markdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaRef {
@@ -86,6 +79,8 @@ pub struct MediaRef {
     pub declared_size: Option<u64>,
     /// Raw alt text of an image, escapes preserved.
     pub alt: String,
+    /// Markdown or HTML context.
+    pub embedding: Embedding,
 }
 
 pub(super) fn extension_of(name: &str) -> Option<&str> {
@@ -177,6 +172,10 @@ pub(super) fn link_destination(path: &str) -> String {
 pub(super) fn local_markup(media: &MediaRef, link: &str) -> String {
     let dest = link_destination(link);
     let name = media.name.as_deref().unwrap_or("");
+    if media.embedding == Embedding::Html {
+        let label = if name.is_empty() { link } else { name };
+        return format!("<a href=\"{}\">{}</a>", escape_xml(link), escape_xml(label));
+    }
     match media.kind {
         MediaKind::Image => {
             let (alt, original) = shorten_alt(&media.alt);
@@ -240,6 +239,7 @@ mod tests {
             name: name.map(str::to_owned),
             declared_size: None,
             alt: alt.to_owned(),
+            embedding: Embedding::Markdown,
         }
     }
 
@@ -291,6 +291,14 @@ mod tests {
             MediaKind::Audio
         );
         assert_eq!(MediaKind::from_extension("zip"), MediaKind::File);
+        let cell = MediaRef {
+            embedding: Embedding::Html,
+            ..media(MediaKind::Video, Some("录 \"屏\".mp4"), "")
+        };
+        assert_eq!(
+            local_markup(&cell, "../a b/x&y.mp4"),
+            "<a href=\"../a b/x&amp;y.mp4\">录 &quot;屏&quot;.mp4</a>"
+        );
     }
 
     #[test]
