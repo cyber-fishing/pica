@@ -154,6 +154,12 @@ impl SiteBuilder for FakeBuilder {
                 source: std::io::Error::other("no disk"),
             });
         }
+        std::fs::create_dir(output)
+            .and_then(|()| std::fs::write(output.join("index.html"), "<main>Docs fixture</main>"))
+            .map_err(|source| ExportError::Io {
+                context: "writing the site fixture".to_owned(),
+                source,
+            })?;
         Ok(BuiltSite {
             pages: 2,
             hidden: 1,

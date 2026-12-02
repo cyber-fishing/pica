@@ -269,6 +269,24 @@ fn the_extra_action_closes_the_dialog_and_runs_without_confirming(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_review_dialog_can_be_confirmed_from_its_button(cx: &mut TestAppContext) {
+    let (_, _, cx) = host(cx);
+    let confirmed = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&confirmed);
+    cx.update(|window, cx| {
+        ConfirmDialog::new("Review", "Generated site")
+            .review_action("Preview in browser", |_, _| {})
+            .danger()
+            .open(window, cx, move |_, _| counter.set(counter.get() + 1));
+    });
+    frame(cx);
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    frame(cx);
+    assert_eq!(confirmed.get(), 1);
+    assert!(!has_dialog(cx));
+}
+
+#[gpui::test]
 fn danger_confirmation_focuses_cancel_and_enter_cancels(cx: &mut TestAppContext) {
     let (view, _, cx) = host(cx);
     let confirmed = Rc::new(Cell::new(0));

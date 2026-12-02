@@ -2893,12 +2893,21 @@ github:
   docs_planning:
     en: "Preparing the publish…"
     zh-CN: "正在准备发布…"
-  docs_confirm_title:
-    en: "Publish the docs site?"
-    zh-CN: "发布文档站？"
+  docs_reviewing:
+    en: "Review the docs site"
+    zh-CN: "审阅文档站"
+  docs_preview_local:
+    en: "Preview in browser"
+    zh-CN: "在浏览器中预览"
+  docs_preview_unavailable:
+    en: "The local preview is unavailable. Return to the editor and build the site again."
+    zh-CN: "无法打开本地预览。请返回编辑，再次生成文档站。"
+  docs_back_to_editor:
+    en: "Back to editing"
+    zh-CN: "返回编辑"
   docs_confirm:
-    en: "Publish"
-    zh-CN: "发布"
+    en: "Publish to GitHub"
+    zh-CN: "发布到 GitHub"
   docs_preview:
     en: "Publish %{pages} pages and %{assets} assets to %{address}. In the %{repository} repository, %{added} files are added, %{modified} changed and %{removed} removed."
     zh-CN: "将发布 %{pages} 个页面和 %{assets} 个资源到 %{address}。在 %{repository} 仓库中，新增 %{added} 个文件、修改 %{modified} 个、删除 %{removed} 个。"
