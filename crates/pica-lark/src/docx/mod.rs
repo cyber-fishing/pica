@@ -22,6 +22,7 @@ mod loss;
 mod markup;
 mod media;
 mod normalize;
+mod preview;
 mod push;
 mod rendering;
 mod sync;

@@ -7,6 +7,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use common::{DirSink, NOTE_DIR, canonical, fake_with_document, session};
 use pica_buffer::Timestamp;
@@ -95,7 +96,15 @@ fn keeping_the_note_links_without_touching_it_and_offers_a_push_next() {
         "",
         "nothing is written to Feishu"
     );
+    assert!(
+        !space.root.join("assets").exists(),
+        "showing the document writes no media"
+    );
     let record = link.keep_local(&space.store).unwrap();
+    assert!(
+        !space.root.join("assets").exists(),
+        "keeping the note neither"
+    );
     assert_eq!(
         record.base.content, link.remote_text,
         "Base is the document"
@@ -119,14 +128,19 @@ fn keeping_feishu_replaces_the_note_undoably_with_a_recovery_copy() {
     let text = "本地内容\r\n";
     let space = space(text);
     let link = first_link(&fake, &space, text);
-    let pull = link
-        .keep_remote(&space.store)
-        .unwrap()
-        .expect("the texts differ");
+    assert!(space.store.list().unwrap().is_empty());
+    with_context(&fake, &space, |context| link.fetch_media(context)).unwrap();
+    let assets = space.root.join("assets/feishu/doc1");
+    assert_eq!(
+        fs::read_dir(&assets).unwrap().count(),
+        2,
+        "media of the choice"
+    );
     let mut note = session(text);
-    let record = pull
-        .apply(&mut note, &space.store, Timestamp::from_millis(1))
+    let record = link
+        .keep_remote(&mut note, &space.store, Timestamp::from_millis(1))
         .unwrap();
+    assert_eq!(space.store.list().unwrap(), std::slice::from_ref(&record));
     assert_eq!(note.text(), link.remote_text.as_str());
     let kept = space.store.recoveries(&record.id).unwrap();
     assert_eq!(kept[0].reason, RecoveryReason::BeforePull);
@@ -149,7 +163,10 @@ fn an_identical_note_links_as_synced() {
     let space = space(text);
     let link = first_link(&fake, &space, text);
     assert!(link.is_identical(), "{}", link.remote_text);
-    assert!(link.keep_remote(&space.store).unwrap().is_none());
+    let mut note = session(text);
+    link.keep_remote(&mut note, &space.store, Timestamp::from_millis(1))
+        .unwrap();
+    assert_eq!(note.text(), text);
     let record = &space.store.list().unwrap()[0];
     assert!(matches!(
         plan(&fake, &space, record, text),
@@ -166,14 +183,14 @@ fn the_rendering_for_a_diff_is_the_base_until_the_document_moves() {
         .keep_local(&space.store)
         .unwrap();
     let unchanged = with_context(&fake, &space, |context| {
-        fetch_rendering(&record, context, &mut |_| {})
+        fetch_rendering(&record, text, context, &mut |_| {})
     })
     .unwrap();
     assert_eq!(unchanged.text, record.base.content);
     fake.set_doc("doc1", 2, "<title>新</title>\n\n远端 🙂\n", 0)
         .unwrap();
     let moved = with_context(&fake, &space, |context| {
-        fetch_rendering(&record, context, &mut |_| {})
+        fetch_rendering(&record, text, context, &mut |_| {})
     })
     .unwrap();
     assert_eq!(moved.revision.as_str(), "2");
@@ -183,4 +200,91 @@ fn the_rendering_for_a_diff_is_the_base_until_the_document_moves() {
         record,
         "nothing stored"
     );
+}
+
+#[test]
+fn a_failing_apply_leaves_no_link_behind() {
+    let fake = fake_with_document();
+    let text = "本地 🙂\n";
+    let space = space(text);
+    let link = first_link(&fake, &space, text);
+    let mut edited = session("本地 🙂 改了\n");
+    let stale = link.keep_remote(&mut edited, &space.store, Timestamp::from_millis(1));
+    assert!(matches!(stale, Err(LarkError::StalePlan)), "{stale:?}");
+    assert!(space.store.list().unwrap().is_empty(), "the note changed");
+
+    let recovery = space.store.root().join("recovery");
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut note = session(text);
+    let failed = link.keep_remote(&mut note, &space.store, Timestamp::from_millis(1));
+    fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_err(), "the recovery copy cannot be written");
+    assert_eq!(note.text(), text, "the note is untouched");
+    assert!(
+        space.store.list().unwrap().is_empty(),
+        "no link proposes overwriting Feishu with the note"
+    );
+}
+
+#[test]
+fn feishu_moving_before_the_choice_stores_no_media() {
+    let fake = fake_with_document();
+    let space = space("x\n");
+    let link = first_link(&fake, &space, "x\n");
+    fake.set_doc("doc1", 2, "<title>新</title>\n\n远端\n", 0)
+        .unwrap();
+    let moved = with_context(&fake, &space, |context| link.fetch_media(context));
+    assert!(matches!(moved, Err(LarkError::RemoteChanged)), "{moved:?}");
+    assert!(!space.root.join("assets").exists());
+}
+
+#[test]
+fn viewing_a_moved_document_writes_nothing_and_keeps_local_keys() {
+    let fake = FakeLark::new().unwrap();
+    fake.set_doc("doc1", 1, "<title>T</title>\n\n正文\n", 0)
+        .unwrap();
+    let text = "---\ntitle: T\ntags: [周报, \"a b\"]\n---\n\n正文\n";
+    let space = space(text);
+    let record = first_link(&fake, &space, text)
+        .keep_local(&space.store)
+        .unwrap();
+    fake.set_media("img_new", "png", b"PNG..").unwrap();
+    let moved = "<title>T</title>\n\n正文 🙂\n\n![图](https://feishu.cn/file/img_new)\n";
+    fake.set_doc("doc1", 2, moved, 0).unwrap();
+    let rendering = with_context(&fake, &space, |context| {
+        fetch_rendering(&record, text, context, &mut |_| {})
+    })
+    .unwrap();
+    assert!(
+        rendering
+            .text
+            .starts_with("---\ntitle: T\ntags: [周报, \"a b\"]\n---\n\n正文 🙂\n"),
+        "{}",
+        rendering.text
+    );
+    assert!(
+        rendering.text.contains("assets/feishu/doc1/"),
+        "{}",
+        rendering.text
+    );
+    assert!(
+        !space.root.join("assets").exists(),
+        "the workspace is unchanged"
+    );
+}
+
+#[test]
+fn a_tagged_note_with_feishus_text_links_as_synced() {
+    let fake = FakeLark::new().unwrap();
+    fake.set_doc("doc1", 3, "<title>T</title>\n\n正文\n", 0)
+        .unwrap();
+    let text = "---\r\ntitle: T\r\ntags: [周报]\r\n---\r\n\r\n正文\n";
+    let space = space(text);
+    let link = first_link(&fake, &space, text);
+    assert!(link.is_identical(), "{:?}", link.remote_text);
+    let record = link.keep_local(&space.store).unwrap();
+    assert!(matches!(
+        plan(&fake, &space, &record, text),
+        DocxPlan::UpToDate
+    ));
 }

@@ -218,6 +218,11 @@ fn root_has(fx: &Fixture, name: &str) -> bool {
     fx.root.join(name).is_file()
 }
 
+/// Media files stored for the document `doc1`.
+fn stored_media(fx: &Fixture) -> usize {
+    std::fs::read_dir(fx.root.join("assets/feishu/doc1")).map_or(0, Iterator::count)
+}
+
 #[gpui::test]
 fn importing_a_wiki_link_writes_a_linked_note_and_its_media(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
@@ -299,6 +304,10 @@ fn a_remote_edit_is_pulled_after_confirmation_as_one_undoable_change(cx: &mut Te
     cx.update(|window, cx| window.dispatch_action(Box::new(SyncWithFeishu), cx));
     settle(cx);
     assert!(has_dialog(cx), "the review dialog asks first");
+    assert!(
+        cx.debug_bounds("feishu-diff-change").is_some(),
+        "the review shows how the note changes"
+    );
     assert!(
         !active_text(&fx, cx).contains("并同步"),
         "nothing changed yet"
@@ -554,8 +563,11 @@ fn a_conflict_is_decided_per_region_and_keeps_edits_only_the_note_made(cx: &mut 
 #[gpui::test]
 fn viewing_the_difference_changes_nothing(cx: &mut TestAppContext) {
     let (fx, cx) = imported(cx);
-    fx.fake.set_doc("doc1", 2, &remote(" 并同步"), 0).unwrap();
-    let before = active_text(&fx, cx);
+    let extra = " 并同步\n\n![新 图 🙂](https://feishu.cn/file/img_new)\n";
+    fx.fake.set_doc("doc1", 2, &remote(extra), 0).unwrap();
+    fx.fake.set_media("img_new", "png", b"PNG..").unwrap();
+    let (before, media) = (active_text(&fx, cx), stored_media(&fx));
+    assert_eq!(media, 2, "the import stored its media");
     cx.update(|window, cx| window.dispatch_action(Box::new(pica_ui::ShowFeishuDiff), cx));
     settle(cx);
     assert!(has_dialog(cx));
@@ -565,6 +577,11 @@ fn viewing_the_difference_changes_nothing(cx: &mut TestAppContext) {
     );
     click(cx, "feishu-diff-close");
     assert_eq!(active_text(&fx, cx), before);
+    assert_eq!(
+        stored_media(&fx),
+        media,
+        "viewing downloads nothing into the workspace"
+    );
     assert_eq!(records(&fx)[0].base.remote_version.as_str(), "1");
     assert_eq!(fx.fake.recorded("update.args"), "");
 }
@@ -583,7 +600,13 @@ fn link_alpha(fx: &Fixture, cx: &mut VisualTestContext) {
 fn linking_an_existing_note_and_keeping_it_writes_nothing(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     link_alpha(&fx, cx);
+    assert_eq!(
+        stored_media(&fx),
+        0,
+        "showing Feishu's version stores nothing"
+    );
     click(cx, "feishu-link-local");
+    assert_eq!(stored_media(&fx), 0);
     assert_eq!(active_text(&fx, cx), "# Alpha\n");
     let records = records(&fx);
     assert_eq!(records.len(), 1);
@@ -601,6 +624,7 @@ fn linking_and_keeping_feishu_replaces_the_note_undoably(cx: &mut TestAppContext
     let (fx, cx) = fixture(cx);
     link_alpha(&fx, cx);
     click(cx, "feishu-link-remote");
+    assert_eq!(stored_media(&fx), 2, "choosing Feishu stores its media");
     let text = active_text(&fx, cx);
     assert!(text.starts_with("---\ntitle: 项目 进度 🙂\n"), "{text}");
     assert!(has_label(cx, "Feishu: Synced"));
@@ -646,4 +670,72 @@ fn creating_a_document_from_a_note_asks_where_and_lists_uploads(cx: &mut TestApp
     let records = records(&fx);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].file_token.as_str(), "newdoc");
+}
+
+#[gpui::test]
+fn a_first_link_whose_apply_fails_keeps_no_link(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    link_alpha(&fx, cx);
+    edit_active(&fx, cx, "Alpha", "Alpha 改 🙂");
+    click(cx, "feishu-link-remote");
+    assert_eq!(active_text(&fx, cx), "# Alpha 改 🙂\n", "the note is kept");
+    assert!(
+        records(&fx).is_empty(),
+        "no link is left to overwrite Feishu with the note"
+    );
+}
+
+#[gpui::test]
+fn local_tags_survive_a_push_and_adopting_feishus_rendering(cx: &mut TestAppContext) {
+    let (fx, cx) = imported(cx);
+    edit_active(
+        &fx,
+        cx,
+        "title: 项目 进度 🙂\n",
+        "title: 项目 进度 🙂\ntags: [周报, 进度]\n",
+    );
+    edit_active(&fx, cx, "完成推送", "完成推送 ✅");
+    fx.fake.set_update_reply(2).unwrap();
+    fx.fake
+        .set_doc_after_update("doc1", 2, "<title>项目 进度 🙂</title>\n\n飞书 正文\n")
+        .unwrap();
+    dispatch(cx, SyncWithFeishu);
+    click(cx, "feishu-acknowledge");
+    click(cx, "feishu-push-confirm");
+    assert!(has_dialog(cx), "adopting Feishu's rendering is offered");
+    assert!(
+        cx.debug_bounds("feishu-diff-change").is_some(),
+        "the offer shows what changes"
+    );
+    click(cx, "feishu-apply");
+    let text = active_text(&fx, cx);
+    assert!(text.contains("tags: [周报, 进度]\n"), "{text}");
+    assert!(text.ends_with("飞书 正文\n"), "{text}");
+    assert!(has_label(cx, "Feishu: Synced"));
+}
+
+#[gpui::test]
+fn a_note_edited_while_creating_is_not_sent_as_it_was(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    fx.fake.set_create_reply("newdoc", 1).unwrap();
+    fx.fake
+        .set_doc("newdoc", 1, "<title>a</title>\n\n# Alpha 改\n", 0)
+        .unwrap();
+    open_alpha(&fx, cx);
+    dispatch(cx, pica_ui::CreateFeishuDocument);
+    click(cx, "feishu-create-next");
+    assert!(
+        cx.debug_bounds("feishu-create-target").is_some(),
+        "the confirmation names the destination"
+    );
+    edit_active(&fx, cx, "Alpha", "Alpha 改");
+    click(cx, "feishu-create-confirm");
+    assert!(has_dialog(cx));
+    assert!(cx.debug_bounds("feishu-create-error").is_some());
+    assert_eq!(fx.fake.recorded("create.args"), "", "nothing was sent");
+    assert!(records(&fx).is_empty());
+    click(cx, "feishu-create-next");
+    click(cx, "feishu-create-confirm");
+    assert!(fx.fake.recorded("create.stdin").contains("# Alpha 改"));
+    assert_eq!(records(&fx).len(), 1);
 }

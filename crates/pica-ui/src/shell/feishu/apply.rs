@@ -176,7 +176,7 @@ impl WorkbenchView {
         }
     }
 
-    fn feishu_done(
+    pub(super) fn feishu_done(
         &mut self,
         task: TaskHandle,
         key: &str,

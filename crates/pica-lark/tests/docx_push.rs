@@ -285,3 +285,79 @@ fn comments_references_and_remote_links_are_listed() {
         ]
     );
 }
+
+#[test]
+fn a_receipt_at_the_base_revision_is_not_a_verified_write() {
+    let fake = FakeLark::new().unwrap();
+    fake.set_doc("doc1", 1, "<title>纯文本</title>\n\n正文\n", 0)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let link = linked(&fake, dir.path());
+    let local = link.record.base.content.replace("正文", "正文 ✅");
+    let plan = plan(&fake, &link, LocalSnapshot::capture(&session(&local))).unwrap();
+    fake.set_update_reply(1).unwrap();
+    let result = execute(
+        &plan,
+        &plan.approve(&[]).unwrap(),
+        &fake,
+        &link,
+        &CancelToken::new(),
+    );
+    assert!(
+        matches!(result, Err(LarkError::VerificationFailed)),
+        "{result:?}"
+    );
+    assert_eq!(link.store.load(&link.record.id).unwrap(), link.record);
+    let kept = link.store.recoveries(&link.record.id).unwrap();
+    assert_eq!(kept[0].attempted_content, local);
+}
+
+#[test]
+fn local_front_matter_keys_survive_a_push_and_feishus_rendering() {
+    let fake = FakeLark::new().unwrap();
+    fake.set_doc("doc1", 1, "<title>周报 🙂</title>\n\n正文\n", 0)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let link = linked(&fake, dir.path());
+    let local = link
+        .record
+        .base
+        .content
+        .replace(
+            "title: 周报 🙂\n",
+            "title: 周报 🙂\ntags: [工作, \"a b\"]\n",
+        )
+        .replace("正文", "正文 ✅");
+    assert!(local.contains("tags:"), "{local}");
+    let plan = plan(&fake, &link, LocalSnapshot::capture(&session(&local))).unwrap();
+    assert!(
+        !plan.upload.with_title().contains("tags"),
+        "Feishu keeps only the title"
+    );
+    fake.set_update_reply(2).unwrap();
+    fake.set_doc_after_update("doc1", 2, "<title>周报 🙂</title>\n\n正文 ✅ 飞书\n")
+        .unwrap();
+    let outcome = execute(
+        &plan,
+        &plan.approve(&[]).unwrap(),
+        &fake,
+        &link,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let expected = "---\ntitle: 周报 🙂\ntags: [工作, \"a b\"]\n---\n\n正文 ✅ 飞书\n";
+    assert_eq!(outcome.record.base.content, expected);
+    let follow_up = outcome
+        .follow_up
+        .expect("Feishu rendered the body differently");
+    assert_eq!(follow_up.result, expected, "adopting it keeps the tags");
+    let mut note = session(&local);
+    follow_up
+        .apply(
+            &mut note,
+            &link.store,
+            pica_buffer::Timestamp::from_millis(1),
+        )
+        .unwrap();
+    assert_eq!(note.text(), expected);
+}

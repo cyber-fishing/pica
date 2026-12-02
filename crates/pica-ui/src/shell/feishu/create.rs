@@ -1,6 +1,7 @@
 //! "Create Feishu document from note…": choose where the document goes, see
-//! the title and every file that will be uploaded (or not), then create and
-//! link it through `pica-lark`'s create path.
+//! the title, the destination and every file that will be uploaded (or not),
+//! then create and link it through `pica-lark`'s create path. A note edited
+//! while the dialog was open is never sent as it was.
 
 use std::sync::Arc;
 
@@ -105,6 +106,22 @@ impl WorkbenchView {
         })
     }
 
+    /// `Ok` when the note still reads as `local`; otherwise its current text
+    /// (`None` when it is no longer open).
+    fn recheck_note(
+        &self,
+        document: DocumentId,
+        local: &LocalSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Option<LocalSnapshot>> {
+        let env = self.feishu_env(cx).ok_or(None)?;
+        let model = env.model.read(cx);
+        let note = model.document(document).ok_or(None)?;
+        local
+            .verify_current(note)
+            .map_err(|_| Some(LocalSnapshot::capture(note)))
+    }
+
     fn start_feishu_create(
         &mut self,
         draft: Draft,
@@ -167,6 +184,23 @@ impl CreateDialog {
         let Some(upload) = self.upload.clone() else {
             return;
         };
+        let (document, local) = (self.draft.document, &self.draft.local);
+        let checked = self
+            .host
+            .update(cx, |view, cx| view.recheck_note(document, local, cx));
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(current)) => {
+                if let Some(current) = current {
+                    self.draft.local = current;
+                }
+                self.upload = None;
+                self.error = Some(i18n::tr("feishu_sync.note_changed"));
+                cx.notify();
+                return;
+            }
+            Err(_) => return,
+        }
         components::close_dialog(window, cx);
         let draft = self.draft.clone();
         let _ = self.host.update(cx, |view, cx| {
@@ -212,8 +246,14 @@ impl Render for CreateDialog {
                     &[("title".to_owned(), upload.title.clone())],
                     "Create",
                 );
+                let target = i18n::text(
+                    "feishu_sync.create_target",
+                    &[("target".to_owned(), target_name(&self.draft.request.parent))],
+                    "Location",
+                );
                 body = body
                     .child(line(shell, title))
+                    .child(line(shell, target).debug_selector(|| "feishu-create-target".to_owned()))
                     .children(upload_lines(shell, upload));
                 ("feishu-create-confirm", "feishu_sync.create_confirm")
             }
@@ -249,5 +289,44 @@ impl Render for CreateDialog {
                         })),
                 ),
         )
+    }
+}
+
+/// Where the document goes, in the words of the location choice.
+fn target_name(parent: &CreateParent) -> String {
+    match parent {
+        CreateParent::Root => i18n::tr("feishu_sync.parent_root").to_string(),
+        CreateParent::Position(_) => i18n::tr("feishu_sync.parent_library").to_string(),
+        CreateParent::Token(token) => format!(
+            "{} {}",
+            i18n::tr("feishu_sync.parent_token"),
+            token.as_str()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_confirmation_names_every_kind_of_destination() {
+        assert_eq!(
+            target_name(&CreateParent::Root),
+            i18n::tr("feishu_sync.parent_root").to_string()
+        );
+        let library = CreateParent::Position("my_library".to_owned());
+        assert_eq!(
+            target_name(&library),
+            i18n::tr("feishu_sync.parent_library").to_string()
+        );
+        let folder = CreateParent::from_link("https://t.feishu.cn/drive/folder/fldFolder_1")
+            .map(|parent| target_name(&parent));
+        assert!(
+            folder
+                .as_deref()
+                .is_ok_and(|text| text.ends_with(" fldFolder_1")),
+            "{folder:?}"
+        );
     }
 }

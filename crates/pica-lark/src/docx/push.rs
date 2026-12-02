@@ -123,13 +123,15 @@ impl DocxPush {
                 ));
             }
         };
-        let (rendered, media) = render_for(&record, &raw, context, &mut |_| {}).map_err(|_| {
-            self.unverified(
-                store,
-                Some(raw.revision.clone()),
-                RecoveryReason::SnapshotUnavailable,
-            )
-        })?;
+        let local = self.local.rope.to_string();
+        let (rendered, media) =
+            render_for(&record, &raw, &local, context, &mut |_| {}).map_err(|_| {
+                self.unverified(
+                    store,
+                    Some(raw.revision.clone()),
+                    RecoveryReason::SnapshotUnavailable,
+                )
+            })?;
         self.advance(record, store, rendered, raw.revision, media)
     }
 

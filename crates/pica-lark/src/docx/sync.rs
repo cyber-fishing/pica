@@ -99,12 +99,12 @@ pub fn plan_docx_sync(
         return Ok(DocxPlan::RelinkRequired("the document identity changed"));
     }
     let moved = raw.revision != record.base.remote_version;
+    let local_text = local.rope.to_string();
     let (remote_text, media) = if moved {
-        render_for(record, &raw, context, progress)?
+        render_for(record, &raw, &local_text, context, progress)?
     } else {
         (record.base.content.clone(), MediaReport::default())
     };
-    let local_text = local.rope.to_string();
     let candidate = DocxPull {
         link_id: record.id.clone(),
         source,

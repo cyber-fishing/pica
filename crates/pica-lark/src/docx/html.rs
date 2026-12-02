@@ -1,7 +1,8 @@
-//! Tags inside the raw HTML nodes of the CST. Feishu writes the content
-//! Markdown cannot express as XML-like tags; this reads their names and
-//! attributes. It never looks at Markdown text: callers pass only the HTML
-//! spans `pica-markdown` found.
+//! The XML-like tags Feishu writes for content Markdown cannot express: their
+//! names and attributes. [`tags`] scans the text for `<`, skipping the
+//! literal spans `pica-markdown`'s CST marks opaque (code, math, autolinks,
+//! link destinations and titles, front matter), backslash-escaped `<` and
+//! HTML comments; Markdown structure itself always comes from the CST.
 
 use std::ops::Range;
 

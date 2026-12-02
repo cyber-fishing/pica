@@ -1,5 +1,6 @@
 //! "View difference": the note beside its Feishu document as a bounded,
-//! read-only line diff. Fetching changes nothing on either side.
+//! read-only line diff. Fetching changes nothing on either side and writes no
+//! media into the workspace.
 
 use gpui::{
     AppContext as _, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -19,8 +20,8 @@ use crate::task_center::Completion;
 use crate::theme::{ShellTheme, Theme};
 use pica_workspace::WorkspacePath;
 
-const CONTEXT_LINES: usize = 2;
-const MAX_LINES: usize = 400;
+pub(super) const CONTEXT_LINES: usize = 2;
+pub(super) const MAX_LINES: usize = 400;
 
 impl WorkbenchView {
     /// Shows how `path` (the active note when `None`) differs from Feishu.
@@ -53,15 +54,11 @@ impl WorkbenchView {
             let worker_latest = latest.clone();
             let executor = cx.background_executor().clone();
             let work = executor.spawn(async move {
+                let local = local.rope.to_string();
                 let remote = with_context(&cli_path, files, &cancel, |context| {
-                    fetch_rendering(&record, context, &mut |p| worker_latest.publish(p))
+                    fetch_rendering(&record, &local, context, &mut |p| worker_latest.publish(p))
                 })?;
-                let lines = line_diff(
-                    &local.rope.to_string(),
-                    &remote.text,
-                    CONTEXT_LINES,
-                    MAX_LINES,
-                );
+                let lines = line_diff(&local, &remote.text, CONTEXT_LINES, MAX_LINES);
                 Ok::<_, pica_lark::LarkError>(lines)
             });
             let progress = task.clone();

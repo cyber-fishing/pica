@@ -1,19 +1,24 @@
 //! A fetched revision in the note's representation: the text a linked note
-//! would hold, with media downloaded into the workspace.
+//! would hold, with the note's own front matter keys kept and media linked
+//! locally.
 
+use super::front;
 use super::import::render;
 use super::link::note_directory;
 use super::localize::{ImportProgress, MediaReport};
+use super::preview::{HoldingSink, PendingMedia};
 use super::sync::SyncContext;
 use super::transport::RawDoc;
 use crate::error::LarkError;
 use crate::store::SyncRecord;
 use crate::types::RemoteVersion;
 
-/// Renders a fetched revision as note text for the note of `record`.
+/// Renders a fetched revision as note text for the note of `record`, whose
+/// current text is `local`. Media is stored through `context.sink`.
 pub(super) fn render_for(
     record: &SyncRecord,
     raw: &RawDoc,
+    local: &str,
     context: &mut SyncContext<'_>,
     progress: &mut dyn FnMut(ImportProgress),
 ) -> Result<(String, MediaReport), LarkError> {
@@ -28,7 +33,29 @@ pub(super) fn render_for(
         progress,
         context.cancel,
     )?;
-    Ok((rendered.text, rendered.report))
+    Ok((
+        front::keep_local_keys(&rendered.text, local)?,
+        rendered.report,
+    ))
+}
+
+/// [`render_for`] that writes nothing: new media is held for the caller.
+pub(super) fn preview_for(
+    record: &SyncRecord,
+    raw: &RawDoc,
+    local: &str,
+    context: &mut SyncContext<'_>,
+    progress: &mut dyn FnMut(ImportProgress),
+) -> Result<(String, MediaReport, PendingMedia), LarkError> {
+    let mut holding = HoldingSink::new(&*context.sink);
+    let mut held = SyncContext {
+        transport: &mut *context.transport,
+        sink: &mut holding,
+        limits: context.limits,
+        cancel: context.cancel,
+    };
+    let (text, report) = render_for(record, raw, local, &mut held, progress)?;
+    Ok((text, report, holding.into_pending()))
 }
 
 /// The document's latest revision in the note's representation.
@@ -40,10 +67,12 @@ pub struct RemoteRendering {
     pub text: String,
 }
 
-/// Fetches the linked document for display (for example a diff); nothing is
-/// stored. Media is downloaded only when the revision moved past Base.
+/// Fetches the linked document for display (for example a diff against the
+/// note's text `local`). Nothing is stored and nothing is written to the
+/// workspace.
 pub fn fetch_rendering(
     record: &SyncRecord,
+    local: &str,
     context: &mut SyncContext<'_>,
     progress: &mut dyn FnMut(ImportProgress),
 ) -> Result<RemoteRendering, LarkError> {
@@ -59,7 +88,7 @@ pub fn fetch_rendering(
     let text = if raw.revision == record.base.remote_version {
         record.base.content.clone()
     } else {
-        render_for(record, &raw, context, progress)?.0
+        preview_for(record, &raw, local, context, progress)?.0
     };
     Ok(RemoteRendering {
         revision: raw.revision,

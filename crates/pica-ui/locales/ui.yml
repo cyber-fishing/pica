@@ -3727,6 +3727,12 @@ feishu_sync:
   create_summary:
     en: "Create the Feishu document “%{title}” from this note and link them?"
     zh-CN: "要用这篇笔记新建飞书文档“%{title}”并建立链接吗？"
+  create_target:
+    en: "Location: %{target}"
+    zh-CN: "位置：%{target}"
+  note_changed:
+    en: "The note changed while this dialog was open. Review what will be sent again."
+    zh-CN: "此对话框打开期间笔记有改动。请重新查看将要发送的内容。"
   create_confirm:
     en: "Create document"
     zh-CN: "创建文档"

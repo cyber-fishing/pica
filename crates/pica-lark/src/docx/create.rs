@@ -73,12 +73,13 @@ pub fn create_document(
         Some(local.revision.get()),
     )
     .map_err(|_| LarkError::CreatedUnlinked)?;
-    let (rendered, media) =
-        render_for(&record, &raw, context, &mut |_| {}).map_err(|_| LarkError::CreatedUnlinked)?;
+    let local_text = local.rope.to_string();
+    let (rendered, media) = render_for(&record, &raw, &local_text, context, &mut |_| {})
+        .map_err(|_| LarkError::CreatedUnlinked)?;
     record
         .advance_merged_base(
             rendered,
-            &local.rope.to_string(),
+            &local_text,
             raw.revision,
             Some(local.revision.get()),
         )

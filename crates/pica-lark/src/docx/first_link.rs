@@ -1,12 +1,18 @@
 //! Linking an existing note to an existing document. There is no common Base
 //! yet, so nothing is merged: the user keeps one side once, and from then on
-//! Base is Feishu's rendering of the linked revision.
+//! Base is Feishu's rendering of the linked revision. Until the user chooses
+//! Feishu's version nothing is written to the workspace, and the link is kept
+//! only once that version was applied.
 
 use std::path::PathBuf;
 
+use pica_buffer::Timestamp;
+use pica_editor::DocumentSession;
+
 use super::localize::{ImportProgress, MediaReport};
 use super::normalize::split_title;
-use super::rendering::render_for;
+use super::preview::PendingMedia;
+use super::rendering::preview_for;
 use super::sync::{DocxPull, SyncContext};
 use super::transport::DocSource;
 use crate::error::LarkError;
@@ -37,9 +43,11 @@ pub struct FirstLink {
     /// What happened to media while rendering it.
     pub media: MediaReport,
     source: DocSource,
+    pending: PendingMedia,
 }
 
-/// Fetches and renders the document for a first link. Nothing is stored.
+/// Fetches and renders the document for a first link. Nothing is stored and
+/// nothing is written to the workspace.
 pub fn prepare_link(
     request: &LinkRequest,
     local: LocalSnapshot,
@@ -68,7 +76,7 @@ pub fn prepare_link(
         BaseSnapshot::new(local_text.clone(), raw.revision.clone()),
         Some(local.revision.get()),
     )?;
-    let (remote_text, media) = render_for(&record, &raw, context, progress)?;
+    let (remote_text, media, pending) = preview_for(&record, &raw, &local_text, context, progress)?;
     record.advance_merged_base(
         remote_text.clone(),
         &local_text,
@@ -81,6 +89,7 @@ pub fn prepare_link(
         remote_text,
         media,
         source: request.source.clone(),
+        pending,
     })
 }
 
@@ -98,17 +107,40 @@ impl FirstLink {
         Ok(self.record.clone())
     }
 
-    /// Stores the link and returns the pull that replaces the note with the
-    /// document (`None` when they are identical). Applying it retains the
-    /// note's text as a recovery copy and is one undoable change.
-    pub fn keep_remote(&self, store: &SyncStore) -> Result<Option<DocxPull>, LarkError> {
+    /// Run in the background once the user chose Feishu's version: confirms
+    /// the document is still at the shown revision, then stores the media its
+    /// rendering links to.
+    pub fn fetch_media(&self, context: &mut SyncContext<'_>) -> Result<(), LarkError> {
+        let raw = context
+            .transport
+            .fetch_doc(&self.source, None, context.cancel)?;
+        if raw.revision != self.record.base.remote_version {
+            return Err(LarkError::RemoteChanged);
+        }
+        self.pending.store(context.sink)
+    }
+
+    /// Replaces the note with the document as one undoable change (the note's
+    /// text is retained as a recovery copy) and keeps the link. When applying
+    /// fails the link is removed again, so a later sync never offers to
+    /// overwrite the document with the note.
+    pub fn keep_remote(
+        &self,
+        session: &mut DocumentSession,
+        store: &SyncStore,
+        at: Timestamp,
+    ) -> Result<SyncRecord, LarkError> {
+        self.local.verify_current(session)?;
         self.save(store)?;
-        Ok(DocxPull::to_rendering(
-            &self.record,
-            &self.source,
-            &self.local,
-            self.media.clone(),
-        ))
+        let pull =
+            DocxPull::to_rendering(&self.record, &self.source, &self.local, self.media.clone());
+        let Some(pull) = pull else {
+            return Ok(self.record.clone());
+        };
+        pull.apply(session, store, at).or_else(|error| {
+            store.remove(&self.record.id)?;
+            Err(error)
+        })
     }
 
     fn save(&self, store: &SyncStore) -> Result<(), LarkError> {

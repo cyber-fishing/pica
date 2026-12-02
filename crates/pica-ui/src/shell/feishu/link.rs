@@ -1,6 +1,8 @@
 //! "Link to Feishu document…": joins an existing note and an existing
 //! document. With no common Base yet, the user keeps one side once (seeing
 //! the difference first); nothing is merged and nothing is written to Feishu.
+//! Media is written to the workspace, and the link kept, only once Feishu's
+//! version was chosen and applied.
 
 use std::sync::Arc;
 
@@ -115,7 +117,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         if link.is_identical() {
-            return self.keep_first_link(&link, false, document, window, cx);
+            return self.keep_first_link(link, false, document, window, cx);
         }
         if components::has_dialog(window, cx) {
             return;
@@ -132,30 +134,83 @@ impl WorkbenchView {
 
     fn keep_first_link(
         &mut self,
-        link: &FirstLink,
+        link: Arc<FirstLink>,
         remote: bool,
         document: DocumentId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if remote {
+            return self.take_feishu_first_link(link, document, window, cx);
+        }
         let root = self.feishu.store_root.clone();
-        let store = link_store(root.as_deref()).map_err(LarkError::from);
-        let pull = store.and_then(|store| {
-            if remote {
-                link.keep_remote(&store)
-            } else {
-                link.keep_local(&store).map(|_| None)
-            }
-        });
+        let kept = link_store(root.as_deref())
+            .map_err(LarkError::from)
+            .and_then(|store| link.keep_local(&store));
         self.refresh_feishu_status(cx);
-        match pull {
-            Ok(Some(pull)) => self.apply_feishu_pull(Arc::new(pull), document, window, cx),
-            Ok(None) => {
+        match kept {
+            Ok(_) => {
                 let message = i18n::tr("feishu_sync.linked");
                 components::toast(window, cx, ToastKind::Success, message);
             }
             Err(error) => components::toast(window, cx, ToastKind::Error, failure_text(&error)),
         }
+    }
+
+    /// Stores the media of Feishu's version in the background, then replaces
+    /// the note with it; the link is kept only when that succeeded.
+    fn take_feishu_first_link(
+        &mut self,
+        link: Arc<FirstLink>,
+        document: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(env) = self.feishu_env(cx) else {
+            return;
+        };
+        let session = env.model.read(cx).session();
+        let Some(files) = session
+            .document_path(document)
+            .map(|path| session.media_files(path))
+        else {
+            return;
+        };
+        let cancel = CancelToken::new();
+        let Some(task) = job::begin(&env, "feishu_sync.task_apply", &cancel, cx) else {
+            return;
+        };
+        let (cli_path, worker) = (env.cli_path.clone(), Arc::clone(&link));
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let fetched = executor
+                .spawn(async move {
+                    with_context(&cli_path, files, &cancel, |context| {
+                        worker.fetch_media(context)
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let applied = fetched.and_then(|()| {
+                    env.model.update(cx, |model, cx| {
+                        let store = link_store(env.store_root.as_deref())?;
+                        model
+                            .update_document(document, cx, |session| {
+                                link.keep_remote(session, &store, crate::findbar::now())
+                            })
+                            .unwrap_or(Err(LarkError::StalePlan))
+                    })
+                });
+                match applied {
+                    Ok(_) => this.feishu_done(task, "feishu_sync.applied", document, window, cx),
+                    Err(error) => {
+                        this.refresh_feishu_status(cx);
+                        this.sync_failed(task, &error, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -170,7 +225,7 @@ impl FirstLinkDialog {
         components::close_dialog(window, cx);
         let (link, document) = (Arc::clone(&self.link), self.document);
         let _ = self.host.update(cx, |view, cx| {
-            view.keep_first_link(&link, remote, document, window, cx);
+            view.keep_first_link(link, remote, document, window, cx);
         });
     }
 }

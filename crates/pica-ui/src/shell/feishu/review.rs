@@ -8,11 +8,11 @@ use gpui::{
     Context, Div, IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity,
     Window, div, px,
 };
-use pica_lark::PullKind;
-use pica_lark::SyncRecord;
 use pica_lark::docx::{DocxPull, DocxPush};
+use pica_lark::{DiffLine, PullKind, SyncRecord, line_diff};
 use pica_workspace::DocumentId;
 
+use super::diff::{CONTEXT_LINES, MAX_LINES, diff_view};
 use super::review_text::{column, line, loss_lines, upload_lines};
 use crate::components::{self, Button, Checkbox};
 use crate::i18n;
@@ -37,6 +37,8 @@ pub(super) struct ReviewDialog {
     document: Option<DocumentId>,
     host: WeakEntity<WorkbenchView>,
     acknowledged: bool,
+    /// How the note changes when a pull is applied.
+    lines: Vec<DiffLine>,
 }
 
 impl ReviewDialog {
@@ -45,11 +47,21 @@ impl ReviewDialog {
         document: Option<DocumentId>,
         host: WeakEntity<WorkbenchView>,
     ) -> Self {
+        let lines = match &review {
+            Review::Pull(pull) | Review::Rendering(pull) => line_diff(
+                &pull.local.rope.to_string(),
+                &pull.result,
+                CONTEXT_LINES,
+                MAX_LINES,
+            ),
+            Review::Push(_) | Review::Unlink(_) => Vec::new(),
+        };
         Self {
             review,
             document,
             host,
             acknowledged: false,
+            lines,
         }
     }
 
@@ -73,6 +85,9 @@ impl Render for ReviewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = Theme::current(cx).shell;
         let mut body = column(shell.space_md).child(line(shell, summary(&self.review)));
+        if !self.lines.is_empty() {
+            body = body.child(diff_view(shell, &self.lines));
+        }
         if let Review::Push(push) = &self.review {
             body = body
                 .children(loss_lines(shell, &push.losses))
