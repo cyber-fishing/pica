@@ -99,18 +99,31 @@ pub fn install(
     });
     actions::install(cx);
     if signed_out {
-        read_saved_sign_in(cx);
+        read_saved_sign_in(Restore::AtStartup, cx);
     }
 }
 
-/// Reads the saved sign-in on the background executor, once the window is being
-/// built: the platform's store can prompt or block. The phase follows the result.
-pub(crate) fn read_saved_sign_in(cx: &mut App) {
+enum Restore {
+    AtStartup,
+    OnRequest,
+}
+
+/// Reads the saved sign-in on the background executor. Only an explicit retry
+/// may prompt for macOS authorization.
+fn read_saved_sign_in(restore: Restore, cx: &mut App) {
     let Some(account) = Account::current(cx) else {
         return;
     };
+    if !account.state.update(cx, |state, _| state.begin_restore()) {
+        return;
+    }
     let service = Arc::clone(&account.service);
-    let work = cx.background_spawn(async move { service.restore() });
+    let work = cx.background_spawn(async move {
+        match restore {
+            Restore::AtStartup => service.restore_on_startup(),
+            Restore::OnRequest => service.restore(),
+        }
+    });
     cx.spawn(async move |cx| {
         let outcome = work.await;
         cx.update(|cx| apply_restored(outcome, cx));

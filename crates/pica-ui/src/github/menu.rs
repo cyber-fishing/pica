@@ -49,8 +49,8 @@ pub(super) fn unreadable_menu() -> Menu {
     Menu::new()
         .disabled_item(i18n::tr("github.unreadable"))
         .separator()
-        .item(i18n::tr("github.retry"), |_, cx| {
-            super::read_saved_sign_in(cx)
+        .item(i18n::tr("github.restore_saved"), |_, cx| {
+            super::read_saved_sign_in(super::Restore::OnRequest, cx);
         })
         .item(i18n::tr("github.menu_sign_in_again"), |window, cx| {
             flow::begin_sign_in(window, cx, None);

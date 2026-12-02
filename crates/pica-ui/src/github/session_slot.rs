@@ -14,7 +14,7 @@
 //! store always ends with the write that memory ends with.
 //!
 //! The credential store is opened on first use, never when the slot is built:
-//! opening it probes the platform's store, which can prompt or block, and that
+//! opening it probes the platform's store, which can block, and that
 //! must not happen while the window is being built.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,12 +122,15 @@ impl SessionSlot {
     /// Reads the saved session into memory, unless memory already holds one. The
     /// store is read without any lock held, so neither the window's thread nor a
     /// write waits on it.
-    pub(super) fn restore(&self) -> Result<Option<Session>, GitHubError> {
+    pub(super) fn restore(
+        &self,
+        load: impl FnOnce(&dyn TokenStore) -> Result<Option<Session>, GitHubError>,
+    ) -> Result<Option<Session>, GitHubError> {
         if let Some(session) = self.current() {
             return Ok(Some(session));
         }
         let generation = self.generation();
-        let saved = self.store().store.load()?;
+        let saved = load(self.store().store.as_ref())?;
         let mut held = lock_or_recover(&self.held);
         if held.session.is_none() && held.generation == generation {
             held.session = saved;

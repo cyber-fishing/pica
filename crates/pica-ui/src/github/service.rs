@@ -26,6 +26,15 @@ pub trait AccountService: Send + Sync + 'static {
     /// [`AccountError::Store`] when the store cannot be read.
     fn restore(&self) -> Result<Option<AccountInfo>, AccountError>;
 
+    /// Restores the account at startup without requesting macOS authorization.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountError::Store`] when the store cannot be read without interaction.
+    fn restore_on_startup(&self) -> Result<Option<AccountInfo>, AccountError> {
+        self.restore()
+    }
+
     /// Asks GitHub for a code the user enters on the web, and remembers the
     /// request for [`AccountService::finish_sign_in`].
     fn start_sign_in(&self) -> Result<SignInCode, AccountError>;
