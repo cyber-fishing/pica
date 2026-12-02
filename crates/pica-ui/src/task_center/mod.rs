@@ -2,6 +2,7 @@
 
 mod model;
 mod view;
+pub(crate) mod work;
 
 use std::collections::HashMap;
 use std::rc::Rc;

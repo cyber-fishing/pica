@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 
 use pica_workspace::DocumentId;
 
+use super::work::WorkStatus;
+
 const HISTORY_LIMIT: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +37,7 @@ pub(crate) enum Progress {
         label: &'static str,
         step: u8,
         total: u8,
+        status: WorkStatus,
     },
     Import {
         file: String,
@@ -189,6 +192,7 @@ mod tests {
             label: "check",
             step: 1,
             total: 6,
+            status: WorkStatus::default(),
         };
         let running = tasks
             .enter(first, Phase::Running, checking.clone(), true)

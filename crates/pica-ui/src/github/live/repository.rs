@@ -82,22 +82,22 @@ impl RepositoryService for LiveGitHub {
     }
 
     fn ensure_pages(&self, repo: &CreatedRepository) -> Result<String, AccountError> {
-        match self.pages_address(repo)? {
-            Some(address) => Ok(address),
-            None => self
-                .with_session(|client, session| {
-                    client.enable_pages(session, &repo.owner, &repo.name, &pages_source())
-                })
-                .and_then(|pages| {
-                    // Enabling can answer with a site that already exists (a
-                    // 409 read back), and that one may be built from elsewhere.
-                    if pages.source == pages_source() {
-                        Ok(pages.html_url)
-                    } else {
-                        Err(pages_elsewhere())
-                    }
-                }),
-        }
+        self.with_session(|client, session| {
+            if !session.user.login.eq_ignore_ascii_case(&repo.owner) {
+                return Ok(Err(other("github.docs_pages_wrong_account")));
+            }
+            let source = pages_source();
+            let pages = match client.pages(session, &repo.owner, &repo.name)? {
+                Some(pages) => pages,
+                None => client.enable_pages(session, &repo.owner, &repo.name, &source)?,
+            };
+            // The create request can also return an existing site (409).
+            Ok(if pages.source == source {
+                Ok(pages.html_url)
+            } else {
+                Err(pages_elsewhere())
+            })
+        })?
     }
 
     fn git_auth(&self) -> Result<Option<HttpsAuth>, AccountError> {

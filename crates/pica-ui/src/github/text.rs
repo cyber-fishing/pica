@@ -15,6 +15,7 @@ fn explanation_key(error: &AccountError) -> Option<&'static str> {
         AccountError::Expired => Some("github.error_expired"),
         AccountError::Denied => Some("github.error_denied"),
         AccountError::Network => Some("github.error_network"),
+        AccountError::Timeout => Some("github.error_timeout"),
         AccountError::Store => Some("github.error_store"),
         AccountError::NeedsSignIn => Some("github.error_needs_sign_in"),
         AccountError::Other(_) => None,

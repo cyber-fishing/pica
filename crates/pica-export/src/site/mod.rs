@@ -183,6 +183,17 @@ pub struct SiteProgress {
     pub total: usize,
 }
 
+/// Progress of a site build. Counts refer to the current pass over the pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteBuildProgress {
+    /// Preparing page content, links and assets.
+    Preparing(SiteProgress),
+    /// Writing pages through the export runtime.
+    Writing(SiteProgress),
+    /// Writing site-wide files and placing the completed output.
+    Finishing,
+}
+
 /// What a finished site export produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteReport {
@@ -388,6 +399,25 @@ impl SiteJob {
         runtime: &ReadyRuntime,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SiteProgress),
+    ) -> Result<SiteReport, ExportError> {
+        self.run_with_progress(environment, runtime, cancel, &mut |event| {
+            if let SiteBuildProgress::Writing(pages) = event {
+                progress(pages);
+            }
+        })
+    }
+
+    /// Builds the site and reports preparation, writing and final placement.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::run].
+    pub fn run_with_progress(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
         let model = self.model()?;

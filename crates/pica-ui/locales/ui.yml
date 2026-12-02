@@ -2770,6 +2770,9 @@ github:
   error_network:
     en: "Could not reach GitHub. Check your connection and try again."
     zh-CN: "无法连接 GitHub，请检查网络后重试。"
+  error_timeout:
+    en: "A GitHub request timed out. Try again."
+    zh-CN: "GitHub API 请求超时，请重试。"
   error_store:
     en: "Pica could not save your sign-in."
     zh-CN: "Pica 无法保存登录信息。"
@@ -2906,11 +2909,23 @@ github:
     en: "Publishing the site…"
     zh-CN: "正在发布网站…"
   docs_enabling_pages:
-    en: "Turning on GitHub Pages. The first build can take a few minutes."
-    zh-CN: "正在开启 GitHub Pages。首次构建可能需要几分钟。"
+    en: "Configuring GitHub Pages"
+    zh-CN: "正在配置 GitHub Pages"
   docs_published:
     en: "The site was published at %{address}. The first GitHub Pages build can take a few minutes."
     zh-CN: "网站已发布到 %{address}。GitHub Pages 首次构建可能需要几分钟。"
+  docs_retry_pages:
+    en: "Recheck Pages"
+    zh-CN: "重新检查 Pages"
+  docs_pages_failed:
+    en: "The site was pushed. GitHub Pages configuration failed: %{message}"
+    zh-CN: "站点已推送。GitHub Pages 配置失败：%{message}"
+  docs_pages_paused:
+    en: "The site was pushed. You can continue with GitHub Pages configuration."
+    zh-CN: "站点已推送。你可以继续配置 GitHub Pages。"
+  docs_pages_wrong_account:
+    en: "Switch to the GitHub account that owns the docs repository, then recheck Pages."
+    zh-CN: "请切换到文档仓库所属的 GitHub 账号，再重新检查 Pages。"
   docs_open_site:
     en: "Open site"
     zh-CN: "打开网站"
@@ -2921,6 +2936,56 @@ github:
     en: "The docs site could not be published: %{message}"
     zh-CN: "无法发布文档站：%{message}"
 
+
+publish_progress:
+  check_target:
+    en: "Checking the Git destination"
+    zh-CN: "检查 Git 发布目标"
+  collect:
+    en: "Collecting publishable workspace pages"
+    zh-CN: "收集工作区内可发布的页面"
+  prepare:
+    en: "Prepared %{done} of %{total} pages"
+    zh-CN: "已准备 %{done} / %{total} 页"
+  write:
+    en: "Wrote %{done} of %{total} pages"
+    zh-CN: "已生成 %{done} / %{total} 页"
+  finish:
+    en: "Finalizing site files"
+    zh-CN: "整理站点文件"
+  check_pages:
+    en: "Checking the GitHub Pages source"
+    zh-CN: "检查 GitHub Pages 发布来源"
+  configure_pages:
+    en: "Checking and applying Pages settings"
+    zh-CN: "检查并应用 Pages 设置"
+  compare:
+    en: "Fetching and comparing the remote branch"
+    zh-CN: "获取并比较远端分支"
+  overview:
+    en: "Preparing the docs overview"
+    zh-CN: "准备文档站总览"
+  visibility:
+    en: "Rechecking what the site exposes"
+    zh-CN: "复核站点的发布范围"
+  create:
+    en: "Creating the GitHub docs repository"
+    zh-CN: "创建 GitHub 文档仓库"
+  upload:
+    en: "Uploading the site with Git"
+    zh-CN: "通过 Git 上传站点"
+  elapsed:
+    en: "%{seconds}s elapsed"
+    zh-CN: "已用时 %{seconds} 秒"
+  git_timeout:
+    en: "The Git command timed out after %{seconds}s."
+    zh-CN: "Git 命令在 %{seconds} 秒后超时。"
+  upload_timeout:
+    en: "The push timed out after %{seconds}s. The remote may have accepted it. Compare with the remote branch again before retrying."
+    zh-CN: "推送在 %{seconds} 秒后超时，远端可能已接收提交。请先重新比较远端分支，再重试。"
+  upload_cancelled:
+    en: "The push was cancelled. The remote may have accepted it. Compare with the remote branch before publishing again."
+    zh-CN: "推送已取消，远端可能已接收提交。请先重新比较远端分支，再次确认发布。"
 
 tasks:
   title:
@@ -2966,8 +3031,8 @@ tasks:
     en: "Retry"
     zh-CN: "重试"
   pages_cannot_cancel:
-    en: "GitHub is applying the Pages settings. This step cannot be cancelled."
-    zh-CN: "GitHub 正在应用 Pages 设置，这一步无法取消。"
+    en: "The Git push was confirmed. GitHub may take a few minutes to build the site."
+    zh-CN: "Git 推送已确认。GitHub 构建网站可能需要几分钟。"
   workspace_site:
     en: "Workspace site"
     zh-CN: "工作区网站"

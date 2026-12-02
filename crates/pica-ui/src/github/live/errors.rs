@@ -14,7 +14,8 @@ pub(super) fn map_error(error: GitHubError) -> AccountError {
         GitHubError::Cancelled => AccountError::Cancelled,
         GitHubError::CodeExpired => AccountError::Expired,
         GitHubError::AccessDenied => AccountError::Denied,
-        GitHubError::Network | GitHubError::Timeout => AccountError::Network,
+        GitHubError::Network => AccountError::Network,
+        GitHubError::Timeout => AccountError::Timeout,
         GitHubError::Store { .. } => AccountError::Store,
         GitHubError::Forbidden { message } => AccountError::Other(
             i18n::text(
@@ -79,7 +80,7 @@ mod tests {
         assert_eq!(map_error(GitHubError::CodeExpired), AccountError::Expired);
         assert_eq!(map_error(GitHubError::AccessDenied), AccountError::Denied);
         assert_eq!(map_error(GitHubError::Network), AccountError::Network);
-        assert_eq!(map_error(GitHubError::Timeout), AccountError::Network);
+        assert_eq!(map_error(GitHubError::Timeout), AccountError::Timeout);
         assert_eq!(
             map_error(GitHubError::Store {
                 detail: "locked".into()

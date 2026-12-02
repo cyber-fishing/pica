@@ -74,7 +74,7 @@ fn each_step_refuses_to_run_before_the_step_it_needs() {
     assert!(matches!(early.build(), Err(DocsError::OutOfOrder)));
     assert!(matches!(early.plan(), Err(DocsError::OutOfOrder)));
     assert!(matches!(early.push(), Err(DocsError::OutOfOrder)));
-    assert!(matches!(early.ensure_pages(), Err(DocsError::OutOfOrder)));
+    assert!(early.pages_checkpoint().is_none());
 
     let (mut unplanned, _b, _p) = publish(
         FakeRepositories::with(present(), &Arc::default()),
@@ -84,10 +84,7 @@ fn each_step_refuses_to_run_before_the_step_it_needs() {
     unplanned.lookup().expect("looked up");
     unplanned.build().expect("built");
     assert!(matches!(unplanned.push(), Err(DocsError::OutOfOrder)));
-    assert!(matches!(
-        unplanned.ensure_pages(),
-        Err(DocsError::OutOfOrder)
-    ));
+    assert!(unplanned.pages_checkpoint().is_none());
 }
 
 #[test]
@@ -96,7 +93,7 @@ fn pages_is_not_touched_before_the_push_succeeds() {
     flow.lookup().expect("looked up");
     flow.build().expect("built");
     flow.plan().expect("planned");
-    assert!(matches!(flow.ensure_pages(), Err(DocsError::OutOfOrder)));
+    assert!(flow.pages_checkpoint().is_none());
     assert!(!entries(&log).contains(&"pages".to_owned()));
 }
 
@@ -243,4 +240,32 @@ fn an_unchanged_list_lets_the_push_go_ahead() {
     flow.build().expect("built");
     flow.plan().expect("planned");
     flow.push().expect("pushed");
+}
+
+#[test]
+fn pages_timeout_can_resume_after_dropping_the_build_and_push_plan() {
+    let log: Log = Arc::default();
+    let (mut flow, _, _) = publish(
+        FakeRepositories {
+            pages_timeout_once: std::sync::atomic::AtomicBool::new(true),
+            ..FakeRepositories::with(present(), &log)
+        },
+        FakeBuilder::default(),
+        FakePublisher {
+            log: Some(log.clone()),
+            ..FakePublisher::default()
+        },
+    );
+    flow.lookup().expect("lookup");
+    flow.build().expect("build");
+    flow.plan().expect("plan");
+    assert!(flow.pages_checkpoint().is_none());
+    flow.push().expect("push");
+    let checkpoint = flow.pages_checkpoint().expect("acknowledged push");
+    drop(flow);
+    assert_eq!(checkpoint.ensure(), Err(AccountError::Timeout));
+    assert_eq!(checkpoint.ensure().as_deref(), Ok(SITE));
+    let log = lock_or_recover(&log);
+    assert_eq!(&log[log.len() - 3..], ["push", "pages", "pages"]);
+    assert_eq!(log.iter().filter(|entry| *entry == "push").count(), 1);
 }

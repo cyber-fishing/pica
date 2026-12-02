@@ -8,7 +8,7 @@ mod site_support;
 
 use std::path::Path;
 
-use pica_export::{CancelToken, ExportError, SiteIssueKind};
+use pica_export::{CancelToken, ExportError, SiteBuildProgress, SiteIssueKind, SiteProgress};
 use serde_json::Value;
 use site_support::{Fake, article_urls, find_div, job, run, runtime, urls, workspace};
 
@@ -581,4 +581,36 @@ fn a_bad_base_url_is_refused_before_anything_is_written() {
     job.base_url = Some("not a url".to_owned());
     assert!(run(&job).is_err());
     assert_eq!(snapshot(out.path()), []);
+}
+
+#[test]
+fn build_reports_actual_page_counts_before_finalizing() {
+    use SiteBuildProgress::{Finishing, Preparing, Writing};
+
+    let notes = workspace(&[("one.md", b"# One"), ("two.md", b"# Two")]);
+    let output = tempfile::tempdir().unwrap();
+    let site = job(notes.path(), &output.path().join("site"));
+    let mut events = Vec::new();
+    let report = site
+        .run_with_progress(
+            &Fake::default(),
+            &runtime(),
+            &CancelToken::new(),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(report.pages, 2);
+    let pages = |done| SiteProgress { done, total: 2 };
+    assert_eq!(
+        events,
+        [
+            Preparing(pages(0)),
+            Preparing(pages(1)),
+            Preparing(pages(2)),
+            Writing(pages(0)),
+            Writing(pages(1)),
+            Writing(pages(2)),
+            Finishing,
+        ]
+    );
 }

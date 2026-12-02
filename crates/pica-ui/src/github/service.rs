@@ -207,6 +207,9 @@ pub enum AccountError {
     /// GitHub could not be reached.
     #[error("the network is unavailable")]
     Network,
+    /// A GitHub API request exceeded its deadline.
+    #[error("the GitHub request timed out")]
+    Timeout,
     /// The account could not be saved to, or removed from, the credential store.
     #[error("the credential store failed")]
     Store,

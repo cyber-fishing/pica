@@ -12,16 +12,19 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, WeakEntity, Window};
 use pica_export::{
-    DocsIndexJob, DocsSite, ExportEnvironment, ExportError, ExportTheme, SiteReport, require_ready,
+    DocsIndexJob, DocsSite, ExportEnvironment, ExportError, ExportTheme, SiteBuildProgress,
+    SiteReport, require_ready,
 };
-use pica_git::GitConfig;
+use pica_git::{GitConfig, Timeouts};
 
+use super::steps::PagesCheckpoint;
 use super::{BuiltSite, DocsError, DocsServices, DocsSitePublish, Preview, SiteBuilder};
 use crate::components::ConfirmDialog;
 use crate::github::publish::GitSitePublisher;
-use crate::github::{self, folder_name};
+use crate::github::{self, AccountError, AccountPhase, folder_name};
 use crate::i18n;
 use crate::shell::site_export::{SiteRequest, issue_line};
+use crate::task_center::work::{self, Operation, ProgressReporter, PublishProgress, WorkStatus};
 use crate::task_center::{
     Completion, Phase, Progress, ResultAction, Scope, TaskCenter, TaskHandle, TaskKind,
 };
@@ -69,6 +72,7 @@ impl SiteBuilder for WorkspaceSiteBuilder {
         output: &Path,
         base_url: &str,
         cancel: &pica_export::CancelToken,
+        progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<BuiltSite, ExportError> {
         let request = self.request(output, Some(base_url));
         // Taken before the build: a change made while it runs differs from it.
@@ -80,7 +84,7 @@ impl SiteBuilder for WorkspaceSiteBuilder {
             assets,
             issues,
             ..
-        } = request.run(cancel)?;
+        } = request.run_with_progress(cancel, progress)?;
         Ok(BuiltSite {
             pages,
             hidden,
@@ -151,7 +155,9 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource, center: WeakEnti
         }),
         // The push command follows the saved Git settings (#222).
         publisher: Arc::new(GitSitePublisher::new(
-            GitConfig::system().with_push(crate::git::push_command(cx)),
+            GitConfig::system()
+                .with_push(crate::git::push_command(cx))
+                .with_timeouts(Timeouts::site_publish()),
         )),
     };
     let cache = pica_settings::user_data_dir().join("github-docs");
@@ -201,7 +207,7 @@ fn record_result_error(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let outcome = if matches!(error, DocsError::Cancelled) {
+    let outcome = if matches!(error, DocsError::Cancelled | DocsError::PushCancelled) {
         Completion::Cancelled
     } else {
         Completion::Failed
@@ -216,7 +222,6 @@ fn record_result_error(
 struct Step<T> {
     key: &'static str,
     number: u8,
-    cancellable: bool,
     work: fn(&mut DocsSitePublish) -> Result<T, DocsError>,
     /// Where to start over when the step finds the build stale.
     restart: Option<SiteSource>,
@@ -230,18 +235,11 @@ fn run_step<T: Send + 'static>(
     step: Step<T>,
     next: impl FnOnce(PublishRun, T, &mut Window, &mut App) + 'static,
 ) {
-    let cancel = step.cancellable.then(|| {
-        let canceller = run.flow.canceller();
-        Box::new(move || canceller.cancel()) as Box<dyn Fn()>
-    });
+    let canceller = run.flow.canceller();
     if !run.task.enter(
         Phase::Running,
-        Progress::Stage {
-            label: step.key,
-            step: step.number,
-            total: 6,
-        },
-        cancel,
+        stage(step.key, step.number, WorkStatus::default()),
+        Some(Box::new(move || canceller.cancel())),
         cx,
     ) {
         record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
@@ -255,12 +253,22 @@ fn run_step<T: Send + 'static>(
         center,
         warnings,
     } = run;
-    let work = cx.background_spawn(async move {
+    let progress = PublishProgress::default();
+    flow.set_progress(progress.clone());
+    let worker = cx.background_spawn(async move {
         let outcome = (step.work)(&mut flow);
         (flow, outcome)
     });
     cx.spawn(async move |cx| {
-        let (flow, outcome) = work.await;
+        let (flow, outcome) = work::observe(
+            cx.background_executor().clone(),
+            worker,
+            progress,
+            |status| {
+                cx.update(|cx| task.report(stage(step.key, step.number, status), cx));
+            },
+        )
+        .await;
         cx.update(|cx| {
             handle
                 .update(cx, |_, window, cx| match outcome {
@@ -278,7 +286,24 @@ fn run_step<T: Send + 'static>(
                             cx,
                         );
                     }
-                    Ok(_) => record_failure(task, DocsError::Cancelled, warnings, window, cx),
+                    Ok(_) => {
+                        if let Some(checkpoint) = flow.pages_checkpoint() {
+                            let recovery = PagesRecovery {
+                                checkpoint,
+                                center,
+                                warnings,
+                            };
+                            task.finish(
+                                Completion::Cancelled,
+                                i18n::tr("github.docs_pages_paused").to_string(),
+                                recovery.warnings.clone(),
+                                Some(recovery.retry()),
+                                cx,
+                            );
+                        } else {
+                            record_failure(task, DocsError::Cancelled, warnings, window, cx);
+                        }
+                    }
                     Err(DocsError::VisibilityChanged) => {
                         record_failure(task, DocsError::VisibilityChanged, warnings, window, cx);
                         if let Some(source) = restart {
@@ -309,7 +334,6 @@ fn lookup_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_checking",
         number: 1,
-        cancellable: true,
         work: DocsSitePublish::lookup,
         restart: None,
     };
@@ -322,7 +346,6 @@ fn build_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_building",
         number: 2,
-        cancellable: true,
         work: DocsSitePublish::build,
         restart: None,
     };
@@ -335,7 +358,6 @@ fn plan_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_planning",
         number: 3,
-        cancellable: true,
         work: DocsSitePublish::plan,
         restart: None,
     };
@@ -349,7 +371,7 @@ fn plan_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
 fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut App) {
     if !flow.task.enter(
         Phase::WaitingForConfirmation,
-        Progress::Indeterminate,
+        stage("tasks.waiting", 4, WorkStatus::default()),
         None,
         cx,
     ) {
@@ -406,7 +428,6 @@ fn push_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     let step = Step {
         key: "github.docs_publishing",
         number: 5,
-        cancellable: true,
         work: DocsSitePublish::push,
         restart: flow.flow.source(),
     };
@@ -415,25 +436,147 @@ fn push_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// Pages builds from the branch that was just pushed, so it comes after the
-/// push. Turning it on cannot be undone from here, so it has no Cancel.
-fn pages_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
-    let step = Step {
-        key: "github.docs_enabling_pages",
-        number: 6,
-        cancellable: false,
-        work: DocsSitePublish::ensure_pages,
-        restart: None,
+/// Pages builds from the branch that was just pushed. This step can be
+/// repeated independently of the build and upload.
+fn pages_step(run: PublishRun, window: &mut Window, cx: &mut App) {
+    let Some(checkpoint) = run.flow.pages_checkpoint() else {
+        record_failure(run.task, DocsError::OutOfOrder, run.warnings, window, cx);
+        return;
     };
-    run_step(window, cx, flow, step, |run, address, window, cx| {
+    cx.background_spawn(async move { drop(run.flow) }).detach();
+    PagesRecovery {
+        checkpoint,
+        center: run.center,
+        warnings: run.warnings,
+    }
+    .run(run.task, window, cx);
+}
+
+const PAGES_STAGE: &str = "github.docs_enabling_pages";
+
+fn stage(label: &'static str, step: u8, status: WorkStatus) -> Progress {
+    Progress::Stage {
+        label,
+        step,
+        total: 6,
+        status,
+    }
+}
+
+#[derive(Clone)]
+struct PagesRecovery {
+    checkpoint: PagesCheckpoint,
+    center: WeakEntity<TaskCenter>,
+    warnings: Vec<String>,
+}
+
+impl PagesRecovery {
+    fn retry(self) -> ResultAction {
+        ResultAction {
+            label: "github.docs_retry_pages",
+            run: Rc::new(move |window, cx| {
+                crate::components::close_dialog(window, cx);
+                let recovery = self.clone();
+                if github::is_signed_in(cx) {
+                    recovery.begin(window, cx);
+                } else {
+                    github::sign_in_then(window, cx, move |window, cx| recovery.begin(window, cx));
+                }
+            }),
+        }
+    }
+
+    fn begin(self, window: &mut Window, cx: &mut App) {
+        let Ok(task) = self.center.update(cx, |center, cx| {
+            center.begin(
+                TaskKind::Publish,
+                Scope::Workspace,
+                self.checkpoint.folder().to_owned(),
+                cx,
+            )
+        }) else {
+            return;
+        };
+        self.run(task, window, cx);
+    }
+
+    fn run(self, mut task: TaskHandle, window: &mut Window, cx: &mut App) {
+        if !task.enter(
+            Phase::Running,
+            stage(PAGES_STAGE, 6, WorkStatus::default()),
+            None,
+            cx,
+        ) {
+            return;
+        }
+        let same_account = matches!(
+            github::phase(cx),
+            Some(AccountPhase::SignedIn(account))
+                if account.login.eq_ignore_ascii_case(self.checkpoint.owner())
+        );
+        if !same_account {
+            self.finish(
+                task,
+                Err(AccountError::Other(
+                    i18n::tr("github.docs_pages_wrong_account").to_string(),
+                )),
+                window,
+                cx,
+            );
+            return;
+        }
+        let progress = PublishProgress::default();
+        progress.report(Operation::ConfigurePages);
+        let checkpoint = self.checkpoint.clone();
+        let worker = cx.background_spawn(async move { checkpoint.ensure() });
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let outcome = work::observe(
+                cx.background_executor().clone(),
+                worker,
+                progress,
+                |status| {
+                    cx.update(|cx| task.report(stage(PAGES_STAGE, 6, status), cx));
+                },
+            )
+            .await;
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| self.finish(task, outcome, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn finish(
+        self,
+        task: TaskHandle,
+        outcome: Result<String, AccountError>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let address = match outcome {
+            Ok(address) => address,
+            Err(error) => {
+                let warnings = self.warnings.clone();
+                record_result_error(
+                    task,
+                    DocsError::Pages(error),
+                    warnings,
+                    Some(self.retry()),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
         let url = address.clone();
         let action = Rc::new(move |window: &mut Window, cx: &mut App| {
             github::links::open_site_or_refuse(&url, window, cx);
         });
-        if run.task.finish(
+        if task.finish(
             Completion::Succeeded,
             address.clone(),
-            run.warnings,
+            self.warnings,
             Some(ResultAction {
                 label: "github.docs_open_site",
                 run: action,
@@ -442,5 +585,5 @@ fn pages_step(flow: PublishRun, window: &mut Window, cx: &mut App) {
         ) {
             published(&address, window, cx);
         }
-    });
+    }
 }
