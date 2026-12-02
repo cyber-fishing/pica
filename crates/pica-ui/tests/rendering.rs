@@ -325,6 +325,7 @@ mod rendering {
     }
 
     include!("rendering/workbench_bench.rs");
+    include!("rendering/acceptance_path.rs");
 
     pub fn run() {
         let screenshot_directory = std::env::var_os("PICA_SCREENSHOT_DIR").map(PathBuf::from);
@@ -357,6 +358,10 @@ mod rendering {
             pica_ui::keymap::install(cx);
             set_locale("en", cx);
         });
+        if let Some(samples) = std::env::var_os("PICA_UI_ACCEPTANCE_PATH") {
+            measure_path(&mut cx, Path::new(&samples));
+            return;
+        }
         if std::env::var_os("PICA_UI_ACCEPTANCE_BENCH").is_some() {
             measure_workbench(&mut cx);
             return;
