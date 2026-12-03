@@ -12,6 +12,12 @@
 - 音视频正常打开时保持暂停。要直接播放，在文件树点击右键并选择「打开并播放」。切离播放标签时暂停，重新切回保持暂停。
 - 在笔记中继续使用 `![说明](相对路径)`。Live 模式可直接显示图片和播放受支持的音视频。预览切换不会改写图片引用。
 
+## 文件树预览和触控板
+
+- 默认单击在当前窗格预览，双击或按 Enter 保留文件。可在「设置 → 文件」改为单击选中或打开。右键菜单提供分屏和新窗口入口。
+- 图片预览可以用左右方向键或按钮切换目录图片。触控板横向滑动可在适应窗口时切图，捏合以指针为中心缩放，放大后可以平移。
+- GPUI 合成事件测试覆盖斜滑、捏合、放大后平移和惯性不连续切图。内置与外置触控板的手感须在 macOS 实机确认。
+
 ## 当前实现与验收边界（2026-11-30）
 
 - 非 Markdown、合法 UTF-8 文本复用同一 `DocumentSession` / `Rope` / 原子保存管线，强制 `RawSource`；主要 Markdown 结构命令、格式化、媒体插入、列表 Enter/Tab 与拖入转 Markdown 均受文档种类保护。普通文本支持 Find、Save 和 Save As。
@@ -28,7 +34,7 @@
 
 ### 入口一致性
 
-每个接收外部路径的入口（笔记链接、Finder 拖放、`open_named` 及其背后的 Finder「打开方式」/命令行/IPC）都做 explicit-open 检查（`WorkspaceSession::is_explicit_open_target`）：hidden、被忽略或位于 `.git`、`.pica-*` 下的文件一律拒绝，与笔记链接的规则相同。图片、音视频和其他非 Markdown/PDF 文件由同一个 `open_resource_request` 在后台分类时检查（任何入口都经过它）；Markdown 与 PDF 不经过资源路由、同步打开，由入口自己检查（链接在 `links.rs`，Finder 拖放与 `open_named` 共用 `require_explicit_open`）。文件树与 Quick Open 只提供已列出的文件；会话恢复、重新打开已关闭标签和导航历史只重开先前经上述入口打开过的路径，不再单独检查 Markdown/PDF。资源路由统一提供后台内容分类、同 pane 内按路径复用标签以及 `resource.open_failed` / `media.*` / `resource.image_failed` 稳定反馈。
+每个接收外部路径的入口（笔记链接、Finder 拖放、`open_named` 及其背后的 Finder「打开方式」/命令行/IPC）都做 explicit-open 检查（`WorkspaceSession::is_explicit_open_target`）。Git 忽略只影响发现范围，显式入口可打开被 Git 忽略的工作区文件。隐藏路径、工作区内部保护目录和路径沙箱仍执行现有校验。图片、音视频和其他非 Markdown/PDF 文件由同一个 `open_resource_request` 在后台分类时检查（任何入口都经过它）；Markdown 与 PDF 不经过资源路由、同步打开，由入口自己检查（链接在 `links.rs`，Finder 拖放与 `open_named` 共用 `require_explicit_open`）。文件树与 Quick Open 只提供已列出的文件；会话恢复、重新打开已关闭标签和导航历史只重开先前经上述入口打开过的路径，不再单独检查 Markdown/PDF。资源路由统一提供后台内容分类、同 pane 内按路径复用标签以及 `resource.open_failed` / `media.*` / `resource.image_failed` 稳定反馈。
 
 标签复用只在同一 pane 内：同一文件在同一 pane 再次打开只激活原标签，不再创建播放器；在另一个 pane（分屏）打开会按设计得到第二个标签和第二个播放器，两者各自释放。
 
