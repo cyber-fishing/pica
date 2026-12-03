@@ -85,6 +85,7 @@ impl EditorView {
     /// Moves this view to `position`, clamped to the current document. It
     /// changes only this pane's selection and scroll, never the text.
     pub fn restore_view_position(&mut self, position: &ViewPosition, cx: &mut Context<Self>) {
+        self.cancel_wheel_motion();
         let (doc, pane) = (self.doc, self.pane);
         let restored = self.model.update(cx, |model, _| {
             let text = model.document(doc)?.text().clone();

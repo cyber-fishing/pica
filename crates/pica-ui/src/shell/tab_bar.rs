@@ -86,20 +86,20 @@ impl WorkbenchView {
             .debug_selector(move || format!("tab-strip-{pane_index}"))
             .flex()
             .flex_row()
+            .items_center()
             .flex_none()
             .h(px(shell.tab_height))
-            .bg(if entries.len() == 1 {
-                theme.editor_background
-            } else {
-                shell.chrome_background
-            })
+            .bg(theme.editor_background)
             .border_b_1()
-            .border_color(shell.border)
+            .border_color(shell.border.opacity(0.58))
             .child(
                 div()
                     .id(("tab-scroll", pane_index))
                     .flex()
                     .flex_row()
+                    .items_center()
+                    .gap(px(shell.space_xs))
+                    .px(px(shell.space_sm))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -208,6 +208,7 @@ impl WorkbenchView {
         let shell = theme.shell;
         let tab = entry.tab;
         let is_active = strip.active() == Some(tab);
+        let pane_focused = self.active_pane_index() == Some(pane_index);
         let drop_group = SharedString::from(format!("tab-drop-{pane_index}-{index}"));
         let dragged = DraggedTab {
             pane: pane_index,
@@ -227,18 +228,25 @@ impl WorkbenchView {
             .items_center()
             .flex_none()
             .max_w(px(220.0))
-            .h_full()
-            .pl(px(shell.panel_padding))
+            .h(px(shell.tab_height - shell.space_xs - 2.0))
             .pr(px(shell.space_xs))
             .gap(px(shell.space_xs))
-            .border_r_1()
-            .border_color(shell.border)
+            .rounded(px(shell.radius_md))
             .text_size(px(shell.ui_font_size))
             .map(|element| {
                 if is_active {
-                    element.bg(theme.editor_background).text_color(theme.text)
+                    element
+                        .bg(if pane_focused {
+                            shell.row_active
+                        } else {
+                            shell.row_hover
+                        })
+                        .text_color(shell.text)
+                        .font_weight(gpui::FontWeight::MEDIUM)
                 } else {
-                    element.text_color(theme.text_muted)
+                    element
+                        .text_color(shell.text_muted)
+                        .hover(move |style| style.bg(shell.row_hover))
                 }
             })
             .on_drag(dragged, |dragged, _, _, cx| {
@@ -275,17 +283,6 @@ impl WorkbenchView {
                 this.child(dirty_dot(theme))
             })
             .child(self.close_button(entry, index, pane_index, theme, cx))
-            .when(is_active, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(0.0))
-                        .h(px(2.0))
-                        .bg(shell.text_muted.opacity(0.55)),
-                )
-            })
             .with_context_menu(tab_context_menu(owner, pane_index, tab))
             .into_any_element()
     }
@@ -305,6 +302,8 @@ impl WorkbenchView {
                 .flex()
                 .flex_row()
                 .items_center()
+                .h_full()
+                .pl(px(shell.panel_padding))
                 .gap(px(shell.gap))
                 .min_w_0()
                 .id((

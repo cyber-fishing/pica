@@ -6,6 +6,8 @@
     reason = "clippy's allow-expect-in-tests covers `#[cfg(test)]` modules, not integration test crates"
 )]
 
+use std::time::Duration;
+
 use gpui::{
     AppContext, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement, Render,
     ScrollDelta, ScrollEvent, Styled, TestAppContext, TouchPhase, VisualTestContext, Window, point,
@@ -113,6 +115,65 @@ fn scrolling_hits_the_cache_for_blocks_that_stay_visible(cx: &mut TestAppContext
             .map(|pane| pane.scroll_anchor())
     });
     assert_ne!(scrolled, Some(ScrollAnchor::top()));
+}
+
+#[gpui::test]
+fn wheel_scroll_eases_and_a_precise_gesture_takes_over_immediately(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, &sample(200));
+    let pane = fx.view.read_with(cx, |view, _| view.pane_id());
+    let scroll_top = |cx: &mut VisualTestContext| {
+        fx.model.read_with(cx, |model, _| {
+            let pane = model
+                .document(fx.doc)
+                .expect("document")
+                .pane(pane)
+                .expect("pane");
+            pane.scroll_anchor().scroll_top(pane.heights()).get()
+        })
+    };
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.0), px(150.0)),
+        delta: ScrollDelta::Lines(point(0.0, -4.0)),
+        ..ScrollEvent::default()
+    });
+    assert!(scroll_top(cx).abs() < 0.01);
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    let first_step = scroll_top(cx);
+    assert!((0.0..60.0).contains(&first_step) && first_step > 0.0);
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.0), px(150.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
+        touch_phase: TouchPhase::Started,
+        ..ScrollEvent::default()
+    });
+    let after_precise_scroll = scroll_top(cx);
+    assert!((after_precise_scroll - first_step - 12.0).abs() < 0.01);
+    cx.executor().advance_clock(Duration::from_millis(120));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    assert!((scroll_top(cx) - after_precise_scroll).abs() < 0.01);
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.0), px(150.0)),
+        delta: ScrollDelta::Pixels(point(px(48.0), px(-8.0))),
+        touch_phase: TouchPhase::Started,
+        ..ScrollEvent::default()
+    });
+    assert!((scroll_top(cx) - after_precise_scroll).abs() < 0.01);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.0), px(150.0)),
+        delta: ScrollDelta::Lines(point(0.0, -4.0)),
+        ..ScrollEvent::default()
+    });
+    assert!(scroll_top(cx) - after_precise_scroll > 60.0);
 }
 
 #[gpui::test]

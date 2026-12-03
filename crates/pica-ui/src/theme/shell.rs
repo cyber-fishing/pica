@@ -66,6 +66,10 @@ pub struct ShellTheme {
     pub status_height: f32,
     /// Height of a list row.
     pub row_height: f32,
+    /// Height of a row in the workspace file tree.
+    pub file_row_height: f32,
+    /// Corner radius of an active or hovered file-tree row.
+    pub file_row_radius: f32,
     /// Horizontal indent per tree or outline level.
     pub indent_step: f32,
     /// Font size of chrome text.
@@ -135,7 +139,7 @@ impl ShellTheme {
             dark: palette.dark,
             text: palette.ink,
             text_muted: palette.readable_muted,
-            sidebar_background: palette.paper_sunken,
+            sidebar_background: palette.sidebar,
             chrome_background: palette.paper_sunken,
             surface: palette.paper_raised,
             overlay: palette.scrim,
@@ -160,6 +164,8 @@ impl ShellTheme {
             tab_height: 34.0,
             status_height: 26.0,
             row_height: 24.0,
+            file_row_height: 30.0,
+            file_row_radius: 9.0,
             indent_step: 14.0,
             ui_font_size: 13.0,
             ui_font_size_small: 12.0,
@@ -175,7 +181,7 @@ impl ShellTheme {
             space_lg: 16.0,
             space_xl: 24.0,
             radius_sm: 4.0,
-            radius_md: 6.0,
+            radius_md: 8.0,
             radius_lg: 10.0,
             shadow_blur: 24.0,
             shadow_offset_y: 8.0,

@@ -628,7 +628,7 @@ impl WorkbenchView {
             .flex_col()
             .bg(shell.sidebar_background)
             .border_r_1()
-            .border_color(shell.border)
+            .border_color(shell.border.opacity(0.65))
             .text_size(px(shell.ui_font_size))
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
@@ -733,10 +733,10 @@ impl WorkbenchView {
             .flex()
             .flex_col()
             .border_l_1()
-            .border_color(if open.active_pane == pane_index {
-                theme.text_muted
-            } else {
+            .border_color(if pane_index > 0 {
                 shell.border
+            } else {
+                gpui::transparent_black()
             })
             // A press on the tab strip or the editor makes this the active
             // pane. The find bar is left out: its fields and buttons keep the
