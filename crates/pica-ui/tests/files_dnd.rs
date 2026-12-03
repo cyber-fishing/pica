@@ -433,6 +433,23 @@ fn a_late_large_preview_cannot_replace_a_newer_file_selection(cx: &mut TestAppCo
             .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
         ["a.md"],
     );
+    let row = tree.read_with(cx, |tree, _| {
+        tree.rows()
+            .iter()
+            .position(|row| row.entry.path.as_str() == "large.md")
+            .expect("large preview row")
+    });
+    fx.view.update_in(cx, |view, window, cx| {
+        tree.update(cx, |tree, cx| tree.click_row(row, cx));
+        view.open_settings(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["a.md"],
+    );
 }
 
 #[gpui::test]

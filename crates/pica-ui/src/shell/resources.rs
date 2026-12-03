@@ -14,6 +14,7 @@ use pica_workspace::{
 
 use super::closed_tabs::ClosedTab;
 use super::navigation::{Location, Spot};
+use super::preview::PreviewOrigin;
 use super::split::TabSlot;
 use super::{PaneTab, ResourceId, ShellError, WorkbenchView};
 use crate::resource::{ResourceEvent, ResourceView};
@@ -24,7 +25,7 @@ const RESOURCE_OPEN_DEADLINE: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenSource {
     FileTree,
-    TreePreview,
+    TreePreview(PreviewOrigin),
     QuickOpen,
     MarkdownLink,
     Ipc,
@@ -61,6 +62,12 @@ pub(crate) struct OpenRequest {
     retried: bool,
 }
 
+impl OpenSource {
+    fn is_preview(self) -> bool {
+        matches!(self, Self::TreePreview(_))
+    }
+}
+
 struct PendingOpen {
     request: OpenRequest,
     deadline: Instant,
@@ -86,8 +93,11 @@ impl ResourceOpens {
         self.pending.retain(|_, pending| {
             let request = &pending.request;
             request.pane_id != pane_id
-                || request.source != OpenSource::TreePreview
-                || Some(&request.path) == except
+                || match request.source {
+                    OpenSource::TreePreview(_) => Some(&request.path) == except,
+                    OpenSource::ImageBrowse(_) => false,
+                    _ => true,
+                }
         });
     }
 
@@ -325,7 +335,7 @@ impl WorkbenchView {
             }
             Self::finish_image_browse(target, source, tab, false);
             let source_view = target.resources.get(&id).cloned();
-            if source == OpenSource::TreePreview {
+            if source.is_preview() {
                 self.retarget_panels(cx);
             } else {
                 if !matches!(source, OpenSource::ImageBrowse(_) | OpenSource::Reload) {
@@ -351,7 +361,7 @@ impl WorkbenchView {
             .values_mut()
             .find(|pending| pending.request.pane_id == pane_id && pending.request.path == *path)
         {
-            if source == OpenSource::TreePreview && existing.request.source != source {
+            if source.is_preview() && !existing.request.source.is_preview() {
                 return Ok(());
             }
             existing.request.slot = slot;
@@ -534,7 +544,9 @@ impl WorkbenchView {
             self.restore_closed_request(&request);
             return;
         };
-        if request.source == OpenSource::TreePreview && open.active_pane != pane {
+        if let OpenSource::TreePreview(origin) = request.source
+            && !origin.is_current(open, pane, window, cx)
+        {
             return;
         }
         if let OpenSource::ImageBrowse(id) = request.source
@@ -679,7 +691,7 @@ impl WorkbenchView {
         if let Err(error) = result {
             self.discard_failed_resource_split(&request, cx);
             self.report_cannot_open(&path, &error, cx);
-        } else if request.source != OpenSource::TreePreview {
+        } else if !request.source.is_preview() {
             self.note_opened(&path);
         }
     }
@@ -707,7 +719,7 @@ impl WorkbenchView {
             });
         }
         let tab = PaneTab::Document(doc);
-        if request.source == OpenSource::TreePreview {
+        if request.source.is_preview() {
             self.finish_tree_preview(pane, tab, window, cx);
             return Ok(());
         }
@@ -910,7 +922,7 @@ impl WorkbenchView {
         pane_state.resources.insert(id, view);
         pane_state.resource_events.insert(id, subscription);
         let tab = PaneTab::Resource(id);
-        if request.source == OpenSource::TreePreview {
+        if request.source.is_preview() {
             self.finish_tree_preview(pane, tab, window, cx);
             return Ok(());
         }

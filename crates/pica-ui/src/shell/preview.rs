@@ -1,13 +1,35 @@
 //! File-tree previews are temporary views in the pane's normal tab strip.
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Focusable, Window};
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use super::resources::OpenSource;
 use super::split::TabSlot;
 use super::split_zones::Side;
 use super::staged_open::StagedIntent;
-use super::{PaneTab, ShellError, WorkbenchView};
+use super::{Open, PaneTab, ShellError, WorkbenchView};
+
+/// A deferred preview must still belong to the same browsing interaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewOrigin {
+    tab: Option<PaneTab>,
+    tree_focused: bool,
+}
+
+impl PreviewOrigin {
+    fn capture(open: &Open, pane: usize, window: &Window, cx: &App) -> Self {
+        Self {
+            tab: open.panes[pane].all_tabs.active(),
+            tree_focused: open.files.read(cx).focus_handle(cx).is_focused(window),
+        }
+    }
+
+    pub(super) fn is_current(self, open: &Open, pane: usize, window: &Window, cx: &App) -> bool {
+        open.active_pane == pane
+            && open.panes[pane].all_tabs.active() == self.tab
+            && (!self.tree_focused || open.files.read(cx).focus_handle(cx).is_focused(window))
+    }
+}
 
 impl WorkbenchView {
     pub(super) fn preview_tree_file(
@@ -49,6 +71,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        let origin = PreviewOrigin::capture(open, pane, window, cx);
         let existing = open.panes[pane]
             .all_tabs
             .tabs()
@@ -67,7 +90,7 @@ impl WorkbenchView {
             self.attach_pdf_in(pane, id, window, cx)?;
             self.finish_tree_preview(pane, PaneTab::Pdf(id), window, cx);
         } else if path.is_markdown() {
-            if self.open_staged(pane, path, StagedIntent::Preview, window, cx)? {
+            if self.open_staged(pane, path, StagedIntent::Preview(origin), window, cx)? {
                 return Ok(());
             }
             let model = self.model().cloned().ok_or(ShellError::NoWorkspace)?;
@@ -80,7 +103,7 @@ impl WorkbenchView {
                 path,
                 TabSlot::AfterActive,
                 true,
-                OpenSource::TreePreview,
+                OpenSource::TreePreview(origin),
                 None,
                 window,
                 cx,

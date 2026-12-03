@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-03，工作区状态栏入口和格式化按钮基于 `main` 的 `dc995276be5111523c168815271a7a87b9ace785`。 [PR #356](https://github.com/shihuaidexianyu/pica/pull/356)
+- **核对基线**　2026-12-03，文件预览、标签与触控板交互基于 `main` 的 `e3c8968ee23030325caa887188f5163c6d14ae45`。 [PR #358](https://github.com/shihuaidexianyu/pica/pull/358)
 - Live 表格操作基于 `main` 的 `ce2f6bf7e1edbe4f03621095bf1b8b12a18cdb5c`。 [PR #352](https://github.com/shihuaidexianyu/pica/pull/352)
 - 工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
 - 2026-12-01 的工作台验收基于 `main` 的 `e12ed5c`，覆盖 #283 的 13 个 UI 子项。 [PR #305](https://github.com/shihuaidexianyu/pica/pull/305) · [逐项路径、原生截图与实测](workbench-ui-acceptance.zh-CN.md)

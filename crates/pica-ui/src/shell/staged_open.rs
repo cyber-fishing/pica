@@ -19,6 +19,7 @@ use pica_buffer::BufferOffset;
 use pica_workspace::{LoadedDocument, OpenStart, WorkspaceError, WorkspacePath};
 
 use super::closed_tabs::ClosedTab;
+use super::preview::PreviewOrigin;
 use super::{Open, ShellError, WorkbenchView};
 use crate::components::{Icon, icon_button};
 use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
@@ -37,7 +38,7 @@ pub(crate) struct StagedOpens {
 
 pub(super) enum StagedIntent {
     Open(Option<Range<BufferOffset>>),
-    Preview,
+    Preview(PreviewOrigin),
     Split,
     Reopen(ClosedTab),
 }
@@ -84,7 +85,7 @@ impl WorkbenchView {
             .iter_mut()
             .find(|entry| entry.pane == pane && entry.path == *path)
         {
-            if !matches!(intent, StagedIntent::Preview) {
+            if !matches!(intent, StagedIntent::Preview(_)) {
                 entry.intent = intent;
             }
             return Ok(true);
@@ -156,7 +157,7 @@ impl WorkbenchView {
             .iter()
             .flat_map(|open| &open.staged.pending)
             .filter(|entry| {
-                matches!(entry.intent, StagedIntent::Preview)
+                matches!(entry.intent, StagedIntent::Preview(_))
                     && entry.pane == pane_id
                     && Some(&entry.path) != except
             })
@@ -202,12 +203,15 @@ impl WorkbenchView {
         };
         let entry = open.staged.pending.remove(index);
         cx.notify();
-        let pane_lost = open.pane_index(entry.pane).is_none();
-        if cancelled.load(Ordering::Relaxed)
-            || (matches!(entry.intent, StagedIntent::Preview)
-                && open.panes[open.active_pane].id != entry.pane)
-            || (matches!(entry.intent, StagedIntent::Split) && pane_lost)
-        {
+        let pane = open.pane_index(entry.pane);
+        let stale = match entry.intent {
+            StagedIntent::Preview(origin) => {
+                pane.is_none_or(|pane| !origin.is_current(open, pane, window, cx))
+            }
+            StagedIntent::Split => pane.is_none(),
+            _ => false,
+        };
+        if cancelled.load(Ordering::Relaxed) || stale {
             self.abandon_staged_intent(&entry, cx);
             return (Completion::Cancelled, String::new());
         }
@@ -222,7 +226,7 @@ impl WorkbenchView {
         };
         match outcome {
             Ok(()) => {
-                if !matches!(entry.intent, StagedIntent::Preview) {
+                if !matches!(entry.intent, StagedIntent::Preview(_)) {
                     self.note_opened(&path);
                 }
                 (Completion::Succeeded, String::new())
@@ -246,7 +250,7 @@ impl WorkbenchView {
                 }
             }
             StagedIntent::Reopen(closed) => self.remember_failed_reopen(closed.clone()),
-            StagedIntent::Open(_) | StagedIntent::Preview => {}
+            StagedIntent::Open(_) | StagedIntent::Preview(_) => {}
         }
     }
 
@@ -268,7 +272,7 @@ impl WorkbenchView {
         if !open.panes[pane].editors.contains_key(&doc) {
             self.attach_editor_in(pane, doc, window, cx)?;
         }
-        if matches!(entry.intent, StagedIntent::Preview) {
+        if matches!(entry.intent, StagedIntent::Preview(_)) {
             self.finish_tree_preview(pane, super::PaneTab::Document(doc), window, cx);
             return Ok(());
         }
