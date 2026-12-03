@@ -16,10 +16,14 @@ fn request(
     params: Value,
 ) -> Value {
     let message = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
-    let LiveMessage::Response(Some(response)) =
-        server.handle_live_message_as(session, agent.clone(), &message.to_string())
-    else {
-        panic!("expected an immediate response")
+    let response = match server.handle_live_message_as(session, agent.clone(), &message.to_string())
+    {
+        LiveMessage::Response(Some(response)) => response,
+        LiveMessage::Rename(job) => {
+            let completed = job.run(&pica_workspace::ScanCancel::new(), |_| {});
+            server.complete_live_rename(session, agent, completed).0
+        }
+        _ => panic!("unexpected deferred request"),
     };
     serde_json::from_str(&response).unwrap()
 }
