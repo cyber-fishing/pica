@@ -664,7 +664,8 @@ impl GitPanel {
         let root = self.root(cx);
         let folder = github::folder_name(&root);
         let panel = cx.entity();
-        github::create_repo::open(window, cx, root, &folder, move |_, cx| {
+        let tasks = self.model.read(cx).task_center();
+        github::create_repo::open(window, cx, root, &folder, tasks, move |_, cx| {
             panel.update(cx, |panel, cx| panel.refresh(cx));
         });
     }

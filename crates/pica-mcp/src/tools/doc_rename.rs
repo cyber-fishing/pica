@@ -14,13 +14,13 @@ pub(super) struct DocRename;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub(crate) struct Args {
     from_path: String,
     to_path: String,
     #[serde(default = "default_update_links")]
     update_links: bool,
     #[serde(default)]
-    allow_incomplete: bool,
+    pub(crate) allow_incomplete: bool,
 }
 
 const fn default_update_links() -> bool {
@@ -59,22 +59,11 @@ impl Tool for DocRename {
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
         policy::submit(ctx, |gate| {
-            let from = gate.workspace.resolve(&args.from_path)?;
-            let to = gate.workspace.resolve(&args.to_path)?;
-            gate.check_existing_source(&from)?;
-            gate.check_new_target(&to)?;
-            // Reconcile the source through the same gate even when no incoming
-            // link changes: an unresolved dirty/disk divergence must not move.
-            gate.open(from.as_str())?;
+            let (opened, to) = prepare_source(gate, &args)?;
+            let from = opened.path;
             let references = if args.update_links {
                 let plan = gate.workspace.plan_rename_references(&from, &to)?;
-                if plan.is_complete() {
-                    Some(plan)
-                } else if args.allow_incomplete {
-                    Some(plan.allow_incomplete())
-                } else {
-                    return Err(incomplete_plan(&plan));
-                }
+                Some(accept_plan(plan, args.allow_incomplete)?)
             } else {
                 gate.workspace.check_rename(&from, &to)?;
                 None
@@ -85,6 +74,31 @@ impl Tool for DocRename {
                 references,
             })
         })
+    }
+}
+
+pub(crate) fn prepare_source(
+    gate: &mut crate::gate::DocGate<'_>,
+    args: &Args,
+) -> Result<(crate::gate::Opened, WorkspacePath), ToolFailure> {
+    let from = gate.workspace.resolve(&args.from_path)?;
+    let to = gate.workspace.resolve(&args.to_path)?;
+    gate.check_existing_source(&from)?;
+    gate.check_new_target(&to)?;
+    let opened = gate.open(from.as_str())?;
+    Ok((opened, to))
+}
+
+pub(crate) fn accept_plan(
+    plan: RenameReferences,
+    allow_incomplete: bool,
+) -> Result<RenameReferences, ToolFailure> {
+    if plan.is_complete() {
+        Ok(plan)
+    } else if allow_incomplete {
+        Ok(plan.allow_incomplete())
+    } else {
+        Err(incomplete_plan(&plan))
     }
 }
 

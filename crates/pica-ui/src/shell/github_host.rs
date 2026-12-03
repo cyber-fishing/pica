@@ -20,7 +20,8 @@ impl WorkbenchView {
         let root = open.model.read(cx).session().root().to_path_buf();
         let folder = github::folder_name(&root);
         let git = open.git.clone();
-        github::create_repo::open(window, cx, root, &folder, move |_, cx| {
+        let tasks = open.model.read(cx).task_center();
+        github::create_repo::open(window, cx, root, &folder, tasks, move |_, cx| {
             git.update(cx, |git, cx| git.refresh(cx));
         });
     }

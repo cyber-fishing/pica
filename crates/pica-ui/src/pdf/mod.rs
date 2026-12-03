@@ -247,9 +247,10 @@ impl PdfView {
             .document
             .as_ref()
             .is_some_and(|document| document.version() != current);
-        let failed_unchanged =
-            self.document.is_none() && self.error.is_some() && self.failed_version == current;
-        if stale || (self.document.is_none() && current.is_some() && !failed_unchanged) {
+        if self.failed_version.is_some() && self.failed_version == current {
+            return;
+        }
+        if stale || (self.document.is_none() && current.is_some()) {
             self.reload(cx);
         }
     }
@@ -532,6 +533,20 @@ impl Render for PdfView {
                 .items_center()
                 .justify_center()
                 .child(message)
+                .into_any_element()
+        } else if self.document.is_none() && !self.loading {
+            root.on_mouse_down(MouseButton::Left, focus_on_press(cx))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .items_center()
+                .justify_center()
+                .child(crate::i18n::tr("tasks.cancelled"))
+                .child(
+                    crate::components::Button::new("pdf-retry-load")
+                        .label(crate::i18n::tr("tasks.retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
                 .into_any_element()
         } else if self.document.is_none() {
             root.on_mouse_down(MouseButton::Left, focus_on_press(cx))

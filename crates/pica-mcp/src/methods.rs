@@ -170,6 +170,66 @@ impl McpServer {
         }
     }
 
+    pub(crate) fn prepare_live_rename(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveMessage, LiveRename, complete_tool};
+        let params: CallParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return LiveMessage::Response(Some(crate::protocol::failure(Some(&id), &error)));
+            }
+        };
+        let arguments = params.arguments.unwrap_or_else(|| json!({}));
+        let result = (|| {
+            tools::validate_payload(&arguments, self.config.max_payload_bytes)?;
+            let args: tools::doc_rename::Args = tools::parse_args(arguments)?;
+            let mut gate = DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+                export: &*self.export,
+            };
+            let (opened, target) = tools::doc_rename::prepare_source(&mut gate, &args)?;
+            gate.workspace.check_rename(&opened.path, &target)?;
+            Ok(LiveRename::new(
+                id.clone(),
+                gate.workspace,
+                opened,
+                target,
+                args.allow_incomplete,
+            ))
+        })();
+        self.tidy();
+        match result {
+            Ok(work) => LiveMessage::Rename(work),
+            Err(error) => LiveMessage::Response(Some(complete_tool(id, Err(error)))),
+        }
+    }
+
+    pub(crate) fn prepare_live_safe_fixes(
+        &self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveFixBatch, LiveMessage, complete_tool};
+        let params: CallParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return LiveMessage::Response(Some(crate::protocol::failure(Some(&id), &error)));
+            }
+        };
+        let args = params.arguments.unwrap_or_else(|| json!({}));
+        match tools::validate_payload(&args, self.config.max_payload_bytes)
+            .and_then(|()| tools::workspace_apply_safe_fixes::parse_files(args))
+        {
+            Ok(files) => LiveMessage::Fixes(LiveFixBatch::new(id, files)),
+            Err(error) => LiveMessage::Response(Some(complete_tool(id, Err(error)))),
+        }
+    }
+
     pub(crate) fn prepare_live_backlinks(
         &mut self,
         id: RequestId,

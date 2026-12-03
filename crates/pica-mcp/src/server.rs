@@ -285,6 +285,25 @@ impl McpServer {
                     }
                     Some("workspace_search") => self.prepare_live_search(id, params),
                     Some("workspace_diagnostics") => self.prepare_live_diagnostics(id, params),
+                    Some("workspace_apply_safe_fixes")
+                        if self.initialized
+                            && !self.live_agent.is_reviewer()
+                            && self.config.mode != WriteMode::ReadOnly =>
+                    {
+                        self.prepare_live_safe_fixes(id, params)
+                    }
+                    Some("doc_rename")
+                        if self.initialized
+                            && !self.live_agent.is_reviewer()
+                            && self.config.mode != WriteMode::ReadOnly
+                            && params
+                                .as_ref()
+                                .and_then(|params| params.pointer("/arguments/update_links"))
+                                .and_then(Value::as_bool)
+                                != Some(false) =>
+                    {
+                        self.prepare_live_rename(id, params)
+                    }
                     Some("doc_backlinks") if self.initialized => {
                         self.prepare_live_backlinks(id, params)
                     }
@@ -301,7 +320,11 @@ impl McpServer {
         }
     }
 
-    fn with_live_client<R>(&mut self, session: u64, run: impl FnOnce(&mut Self) -> R) -> R {
+    pub(crate) fn with_live_client<R>(
+        &mut self,
+        session: u64,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let (initialized, client) = self
             .live_clients
             .get(&session)

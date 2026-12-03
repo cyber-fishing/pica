@@ -434,6 +434,43 @@ impl WorkspaceModel {
         response
     }
 
+    pub(crate) fn capture_live_fix(
+        &mut self,
+        file: pica_mcp::LiveFixFile,
+        cx: &mut Context<Self>,
+    ) -> Result<pica_mcp::LiveFixJob, serde_json::Value> {
+        let before = self.live_snapshot();
+        let result = self.server.capture_live_fix(file);
+        self.broadcast_live(before, cx);
+        result
+    }
+
+    pub(crate) fn complete_live_fix(
+        &mut self,
+        session: u64,
+        agent: &pica_mcp::LiveAgent,
+        fix: pica_mcp::LivePreparedFix,
+        cx: &mut Context<Self>,
+    ) -> serde_json::Value {
+        let before = self.live_snapshot();
+        let result = self.server.complete_live_fix(session, agent, fix);
+        self.broadcast_live(before, cx);
+        result
+    }
+
+    pub(crate) fn complete_live_rename(
+        &mut self,
+        session: u64,
+        agent: &pica_mcp::LiveAgent,
+        completed: pica_mcp::LiveRenameResult,
+        cx: &mut Context<Self>,
+    ) -> (String, bool) {
+        let before = self.live_snapshot();
+        let result = self.server.complete_live_rename(session, agent, completed);
+        self.broadcast_live(before, cx);
+        result
+    }
+
     /// Defers immutable, disk-scanning Live reads while preserving the same
     /// per-client lifecycle and broadcasting any foreground changes.
     pub fn defer_live_session(
