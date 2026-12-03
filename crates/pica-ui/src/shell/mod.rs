@@ -1115,38 +1115,44 @@ impl WorkbenchView {
             PaneTab::Review | PaneTab::Folders | PaneTab::Problems
         ));
         let mut emptied = None;
+        let mut focused = false;
         if let Some(open) = self.open.as_mut() {
+            focused = open.active().all_tabs.active() == Some(tab);
             for pane in &mut open.panes {
                 if pane.all_tabs.contains(tab) {
                     pane.all_tabs.close(tab);
+                    pane.sync_markdown_active();
                     if pane.all_tabs.is_empty() {
                         emptied = Some(pane.id);
                     }
                 }
             }
-            open.active_mut().sync_markdown_active();
         }
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);
         }
-        self.retarget(window, cx);
-        cx.notify();
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
     }
 
     /// Closes the settings tab without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.settings_open();
         self.settings_standalone = false;
         let mut emptied = None;
         if let Some(open) = self.open.as_mut() {
             for pane in &mut open.panes {
                 if pane.all_tabs.contains(PaneTab::Settings) {
                     pane.all_tabs.close(PaneTab::Settings);
+                    pane.sync_markdown_active();
                     if pane.all_tabs.is_empty() {
                         emptied = Some(pane.id);
                     }
                 }
             }
-            open.active_mut().sync_markdown_active();
         }
         let owner = self.settings.entity_id();
         self.settings_manager.update(cx, |manager, cx| {
@@ -1155,7 +1161,11 @@ impl WorkbenchView {
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);
         }
-        self.focus_editor_or_self(window, cx);
+        if focused {
+            self.focus_editor_or_self(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
         cx.notify();
     }
 

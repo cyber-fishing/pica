@@ -1102,6 +1102,7 @@ impl WorkbenchView {
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        let focused = open.active_pane == pane;
         let removed = open.panes.remove(pane);
         if removed.all_tabs.contains(super::PaneTab::Settings) {
             let owner = self.settings.entity_id();
@@ -1144,7 +1145,11 @@ impl WorkbenchView {
         if let Some(open) = self.open.as_mut() {
             open.pane_resize = cx.new(|_| crate::components::ResizableState::default());
         }
-        self.retarget(window, cx);
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
     }
 
     /// Closes a tab and, when no other pane shows it, its document.

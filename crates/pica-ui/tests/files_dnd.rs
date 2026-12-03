@@ -439,10 +439,9 @@ fn a_late_large_preview_cannot_replace_a_newer_file_selection(cx: &mut TestAppCo
             .position(|row| row.entry.path.as_str() == "large.md")
             .expect("large preview row")
     });
-    fx.view.update_in(cx, |view, window, cx| {
-        tree.update(cx, |tree, cx| tree.click_row(row, cx));
-        view.open_settings(window, cx);
-    });
+    tree.update(cx, |tree, cx| tree.click_row(row, cx));
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
     cx.run_until_parked();
     assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
     assert_eq!(
