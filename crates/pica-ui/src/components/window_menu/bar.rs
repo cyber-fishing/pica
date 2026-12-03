@@ -433,6 +433,7 @@ impl Render for MenuBar {
             .id("application-menubar")
             .role(Role::MenuBar)
             .h_full()
+            .text_color(t.shell.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::keys))
             .child(

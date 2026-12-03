@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, Selection, SelectionSet, TextSource};
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pica_editor::commands;
 
@@ -22,6 +22,41 @@ const AUTOSCROLL_PERIOD: Duration = Duration::from_millis(32);
 const AUTOSCROLL_GAIN: f32 = 0.4;
 /// The fastest autoscroll step.
 const AUTOSCROLL_MAX: f32 = 40.0;
+
+const WHEEL_DURATION: Duration = Duration::from_millis(115);
+
+/// Displacement that a discrete wheel event has yet to apply. Recompute from
+/// time rather than frame count so the scroll settles equally at 60 and 120 Hz.
+pub(super) struct WheelMotion {
+    remaining: f32,
+    last_step: Instant,
+    deadline: Instant,
+}
+
+impl WheelMotion {
+    fn retarget(previous: Option<Self>, delta: f32, now: Instant) -> Self {
+        let (carry, last_step) = previous
+            .filter(|motion| motion.remaining.signum() == delta.signum())
+            .map_or((0.0, now), |motion| (motion.remaining, motion.last_step));
+        Self {
+            remaining: carry + delta,
+            last_step,
+            deadline: now + WHEEL_DURATION,
+        }
+    }
+
+    fn step(&mut self, now: Instant) -> f32 {
+        let time_left = self.deadline.saturating_duration_since(now).as_secs_f32();
+        let duration = self.deadline.duration_since(self.last_step).as_secs_f32();
+        let next = if time_left == 0.0 {
+            0.0
+        } else {
+            self.remaining * (time_left / duration).powi(3)
+        };
+        self.last_step = now;
+        std::mem::replace(&mut self.remaining, next) - next
+    }
+}
 
 impl EditorView {
     pub(crate) fn on_file_drag(
@@ -54,6 +89,7 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_wheel_motion();
         let was_focused = self.focus_handle.is_focused(window);
         window.focus(&self.focus_handle, cx);
         if self.begin_scrollbar_drag(event, cx) {
@@ -302,19 +338,26 @@ impl EditorView {
     }
 
     /// Scrolls the content up by `delta` pixels (negative scrolls down).
-    pub(crate) fn scroll_pixels(&mut self, delta: f32, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_pixels(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
         let Some(frame) = self.prepared.as_ref() else {
-            return;
+            return false;
         };
         let viewport = f32::from(frame.bounds.size.height) - frame.padding_top;
         let (doc, pane) = (self.doc, self.pane);
-        self.model.update(cx, |model, _| {
-            model.update_pane(doc, pane, |state| {
-                let anchor = scroll_by(state.heights(), state.scroll_anchor(), delta, viewport);
-                state.set_scroll_anchor(anchor);
-            });
+        let moved = self.model.update(cx, |model, _| {
+            model
+                .update_pane(doc, pane, |state| {
+                    let current = state.scroll_anchor();
+                    let anchor = scroll_by(state.heights(), current, delta, viewport);
+                    state.set_scroll_anchor(anchor);
+                    anchor != current
+                })
+                .unwrap_or(false)
         });
-        self.invalidate(DirtyFlags::SCROLL, cx);
+        if moved {
+            self.invalidate(DirtyFlags::SCROLL, cx);
+        }
+        moved
     }
 
     pub(crate) fn on_mouse_up(
@@ -341,15 +384,59 @@ impl EditorView {
     pub(crate) fn on_scroll(
         &mut self,
         event: &ScrollEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let theme = crate::theme::Theme::current(cx);
         let line = theme.base_font_size * theme.line_height_ratio;
-        let delta = -f32::from(event.delta.pixel_delta(px(line)).y);
-        if delta != 0.0 {
-            self.scroll_pixels(delta, cx);
+        let movement = event.delta.pixel_delta(px(line));
+        // The body scrolls vertically. Sideways gestures should not move the
+        // note just because a trackpad swipe has a small vertical component.
+        let delta = if movement.y.abs() >= movement.x.abs() {
+            -f32::from(movement.y)
+        } else {
+            0.0
+        };
+        if event.delta.precise() || cx.reduce_motion() {
+            self.cancel_wheel_motion();
+            if delta.is_finite() && delta != 0.0 {
+                self.scroll_pixels(delta, cx);
+            }
+        } else if delta.is_finite() && delta != 0.0 && self.scrollbar_drag.is_none() {
+            let now = cx.background_executor().now();
+            self.wheel_motion = Some(WheelMotion::retarget(self.wheel_motion.take(), delta, now));
+            self.schedule_wheel_frame(window, cx);
         }
+    }
+
+    pub(crate) fn cancel_wheel_motion(&mut self) {
+        self.wheel_motion = None;
+    }
+
+    fn schedule_wheel_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.wheel_frame_queued, true) {
+            return;
+        }
+        let view = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.wheel_frame_queued = false;
+                let Some(mut motion) = this.wheel_motion.take() else {
+                    return;
+                };
+                let delta = if cx.reduce_motion() {
+                    std::mem::take(&mut motion.remaining)
+                } else {
+                    motion.step(cx.background_executor().now())
+                };
+                // A frame may arrive before the clock advances. At a content
+                // boundary, discard pending movement and stop requesting frames.
+                if (delta == 0.0 || this.scroll_pixels(delta, cx)) && motion.remaining != 0.0 {
+                    this.wheel_motion = Some(motion);
+                    this.schedule_wheel_frame(window, cx);
+                }
+            });
+        });
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
@@ -392,6 +479,24 @@ fn line_at(text: &Rope, offset: BufferOffset) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_steps_conserve_displacement_until_direction_reverses() {
+        let start = Instant::now();
+        let mut motion = WheelMotion::retarget(None, 120.0, start);
+        let first = motion.step(start + Duration::from_millis(16));
+        assert!(first > 0.0 && first < 120.0);
+        let mut motion =
+            WheelMotion::retarget(Some(motion), 80.0, start + Duration::from_millis(20));
+        let second = motion.step(start + Duration::from_millis(32));
+        let rest = motion.step(start + Duration::from_millis(140));
+        assert!((first + second + rest - 200.0).abs() < 0.01);
+        assert!(motion.remaining.abs() < 0.01);
+
+        let motion = WheelMotion::retarget(None, 120.0, start);
+        let mut reversed = WheelMotion::retarget(Some(motion), -40.0, start);
+        assert!((reversed.step(start + WHEEL_DURATION) + 40.0).abs() < 0.01);
+    }
 
     fn word(source: &str, at: usize) -> String {
         let text = Rope::from(source);

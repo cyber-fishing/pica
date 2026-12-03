@@ -28,7 +28,7 @@ pub fn paint_frame(
     frame: &PreparedFrame,
     theme: &Theme,
     caret_visible: bool,
-    scrollbar_active: bool,
+    scrollbar_emphasis: f32,
     frames: &[Option<pica_media::VideoFrame>],
     window: &mut Window,
     cx: &mut App,
@@ -93,11 +93,7 @@ pub fn paint_frame(
             }
         }
         if let Some(scrollbar) = frame.scrollbar {
-            let color = if scrollbar_active {
-                theme.link
-            } else {
-                theme.text_muted.opacity(0.55)
-            };
+            let color = theme.text_muted.opacity(scrollbar_emphasis);
             let radius = px(f32::from(scrollbar.thumb.size.width) / 2.0);
             window.paint_quad(quad(
                 scrollbar.thumb,

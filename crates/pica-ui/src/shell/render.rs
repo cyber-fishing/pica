@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, Window, div, px,
+    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::feishu::{
@@ -628,7 +628,7 @@ impl WorkbenchView {
             .flex_col()
             .bg(shell.sidebar_background)
             .border_r_1()
-            .border_color(shell.border)
+            .border_color(shell.border.opacity(0.65))
             .text_size(px(shell.ui_font_size))
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
@@ -732,11 +732,8 @@ impl WorkbenchView {
             .h_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(if open.active_pane == pane_index {
-                theme.text_muted
-            } else {
-                shell.border
+            .when(pane_index > 0, |pane| {
+                pane.border_l_1().border_color(shell.border)
             })
             // A press on the tab strip or the editor makes this the active
             // pane. The find bar is left out: its fields and buttons keep the

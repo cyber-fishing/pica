@@ -163,6 +163,7 @@ pub struct ListRow {
     leading: Option<AnyElement>,
     content: Option<AnyElement>,
     detail: Option<AnyElement>,
+    file_tree_row: bool,
     depth: usize,
     indent_guides: bool,
     active: bool,
@@ -185,6 +186,7 @@ impl ListRow {
             leading: None,
             content: None,
             detail: None,
+            file_tree_row: false,
             depth: 0,
             indent_guides: false,
             active: false,
@@ -229,6 +231,13 @@ impl ListRow {
     #[must_use]
     pub fn detail(mut self, detail: impl IntoElement) -> Self {
         self.detail = Some(detail.into_any_element());
+        self
+    }
+
+    /// Uses the higher row and more rounded highlight of the workspace file tree.
+    #[must_use]
+    pub fn file_tree_row(mut self) -> Self {
+        self.file_tree_row = true;
         self
     }
 
@@ -298,6 +307,11 @@ impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
+        let (height, radius) = if self.file_tree_row {
+            (shell.file_row_height, shell.file_row_radius)
+        } else {
+            (shell.row_height, shell.radius_sm)
+        };
         #[allow(
             clippy::cast_precision_loss,
             reason = "tree depths are small; the indent only needs pixel precision"
@@ -342,11 +356,11 @@ impl RenderOnce for ListRow {
             .selected(self.active)
             .disabled(self.disabled)
             .accessibility_label(self.label.clone())
-            .h(px(shell.row_height))
+            .h(px(height))
             .py(px(0.0))
             .pl(px(shell.panel_padding + indent - shell.focus_ring_width))
             .pr(px(shell.panel_padding - shell.focus_ring_width))
-            .rounded(px(shell.radius_sm))
+            .rounded(px(radius))
             .border(px(shell.focus_ring_width))
             .border_color(if self.focused && !self.disabled {
                 shell.focus_ring

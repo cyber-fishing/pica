@@ -175,6 +175,8 @@ pub struct EditorView {
     pub(crate) autoscroll: Option<Task<()>>,
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     pub(crate) scrollbar_hovered: bool,
+    wheel_motion: Option<input::WheelMotion>,
+    wheel_frame_queued: bool,
     /// Whether a link is under the pointer while the primary modifier is held.
     pub(crate) link_hovered: bool,
     pub(crate) goal_x: Option<f32>,
@@ -287,6 +289,7 @@ impl EditorView {
     ) -> Self {
         let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| match event {
             ModelEvent::DocumentChanged(id) if *id == this.doc => {
+                this.cancel_wheel_motion();
                 this.invalidate(DirtyFlags::LAYOUT | DirtyFlags::DIAGNOSTICS, cx);
                 this.reconcile_players(cx);
             }
@@ -324,6 +327,10 @@ impl EditorView {
                 }
             }
         });
+        let focus_handle = cx.focus_handle();
+        let blur = cx.on_focus_out(&focus_handle, window, |this, _, _, _| {
+            this.cancel_wheel_motion();
+        });
         let table_menu_focus = cx.focus_handle();
         let table_menu_blur = cx.on_focus_out(&table_menu_focus, window, |this, _, _, cx| {
             if this.table_menu.take().is_some() {
@@ -334,7 +341,7 @@ impl EditorView {
             model,
             doc,
             pane,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             dirty: DirtyFlags::all(),
             imports: Vec::new(),
             task_center: None,
@@ -371,13 +378,15 @@ impl EditorView {
             autoscroll: None,
             scrollbar_drag: None,
             scrollbar_hovered: false,
+            wheel_motion: None,
+            wheel_frame_queued: false,
             link_hovered: false,
             goal_x: None,
             pending_reveal: None,
             agent_decorations: Vec::new(),
             started: Instant::now(),
             stats: FrameStats::default(),
-            _subscriptions: vec![subscription, table_menu_blur],
+            _subscriptions: vec![subscription, blur, table_menu_blur],
             _blink: blink,
         }
     }
@@ -448,8 +457,14 @@ impl EditorView {
         self.prepared.as_ref()?.scrollbar
     }
 
-    pub(crate) fn scrollbar_active(&self) -> bool {
-        self.scrollbar_drag.is_some()
+    pub(crate) fn scrollbar_emphasis(&self) -> f32 {
+        if self.scrollbar_drag.is_some() {
+            0.82
+        } else if self.scrollbar_hovered {
+            0.60
+        } else {
+            0.34
+        }
     }
 
     /// The scroll anchor shared by every view of this document pane.
@@ -478,6 +493,7 @@ impl EditorView {
         if !self.is_markdown(cx) && policy != ProjectionPolicy::RawSource {
             return;
         }
+        self.cancel_wheel_motion();
         let (doc, pane) = (self.doc, self.pane);
         self.model.update(cx, |model, _| {
             model.update_pane(doc, pane, |state| state.set_projection(policy));
@@ -626,6 +642,7 @@ impl EditorView {
     /// view. The scroll happens while the next frame is prepared, when the
     /// block's layout is known.
     pub fn reveal(&mut self, offset: BufferOffset, cx: &mut Context<Self>) {
+        self.cancel_wheel_motion();
         self.pending_reveal = Some(offset);
         self.invalidate(DirtyFlags::SCROLL, cx);
     }

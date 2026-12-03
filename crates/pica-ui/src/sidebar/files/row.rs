@@ -62,7 +62,7 @@ impl Render for FilesPanel {
             .items_center()
             .gap(px(shell.gap))
             .border_b_1()
-            .border_color(shell.border)
+            .border_color(shell.border.opacity(0.58))
             .child(
                 div()
                     .flex_1()
@@ -292,6 +292,7 @@ fn file_row(
     let muted = row.entry.kind == EntryKind::Other || hidden.is_some();
     let name = row.entry.name.clone();
     let mut item = ListRow::new(("file-row", index), row.entry.name.clone())
+        .file_tree_row()
         .leading(leading)
         .icon(icon)
         .depth(row.depth)
@@ -324,7 +325,7 @@ fn file_row(
         row.entry.path.parent()
     };
     let mut wrapper = accepting_drops(
-        div().id(("file-drag", index)),
+        div().id(("file-drag", index)).mx(px(theme.shell.space_xs)),
         &files,
         drop_target,
         theme.shell.drop_target,

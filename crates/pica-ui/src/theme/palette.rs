@@ -15,6 +15,8 @@ pub struct Palette {
     pub paper_raised: Hsla,
     /// A slightly sunken surface (code, tables).
     pub paper_sunken: Hsla,
+    /// The workbench's sidebar surface.
+    pub sidebar: Hsla,
     /// Primary text.
     pub ink: Hsla,
     /// Secondary text that must remain readable on every chrome surface.
@@ -51,9 +53,10 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            paper: rgb(0xfbfaf7).into(),
+            paper: rgb(0xfdfcf9).into(),
             paper_raised: rgb(0xffffff).into(),
             paper_sunken: rgb(0xf0eee8).into(),
+            sidebar: rgb(0xeaeeed).into(),
             ink: rgb(0x26231f).into(),
             readable_muted: rgb(0x5b5750).into(),
             decorative_faint: rgb(0xd5d1c7).into(),
@@ -79,6 +82,7 @@ impl Palette {
             paper: rgb(0x1c1b19).into(),
             paper_raised: rgb(0x2d2b28).into(),
             paper_sunken: rgb(0x262522).into(),
+            sidebar: rgb(0x252a2a).into(),
             ink: rgb(0xe6e2d9).into(),
             readable_muted: rgb(0xc0b9ae).into(),
             decorative_faint: rgb(0x45423c).into(),

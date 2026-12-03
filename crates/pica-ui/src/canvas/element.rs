@@ -20,13 +20,13 @@ use crate::theme::Theme;
 /// Width of the scrollbar's pointer hit target.
 pub(crate) const TRACK_WIDTH: f32 = 12.0;
 /// Width of the painted scrollbar thumb.
-pub(crate) const THUMB_WIDTH: f32 = 6.0;
+pub(crate) const THUMB_WIDTH: f32 = 7.0;
 /// Space between the thumb and the window edge.
-pub(crate) const RIGHT_MARGIN: f32 = 2.0;
+pub(crate) const RIGHT_MARGIN: f32 = 1.0;
 /// Space above and below the scrollbar track.
 pub(crate) const VERTICAL_MARGIN: f32 = 4.0;
 /// Minimum thumb length for long documents.
-pub(crate) const MIN_THUMB_HEIGHT: f32 = 24.0;
+pub(crate) const MIN_THUMB_HEIGHT: f32 = 32.0;
 
 /// A visible block with its layout.
 #[derive(Clone)]
@@ -245,7 +245,7 @@ impl Element for EditorCanvasElement {
             }
         });
         let caret_visible = self.view.read(cx).caret_visible() && focused;
-        let scrollbar_active = self.view.read(cx).scrollbar_active();
+        let scrollbar_emphasis = self.view.read(cx).scrollbar_emphasis();
         // Newest video frames, taken now so a frame delivered since prepaint
         // is still shown; they never leave this thread.
         let frames: Vec<_> = {
@@ -260,7 +260,7 @@ impl Element for EditorCanvasElement {
             frame,
             &theme,
             caret_visible,
-            scrollbar_active,
+            scrollbar_emphasis,
             &frames,
             window,
             cx,
