@@ -97,6 +97,12 @@ impl FileLister {
             .map_err(|error| WorkspaceError::from_io(real, error))
     }
 
+    /// Loads the folder browser's display-only rules. Call on a worker.
+    #[must_use]
+    pub fn folder_view_rules(&self) -> crate::FolderViewRules {
+        crate::FolderViewRules::read(&self.root)
+    }
+
     /// Returns the bytes and identity of a single disk version for a deliberate comparison.
     ///
     /// # Errors
