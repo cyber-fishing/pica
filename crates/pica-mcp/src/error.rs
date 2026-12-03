@@ -64,6 +64,8 @@ pub enum ErrorCode {
     InvalidTableOp,
     /// The export pipeline could not prepare resources or run Pandoc.
     ExportFailed,
+    /// The desktop user stopped the background task.
+    Cancelled,
     /// Reading or writing the file system failed.
     IoError,
     /// An internal invariant was violated.
@@ -99,6 +101,7 @@ impl ErrorCode {
             Self::QuickfixNotFound => "QUICKFIX_NOT_FOUND",
             Self::TableNotFound => "TABLE_NOT_FOUND",
             Self::InvalidTableOp => "INVALID_TABLE_OP",
+            Self::Cancelled => "CANCELLED",
             Self::ExportFailed => "EXPORT_FAILED",
             Self::IoError => "IO_ERROR",
             Self::Internal => "INTERNAL_ERROR",
@@ -172,6 +175,7 @@ impl From<WorkspaceError> for ToolFailure {
             );
         }
         let code = match &error {
+            WorkspaceError::Cancelled => ErrorCode::Cancelled,
             WorkspaceError::OutsideWorkspace { .. } => ErrorCode::OutsideWorkspace,
             WorkspaceError::InvalidPath { .. } | WorkspaceError::NotAFile { .. } => {
                 ErrorCode::InvalidPath

@@ -148,3 +148,75 @@ fn frontmatter_update_creates_a_block_and_honors_review() {
     // YAML can represent null, so this second valid proposal remains ordinary.
     assert!(f.server.reject_proposal(pending).is_ok());
 }
+
+#[test]
+fn live_backlinks_uses_the_background_index_and_preserves_request_ids_on_cancel() {
+    use pica_mcp::LiveMessage;
+    use pica_workspace::{ScanCancel, ScanProgress};
+
+    let mut f = fixture(
+        WriteMode::ReadOnly,
+        &[("a.md", b"# A\n"), ("b.md", b"[to A](a.md)\n")],
+    );
+    f.server.enable_live();
+    let initialized = f
+        .server
+        .handle_live_message(
+            1,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    assert!(initialized.contains("protocolVersion"));
+
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "doc_backlinks", "arguments": { "path": "a.md" } },
+    });
+    let LiveMessage::Index(index) = f.server.handle_live_message_deferred(1, &call.to_string())
+    else {
+        panic!("Live backlinks must run on the workspace index worker");
+    };
+    let cancel = ScanCancel::new();
+    let result = index.run_cancellable(&cancel, |stage| {
+        if matches!(stage, ScanProgress::Files { done: 1, .. }) {
+            cancel.cancel();
+        }
+    });
+    assert!(cancel.is_cancelled());
+    let stopped: Value = serde_json::from_str(&result.complete(true)).unwrap();
+    assert_eq!(stopped["id"], 2);
+    assert_eq!(stopped["result"]["isError"], true);
+    assert!(stopped.to_string().contains("CANCELLED"));
+    assert!(!stopped.to_string().contains("incoming"));
+
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": "resource",
+        "method": "resources/read",
+        "params": { "uri": "pica://doc/a.md/backlinks" },
+    });
+    let LiveMessage::Index(index) = f
+        .server
+        .handle_live_message_deferred(1, &request.to_string())
+    else {
+        panic!("backlinks resource must also run on the index worker");
+    };
+    let response: Value = serde_json::from_str(
+        &index
+            .run_cancellable(&ScanCancel::new(), |_| {})
+            .complete(false),
+    )
+    .unwrap();
+    assert_eq!(response["id"], "resource");
+    let links: Value =
+        serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(links["incoming"][0]["source"], "b.md");
+}

@@ -15,7 +15,8 @@ use crate::tree::SyntaxTree;
 pub(super) fn analyse_document<S: TextSource + ?Sized>(
     tree: &SyntaxTree,
     source: &S,
-) -> Vec<Diagnostic> {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<Diagnostic>> {
     let mut out = Vec::new();
     let mut facts = Facts::default();
     let first_line_ending = tree.first_line_ending(source);
@@ -24,11 +25,16 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
     let cache = tree.diagnostic_cache();
     let reuse = cache.use_block_entries(block_count);
     for block in tree.root().child_nodes() {
+        if cancelled() {
+            return None;
+        }
         let owning = block.range();
         let cached = reuse
             .then(|| cache.get(block.green(), tree.reference_epoch(), newline, owning.start))
             .flatten();
-        let analysis = cached.unwrap_or_else(|| {
+        let analysis = if let Some(cached) = cached {
+            cached
+        } else {
             let ctx = Ctx {
                 tree,
                 source,
@@ -36,12 +42,15 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
                 first_line_ending,
             };
             let mut analysis = BlockAnalysis::default();
-            walk_block(
+            if !walk_block(
                 &ctx,
                 block.clone(),
                 &mut analysis.diagnostics,
                 &mut analysis.facts,
-            );
+                cancelled,
+            ) {
+                return None;
+            }
             if reuse {
                 cache.insert(
                     block.green(),
@@ -52,12 +61,15 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
                 );
             }
             analysis
-        });
+        };
         out.extend(analysis.diagnostics);
         facts.extend(analysis.facts);
     }
+    if cancelled() {
+        return None;
+    }
     duplicates::analyse(&facts, &mut out);
-    out
+    (!cancelled()).then_some(out)
 }
 
 /// Visits the nodes of one top-level block in document order. Literal
@@ -68,9 +80,13 @@ fn walk_block<S: TextSource + ?Sized>(
     block: RedNode,
     out: &mut Vec<Diagnostic>,
     facts: &mut Facts,
-) {
+    cancelled: &dyn Fn() -> bool,
+) -> bool {
     let mut stack = vec![block];
     while let Some(node) = stack.pop() {
+        if cancelled() {
+            return false;
+        }
         match node.kind() {
             SyntaxKind::FencedCodeBlock | SyntaxKind::MathBlock | SyntaxKind::Frontmatter => {
                 out.extend(unclosed::analyse(ctx, &node));
@@ -95,6 +111,7 @@ fn walk_block<S: TextSource + ?Sized>(
         let children: Vec<RedNode> = node.child_nodes().collect();
         stack.extend(children.into_iter().rev());
     }
+    !cancelled()
 }
 
 fn record_link_definition<S: TextSource + ?Sized>(

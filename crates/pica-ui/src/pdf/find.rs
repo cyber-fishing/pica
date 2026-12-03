@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use gpui::{AppContext, Context, Entity, Subscription, Task, Window};
 use pica_pdf::find_all;
+use pica_workspace::ScanCancel;
 
 use super::matches::MatchSet;
 use super::{PAGE_MARGIN, PdfView, hit};
 use crate::components::{TextInput, TextInputEvent};
 use crate::i18n;
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 
 /// Pages searched per background task.
 const BATCH_PAGES: usize = 4;
@@ -34,10 +36,18 @@ pub(super) struct PdfFind {
     start_page: usize,
     /// Next was pressed on the last match found while pages remain unread.
     pending_advance: bool,
-    /// Dropping a task cancels it, so a new query replaces both.
+    /// A new query cancels the previous scan and replaces the timer.
     debounce: Option<Task<()>>,
-    scan: Option<Task<()>>,
+    scan: Option<ScanCancel>,
     _subscription: Subscription,
+}
+
+impl Drop for PdfFind {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.scan {
+            cancel.cancel();
+        }
+    }
 }
 
 impl PdfView {
@@ -96,6 +106,11 @@ impl PdfView {
         let Some(find) = self.find.as_mut() else {
             return;
         };
+        if let Some(cancel) = find.scan.take() {
+            cancel.cancel();
+        }
+        find.generation = find.generation.wrapping_add(1);
+        find.running = false;
         find.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
             this.update(cx, |view, cx| view.start_search(cx)).ok();
@@ -116,7 +131,9 @@ impl PdfView {
         find.searched = 0;
         find.start_page = start;
         find.pending_advance = false;
-        find.scan = None;
+        if let Some(cancel) = find.scan.take() {
+            cancel.cancel();
+        }
         let query = find.input.read(cx).value(cx).to_string();
         find.running = !query.trim().is_empty();
         cx.notify();
@@ -124,16 +141,38 @@ impl PdfView {
             return;
         }
         let count = document.page_count();
+        let cancel = ScanCancel::new();
+        find.scan = Some(cancel.clone());
+        let stop = cancel.clone();
+        let initial = Progress::Count {
+            label: "tasks.pages",
+            done: 0,
+            total: count,
+        };
+        let task = TaskHandle::start(
+            self.tasks.as_ref().and_then(gpui::WeakEntity::upgrade),
+            TaskKind::Search,
+            Scope::Workspace,
+            i18n::tr("tasks.pdf_search").to_string(),
+            initial,
+            move || stop.cancel(),
+            cx,
+        );
         let order: Vec<usize> = (start..count).chain(0..start.min(count)).collect();
-        find.scan = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let mut done = 0;
             for chunk in order.chunks(BATCH_PAGES) {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let (document, query, pages) = (document.clone(), query.clone(), chunk.to_vec());
+                let worker_cancel = cancel.clone();
                 let batch = cx
                     .background_executor()
                     .spawn(async move {
                         pages
                             .into_iter()
+                            .take_while(|_| !worker_cancel.is_cancelled())
                             .filter_map(|page| {
                                 let text = document.page_text(page).ok()?;
                                 Some((page, find_all(&text, &query)))
@@ -141,17 +180,55 @@ impl PdfView {
                             .collect::<Vec<_>>()
                     })
                     .await;
+                if cancel.is_cancelled() {
+                    break;
+                }
                 done += chunk.len();
+                if let Some(task) = &task {
+                    cx.update(|cx| {
+                        task.report(
+                            Progress::Count {
+                                label: "tasks.pages",
+                                done,
+                                total: count,
+                            },
+                            cx,
+                        )
+                    });
+                }
                 let live = this
                     .update(cx, |view, cx| {
                         view.search_batch(generation, done, batch, cx)
                     })
                     .unwrap_or(false);
                 if !live {
-                    return;
+                    cancel.cancel();
+                    break;
                 }
             }
-        }));
+            let cancelled = cancel.is_cancelled();
+            if let Some(task) = task {
+                let outcome = if cancelled {
+                    Completion::Cancelled
+                } else {
+                    Completion::Succeeded
+                };
+                cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
+            }
+            let _ = this.update(cx, |view, cx| {
+                if let Some(find) = view.find.as_mut().filter(|find| {
+                    find.scan
+                        .as_ref()
+                        .is_some_and(|active| active.same_operation(&cancel))
+                }) {
+                    find.running = false;
+                    find.pending_advance = false;
+                    find.scan = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Merges one batch of results. Returns whether the search is still the

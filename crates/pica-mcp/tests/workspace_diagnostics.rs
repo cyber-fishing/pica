@@ -239,3 +239,63 @@ fn live_background_scan_marks_a_foreground_change_stale() {
     assert!(content["stale"][1]["current_revision"].is_u64());
     assert_eq!(content["complete"], false);
 }
+
+#[test]
+fn live_batch_fix_keeps_committed_files_when_stopped_between_files() {
+    use pica_mcp::{LiveAgent, LiveMessage};
+    use pica_workspace::ScanCancel;
+
+    let mut f = fixture(
+        WriteMode::AutoApply,
+        &[("a.md", FENCE.as_bytes()), ("b.md", FENCE.as_bytes())],
+    );
+    let files = requested(&scan(&mut f));
+    f.server.enable_live();
+    f.server
+        .handle_live_message(
+            8,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" },
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "workspace_apply_safe_fixes", "arguments": { "files": files } },
+    });
+    let LiveMessage::Fixes(mut batch) = f
+        .server
+        .handle_live_message_deferred(8, &request.to_string())
+    else {
+        panic!("Live batch fixes must diagnose on a worker");
+    };
+    let cancel = ScanCancel::new();
+    let file = f
+        .server
+        .capture_live_fix(batch.next_file().unwrap())
+        .unwrap();
+    let prepared = file.run(&cancel).unwrap();
+    let result = f
+        .server
+        .complete_live_fix(8, &LiveAgent::Anonymous, prepared);
+    batch.report(result);
+    cancel.cancel();
+    let uncommitted = f
+        .server
+        .capture_live_fix(batch.next_file().unwrap())
+        .unwrap();
+    assert!(uncommitted.run(&cancel).is_none());
+    let response: Value = serde_json::from_str(&batch.complete(true)).unwrap();
+    let result = &response["result"]["structuredContent"];
+    assert_eq!(result["files"].as_array().unwrap().len(), 1);
+    assert_eq!(result["files"][0]["status"], "applied");
+    assert_eq!(result["cancelled"], true);
+    assert_eq!(f.read("a.md"), format!("{FENCE}```\r\n").as_bytes());
+    assert_eq!(f.read("b.md"), FENCE.as_bytes());
+}

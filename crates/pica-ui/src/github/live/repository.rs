@@ -82,13 +82,28 @@ impl RepositoryService for LiveGitHub {
     }
 
     fn ensure_pages(&self, repo: &CreatedRepository) -> Result<String, AccountError> {
+        self.ensure_pages_cancellable(repo, &pica_workspace::ScanCancel::new())
+    }
+
+    fn ensure_pages_cancellable(
+        &self,
+        repo: &CreatedRepository,
+        cancel: &pica_workspace::ScanCancel,
+    ) -> Result<String, AccountError> {
+        if cancel.is_cancelled() {
+            return Err(AccountError::Cancelled);
+        }
         self.with_session(|client, session| {
+            if cancel.is_cancelled() {
+                return Ok(Err(AccountError::Cancelled));
+            }
             if !session.user.login.eq_ignore_ascii_case(&repo.owner) {
                 return Ok(Err(other("github.docs_pages_wrong_account")));
             }
             let source = pages_source();
             let pages = match client.pages(session, &repo.owner, &repo.name)? {
                 Some(pages) => pages,
+                None if cancel.is_cancelled() => return Ok(Err(AccountError::Cancelled)),
                 None => client.enable_pages(session, &repo.owner, &repo.name, &source)?,
             };
             // The create request can also return an existing site (409).

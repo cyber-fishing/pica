@@ -17,10 +17,19 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
     tree: &SyntaxTree,
     source: &S,
     config: &LintConfig,
+    cancelled: &dyn Fn() -> bool,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let document_end = tree.root().range().end;
-    visit(tree, source, config, tree.root(), document_end, &mut out);
+    visit(
+        tree,
+        source,
+        config,
+        tree.root(),
+        document_end,
+        &mut out,
+        cancelled,
+    );
     out
 }
 
@@ -31,7 +40,11 @@ fn visit<S: TextSource + ?Sized>(
     node: RedNode,
     document_end: BufferOffset,
     out: &mut Vec<Diagnostic>,
+    cancelled: &dyn Fn() -> bool,
 ) {
+    if cancelled() {
+        return;
+    }
     let node = if node.kind() == SyntaxKind::InlineContent {
         tree.inline(source, &node)
     } else {
@@ -45,12 +58,15 @@ fn visit<S: TextSource + ?Sized>(
         analyse_blank_lines(tree, config, &node, out);
     }
     for child in node.children() {
+        if cancelled() {
+            return;
+        }
         match child {
             crate::red::RedElement::Token(token) => {
                 analyse_whitespace(tree, source, config, &token, document_end, out);
             }
             crate::red::RedElement::Node(child) => {
-                visit(tree, source, config, child, document_end, out);
+                visit(tree, source, config, child, document_end, out, cancelled);
             }
         }
     }

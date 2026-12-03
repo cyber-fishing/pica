@@ -22,6 +22,11 @@ pub(crate) enum TaskKind {
     Export,
     Publish,
     Import,
+    Search,
+    Check,
+    Index,
+    Git,
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +40,11 @@ pub(crate) enum Progress {
     #[default]
     Indeterminate,
     Label(&'static str),
+    Count {
+        label: &'static str,
+        done: usize,
+        total: usize,
+    },
     Operation(Operation),
     Stage {
         label: &'static str,

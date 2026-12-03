@@ -7,15 +7,21 @@ use std::ops::Range;
 use pica_buffer::{BufferOffset, SelectionSet, TextSource};
 use pica_markdown::outline;
 use pica_workspace::{
-    DocumentId, SearchQuery, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
+    DocumentId, ScanCancel, ScanProgress, SearchQuery, WorkspaceDiagnosticReport,
     WorkspaceDiagnosticsSnapshot, WorkspacePath, WorkspaceSnapshot,
 };
 use serde_json::{Value, json};
 
-use crate::error::ToolError;
-use crate::protocol::{INVALID_PARAMS, RequestId, RpcError};
+use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::gate::Opened;
+use crate::protocol::{INVALID_PARAMS, RequestId, RpcError, SERVER_ERROR};
 use crate::server::McpServer;
 use crate::tools;
+
+mod fixes;
+mod rename;
+pub use fixes::{LiveFixBatch, LiveFixFile, LiveFixJob, LivePreparedFix};
+pub use rename::{LiveRename, LiveRenameResult};
 
 /// A Live message either completed in the shared foreground session or captured
 /// an immutable read job for background execution.
@@ -28,6 +34,12 @@ pub enum LiveMessage {
     /// A whole-workspace diagnostics scan whose result must be published
     /// through the foreground document/revision gate.
     Diagnostics(LiveDiagnostics),
+    /// A link query that requires building the workspace index.
+    Index(LiveIndex),
+    /// A validated batch of per-document safe fixes.
+    Fixes(LiveFixBatch),
+    /// A file move whose workspace reference plan runs on a worker.
+    Rename(LiveRename),
 }
 
 /// An immutable diagnostics job. Only the background scan runs off the UI
@@ -46,10 +58,20 @@ impl LiveDiagnostics {
     /// Reads and parses all listed Markdown files without touching shared state.
     #[must_use]
     pub fn run(self) -> LiveDiagnosticsReport {
-        let report = self.snapshot.scan(&WorkspaceDiagnosticsCancel::new());
+        self.run_cancellable(&ScanCancel::new(), |_| {})
+    }
+
+    /// Runs the scan and disk verification with cooperative cancellation.
+    #[must_use]
+    pub fn run_cancellable(
+        self,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> LiveDiagnosticsReport {
+        let report = self.snapshot.scan_with_progress(cancel, progress);
         let stale = self
             .snapshot
-            .stale_disk_sources(&report)
+            .stale_disk_sources_cancellable(&report, cancel)
             .into_iter()
             .collect();
         LiveDiagnosticsReport {
@@ -89,11 +111,112 @@ impl LiveSearch {
     /// Runs the immutable job and returns its JSON-RPC response.
     #[must_use]
     pub fn run(self) -> String {
-        complete_tool(
-            self.id,
-            tools::run_workspace_search(&self.snapshot, &self.query),
+        let result = self.run_cancellable(&ScanCancel::new(), |_| {});
+        result.complete(false)
+    }
+
+    /// Runs the search with cooperative cancellation and file progress.
+    #[must_use]
+    pub fn run_cancellable(
+        self,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> LiveReadResponse {
+        let result = self
+            .snapshot
+            .search_with_progress(&self.query, cancel, progress);
+        LiveReadResponse {
+            id: self.id,
+            tool: true,
+            result: result
+                .map(tools::workspace_search_result)
+                .map_err(ToolError::from),
+        }
+    }
+}
+
+/// An index operation for a gated document on an immutable workspace.
+#[derive(Debug)]
+pub struct LiveIndex {
+    pub(crate) id: RequestId,
+    pub(crate) snapshot: WorkspaceSnapshot,
+    pub(crate) opened: Opened,
+    pub(crate) resource: Option<String>,
+}
+
+impl LiveIndex {
+    /// Builds the index and prepares the tool or resource response.
+    #[must_use]
+    pub fn run_cancellable(
+        self,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> LiveReadResponse {
+        let value = self
+            .snapshot
+            .index_cancellable(cancel, progress)
+            .map(|index| {
+                crate::views::backlinks_value(&self.opened.path, self.opened.revision, &index)
+            });
+        let tool = self.resource.is_none();
+        let result = match (self.resource, value) {
+            (Some(uri), Some(value)) => Ok(json!({
+                "contents": [{ "uri": uri, "mimeType": "application/json", "text": value.to_string() }],
+            })),
+            (None, Some(value)) => Ok(value),
+            (_, None) => Err(cancelled()),
+        };
+        LiveReadResponse {
+            id: self.id,
+            tool,
+            result,
+        }
+    }
+}
+
+/// A completed background read retaining the original request ID.
+#[derive(Debug)]
+pub struct LiveReadResponse {
+    id: RequestId,
+    tool: bool,
+    result: Result<Value, ToolError>,
+}
+
+impl LiveReadResponse {
+    /// Whether the worker prepared a successful response.
+    #[must_use]
+    pub fn succeeded(&self) -> bool {
+        self.result.is_ok()
+    }
+
+    /// Encodes the result at the point where the host publishes it.
+    #[must_use]
+    pub fn complete(self, was_cancelled: bool) -> String {
+        if self.tool {
+            return complete_tool(
+                self.id,
+                if was_cancelled {
+                    Err(cancelled())
+                } else {
+                    self.result
+                },
+            );
+        }
+        if let Ok(result) = self.result
+            && !was_cancelled
+        {
+            return crate::protocol::success(&self.id, result);
+        }
+        crate::protocol::failure(
+            Some(&self.id),
+            &RpcError::new(SERVER_ERROR, "task cancelled")
+                .with_data(json!({ "code": ErrorCode::Cancelled.as_str() })),
         )
     }
+}
+
+fn cancelled() -> ToolError {
+    ToolFailure::new(ErrorCode::Cancelled, "task cancelled").into()
 }
 
 /// Preserves the exact `tools/call` result/error envelope for deferred tools.
@@ -121,6 +244,57 @@ pub struct RevealRequest {
 }
 
 impl McpServer {
+    pub(crate) fn submit_live_worker_write(
+        &mut self,
+        session: u64,
+        agent: &crate::LiveAgent,
+        prepare: impl FnOnce(
+            &mut crate::gate::DocGate<'_>,
+        ) -> Result<crate::ProposalAction, ToolFailure>,
+    ) -> Result<Value, ToolError> {
+        self.with_live_client(session, |server| {
+            if !server.initialized || agent.is_reviewer() || *agent == crate::LiveAgent::Revoked {
+                return Err(ToolFailure::new(
+                    ErrorCode::WriteForbidden,
+                    "the Live client can no longer write",
+                )
+                .into());
+            }
+            let mut agent_changes = Vec::new();
+            let mut context = tools::ToolContext {
+                gate: crate::gate::DocGate {
+                    workspace: &mut server.workspace,
+                    ledger: &mut server.ledger,
+                    cache: &mut server.cache,
+                    export: &*server.export,
+                },
+                mode: server.config.mode,
+                client: &server.client,
+                owner: crate::identity::ProposalOwner {
+                    session: Some(session),
+                    principal: agent.principal().map(str::to_owned),
+                },
+                reviewer: false,
+                review_reads: &mut server.review_reads,
+                proposals: &mut server.proposals,
+                agent_changes: &mut agent_changes,
+                max_payload_bytes: server.config.max_payload_bytes,
+                editor_context: &server.editor_context,
+                pending_reveal: &mut server.pending_reveal,
+            };
+            let outcome = crate::policy::submit(&mut context, prepare);
+            server.record_agent_changes(agent_changes);
+            server.tidy();
+            outcome
+        })
+    }
+
+    /// Discards a completed scan after the desktop user cancelled it.
+    #[must_use]
+    pub fn cancel_live_diagnostics(completed: LiveDiagnosticsReport) -> String {
+        complete_tool(completed.id, Err(cancelled()))
+    }
+
     /// Publishes a background diagnostics scan at current document revisions.
     /// Stale rows are returned explicitly rather than presented as current.
     #[must_use]

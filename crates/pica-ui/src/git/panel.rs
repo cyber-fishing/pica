@@ -15,6 +15,7 @@ use crate::github;
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
 use crate::sidebar::visibility::PanelGate;
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 
 /// Work that needs the open documents saved first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,15 @@ pub struct GitPanel {
 }
 
 impl EventEmitter<GitEvent> for GitPanel {}
+
+impl Drop for GitPanel {
+    fn drop(&mut self) {
+        self.cancel_running();
+        if let Some(cancel) = &self.reading {
+            cancel.cancel();
+        }
+    }
+}
 
 impl GitPanel {
     /// Creates the panel for the workspace of `model`. It reads the
@@ -232,6 +242,24 @@ impl GitPanel {
         matches!(self.load, Load::GitMissing)
     }
 
+    fn start_task(
+        &self,
+        title: &'static str,
+        cancel: &CancelToken,
+        cx: &mut Context<Self>,
+    ) -> Option<TaskHandle> {
+        let stop = cancel.clone();
+        TaskHandle::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Git,
+            Scope::Workspace,
+            i18n::tr(title).to_string(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        )
+    }
+
     fn root(&self, cx: &gpui::App) -> PathBuf {
         self.model.read(cx).session().root().to_path_buf()
     }
@@ -255,6 +283,7 @@ impl GitPanel {
         let generation = self.generation;
         let cancel = CancelToken::new();
         self.reading = Some(cancel.clone());
+        let task = self.start_task("tasks.git_status", &cancel, cx);
         let config = self.config.clone();
         let root = self.root(cx);
         let selection = self.selected.clone();
@@ -269,11 +298,16 @@ impl GitPanel {
                     )
                 })
                 .await;
+            finish_task(task, &outcome.0, cx);
             this.update(cx, |this, cx| {
                 this.reading = None;
                 if this.generation == generation {
-                    this.published_site = outcome.1;
-                    this.apply(outcome.0, cx);
+                    if !matches!(outcome.0, Err(GitError::Cancelled)) {
+                        this.published_site = outcome.1;
+                        this.apply(outcome.0, cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
                 if std::mem::take(&mut this.refresh_queued) {
                     this.refresh(cx);
@@ -366,6 +400,7 @@ impl GitPanel {
     /// afterwards.
     fn run<T: Send + 'static>(
         &mut self,
+        title: &'static str,
         work: impl FnOnce(&Repo, &CancelToken) -> Result<T, GitError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
@@ -380,6 +415,7 @@ impl GitPanel {
         let repo = (**repo).clone().with_push(super::push_command(cx));
         let cancel = CancelToken::new();
         self.running = Some(cancel.clone());
+        let task = self.start_task(title, &cancel, cx);
         self.notice = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -387,6 +423,7 @@ impl GitPanel {
                 .background_executor()
                 .spawn(async move { work(&repo, &cancel) })
                 .await;
+            finish_task(task, &outcome, cx);
             this.update_in(cx, |this, window, cx| {
                 this.running = None;
                 match outcome {
@@ -410,6 +447,7 @@ impl GitPanel {
     /// Stages `paths`.
     pub fn stage(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
+            "git.stage",
             move |repo, cancel| repo.stage(&paths, cancel),
             |_, (), _, _| {},
             window,
@@ -420,6 +458,7 @@ impl GitPanel {
     /// Unstages `paths`.
     pub fn unstage(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
+            "git.unstage",
             move |repo, cancel| repo.unstage(&paths, cancel),
             |_, (), _, _| {},
             window,
@@ -484,6 +523,7 @@ impl GitPanel {
         };
         let name = path.display().to_string();
         self.run(
+            "tasks.git_resolve",
             move |repo, cancel| repo.resolve(&path, resolution, cancel),
             move |this, resolved, _, cx| {
                 let args = [("path".to_owned(), name)];
@@ -545,6 +585,7 @@ impl GitPanel {
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value(cx).to_string();
         self.run(
+            "git.commit",
             move |repo, cancel| repo.commit(&message, cancel),
             |this, committed, window, cx| {
                 this.message
@@ -566,6 +607,7 @@ impl GitPanel {
 
     fn run_pull(&mut self, auth: Option<HttpsAuth>, window: &mut Window, cx: &mut Context<Self>) {
         self.run(
+            "git.pull",
             move |repo, cancel| repo.pull(cancel, auth.as_ref()),
             |this, outcome, _, cx| match outcome {
                 PullOutcome::UpToDate => this.say("git.up_to_date", &[], cx),
@@ -596,12 +638,14 @@ impl GitPanel {
         let config = self.config.clone();
         let cancel = CancelToken::new();
         self.running = Some(cancel.clone());
+        let task = self.start_task("git.init_repository", &cancel, cx);
         self.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move { Repo::init_with(&config, &root, &cancel) })
                 .await;
+            finish_task(task, &outcome, cx);
             this.update(cx, |this, cx| {
                 this.running = None;
                 match outcome {
@@ -620,7 +664,8 @@ impl GitPanel {
         let root = self.root(cx);
         let folder = github::folder_name(&root);
         let panel = cx.entity();
-        github::create_repo::open(window, cx, root, &folder, move |_, cx| {
+        let tasks = self.model.read(cx).task_center();
+        github::create_repo::open(window, cx, root, &folder, tasks, move |_, cx| {
             panel.update(cx, |panel, cx| panel.refresh(cx));
         });
     }
@@ -629,6 +674,7 @@ impl GitPanel {
     pub fn request_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_push = None;
         self.run(
+            "tasks.git_push_plan",
             |repo, cancel| repo.push_plan(cancel),
             |this, plan, _, cx| {
                 this.pending_push = Some(plan);
@@ -665,6 +711,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         self.run(
+            "git.push",
             move |repo, cancel| repo.push(&plan, cancel, auth.as_ref()).map(|()| plan),
             |this, plan, _, cx| {
                 this.say(
@@ -680,6 +727,17 @@ impl GitPanel {
             window,
             cx,
         );
+    }
+}
+
+fn finish_task<T>(task: Option<TaskHandle>, result: &Result<T, GitError>, cx: &gpui::AsyncApp) {
+    if let Some(task) = task {
+        let (outcome, message) = match result {
+            Ok(_) => (Completion::Succeeded, String::new()),
+            Err(GitError::Cancelled) => (Completion::Cancelled, String::new()),
+            Err(error) => (Completion::Failed, view_model::describe(error).to_string()),
+        };
+        cx.update(|cx| task.finish_simple(outcome, message, cx));
     }
 }
 

@@ -11,6 +11,9 @@ use crate::session::DocumentId;
 /// Paths are for display only and are never used to make decisions.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// The caller requested that the workspace operation stop.
+    #[error("operation cancelled")]
+    Cancelled,
     /// The path resolves to a location outside the workspace root.
     #[error("path is outside the workspace: {}", path.display())]
     OutsideWorkspace {

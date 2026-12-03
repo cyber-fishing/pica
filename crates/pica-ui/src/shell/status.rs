@@ -75,6 +75,11 @@ impl EventEmitter<StatusBarEvent> for StatusBar {}
 impl StatusBar {
     /// Creates a status bar with no target.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
+        let tasks = model.read(cx).task_center().unwrap_or_else(|| {
+            let tasks = cx.new(crate::task_center::TaskCenter::new);
+            model.update(cx, |model, _| model.set_task_center(&tasks));
+            tasks
+        });
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
         let model_events = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
             if matches!(event, ModelEvent::DiagnosticsChanged(_)) {
@@ -88,7 +93,7 @@ impl StatusBar {
             pdf_target: None,
             resource_target: None,
             notices: NoticeCollection::default(),
-            tasks: cx.new(crate::task_center::TaskCenter::new),
+            tasks,
             notice_center_open: false,
             notice_focus: cx.focus_handle(),
             notice_center_focus: cx.focus_handle(),

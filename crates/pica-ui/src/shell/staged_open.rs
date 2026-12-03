@@ -5,14 +5,14 @@
 //!
 //! A document that is still opening has no `DocumentId`, so nothing can edit,
 //! save, autosave or recover it; cancelling or closing the workspace simply
-//! drops the pending entry and its task.
+//! stops the reader and discards its pending entry.
 
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled, Task,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled,
     Window, div, px,
 };
 use pica_buffer::BufferOffset;
@@ -20,6 +20,7 @@ use pica_workspace::{LoadedDocument, OpenStart, WorkspaceError, WorkspacePath};
 
 use super::{Open, ShellError, WorkbenchView};
 use crate::components::{Icon, icon_button};
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 use crate::theme::Theme;
 
 /// Files at least this large are opened in the background; smaller ones parse
@@ -40,8 +41,7 @@ struct PendingOpen {
     pane: u64,
     selection: Option<Range<BufferOffset>>,
     cancelled: Arc<AtomicBool>,
-    /// Dropping the task also drops the read and parse it is waiting for.
-    _task: Task<()>,
+    task: Option<TaskHandle>,
 }
 
 impl StagedOpens {
@@ -54,8 +54,8 @@ impl StagedOpens {
     }
 }
 
-impl PendingOpen {
-    fn cancel(self) {
+impl Drop for PendingOpen {
+    fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 }
@@ -83,6 +83,21 @@ impl WorkbenchView {
             return Ok(false);
         }
         let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        let task = TaskHandle::start(
+            open.model.read(cx).task_center(),
+            TaskKind::Open,
+            Scope::Workspace,
+            crate::i18n::text(
+                "tasks.open_file",
+                &[("name".into(), path.file_name().to_owned())],
+                &format!("Open {}", path.file_name()),
+            )
+            .to_string(),
+            Progress::Indeterminate,
+            move || stop.store(true, Ordering::Relaxed),
+            cx,
+        );
         let flag = Arc::clone(&cancelled);
         let load = cx.background_spawn(async move { staged.load_unless_cancelled(&flag) });
         let Some(open) = self.open.as_mut() else {
@@ -90,13 +105,20 @@ impl WorkbenchView {
         };
         open.staged.next += 1;
         let id = open.staged.next;
-        let task = cx.spawn_in(window, async move |this, cx| {
+        let worker_task = task.clone();
+        let cancellation = cancelled.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let loaded = load.await;
-            this.update_in(cx, |this, window, cx| {
-                this.finish_staged_open(id, loaded, window, cx);
-            })
-            .ok();
-        });
+            let (outcome, message) = this
+                .update_in(cx, |this, window, cx| {
+                    this.finish_staged_open(id, &cancellation, loaded, window, cx)
+                })
+                .unwrap_or((Completion::Cancelled, String::new()));
+            if let Some(task) = worker_task {
+                gpui::AsyncApp::update(cx, |cx| task.finish_simple(outcome, message, cx));
+            }
+        })
+        .detach();
         let pane = open.panes[open.active_pane].id;
         open.staged.pending.push(PendingOpen {
             id,
@@ -104,7 +126,7 @@ impl WorkbenchView {
             pane,
             selection,
             cancelled,
-            _task: task,
+            task,
         });
         cx.notify();
         Ok(true)
@@ -116,7 +138,11 @@ impl WorkbenchView {
             return;
         };
         if let Some(index) = open.staged.position(id) {
-            open.staged.pending.remove(index).cancel();
+            let pending = open.staged.pending.remove(index);
+            if let Some(task) = &pending.task {
+                task.cancel(cx);
+            }
+            drop(pending);
             cx.notify();
         }
     }
@@ -124,27 +150,41 @@ impl WorkbenchView {
     fn finish_staged_open(
         &mut self,
         id: u64,
+        cancelled: &Arc<AtomicBool>,
         loaded: Result<Option<LoadedDocument>, WorkspaceError>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> (Completion, String) {
         let Some(open) = self.open.as_mut() else {
-            return;
+            return (Completion::Cancelled, String::new());
         };
-        let Some(index) = open.staged.position(id) else {
-            return;
+        let Some(index) = open
+            .staged
+            .position(id)
+            .filter(|index| Arc::ptr_eq(&open.staged.pending[*index].cancelled, cancelled))
+        else {
+            return (Completion::Cancelled, String::new());
         };
         let entry = open.staged.pending.remove(index);
         cx.notify();
+        if cancelled.load(Ordering::Relaxed) {
+            return (Completion::Cancelled, String::new());
+        }
         let path = entry.path.clone();
         let outcome = match loaded {
             Ok(Some(loaded)) => self.publish_staged(&entry, loaded, window, cx),
-            Ok(None) => return,
+            Ok(None) => return (Completion::Cancelled, String::new()),
             Err(error) => Err(error.into()),
         };
         match outcome {
-            Ok(()) => self.note_opened(&path),
-            Err(error) => self.report_cannot_open(&path, &error, cx),
+            Ok(()) => {
+                self.note_opened(&path);
+                (Completion::Succeeded, String::new())
+            }
+            Err(error) => {
+                self.report_cannot_open(&path, &error, cx);
+                (Completion::Failed, error.to_string())
+            }
         }
     }
 

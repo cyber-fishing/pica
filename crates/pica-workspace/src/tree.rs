@@ -10,6 +10,7 @@ use ignore::WalkBuilder;
 use crate::error::WorkspaceError;
 use crate::path::{WorkspacePath, is_markdown_name, is_pdf_name};
 use crate::registry::file_id;
+use crate::scan::ScanCancel;
 use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, shown};
 use crate::visibility::Visibility;
 
@@ -17,17 +18,18 @@ use crate::visibility::Visibility;
 ///
 /// The walk itself applies no ignore, hidden or global-git filter: the rules
 /// live in [`Visibility`] only. Symbolic links are not followed.
-fn walker(root: &Path, visibility: Arc<Visibility>) -> WalkBuilder {
+fn walker(root: &Path, visibility: Arc<Visibility>, cancel: ScanCancel) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(false)
         .follow_links(false)
         .filter_entry(move |entry| {
-            entry.depth() == 0
-                || visibility.admits(
-                    entry.path(),
-                    entry.file_type().is_some_and(|kind| kind.is_dir()),
-                )
+            !cancel.is_cancelled()
+                && (entry.depth() == 0
+                    || visibility.admits(
+                        entry.path(),
+                        entry.file_type().is_some_and(|kind| kind.is_dir()),
+                    ))
         });
     builder
 }
@@ -112,7 +114,15 @@ pub(crate) fn list_dir(
 /// Symbolic links to directories are not descended; symbolic links to files
 /// inside the workspace are included. Unreadable entries are skipped.
 pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
-    files_of_kind(root, config, is_markdown_name, |kind| {
+    markdown_files_cancellable(root, config, &ScanCancel::new())
+}
+
+pub(crate) fn markdown_files_cancellable(
+    root: &Path,
+    config: &WorkspaceConfig,
+    cancel: &ScanCancel,
+) -> Vec<WorkspacePath> {
+    files_of_kind(root, config, cancel, is_markdown_name, |kind| {
         kind == EntryKind::Markdown
     })
 }
@@ -120,13 +130,21 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
 /// Every file in the default listed-document set, of any kind, sorted by
 /// path: the files a page may link to and have published.
 pub(crate) fn listed_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
-    files_of_kind(root, config, |_| true, |kind| kind != EntryKind::Directory)
+    listed_files_cancellable(root, config, &ScanCancel::new())
 }
 
-/// Every listed regular file, sorted by path. Quick Open offers all of them;
-/// the resource router decides whether one is Markdown, PDF, text or media.
-pub(crate) fn openable_files(root: &Path, config: &WorkspaceConfig) -> Vec<WorkspacePath> {
-    listed_files(root, config)
+pub(crate) fn listed_files_cancellable(
+    root: &Path,
+    config: &WorkspaceConfig,
+    cancel: &ScanCancel,
+) -> Vec<WorkspacePath> {
+    files_of_kind(
+        root,
+        config,
+        cancel,
+        |_| true,
+        |kind| kind != EntryKind::Directory,
+    )
 }
 
 /// The listed files whose name passes `name_ok` and whose kind passes
@@ -135,12 +153,14 @@ pub(crate) fn openable_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
 fn files_of_kind(
     root: &Path,
     config: &WorkspaceConfig,
+    cancel: &ScanCancel,
     name_ok: impl Fn(&str) -> bool,
     wanted: impl Fn(EntryKind) -> bool,
 ) -> Vec<WorkspacePath> {
     let visibility = Arc::new(Visibility::new(root, config));
-    let mut files: Vec<WorkspacePath> = walker(root, visibility)
+    let mut files: Vec<WorkspacePath> = walker(root, visibility, cancel.clone())
         .build()
+        .take_while(|_| !cancel.is_cancelled())
         .flatten()
         .filter(|entry| entry.depth() > 0)
         .filter_map(|entry| {
@@ -156,6 +176,9 @@ fn files_of_kind(
             Some(WorkspacePath::from_normalized(parts?.join("/")))
         })
         .collect();
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
     files.sort();
     files
 }

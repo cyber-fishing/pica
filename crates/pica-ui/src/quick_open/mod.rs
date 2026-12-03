@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Task,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription,
     Window, div, px,
 };
-use pica_workspace::{FileLister, WorkspacePath};
+use pica_workspace::{FileLister, ScanCancel, WorkspacePath};
 
 use crate::components::{
     EmptyState, Icon, ListRow, Palette, PaletteSelection, TextInput, TextInputEvent,
@@ -23,6 +23,7 @@ use crate::components::{
 };
 use crate::i18n;
 use crate::keymap::{QuickOpenNext, QuickOpenPrevious, palette_navigation_bindings};
+use crate::task_center::{Completion, Progress, Scope, TaskCenter, TaskHandle, TaskKind};
 use crate::theme::Theme;
 
 pub(crate) use model::recent_files;
@@ -57,14 +58,23 @@ pub struct QuickOpen {
     recent: Arc<Vec<WorkspacePath>>,
     rows: Vec<Row>,
     selection: PaletteSelection,
-    /// The ranking of the latest query; replacing it drops a stale one.
-    ranking: Task<()>,
+    ranking: Option<ScanCancel>,
+    walk: ScanCancel,
+    tasks: Option<gpui::WeakEntity<TaskCenter>>,
     _field_events: Subscription,
     _focus_out: Subscription,
-    _walk: Task<()>,
 }
 
 impl EventEmitter<QuickOpenEvent> for QuickOpen {}
+
+impl Drop for QuickOpen {
+    fn drop(&mut self) {
+        self.walk.cancel();
+        if let Some(cancel) = &self.ranking {
+            cancel.cancel();
+        }
+    }
+}
 
 impl QuickOpen {
     /// A palette over the files `lister` finds, with `recent` (newest first)
@@ -72,6 +82,16 @@ impl QuickOpen {
     pub fn new(
         lister: FileLister,
         recent: Vec<WorkspacePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_tasks(lister, recent, None, window, cx)
+    }
+
+    pub(crate) fn with_tasks(
+        lister: FileLister,
+        recent: Vec<WorkspacePath>,
+        tasks: Option<gpui::WeakEntity<TaskCenter>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,18 +119,28 @@ impl QuickOpen {
         let focus_out = cx.on_focus_out(&input.focus_handle(cx), window, |_, _, _, cx| {
             cx.emit(QuickOpenEvent::Close);
         });
-        let walk = cx.spawn(async move |this, cx| {
+        let walk = ScanCancel::new();
+        let cancel = walk.clone();
+        let task = start_task(tasks.as_ref(), "tasks.discover", &walk, cx);
+        cx.spawn(async move |this, cx| {
+            let worker_cancel = cancel.clone();
             let paths = cx
                 .background_executor()
-                .spawn(async move { lister.list() })
+                .spawn(async move { lister.list_cancellable(&worker_cancel) })
                 .await;
+            let cancelled = finish_task(task, &cancel, cx);
             this.update(cx, |this, cx| {
-                this.paths = Arc::new(paths);
                 this.loaded = true;
-                this.refresh(cx);
+                if cancelled {
+                    cx.notify();
+                } else {
+                    this.paths = Arc::new(paths);
+                    this.refresh(cx);
+                }
             })
             .ok();
-        });
+        })
+        .detach();
         Self {
             input,
             paths: Arc::new(Vec::new()),
@@ -119,10 +149,11 @@ impl QuickOpen {
             recent: Arc::new(recent),
             rows: Vec::new(),
             selection: PaletteSelection::default(),
-            ranking: Task::ready(()),
+            ranking: None,
+            walk,
+            tasks,
             _field_events: field_events,
             _focus_out: focus_out,
-            _walk: walk,
         }
     }
 
@@ -147,25 +178,47 @@ impl QuickOpen {
     /// Ranks the files for the current query on the background executor. A
     /// newer keystroke replaces the task, so a stale ranking never lands.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded {
+            return;
+        }
+        if let Some(cancel) = self.ranking.take() {
+            cancel.cancel();
+        }
         let query = self.input.read(cx).value(cx).to_string();
         self.ranking_pending = true;
         self.rows.clear();
         self.selection.reset();
         cx.notify();
         let (paths, recent) = (Arc::clone(&self.paths), Arc::clone(&self.recent));
-        self.ranking = cx.spawn(async move |this, cx| {
+        let cancel = ScanCancel::new();
+        self.ranking = Some(cancel.clone());
+        let task = start_task(self.tasks.as_ref(), "tasks.rank_files", &cancel, cx);
+        cx.spawn(async move |this, cx| {
+            let worker_cancel = cancel.clone();
             let rows = cx
                 .background_executor()
-                .spawn(async move { rows_for(&query, &paths, &recent, ROW_LIMIT) })
+                .spawn(async move { rows_for(&query, &paths, &recent, ROW_LIMIT, &worker_cancel) })
                 .await;
+            let cancelled = finish_task(task, &cancel, cx);
             this.update(cx, |this, cx| {
+                if !this
+                    .ranking
+                    .as_ref()
+                    .is_some_and(|active| active.same_operation(&cancel))
+                {
+                    return;
+                }
+                this.ranking = None;
                 this.ranking_pending = false;
-                this.rows = rows;
+                if !cancelled {
+                    this.rows = rows;
+                }
                 this.selection.reset();
                 cx.notify();
             })
             .ok();
-        });
+        })
+        .detach();
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -290,4 +343,35 @@ impl Render for QuickOpen {
                 .child(list),
             )
     }
+}
+
+fn start_task(
+    tasks: Option<&gpui::WeakEntity<TaskCenter>>,
+    label: &'static str,
+    cancel: &ScanCancel,
+    cx: &mut gpui::App,
+) -> Option<TaskHandle> {
+    let stop = cancel.clone();
+    TaskHandle::start(
+        tasks.and_then(gpui::WeakEntity::upgrade),
+        TaskKind::Search,
+        Scope::Workspace,
+        i18n::tr("quick_open.title").to_string(),
+        Progress::Label(label),
+        move || stop.cancel(),
+        cx,
+    )
+}
+
+fn finish_task(task: Option<TaskHandle>, cancel: &ScanCancel, cx: &gpui::AsyncApp) -> bool {
+    let cancelled = cancel.is_cancelled();
+    if let Some(task) = task {
+        let outcome = if cancelled {
+            Completion::Cancelled
+        } else {
+            Completion::Succeeded
+        };
+        cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
+    }
+    cancelled
 }

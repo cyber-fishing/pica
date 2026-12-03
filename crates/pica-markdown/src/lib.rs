@@ -32,7 +32,8 @@ pub use diagnostics::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticCacheStats, DiagnosticCode, DiagnosticSet,
     DiagnosticSeverity, LINT_CONFIG_VERSION, LintConfig, LintConfigError, LintFixError, LintLevel,
     LintOptions, LintRules, MAX_CONSECUTIVE_BLANK_LINES, MIN_CONSECUTIVE_BLANK_LINES, diagnostics,
-    diagnostics_with_lints, preferred_diagnostic_edits, preferred_lint_edits,
+    diagnostics_with_lints, diagnostics_with_lints_cancellable, preferred_diagnostic_edits,
+    preferred_lint_edits,
 };
 pub use dialect::DialectFlags;
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};

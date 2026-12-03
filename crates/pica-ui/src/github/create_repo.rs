@@ -73,6 +73,9 @@ pub fn create_and_link(
 ) -> Result<CreatedRepository, CreateError> {
     let repo = workspace_repository(root, cancel)?;
     refuse_existing_origin(&repo, replace_origin, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(GitError::Cancelled.into());
+    }
     let created = repositories.create_repository(repository)?;
     link(&repo, &created.clone_url, replace_origin, cancel).map_err(|error| {
         CreateError::Linking(Box::new(LinkFailure {

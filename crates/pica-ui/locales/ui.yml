@@ -2982,6 +2982,60 @@ publish_progress:
     zh-CN: "推送已取消，远端可能已接收提交。请先重新比较远端分支，再次确认发布。"
 
 tasks:
+  open_file:
+    en: "Open %{name}"
+    zh-CN: "打开 %{name}"
+  scan_recovery:
+    en: "Check recovery drafts"
+    zh-CN: "检查恢复草稿"
+  rename_references:
+    en: "Update links for file move"
+    zh-CN: "更新移动文件的链接"
+  import_files:
+    en: "Import files and folders"
+    zh-CN: "导入文件和文件夹"
+  rank_files:
+    en: "Matching file names"
+    zh-CN: "正在匹配文件名"
+  document_check:
+    en: "Check document"
+    zh-CN: "检查文档"
+  workspace_fix:
+    en: "Fix workspace problems"
+    zh-CN: "修复工作区问题"
+  git_status:
+    en: "Read Git status"
+    zh-CN: "读取 Git 状态"
+  git_resolve:
+    en: "Resolve Git conflict"
+    zh-CN: "解决 Git 冲突"
+  git_push_plan:
+    en: "Check Git push"
+    zh-CN: "检查 Git 推送"
+  document_search:
+    en: "Search document"
+    zh-CN: "搜索文档"
+  pdf_search:
+    en: "Search PDF"
+    zh-CN: "搜索 PDF"
+  pages:
+    en: "Pages searched"
+    zh-CN: "已搜索页面"
+  workspace_search:
+    en: "Search workspace"
+    zh-CN: "搜索工作区"
+  workspace_check:
+    en: "Check workspace"
+    zh-CN: "检查工作区"
+  workspace_index:
+    en: "Build workspace index"
+    zh-CN: "构建工作区索引"
+  discover:
+    en: "Finding files"
+    zh-CN: "正在查找文件"
+  files:
+    en: "Files processed"
+    zh-CN: "已处理文件"
   title:
     en: "Task Center"
     zh-CN: "任务中心"
@@ -3021,9 +3075,9 @@ tasks:
   retry:
     en: "Retry"
     zh-CN: "重试"
-  pages_cannot_cancel:
-    en: "The Git push was confirmed. GitHub may take a few minutes to build the site."
-    zh-CN: "Git 推送已确认。GitHub 构建网站可能需要几分钟。"
+  pages_cancelled:
+    en: "The Git push is already confirmed. You can resume GitHub Pages setup."
+    zh-CN: "Git 推送已确认。可继续配置 GitHub Pages。"
   queued:
     en: "Queued"
     zh-CN: "已排队"

@@ -456,17 +456,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                             message: message.to_owned(),
                         });
                     }
-                    let agent = match binding {
-                        None => LiveAgent::Anonymous,
-                        Some(agent) if settings.credentials.is_current(agent) => match agent.role()
-                        {
-                            AgentRole::Author => LiveAgent::Author(agent.principal().to_owned()),
-                            AgentRole::Reviewer => {
-                                LiveAgent::Reviewer(agent.principal().to_owned())
-                            }
-                        },
-                        Some(_) => LiveAgent::Revoked,
-                    };
+                    let agent = live_agent(binding, settings);
                     let model = open.model.clone();
                     match view.defer_live_ipc(session, agent, &message, window, cx) {
                         Ok(message) => Ok((model, message)),
@@ -480,25 +470,80 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                     Err(response) => response,
                     Ok((_, LiveMessage::Response(message))) => Response::Mcp { message },
                     Ok((model, LiveMessage::Diagnostics(scan))) => {
-                        let report = cx
-                            .background_executor()
-                            .spawn(async move { scan.run() })
+                        let task = start_scan(&model, TaskKind::Check, "tasks.workspace_check", cx);
+                        let report = task
+                            .run(cx, move |cancel, progress| {
+                                scan.run_cancellable(cancel, |update| progress.report(update))
+                            })
                             .await;
                         let message = cx.update(|cx| {
-                            model.update(cx, |model, _| model.complete_live_diagnostics(report))
+                            if task.finish(Completion::Succeeded, String::new(), cx) {
+                                pica_mcp::McpServer::cancel_live_diagnostics(report)
+                            } else {
+                                model.update(cx, |model, _| model.complete_live_diagnostics(report))
+                            }
                         });
                         Response::Mcp {
                             message: Some(message),
                         }
                     }
-                    Ok((_, LiveMessage::Search(search))) => {
-                        let message = cx
-                            .background_executor()
-                            .spawn(async move { search.run() })
+                    Ok((model, LiveMessage::Search(search))) => {
+                        let task =
+                            start_scan(&model, TaskKind::Search, "tasks.workspace_search", cx);
+                        let result = task
+                            .run(cx, move |cancel, progress| {
+                                search.run_cancellable(cancel, |update| progress.report(update))
+                            })
                             .await;
+                        finish_read(task, result, cx)
+                    }
+                    Ok((model, LiveMessage::Rename(rename))) => {
+                        let task =
+                            start_scan(&model, TaskKind::Check, "tasks.rename_references", cx);
+                        let completed = task
+                            .run(cx, move |cancel, progress| {
+                                rename.run(cancel, |status| progress.report(status))
+                            })
+                            .await;
+                        let cancel = task.cancel.clone();
+                        let result = window.update(cx, |view, _, cx| {
+                            if let Some(agent) = current_live_writer(view, &model, binding, cx)
+                                && !cancel.is_cancelled()
+                            {
+                                let (response, succeeded) = model.update(cx, |model, cx| {
+                                    model.complete_live_rename(session, &agent, completed, cx)
+                                });
+                                return (
+                                    response,
+                                    if succeeded {
+                                        Completion::Succeeded
+                                    } else {
+                                        Completion::Failed
+                                    },
+                                );
+                            }
+                            cancel.cancel();
+                            (completed.cancel(), Completion::Cancelled)
+                        });
+                        let outcome = result
+                            .as_ref()
+                            .map_or(Completion::Cancelled, |(_, outcome)| *outcome);
+                        cx.update(|cx| task.finish_reported(outcome, String::new(), cx));
                         Response::Mcp {
-                            message: Some(message),
+                            message: Some(result.ok()?.0),
                         }
+                    }
+                    Ok((model, LiveMessage::Fixes(batch))) => {
+                        run_live_fixes(&window, &model, session, binding, batch, cx).await
+                    }
+                    Ok((model, LiveMessage::Index(index))) => {
+                        let task = start_scan(&model, TaskKind::Index, "tasks.workspace_index", cx);
+                        let result = task
+                            .run(cx, move |cancel, progress| {
+                                index.run_cancellable(cancel, |update| progress.report(update))
+                            })
+                            .await;
+                        finish_read(task, result, cx)
                     }
                 }
             }
@@ -508,6 +553,161 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             },
         };
         Some(response)
+    }
+
+    use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind, scan::ScanTask};
+
+    fn live_agent(
+        binding: Option<&RegisteredAgent>,
+        settings: &pica_settings::McpSettings,
+    ) -> LiveAgent {
+        match binding {
+            None => LiveAgent::Anonymous,
+            Some(agent) if settings.credentials.is_current(agent) => match agent.role() {
+                AgentRole::Author => LiveAgent::Author(agent.principal().to_owned()),
+                AgentRole::Reviewer => LiveAgent::Reviewer(agent.principal().to_owned()),
+            },
+            Some(_) => LiveAgent::Revoked,
+        }
+    }
+
+    fn current_live_writer(
+        view: &WorkbenchView,
+        model: &gpui::Entity<crate::model::WorkspaceModel>,
+        binding: Option<&RegisteredAgent>,
+        cx: &App,
+    ) -> Option<LiveAgent> {
+        let settings = &view.settings_manager().read(cx).settings().mcp;
+        if !settings.enabled || view.model() != Some(model) {
+            return None;
+        }
+        let agent = live_agent(binding, settings);
+        (!matches!(agent, LiveAgent::Revoked | LiveAgent::Reviewer(_))).then_some(agent)
+    }
+
+    async fn run_live_fixes(
+        window: &WorkbenchWindow,
+        model: &gpui::Entity<crate::model::WorkspaceModel>,
+        session: u64,
+        binding: Option<&RegisteredAgent>,
+        mut batch: pica_mcp::LiveFixBatch,
+        cx: &mut gpui::AsyncApp,
+    ) -> Response {
+        let cancel = pica_workspace::ScanCancel::new();
+        let stop = cancel.clone();
+        let total = batch.file_count();
+        let title = crate::i18n::tr("tasks.workspace_fix").to_string();
+        let task = cx.update(|cx| {
+            TaskHandle::start(
+                model.read(cx).task_center(),
+                TaskKind::Check,
+                Scope::Workspace,
+                title,
+                Progress::Count {
+                    label: "tasks.files",
+                    done: 0,
+                    total,
+                },
+                move || stop.cancel(),
+                cx,
+            )
+        });
+        let mut done = 0;
+        let mut failed = 0;
+        while !cancel.is_cancelled() {
+            let Some(file) = batch.next_file() else { break };
+            let captured =
+                cx.update(|cx| model.update(cx, |model, cx| model.capture_live_fix(file, cx)));
+            let result = match captured {
+                Err(error) => error,
+                Ok(work) => {
+                    let stop = cancel.clone();
+                    let prepared = cx
+                        .background_executor()
+                        .spawn(async move { work.run(&stop) })
+                        .await;
+                    let Some(fix) = prepared.filter(|_| !cancel.is_cancelled()) else {
+                        break;
+                    };
+                    let committed = window.update(cx, |view, _, cx| {
+                        let agent = current_live_writer(view, model, binding, cx)?;
+                        Some(model.update(cx, |model, cx| {
+                            model.complete_live_fix(session, &agent, fix, cx)
+                        }))
+                    });
+                    let Ok(Some(committed)) = committed else {
+                        cancel.cancel();
+                        break;
+                    };
+                    committed
+                }
+            };
+            if result["status"] == "failed" {
+                failed += 1;
+            }
+            batch.report(result);
+            done += 1;
+            if let Some(task) = &task {
+                cx.update(|cx| {
+                    task.report(
+                        Progress::Count {
+                            label: "tasks.files",
+                            done,
+                            total,
+                        },
+                        cx,
+                    )
+                });
+            }
+        }
+        let cancelled = cancel.is_cancelled();
+        if let Some(task) = task {
+            let outcome = if cancelled {
+                Completion::Cancelled
+            } else if failed > 0 {
+                Completion::Failed
+            } else {
+                Completion::Succeeded
+            };
+            let message = format!("{done}/{total}");
+            cx.update(|cx| task.finish_simple(outcome, message, cx));
+        }
+        Response::Mcp {
+            message: Some(batch.complete(cancelled)),
+        }
+    }
+
+    fn start_scan(
+        model: &gpui::Entity<crate::model::WorkspaceModel>,
+        kind: TaskKind,
+        title: &'static str,
+        cx: &gpui::AsyncApp,
+    ) -> ScanTask {
+        cx.update(|cx| {
+            ScanTask::start(
+                model.read(cx).task_center(),
+                kind,
+                Scope::Workspace,
+                title,
+                cx,
+            )
+        })
+    }
+
+    fn finish_read(
+        task: ScanTask,
+        result: pica_mcp::LiveReadResponse,
+        cx: &gpui::AsyncApp,
+    ) -> Response {
+        let outcome = if result.succeeded() {
+            Completion::Succeeded
+        } else {
+            Completion::Failed
+        };
+        let cancelled = cx.update(|cx| task.finish(outcome, String::new(), cx));
+        Response::Mcp {
+            message: Some(result.complete(cancelled)),
+        }
     }
 
     let next_session = Arc::new(AtomicU64::new(1));

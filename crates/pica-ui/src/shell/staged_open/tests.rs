@@ -141,3 +141,31 @@ fn a_file_that_cannot_be_decoded_leaves_nothing_behind(cx: &mut TestAppContext) 
     assert_eq!(tab_count(&view, cx), 0);
     assert_eq!(open_documents(&view, cx), 0);
 }
+
+#[gpui::test]
+fn task_center_cancels_a_large_open_before_registering_a_document(cx: &mut TestAppContext) {
+    use crate::task_center::{Scope, TaskKind};
+
+    let (_dir, view, cx) = fixture(cx);
+    request(&view, cx, LARGE);
+    let (task, center) = view.read_with(cx, |view, cx| {
+        let open = view.open.as_ref().expect("workspace");
+        (
+            open.staged.pending[0]
+                .task
+                .clone()
+                .expect("registered task"),
+            open.model.read(cx).task_center().expect("task center"),
+        )
+    });
+    cx.update(|_, cx| {
+        task.cancel(cx);
+        assert!(center.read(cx).has_active(TaskKind::Open, Scope::Workspace));
+    });
+    cx.run_until_parked();
+    assert!(pending(&view, cx).is_empty());
+    assert_eq!(open_documents(&view, cx), 0);
+    assert!(!center.read_with(cx, |center, _| {
+        center.has_active(TaskKind::Open, Scope::Workspace)
+    }));
+}

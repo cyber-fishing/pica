@@ -147,6 +147,11 @@ impl TaskList {
             (TaskKind::Export, Scope::Document(_)) => Icon::Export,
             (TaskKind::Publish, _) => Icon::ExternalLink,
             (TaskKind::Import, _) => Icon::FilePlus,
+            (TaskKind::Search, _) => Icon::Search,
+            (TaskKind::Check, _) => Icon::Warning,
+            (TaskKind::Index, _) => Icon::FolderOpen,
+            (TaskKind::Git, _) => Icon::GitBranch,
+            (TaskKind::Open, _) => Icon::FileText,
         };
         let (state, tone) = phase_style(task.phase, shell);
         let headline = div()
@@ -447,6 +452,9 @@ fn work_progress(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
         Progress::Label(label) if task.phase == Phase::Running => {
             Some(secondary(shell).child(i18n::tr(label)))
         }
+        Progress::Count { label, done, total } if task.phase == Phase::Running => {
+            Some(secondary(shell).child(count(label, *done, *total)))
+        }
         Progress::Operation(operation) if task.phase == Phase::Running => {
             Some(secondary(shell).child(operation.text()))
         }
@@ -464,15 +472,6 @@ fn work_progress(task: &Task, shell: ShellTheme) -> Option<gpui::Div> {
                         .then_some(status.operation)
                         .flatten()
                         .map(|operation| div().mt(px(shell.space_xs)).child(operation.text())),
-                )
-                .children(
-                    (task.phase == Phase::Running && *label == "github.docs_enabling_pages").then(
-                        || {
-                            div()
-                                .mt(px(shell.space_xs))
-                                .child(i18n::tr("tasks.pages_cannot_cancel"))
-                        },
-                    ),
                 ),
         ),
         Progress::Import {
@@ -596,6 +595,7 @@ fn activity(task: &Task, shell: ShellTheme) -> SharedString {
     match &task.progress {
         Progress::Label(label) => i18n::tr(label),
         Progress::Operation(operation) => operation.text(),
+        Progress::Count { label, done, total } => count(label, *done, *total),
         Progress::Stage {
             label, step, total, ..
         } => stage(label, *step, *total),
@@ -622,6 +622,18 @@ fn activity(task: &Task, shell: ShellTheme) -> SharedString {
         }
         Progress::Indeterminate => i18n::tr("tasks.running"),
     }
+}
+
+fn count(label: &str, done: usize, total: usize) -> SharedString {
+    i18n::text(
+        "tasks.stage",
+        &[
+            ("name".into(), i18n::tr(label).to_string()),
+            ("step".into(), done.to_string()),
+            ("total".into(), total.to_string()),
+        ],
+        &format!("{} ({done}/{total})", i18n::tr(label)),
+    )
 }
 
 fn stage(label: &str, step: u8, total: u8) -> SharedString {

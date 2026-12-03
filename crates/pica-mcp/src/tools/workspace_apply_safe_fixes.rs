@@ -25,9 +25,10 @@ struct Args {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileArgs {
-    path: String,
-    expected_revision: u64,
+#[derive(Debug)]
+pub(crate) struct FileArgs {
+    pub(crate) path: String,
+    pub(crate) expected_revision: u64,
 }
 
 impl Tool for WorkspaceApplySafeFixes {
@@ -75,25 +76,9 @@ impl Tool for WorkspaceApplySafeFixes {
     }
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
-        let args: Args = parse_args(args)?;
-        if args.files.is_empty() || args.files.len() > MAX_FILES {
-            return Err(ToolError::InvalidParams(format!(
-                "files must contain between 1 and {MAX_FILES} entries"
-            )));
-        }
-        let mut paths = BTreeSet::new();
-        if args
-            .files
-            .iter()
-            .any(|file| !paths.insert(file.path.as_str()))
-        {
-            return Err(ToolError::InvalidParams(
-                "files must not contain duplicate paths".to_owned(),
-            ));
-        }
-
-        let mut results = Vec::with_capacity(args.files.len());
-        for file in args.files {
+        let files = parse_files(args)?;
+        let mut results = Vec::with_capacity(files.len());
+        for file in files {
             let path = file.path.clone();
             let outcome = policy::submit(ctx, |gate| {
                 let opened =
@@ -109,17 +94,41 @@ impl Tool for WorkspaceApplySafeFixes {
                 }
                 gate.edits_action(&opened, edits)
             });
-            let result = match outcome {
-                Ok(mut value) => {
-                    if let Some(object) = value.as_object_mut() {
-                        object.insert("path".to_owned(), json!(path));
-                    }
-                    value
-                }
-                Err(error) => file_error(&path, error),
-            };
+            let result = file_result(&path, outcome);
             results.push(result);
         }
         Ok(json!({ "files": results }))
+    }
+}
+
+pub(crate) fn parse_files(args: Value) -> Result<Vec<FileArgs>, ToolError> {
+    let args: Args = parse_args(args)?;
+    if args.files.is_empty() || args.files.len() > MAX_FILES {
+        return Err(ToolError::InvalidParams(format!(
+            "files must contain between 1 and {MAX_FILES} entries"
+        )));
+    }
+    let mut paths = BTreeSet::new();
+    if args
+        .files
+        .iter()
+        .any(|file| !paths.insert(file.path.as_str()))
+    {
+        return Err(ToolError::InvalidParams(
+            "files must not contain duplicate paths".to_owned(),
+        ));
+    }
+    Ok(args.files)
+}
+
+pub(crate) fn file_result(path: &str, outcome: Result<Value, ToolError>) -> Value {
+    match outcome {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("path".to_owned(), json!(path));
+            }
+            value
+        }
+        Err(error) => file_error(path, error),
     }
 }

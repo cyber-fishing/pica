@@ -442,8 +442,18 @@ impl PagesCheckpoint {
         &self.repository.owner
     }
 
+    #[cfg(test)]
     pub(super) fn ensure(&self) -> Result<String, AccountError> {
-        let root = self.repositories.ensure_pages(&self.repository)?;
+        self.ensure_cancellable(&pica_workspace::ScanCancel::new())
+    }
+
+    pub(super) fn ensure_cancellable(
+        &self,
+        cancel: &pica_workspace::ScanCancel,
+    ) -> Result<String, AccountError> {
+        let root = self
+            .repositories
+            .ensure_pages_cancellable(&self.repository, cancel)?;
         Ok(site_address(&root, &self.folder))
     }
 }

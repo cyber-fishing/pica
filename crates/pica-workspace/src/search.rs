@@ -6,14 +6,13 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{FindOptions, FindState};
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
+use crate::scan::ScanProgress;
 use crate::session::{DocumentId, WorkspaceSession};
 use crate::snapshot::WorkspaceSnapshot;
 
@@ -33,31 +32,8 @@ pub struct SearchQuery {
     pub limit: usize,
 }
 
-/// A shared flag that stops a running search at the next document or match.
-///
-/// Cloning shares the flag, so the owner keeps one clone to cancel while the
-/// background scan polls the other.
-#[derive(Clone, Debug, Default)]
-pub struct SearchCancel(Arc<AtomicBool>);
-
-impl SearchCancel {
-    /// A fresh, not yet cancelled flag.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Asks every scan holding this flag to stop.
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether [`SearchCancel::cancel`] was called.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
+/// A shared flag that stops a running workspace search.
+pub type SearchCancel = crate::ScanCancel;
 
 /// One match.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +102,21 @@ impl WorkspaceSnapshot {
         query: &SearchQuery,
         cancel: &SearchCancel,
     ) -> Result<SearchResults, WorkspaceError> {
-        run(self, query, Some(cancel))
+        self.search_with_progress(query, cancel, |_| {})
+    }
+
+    /// Searches the snapshot and reports directory discovery and files checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkspaceError::Search`] for an invalid pattern.
+    pub fn search_with_progress(
+        &self,
+        query: &SearchQuery,
+        cancel: &SearchCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> Result<SearchResults, WorkspaceError> {
+        run(self, query, cancel, progress)
     }
 }
 
@@ -134,51 +124,46 @@ pub(crate) fn search_snapshot(
     snapshot: &WorkspaceSnapshot,
     query: &SearchQuery,
 ) -> Result<SearchResults, WorkspaceError> {
-    run(snapshot, query, None)
+    snapshot.search_cancellable(query, &SearchCancel::new())
 }
 
 fn run(
     snapshot: &WorkspaceSnapshot,
     query: &SearchQuery,
-    cancel: Option<&SearchCancel>,
+    cancel: &SearchCancel,
+    progress: impl FnMut(ScanProgress),
 ) -> Result<SearchResults, WorkspaceError> {
-    let is_cancelled = || cancel.is_some_and(SearchCancel::is_cancelled);
     // Compile the query before any directory traversal or disk read.
     let mut finder = FindState::new();
     finder
         .set_query(&query.pattern, query.options)
         .map_err(|error| WorkspaceError::Search(error.to_string()))?;
 
+    let job = finder.job();
     let mut results = SearchResults::default();
-    let mut cancelled = false;
-    results.skipped = snapshot.scan(|document| {
-        if is_cancelled() {
-            cancelled = true;
-            return false;
-        }
+    results.skipped = snapshot.scan_with_progress(cancel, progress, |document| {
         if let (Some(id), Some(revision)) = (document.id, document.revision) {
             results.open_revisions.insert(id, revision);
         }
-        finder.search(&document.text, document.revision.unwrap_or_default());
-        for range in finder.matches() {
-            if results.hits.len() >= query.limit {
-                results.truncated = true;
-                return false;
-            }
-            if is_cancelled() {
-                cancelled = true;
-                return false;
-            }
-            results.hits.push(make_hit(
-                &document.path,
-                &document.text,
-                document.revision,
-                range,
-            ));
-        }
-        true
+        job.visit_matches(
+            &document.text,
+            || cancel.is_cancelled(),
+            |range| {
+                if results.hits.len() >= query.limit {
+                    results.truncated = true;
+                    return false;
+                }
+                results.hits.push(make_hit(
+                    &document.path,
+                    &document.text,
+                    document.revision,
+                    &range,
+                ));
+                true
+            },
+        )
     });
-    results.cancelled = cancelled;
+    results.cancelled = cancel.is_cancelled();
     Ok(results)
 }
 

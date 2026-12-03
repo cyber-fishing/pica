@@ -69,7 +69,12 @@ impl WorkbenchView {
         let mut recent = self.quick_open.recent.clone();
         recent.extend(persisted);
         let previous_focus = window.focused(cx);
-        let view = cx.new(|cx| QuickOpen::new(lister, recent, window, cx));
+        let tasks = open
+            .model
+            .read(cx)
+            .task_center()
+            .map(|tasks| tasks.downgrade());
+        let view = cx.new(|cx| QuickOpen::with_tasks(lister, recent, tasks, window, cx));
         let events =
             cx.subscribe_in(
                 &view,

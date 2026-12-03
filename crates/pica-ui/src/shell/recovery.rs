@@ -10,6 +10,7 @@ use pica_workspace::{
 };
 
 use super::{NoticeKind, NoticeSeverity, WorkbenchView};
+use crate::task_center::{Completion, Scope, TaskKind, scan::ScanTask};
 
 const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
 const RECOVERY_QUEUE: usize = 256;
@@ -532,22 +533,32 @@ impl WorkbenchView {
         let Some(store) = self.recovery.clone() else {
             return;
         };
-        let Some(root) = self
-            .model()
-            .map(|model| model.read(cx).session().root().to_path_buf())
-        else {
+        let Some(model) = self.model() else {
             return;
         };
+        let root = model.read(cx).session().root().to_path_buf();
+        let task = ScanTask::start(
+            model.read(cx).task_center(),
+            TaskKind::Check,
+            Scope::Workspace,
+            "tasks.scan_recovery",
+            cx,
+        );
+        let model = model.downgrade();
         cx.spawn(async move |this, cx| {
-            let report = cx
-                .background_executor()
-                .spawn(async move { store.scan() })
+            let report = task
+                .run(cx, move |cancel, _| store.scan_cancellable(cancel))
                 .await;
+            let (outcome, message) = match &report {
+                Ok(_) => (Completion::Succeeded, String::new()),
+                Err(error) => (Completion::Failed, error.to_string()),
+            };
+            let cancelled = cx.update(|cx| task.finish(outcome, message, cx));
+            if cancelled {
+                return;
+            }
             this.update(cx, |this, cx| {
-                let current = this
-                    .model()
-                    .map(|model| model.read(cx).session().root().to_path_buf());
-                if current.as_ref() != Some(&root) {
+                if this.model() != model.upgrade().as_ref() {
                     return;
                 }
                 match report {

@@ -641,6 +641,7 @@ impl WorkbenchView {
             settings.set_mcp_workspace(Some(workspace), cx);
             settings.set_mcp_model(model.clone(), cx);
         });
+        let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let folders = cx.new(|cx| crate::folders::FolderBrowser::new(model.read(cx).session(), cx));
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
@@ -657,7 +658,6 @@ impl WorkbenchView {
         });
         let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
-        let status = cx.new(|cx| StatusBar::new(model.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(
                 &folders,

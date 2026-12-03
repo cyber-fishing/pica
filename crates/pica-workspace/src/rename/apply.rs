@@ -109,7 +109,7 @@ impl WorkspaceSession {
     /// the rename and preflight errors of [`WorkspaceSession::check_rename`].
     pub fn apply_rename_references_report(
         &mut self,
-        plan: RenameReferences,
+        mut plan: RenameReferences,
         origin: TransactionOrigin,
     ) -> Result<RenameReport, WorkspaceError> {
         if !plan.is_complete() && !plan.incomplete_allowed {
@@ -125,6 +125,11 @@ impl WorkspaceSession {
         }
         self.preflight_references(&plan)?;
         if !plan.resumed {
+            plan.moved_documents = self
+                .registry
+                .iter()
+                .filter_map(|(id, document)| document.path.rebase(&plan.from, &plan.to).map(|_| id))
+                .collect();
             self.rename(&plan.from, &plan.to)?;
         }
 

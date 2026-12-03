@@ -182,12 +182,28 @@ pub enum PdfError {
 /// damaged, encrypted or empty document. No more than [`MAX_FILE_BYTES`] are
 /// read or retained.
 pub fn load(root: &Path, path: &Path) -> Result<PdfDocument, PdfError> {
+    load_unless_cancelled(root, path, || false)?.ok_or(PdfError::Invalid)
+}
+
+/// Loads a PDF with cancellation between read chunks and at parse boundaries.
+///
+/// # Errors
+///
+/// Returns the same file and parse errors as [`load`].
+pub fn load_unless_cancelled(
+    root: &Path,
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<PdfDocument>, PdfError> {
+    if cancelled() {
+        return Ok(None);
+    }
     let root = std::fs::canonicalize(root).map_err(|error| PdfError::Io(error.to_string()))?;
     let real = std::fs::canonicalize(path).map_err(|error| PdfError::Io(error.to_string()))?;
     if !real.starts_with(&root) {
         return Err(PdfError::OutsideWorkspace);
     }
-    let mut file = File::open(&real).map_err(|error| PdfError::Io(error.to_string()))?;
+    let file = File::open(&real).map_err(|error| PdfError::Io(error.to_string()))?;
     let metadata = file
         .metadata()
         .map_err(|error| PdfError::Io(error.to_string()))?;
@@ -198,15 +214,24 @@ pub fn load(root: &Path, path: &Path) -> Result<PdfDocument, PdfError> {
         return Err(PdfError::FileTooLarge);
     }
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    file.by_ref()
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| PdfError::Io(error.to_string()))?;
+    let mut file = file.take(MAX_FILE_BYTES + 1);
+    let mut chunk = [0; 32 * 1024];
+    loop {
+        if cancelled() {
+            return Ok(None);
+        }
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(PdfError::Io(error.to_string())),
+        }
+    }
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(PdfError::FileTooLarge);
     }
     let version = FileVersion::of_metadata(&metadata);
-    parse_with_version(Arc::new(bytes), version)
+    parse_with_version(Arc::new(bytes), version, cancelled)
 }
 
 /// Parses in-memory PDF bytes. Useful for headless tests and callers that
@@ -217,13 +242,17 @@ pub fn load(root: &Path, path: &Path) -> Result<PdfDocument, PdfError> {
 /// Returns [`PdfError::Invalid`], [`PdfError::Encrypted`] or
 /// [`PdfError::Empty`] when the bytes do not describe a readable document.
 pub fn parse(bytes: Arc<Vec<u8>>) -> Result<PdfDocument, PdfError> {
-    parse_with_version(bytes, None)
+    parse_with_version(bytes, None, || false)?.ok_or(PdfError::Invalid)
 }
 
 fn parse_with_version(
     bytes: Arc<Vec<u8>>,
     version: Option<FileVersion>,
-) -> Result<PdfDocument, PdfError> {
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<PdfDocument>, PdfError> {
+    if cancelled() {
+        return Ok(None);
+    }
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(PdfError::FileTooLarge);
     }
@@ -234,16 +263,20 @@ fn parse_with_version(
     let pages: Vec<PageInfo> = pdf
         .pages()
         .iter()
+        .take_while(|_| !cancelled())
         .map(|page| {
             let (width, height) = page.render_dimensions();
             PageInfo { width, height }
         })
         .collect();
+    if cancelled() {
+        return Ok(None);
+    }
     if pages.is_empty() {
         return Err(PdfError::Empty);
     }
     let page_ids = links::page_ids(&pdf);
-    Ok(PdfDocument {
+    Ok((!cancelled()).then(|| PdfDocument {
         pdf: Arc::new(pdf),
         pages: pages.into(),
         version,
@@ -251,7 +284,7 @@ fn parse_with_version(
         page_ids,
         link_cache: links::LinkCache::default(),
         name_cache: links::NameCache::default(),
-    })
+    }))
 }
 
 impl PdfDocument {

@@ -20,6 +20,7 @@ use crate::components::{self, Button, TextInput, ToastKind};
 use crate::github::service::{CreatedRepository, NewRepository, RepositoryService};
 use crate::github::{self};
 use crate::i18n;
+use crate::task_center::{Completion, Progress, Scope, TaskCenter, TaskHandle, TaskKind};
 use crate::theme::{ShellTheme, Theme};
 
 /// What runs after a repository was created and linked.
@@ -34,6 +35,7 @@ pub(crate) fn open(
     cx: &mut App,
     root: PathBuf,
     folder: &str,
+    tasks: Option<Entity<TaskCenter>>,
     on_created: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     if components::has_dialog(window, cx) {
@@ -44,7 +46,8 @@ pub(crate) fn open(
     };
     let name = pica_github::suggest_repo_name(folder);
     let on_created: AfterCreate = Rc::new(on_created);
-    let view = cx.new(|cx| CreateView::new(window, cx, root, name, repositories, on_created));
+    let view =
+        cx.new(|cx| CreateView::new(window, cx, root, name, repositories, tasks, on_created));
     components::open_content_dialog(
         window,
         cx,
@@ -76,9 +79,20 @@ struct CreateView {
     name: Entity<TextInput>,
     description: Entity<TextInput>,
     busy: bool,
+    cancel: Option<pica_git::CancelToken>,
+    task: Option<TaskHandle>,
+    tasks: Option<gpui::WeakEntity<TaskCenter>>,
     error: Option<SharedString>,
     pending: Pending,
     on_created: AfterCreate,
+}
+
+impl Drop for CreateView {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
+    }
 }
 
 impl CreateView {
@@ -88,6 +102,7 @@ impl CreateView {
         root: PathBuf,
         name: String,
         repositories: Arc<dyn RepositoryService>,
+        tasks: Option<Entity<TaskCenter>>,
         on_created: AfterCreate,
     ) -> Self {
         let name_field =
@@ -104,6 +119,9 @@ impl CreateView {
             name: name_field,
             description,
             busy: false,
+            cancel: None,
+            task: None,
+            tasks: tasks.map(|tasks| tasks.downgrade()),
             error: None,
             pending: Pending::Idle,
             on_created,
@@ -161,6 +179,23 @@ impl CreateView {
         }
         self.busy = true;
         self.error = None;
+        let cancel = pica_git::CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        let stop = cancel.clone();
+        let title = match step {
+            Step::Create { .. } => "github.create_repository",
+            Step::Link { .. } => "github.link_folder",
+        };
+        let task = TaskHandle::start(
+            self.tasks.as_ref().and_then(gpui::WeakEntity::upgrade),
+            TaskKind::Git,
+            Scope::Workspace,
+            i18n::tr(title).to_string(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        );
+        self.task = task.clone();
         cx.notify();
         let repositories = Arc::clone(&self.repositories);
         let root = self.root.clone();
@@ -168,8 +203,28 @@ impl CreateView {
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { step.run(repositories.as_ref(), &root) })
+                .spawn(async move { step.run(repositories.as_ref(), &root, &cancel) })
                 .await;
+            if let Some(task) = task {
+                let (phase, message) = match &outcome {
+                    Ok(created) => (Completion::Succeeded, created_message(created).to_string()),
+                    Err(error) => {
+                        let phase = match error {
+                            CreateError::Git(pica_git::GitError::Cancelled) => {
+                                Completion::Cancelled
+                            }
+                            CreateError::Linking(failure)
+                                if matches!(failure.error, pica_git::GitError::Cancelled) =>
+                            {
+                                Completion::Cancelled
+                            }
+                            _ => Completion::Failed,
+                        };
+                        (phase, failure_message(error).to_string())
+                    }
+                };
+                gpui::AsyncApp::update(cx, |cx| task.finish_simple(phase, message, cx));
+            }
             this.update_in(cx, |this, window, cx| {
                 this.finish(next, outcome, window, cx)
             })
@@ -187,6 +242,8 @@ impl CreateView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel = None;
+        self.task = None;
         github::show_pending_notices(window, cx);
         match outcome {
             Ok(created) => {
@@ -264,7 +321,15 @@ impl CreateView {
         let shell = Theme::current(cx).shell;
         let cancel = Button::new("github-create-cancel")
             .label(i18n::tr("github.cancel"))
-            .on_click(|_, window, cx| components::close_dialog(window, cx));
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(task) = &this.task {
+                    task.cancel(cx);
+                } else if let Some(cancel) = &this.cancel {
+                    cancel.cancel();
+                } else {
+                    components::close_dialog(window, cx);
+                }
+            }));
         let label = match self.pending {
             Pending::Idle => i18n::tr("github.create"),
             Pending::ReplaceOrigin => i18n::tr("github.replace_origin"),

@@ -28,6 +28,7 @@ pub(crate) struct DocGate<'a> {
 }
 
 /// A document that passed the gate.
+#[derive(Debug)]
 pub(crate) struct Opened {
     /// The resolved path.
     pub(crate) path: WorkspacePath,

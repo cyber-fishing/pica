@@ -96,6 +96,19 @@ pub trait RepositoryService: Send + Sync + 'static {
     /// `/`, unless it is on already. Returns the address of the site.
     fn ensure_pages(&self, repo: &CreatedRepository) -> Result<String, AccountError>;
 
+    /// Stops configuration before a new write when cancellation is requested.
+    /// An in-flight HTTP request resolves or reaches its transport deadline.
+    fn ensure_pages_cancellable(
+        &self,
+        repo: &CreatedRepository,
+        cancel: &pica_workspace::ScanCancel,
+    ) -> Result<String, AccountError> {
+        if cancel.is_cancelled() {
+            return Err(AccountError::Cancelled);
+        }
+        self.ensure_pages(repo)
+    }
+
     /// The credentials git needs for an HTTPS remote on github.com, or `None`
     /// when nobody is signed in or the askpass helper cannot be found. A token
     /// that is due for refresh is refreshed first, so this may block.

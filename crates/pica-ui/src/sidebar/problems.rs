@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
@@ -21,13 +22,15 @@ use pica_markdown::{
     diagnostics_with_lints, preferred_lint_edits,
 };
 use pica_workspace::{
-    DocumentId, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
-    WorkspaceFixError, WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath,
+    DocumentId, ScanCancel, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport,
+    WorkspaceDiagnosticsCancel, WorkspaceFixError, WorkspaceFixFileResult, WorkspaceFixOutcome,
+    WorkspaceFixReport, WorkspacePath,
 };
 
 use crate::components::{BadgeTone, Button, CountBadge, EmptyState, Icon, ListRow, icon_button};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::sidebar::visibility::PanelGate;
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind, scan::ScanTask};
 use crate::theme::Theme;
 
 const RESCAN_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -269,6 +272,7 @@ pub struct ProblemsPanel {
     rescan: Option<Task<()>>,
     workspace_scroll: ScrollHandle,
     last_fix: Option<WorkspaceFixNotice>,
+    fix_cancel: Option<ScanCancel>,
     _model_events: Subscription,
 }
 
@@ -308,6 +312,7 @@ impl ProblemsPanel {
             rescan: None,
             workspace_scroll: ScrollHandle::new(),
             last_fix: None,
+            fix_cancel: None,
             _model_events: events,
         }
     }
@@ -685,19 +690,31 @@ impl ProblemsPanel {
         self.invalidate_scan();
         let generation = self.scan_generation;
         let snapshot = self.model.read(cx).session().diagnostics_snapshot();
-        let cancel = WorkspaceDiagnosticsCancel::new();
-        self.scan_cancel = Some(cancel.clone());
+        let task = ScanTask::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Check,
+            Scope::Workspace,
+            "tasks.workspace_check",
+            cx,
+        );
+        self.scan_cancel = Some(task.cancel.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let report = cx
-                .background_executor()
-                .spawn(async move { snapshot.scan(&cancel) })
+            let report = task
+                .run(cx, move |cancel, progress| {
+                    snapshot.scan_with_progress(cancel, |update| progress.report(update))
+                })
                 .await;
+            let cancelled = cx.update(|cx| task.finish(Completion::Succeeded, String::new(), cx));
             this.update(cx, |this, cx| {
                 if this.scan_generation != generation {
                     return;
                 }
                 this.scan_cancel = None;
+                if cancelled {
+                    cx.notify();
+                    return;
+                }
                 let stale = {
                     let model = this.model.read(cx);
                     report.files.iter().any(|file| {
@@ -735,7 +752,7 @@ impl ProblemsPanel {
     }
 
     fn schedule_workspace_scan(&mut self, cx: &mut Context<Self>) {
-        if !self.gate.is_visible() {
+        if !self.gate.is_visible() || self.fix_cancel.is_some() {
             return;
         }
         self.invalidate_scan();
@@ -811,6 +828,125 @@ impl ProblemsPanel {
         self.last_fix = Some(WorkspaceFixNotice::from_report(&report));
         self.scan_workspace(cx);
         report
+    }
+
+    fn start_workspace_fixes(&mut self, cx: &mut Context<Self>) {
+        if self.fix_cancel.is_some() {
+            return;
+        }
+        let files: Vec<_> = self
+            .workspace
+            .iter()
+            .flat_map(|report| &report.files)
+            .filter(|file| file.has_safe_fixes())
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let cancel = ScanCancel::new();
+        self.fix_cancel = Some(cancel.clone());
+        let stop = cancel.clone();
+        let model = self.model.downgrade();
+        let snapshot = Arc::new(self.model.read(cx).session().diagnostics_snapshot());
+        let total = files.len();
+        let task = TaskHandle::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Check,
+            Scope::Workspace,
+            crate::i18n::tr("tasks.workspace_fix").to_string(),
+            Progress::Count {
+                label: "tasks.files",
+                done: 0,
+                total,
+            },
+            move || stop.cancel(),
+            cx,
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut report = WorkspaceFixReport::default();
+            for file in files {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let snapshot = snapshot.clone();
+                let stop = cancel.clone();
+                let (file, plan) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let plan = snapshot.prepare_safe_fix(&file, &stop);
+                        (file, plan)
+                    })
+                    .await;
+                let Some(plan) = plan.filter(|_| !cancel.is_cancelled()) else {
+                    break;
+                };
+                let result = match plan {
+                    Ok(plan) => {
+                        let applied = model.update(cx, |model, cx| {
+                            model.apply_prepared_safe_fix(&file, plan, cx)
+                        });
+                        let Ok(applied) = applied else {
+                            cancel.cancel();
+                            break;
+                        };
+                        applied
+                    }
+                    Err(error) => Err(error),
+                };
+                report.files.push(WorkspaceFixFileResult {
+                    path: file.path,
+                    result,
+                });
+                if let Some(task) = &task {
+                    cx.update(|cx| {
+                        task.report(
+                            Progress::Count {
+                                label: "tasks.files",
+                                done: report.files.len(),
+                                total,
+                            },
+                            cx,
+                        )
+                    });
+                }
+            }
+            let summary = WorkspaceFixNotice::from_report(&report);
+            let outcome = if cancel.is_cancelled() {
+                Completion::Cancelled
+            } else if summary.failed > 0 {
+                Completion::Failed
+            } else {
+                Completion::Succeeded
+            };
+            if let Some(task) = task {
+                let message = crate::i18n::text(
+                    "problems.fix_summary",
+                    &[
+                        ("changed".into(), summary.changed.to_string()),
+                        ("failed".into(), summary.failed.to_string()),
+                    ],
+                    &format!("{} files fixed, {} failed", summary.changed, summary.failed),
+                )
+                .to_string();
+                let warnings = summary
+                    .failures
+                    .iter()
+                    .map(|(path, error)| format!("{path}: {error}"))
+                    .collect();
+                cx.update(|cx| task.finish(outcome, message, warnings, None, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.fix_cancel = None;
+                this.last_fix = Some(summary);
+                if !report.files.is_empty() {
+                    this.scan_workspace(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Applies one current structured action to any scanned open/disk file.
@@ -947,10 +1083,8 @@ impl Render for ProblemsPanel {
                             .label(crate::i18n::tr("problems.fix_safe_all"))
                             .primary()
                             .small()
-                            .disabled(scanning || !fixable)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.apply_workspace_fixes(cx);
-                            })),
+                            .disabled(scanning || !fixable || self.fix_cancel.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.start_workspace_fixes(cx))),
                     ),
             )
             .child(

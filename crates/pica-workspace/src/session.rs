@@ -136,7 +136,13 @@ impl FileLister {
     /// Unreadable entries are skipped.
     #[must_use]
     pub fn list(&self) -> Vec<WorkspacePath> {
-        tree::openable_files(&self.root, &self.config)
+        self.list_cancellable(&crate::ScanCancel::new())
+    }
+
+    /// Lists files until the directory walk is stopped.
+    #[must_use]
+    pub fn list_cancellable(&self, cancel: &crate::ScanCancel) -> Vec<WorkspacePath> {
+        tree::listed_files_cancellable(&self.root, &self.config, cancel)
     }
 }
 

@@ -30,17 +30,17 @@ impl Step {
         &self,
         repositories: &dyn RepositoryService,
         root: &Path,
+        cancel: &CancelToken,
     ) -> Result<CreatedRepository, CreateError> {
-        let cancel = CancelToken::new();
         match self {
             Self::Create {
                 repository,
                 replace_origin,
-            } => create_and_link(repositories, root, repository, *replace_origin, &cancel),
+            } => create_and_link(repositories, root, repository, *replace_origin, cancel),
             Self::Link {
                 created,
                 replace_origin,
-            } => link_folder(root, &created.clone_url, *replace_origin, &cancel)
+            } => link_folder(root, &created.clone_url, *replace_origin, cancel)
                 .map(|()| created.clone()),
         }
     }

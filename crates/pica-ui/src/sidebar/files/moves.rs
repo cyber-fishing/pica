@@ -3,12 +3,13 @@
 use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
-use pica_workspace::{ImportOutcome, WorkspaceError, WorkspacePath};
+use pica_workspace::{ImportOutcome, RenameReferences, WorkspaceError, WorkspacePath};
 
 use super::plan::{MoveRefusal, plan_move};
 use super::{FilesEvent, FilesPanel};
 use crate::components::{ToastKind, toast};
 use crate::i18n;
+use crate::task_center::{Completion, Scope, TaskKind, scan::ScanTask};
 
 impl FilesPanel {
     /// Renames or moves `from` to the workspace-relative `relative` through
@@ -18,36 +19,25 @@ impl FilesPanel {
     /// is refused unless `allow_incomplete` records the user's confirmation.
     pub(super) fn relocate(
         &mut self,
-        from: &WorkspacePath,
-        relative: &str,
-        allow_incomplete: bool,
+        plan: RenameReferences,
         cx: &mut Context<Self>,
     ) -> Result<WorkspacePath, WorkspaceError> {
-        let to = self.model.update(cx, |model, cx| {
-            let (to, changed) = {
-                let session = model.session_mut();
-                let to = session.resolve(relative)?;
-                let plan = session.plan_rename_references(from, &to)?;
-                let plan = if allow_incomplete {
-                    plan.allow_incomplete()
-                } else {
-                    plan
-                };
-                let changed = session.apply_rename_references(plan)?;
-                (to, changed)
-            };
+        let from = plan.from.clone();
+        let to = plan.to.clone();
+        self.model.update(cx, |model, cx| {
+            let changed = model.session_mut().apply_rename_references(plan)?;
             for id in changed {
                 cx.emit(crate::model::ModelEvent::DocumentChanged(id));
             }
             cx.notify();
-            Ok::<_, WorkspaceError>(to)
+            Ok::<_, WorkspaceError>(())
         })?;
         self.tree
-            .path_renamed(from, &to, self.model.read(cx).session());
+            .path_renamed(&from, &to, self.model.read(cx).session());
         self.selected = self
             .selected
             .take()
-            .map(|path| path.rebase(from, &to).unwrap_or(path));
+            .map(|path| path.rebase(&from, &to).unwrap_or(path));
         Ok(to)
     }
 
@@ -140,25 +130,91 @@ impl FilesPanel {
         if let Some(target) = target {
             self.tree.expand(target.clone());
         }
-        match self.relocate(from, &relative, false, cx) {
-            Err(WorkspaceError::IncompleteRenamePlan { skipped }) => {
-                self.tree.refresh(self.model.read(cx).session());
-                self.confirm_incomplete_rename(from, &relative, &skipped, window, cx);
-            }
-            Ok(to) => {
-                self.select_path(&to);
-                self.reveal(&to, cx);
-                cx.emit(FilesEvent::Renamed {
-                    from: from.clone(),
-                    to,
-                });
-            }
-            Err(error) => {
-                self.tree.refresh(self.model.read(cx).session());
-                toast(window, cx, ToastKind::Error, move_error(from, &error));
-            }
+        if let Err(error) = self.start_relocation(from, &relative, false, window, cx) {
+            self.tree.refresh(self.model.read(cx).session());
+            toast(window, cx, ToastKind::Error, move_error(from, &error));
         }
         cx.notify();
+    }
+
+    pub(super) fn start_relocation(
+        &mut self,
+        from: &WorkspacePath,
+        relative: &str,
+        allow_incomplete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), WorkspaceError> {
+        let session = self.model.read(cx).session();
+        let to = session.resolve(relative)?;
+        session.check_rename(from, &to)?;
+        let snapshot = session.snapshot();
+        let from = from.clone();
+        let worker_from = from.clone();
+        let relative = relative.to_owned();
+        let task = ScanTask::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Check,
+            Scope::Workspace,
+            "tasks.rename_references",
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = task
+                .run(cx, move |cancel, progress| {
+                    snapshot.plan_rename_references(&worker_from, &to, cancel, |update| {
+                        progress.report(update)
+                    })
+                })
+                .await;
+            let stop = task.cancel.clone();
+            let result = this.update_in(cx, |this, window, cx| {
+                if stop.is_cancelled() {
+                    return Err(WorkspaceError::Cancelled);
+                }
+                let to = plan
+                    .map(|plan| {
+                        if allow_incomplete {
+                            plan.allow_incomplete()
+                        } else {
+                            plan
+                        }
+                    })
+                    .and_then(|plan| this.relocate(plan, cx));
+                match &to {
+                    Ok(to) => {
+                        this.select_path(to);
+                        this.reveal(to, cx);
+                        cx.emit(FilesEvent::Renamed {
+                            from: from.clone(),
+                            to: to.clone(),
+                        });
+                    }
+                    Err(WorkspaceError::IncompleteRenamePlan { skipped }) => {
+                        this.confirm_incomplete_rename(&from, &relative, skipped, window, cx);
+                    }
+                    Err(error) => {
+                        this.tree.refresh(this.model.read(cx).session());
+                        toast(window, cx, ToastKind::Error, move_error(&from, error));
+                    }
+                }
+                cx.notify();
+                to.map(|_| ())
+            });
+            let (outcome, message) = match result {
+                Ok(Ok(())) => (Completion::Succeeded, String::new()),
+                Ok(Err(WorkspaceError::IncompleteRenamePlan { .. })) => {
+                    (Completion::Succeeded, String::new())
+                }
+                Err(_) | Ok(Err(WorkspaceError::Cancelled)) => {
+                    (Completion::Cancelled, String::new())
+                }
+                Ok(Err(error)) => (Completion::Failed, move_error(&from, &error).to_string()),
+            };
+            gpui::AsyncApp::update(cx, |cx| task.finish_reported(outcome, message, cx));
+        })
+        .detach();
+        Ok(())
     }
 
     /// Copies files and folders dragged in from outside the workspace into the
@@ -175,20 +231,43 @@ impl FilesPanel {
     ) {
         self.hover_expand = None;
         self.drag_destination = None;
-        let plan = self.model.read(cx).session().plan_import(sources, target);
-        let plan = match plan {
-            Ok(plan) => plan,
+        let request = match self
+            .model
+            .read(cx)
+            .session()
+            .import_request(sources, target)
+        {
+            Ok(request) => request,
             Err(error) => {
                 toast(window, cx, ToastKind::Error, import_error(target, &error));
                 return;
             }
         };
+        let task = ScanTask::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Import,
+            Scope::Workspace,
+            "tasks.import_files",
+            cx,
+        );
         let target = target.cloned();
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move { plan.run() })
+            let outcome = task
+                .run(cx, move |cancel, progress| {
+                    request.run(cancel, |update| progress.report(update))
+                })
                 .await;
+            let (phase, message) = match &outcome {
+                Ok(_) => (Completion::Succeeded, String::new()),
+                Err(WorkspaceError::Cancelled) => (Completion::Cancelled, String::new()),
+                Err(error) => (
+                    Completion::Failed,
+                    import_error(target.as_ref(), error).to_string(),
+                ),
+            };
+            gpui::AsyncApp::update(cx, |cx| {
+                task.finish_reported(phase, message, cx);
+            });
             this.update_in(cx, |this, window, cx| {
                 this.finish_import(outcome, target.as_ref(), window, cx);
             })
@@ -223,6 +302,7 @@ impl FilesPanel {
                     );
                 }
             }
+            Err(WorkspaceError::Cancelled) => {}
             Err(error) => toast(window, cx, ToastKind::Error, import_error(target, &error)),
         }
         cx.notify();

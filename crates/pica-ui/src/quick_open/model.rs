@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use pica_settings::{RecentEntry, RecentKind};
-use pica_workspace::{WorkspacePath, rank_paths};
+use pica_workspace::{ScanCancel, WorkspacePath, rank_paths_cancellable};
 
 /// The most rows the palette ever builds, however large the workspace.
 pub(super) const ROW_LIMIT: usize = 50;
@@ -25,9 +25,10 @@ pub(super) fn rows_for(
     paths: &[WorkspacePath],
     recent: &[WorkspacePath],
     limit: usize,
+    cancel: &ScanCancel,
 ) -> Vec<Row> {
     if query.chars().any(|c| !c.is_whitespace()) {
-        return rank_paths(query, paths, limit)
+        return rank_paths_cancellable(query, paths, limit, cancel)
             .into_iter()
             .map(|ranked| Row {
                 path: paths[ranked.index].clone(),
@@ -35,7 +36,13 @@ pub(super) fn rows_for(
             })
             .collect();
     }
-    let existing: HashSet<&WorkspacePath> = paths.iter().collect();
+    let existing: HashSet<&WorkspacePath> = paths
+        .iter()
+        .take_while(|_| !cancel.is_cancelled())
+        .collect();
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
     let mut seen: HashSet<&WorkspacePath> = HashSet::new();
     recent
         .iter()
@@ -101,16 +108,19 @@ mod tests {
         let (_dir, session) = session();
         let all = paths(&session, &["a.md", "b.md", "c.md", "d.md"]);
         let recent = paths(&session, &["c.md", "gone.md", "a.md"]);
-        let rows = rows_for("  ", &all, &recent, 10);
+        let rows = rows_for("  ", &all, &recent, 10, &ScanCancel::new());
         assert_eq!(names(&rows), ["c.md", "a.md", "b.md", "d.md"]);
-        assert_eq!(names(&rows_for("", &all, &recent, 2)), ["c.md", "a.md"]);
+        assert_eq!(
+            names(&rows_for("", &all, &recent, 2, &ScanCancel::new())),
+            ["c.md", "a.md"]
+        );
     }
 
     #[test]
     fn a_query_lists_matches_with_their_positions() {
         let (_dir, session) = session();
         let all = paths(&session, &["读书笔记.md", "日记.md", "notes.md"]);
-        let rows = rows_for("笔记", &all, &[], 10);
+        let rows = rows_for("笔记", &all, &[], 10, &ScanCancel::new());
         assert_eq!(names(&rows), ["读书笔记.md"]);
         assert_eq!(rows[0].positions, [2, 3]);
     }

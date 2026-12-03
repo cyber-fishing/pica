@@ -11,13 +11,14 @@ use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{
     Diagnostic, DiagnosticCode, DiagnosticSet, LintConfig, RedNode, SyntaxKind, SyntaxTree,
-    TokenKind, decode_reference, diagnostics_with_lints, unescape,
+    TokenKind, decode_reference, diagnostics_with_lints_cancellable, unescape,
 };
 
 use crate::embedded;
 
 use crate::media::{MediaProbeError, MediaProber};
 use crate::path::WorkspacePath;
+use crate::scan::ScanCancel;
 use crate::session::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
 #[derive(Clone, Debug)]
@@ -103,31 +104,55 @@ impl AnalysisSnapshot {
     /// against the same revision. Run this on a background executor in the UI.
     #[must_use]
     pub fn check_with_lints(&self, lint: &LintConfig) -> AsyncDiagnostics {
-        let local = diagnostics_with_lints(&self.syntax, &self.text, lint);
-        let mut report = self.check();
-        report.diagnostics = local.into_iter().chain(report.diagnostics).collect();
-        report
+        self.check_cancellable(lint, &ScanCancel::new())
+            .unwrap_or_else(|| AsyncDiagnostics {
+                revision: self.revision,
+                diagnostics: DiagnosticSet::default(),
+            })
+    }
+
+    /// Runs every check unless `cancel` is set. Partial findings are discarded.
+    #[must_use]
+    pub fn check_cancellable(
+        &self,
+        lint: &LintConfig,
+        cancel: &ScanCancel,
+    ) -> Option<AsyncDiagnostics> {
+        let local = diagnostics_with_lints_cancellable(&self.syntax, &self.text, lint, || {
+            cancel.is_cancelled()
+        })?;
+        let diagnostics = self.check_resources(cancel);
+        (!cancel.is_cancelled()).then(|| AsyncDiagnostics {
+            revision: self.revision,
+            diagnostics: local.into_iter().chain(diagnostics).collect(),
+        })
     }
 
     /// Parses embedded languages and checks local targets. Callers should run
     /// this on a background executor; it never mutates the document or targets.
     #[must_use]
     pub fn check(&self) -> AsyncDiagnostics {
-        let diagnostics = embedded::analyse(&self.syntax, &self.text)
-            .iter()
-            .cloned()
+        AsyncDiagnostics {
+            revision: self.revision,
+            diagnostics: self.check_resources(&ScanCancel::new()),
+        }
+    }
+
+    fn check_resources(&self, cancel: &ScanCancel) -> DiagnosticSet {
+        let embedded = embedded::analyse(&self.syntax, &self.text, || cancel.is_cancelled());
+        let mut targets = Vec::new();
+        collect_targets_cancellable(&self.syntax, &self.text, &mut targets, cancel);
+        embedded
+            .into_iter()
             .chain(
-                targets(&self.syntax, &self.text)
+                targets
                     .iter()
+                    .take_while(|_| !cancel.is_cancelled())
                     .filter_map(|target| {
                         check_target(&self.root, &self.config, &self.document, target)
                     }),
             )
-            .collect();
-        AsyncDiagnostics {
-            revision: self.revision,
-            diagnostics,
-        }
+            .collect()
     }
 }
 
@@ -158,23 +183,18 @@ impl WorkspaceSession {
     }
 }
 
-fn targets(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> Vec<Target> {
-    let mut out = Vec::new();
-    collect_targets(tree, source, &mut out);
-    out
-}
-
-pub(crate) fn collect_targets(
+pub(crate) fn collect_targets_cancellable(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     out: &mut Vec<Target>,
+    cancel: &ScanCancel,
 ) {
     let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
+    while let Some(node) = stack.pop().filter(|_| !cancel.is_cancelled()) {
         match node.kind() {
             SyntaxKind::InlineContent => {
                 let resolved = tree.inline(source, &node);
-                collect_inline_targets(source, tree, &resolved, out);
+                collect_inline_targets(source, tree, &resolved, out, cancel);
             }
             SyntaxKind::LinkReferenceDefinition => {
                 if let Some(destination) = child_of_kind(&node, SyntaxKind::Destination) {
@@ -196,9 +216,10 @@ fn collect_inline_targets(
     tree: &pica_markdown::SyntaxTree,
     root: &RedNode,
     out: &mut Vec<Target>,
+    cancel: &ScanCancel,
 ) {
     let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
+    while let Some(node) = stack.pop().filter(|_| !cancel.is_cancelled()) {
         if matches!(node.kind(), SyntaxKind::Link | SyntaxKind::Image)
             && has_token(&node, TokenKind::OpenParen)
             && let (Some(destination), Some(target)) = (

@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 
 use crate::changes::{FileChanges, is_within};
 use crate::path::WorkspacePath;
-use crate::resources::{TargetPathError, collect_targets, resolve_target};
+use crate::resources::{TargetPathError, collect_targets_cancellable, resolve_target};
 use crate::sandbox;
+use crate::scan::{ScanCancel, ScanProgress};
 use crate::snapshot::{SnapshotDocument, WorkspaceSnapshot};
 
 /// Whether a local destination currently resolves to an existing target.
@@ -101,13 +102,23 @@ pub struct WorkspaceIndex {
 
 impl WorkspaceIndex {
     pub(crate) fn build(snapshot: &WorkspaceSnapshot) -> Self {
+        Self::build_cancellable(snapshot, &ScanCancel::new(), |_| {}).unwrap_or_default()
+    }
+
+    pub(crate) fn build_cancellable(
+        snapshot: &WorkspaceSnapshot,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> Option<Self> {
         let mut index = Self::default();
-        index.skipped = snapshot.scan(|document| {
-            let indexed = index_document(snapshot, &document);
+        index.skipped = snapshot.scan_with_progress(cancel, progress, |document| {
+            let Some(indexed) = index_document_with_cancel(snapshot, &document, cancel) else {
+                return false;
+            };
             index.documents.insert(indexed.path.clone(), indexed);
             true
         });
-        index
+        (!cancel.is_cancelled()).then_some(index)
     }
 
     /// Brings the index up to date with `snapshot` after `changes`, touching
@@ -217,21 +228,44 @@ pub(crate) fn index_document(
     snapshot: &WorkspaceSnapshot,
     document: &SnapshotDocument,
 ) -> IndexedDocument {
+    index_document_with_cancel(snapshot, document, &ScanCancel::new()).unwrap_or_else(|| {
+        IndexedDocument {
+            path: document.path.clone(),
+            revision: document.revision,
+            outline: Vec::new(),
+            frontmatter: None,
+            links: Vec::new(),
+        }
+    })
+}
+
+pub(crate) fn index_document_with_cancel(
+    snapshot: &WorkspaceSnapshot,
+    document: &SnapshotDocument,
+    cancel: &ScanCancel,
+) -> Option<IndexedDocument> {
+    if cancel.is_cancelled() {
+        return None;
+    }
     let syntax = document.syntax(snapshot.config);
     let path = document.path.clone();
     let mut targets = Vec::new();
-    collect_targets(&syntax, &document.text, &mut targets);
+    collect_targets_cancellable(&syntax, &document.text, &mut targets, cancel);
     let links = targets
         .into_iter()
+        .take_while(|_| !cancel.is_cancelled())
         .map(|target| index_link(&snapshot.root, &path, target))
         .collect();
-    IndexedDocument {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    Some(IndexedDocument {
         outline: outline(&syntax, &document.text),
         frontmatter: pica_editor::frontmatter_metadata(&syntax, &document.text),
         path,
         revision: document.revision,
         links,
-    }
+    })
 }
 
 fn index_link(

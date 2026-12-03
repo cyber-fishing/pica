@@ -14,10 +14,14 @@ use pica_markdown::{
 };
 
 /// Validates all math and Mermaid blocks in one immutable document snapshot.
-pub(super) fn analyse(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
+pub(super) fn analyse(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    cancelled: impl Fn() -> bool,
+) -> DiagnosticSet {
     let mut out = Vec::new();
     let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
+    while let Some(node) = stack.pop().filter(|_| !cancelled()) {
         match node.kind() {
             SyntaxKind::MathBlock => {
                 if let Some(body) = child_of_kind(&node, SyntaxKind::MathBody) {
@@ -27,7 +31,7 @@ pub(super) fn analyse(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) ->
             SyntaxKind::InlineContent => {
                 let resolved = tree.inline(source, &node);
                 let mut inline = vec![resolved];
-                while let Some(parent) = inline.pop() {
+                while let Some(parent) = inline.pop().filter(|_| !cancelled()) {
                     for child in parent.child_nodes() {
                         if child.kind() == SyntaxKind::InlineMath {
                             if let Some(body) = child_of_kind(&child, SyntaxKind::MathBody) {
