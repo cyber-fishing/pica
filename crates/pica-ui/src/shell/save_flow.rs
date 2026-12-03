@@ -183,6 +183,12 @@ impl WorkbenchView {
         Ok(())
     }
 
+    pub(super) fn write_ticket(&self, doc: DocumentId) -> Option<(u64, Shared<Task<()>>)> {
+        let saves = self.workspace_io.saves.borrow();
+        let write = saves.in_flight.get(&doc)?;
+        Some((write.token, write.done.clone()))
+    }
+
     /// Waits for the write in flight for `doc`, if any, and records it.
     /// Blocks the caller for the rest of that write only.
     pub(super) fn wait_for_write(
@@ -190,11 +196,7 @@ impl WorkbenchView {
         doc: DocumentId,
         cx: &mut Context<Self>,
     ) -> Option<Written> {
-        let (token, done) = {
-            let saves = self.workspace_io.saves.borrow();
-            let write = saves.in_flight.get(&doc)?;
-            (write.token, write.done.clone())
-        };
+        let (token, done) = self.write_ticket(doc)?;
         cx.foreground_executor().block_on(done);
         self.settle_write(doc, token, cx)
     }
@@ -219,7 +221,7 @@ impl WorkbenchView {
     /// Records the finished write `token` of `doc`: marks the written revision
     /// saved and drops what the saved bytes made obsolete. `None` when the
     /// write was already recorded or replaced.
-    fn settle_write(
+    pub(super) fn settle_write(
         &mut self,
         doc: DocumentId,
         token: u64,

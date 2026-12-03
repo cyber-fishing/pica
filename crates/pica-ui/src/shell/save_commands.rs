@@ -129,26 +129,6 @@ impl WorkbenchView {
             self.save_in_background(doc, cx);
         }
     }
-
-    /// Saves every document with unsaved edits and waits; `false` if any
-    /// failed.
-    pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let dirty = self.dirty_documents(cx);
-        self.save_documents(dirty.into_iter().map(|(doc, _)| doc), window, cx)
-    }
-
-    pub(super) fn save_documents(
-        &mut self,
-        docs: impl IntoIterator<Item = DocumentId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mut saved = true;
-        for doc in docs {
-            saved &= self.save(doc, window, cx);
-        }
-        saved
-    }
 }
 
 /// The notice for a document with unsaved edits whose file changed.

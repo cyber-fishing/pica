@@ -18,6 +18,7 @@ use tempfile::Builder;
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
+use crate::registry::file_id;
 use crate::scan::{ScanCancel, ScanProgress};
 use crate::session::{WorkspaceSession, shown};
 
@@ -290,7 +291,8 @@ impl ImportPlan {
                 total: self.total,
             });
         };
-        let mut created: Vec<PathBuf> = Vec::with_capacity(self.nodes.len());
+        let mut created = Vec::new();
+        let mut top_level = Vec::with_capacity(self.nodes.len());
         let mut failure = None;
         for node in &self.nodes {
             match copy_node(
@@ -301,7 +303,7 @@ impl ImportPlan {
                 cancel,
                 &mut progress,
             ) {
-                Ok(()) => {}
+                Ok(target) => top_level.push(target),
                 Err(error) => {
                     failure = Some(error);
                     break;
@@ -309,17 +311,12 @@ impl ImportPlan {
             }
         }
         if let Some(error) = failure.or_else(|| check_cancelled(cancel).err()) {
-            for path in created.iter().rev() {
-                // Best effort: the copy is already known to have failed.
-                if path.is_dir() {
-                    std::fs::remove_dir_all(path).ok();
-                } else {
-                    std::fs::remove_file(path).ok();
-                }
+            for (path, original) in created.iter().rev() {
+                rollback_entry(&self.root, path, original);
             }
             return Err(error);
         }
-        let created = created
+        let created = top_level
             .iter()
             .map(|path| self.workspace_path(path))
             .collect();
@@ -403,15 +400,15 @@ fn is_taken(directory: &Path, reserved: &HashSet<PathBuf>, name: &str) -> bool {
 }
 
 /// Copies one measured node into `directory` under the first free variant of
-/// its name, recording every top-level path it creates in `created`.
+/// its name and recording each created entry for cancellation or rollback.
 fn copy_node(
     node: &Node,
     directory: &Path,
     reserved: &HashSet<PathBuf>,
-    created: &mut Vec<PathBuf>,
+    created: &mut Vec<(PathBuf, Metadata)>,
     cancel: &ScanCancel,
     progress: &mut impl FnMut(),
-) -> Result<(), WorkspaceError> {
+) -> Result<PathBuf, WorkspaceError> {
     check_cancelled(cancel)?;
     let is_dir = node.children.is_some();
     let mut candidate = free_name(&node.name, is_dir, |taken| {
@@ -440,21 +437,40 @@ fn copy_node(
             taken == candidate || is_taken(directory, reserved, taken)
         });
     };
-    created.push(target.clone());
+    if let Ok(metadata) = target.symlink_metadata() {
+        created.push((target.clone(), metadata));
+    }
     progress();
     for child in node.children.iter().flatten() {
-        // Nothing nested can collide inside a folder this import just made,
-        // and only the top-level entry needs removing on failure.
-        copy_node(
-            child,
-            &target,
-            &HashSet::new(),
-            &mut Vec::new(),
-            cancel,
-            progress,
-        )?;
+        copy_node(child, &target, &HashSet::new(), created, cancel, progress)?;
     }
-    Ok(())
+    Ok(target)
+}
+
+/// Roll back only entries the import still owns. Removing an empty directory
+/// preserves files that another writer has placed there during the import.
+fn rollback_entry(root: &Path, path: &Path, original: &Metadata) {
+    if !path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .is_some_and(|parent| parent.starts_with(root))
+    {
+        return;
+    }
+    let Ok(current) = path.symlink_metadata() else {
+        return;
+    };
+    if current.file_type() != original.file_type() || file_id(&current) != file_id(original) {
+        return;
+    }
+    if original.is_dir() {
+        let _ = std::fs::remove_dir(path);
+    } else if original.is_file()
+        && current.len() == original.len()
+        && current.modified().ok() == original.modified().ok()
+    {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn already_exists(error: std::io::Error) -> std::io::Result<bool> {
@@ -543,6 +559,32 @@ mod tests {
         assert!(!dir.path().join("first.md").exists());
         assert!(!dir.path().join("second.md").exists());
         assert!(dir.path().join("文档 notes/报告 🙂.md").is_file());
+    }
+
+    #[test]
+    fn cancelling_an_import_preserves_new_files_from_other_writers() {
+        let (dir, session) = workspace();
+        let outside = outside();
+        let source = outside.path().join("folder");
+        std::fs::create_dir(&source).expect("source folder");
+        std::fs::write(source.join("a.md"), "source").expect("source file");
+        let cancel = ScanCancel::new();
+        let result = session
+            .import_request(&[source], None)
+            .expect("request")
+            .run(&cancel, |stage| {
+                if matches!(stage, ScanProgress::Files { done: 2, .. }) {
+                    std::fs::write(dir.path().join("folder/new.md"), "other writer")
+                        .expect("added file");
+                    cancel.cancel();
+                }
+            });
+        assert!(matches!(result, Err(WorkspaceError::Cancelled)));
+        assert_eq!(
+            std::fs::read(dir.path().join("folder/new.md")).expect("preserved"),
+            b"other writer"
+        );
+        assert!(!dir.path().join("folder/a.md").exists());
     }
 
     fn outside() -> tempfile::TempDir {

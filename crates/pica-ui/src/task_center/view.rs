@@ -151,7 +151,7 @@ impl TaskList {
             (TaskKind::Check, _) => Icon::Warning,
             (TaskKind::Index, _) => Icon::FolderOpen,
             (TaskKind::Git, _) => Icon::GitBranch,
-            (TaskKind::Open, _) => Icon::FileText,
+            (TaskKind::Open, _) | (TaskKind::Save, _) => Icon::FileText,
         };
         let (state, tone) = phase_style(task.phase, shell);
         let headline = div()

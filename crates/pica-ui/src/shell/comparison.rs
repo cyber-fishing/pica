@@ -14,7 +14,9 @@ use gpui::{
 };
 use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 use pica_buffer::{Revision, Rope};
-use pica_workspace::{DocumentId, RecoveryBase, WorkspacePath};
+use pica_workspace::{DocumentId, RecoveryBase, ScanCancel, WorkspacePath};
+
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind, work};
 
 #[derive(Clone)]
 enum Choice {
@@ -33,13 +35,25 @@ struct Comparison {
     page: usize,
     timestamp: Option<u64>,
     loading: bool,
+    stopped: bool,
+    read_cancel: ScanCancel,
+    copy: Option<ScanCancel>,
+}
+
+impl Drop for Comparison {
+    fn drop(&mut self) {
+        self.read_cancel.cancel();
+        if let Some(cancel) = &self.copy {
+            cancel.cancel();
+        }
+    }
 }
 
 // Bound each rendered text run, including files consisting of one very long line.
-fn pages(text: &str) -> Vec<String> {
+fn pages(text: &str, cancel: &ScanCancel) -> Vec<String> {
     let mut result = Vec::new();
     let mut rest = text;
-    while !rest.is_empty() {
+    while !rest.is_empty() && !cancel.is_cancelled() {
         let mut end = rest.floor_char_boundary(3500.min(rest.len()));
         if end < rest.len()
             && let Some(i) = rest[..end].rfind('\n')
@@ -117,6 +131,17 @@ impl WorkbenchView {
         let source = model.read(cx).session().file_lister();
         let owner = cx.weak_entity();
         let title = format!("{} · {}", i18n::tr("workbench.compare"), path);
+        let cancel = ScanCancel::new();
+        let stop = cancel.clone();
+        let task = TaskHandle::start(
+            model.read(cx).task_center(),
+            TaskKind::Open,
+            Scope::Workspace,
+            title.clone(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        );
         let view = cx.new(|_| Comparison {
             owner,
             model,
@@ -129,28 +154,46 @@ impl WorkbenchView {
             page: 0,
             timestamp,
             loading: true,
+            stopped: false,
+            read_cancel: cancel.clone(),
+            copy: None,
         });
         view.update(cx, |_, cx| {
             cx.spawn(async move |view, cx| {
+                let stop = cancel.clone();
                 let (mine, disk) = cx
                     .background_executor()
                     .spawn(async move {
                         let disk = source
-                            .comparison_bytes(&path)
+                            .comparison_bytes_cancellable(&path, &stop)
                             .map_err(|e| e.to_string())
                             .and_then(|(bytes, v)| {
                                 String::from_utf8(bytes)
-                                    .map(|s| (pages(s.strip_prefix('\u{feff}').unwrap_or(&s)), v))
+                                    .map(|s| {
+                                        (pages(s.strip_prefix('\u{feff}').unwrap_or(&s), &stop), v)
+                                    })
                                     .map_err(|e| e.to_string())
                             });
-                        (pages(&mine.to_string()), disk)
+                        (pages(&mine.to_string(), &stop), disk)
                     })
                     .await;
+                let cancelled = cancel.is_cancelled();
+                if let Some(task) = task {
+                    let (outcome, message) = match &disk {
+                        _ if cancelled => (Completion::Cancelled, String::new()),
+                        Ok(_) => (Completion::Succeeded, String::new()),
+                        Err(error) => (Completion::Failed, error.clone()),
+                    };
+                    cx.update(|cx| task.finish_simple(outcome, message, cx));
+                }
                 let _ = view.update(cx, |this, cx| {
                     this.loading = false;
-                    this.mine = mine.into();
-                    this.version = disk.as_ref().ok().map(|(_, v)| *v);
-                    this.disk = disk.map(|(pages, _)| pages);
+                    this.stopped = cancelled;
+                    if !cancelled {
+                        this.mine = mine.into();
+                        this.version = disk.as_ref().ok().map(|(_, v)| *v);
+                        this.disk = disk.map(|(pages, _)| pages);
+                    }
                     cx.notify();
                 });
             })
@@ -224,48 +267,155 @@ impl Comparison {
         });
     }
 
-    fn save_copy(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copy.is_some() {
+            return;
+        }
         let root = self.model.read(cx).session().root().to_path_buf();
         let pages = Arc::clone(&self.mine);
         let has_bom = self.has_bom;
+        let tasks = self
+            .model
+            .read(cx)
+            .task_center()
+            .map(|tasks| tasks.downgrade());
         let picked = cx.prompt_for_new_path(&root, Some(self.path.file_name()));
+        let cancel = ScanCancel::new();
+        self.copy = Some(cancel.clone());
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(to))) = picked.await else {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.copy = None;
+                    cx.notify();
+                });
                 return;
             };
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    use std::io::Write;
-                    let parent = to.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-                    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                    if has_bom {
-                        file.write_all(&[0xef, 0xbb, 0xbf])?;
+            if cancel.is_cancelled() {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.copy = None;
+                    cx.notify();
+                });
+                return;
+            }
+            let total = pages.len();
+            let stop = cancel.clone();
+            let task = gpui::AsyncApp::update(cx, |cx| {
+                TaskHandle::start(
+                    tasks.and_then(|tasks| tasks.upgrade()),
+                    TaskKind::Export,
+                    Scope::Workspace,
+                    i18n::tr("workbench.save_copy").to_string(),
+                    Progress::Count {
+                        label: "tasks.copy_pages",
+                        done: 0,
+                        total,
+                    },
+                    move || stop.cancel(),
+                    cx,
+                )
+            });
+            let result = work::spawn(
+                cx.background_executor().clone(),
+                move |progress: &dyn work::ProgressReporter<usize>| {
+                    write_copy(&to, &pages, has_bom, &cancel, |done| progress.report(done))
+                },
+            )
+            .observe(|done| {
+                if let Some(task) = &task {
+                    gpui::AsyncApp::update(cx, |cx| {
+                        task.report(
+                            Progress::Count {
+                                label: "tasks.copy_pages",
+                                done,
+                                total,
+                            },
+                            cx,
+                        )
+                    });
+                }
+            })
+            .await;
+            if let Some(task) = task {
+                let (outcome, message) = match &result {
+                    Ok(true) => (Completion::Succeeded, String::new()),
+                    Ok(false) => (Completion::Cancelled, String::new()),
+                    Err(error) => (Completion::Failed, error.to_string()),
+                };
+                gpui::AsyncApp::update(cx, |cx| task.finish_simple(outcome, message, cx));
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.copy = None;
+                cx.notify();
+                match result {
+                    Ok(true) => components::close_dialog(window, cx),
+                    Ok(false) => {}
+                    Err(e) => {
+                        components::toast(window, cx, components::ToastKind::Error, e.to_string())
                     }
-                    for page in pages.iter() {
-                        file.write_all(page.as_bytes())?;
-                    }
-                    file.as_file().sync_all()?;
-                    file.persist_noclobber(to).map_err(|e| e.error)?;
-                    Ok::<_, std::io::Error>(())
-                })
-                .await;
-            let _ = this.update_in(cx, |_, window, cx| match result {
-                Ok(()) => components::close_dialog(window, cx),
-                Err(e) => {
-                    components::toast(window, cx, components::ToastKind::Error, e.to_string())
                 }
             });
         })
         .detach();
     }
 }
+fn write_copy(
+    to: &std::path::Path,
+    pages: &[String],
+    has_bom: bool,
+    cancel: &ScanCancel,
+    mut progress: impl FnMut(usize),
+) -> std::io::Result<bool> {
+    use std::io::Write;
+    let parent = to.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    if has_bom {
+        file.write_all(&[0xef, 0xbb, 0xbf])?;
+    }
+    for (index, page) in pages.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        file.write_all(page.as_bytes())?;
+        progress(index + 1);
+    }
+    file.as_file().sync_all()?;
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+    file.persist_noclobber(to).map_err(|e| e.error)?;
+    Ok(true)
+}
+
 impl Render for Comparison {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.loading {
+        if self.loading || self.stopped {
+            let message = if self.stopped {
+                "tasks.cancelled"
+            } else {
+                "workbench.loading_versions"
+            };
             return div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .p_3()
-                .child(i18n::tr("workbench.loading_versions"))
+                .child(i18n::tr(message))
+                .child(
+                    Button::new("compare-stop")
+                        .label(i18n::tr(if self.stopped {
+                            "tasks.close"
+                        } else {
+                            "tasks.cancel"
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.stopped {
+                                components::close_dialog(window, cx);
+                            } else {
+                                this.read_cancel.cancel();
+                            }
+                        })),
+                )
                 .into_any_element();
         }
         let theme = crate::Theme::current(cx);
@@ -387,8 +537,21 @@ impl Render for Comparison {
                     .child(
                         Button::new("compare-save-as")
                             .label(i18n::tr("workbench.save_copy"))
+                            .loading(self.copy.is_some())
+                            .disabled(self.copy.is_some())
                             .on_click(cx.listener(|this, _, w, cx| this.save_copy(w, cx))),
                     )
+                    .when(self.copy.is_some(), |row| {
+                        row.child(
+                            Button::new("compare-cancel-copy")
+                                .label(i18n::tr("tasks.cancel"))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    if let Some(cancel) = &this.copy {
+                                        cancel.cancel();
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("compare-use")
                             .label(i18n::tr(if recovery {
@@ -407,5 +570,30 @@ impl Render for Comparison {
                     })),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_a_comparison_copy_discards_its_partial_output() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let target = dir.path().join("copy.md");
+        let cancel = ScanCancel::new();
+        let written = write_copy(
+            &target,
+            &["第一段\n".into(), "第二段\n".into()],
+            true,
+            &cancel,
+            |done| {
+                assert_eq!(done, 1);
+                cancel.cancel();
+            },
+        )
+        .expect("cancelled copy");
+        assert!(!written);
+        assert_eq!(dir.path().read_dir().expect("list").count(), 0);
     }
 }

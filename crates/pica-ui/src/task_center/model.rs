@@ -27,6 +27,7 @@ pub(crate) enum TaskKind {
     Index,
     Git,
     Open,
+    Save,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

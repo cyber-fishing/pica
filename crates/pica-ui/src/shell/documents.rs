@@ -1015,24 +1015,38 @@ impl WorkbenchView {
         );
         cx.spawn_in(window, async move |this, cx| {
             let choice = SaveChoice::from_answer(answer.await);
-            this.update_in(cx, |this, window, cx| {
-                let Some(open) = target.workspace(this) else {
-                    return;
-                };
-                if let Some(pane) = open.pane_index(target.pane_id) {
+            let task = this
+                .update_in(cx, |this, window, cx| {
+                    let open = target.workspace(this)?;
+                    let Some(pane) = open.pane_index(target.pane_id) else {
+                        this.release_autosave(&documents, cx);
+                        return None;
+                    };
                     match choice {
                         SaveChoice::Save => {
-                            if this.save_documents(documents.iter().copied(), window, cx) {
-                                this.close_pane_now(pane, window, cx);
-                            }
+                            return Some(this.save_documents(documents.clone(), cx));
                         }
                         SaveChoice::Discard => this.close_pane_now(pane, window, cx),
                         SaveChoice::Cancel => {}
                     }
-                }
-                this.release_autosave(&documents, cx);
-            })
-            .ok();
+                    this.release_autosave(&documents, cx);
+                    None
+                })
+                .ok()
+                .flatten();
+            if let Some(task) = task {
+                let saved = task.await == super::save_batch::BatchOutcome::Saved;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(open) = target.workspace(this) else {
+                        return;
+                    };
+                    let pane = open.pane_index(target.pane_id);
+                    this.release_autosave(&documents, cx);
+                    if saved && let Some(pane) = pane {
+                        this.close_pane(pane, window, cx);
+                    }
+                });
+            }
         })
         .detach();
     }
@@ -1229,22 +1243,40 @@ impl WorkbenchView {
             &[save_all.as_str(), discard.as_str(), cancel.as_str()],
             cx,
         );
+        let model = self.model().map(gpui::Entity::downgrade);
         cx.spawn_in(window, async move |this, cx| {
             let choice = answer.await.unwrap_or(2);
-            this.update_in(cx, |this, window, cx| {
-                this.release_autosave(&held, cx);
-                match choice {
-                    0 if this.save_documents(held.iter().copied(), window, cx) => {
-                        then(this, window, cx)
+            if choice != 0 {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.model() != model.as_ref().and_then(gpui::WeakEntity::upgrade).as_ref() {
+                        return;
                     }
-                    1 => {
+                    this.release_autosave(&held, cx);
+                    if choice == 1 {
                         this.discard_dirty_recovery(&held, cx);
                         then(this, window, cx);
                     }
-                    _ => {}
+                });
+                return;
+            }
+            let task = this
+                .update_in(cx, |this, _, cx| {
+                    (this.model() == model.as_ref().and_then(gpui::WeakEntity::upgrade).as_ref())
+                        .then(|| this.save_documents(held.clone(), cx))
+                })
+                .ok()
+                .flatten();
+            let Some(task) = task else { return };
+            let saved = task.await == super::save_batch::BatchOutcome::Saved;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.model() != model.as_ref().and_then(gpui::WeakEntity::upgrade).as_ref() {
+                    return;
                 }
-            })
-            .ok();
+                this.release_autosave(&held, cx);
+                if saved {
+                    this.guard_dirty(window, cx, then);
+                }
+            });
         })
         .detach();
     }

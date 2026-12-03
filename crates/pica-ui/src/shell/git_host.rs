@@ -32,16 +32,26 @@ impl WorkbenchView {
     /// (conflict checks included), then lets the Git panel run `action`. If
     /// any save fails, nothing is committed or pulled.
     fn save_then(&mut self, action: GitAction, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.save_all(window, cx);
-        let Some(open) = self.open.as_ref() else {
+        let Some(git) = self.open.as_ref().map(|open| open.git.clone()) else {
             return;
         };
-        open.git.update(cx, |git, cx| {
-            if saved {
-                git.proceed(action, window, cx);
-            } else {
-                git.save_failed(cx);
-            }
-        });
+        let save = self.save_all(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = save.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.open.as_ref().is_some_and(|open| open.git == git) {
+                    let clean = this.dirty_documents(cx).is_empty();
+                    git.update(cx, |git, cx| match outcome {
+                        super::save_batch::BatchOutcome::Saved if clean => {
+                            git.proceed(action, window, cx)
+                        }
+                        super::save_batch::BatchOutcome::Saved
+                        | super::save_batch::BatchOutcome::Incomplete => git.save_failed(cx),
+                        super::save_batch::BatchOutcome::Cancelled => {}
+                    });
+                }
+            });
+        })
+        .detach();
     }
 }

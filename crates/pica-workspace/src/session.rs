@@ -105,8 +105,39 @@ impl FileLister {
         &self,
         path: &WorkspacePath,
     ) -> Result<(Vec<u8>, crate::RecoveryBase), WorkspaceError> {
-        let real = sandbox::check_real(&self.root, path, &shown(path))?;
-        let (bytes, metadata) = crate::disk::read_regular(&real, &shown(path))?;
+        self.comparison_bytes_cancellable(path, &crate::ScanCancel::new())
+    }
+
+    /// Reads a disk version, checking cancellation between chunks.
+    ///
+    /// # Errors
+    ///
+    /// Returns cancellation, sandbox or file I/O errors.
+    pub fn comparison_bytes_cancellable(
+        &self,
+        path: &WorkspacePath,
+        cancel: &crate::ScanCancel,
+    ) -> Result<(Vec<u8>, crate::RecoveryBase), WorkspaceError> {
+        use std::io::Read as _;
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let display = shown(path);
+        let real = sandbox::check_real(&self.root, path, &display)?;
+        let (mut file, metadata) = crate::disk::open_regular(&real, &display)?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 32 * 1024];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(WorkspaceError::from_io(&display, error)),
+            }
+        }
         let base = crate::RecoveryBase::of(&bytes, Some(&metadata));
         Ok((bytes, base))
     }
