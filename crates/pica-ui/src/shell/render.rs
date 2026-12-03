@@ -13,8 +13,7 @@ use super::site_publish::PublishSite;
 use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
 use crate::components::{
-    ActivityBar, BadgeTone, Button, CountBadge, EmptyState, Icon, h_resizable, resizable_panel,
-    test_target, tooltip,
+    ActivityBar, Button, EmptyState, Icon, h_resizable, resizable_panel, test_target, tooltip,
 };
 use crate::editor::ToggleDraft;
 use crate::github::{CreateRepository, PublishDocsSite};
@@ -394,15 +393,8 @@ impl WorkbenchView {
     fn activity_bar(&self, open: &Open, cx: &mut Context<Self>) -> ActivityBar {
         let active = SidebarPanel::ALL
             .iter()
-            .position(|panel| {
-                *panel == open.panel
-                    && !matches!(panel, SidebarPanel::Review | SidebarPanel::Problems)
-            })
+            .position(|panel| *panel == open.panel)
             .filter(|_| !self.layout.sidebar_collapsed);
-        let review_count = open.model.read(cx).server().proposals().count();
-        let problem_count = open
-            .problems
-            .update(cx, |problems, cx| problems.badge_count(cx));
         let owner = cx.weak_entity();
         let mut bar = ActivityBar::new("activity-bar").active(active);
         for panel in SidebarPanel::ALL {
@@ -410,23 +402,11 @@ impl WorkbenchView {
                 SidebarPanel::Files => Icon::Files,
                 SidebarPanel::Outline => Icon::Outline,
                 SidebarPanel::Search => Icon::Search,
-                SidebarPanel::Review => Icon::Bot,
-                SidebarPanel::Problems => Icon::Error,
+                SidebarPanel::Review | SidebarPanel::Problems => continue,
                 SidebarPanel::Git => Icon::GitBranch,
                 SidebarPanel::Publish => Icon::Export,
             };
-            let label = activity_label(panel);
-            bar = match panel {
-                SidebarPanel::Review => bar.item_with_badge(
-                    icon,
-                    label,
-                    CountBadge::new(review_count).tone(BadgeTone::Accent),
-                ),
-                SidebarPanel::Problems => {
-                    bar.item_with_badge(icon, label, CountBadge::new(problem_count))
-                }
-                _ => bar.item(icon, label),
-            };
+            bar = bar.item(icon, activity_label(panel));
         }
         bar.footer_item(Icon::TextSearch, crate::i18n::tr("menu.go_to_file"))
             .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
@@ -435,10 +415,6 @@ impl WorkbenchView {
                 let _ = owner.update(cx, |this, cx| match index {
                     index if index < panels => {
                         let panel = SidebarPanel::ALL[index];
-                        if matches!(panel, SidebarPanel::Review | SidebarPanel::Problems) {
-                            this.show_panel(panel, window, cx);
-                            return;
-                        }
                         let current = this.open.as_ref().is_some_and(|open| open.panel == panel);
                         if current && !this.layout.sidebar_collapsed {
                             this.set_sidebar_collapsed(true, window, cx);
@@ -826,8 +802,7 @@ fn activity_label(panel: SidebarPanel) -> gpui::SharedString {
         SidebarPanel::Files => "activity.files",
         SidebarPanel::Outline => "activity.outline",
         SidebarPanel::Search => "activity.search",
-        SidebarPanel::Review => "activity.agent",
-        SidebarPanel::Problems => "activity.problems",
+        SidebarPanel::Review | SidebarPanel::Problems => return panel.label(),
         SidebarPanel::Git => "git.activity",
         SidebarPanel::Publish => "publish_center.activity",
     })

@@ -289,49 +289,69 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     for (index, panel) in [
         (2, SidebarPanel::Search),
         (1, SidebarPanel::Outline),
-        (4, SidebarPanel::Problems),
         (0, SidebarPanel::Files),
     ] {
         cx.update(|window, cx| window.click(ActivityBar::item_id(index), cx));
         settle(cx);
-        if panel == SidebarPanel::Problems {
-            assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
-            assert_eq!(
-                fx.view.read_with(cx, |view, _| view.panel()),
-                Some(SidebarPanel::Outline),
-                "opening the page does not replace the sidebar selection"
-            );
-        } else {
-            assert_eq!(fx.view.read_with(cx, |view, _| view.panel()), Some(panel));
-        }
+        assert_eq!(fx.view.read_with(cx, |view, _| view.panel()), Some(panel));
     }
 
-    fx.view
-        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
-    settle(cx);
     cx.update(|window, cx| window.click(ActivityBar::item_id(0), cx));
     settle(cx);
     assert!(
         fx.view
             .read_with(cx, |view, _| view.layout().sidebar_collapsed)
     );
-    assert!(
-        cx.update(|window, _| window.try_find("status-errors").is_none()),
-        "a zero-error count stays off the writing surface"
-    );
-    fx.view
-        .update_in(cx, |view, window, cx| view.open_problems(window, cx));
-    settle(cx);
-    assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
-    assert!(
+    for width in [1000.0, 520.0] {
+        cx.simulate_resize(size(px(width), px(700.0)));
+        settle(cx);
+        cx.update(|window, _| {
+            let problems = window.find("status-problems");
+            let review = window.find("status-review");
+            let tasks = window.find("task-center-button");
+            assert_eq!(
+                problems.label(),
+                Some("Workspace Problems"),
+                "zero-count entry"
+            );
+            assert_eq!(review.label(), Some("Agent Review"), "zero-count entry");
+            let problems = problems.bounds();
+            let review = review.bounds();
+            let tasks = tasks.bounds();
+            assert!(problems.origin.x + problems.size.width <= review.origin.x);
+            assert!(review.origin.x + review.size.width <= tasks.origin.x);
+            assert!(tasks.origin.x + tasks.size.width <= px(width));
+            assert!(problems.origin.y > px(660.0));
+            assert!(problems.size.width >= px(24.0));
+            assert!(review.size.width >= px(24.0));
+        });
+    }
+
+    for id in ["status-problems", "status-review"] {
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+        assert!(fx.view.read_with(cx, |view, _| {
+            if id == "status-problems" {
+                view.problems_open()
+            } else {
+                view.review_open()
+            }
+        }));
+        assert!(
+            fx.view
+                .read_with(cx, |view, _| view.layout().sidebar_collapsed),
+            "a status entry opens a main page without expanding a sidebar"
+        );
         fx.view
-            .read_with(cx, |view, _| view.layout().sidebar_collapsed),
-        "the status entry opens a main page without expanding a sidebar"
-    );
-    fx.view
-        .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
-    settle(cx);
-    assert!(!fx.view.read_with(cx, |view, _| view.problems_open()));
+            .update_in(cx, |view, window, cx| view.close_active_tab(window, cx));
+        settle(cx);
+        assert!(
+            fx.view
+                .read_with(cx, |view, _| !view.problems_open() && !view.review_open())
+        );
+    }
 
     let source = fx.view.read_with(cx, |view, cx| {
         view.active_editor()
@@ -375,6 +395,8 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
         .update_in(cx, |view, window, cx| view.close_settings(window, cx));
     settle(cx);
 
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    settle(cx);
     let c = open_doc(&fx, cx, "c.md");
     let a = open_doc(&fx, cx, "a.md");
     assert_eq!(
@@ -608,4 +630,49 @@ fn settings_is_a_regular_tab_beside_the_documents(cx: &mut TestAppContext) {
         fx.view.read_with(cx, |view, _| view.active_document()),
         Some(c)
     );
+}
+
+#[gpui::test]
+fn the_format_button_edits_its_split_document_and_undo_restores_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let left = open_doc(&fx, cx, "a.md");
+    insert(&fx, cx, left, "# 中文  \n\n\n-   项目 🙂 \n\n");
+    fx.view
+        .update_in(cx, |view, window, cx| view.split_right(window, cx));
+    let right = open_doc(&fx, cx, "c.md");
+    insert(&fx, cx, right, "-   Untouched\n\n");
+    let text = |doc, cx: &mut VisualTestContext| {
+        fx.view.read_with(cx, |view, cx| {
+            view.model()
+                .expect("model")
+                .read(cx)
+                .document(doc)
+                .expect("document")
+                .text()
+                .to_string()
+        })
+    };
+    let original_left = text(left, cx);
+    let original_right = text(right, cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(right)
+    );
+
+    cx.update(|window, cx| window.click(("format-document", 0usize), cx));
+    settle(cx);
+    assert!(text(left, cx).starts_with("# 中文\n\n- 项目 🙂\n\n"));
+    assert_eq!(text(right, cx), original_right);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(left)
+    );
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(text(left, cx), original_left);
+
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    settle(cx);
+    assert!(cx.update(|window, _| window.try_find(("format-document", 0usize)).is_none()));
 }

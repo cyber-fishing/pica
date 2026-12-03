@@ -166,6 +166,7 @@ fn plain_text_uses_raw_source_and_never_dispatches_markdown_shortcuts(cx: &mut T
     std::fs::write(dir.path().join("笔记.txt"), "- item").expect("text");
     let (view, cx) = workbench(cx, dir.path(), None);
     open(&view, cx, "笔记.txt");
+    assert!(cx.update(|window, _| window.try_find(("format-document", 0usize)).is_none()));
     let editor = view.read_with(cx, |view, _| view.active_editor().cloned().expect("editor"));
     assert_eq!(
         editor.read_with(cx, |editor, cx| editor.projection(cx)),

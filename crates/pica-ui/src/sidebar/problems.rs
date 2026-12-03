@@ -414,6 +414,10 @@ impl ProblemsPanel {
         count
     }
 
+    pub(crate) fn workspace_badge_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        (self.gate.is_visible() && self.workspace.is_some()).then(|| self.badge_count(cx))
+    }
+
     fn document_changed(&mut self, cx: &mut Context<Self>) {
         let revision = self
             .doc

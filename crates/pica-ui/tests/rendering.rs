@@ -686,12 +686,17 @@ mod rendering {
         })
         .expect("create synthetic review proposal");
 
+        render_frames(cx, window);
         cx.update_window(window, |_, window, cx| {
-            workbench.update(cx, |view, cx| {
-                view.show_panel(pica_ui::sidebar::SidebarPanel::Review, window, cx);
-            });
+            let review = window.find("status-review");
+            assert!(
+                review
+                    .label()
+                    .is_some_and(|label| label.contains("1 pending review"))
+            );
+            window.click("status-review", cx);
         })
-        .expect("open Review page");
+        .expect("open Review page from status bar");
         cx.run_until_parked();
         render_frames(cx, window);
         let diff = cx
@@ -713,11 +718,9 @@ mod rendering {
         save(screenshot_directory, "review-center.png", &review);
 
         cx.update_window(window, |_, window, cx| {
-            workbench.update(cx, |view, cx| {
-                view.show_panel(pica_ui::sidebar::SidebarPanel::Problems, window, cx);
-            });
+            window.click("status-problems", cx);
         })
-        .expect("open Workspace Problems page");
+        .expect("open Workspace Problems page from status bar");
         cx.run_until_parked();
         render_frames(cx, window);
         let list = cx
@@ -1605,11 +1608,7 @@ mod rendering {
             .update_window(window, |_, window, cx| {
                 render_frame(window, cx);
                 let before = (
-                    window
-                        .try_find("status-errors")
-                        .or_else(|| window.try_find("status-warnings"))
-                        .expect("nonzero diagnostics")
-                        .bounds(),
+                    window.find("status-problems").bounds(),
                     window.find("status-position").bounds(),
                 );
                 window.click("notice", cx);
@@ -1621,10 +1620,7 @@ mod rendering {
                 assert_eq!(status.read(cx).notices().len(), 3);
                 let center = window.find("notice-center");
                 let summary_button = window.find("notice");
-                let errors = window
-                    .try_find("status-errors")
-                    .or_else(|| window.try_find("status-warnings"))
-                    .expect("nonzero diagnostics");
+                let errors = window.find("status-problems");
                 let position = window.find("status-position");
                 let full_summary = window.find(format!("notice-summary-{generation}"));
                 let full_path = window.find(format!("notice-path-{generation}"));

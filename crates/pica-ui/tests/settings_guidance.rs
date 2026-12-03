@@ -164,7 +164,7 @@ fn editor_features_replace_the_stale_planned_list(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.render_frame(cx));
     for item in [
         "Live mode highlights fenced code blocks with the existing asynchronous syntax highlighter.",
-        "Format Document is available from Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction.",
+        "Format Document is available from the Markdown tab bar, Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction.",
     ] {
         assert!(shown(cx, "settings-editor-capability", item), "{item}");
     }

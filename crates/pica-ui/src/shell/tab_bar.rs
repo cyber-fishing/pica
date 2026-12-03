@@ -11,8 +11,8 @@ use super::tab_menu::tab_context_menu;
 use super::tabs::TabStrip;
 use super::widgets::{dirty_dot, save_state_dot};
 use super::{DocumentSaveState, Open, PaneTab, WorkbenchView};
-use crate::action_registry::{self, ActionSurface, EXPORT_DOCUMENT_ID};
-use crate::components::{ContextMenuExt, Icon, Menu, icon_button, test_target};
+use crate::action_registry::{self, ActionSurface, EXPORT_DOCUMENT_ID, FORMAT_DOCUMENT_ID};
+use crate::components::{Button, ContextMenuExt, Icon, Menu, icon_button, test_target};
 use crate::sidebar::DraggedEntry;
 use crate::theme::Theme;
 
@@ -398,9 +398,9 @@ impl WorkbenchView {
             .as_ref()
             .is_some_and(|o| o.search.read(cx).has_selection());
         let overflow_owner = cx.weak_entity();
-        let export_target = self.action_target_for_tab(active_tab, cx);
+        let target = self.action_target_for_tab(active_tab, cx);
         let overflow_export = action_registry::registry()
-            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &export_target)
+            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &target)
             .filter(|action| action.visible())
             .map(|action| (action.icon(), action.title(), action.enabled()));
         let overflow = icon_button(
@@ -479,7 +479,7 @@ impl WorkbenchView {
             let action = action_registry::registry().resolve(
                 EXPORT_DOCUMENT_ID,
                 ActionSurface::Toolbar,
-                &export_target,
+                &target,
             )?;
             action.visible().then(|| {
                 icon_button(
@@ -493,6 +493,22 @@ impl WorkbenchView {
                 }))
             })
         });
+        let format = active_tab.and_then(|tab| {
+            let action = action_registry::registry()
+                .resolve(FORMAT_DOCUMENT_ID, ActionSurface::Toolbar, &target)
+                .filter(|action| action.visible() && action.enabled())?;
+            Some(
+                Button::new(("format-document", pane_index))
+                    .label(crate::i18n::tr("shell.format_short"))
+                    .tooltip(action.title())
+                    .accessibility_label(action.accessibility_name())
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.format_pane_tab(pane_index, tab, window, cx);
+                    })),
+            )
+        });
         let mut controls = div()
             .flex()
             .flex_row()
@@ -500,6 +516,7 @@ impl WorkbenchView {
             .flex_none()
             .h_full()
             .px(px(shell.space_xs))
+            .children(format)
             .children(export)
             .child(overflow)
             .child(
@@ -523,6 +540,29 @@ impl WorkbenchView {
             );
         }
         controls
+    }
+
+    fn format_pane_tab(
+        &mut self,
+        pane_index: usize,
+        tab: PaneTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PaneTab::Document(doc) = tab else {
+            return;
+        };
+        let editor = self
+            .open
+            .as_ref()
+            .and_then(|open| open.panes.get(pane_index))
+            .filter(|pane| pane.all_tabs.active() == Some(tab))
+            .and_then(|pane| pane.editors.get(&doc))
+            .cloned();
+        if let Some(editor) = editor {
+            self.activate_in_pane(pane_index, doc, window, cx);
+            editor.update(cx, |editor, cx| editor.format_document(cx));
+        }
     }
 
     /// Shows a tab's content in its pane and makes the pane active.

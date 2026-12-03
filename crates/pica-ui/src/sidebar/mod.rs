@@ -39,13 +39,11 @@ pub enum SidebarPanel {
 }
 
 impl SidebarPanel {
-    /// The panels in switcher order.
-    pub const ALL: [Self; 7] = [
+    /// The entries that switch sidebar content, in activity bar order.
+    pub const ALL: [Self; 5] = [
         Self::Files,
         Self::Outline,
         Self::Search,
-        Self::Review,
-        Self::Problems,
         Self::Git,
         Self::Publish,
     ];
