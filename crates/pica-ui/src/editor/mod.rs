@@ -164,6 +164,8 @@ pub struct EditorView {
     pub(crate) player_timer_running: bool,
     pub(crate) diagnostics: Arc<DiagnosticSet>,
     pub(crate) prepared: Option<Arc<PreparedFrame>>,
+    table_menu: Option<island::TableMenu>,
+    table_menu_focus: FocusHandle,
     pub(crate) signature: Option<LayoutSignature>,
     pub(crate) width_epoch: u64,
     pub(crate) caret_visible: bool,
@@ -322,6 +324,12 @@ impl EditorView {
                 }
             }
         });
+        let table_menu_focus = cx.focus_handle();
+        let table_menu_blur = cx.on_focus_out(&table_menu_focus, window, |this, _, _, cx| {
+            if this.table_menu.take().is_some() {
+                cx.notify();
+            }
+        });
         Self {
             model,
             doc,
@@ -352,6 +360,8 @@ impl EditorView {
             player_timer_running: false,
             diagnostics: Arc::default(),
             prepared: None,
+            table_menu: None,
+            table_menu_focus,
             signature: None,
             width_epoch: 0,
             caret_visible: true,
@@ -367,7 +377,7 @@ impl EditorView {
             agent_decorations: Vec::new(),
             started: Instant::now(),
             stats: FrameStats::default(),
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, table_menu_blur],
             _blink: blink,
         }
     }
@@ -702,7 +712,7 @@ impl Focusable for EditorView {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = Theme::current(cx).editor_background;
         let cursor = if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
             CursorStyle::Arrow
@@ -711,6 +721,7 @@ impl Render for EditorView {
         } else {
             CursorStyle::IBeam
         };
+        let (table_controls, table_menu) = self.table_island(window, cx);
         let root = div()
             .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -719,6 +730,7 @@ impl Render for EditorView {
             .bg(background)
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::table_context_menu))
             .on_drag_move(cx.listener(Self::on_file_drag))
             .on_drop(cx.listener(Self::on_file_drop))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -726,7 +738,13 @@ impl Render for EditorView {
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(EditorCanvasElement::new(cx.entity()))
             .children(self.frontmatter_island(cx))
-            .children(self.table_toolbar(cx));
-        actions::register(root, cx)
+            .children(table_controls);
+        let root = actions::register(root, cx);
+        // The focused object menu is a sibling so editing shortcuts stay scoped to the editor.
+        div()
+            .size_full()
+            .overflow_hidden()
+            .child(root)
+            .children(table_menu)
     }
 }

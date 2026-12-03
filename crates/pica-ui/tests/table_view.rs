@@ -556,215 +556,262 @@ fn table_info(
     })
 }
 
-fn island_present(cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, _| !window.find_all("table-insert-row").is_empty())
+fn table_text(fx: &Fixture, cx: &mut VisualTestContext) -> String {
+    fx.model.read_with(cx, |model, _| {
+        model.document(fx.doc).expect("document").text().to_string()
+    })
 }
 
-#[gpui::test]
-fn the_island_commits_one_row_or_column_operation_per_click(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, DOC);
-    caret_at(&fx, cx, at("| d") + 3);
-    settle(cx);
-    assert!(island_present(cx), "caret in a cell mounts the island");
-    assert_eq!(table_info(&fx, cx).0, 2);
-
-    cx.update(|window, cx| window.click("table-insert-row", cx));
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 3, "insert row below");
-    cx.simulate_keystrokes("secondary-z");
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 2, "one undo removes the row");
-
-    cx.update(|window, cx| window.click("table-insert-column", cx));
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).1, 4, "insert column right");
-    cx.simulate_keystrokes("secondary-z");
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).1, 3);
-
-    caret_at(&fx, cx, at("| d") + 3);
-    settle(cx);
-    cx.update(|window, cx| window.click("table-delete-column", cx));
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).1, 2, "delete the caret's column");
-    cx.simulate_keystrokes("secondary-z");
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).1, 3);
-
-    cx.update(|window, cx| window.click("table-delete-row", cx));
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 1, "delete the caret's row");
-    cx.simulate_keystrokes("secondary-z");
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 2);
+fn menu_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| !window.find_all("preview-menu").is_empty())
 }
 
-#[gpui::test]
-fn the_header_row_cannot_be_deleted_and_the_island_follows_the_caret(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, DOC);
-    caret_at(&fx, cx, at("| a") + 3);
-    settle(cx);
-    assert!(island_present(cx));
-    cx.update(|window, cx| window.click("table-delete-row", cx));
-    settle(cx);
-    assert_eq!(
-        table_info(&fx, cx).0,
-        2,
-        "the header delete button is disabled"
-    );
-
-    caret_at(&fx, cx, at("after"));
-    settle(cx);
-    assert!(!island_present(cx), "leaving the table unmounts the island");
-}
-
-#[gpui::test]
-fn the_alignment_menu_rewrites_the_delimiter_row(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, DOC);
-    caret_at(&fx, cx, at("| d") + 3);
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).2[0], pica_editor::ColumnAlignment::None);
-
-    cx.update(|window, cx| window.click("table-align", cx));
-    settle(cx);
-    let center = cx.update(|window, _| {
-        window
-            .find_all_by_role(gpui::Role::MenuItem)
-            .into_iter()
-            .find(|item| item.label() == Some("Center"))
-            .expect("Center menu item")
-            .bounds()
-            .center()
-    });
-    cx.simulate_click(center, Modifiers::default());
-    settle(cx);
-    assert_eq!(
-        table_info(&fx, cx).2[0],
-        pica_editor::ColumnAlignment::Center
-    );
-    // Only the first column changed; the operation is one undo step.
-    assert_eq!(table_info(&fx, cx).2[1], pica_editor::ColumnAlignment::None);
-    cx.simulate_keystrokes("secondary-z");
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).2[0], pica_editor::ColumnAlignment::None);
-}
-
-#[gpui::test]
-fn the_toolbar_names_its_row_column_and_alignment_scopes(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, DOC);
-    caret_at(&fx, cx, at("| a") + 3);
-    settle(cx);
-
-    let labels = cx.update(|window, _| {
-        [
-            window.find("table-row-label").label().map(str::to_owned),
-            window.find("table-column-label").label().map(str::to_owned),
-            window
-                .find("table-alignment-label")
-                .label()
-                .map(str::to_owned),
-            window.find("table-insert-row").label().map(str::to_owned),
-            window.find("table-delete-row").label().map(str::to_owned),
-            window
-                .find("table-insert-column")
-                .label()
-                .map(str::to_owned),
-            window
-                .find("table-delete-column")
-                .label()
-                .map(str::to_owned),
-            window.find("table-align").label().map(str::to_owned),
-        ]
-    });
-    assert_eq!(
-        labels,
-        [
-            Some("Rows".to_owned()),
-            Some("Columns".to_owned()),
-            Some("Column Alignment".to_owned()),
-            Some("Insert Row Below".to_owned()),
-            Some("Delete Current Row (the header cannot be deleted)".to_owned()),
-            Some("Insert Column Right".to_owned()),
-            Some("Delete Current Column".to_owned()),
-            Some("Current column alignment: Default".to_owned()),
-        ]
-    );
-}
-
-#[gpui::test]
-fn deleting_the_only_column_explains_why_it_is_disabled(cx: &mut TestAppContext) {
-    let sample = "| 表头🙂 |\r\n| --- |\r\n| 值 |\r\n";
-    let (fx, cx) = fixture(cx, sample);
-    let caret = sample.find("值").expect("cell") + "值".len();
-    caret_at(&fx, cx, caret);
-    settle(cx);
-
-    let label = cx.update(|window, _| {
-        window
-            .find("table-delete-column")
-            .label()
-            .map(str::to_owned)
-    });
-    assert_eq!(
-        label,
-        Some("Delete Current Column (the table must keep one column)".to_owned())
-    );
-}
-
-#[gpui::test]
-fn a_narrow_table_uses_full_menu_actions_and_preserves_crlf_on_undo(cx: &mut TestAppContext) {
-    let sample = "| 表头🙂 | 第二列 |\r\n| --- | --- |\r\n| 值 | 尾 |\r\n";
-    let (fx, cx) = fixture(cx, sample);
-    let caret = sample.find("值").expect("cell") + "值".len();
-    caret_at(&fx, cx, caret);
-    cx.simulate_resize(size(px(420.0), px(600.0)));
-    settle(cx);
-
-    let (compact, direct_buttons) = cx.update(|window, _| {
-        (
-            window.find("table-actions").label().map(str::to_owned),
-            window.find_all("table-insert-row").len(),
-        )
-    });
-    assert_eq!(compact, Some("Table Actions".to_owned()));
-    assert_eq!(direct_buttons, 0, "the narrow toolbar does not clip icons");
-
+fn open_menu(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.click("table-actions", cx));
     settle(cx);
-    let insert = cx.update(|window, _| {
-        window
-            .find_all_by_role(gpui::Role::MenuItem)
-            .into_iter()
-            .find(|item| item.label() == Some("Insert Row Below"))
-            .expect("full insert-row action")
-            .bounds()
-            .center()
-    });
-    cx.simulate_click(insert, Modifiers::default());
-    settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 2);
+    assert!(menu_open(cx));
+}
 
+fn action_spot(cx: &mut VisualTestContext, label: &str) -> gpui::Point<gpui::Pixels> {
+    cx.update(|window, _| window.find_by_label(label).bounds().center())
+}
+
+fn choose(cx: &mut VisualTestContext, label: &str) {
+    let at = action_spot(cx, label);
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+fn preview(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    cx.update(|window, _| window.find("table-operation-preview").bounds())
+}
+
+#[gpui::test]
+fn the_menu_previews_the_exact_row_edges_before_enter_commits(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    let cell = at("| d") + 2;
+    caret_at(&fx, cx, cell);
+    let (cell_x, cell_y) = spot(&fx, cx, cell);
+    cx.simulate_keystrokes("shift-f10");
+    settle(cx);
+    assert!(menu_open(cx));
+    let outline = cx.update(|window, _| window.find("table-object-outline").bounds());
+    assert_eq!(spot(&fx, cx, cell), (cell_x, cell_y));
+
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let above = preview(cx);
+    assert!(
+        above.center().y < px(cell_y),
+        "row starts at {above:?}, caret at {cell_y}, outline {outline:?}"
+    );
+    assert_eq!(above.size.width, outline.size.width);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let below = preview(cx);
+    assert!(below.center().y > px(cell_y));
+    assert!(below.size.height < px(5.0));
+    assert_eq!(table_text(&fx, cx), DOC);
+
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(!menu_open(cx));
+    assert_eq!(table_info(&fx, cx).0, 3);
+    assert!(table_text(&fx, cx).contains("| d | e | fff |\n| | | |\n| g |"));
     cx.simulate_keystrokes("secondary-z");
     settle(cx);
-    assert_eq!(table_info(&fx, cx).0, 1);
-    let restored = fx.model.read_with(cx, |model, _| {
-        model
-            .document(fx.doc)
-            .map(|document| document.text().to_string())
-            .expect("document")
-    });
-    assert_eq!(restored, sample, "Undo restores every CRLF and CJK byte");
+    assert_eq!(table_text(&fx, cx), DOC);
+}
 
-    cx.update(|window, cx| window.click("table-actions", cx));
+#[gpui::test]
+fn hovering_column_actions_marks_the_edges_and_the_whole_column(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    let cell = at("| e") + 2;
+    caret_at(&fx, cx, cell);
+    open_menu(cx);
+    let (cell_x, _) = spot(&fx, cx, cell);
+
+    for (label, left) in [
+        ("Insert Column to the Left", true),
+        ("Insert Column to the Right", false),
+    ] {
+        let at = action_spot(cx, label);
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        settle(cx);
+        let line = preview(cx);
+        assert!(line.size.width < px(5.0));
+        assert_eq!(line.center().x < px(cell_x), left);
+    }
+    let remove = action_spot(cx, "Delete Current Column");
+    cx.simulate_mouse_move(remove, None, Modifiers::default());
     settle(cx);
-    let center = cx.update(|window, _| window.find_by_label("Center").bounds().center());
-    cx.simulate_click(center, Modifiers::default());
+    let column = preview(cx);
+    assert!(column.size.width > px(30.0));
+    assert!(column.origin.x < px(cell_x) && column.origin.x + column.size.width > px(cell_x));
+    assert_eq!(
+        table_text(&fx, cx),
+        DOC,
+        "hover never modifies the document"
+    );
+
+    cx.simulate_keystrokes("escape");
     settle(cx);
+    assert!(!menu_open(cx));
+    assert!(cx.update(|window, _| window.find_all("table-operation-preview").is_empty()));
+    assert_eq!(table_text(&fx, cx), DOC);
+
+    open_menu(cx);
+    choose(cx, "Insert Column to the Left");
+    assert_eq!(table_info(&fx, cx).1, 4);
+    assert!(table_text(&fx, cx).starts_with("intro\n\n| a | | bb | ccc |"));
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_text(&fx, cx), DOC);
+
+    open_menu(cx);
+    choose(cx, "Delete Current Column");
+    assert_eq!(table_info(&fx, cx).1, 2);
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_text(&fx, cx), DOC);
+}
+
+#[gpui::test]
+fn the_menu_preserves_table_header_and_last_column_rules(cx: &mut TestAppContext) {
+    let sample = "说明\r\n\r\n| 表头🙂 |\r\n| --- |\r\n| 值 |\r\n";
+    let (fx, cx) = fixture(cx, sample);
+    caret_at(&fx, cx, sample.find('表').expect("header"));
+    open_menu(cx);
+    for label in [
+        "Insert Row Above (the header must stay first)",
+        "Delete Current Row (the header cannot be deleted)",
+        "Delete Current Column (the table must keep one column)",
+    ] {
+        choose(cx, label);
+        assert!(menu_open(cx));
+        assert_eq!(table_text(&fx, cx), sample);
+    }
+
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert!(
+        preview(cx).size.height < px(5.0),
+        "the keyboard skips the disabled insertion"
+    );
+    choose(cx, "Insert Row Below");
+    assert!(table_text(&fx, cx).contains("| --- |\r\n| |\r\n| 值 |"));
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_text(&fx, cx), sample);
+}
+
+#[gpui::test]
+fn right_click_selects_the_clicked_cell_for_table_operations(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, 0);
+    let cell = at("| e") + 2;
+    let (x, y) = spot(&fx, cx, cell);
+    let position = point(px(x + 1.0), px(y));
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
+    settle(cx);
+    assert!(menu_open(cx));
+    choose(cx, "Center");
     assert_eq!(
         table_info(&fx, cx).2,
         [
+            pica_editor::ColumnAlignment::None,
             pica_editor::ColumnAlignment::Center,
-            pica_editor::ColumnAlignment::None
+            pica_editor::ColumnAlignment::None,
         ]
     );
+    cx.simulate_keystrokes("secondary-z");
+    settle(cx);
+    assert_eq!(table_text(&fx, cx), DOC);
+}
+
+#[gpui::test]
+fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut TestAppContext) {
+    let sample = "说明\n\n| 第 3 小题 |\n| --- |\n| 1 |\n";
+    let (fx, cx) = fixture(cx, sample);
+    let header = sample.find('第').expect("header");
+    settle(cx);
+    let before = spot(&fx, cx, header);
+    caret_at(&fx, cx, header);
+    settle(cx);
+    assert_eq!(spot(&fx, cx, header), before);
+
+    for width in [800.0, 420.0, 800.0] {
+        cx.simulate_resize(size(px(width), px(600.0)));
+        settle(cx);
+        let (cell_text_left, _) = spot(&fx, cx, header);
+        let grid_left = cell_text_left - Theme::light().table_cell_padding_x;
+        let trigger = cx.update(|window, _| window.find("table-actions").bounds());
+        assert!((f32::from(trigger.origin.x) - grid_left).abs() <= 3.0);
+        open_menu(cx);
+        let bounds = cx.update(|window, _| window.find("preview-menu").bounds());
+        assert!(bounds.origin.x >= px(0.0));
+        assert!(bounds.origin.x + bounds.size.width <= px(width));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+
+    fx.view.update(cx, |view, cx| {
+        view.set_projection(ProjectionPolicy::RawSource, cx)
+    });
+    settle(cx);
+    assert!(cx.update(|window, _| window.find_all("table-actions").is_empty()));
+}
+
+#[gpui::test]
+fn an_outside_click_and_a_document_edit_dismiss_the_preview(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| d") + 2);
+    open_menu(cx);
+    let outside = spot(&fx, cx, 0);
+    click(cx, outside);
+    settle(cx);
+    assert!(!menu_open(cx));
+    assert_eq!(head(&fx, cx), 0);
+
+    caret_at(&fx, cx, at("| d") + 2);
+    open_menu(cx);
+    replace(&fx, cx, 0, "intro".len(), "external");
+    settle(cx);
+    assert!(!menu_open(cx));
+    assert!(table_text(&fx, cx).starts_with("external\n"));
+}
+
+#[gpui::test]
+fn the_menu_leaves_the_reference_row_clear_in_a_small_pane(cx: &mut TestAppContext) {
+    let mut sample = String::from(
+        "| This is a wide column title | This is another wide column title |\n| --- | --- |\n",
+    );
+    for _ in 0..22 {
+        sample.push_str("| Left cell | Right cell |\n");
+    }
+    let (fx, cx) = fixture(cx, &sample);
+    cx.simulate_resize(size(px(330.0), px(320.0)));
+    let cell = sample.find("Right cell").expect("body cell");
+    caret_at(&fx, cx, cell);
+    settle(cx);
+    open_menu(cx);
+    let (reference, menu) = cx.update(|window, _| {
+        (
+            window.find("table-reference-cell").bounds(),
+            window.find("preview-menu").bounds(),
+        )
+    });
+    assert!(
+        reference.origin.y + reference.size.height <= menu.origin.y
+            || menu.origin.y + menu.size.height <= reference.origin.y,
+        "the current row is visible alongside the menu: {reference:?}, {menu:?}",
+    );
+
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    let alignment = preview(cx);
+    assert_eq!(alignment.origin.x, reference.origin.x);
+    assert_eq!(alignment.size.width, reference.size.width);
+    assert_eq!(table_text(&fx, cx), sample);
 }

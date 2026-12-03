@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-03，工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
+- **核对基线**　2026-12-03，Live 表格操作基于 `main` 的 `ce2f6bf7e1edbe4f03621095bf1b8b12a18cdb5c`。 [PR #352](https://github.com/shihuaidexianyu/pica/pull/352)
+- 工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
 - 2026-12-01 的工作台验收基于 `main` 的 `e12ed5c`，覆盖 #283 的 13 个 UI 子项。 [PR #305](https://github.com/shihuaidexianyu/pica/pull/305) · [逐项路径、原生截图与实测](workbench-ui-acceptance.zh-CN.md)
 - **维护责任**按 [开发指南的 PR 检查表](../CONTRIBUTING.md#7-pr-要求) 执行。超过一个里程碑未复核的行应重新核对。
 - **状态含义**：
@@ -33,7 +34,7 @@
 | 重新打开工作区时恢复 Pane、标签和位置 | 已实装 | `471b5af` |
 | 自动保存：关闭（Off）/ 停顿后（After delay）/ 切换焦点时（On focus change） | 已实装 | 设置页 Files；磁盘上已被外部修改的文件不会被覆盖；本轮合并（feat/round4） |
 | 结构化持久通知与通知中心 | 已实装 | #124；保存、冲突、磁盘检查、恢复与监听通知按文档和类型共存，相同错误去重，过期保存结果不会清除新错误。`Cmd/Ctrl+Shift+N` 或点击状态栏摘要打开详情，键盘可复制完整路径和错误、打开关联文档、逐条关闭；窄窗口摘要省略，不挤掉诊断与光标位置 |
-| 表格单元格编辑、行列操作 | 已实装 | #86；#214 改进 Live 表格工具栏：正常宽度显示 Rows / Columns / Column Alignment 分组，操作明确作用于当前行、当前列，表头与最后一列删除说明禁用原因，对齐菜单标记当前列的当前值；窄于 520px 时改用完整文本动作菜单，保留 ARIA、中英文、同一 CST / `BufferOffset` / 最小 `TextEdit` / 单事务单 Undo 语义 |
+| 表格单元格编辑、行列操作 | 已实装 | #86、#351；Live 的「表格操作」菜单包括向上或向下插入行、向左或向右插入列、删除当前行列和设置对齐。打开时描边选中的表格，鼠标或键盘移到操作时用边线或整行整列预览。保留中英文、禁用原因、ARIA、CST 最小改写和单次撤销。 |
 | Mermaid 图表异步渲染 | 已实装 | #87 已关闭 |
 | 外部文件变更监听与文件树刷新 | 已实装（issue 仍开放） | `759f6c3`；#89 验收已逐条核对：外部创建/改名/删除经原生事件刷新文件树与编辑器（`tests/file_watch.rs`、`tests/watch.rs`），自身保存无回声，脏文档外部修改只报冲突不覆盖，事件风暴与监听失败的降级路径为 headless 单元测试；监听生命周期随 `WorkspaceSession` 析构的回收尚无直接断言。按路径的增量刷新属 #132，未在本 issue 内 |
 | Live 模式 fenced code block 语法高亮 | 已实装 | #98，PR #203；Live 与 Source 共用同一 fence 高亮缓存 |
