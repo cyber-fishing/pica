@@ -11,7 +11,9 @@ use gpui::{
     Context, EventEmitter, FocusHandle, ScrollStrategy, Task, UniformListScrollHandle, Window,
 };
 use pica_settings::FileOpenGesture;
-use pica_workspace::{EntryKind, FileChanges, TreeEntry, WorkspacePath, WorkspaceSession};
+use pica_workspace::{
+    EntryKind, FileChanges, FolderViewRules, TreeEntry, WorkspacePath, WorkspaceSession,
+};
 
 use self::data::{Item, Preview, Source};
 use crate::settings::SettingsManager;
@@ -57,6 +59,7 @@ pub(crate) struct FolderBrowser {
     places: HashMap<Directory, Place>,
     rows: Vec<Item>,
     siblings: Vec<TreeEntry>,
+    rules: Option<Arc<FolderViewRules>>,
     listing: Option<Task<()>>,
     preview_task: Option<Task<()>>,
     previews: VecDeque<(WorkspacePath, Arc<Preview>)>,
@@ -65,6 +68,7 @@ pub(crate) struct FolderBrowser {
     visible: bool,
     columns: usize,
     wide: bool,
+    compact_toolbar: bool,
     focus: FocusHandle,
 }
 
@@ -83,6 +87,7 @@ impl FolderBrowser {
             places: HashMap::new(),
             rows: Vec::new(),
             siblings: Vec::new(),
+            rules: None,
             listing: None,
             preview_task: None,
             previews: VecDeque::new(),
@@ -91,6 +96,7 @@ impl FolderBrowser {
             visible: false,
             columns: 3,
             wide: true,
+            compact_toolbar: false,
             focus: cx.focus_handle(),
         }
     }
@@ -202,14 +208,14 @@ impl FolderBrowser {
         let source = self.source.clone();
         let columns = self.place.view == View::Columns;
         self.listing = Some(cx.spawn(async move |this, cx| {
-            let (rows, siblings) = cx
+            let (rows, siblings, rules) = cx
                 .background_executor()
                 .spawn(async move {
-                    let rows = source.items(dir.as_ref());
+                    let rules = Arc::new(source.files.folder_view_rules());
+                    let rows = source.items(dir.as_ref(), &rules);
                     let siblings = if columns && let Some(dir) = &dir {
                         source
-                            .files
-                            .folder(dir.parent().as_ref(), source.ignored)
+                            .entries(dir.parent().as_ref(), &rules)
                             .unwrap_or_default()
                             .into_iter()
                             .filter(|e| e.kind == EntryKind::Directory)
@@ -217,7 +223,7 @@ impl FolderBrowser {
                     } else {
                         Vec::new()
                     };
-                    (rows, siblings)
+                    (rows, siblings, rules)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -225,6 +231,7 @@ impl FolderBrowser {
                 this.error = rows.as_ref().err().cloned();
                 this.rows = rows.unwrap_or_default();
                 this.siblings = siblings;
+                this.rules = Some(rules);
                 // FileLister already orders each directory by kind and name.
                 if this.place.recent {
                     this.sort_rows();
@@ -320,9 +327,12 @@ impl FolderBrowser {
     /// Each completed batch invalidates the view once. A new visible range gets
     /// first choice on the next pass when the user scrolls during a decode.
     fn request_previews(&mut self, indices: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        if self.preview_task.is_some() || !self.visible {
+        if self.preview_task.is_some() || self.listing.is_some() || !self.visible {
             return;
         }
+        let Some(rules) = self.rules.clone() else {
+            return;
+        };
         let requested: Vec<_> = indices
             .filter_map(|i| self.rows.get(i))
             .map(|r| &r.entry)
@@ -341,7 +351,7 @@ impl FolderBrowser {
                     requested
                         .into_iter()
                         .map(|entry| {
-                            let preview = Arc::new(source.preview(&entry));
+                            let preview = Arc::new(source.preview(&entry, &rules));
                             (entry.path, preview)
                         })
                         .collect::<Vec<_>>()

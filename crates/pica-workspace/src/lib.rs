@@ -13,6 +13,7 @@ mod embedded;
 mod error;
 mod file_link;
 mod files;
+mod folder_view_rules;
 mod fuzzy;
 mod import;
 mod index;
@@ -51,6 +52,7 @@ pub use diagnostics::{
 };
 pub use disk::DiskState;
 pub use error::WorkspaceError;
+pub use folder_view_rules::FolderViewRules;
 pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths, rank_paths_cancellable};
 pub use import::{ImportOutcome, ImportPlan, ImportRequest, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};

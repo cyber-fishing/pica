@@ -42,7 +42,7 @@ mod window_menu;
 
 use gpui::{AnyWindowHandle, App, Entity, Render, Result, Window, WindowOptions};
 #[cfg(test)]
-pub(crate) use gpui_kit::test::TestWindowExt;
+pub(crate) use gpui_kit::test::{TestQueryExt, TestWindowExt};
 
 pub use assets::Assets;
 /// The locale the component library formats its own strings in. `pica_ui::i18n`

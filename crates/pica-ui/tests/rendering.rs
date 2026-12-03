@@ -561,6 +561,9 @@ mod rendering {
         capture_narrow_command_palette(&mut cx, &root, screenshot_directory.as_deref());
         capture_live_headings(&mut cx, screenshot_directory.as_deref());
         capture_workspace_pages(&mut cx, window, &workbench, screenshot_directory.as_deref());
+        if let Some(directory) = screenshot_directory.as_deref() {
+            capture_folders(&mut cx, window, &workbench, directory);
+        }
 
         println!(
             "rendering: light/dark workbench, Review/Workspace Problems, English/zh-CN window menus, recovery/notification/accessibility/icon-target safeguards rendered"
@@ -610,6 +613,59 @@ mod rendering {
                 assert!(!document.is_dirty(), "projection changes no text");
             })
             .expect("verify projection");
+        }
+    }
+
+    fn capture_folders(
+        cx: &mut HeadlessAppContext,
+        window: AnyWindowHandle,
+        workbench: &Entity<WorkbenchView>,
+        directory: &Path,
+    ) {
+        let workspace = tempfile::tempdir().expect("folder gallery fixture");
+        let root = workspace.path().join("工作笔记");
+        for (folder, heading, excerpt) in [
+            ("研究", "阅读笔记", "记录读过的论文、问题和引用来源。"),
+            ("项目", "工作计划", "梳理正在进行的项目和接下来的安排。"),
+            ("资料", "常用资料", "整理文档、参考书目和技术笔记。"),
+            ("写作", "草稿", "整理文章结构和还需要核对的段落。"),
+        ] {
+            std::fs::create_dir_all(root.join(folder)).expect("folder fixture");
+            std::fs::write(
+                root.join(folder).join("索引.md"),
+                format!("# {heading}\n\n{excerpt}\n"),
+            )
+            .expect("folder note");
+        }
+        std::fs::write(
+            root.join("README.md"),
+            "# 工作区索引\n\n用来写作、读书和整理项目资料。",
+        )
+        .expect("gallery file");
+        std::fs::write(root.join(".gitignore"), "draft.md\n").expect("gallery rules");
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |view, cx| {
+                view.open_folder(&root, window, cx)
+                    .expect("gallery workspace");
+                view.browse_folder(None, window, cx);
+            });
+            set_locale("zh-CN", cx);
+        })
+        .expect("open folder browser");
+        cx.run_until_parked();
+
+        for (theme, file) in [
+            (ThemeChoice::Light, "folders-light.png"),
+            (ThemeChoice::Dark, "folders-dark.png"),
+        ] {
+            cx.update(|cx| theme.install(cx));
+            render_frames(cx, window);
+            cx.run_until_parked();
+            render_frames(cx, window);
+            let image = cx
+                .capture_screenshot(window)
+                .expect("capture folder browser");
+            save(Some(directory), file, &image);
         }
     }
 

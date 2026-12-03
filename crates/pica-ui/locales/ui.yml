@@ -3419,6 +3419,9 @@ folders:
   retry:
     en: "Retry"
     zh-CN: "重试"
+  rules_warning:
+    en: ".picaignore needs attention. %{error}"
+    zh-CN: "请检查 .picaignore。%{error}"
   loading:
     en: "Reading folder…"
     zh-CN: "正在读取目录…"

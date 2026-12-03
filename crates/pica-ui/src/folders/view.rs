@@ -7,15 +7,12 @@ use pica_workspace::EntryKind;
 
 use super::data::{Item, Preview};
 use super::{FolderBrowser, View};
-use crate::components::{Button, ButtonKind, ControlSize, Icon};
+use crate::components::{Button, ControlSize, Icon, Menu, SegmentedControl};
 use crate::i18n::{self, tr};
 use crate::theme::Theme;
 
 fn action(id: impl Into<gpui::ElementId>, label: gpui::SharedString) -> Button {
-    Button::new(id)
-        .label(label)
-        .kind(ButtonKind::Ghost)
-        .size(ControlSize::Small)
+    Button::new(id).label(label).small()
 }
 
 fn number(n: usize) -> gpui::SharedString {
@@ -60,69 +57,98 @@ impl FolderBrowser {
             next = dir.parent();
             ancestors.push(dir);
         }
-        let trail =
+        let trail = self.directory.is_some().then(|| {
             div()
                 .flex()
+                .flex_wrap()
+                .gap_1()
                 .items_center()
-                .overflow_hidden()
-                .when(self.directory.is_some(), |d| {
-                    d.child(action("folder-root", root.into()).on_click(cx.listener(
-                        |this, _, window, cx| {
+                .child(
+                    action("folder-parent", tr("folders.up"))
+                        .icon(Icon::ArrowUp)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.focus(window, cx);
-                            this.enter(None, cx)
-                        },
-                    )))
-                    .children(ancestors.into_iter().rev().enumerate().map(|(i, dir)| {
-                        let label = dir.file_name().to_owned();
-                        action(("folder-ancestor", i), label.into()).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.focus(window, cx);
-                                this.enter(Some(dir.clone()), cx)
-                            },
-                        ))
-                    }))
-                    .child(
-                        action("folder-parent", tr("folders.up")).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.focus(window, cx);
-                                if let Some(p) = &this.directory {
-                                    this.enter(p.parent(), cx);
-                                }
-                            },
-                        )),
-                    )
-                });
-        let modes = div()
+                            if let Some(path) = &this.directory {
+                                this.enter(path.parent(), cx);
+                            }
+                        })),
+                )
+                .child(action("folder-root", root.into()).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.focus(window, cx);
+                        this.enter(None, cx);
+                    },
+                )))
+                .children(ancestors.into_iter().rev().enumerate().map(|(i, dir)| {
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            Icon::ChevronRight
+                                .element()
+                                .size(12.)
+                                .color(theme.text_muted),
+                        )
+                        .child(
+                            action(("folder-ancestor", i), dir.file_name().to_owned().into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus(window, cx);
+                                    this.enter(Some(dir.clone()), cx);
+                                })),
+                        )
+                }))
+        });
+        let modes = self.view_control(cx);
+        let owner = cx.weak_entity();
+        let sort = action(
+            "folder-sort",
+            tr(if self.place.recent {
+                "folders.by_date"
+            } else {
+                "folders.by_name"
+            }),
+        )
+        .icon(Icon::ChevronDown)
+        .dropdown_menu(move |_, cx| {
+            let recent = owner
+                .read_with(cx, |this, _| this.place.recent)
+                .unwrap_or(false);
+            [(false, "folders.name"), (true, "folders.modified")]
+                .into_iter()
+                .fold(Menu::new(), |menu, (by_date, key)| {
+                    let owner = owner.clone();
+                    menu.checked_item(tr(key), by_date == recent, move |_, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.place.recent = by_date;
+                            this.sort_rows();
+                            this.reveal_selection();
+                            cx.notify();
+                        });
+                    })
+                })
+        });
+        let tools = div()
             .flex()
             .flex_wrap()
-            .gap_1()
             .items_center()
-            .children(View::ALL.into_iter().enumerate().map(|(i, mode)| {
-                action(("folder-mode", i), tr(mode.key()))
-                    .tooltip(format!("{} ({})", tr(mode.key()), i + 1))
-                    .selected(self.place.view == mode)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus(window, cx);
-                        this.change_view(mode, cx)
-                    }))
-            }))
-            .child(
-                action(
-                    "folder-sort",
-                    tr(if self.place.recent {
-                        "folders.by_date"
-                    } else {
-                        "folders.by_name"
-                    }),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.focus(window, cx);
-                    this.place.recent = !this.place.recent;
-                    this.sort_rows();
-                    this.reveal_selection();
-                    cx.notify();
-                })),
-            );
+            .gap_2()
+            .child(modes)
+            .child(sort);
+        let warning = self
+            .rules
+            .as_ref()
+            .and_then(|rules| rules.warning())
+            .map(|error| {
+                div()
+                    .text_size(px(theme.shell.ui_font_size_small))
+                    .text_color(theme.text_muted)
+                    .child(i18n::text(
+                        "folders.rules_warning",
+                        &[("error".into(), error.to_owned())],
+                        "Check .picaignore",
+                    ))
+            });
         div()
             .flex_none()
             .flex()
@@ -131,7 +157,7 @@ impl FolderBrowser {
             .pb_3()
             .border_b_1()
             .border_color(theme.shell.border)
-            .child(trail)
+            .children(trail)
             .child(
                 div()
                     .flex()
@@ -162,8 +188,46 @@ impl FolderBrowser {
                                 )
                             }),
                     )
-                    .child(modes),
+                    .child(tools),
             )
+            .children(warning)
+    }
+
+    fn view_control(&self, cx: &Context<Self>) -> AnyElement {
+        let owner = cx.weak_entity();
+        let selected = self.place.view;
+        if self.compact_toolbar {
+            return action("folder-view-menu", tr(selected.key()))
+                .icon(Icon::ChevronDown)
+                .dropdown_menu(move |_, cx| {
+                    let selected = owner
+                        .read_with(cx, |this, _| this.place.view)
+                        .unwrap_or(selected);
+                    View::ALL.into_iter().fold(Menu::new(), |menu, mode| {
+                        let owner = owner.clone();
+                        menu.checked_item(tr(mode.key()), mode == selected, move |_, cx| {
+                            let _ = owner.update(cx, |this, cx| this.change_view(mode, cx));
+                        })
+                    })
+                })
+                .into_any_element();
+        }
+        let control = View::ALL.into_iter().fold(
+            SegmentedControl::new("folder-views").size(ControlSize::Small),
+            |control, mode| control.option(tr(mode.key())),
+        );
+        control
+            .selected(match selected {
+                View::Gallery => 0,
+                View::List => 1,
+                View::Columns => 2,
+            })
+            .on_change(move |index, _, cx| {
+                if let Some(&mode) = View::ALL.get(index) {
+                    let _ = owner.update(cx, |this, cx| this.change_view(mode, cx));
+                }
+            })
+            .into_any_element()
     }
 
     fn row(&self, index: usize, mode: View, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -174,19 +238,28 @@ impl FolderBrowser {
         let base = div()
             .id(("folder-entry", index))
             .aria_label(entry.name.clone())
+            .role(gpui::Role::Button)
             .min_w_0()
             .debug_selector(move || format!("folder-entry-{index}"))
             .cursor_pointer()
             .rounded(px(shell.radius_sm))
-            .hover(|d| d.bg(shell.row_hover))
+            .when(mode != View::Gallery, |d| {
+                d.hover(|d| d.bg(shell.row_hover))
+            })
             .when(mode == View::Gallery, |d| {
-                d.border_1()
+                d.rounded(px(shell.radius_md))
+                    .border_1()
                     .border_color(if chosen {
-                        shell.focus_ring.opacity(0.5)
+                        shell.focus_ring
                     } else {
-                        gpui::transparent_black()
+                        shell.border
                     })
-                    .when(chosen, |d| d.bg(shell.row_active.opacity(0.32)))
+                    .bg(if chosen {
+                        shell.row_active
+                    } else {
+                        shell.surface
+                    })
+                    .hover(|d| d.bg(shell.row_hover).border_color(shell.text_muted))
             })
             .when(chosen && mode != View::Gallery, |d| d.bg(shell.row_active))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
@@ -206,27 +279,63 @@ impl FolderBrowser {
                 .and_then(|p| p.count)
                 .map(number)
                 .unwrap_or_else(|| kind_name(entry.kind));
+            let header = div()
+                .flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(shell.toolbar_hit_target))
+                        .rounded(px(shell.radius_sm))
+                        .bg(shell.control_background)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            glyph(entry.kind)
+                                .element()
+                                .size(shell.toolbar_icon_size)
+                                .color(if entry.kind == EntryKind::Directory {
+                                    shell.accent
+                                } else {
+                                    theme.text_muted
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(entry.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(shell.ui_font_size_small))
+                                .text_color(theme.text_muted)
+                                .child(caption),
+                        ),
+                )
+                .child(
+                    Icon::ChevronRight
+                        .element()
+                        .size(shell.inline_icon_size)
+                        .color(theme.text_muted),
+                );
             return crate::components::test_target(
                 base.flex_1()
                     .flex()
                     .flex_col()
-                    .p_2()
-                    .gap_1()
-                    .child(paper_card(item, preview, theme))
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text_muted)
-                            .child(caption),
-                    ),
+                    .p_3()
+                    .gap_2()
+                    .child(header)
+                    .children(preview.and_then(|preview| card_preview(item, preview, theme))),
             )
             .into_any_element();
         }
@@ -295,16 +404,15 @@ impl FolderBrowser {
                         }
                         div()
                             .w_full()
-                            .h(px(195.))
-                            .flex()
+                            .h(px(152.))
+                            .pb_2()
+                            .grid()
+                            .grid_cols(u16::try_from(across).unwrap_or(1))
                             .gap_2()
-                            .children((row * across..(row + 1) * across).map(|index| {
-                                if index < this.rows.len() {
-                                    this.row(index, mode, &theme, cx)
-                                } else {
-                                    div().flex_1().min_w_0().into_any_element()
-                                }
-                            }))
+                            .children(
+                                (row * across..((row + 1) * across).min(this.rows.len()))
+                                    .map(|index| this.row(index, mode, &theme, cx)),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
@@ -359,6 +467,7 @@ impl FolderBrowser {
                                     "folders.open_file"
                                 }),
                             )
+                            .primary()
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.focus(window, cx);
@@ -405,6 +514,7 @@ impl FolderBrowser {
                                     let entry = &this.siblings[i];
                                     let path = entry.path.clone();
                                     action(("folder-peer", i), entry.name.clone().into())
+                                        .ghost()
                                         .selected(this.directory.as_ref() == Some(&path))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.focus(window, cx);
@@ -437,111 +547,39 @@ impl FolderBrowser {
     }
 }
 
-fn paper_card(item: &Item, preview: Option<&Preview>, theme: &Theme) -> gpui::Div {
-    let folder = item.entry.kind == EntryKind::Directory;
+fn card_preview(item: &Item, preview: &Preview, theme: &Theme) -> Option<gpui::Div> {
     let shell = theme.shell;
-    let tint = theme.editor_background.blend(shell.success.opacity(0.20));
-    let paper = shell.surface;
-    let title = preview
-        .map(|p| p.title.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(if folder { "" } else { &item.entry.name });
-    let image = preview.and_then(|p| p.image.as_ref());
-    div()
-        .relative()
-        .w_full()
-        .h(px(125.))
-        .flex_none()
-        .when(folder, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(1.))
-                    .left_0()
-                    .w(relative(0.40))
-                    .h(px(20.))
-                    .rounded_t(px(5.))
-                    .bg(tint),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(9.))
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .rounded(px(5.))
-                    .bg(tint),
-            )
-            .when(!title.is_empty(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(13.))
-                        .right(px(16.))
-                        .top(px(12.))
-                        .bottom(px(8.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(shell.border)
-                        .bg(paper),
-                )
+    if let Some(image) = &preview.image {
+        return Some(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .rounded(px(shell.radius_sm))
+                .child(
+                    img(image.image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
+        );
+    }
+    let has_title = !preview.title.is_empty() && preview.title != item.entry.name;
+    (has_title || !preview.excerpt.is_empty()).then(|| {
+        div()
+            .min_h_0()
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(shell.border)
+            .pt_2()
+            .text_size(px(shell.ui_font_size_small))
+            .text_color(theme.text_muted)
+            .when(has_title, |d| {
+                d.child(div().truncate().child(preview.title.clone()))
             })
-        })
-        .when(!folder || !title.is_empty(), |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(px(if folder { 18. } else { 5. }))
-                    .bottom(px(5.))
-                    .left(px(7.))
-                    .right(px(7.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(shell.border)
-                    .bg(paper)
-                    .px_2()
-                    .py_1()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title.to_owned()),
-                    )
-                    .when_some(image, |d, image| {
-                        d.child(
-                            img(image.image.clone())
-                                .w_full()
-                                .h(px(46.))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    })
-                    .when(image.is_none(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text_muted)
-                                .child(preview.map(|p| p.excerpt.clone()).unwrap_or_default()),
-                        )
-                    }),
-            )
-        })
-        .when(folder, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(32.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(shell.border)
-                    .bg(tint),
-            )
-        })
+            .when(!preview.excerpt.is_empty(), |d| {
+                d.child(div().line_clamp(2).child(preview.excerpt.clone()))
+            })
+    })
 }
 
 impl FolderBrowser {
@@ -572,7 +610,7 @@ impl FolderBrowser {
 impl Render for FolderBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
-        let (columns, wide) = (self.columns, self.wide);
+        let (columns, wide, compact) = (self.columns, self.wide, self.compact_toolbar);
         let owner = cx.weak_entity();
         let content = if self.place.view != View::Columns
             && self.rows.is_empty()
@@ -636,12 +674,15 @@ impl Render for FolderBrowser {
                 let Some(b) = bounds.first() else { return };
                 let width = f32::from(b.size.width);
                 let next = ((width / 250.) as usize).clamp(1, 5);
-                if (next, width >= 660.) != (columns, wide) {
+                let next_wide = width >= 660.;
+                let next_compact = width < 280.;
+                if (next, next_wide, next_compact) != (columns, wide, compact) {
                     let owner = owner.clone();
                     window.defer(cx, move |_, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.columns = next;
-                            this.wide = width >= 660.;
+                            this.wide = next_wide;
+                            this.compact_toolbar = next_compact;
                             this.reveal_selection();
                             cx.notify();
                         });

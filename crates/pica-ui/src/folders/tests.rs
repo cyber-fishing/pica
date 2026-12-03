@@ -22,9 +22,10 @@ fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
         dialect: session.config().dialect,
         ignored: false,
     };
-    let rows = source.items(None).unwrap();
+    let rules = source.files.folder_view_rules();
+    let rows = source.items(None, &rules).unwrap();
     let folder = rows.iter().find(|r| r.entry.name == "notes").unwrap();
-    let preview = source.preview(&folder.entry);
+    let preview = source.preview(&folder.entry, &rules);
     assert_eq!(preview.count, Some(3));
     assert_eq!(preview.title, "River map");
     assert!(preview.image.is_some());
@@ -34,6 +35,129 @@ fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
         .unwrap();
     assert!(prefix.len() <= 8192);
     assert!(prefix.chars().all(|c| c == '水'));
+}
+
+#[test]
+fn gallery_omits_rule_files_from_both_the_entries_and_folder_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("notes")).unwrap();
+    for (path, text) in [
+        (".gitignore", "draft.md\n"),
+        ("notes/.gitignore", ""),
+        ("notes/draft.md", "# Draft"),
+        ("notes/visible.md", "# Visible"),
+    ] {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    let config = pica_workspace::WorkspaceConfig {
+        show_hidden: true,
+        ..Default::default()
+    };
+    let session = WorkspaceSession::open(dir.path(), config).unwrap();
+    let mut source = Source {
+        root: session.root().into(),
+        files: session.file_lister(),
+        dialect: session.config().dialect,
+        ignored: false,
+    };
+    assert!(
+        source
+            .files
+            .folder(None, false)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == ".gitignore")
+    );
+    let rules = source.files.folder_view_rules();
+    let root = source.items(None, &rules).unwrap();
+    assert_eq!(root.len(), 1);
+    let folder = &root[0].entry;
+    assert_eq!(source.preview(folder, &rules).count, Some(1));
+    assert_eq!(
+        source.items(Some(&folder.path), &rules).unwrap()[0]
+            .entry
+            .name,
+        "visible.md"
+    );
+
+    source.ignored = true;
+    assert_eq!(source.preview(folder, &rules).count, Some(2));
+    let names = source
+        .items(Some(&folder.path), &rules)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.entry.name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["draft.md", "visible.md"]);
+}
+
+#[gpui::test]
+fn gallery_controls_switch_views_sort_and_open_paths_at_narrow_width(cx: &mut TestAppContext) {
+    use crate::components::{TestQueryExt as _, TestWindowExt as _};
+    use gpui::{Modifiers, px, size};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("研究")).unwrap();
+    std::fs::write(dir.path().join("研究/笔记.md"), "# 标题").unwrap();
+    let session = WorkspaceSession::open(dir.path(), Default::default()).unwrap();
+    cx.update(|cx| {
+        crate::Theme::light().install(cx);
+        crate::components::init(cx);
+        crate::i18n::set_locale("en", cx);
+    });
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let out = saved.clone();
+    let (_, visual) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| FolderBrowser::new(&session, cx));
+        *out.borrow_mut() = Some(view.clone());
+        crate::components::window_root(view, window, cx)
+    });
+    let view = saved.borrow_mut().take().unwrap();
+    visual.simulate_resize(size(px(390.), px(500.)));
+    view.update(visual, |view, cx| view.set_visible(true, cx));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(crate::components::SegmentedControl::option_id(1), cx);
+    });
+    assert_eq!(
+        view.read_with(visual, |view, _| view.place.view),
+        View::List
+    );
+
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("folder-sort", cx);
+        window.render_frame(cx);
+    });
+    let modified = visual.update(|window, _| window.find_by_label("Modified").bounds().center());
+    visual.simulate_click(modified, Modifiers::none());
+    assert!(view.read_with(visual, |view, _| view.place.recent));
+
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(crate::components::SegmentedControl::option_id(0), cx);
+        window.render_frame(cx);
+    });
+    let folder = visual.update(|window, _| window.find_by_label("研究").bounds().center());
+    visual.simulate_click(folder, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(
+        view.read_with(visual, |view, _| view
+            .directory
+            .as_ref()
+            .map(ToString::to_string)),
+        Some("研究".to_owned())
+    );
+
+    visual.simulate_resize(size(px(240.), px(500.)));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("folder-view-menu").visible());
+        window.click("folder-parent", cx);
+    });
+    assert!(view.read_with(visual, |view, _| view.directory.is_none()));
 }
 
 #[gpui::test]

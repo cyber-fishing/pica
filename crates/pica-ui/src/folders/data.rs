@@ -5,7 +5,9 @@ use std::time::SystemTime;
 
 use pica_buffer::Rope;
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree, cst::collect_text};
-use pica_workspace::{EntryKind, FileLister, TreeEntry, WorkspacePath};
+use pica_workspace::{
+    EntryKind, FileLister, FolderViewRules, TreeEntry, WorkspaceError, WorkspacePath,
+};
 
 use crate::media::{MediaImage, MediaKey, embedded_keys, load_preview_image};
 
@@ -32,11 +34,22 @@ pub(super) struct Preview {
 }
 
 impl Source {
-    pub fn items(&self, dir: Option<&WorkspacePath>) -> Result<Vec<Item>, String> {
-        let rows = self
-            .files
-            .folder(dir, self.ignored)
-            .map_err(|e| e.to_string())?;
+    pub fn entries(
+        &self,
+        dir: Option<&WorkspacePath>,
+        rules: &FolderViewRules,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        let mut entries = self.files.folder(dir, self.ignored)?;
+        entries.retain(|entry| rules.admits(&entry.path, entry.kind == EntryKind::Directory));
+        Ok(entries)
+    }
+
+    pub fn items(
+        &self,
+        dir: Option<&WorkspacePath>,
+        rules: &FolderViewRules,
+    ) -> Result<Vec<Item>, String> {
+        let rows = self.entries(dir, rules).map_err(|e| e.to_string())?;
         Ok(rows
             .into_iter()
             .map(|entry| {
@@ -59,11 +72,11 @@ impl Source {
             .collect())
     }
 
-    pub fn preview(&self, entry: &TreeEntry) -> Preview {
+    pub fn preview(&self, entry: &TreeEntry, rules: &FolderViewRules) -> Preview {
         if entry.kind != EntryKind::Directory {
             return self.file_preview(entry);
         }
-        let Ok(children) = self.files.folder(Some(&entry.path), self.ignored) else {
+        let Ok(children) = self.entries(Some(&entry.path), rules) else {
             return Preview::default();
         };
         let mut cover = None;
