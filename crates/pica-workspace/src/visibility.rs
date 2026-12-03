@@ -23,6 +23,15 @@ use crate::session::WorkspaceConfig;
 /// Name of the version-control directory that is never listed.
 pub(crate) const GIT_DIR: &str = ".git";
 
+/// Cache paths are outside the document set even when hidden files are shown.
+pub(crate) fn is_workspace_cache(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(|path| path.components().next())
+        .and_then(|component| component.as_os_str().to_str())
+        .is_some_and(|component| component.eq_ignore_ascii_case(crate::WORKSPACE_CACHE_DIR))
+}
+
 /// The ignore rules that live in one directory.
 struct DirRules {
     ignore: Gitignore,
@@ -65,7 +74,7 @@ impl Visibility {
             .file_name()
             .map(|name| name.to_string_lossy())
             .unwrap_or_default();
-        if name == GIT_DIR {
+        if name == GIT_DIR || is_workspace_cache(&self.root, path) {
             return false;
         }
         if self.respect_gitignore {

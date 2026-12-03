@@ -129,6 +129,33 @@ fn gitignore_rules_including_nested_and_negation() {
 }
 
 #[test]
+fn the_workspace_cache_stays_hidden_with_hidden_files_enabled() {
+    let (_dir, ws) = workspace_with(WorkspaceConfig {
+        show_hidden: true,
+        ..WorkspaceConfig::default()
+    });
+    write(ws.root(), ".gitignore", "!.pica-cache/\n");
+    write(ws.root(), ".pica-cache/site-html/cached.md", "x");
+    write(ws.root(), ".visible.md", "x");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        ".pica-cache/site-html/cached.md",
+        ws.root().join("cache-alias.md"),
+    )
+    .unwrap();
+
+    assert_eq!(tree_names(&ws, None, true), [".gitignore", ".visible.md"]);
+    assert!(tree_names(&ws, Some(".pica-cache/site-html"), true).is_empty());
+    assert_eq!(ws.markdown_files().unwrap(), [path(&ws, ".visible.md")]);
+    assert!(
+        !ws.is_listed(&path(&ws, ".pica-cache/site-html/cached.md"))
+            .unwrap()
+    );
+    #[cfg(unix)]
+    assert!(!ws.is_listed(&path(&ws, "cache-alias.md")).unwrap());
+}
+
+#[test]
 fn the_interactive_tree_can_show_ignored_entries_without_expanding_access() {
     let (_dir, ws) = workspace();
     write(

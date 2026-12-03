@@ -81,4 +81,7 @@ pub use site_visibility::{
 };
 pub use snapshot::WorkspaceSnapshot;
 pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};
+/// The reserved directory for rebuildable workspace-local Pica artifacts.
+pub const WORKSPACE_CACHE_DIR: &str = ".pica-cache";
+
 pub use watch::FileWatchUpdate;

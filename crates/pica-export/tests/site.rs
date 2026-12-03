@@ -627,7 +627,7 @@ fn warm_site_builds_convert_only_pages_with_new_html_inputs() {
     let build = |name: &str| {
         let destination = output.path().join(name);
         job(notes.path(), &destination)
-            .run_cached(
+            .run_with_workspace_cache(
                 &environment,
                 &runtime(),
                 &CancelToken::new(),
@@ -641,6 +641,10 @@ fn warm_site_builds_convert_only_pages_with_new_html_inputs() {
     let first = build("first");
     assert_eq!(calls().len(), 4, "two notes, a folder page and 404");
     let original = snapshot(&first);
+    let workspace_cache = notes.path().join(".pica-cache/site-html");
+    assert!(workspace_cache.join(".gitignore").is_file());
+    assert_eq!(std::fs::read_dir(&workspace_cache).unwrap().count(), 5);
+    assert!(!first.join(".pica-cache").exists());
     let stable = std::fs::read(first.join("stable.html")).unwrap();
 
     // The browser's private build owns its files independently of the cache.
@@ -688,6 +692,105 @@ fn warm_site_builds_convert_only_pages_with_new_html_inputs() {
     let clean_hidden = output.path().join("uncached-hidden");
     run(&job(notes.path(), &clean_hidden)).unwrap();
     assert_eq!(snapshot(&hidden), snapshot(&clean_hidden));
+}
+
+#[test]
+fn workspace_cache_bytes_require_a_matching_local_receipt() {
+    let notes = workspace(&[("a.md", b"# A")]);
+    let output = tempfile::tempdir().unwrap();
+    let first_home = output.path().join("first-cache");
+    let new_home = output.path().join("new-cache");
+    let cache = notes.path().join(".pica-cache/site-html");
+
+    let fake = Fake::default();
+    let build = |name: &str, home: &Path| {
+        let path = output.path().join(name);
+        job(notes.path(), &path)
+            .run_with_workspace_cache(&fake, &runtime(), &CancelToken::new(), home, &mut |_| {})
+            .unwrap();
+        snapshot(&path)
+    };
+    let original = build("original", &first_home);
+    let runs = || std::mem::take(&mut *fake.calls.lock().unwrap()).len();
+    let total = runs();
+    assert!(total > 0);
+    assert_eq!(build("copied", &new_home), original);
+    assert_eq!(
+        runs(),
+        total,
+        "a fresh installation has no receipts for these files"
+    );
+
+    let artifact = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "html")
+        })
+        .unwrap();
+    std::fs::write(&artifact, b"unverified HTML").unwrap();
+    assert_eq!(build("recovered", &first_home), original);
+    assert_eq!(runs(), 1, "only the damaged artifact is converted again");
+    assert_eq!(build("warm", &first_home), original);
+    assert_eq!(runs(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_workspace_cache_link_is_never_followed() {
+    use std::os::unix::fs::symlink;
+
+    let notes = workspace(&[("a.md", b"# A")]);
+    let temp = tempfile::tempdir().unwrap();
+    let external = temp.path().join("unrelated");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(external.join("keep.txt"), b"kept").unwrap();
+    let cache = notes.path().join(".pica-cache");
+    symlink(&external, &cache).unwrap();
+    let output = temp.path().join("site");
+    let application = temp.path().join("application");
+    job(notes.path(), &output)
+        .run_with_workspace_cache(
+            &Fake::default(),
+            &runtime(),
+            &CancelToken::new(),
+            &application,
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(output.join("a.html").is_file());
+    assert_eq!(std::fs::read_dir(&external).unwrap().count(), 1);
+    assert_eq!(std::fs::read(external.join("keep.txt")).unwrap(), b"kept");
+    assert!(cache.symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn a_trusted_cache_from_the_previous_version_can_seed_the_workspace_cache() {
+    let notes = workspace(&[("a.md", b"# A")]);
+    let output = tempfile::tempdir().unwrap();
+    let application = output.path().join("application");
+    let fake = Fake::default();
+    let runtime = runtime();
+    let cancel = CancelToken::new();
+    let old_site = output.path().join("old");
+    let new_site = output.path().join("new");
+    job(notes.path(), &old_site)
+        .run_cached(&fake, &runtime, &cancel, &application, &mut |_| {})
+        .unwrap();
+    fake.calls.lock().unwrap().clear();
+    job(notes.path(), &new_site)
+        .run_with_workspace_cache(&fake, &runtime, &cancel, &application, &mut |_| {})
+        .unwrap();
+    assert!(!application.join("new").exists());
+    assert_eq!(snapshot(&new_site), snapshot(&old_site));
+    assert!(fake.calls.lock().unwrap().is_empty());
+    assert!(
+        notes
+            .path()
+            .join(".pica-cache/site-html/.gitignore")
+            .is_file()
+    );
 }
 
 #[test]

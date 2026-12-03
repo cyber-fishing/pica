@@ -75,6 +75,7 @@ impl Installed {
     pub fn command(&self) -> std::process::Command {
         let mut command = std::process::Command::new(self.dir.path().join("pica"));
         command.env_clear();
+        command.env("PICA_DATA_DIR", self.dir.path().join("data"));
         command
     }
 

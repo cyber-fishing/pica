@@ -160,7 +160,7 @@ fn collect_unknown(
 
 /// The absolute path of `output` with symbolic links resolved as far as it
 /// exists, so the comparison with the workspace root cannot be dodged.
-fn resolve_target(output: &Path) -> Result<PathBuf, ExportError> {
+pub(super) fn resolve_target(output: &Path) -> Result<PathBuf, ExportError> {
     let absolute = std::path::absolute(output)
         .map_err(|error| ExportError::io("resolving the output directory", error))?;
     let mut missing = Vec::new();
