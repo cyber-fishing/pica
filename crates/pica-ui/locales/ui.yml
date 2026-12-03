@@ -2988,6 +2988,9 @@ tasks:
   files_saved:
     en: "Files saved"
     zh-CN: "已保存文件"
+  copy_pages:
+    en: "Pages copied"
+    zh-CN: "已复制页面"
   open_file:
     en: "Open %{name}"
     zh-CN: "打开 %{name}"
