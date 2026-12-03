@@ -89,18 +89,47 @@ impl FileLister {
         dir: Option<&WorkspacePath>,
         show_gitignored: bool,
     ) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        self.folder_with_config(dir, &self.config, show_gitignored)
+    }
+
+    /// Lists one folder using the browser's compiled display rules.
+    ///
+    /// # Errors
+    /// Returns the sandbox or directory I/O error if the folder is no longer available.
+    pub fn folder_for_browser(
+        &self,
+        dir: Option<&WorkspacePath>,
+        rules: &crate::FolderViewRules,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
+        // A successful import supplies the browser's Git rules. The ordinary
+        // prefilter would remove entries before an imported rule can be disabled.
+        let config = WorkspaceConfig {
+            respect_gitignore: self.config.respect_gitignore && !rules.imported_gitignore,
+            ..self.config
+        };
+        let mut entries = self.folder_with_config(dir, &config, rules.show_gitignored)?;
+        entries.retain(|entry| rules.admits(&entry.path, entry.kind == EntryKind::Directory));
+        Ok(entries)
+    }
+
+    fn folder_with_config(
+        &self,
+        dir: Option<&WorkspacePath>,
+        config: &WorkspaceConfig,
+        show_gitignored: bool,
+    ) -> Result<Vec<TreeEntry>, WorkspaceError> {
         let real = match dir {
             Some(path) => sandbox::check_real(&self.root, path, &shown(path))?,
             None => self.root.clone(),
         };
-        tree::list_dir(&self.root, &self.config, dir, &real, show_gitignored)
+        tree::list_dir(&self.root, config, dir, &real, show_gitignored)
             .map_err(|error| WorkspaceError::from_io(real, error))
     }
 
     /// Loads the folder browser's display-only rules. Call on a worker.
     #[must_use]
-    pub fn folder_view_rules(&self) -> crate::FolderViewRules {
-        crate::FolderViewRules::read(&self.root)
+    pub fn folder_view_rules(&self, show_gitignored: bool) -> crate::FolderViewRules {
+        crate::FolderViewRules::read(&self.root, show_gitignored)
     }
 
     /// Returns the bytes and identity of a single disk version for a deliberate comparison.

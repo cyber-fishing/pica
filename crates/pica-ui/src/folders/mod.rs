@@ -211,7 +211,7 @@ impl FolderBrowser {
             let (rows, siblings, rules) = cx
                 .background_executor()
                 .spawn(async move {
-                    let rules = Arc::new(source.files.folder_view_rules());
+                    let rules = Arc::new(source.files.folder_view_rules(source.ignored));
                     let rows = source.items(dir.as_ref(), &rules);
                     let siblings = if columns && let Some(dir) = &dir {
                         source
