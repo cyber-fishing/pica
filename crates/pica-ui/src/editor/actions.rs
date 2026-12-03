@@ -66,6 +66,7 @@ mod defs {
             Paste,
             InsertImage,
             FormatDocument,
+            OpenTableMenu,
             FocusNextPlayer,
             FocusPreviousPlayer
         ]
@@ -110,6 +111,7 @@ pub fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("enter", Enter, ctx),
         KeyBinding::new("tab", Indent, ctx),
         KeyBinding::new("shift-tab", Outdent, ctx),
+        KeyBinding::new("shift-f10", OpenTableMenu, ctx),
         KeyBinding::new("f6", FocusNextPlayer, ctx),
         KeyBinding::new("shift-f6", FocusPreviousPlayer, ctx),
         KeyBinding::new(p("cmd-b", "ctrl-b"), ToggleBold, ctx),
@@ -162,6 +164,7 @@ fn on<A: Action>(el: Div, cx: &mut Context<EditorView>, handler: Handler) -> Div
 
 /// Registers a handler for every editor action on `el`.
 pub(crate) fn register(mut el: Div, cx: &mut Context<EditorView>) -> Div {
+    el = on::<OpenTableMenu>(el, cx, EditorView::open_table_menu);
     macro_rules! motion {
         ($($action:ident => $motion:ident, $extend:expr;)+) => {$(
             el = on::<$action>(el, cx, |view, window, cx| {

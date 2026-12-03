@@ -27,6 +27,7 @@ mod icon;
 mod input;
 mod menu;
 mod palette;
+mod preview_menu;
 mod primitives;
 mod resizable;
 mod select;
@@ -64,6 +65,7 @@ pub use input::{NumberInput, NumberInputEvent, TextInput, TextInputEvent};
 pub use menu::{ContextMenuExt, Menu};
 pub use palette::Palette;
 pub(crate) use palette::{PaletteSelection, palette_match_text};
+pub(crate) use preview_menu::{PreviewMenuItem, preview_menu};
 pub use primitives::{ActivityBar, BadgeTone, CountBadge, EmptyState, ListRow, SectionHeader};
 pub(crate) use primitives::{focused_test_target, progress_bar, test_target};
 pub use resizable::{

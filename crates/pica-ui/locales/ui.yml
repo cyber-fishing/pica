@@ -1828,20 +1828,29 @@ table:
     en: "Table Actions"
     zh-CN: "表格操作"
   current_scope:
-    en: "Actions apply to the current row and column"
-    zh-CN: "操作作用于当前行和当前列"
+    en: "Table actions for the current cell (Shift+F10)"
+    zh-CN: "以当前单元格为参照的表格操作（Shift+F10）"
+  insert_row_above:
+    en: "Insert Row Above"
+    zh-CN: "在当前行上方插入一行"
+  insert_row_above_header_disabled:
+    en: "Insert Row Above (the header must stay first)"
+    zh-CN: "在上方插入行（表头必须在首行）"
   insert_row:
     en: "Insert Row Below"
-    zh-CN: "在下方插入行"
+    zh-CN: "在当前行下方插入一行"
   delete_row:
     en: "Delete Current Row"
     zh-CN: "删除当前行"
   delete_row_header_disabled:
     en: "Delete Current Row (the header cannot be deleted)"
     zh-CN: "删除当前行（不能删除表头）"
+  insert_column_left:
+    en: "Insert Column to the Left"
+    zh-CN: "在当前列左侧插入一列"
   insert_column:
-    en: "Insert Column Right"
-    zh-CN: "在右侧插入列"
+    en: "Insert Column to the Right"
+    zh-CN: "在当前列右侧插入一列"
   delete_column:
     en: "Delete Current Column"
     zh-CN: "删除当前列"
@@ -1851,12 +1860,6 @@ table:
   alignment:
     en: "Column Alignment"
     zh-CN: "列对齐方式"
-  alignment_current:
-    en: "Change Current Column Alignment"
-    zh-CN: "更改当前列的对齐方式"
-  alignment_accessibility:
-    en: "Current column alignment: %{alignment}"
-    zh-CN: "当前列对齐方式：%{alignment}"
   align_default:
     en: "Default"
     zh-CN: "默认对齐"
