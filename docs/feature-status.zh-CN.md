@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-03，目录浏览页的忽略规则导入与停用基于 `main` 的 `38f6b75c0b7dc6d82e628b8d173cba144bb88977`。 [PR #362](https://github.com/shihuaidexianyu/pica/pull/362)
+- **核对基线**　2026-12-04，阅读工作台与正文滚动基于 `main` 的 `263a183ad9ce2b1fa2f2229409ca996900dd1b50`。 [PR #364](https://github.com/shihuaidexianyu/pica/pull/364)
+- 2026-12-03，目录浏览页的忽略规则导入与停用基于 `main` 的 `38f6b75c0b7dc6d82e628b8d173cba144bb88977`。 [PR #362](https://github.com/shihuaidexianyu/pica/pull/362)
 - Live 表格操作基于 `main` 的 `ce2f6bf7e1edbe4f03621095bf1b8b12a18cdb5c`。 [PR #352](https://github.com/shihuaidexianyu/pica/pull/352)
 - 工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
 - 2026-12-01 的工作台验收基于 `main` 的 `e12ed5c`，覆盖 #283 的 13 个 UI 子项。 [PR #305](https://github.com/shihuaidexianyu/pica/pull/305) · [逐项路径、原生截图与实测](workbench-ui-acceptance.zh-CN.md)
