@@ -170,6 +170,127 @@ impl McpServer {
         }
     }
 
+    pub(crate) fn prepare_live_export(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveExport, LiveMessage, complete_tool};
+        use tools::doc_export::{ExportIntent, ExportJob};
+        let call: CallParams = match parse_params(params.clone()) {
+            Ok(call) => call,
+            Err(error) => {
+                return LiveMessage::Response(Some(crate::protocol::failure(Some(&id), &error)));
+            }
+        };
+        let args = call.arguments.unwrap_or_else(|| json!({}));
+        let intent = tools::validate_payload(&args, self.config.max_payload_bytes).and_then(|()| {
+            let mut gate = DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+                export: &*self.export,
+            };
+            match tools::doc_export::export_intent(&mut gate, self.config.mode, args)? {
+                ExportIntent::Review(_) => Ok(None),
+                ExportIntent::Run(action) => {
+                    let title = action.output_path.as_str().to_owned();
+                    Ok(Some((title, ExportJob::capture(&mut gate, action)?)))
+                }
+            }
+        });
+        let message = match intent {
+            Ok(Some((title, job))) => LiveMessage::Export(LiveExport::new(
+                id,
+                self.workspace.root().to_owned(),
+                title,
+                self.export.clone(),
+                job,
+            )),
+            Ok(None) => {
+                let result = self.tools_call(params);
+                LiveMessage::Response(Some(match result {
+                    Ok(result) => crate::protocol::success(&id, result),
+                    Err(error) => crate::protocol::failure(Some(&id), &error),
+                }))
+            }
+            Err(error) => LiveMessage::Response(Some(complete_tool(id, Err(error)))),
+        };
+        self.tidy();
+        message
+    }
+
+    pub(crate) fn prepare_live_export_accept(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveExport, LiveMessage, complete_tool};
+        use crate::tools::proposal_decide::{AcceptArgs, authorize_accept};
+        let args: CallParams = match parse_params(params) {
+            Ok(args) => args,
+            Err(error) => {
+                return LiveMessage::Response(Some(crate::protocol::failure(Some(&id), &error)));
+            }
+        };
+        let args = args.arguments.unwrap_or_else(|| json!({}));
+        let root = self.workspace.root().to_owned();
+        let environment = self.export.clone();
+        let result = self.with_current_tool_context(|ctx| {
+            tools::validate_payload(&args, ctx.max_payload_bytes)?;
+            let args: AcceptArgs = tools::parse_args(args)?;
+            let (proposal_id, _) = authorize_accept(ctx, &args)?;
+            let proposal = ctx.proposals.get(proposal_id).ok_or_else(|| {
+                ToolFailure::new(ErrorCode::NotFound, "proposal no longer exists")
+            })?;
+            let crate::ProposalAction::Export(action) = &proposal.action else {
+                return Err(ToolFailure::new(
+                    ErrorCode::ReviewUnavailable,
+                    "proposal no longer contains an export",
+                )
+                .into());
+            };
+            let title = action.output_path.as_str().to_owned();
+            let job = tools::doc_export::ExportJob::capture(&mut ctx.gate, action.clone())?;
+            Ok(LiveExport::new(id.clone(), root, title, environment, job).reviewed(args))
+        });
+        self.tidy();
+        match result {
+            Ok(job) => LiveMessage::Export(job),
+            Err(error) => LiveMessage::Response(Some(complete_tool(id, Err(error)))),
+        }
+    }
+
+    pub(crate) fn with_current_tool_context<T>(
+        &mut self,
+        run: impl FnOnce(&mut ToolContext<'_>) -> T,
+    ) -> T {
+        let mut changes = Vec::new();
+        let result = run(&mut ToolContext {
+            gate: DocGate {
+                workspace: &mut self.workspace,
+                ledger: &mut self.ledger,
+                cache: &mut self.cache,
+                export: &*self.export,
+            },
+            mode: self.config.mode,
+            client: &self.client,
+            owner: ProposalOwner {
+                session: self.live_session,
+                principal: self.live_agent.principal().map(str::to_owned),
+            },
+            reviewer: self.live_agent.is_reviewer(),
+            review_reads: &mut self.review_reads,
+            proposals: &mut self.proposals,
+            agent_changes: &mut changes,
+            max_payload_bytes: self.config.max_payload_bytes,
+            editor_context: &self.editor_context,
+            pending_reveal: &mut self.pending_reveal,
+        });
+        self.record_agent_changes(changes);
+        result
+    }
+
     pub(crate) fn prepare_live_rename(
         &mut self,
         id: RequestId,

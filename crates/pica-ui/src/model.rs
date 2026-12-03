@@ -458,6 +458,19 @@ impl WorkspaceModel {
         result
     }
 
+    pub(crate) fn complete_live_export(
+        &mut self,
+        session: u64,
+        agent: pica_mcp::LiveAgent,
+        completed: pica_mcp::LiveExportResult,
+        cx: &mut Context<Self>,
+    ) -> (String, Option<String>) {
+        let before = self.live_snapshot();
+        let result = self.server.complete_live_export(session, agent, completed);
+        self.broadcast_live(before, cx);
+        result
+    }
+
     pub(crate) fn complete_live_rename(
         &mut self,
         session: u64,
@@ -560,6 +573,22 @@ impl WorkspaceModel {
         review: &ReviewSession,
         cx: &mut Context<Self>,
     ) -> Result<ProposalOutcome, ReviewError> {
+        self.verify_review(id, expected_plan_hash, review)?;
+        let before = self.live_snapshot();
+        let result = self
+            .server
+            .accept_proposal(id, expected_plan_hash)
+            .map_err(ReviewError::from);
+        self.broadcast_live(before, cx);
+        result
+    }
+
+    fn verify_review(
+        &mut self,
+        id: ProposalId,
+        expected_plan_hash: &str,
+        review: &ReviewSession,
+    ) -> Result<(), ReviewError> {
         let manifest = self
             .server
             .review_manifests()
@@ -575,13 +604,33 @@ impl WorkspaceModel {
         if !review.is_complete_for(id, expected_plan_hash) {
             return Err(ReviewError::ReviewIncomplete(id));
         }
-        let before = self.live_snapshot();
-        let result = self
+        Ok(())
+    }
+
+    pub(crate) fn prepare_export_approval(
+        &mut self,
+        id: ProposalId,
+        expected_plan_hash: &str,
+        review: &ReviewSession,
+    ) -> Result<Option<pica_mcp::ExportApprovalJob>, ReviewError> {
+        self.verify_review(id, expected_plan_hash, review)?;
+        Ok(self
             .server
-            .accept_proposal(id, expected_plan_hash)
+            .prepare_export_approval(id, expected_plan_hash)?)
+    }
+
+    pub(crate) fn complete_export_approval(
+        &mut self,
+        prepared: pica_mcp::ExportApprovalResult,
+        cx: &mut Context<Self>,
+    ) -> Result<ProposalOutcome, ReviewError> {
+        let before = self.live_snapshot();
+        let outcome = self
+            .server
+            .complete_export_approval(prepared)
             .map_err(ReviewError::from);
         self.broadcast_live(before, cx);
-        result
+        outcome
     }
 
     /// Rejects and removes a proposal without changing document text.

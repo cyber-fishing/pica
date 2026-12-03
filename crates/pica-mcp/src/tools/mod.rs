@@ -23,7 +23,7 @@ mod doc_create;
 mod doc_diagnostics;
 mod doc_edit_section;
 mod doc_edit_table;
-mod doc_export;
+pub(crate) mod doc_export;
 
 pub(crate) use doc_export::apply_export;
 mod doc_frontmatter;
@@ -32,7 +32,7 @@ mod doc_read;
 pub(crate) mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
-mod proposal_decide;
+pub(crate) mod proposal_decide;
 mod proposal_get;
 mod proposal_review;
 pub(crate) mod workspace_apply_safe_fixes;

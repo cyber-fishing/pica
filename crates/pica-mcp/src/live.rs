@@ -18,8 +18,10 @@ use crate::protocol::{INVALID_PARAMS, RequestId, RpcError, SERVER_ERROR};
 use crate::server::McpServer;
 use crate::tools;
 
+mod export;
 mod fixes;
 mod rename;
+pub use export::{ExportApprovalJob, ExportApprovalResult, LiveExport, LiveExportResult};
 pub use fixes::{LiveFixBatch, LiveFixFile, LiveFixJob, LivePreparedFix};
 pub use rename::{LiveRename, LiveRenameResult};
 
@@ -40,6 +42,8 @@ pub enum LiveMessage {
     Fixes(LiveFixBatch),
     /// A file move whose workspace reference plan runs on a worker.
     Rename(LiveRename),
+    /// An export ready to stage off the foreground.
+    Export(LiveExport),
 }
 
 /// An immutable diagnostics job. Only the background scan runs off the UI
@@ -260,30 +264,10 @@ impl McpServer {
                 )
                 .into());
             }
-            let mut agent_changes = Vec::new();
-            let mut context = tools::ToolContext {
-                gate: crate::gate::DocGate {
-                    workspace: &mut server.workspace,
-                    ledger: &mut server.ledger,
-                    cache: &mut server.cache,
-                    export: &*server.export,
-                },
-                mode: server.config.mode,
-                client: &server.client,
-                owner: crate::identity::ProposalOwner {
-                    session: Some(session),
-                    principal: agent.principal().map(str::to_owned),
-                },
-                reviewer: false,
-                review_reads: &mut server.review_reads,
-                proposals: &mut server.proposals,
-                agent_changes: &mut agent_changes,
-                max_payload_bytes: server.config.max_payload_bytes,
-                editor_context: &server.editor_context,
-                pending_reveal: &mut server.pending_reveal,
-            };
-            let outcome = crate::policy::submit(&mut context, prepare);
-            server.record_agent_changes(agent_changes);
+            let previous = std::mem::replace(&mut server.live_agent, agent.clone());
+            let outcome =
+                server.with_current_tool_context(|context| crate::policy::submit(context, prepare));
+            server.live_agent = previous;
             server.tidy();
             outcome
         })

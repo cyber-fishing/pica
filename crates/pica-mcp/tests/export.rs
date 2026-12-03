@@ -696,3 +696,96 @@ fn symlink_and_hard_link_outputs_cannot_alias_the_open_source() {
     assert_eq!(git.code(), "INVALID_PATH");
     assert!(!f.root.join(".git/out.html").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn staged_live_export_cancel_keeps_the_review_and_rechecks_the_output_on_retry() {
+    use pica_export::CancelToken;
+    use pica_mcp::{LiveAgent, LiveMessage, McpServer};
+
+    fn request(
+        server: &mut McpServer,
+        session: u64,
+        agent: &LiveAgent,
+        method: &str,
+        params: Value,
+    ) -> LiveMessage {
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        server.handle_live_message_as(session, agent.clone(), &request.to_string())
+    }
+
+    fn result(message: LiveMessage) -> Value {
+        let LiveMessage::Response(Some(response)) = message else {
+            panic!("expected an immediate authorization or metadata response")
+        };
+        serde_json::from_str::<Value>(&response).unwrap()["result"]["structuredContent"].clone()
+    }
+
+    with_fake_pandoc(None, |environment| {
+        let mut f = fixture_in(
+            environment,
+            WriteMode::ReviewRequired,
+            &[("a.md", b"# hello\n"), ("out.html", b"old")],
+        );
+        let author = LiveAgent::Author("author".into());
+        let reviewer = LiveAgent::Reviewer("reviewer".into());
+        f.server.enable_live();
+        f.server.set_agent_review(true);
+        for (session, agent) in [(1, &author), (2, &reviewer)] {
+            request(
+                &mut f.server,
+                session,
+                agent,
+                "initialize",
+                json!({"protocolVersion":"2025-06-18"}),
+            );
+        }
+        let offered = result(request(
+            &mut f.server,
+            1,
+            &author,
+            "tools/call",
+            json!({
+                "name": "doc_export",
+                "arguments": {"path":"a.md", "format":"html", "output_path":"out.html", "overwrite":true}
+            }),
+        ));
+        let id = offered["proposal_id"].as_u64().unwrap();
+        let page = result(request(
+            &mut f.server,
+            2,
+            &reviewer,
+            "tools/call",
+            json!({
+                "name":"proposal_read", "arguments":{"proposal_id":id}
+            }),
+        ));
+        assert!(page["next_cursor"].is_null());
+        let params = json!({
+            "name": "proposal_accept",
+            "arguments": {"proposal_id":id, "expected_plan_hash":page["plan_hash"], "expected_base_revisions":page["base_revisions"]}
+        });
+        let LiveMessage::Export(job) =
+            request(&mut f.server, 2, &reviewer, "tools/call", params.clone())
+        else {
+            panic!("expected review-bound export work");
+        };
+        let staged = job.run(&CancelToken::new());
+        assert_eq!(f.read("out.html"), b"old");
+        assert!(staged.cancel().contains("CANCELLED"));
+        assert_eq!(f.server.proposals().count(), 1);
+        assert_no_staging_files(&f.root);
+
+        let LiveMessage::Export(job) = request(&mut f.server, 2, &reviewer, "tools/call", params)
+        else {
+            panic!("the exact review remains available");
+        };
+        let staged = job.run(&CancelToken::new());
+        std::fs::write(f.root.join("out.html"), "external").unwrap();
+        let (_, error) = f.server.complete_live_export(2, reviewer, staged);
+        assert!(error.is_some());
+        assert_eq!(f.read("out.html"), b"external");
+        assert_eq!(f.server.proposals().count(), 1);
+        assert_no_staging_files(&f.root);
+    });
+}

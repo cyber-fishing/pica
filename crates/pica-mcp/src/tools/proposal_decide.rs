@@ -15,9 +15,10 @@ pub(super) struct ProposalReject;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AcceptArgs {
-    proposal_id: u64,
-    expected_plan_hash: String,
+#[derive(Debug)]
+pub(crate) struct AcceptArgs {
+    pub(crate) proposal_id: u64,
+    pub(crate) expected_plan_hash: String,
     expected_base_revisions: BTreeMap<String, u64>,
 }
 
@@ -67,27 +68,7 @@ impl Tool for ProposalAccept {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: AcceptArgs = parse_args(args)?;
-        let id = ProposalId::new(args.proposal_id);
-        let actor = reviewer(ctx, id)?;
-        let proposal = pending(ctx, id, &args.expected_plan_hash)?;
-        if proposal.review.base_revisions != args.expected_base_revisions {
-            return Err(ToolFailure::new(
-                ErrorCode::RevisionConflict,
-                "expected_base_revisions do not match the captured plan",
-            )
-            .into());
-        }
-        let session = ctx.owner.session.ok_or_else(reviewer_required)?;
-        if !ctx
-            .review_reads
-            .is_complete(session, id, &args.expected_plan_hash)
-        {
-            return Err(ToolFailure::new(
-                ErrorCode::ReviewIncomplete,
-                "read every page of the exact proposal in order before accepting it",
-            )
-            .into());
-        }
+        let (id, actor) = authorize_accept(ctx, &args)?;
         ctx.proposals
             .accept(
                 &mut ctx.gate,
@@ -100,6 +81,32 @@ impl Tool for ProposalAccept {
         ctx.review_reads.finish(id);
         result(ctx, id)
     }
+}
+
+pub(crate) fn authorize_accept(
+    ctx: &ToolContext<'_>,
+    args: &AcceptArgs,
+) -> Result<(ProposalId, DecisionActor), ToolFailure> {
+    let id = ProposalId::new(args.proposal_id);
+    let actor = reviewer(ctx, id)?;
+    let proposal = pending(ctx, id, &args.expected_plan_hash)?;
+    if proposal.review.base_revisions != args.expected_base_revisions {
+        return Err(ToolFailure::new(
+            ErrorCode::RevisionConflict,
+            "expected_base_revisions do not match the captured plan",
+        ));
+    }
+    let session = ctx.owner.session.ok_or_else(reviewer_required)?;
+    if !ctx
+        .review_reads
+        .is_complete(session, id, &args.expected_plan_hash)
+    {
+        return Err(ToolFailure::new(
+            ErrorCode::ReviewIncomplete,
+            "read every page of the exact proposal in order before accepting it",
+        ));
+    }
+    Ok((id, actor))
 }
 
 impl Tool for ProposalReject {
@@ -215,7 +222,7 @@ fn missing(id: ProposalId) -> ToolFailure {
     )
 }
 
-fn result(ctx: &ToolContext<'_>, id: ProposalId) -> Result<Value, ToolError> {
+pub(crate) fn result(ctx: &ToolContext<'_>, id: ProposalId) -> Result<Value, ToolError> {
     Ok(ctx
         .proposals
         .record(id)
@@ -223,7 +230,7 @@ fn result(ctx: &ToolContext<'_>, id: ProposalId) -> Result<Value, ToolError> {
         .to_value())
 }
 
-fn decision_error(error: McpError) -> ToolFailure {
+pub(crate) fn decision_error(error: McpError) -> ToolFailure {
     match error {
         McpError::ProposalNotFound(id) => missing(id),
         McpError::PlanHashMismatch(_) => {
