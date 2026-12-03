@@ -40,9 +40,13 @@ impl WorkbenchView {
             let outcome = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.open.as_ref().is_some_and(|open| open.git == git) {
+                    let clean = this.dirty_documents(cx).is_empty();
                     git.update(cx, |git, cx| match outcome {
-                        super::save_batch::BatchOutcome::Saved => git.proceed(action, window, cx),
-                        super::save_batch::BatchOutcome::Incomplete => git.save_failed(cx),
+                        super::save_batch::BatchOutcome::Saved if clean => {
+                            git.proceed(action, window, cx)
+                        }
+                        super::save_batch::BatchOutcome::Saved
+                        | super::save_batch::BatchOutcome::Incomplete => git.save_failed(cx),
                         super::save_batch::BatchOutcome::Cancelled => {}
                     });
                 }
