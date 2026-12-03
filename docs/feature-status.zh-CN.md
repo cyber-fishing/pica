@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-03，工作区状态栏入口和格式化按钮基于 `main` 的 `dc995276be5111523c168815271a7a87b9ace785`。 [PR #356](https://github.com/shihuaidexianyu/pica/pull/356)
+- **核对基线**　2026-12-03，文件预览、标签与触控板交互基于 `main` 的 `e3c8968ee23030325caa887188f5163c6d14ae45`。 [PR #358](https://github.com/shihuaidexianyu/pica/pull/358)
 - Live 表格操作基于 `main` 的 `ce2f6bf7e1edbe4f03621095bf1b8b12a18cdb5c`。 [PR #352](https://github.com/shihuaidexianyu/pica/pull/352)
 - 工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
 - 2026-12-01 的工作台验收基于 `main` 的 `e12ed5c`，覆盖 #283 的 13 个 UI 子项。 [PR #305](https://github.com/shihuaidexianyu/pica/pull/305) · [逐项路径、原生截图与实测](workbench-ui-acceptance.zh-CN.md)
@@ -27,11 +27,13 @@
 | 快速打开（cmd-p）、Activity bar 入口、标签页数字键切换 | 已实装 | `01c8bc8`、#136；Quick Open 也可从 Activity footer 打开 |
 | 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户可在设置页“键盘快捷键”改键（#139），面板显示实际生效的快捷键 |
 | 用户自定义快捷键 | 已实装 | #139；设置页“键盘快捷键”按 ActionRegistry 中 `rebindable` 的命令逐行列出：点击“更改”后捕获下一次按键（Esc 取消，裸字母、仅修饰键与无效语法被拒绝并说明原因），支持移除与逐项/全部恢复默认。存于用户配置目录 `keybindings.toml`（与 `settings.toml` 同目录，非工作区；`version = 1`，`[bindings]` 以稳定 ID 映射 GPUI chord，空字符串表示无快捷键），原子写入，损坏/不支持版本的文件加载为默认值、列出原因并在下次保存前备份为 `.bak`，未知 ID、无效 chord、冲突条目被忽略并在设置页逐条报告，绝不崩溃。冲突按 chord 前缀与 key context 重叠检测：与其他可改键命令冲突时必须明确点“替换”（对方变为无快捷键），与内置固定快捷键（编辑器、PDF、文件树、Quick Open 等）冲突一律拒绝并指名。改键即时在所有窗口、菜单与命令面板生效，无需重启；其他库注册的按键在重建 keymap 时保留。固定的 Editor/PDF/Files 动作仍在兼容表，尚不可改键 |
+| 文件树单击预览、保留标签和窗口偏好 | 已实装 | #357；每窗格一个预览，双击、Enter 或编辑保留。单击选中和单击直接打开可在文件设置切换。 |
+| Mac 触控板滚动和目录图片手势 | 已实装，待真机验收 | #357；滚动按手势起点路由。适应窗口时横滑切图，捏合后平移。 |
 | 前进/后退历史、重新打开已关闭标签、文件树跟随当前文件 | 已实装 | `cb40a2b` |
 | 完整菜单栏、编辑器缩放、最近文件 | 已实装 | `8228f85`、#125；macOS 使用原生应用菜单，Linux / Windows 在每个 `WindowRoot` 内渲染同一 GPUI 菜单数据，无需系统全局菜单即可发现 Export、Insert Media、Recents 等命令。Recents 与语言切换同步刷新窗口菜单，空 Recents 的 Clear 项禁用；菜单支持键盘导航并在关闭后恢复原焦点，中英文与深浅色真实渲染覆盖展开和 disabled 状态 |
 | 文件树拖放、键盘导航与 Finder 文件导入（拖入编辑器为插入链接 / 导入图片） | 已实装 | `b4f70fe`、`62c499e` |
 | 工作台入口、分屏、搜索、审阅、状态、比较恢复、菜单及设置 | 草稿 PR #305 | 同名路径、零命中继续搜索、随编辑移动的审阅返回位、只读版本比较和保留草稿的设置预览均可从工作台操作。Linux 实测与待验平台见 [验收记录](workbench-ui-acceptance.zh-CN.md)。 |
-| 工作区问题与 Agent 审阅入口 | 已实装 | #355。右下角的工作区问题和 Agent 审阅按钮常驻，有内容时显示数目，点击打开或激活已有标签页。 |
+| 工作区问题与 Agent 审阅入口 | 已实装 | #355。右下角的工作区问题和 Agent 审阅按钮常驻，有内容时显示数目，点击打开或激活已有标签页。#357 起，问题数采用最近的工作区扫描结果。 |
 | 工作区文件夹的画廊、列表与分栏 | 部分实装（#299，随 #305 合入） | 点击侧栏目录名称进入主窗格，三种视图共享目录和选中项，可按名称或修改时间排序。画廊显示真实笔记摘录或本地附图。浏览位置与各目录视图保留到当前窗口关闭。万条目录的 release 数据见 [#295 验收记录](workbench-ui-acceptance.zh-CN.md)。[原生窗口实拍](assets/folder-browser.png) |
 | 重新打开工作区时恢复 Pane、标签和位置 | 已实装 | `471b5af` |
 | 自动保存：关闭（Off）/ 停顿后（After delay）/ 切换焦点时（On focus change） | 已实装 | 设置页 Files；磁盘上已被外部修改的文件不会被覆盖；本轮合并（feat/round4） |

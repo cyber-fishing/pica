@@ -6,13 +6,17 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod image_viewport;
+use image_viewport::{ImageSwipe, ImageViewport};
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DispatchPhase, Element, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, Style, Styled, Window, accesskit::ActionData, div, img, px, relative,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent,
+    Pixels, Render, ScrollEvent, ScrollSource, Style, Styled, TouchPhase, Window,
+    accesskit::ActionData, canvas, div, px, relative,
 };
 use pica_media::{Command, MediaKind, PlaybackState, PlayerSnapshot, key_command};
 use pica_workspace::{
@@ -80,6 +84,9 @@ pub struct ResourceView {
     key: MediaKey,
     body: Body,
     adjacent_images: [Option<WorkspacePath>; 2],
+    image_viewport: ImageViewport,
+    image_bounds: Rc<Cell<Bounds<Pixels>>>,
+    image_swipe: Option<ImageSwipe>,
     preview_limit: (u32, u32),
     visible: bool,
     timer_running: bool,
@@ -117,6 +124,9 @@ impl ResourceView {
                 opened: false,
             },
             adjacent_images: [None, None],
+            image_viewport: ImageViewport::default(),
+            image_bounds: Rc::default(),
+            image_swipe: None,
             preview_limit: MAX_PREVIEW,
             visible,
             timer_running: false,
@@ -178,6 +188,9 @@ impl ResourceView {
             backend,
             body,
             adjacent_images: [None, None],
+            image_viewport: ImageViewport::default(),
+            image_bounds: Rc::default(),
+            image_swipe: None,
             preview_limit: MAX_PREVIEW,
             visible: false,
             timer_running: false,
@@ -268,6 +281,7 @@ impl ResourceView {
         self.requested_play = false;
         self.release_player();
         self.release_image(cx);
+        self.image_viewport = ImageViewport::default();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let classifier = ResourceClassifier::new(self.root.clone(), self.config);
@@ -436,6 +450,7 @@ impl ResourceView {
         };
         self.generation = self.generation.wrapping_add(1);
         self.adjacent_images = [None, None];
+        self.image_swipe = None;
         if let Some(Slot::Ready(image)) = image.take() {
             let image = image.image.clone();
             cx.defer(move |cx| cx.drop_image(image, None));
@@ -602,6 +617,60 @@ impl ResourceView {
         {
             cx.emit(ResourceEvent::BrowseImage(path.clone()));
         }
+    }
+
+    fn image_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let Body::Image(Some(Slot::Ready(image))) = &self.body else {
+            return;
+        };
+        if self.image_viewport.zoomed() {
+            self.image_viewport.pan(
+                (image.width, image.height),
+                self.image_bounds.get().size,
+                event.delta.pixel_delta(px(24.0)),
+            );
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.source != ScrollSource::Pointer || !event.delta.precise() {
+            return;
+        }
+        match event.touch_phase {
+            TouchPhase::Started => self.image_swipe = Some(ImageSwipe::default()),
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.image_swipe = None;
+                return;
+            }
+            TouchPhase::Moved => {}
+        }
+        if let Some(outcome) = self
+            .image_swipe
+            .as_mut()
+            .and_then(|swipe| swipe.update(event.delta.pixel_delta(px(1.0))))
+        {
+            self.image_swipe = None;
+            if let Ok(index) = outcome {
+                self.browse_image(index, cx);
+            }
+        }
+    }
+
+    fn image_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+        let Body::Image(Some(Slot::Ready(image))) = &self.body else {
+            return;
+        };
+        if event.delta != 0.0 {
+            self.image_swipe = None;
+            self.image_viewport.pinch(
+                (image.width, image.height),
+                self.image_bounds.get(),
+                event.position,
+                event.delta,
+            );
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     fn image_key_down(&self, event: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -851,8 +920,34 @@ impl Render for ResourceView {
                 .items_center()
                 .justify_center()
                 .overflow_hidden();
+            let center = center
+                .id("resource-image-view")
+                .on_scroll(cx.listener(|this, event, _, cx| this.image_scroll(event, cx)))
+                .on_pinch(cx.listener(|this, event, _, cx| this.image_pinch(event, cx)));
             let center = match image {
-                Some(Slot::Ready(image)) => center.child(img(image.image.clone()).size_full()),
+                Some(Slot::Ready(image)) => {
+                    let viewport = self.image_viewport;
+                    let bounds = self.image_bounds.clone();
+                    let image = image.clone();
+                    center.child(
+                        canvas(
+                            move |viewport, _, _| bounds.set(viewport),
+                            move |bounds, (), window, _| {
+                                let image_bounds =
+                                    viewport.image_bounds((image.width, image.height), bounds);
+                                let _ = window.paint_image(
+                                    bounds,
+                                    image_bounds,
+                                    Default::default(),
+                                    image.image.clone(),
+                                    0,
+                                    false,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                }
                 Some(Slot::Failed(_)) => center.child(i18n::tr("resource.image_failed")),
                 _ => center.child(i18n::tr("resource.image_loading")),
             };
@@ -901,7 +996,7 @@ impl Render for ResourceView {
                         toolbar
                     }
                 })
-                .child(center);
+                .child(crate::components::test_target(center));
         }
         let unsupported = match &self.body {
             Body::Unsupported(kind) => Some(unsupported_key(kind)),

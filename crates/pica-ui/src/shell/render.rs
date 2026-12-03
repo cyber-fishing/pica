@@ -158,6 +158,7 @@ impl Render for WorkbenchView {
         // Pinned, not inherited from `rem`: the component layer's root
         // rescales `rem` to size its own controls.
         .text_size(px(theme.shell.ui_font_size_inherited))
+        .child(self.scroll_routing.capture())
         .child(body)
         .children(self.quick_open.view().cloned())
         .children(self.command_palette.view().cloned())

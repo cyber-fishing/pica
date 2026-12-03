@@ -24,6 +24,7 @@ mod navigation;
 mod notices;
 mod open_urls;
 mod position;
+mod preview;
 mod quick_open;
 mod quit;
 mod recovery;
@@ -32,6 +33,7 @@ mod resources;
 mod save_batch;
 mod save_commands;
 mod save_flow;
+mod scroll_origin;
 mod session_cap;
 mod session_restore;
 mod sidebar_visibility;
@@ -192,6 +194,7 @@ pub(crate) struct EditorPane {
     /// Markdown-only projection retained for the existing public shell API.
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) all_tabs: TabStrip<PaneTab>,
+    pub(crate) preview_tab: Option<PaneTab>,
     pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
@@ -211,6 +214,7 @@ impl EditorPane {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             tabs: TabStrip::new(),
             all_tabs: TabStrip::new(),
+            preview_tab: None,
             editors: HashMap::new(),
             editor_events: HashMap::new(),
             pdfs: HashMap::new(),
@@ -232,12 +236,18 @@ impl EditorPane {
     }
 
     fn close_document(&mut self, doc: DocumentId) {
+        if self.preview_tab == Some(PaneTab::Document(doc)) {
+            self.preview_tab = None;
+        }
         self.tabs.close(doc);
         self.all_tabs.close(PaneTab::Document(doc));
         self.sync_markdown_active();
     }
 
     fn close_pdf(&mut self, pdf: PdfId) {
+        if self.preview_tab == Some(PaneTab::Pdf(pdf)) {
+            self.preview_tab = None;
+        }
         self.all_tabs.close(PaneTab::Pdf(pdf));
         self.sync_markdown_active();
     }
@@ -247,6 +257,9 @@ impl EditorPane {
     }
 
     fn close_resource(&mut self, resource: ResourceId) {
+        if self.preview_tab == Some(PaneTab::Resource(resource)) {
+            self.preview_tab = None;
+        }
         self.all_tabs.close(PaneTab::Resource(resource));
         self.sync_markdown_active();
     }
@@ -453,6 +466,8 @@ pub struct WorkbenchView {
     pub(crate) feishu: feishu::FeishuHost,
     /// Back/forward places and the recently closed tabs.
     nav: navigation::Navigation,
+    scroll_routing: scroll_origin::ScrollRouting,
+    format_feedback: Option<(u64, PaneTab, std::time::Instant)>,
     _activation: Subscription,
     _appearance: Subscription,
     _settings_events: Subscription,
@@ -567,6 +582,8 @@ impl WorkbenchView {
             export,
             feishu: feishu::FeishuHost::default(),
             nav: navigation::Navigation::new(),
+            scroll_routing: scroll_origin::ScrollRouting::default(),
+            format_feedback: None,
             _activation: activation,
             _appearance: appearance,
             _settings_events: settings_events,
@@ -690,6 +707,14 @@ impl WorkbenchView {
             cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
                 match event {
                     ModelEvent::DocumentChanged(id) => {
+                        if this.model().is_some_and(|model| {
+                            model
+                                .read(cx)
+                                .document(*id)
+                                .is_some_and(|doc| doc.is_dirty())
+                        }) {
+                            this.keep_edited_previews(*id, cx);
+                        }
                         if this.manages_workspace_tasks(cx) {
                             this.schedule_recovery(*id, cx);
                             this.schedule_autosave(*id, cx);
@@ -742,6 +767,10 @@ impl WorkbenchView {
                 |this, _, event: &FilesEvent, window, cx| match event {
                     FilesEvent::BrowseFolder(dir) => this.browse_folder(dir.clone(), window, cx),
                     FilesEvent::OpenFile(path) => this.open_tree_file(path, window, cx),
+                    FilesEvent::PreviewFile(path) => this.preview_tree_file(path, window, cx),
+                    FilesEvent::OpenFileInSplit(path) => {
+                        this.open_tree_file_in_split(path, window, cx)
+                    }
                     FilesEvent::OpenFileInNewWindow(path) => this.open_file_in_new_window(path, cx),
                     FilesEvent::OpenCreatedFile(path) => {
                         this.open_or_report(path, None, window, cx)
@@ -1086,38 +1115,44 @@ impl WorkbenchView {
             PaneTab::Review | PaneTab::Folders | PaneTab::Problems
         ));
         let mut emptied = None;
+        let mut focused = false;
         if let Some(open) = self.open.as_mut() {
+            focused = open.active().all_tabs.active() == Some(tab);
             for pane in &mut open.panes {
                 if pane.all_tabs.contains(tab) {
                     pane.all_tabs.close(tab);
+                    pane.sync_markdown_active();
                     if pane.all_tabs.is_empty() {
                         emptied = Some(pane.id);
                     }
                 }
             }
-            open.active_mut().sync_markdown_active();
         }
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);
         }
-        self.retarget(window, cx);
-        cx.notify();
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
     }
 
     /// Closes the settings tab without changing the committed settings.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.settings_open();
         self.settings_standalone = false;
         let mut emptied = None;
         if let Some(open) = self.open.as_mut() {
             for pane in &mut open.panes {
                 if pane.all_tabs.contains(PaneTab::Settings) {
                     pane.all_tabs.close(PaneTab::Settings);
+                    pane.sync_markdown_active();
                     if pane.all_tabs.is_empty() {
                         emptied = Some(pane.id);
                     }
                 }
             }
-            open.active_mut().sync_markdown_active();
         }
         let owner = self.settings.entity_id();
         self.settings_manager.update(cx, |manager, cx| {
@@ -1126,7 +1161,11 @@ impl WorkbenchView {
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);
         }
-        self.focus_editor_or_self(window, cx);
+        if focused {
+            self.focus_editor_or_self(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
         cx.notify();
     }
 

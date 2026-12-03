@@ -91,6 +91,56 @@ fn doc_tab(doc: DocumentId) -> PaneTab {
 }
 
 #[gpui::test]
+fn reopening_a_markdown_tab_restores_its_pane_projection_and_scroll_anchor(
+    cx: &mut TestAppContext,
+) {
+    let (dir, view, cx) = fixture(cx);
+    std::fs::write(
+        dir.path().join(NAMES[1]),
+        "# 笔记 🙂\r\n\r\n正文\r\n\r\n".repeat(90),
+    )
+    .expect("long note");
+    let ids = open_all(&view, cx);
+    view.update_in(cx, |view, window, cx| {
+        view.split_right(window, cx);
+        view.activate_in_pane(0, ids[1], window, cx);
+    });
+    cx.run_until_parked();
+    let editor = view.read_with(cx, |view, _| view.active_editor().expect("editor").clone());
+    let position = editor.update(cx, |editor, cx| {
+        editor.set_projection(pica_editor::ProjectionPolicy::RawSource, cx);
+        editor.restore_view_position(
+            &crate::editor::ViewPosition {
+                anchor: BufferOffset::new(400),
+                head: BufferOffset::new(460),
+                scroll_offset: BufferOffset::new(1000),
+                scroll_y: -2.0,
+            },
+            cx,
+        );
+        editor.view_position(cx)
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.close_active_tab(window, cx);
+        view.focus_next_pane(window, cx);
+        view.reopen_closed_tab(window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.active_pane_index(), Some(0));
+        let editor = view.active_editor().expect("reopened editor").read(cx);
+        assert_eq!(
+            editor.projection(cx),
+            pica_editor::ProjectionPolicy::RawSource
+        );
+        let restored = editor.view_position(cx);
+        assert_eq!(restored.anchor, position.anchor);
+        assert_eq!(restored.head, position.head);
+        assert_eq!(restored.scroll_offset, position.scroll_offset);
+    });
+}
+
+#[gpui::test]
 fn reordering_inside_a_pane_keeps_the_markdown_projection_in_step(cx: &mut TestAppContext) {
     let (_dir, view, cx) = fixture(cx);
     let docs = open_all(&view, cx);

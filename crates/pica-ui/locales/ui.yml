@@ -264,6 +264,9 @@ files:
   play_media:
     en: "Open and Play"
     zh-CN: "打开并播放"
+  open_split:
+    en: Open in Split
+    zh-CN: 在分屏中打开
   open_new_window:
     en: "Open in New Window"
     zh-CN: "在新窗口打开"
@@ -733,9 +736,6 @@ status:
   workspace_problems_count:
     en: "%{count} in the workspace scan"
     zh-CN: "工作区扫描发现 %{count} 项"
-  document_problems_count:
-    en: "%{count} in the current document"
-    zh-CN: "当前文档有 %{count} 项"
   agent_review:
     en: "Agent Review"
     zh-CN: "Agent 审阅"
@@ -877,6 +877,9 @@ shell:
   split_tooltip:
     en: "Split Editor Right (%{mod}+\\)"
     zh-CN: "向右分屏 (%{mod}+\\)"
+  pane_limit:
+    en: Close a pane before opening another split
+    zh-CN: 请先关闭一个窗格，再打开新的分屏
   close_pane:
     en: "Close Editor Pane (%{mod}+Shift+W)"
     zh-CN: "关闭编辑器窗格 (%{mod}+Shift+W)"
@@ -889,6 +892,9 @@ shell:
   export_current:
     en: "Export current document"
     zh-CN: "导出当前文档"
+  format_unchanged:
+    en: Already formatted
+    zh-CN: 已符合格式
   format_short:
     en: "Format"
     zh-CN: "格式化"
@@ -928,6 +934,12 @@ shell:
     zh-CN: "Pica %{version}"
 
 tabs:
+  preview:
+    en: Preview
+    zh-CN: 预览
+  keep_open:
+    en: Keep Open
+    zh-CN: 保留打开
   close:
     en: "Close"
     zh-CN: "关闭"
@@ -1129,8 +1141,8 @@ settings:
     en: "Open files in"
     zh-CN: "文件打开位置"
   file_open_location_description:
-    en: "Choose where files opened from the file tree appear."
-    zh-CN: "选择从文件树打开的文件显示在哪个窗口。"
+    en: "Choose where to open files kept from the file tree. Previews stay in the current pane."
+    zh-CN: "选择从文件树保留打开文件的位置。预览显示在当前窗格。"
   file_open_current_window:
     en: "Current window"
     zh-CN: "当前窗口"
@@ -1141,14 +1153,17 @@ settings:
     en: Open files
     zh-CN: 打开文件
   file_open_gesture_description:
-    en: Choose which click opens files in the sidebar. Enter always opens the selected file.
-    zh-CN: 选择在文件树中打开文件的手势。按 Enter 始终打开选中的文件。
+    en: Choose what a single click does in the file tree. Enter keeps the selected file open.
+    zh-CN: 选择单击文件树中的文件时执行的操作。按 Enter 保留打开选中的文件。
+  file_click_preview:
+    en: Preview
+    zh-CN: 预览
   file_single_click:
-    en: Single click
-    zh-CN: 单击
+    en: Open
+    zh-CN: 打开
   file_double_click:
-    en: Double click
-    zh-CN: 双击
+    en: Select
+    zh-CN: 选中
   agent_skill:
     en: Install the Pica Agent skill
     zh-CN: 安装 Pica Agent skill

@@ -346,6 +346,162 @@ fn row_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<gpui::Pixe
 }
 
 #[gpui::test]
+fn file_previews_reuse_one_place_preserve_tree_focus_and_keep_edits(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let tree = files(&fx, cx);
+    let focus = tree.read_with(cx, |files, cx| files.focus_handle(cx));
+    settle(cx);
+    let a = row_center(cx, "a.md");
+    cx.simulate_click(a, Modifiers::none());
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["a.md"],
+    );
+
+    cx.simulate_keystrokes("down");
+    assert_eq!(selected(&tree, cx).as_deref(), Some("报告 🙂.md"));
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["报告 🙂.md"],
+    );
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("the preview has an editor");
+    let editor_focus = editor.read_with(cx, |editor, cx| editor.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&editor_focus, cx));
+    cx.simulate_keystrokes("x");
+    settle(cx);
+    let a = row_center(cx, "a.md");
+    cx.simulate_click(a, Modifiers::none());
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["报告 🙂.md", "a.md"],
+    );
+    cx.simulate_event(MouseDownEvent {
+        position: a,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: a,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
+    let b = row_center(cx, "报告 🙂.md");
+    cx.simulate_click(b, Modifiers::none());
+    settle(cx);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["报告 🙂.md", "a.md"],
+    );
+}
+
+#[gpui::test]
+fn a_late_large_preview_cannot_replace_a_newer_file_selection(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    std::fs::write(
+        fx.dir.path().join("large.md"),
+        "# 笔记\r\n\r\n内容 🙂\r\n".repeat(10_000),
+    )
+    .expect("large preview fixture");
+    let tree = files(&fx, cx);
+    tree.update(cx, |tree, cx| tree.refresh(cx));
+    tree.update(cx, |tree, cx| {
+        for path in ["large.md", "a.md"] {
+            let row = tree
+                .rows()
+                .iter()
+                .position(|row| row.entry.path.as_str() == path)
+                .expect("visible row");
+            tree.click_row(row, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["a.md"],
+    );
+    let row = tree.read_with(cx, |tree, _| {
+        tree.rows()
+            .iter()
+            .position(|row| row.entry.path.as_str() == "large.md")
+            .expect("large preview row")
+    });
+    tree.update(cx, |tree, cx| tree.click_row(row, cx));
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    cx.run_until_parked();
+    assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["a.md"],
+    );
+}
+
+#[gpui::test]
+fn scroll_momentum_from_the_file_tree_does_not_scroll_the_editor(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
+
+    let (fx, cx) = fixture(cx);
+    std::fs::write(fx.dir.path().join("a.md"), "段落 🙂\n\n".repeat(240)).expect("long note");
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_named("a.md", window, cx).expect("note");
+    });
+    settle(cx);
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned())
+        .expect("editor");
+    let original = editor.read_with(cx, |editor, cx| editor.scroll_anchor(cx));
+    let tree = row_center(cx, "a.md");
+    let page = point(px(700.0), px(320.0));
+    for (position, touch_phase, dy) in [
+        (tree, TouchPhase::Started, 0.0),
+        (tree, TouchPhase::Ended, 0.0),
+        (page, TouchPhase::Moved, -250.0),
+    ] {
+        cx.simulate_event(ScrollEvent {
+            position,
+            touch_phase,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            ..ScrollEvent::default()
+        });
+    }
+    settle(cx);
+    assert_eq!(
+        editor.read_with(cx, |editor, cx| editor.scroll_anchor(cx)),
+        original
+    );
+
+    for (touch_phase, dy) in [(TouchPhase::Started, 0.0), (TouchPhase::Moved, -250.0)] {
+        cx.simulate_event(ScrollEvent {
+            position: page,
+            touch_phase,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            ..ScrollEvent::default()
+        });
+    }
+    settle(cx);
+    assert_ne!(
+        editor.read_with(cx, |editor, cx| editor.scroll_anchor(cx)),
+        original
+    );
+}
+
+#[gpui::test]
 fn double_click_preference_selects_first_and_keeps_enter_an_open_action(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     let files = files(&fx, cx);

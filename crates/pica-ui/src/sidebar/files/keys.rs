@@ -48,10 +48,14 @@ pub(crate) fn bindings_for(platform: ShortcutPlatform) -> Vec<KeyBinding> {
 
 /// Attaches the navigation actions to the panel's root element.
 pub(super) fn handle_keys(root: Div, cx: &mut Context<FilesPanel>) -> Div {
-    root.on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.navigate(nav::up, cx)))
-        .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.navigate(nav::down, cx)))
-        .on_action(cx.listener(|this, _: &CollapseOrParent, _, cx| this.navigate(nav::left, cx)))
-        .on_action(cx.listener(|this, _: &ExpandOrChild, _, cx| this.navigate(nav::right, cx)))
+    root.on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.navigate(nav::up, true, cx)))
+        .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.navigate(nav::down, true, cx)))
+        .on_action(
+            cx.listener(|this, _: &CollapseOrParent, _, cx| this.navigate(nav::left, false, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &ExpandOrChild, _, cx| this.navigate(nav::right, false, cx)),
+        )
         .on_action(cx.listener(|this, _: &OpenSelected, _, cx| this.open_selected(cx)))
         .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
             this.delete_selected(window, cx);
@@ -69,7 +73,12 @@ impl FilesPanel {
     }
 
     /// Applies one navigation step to the current selection.
-    fn navigate(&mut self, step: fn(&[TreeRow], Option<usize>) -> Nav, cx: &mut Context<Self>) {
+    fn navigate(
+        &mut self,
+        step: fn(&[TreeRow], Option<usize>) -> Nav,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.context_menu = None;
         match step(self.tree.rows(), self.selected_index()) {
             Nav::Select(index) => {
@@ -80,6 +89,14 @@ impl FilesPanel {
                     .map(|row| row.entry.path.clone())
                 {
                     self.select_path(&path);
+                    if preview
+                        && super::file_open_gesture(cx) == pica_settings::FileOpenGesture::Preview
+                        && self
+                            .selected_kind
+                            .is_some_and(|kind| kind != pica_workspace::EntryKind::Directory)
+                    {
+                        cx.emit(super::FilesEvent::PreviewFile(path));
+                    }
                     self.scroll_handle
                         .scroll_to_item(index, ScrollStrategy::Nearest);
                     cx.notify();

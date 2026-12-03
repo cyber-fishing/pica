@@ -71,20 +71,12 @@ fn configure(fx: &Fixture, cx: &mut VisualTestContext, change: impl FnOnce(&mut 
 }
 
 fn open(fx: &Fixture, cx: &mut VisualTestContext, name: &str) -> DocumentId {
-    let files = fx
-        .view
-        .read_with(cx, |view, _| view.files().cloned())
-        .expect("files");
-    let row = files
-        .read_with(cx, |files, _| {
-            files.rows().iter().position(|row| row.entry.name == name)
-        })
-        .expect("row");
-    files.update(cx, |files, cx| files.click_row(row, cx));
+    let document = fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_named(name, window, cx)
+            .expect("open document")
+    });
     cx.run_until_parked();
-    fx.view
-        .read_with(cx, |view, _| view.active_document())
-        .expect("active document")
+    document
 }
 
 /// Commits an insertion at the start of the document.

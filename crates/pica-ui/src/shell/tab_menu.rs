@@ -14,7 +14,7 @@ pub(super) fn tab_context_menu(
     tab: PaneTab,
 ) -> impl Fn(&mut Window, &mut App) -> Menu + 'static {
     move |_, cx| {
-        let (others, right, has_path, reopen_enabled) = owner
+        let (others, right, has_path, reopen_enabled, preview) = owner
             .read_with(cx, |this, cx| {
                 let strip = this
                     .open
@@ -26,6 +26,10 @@ pub(super) fn tab_context_menu(
                     strip.is_some_and(|strip| !strip.right_of(tab).is_empty()),
                     this.tab_path(tab, cx).is_some(),
                     this.has_closed_tabs(),
+                    this.open
+                        .as_ref()
+                        .and_then(|open| open.panes.get(pane))
+                        .is_some_and(|pane| pane.preview_tab == Some(tab)),
                 )
             })
             .unwrap_or_default();
@@ -46,6 +50,12 @@ pub(super) fn tab_context_menu(
                 let _ = owner.update(cx, |this, cx| this.close_pane_tab(pane, tab, window, cx));
             }
         });
+        if preview {
+            let owner = owner.clone();
+            menu = menu.item(crate::i18n::tr("tabs.keep_open"), move |_, cx| {
+                let _ = owner.update(cx, |this, cx| this.keep_preview(pane, tab, cx));
+            });
+        }
         menu = bulk_item(
             menu,
             "tabs.close_others",

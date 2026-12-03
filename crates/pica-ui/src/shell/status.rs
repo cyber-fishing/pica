@@ -510,8 +510,8 @@ impl StatusBar {
         let workspace_count = self
             .problems
             .as_ref()
-            .and_then(|(panel, _)| panel.update(cx, ProblemsPanel::workspace_badge_count));
-        let count = workspace_count.unwrap_or_else(|| self.diagnostic_count(cx).unwrap_or(0));
+            .and_then(|(panel, _)| panel.read(cx).workspace_badge_count());
+        let count = workspace_count.unwrap_or(0);
         let pending = self.model.read(cx).server().proposals().count();
         let full_labels = window.viewport_size().width >= px(720.0);
         let problem_title = crate::i18n::tr("status.workspace_problems");
@@ -520,15 +520,7 @@ impl StatusBar {
             "status-problems",
             Icon::Error,
             crate::i18n::tr("panels.problems"),
-            page_count_label(
-                &problem_title,
-                count,
-                if workspace_count.is_some() {
-                    "status.workspace_problems_count"
-                } else {
-                    "status.document_problems_count"
-                },
-            ),
+            page_count_label(&problem_title, count, "status.workspace_problems_count"),
             count,
             full_labels,
         )

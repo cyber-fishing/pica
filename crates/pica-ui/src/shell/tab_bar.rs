@@ -53,6 +53,7 @@ struct TabEntry {
     tab: PaneTab,
     name: String,
     dirty: bool,
+    preview: bool,
     save: Option<DocumentSaveState>,
 }
 
@@ -187,6 +188,7 @@ impl WorkbenchView {
                     tab,
                     name,
                     dirty,
+                    preview: pane.preview_tab == Some(tab),
                     save,
                 }
             })
@@ -310,7 +312,11 @@ impl WorkbenchView {
                     index.to_string(),
                 ))
                 .cursor(CursorStyle::PointingHand)
-                .aria_label(entry.name.clone())
+                .aria_label(if entry.preview {
+                    format!("{} · {}", entry.name, crate::i18n::tr("tabs.preview"))
+                } else {
+                    entry.name.clone()
+                })
                 .children(match tab {
                     PaneTab::Pdf(_) | PaneTab::Resource(_) => {
                         Some(Icon::File.element().size(shell.ui_font_size))
@@ -322,9 +328,27 @@ impl WorkbenchView {
                     PaneTab::Document(_) => None,
                 })
                 .child(div().min_w_0().truncate().child(entry.name.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.activate_pane_tab(pane_index, tab, window, cx);
-                })),
+                .when(entry.preview, |element| {
+                    element.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.text_muted)
+                            .text_size(px(shell.ui_font_size_small))
+                            .child(crate::i18n::tr("tabs.preview")),
+                    )
+                })
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        let active = this.active_pane_index();
+                        if let Some(active) = active {
+                            this.cancel_tree_previews(active, None, cx);
+                        }
+                        if event.click_count() == 2 {
+                            this.keep_preview(pane_index, tab, cx);
+                        }
+                        this.activate_pane_tab(pane_index, tab, window, cx);
+                    }),
+                ),
         )
     }
 
@@ -388,7 +412,8 @@ impl WorkbenchView {
         pane_index: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let shell = Theme::current(cx).shell;
+        let theme = Theme::current(cx);
+        let shell = theme.shell;
         let overflow_entries: Vec<(PaneTab, String)> = entries
             .iter()
             .map(|entry| (entry.tab, entry.name.clone()))
@@ -509,6 +534,15 @@ impl WorkbenchView {
                     })),
             )
         });
+        let feedback = active_tab.is_some_and(|tab| {
+            self.format_feedback.is_some_and(|(id, target, _)| {
+                target == tab
+                    && self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.panes[pane_index].id == id)
+            })
+        });
         let mut controls = div()
             .flex()
             .flex_row()
@@ -516,6 +550,16 @@ impl WorkbenchView {
             .flex_none()
             .h_full()
             .px(px(shell.space_xs))
+            .when(feedback, |controls| {
+                controls.child(
+                    div()
+                        .id("format-feedback")
+                        .px(px(shell.space_xs))
+                        .text_color(theme.text_muted)
+                        .text_size(px(shell.ui_font_size_small))
+                        .child(crate::i18n::tr("shell.format_unchanged")),
+                )
+            })
             .children(format)
             .children(export)
             .child(overflow)
@@ -561,7 +605,25 @@ impl WorkbenchView {
             .cloned();
         if let Some(editor) = editor {
             self.activate_in_pane(pane_index, doc, window, cx);
-            editor.update(cx, |editor, cx| editor.format_document(cx));
+            let changed = editor.update(cx, |editor, cx| editor.format_document_changed(cx));
+            self.format_feedback = None;
+            if !changed && let Some(open) = self.open.as_ref() {
+                let feedback = (open.panes[pane_index].id, tab, std::time::Instant::now());
+                self.format_feedback = Some(feedback);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.format_feedback == Some(feedback) {
+                            this.format_feedback = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            cx.notify();
         }
     }
 

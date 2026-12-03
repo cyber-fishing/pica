@@ -59,6 +59,9 @@ fn fixture_with_lint_config<'a>(
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
             settings.files.auto_save = pica_settings::AutoSaveMode::Off;
+            // These scenarios exercise retained tabs. Default previews have
+            // their own pointer/keyboard tests in files_dnd.
+            settings.files.open_gesture = pica_settings::FileOpenGesture::SingleClick;
             manager.save(settings, cx).expect("valid settings");
         });
         pica_ui::keymap::install(cx);

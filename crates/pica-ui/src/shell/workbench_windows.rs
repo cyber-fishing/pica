@@ -25,6 +25,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(pane) = self.active_pane_index() {
+            self.cancel_tree_previews(pane, Some(path), cx);
+        }
         match self
             .settings_manager
             .read(cx)
@@ -238,6 +241,7 @@ mod tests {
                 let mut settings = manager.settings().clone();
                 settings.files.auto_save = AutoSaveMode::Off;
                 settings.files.open_location = FileOpenLocation::NewWindow;
+                settings.files.open_gesture = FileOpenGesture::SingleClick;
                 manager.save(settings, cx).expect("save settings");
             });
         });

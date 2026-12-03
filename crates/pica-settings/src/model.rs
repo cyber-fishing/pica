@@ -315,8 +315,10 @@ pub enum AutoSaveMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FileOpenGesture {
-    /// The first click opens the file.
+    /// A single click reuses a preview tab. A double-click keeps the file open.
     #[default]
+    Preview,
+    /// The first click opens a regular tab.
     SingleClick,
     /// A single click selects. The second click of a double-click opens.
     DoubleClick,
