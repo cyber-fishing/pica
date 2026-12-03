@@ -8,7 +8,6 @@ use gpui::{
 };
 use pica_buffer::Revision;
 use pica_editor::ProjectionPolicy;
-use pica_markdown::DiagnosticSeverity;
 use pica_media::MediaKind;
 use pica_workspace::DocumentId;
 
@@ -21,12 +20,13 @@ use crate::editor::EditorView;
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::pdf::{PdfStatus, PdfView, ZoomLabel};
 use crate::resource::ResourceView;
+use crate::sidebar::ProblemsPanel;
 use crate::theme::Theme;
 
 /// A command sent from the status bar to the workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBarEvent {
-    /// Shows the Problems sidebar panel.
+    /// Opens the Workspace Problems tab.
     ShowProblems,
     /// Opens pending proposals in the review tab.
     ShowReview,
@@ -40,19 +40,6 @@ pub enum StatusBarEvent {
     ProjectionChanged,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct DiagnosticCounts {
-    errors: usize,
-    warnings: usize,
-    infos: usize,
-}
-
-impl DiagnosticCounts {
-    const fn total(self) -> usize {
-        self.errors + self.warnings + self.infos
-    }
-}
-
 /// The status bar view; it follows one editor at a time.
 pub struct StatusBar {
     model: Entity<WorkspaceModel>,
@@ -64,7 +51,8 @@ pub struct StatusBar {
     notice_center_open: bool,
     notice_focus: FocusHandle,
     notice_center_focus: FocusHandle,
-    diagnostics: Option<(DocumentId, Revision, DiagnosticCounts)>,
+    diagnostics: Option<(DocumentId, Revision, usize)>,
+    problems: Option<(Entity<ProblemsPanel>, Subscription)>,
     feishu: Option<(Entity<super::feishu::FeishuStatus>, Subscription)>,
     _model_changed: Subscription,
     _model_events: Subscription,
@@ -98,6 +86,7 @@ impl StatusBar {
             notice_focus: cx.focus_handle(),
             notice_center_focus: cx.focus_handle(),
             diagnostics: None,
+            problems: None,
             feishu: None,
             _model_changed: model_changed,
             _model_events: model_events,
@@ -106,6 +95,12 @@ impl StatusBar {
 
     pub(crate) fn tasks(&self) -> &Entity<crate::task_center::TaskCenter> {
         &self.tasks
+    }
+
+    pub(super) fn attach_problems(&mut self, panel: Entity<ProblemsPanel>, cx: &mut Context<Self>) {
+        let changed = cx.observe(&panel, |_, _, cx| cx.notify());
+        self.problems = Some((panel, changed));
+        cx.notify();
     }
 
     /// Follows `editor` (or nothing). The bar repaints when the workspace
@@ -295,33 +290,19 @@ impl StatusBar {
     /// The number of diagnostics of the followed document, recomputed only
     /// when its revision changed.
     pub fn diagnostic_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        Some(self.diagnostic_counts(cx)?.total())
-    }
-
-    fn diagnostic_counts(&mut self, cx: &mut Context<Self>) -> Option<DiagnosticCounts> {
         if !self.target_is_markdown(cx) {
             return None;
         }
         let doc = self.target.as_ref()?.read(cx).document_id();
         let revision = self.model.read(cx).document(doc)?.revision();
-        if let Some((id, seen, counts)) = self.diagnostics
+        if let Some((id, seen, count)) = self.diagnostics
             && id == doc
             && seen == revision
         {
-            return Some(counts);
+            return Some(count);
         }
         let counts = self.model.update(cx, |model, cx| {
-            model.diagnostics(doc, cx).map(|set| {
-                let mut counts = DiagnosticCounts::default();
-                for diagnostic in set.iter() {
-                    match diagnostic.severity {
-                        DiagnosticSeverity::Error => counts.errors += 1,
-                        DiagnosticSeverity::Warning => counts.warnings += 1,
-                        DiagnosticSeverity::Info => counts.infos += 1,
-                    }
-                }
-                counts
-            })
+            model.diagnostics(doc, cx).map(|set| set.len())
         })?;
         self.diagnostics = Some((doc, revision, counts));
         Some(counts)
@@ -520,11 +501,106 @@ impl StatusBar {
     }
 }
 
+impl StatusBar {
+    fn workspace_tools(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let workspace_count = self
+            .problems
+            .as_ref()
+            .and_then(|(panel, _)| panel.update(cx, ProblemsPanel::workspace_badge_count));
+        let count = workspace_count.unwrap_or_else(|| self.diagnostic_count(cx).unwrap_or(0));
+        let pending = self.model.read(cx).server().proposals().count();
+        let full_labels = window.viewport_size().width >= px(720.0);
+        let problem_title = crate::i18n::tr("status.workspace_problems");
+        let review_title = crate::i18n::tr("status.agent_review");
+        let problems = status_page_button(
+            "status-problems",
+            Icon::Error,
+            crate::i18n::tr("panels.problems"),
+            page_count_label(
+                &problem_title,
+                count,
+                if workspace_count.is_some() {
+                    "status.workspace_problems_count"
+                } else {
+                    "status.document_problems_count"
+                },
+            ),
+            count,
+            full_labels,
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems)));
+        let review = status_page_button(
+            "status-review",
+            Icon::Bot,
+            crate::i18n::tr("status.review_short"),
+            page_count_label(&review_title, pending, "workbench.pending"),
+            pending,
+            full_labels,
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowReview)));
+        test_target(
+            div()
+                .id("status-workspace-tools")
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap(px(Theme::current(cx).shell.space_xs))
+                .child(problems)
+                .child(review),
+        )
+    }
+}
+
+fn page_count_label(title: &SharedString, count: usize, key: &str) -> SharedString {
+    if count == 0 {
+        return title.clone();
+    }
+    let count = crate::i18n::text(
+        key,
+        &[("count".into(), count.to_string())],
+        &count.to_string(),
+    );
+    format!("{title} · {count}").into()
+}
+
+fn status_page_button(
+    id: &'static str,
+    icon: Icon,
+    short: SharedString,
+    summary: SharedString,
+    count: usize,
+    full_label: bool,
+) -> Button {
+    let button = Button::new(id).icon(icon).ghost().tooltip(summary);
+    if count == 0 {
+        return if full_label {
+            button.small().label(short)
+        } else {
+            button.inline_icon()
+        };
+    }
+    let count = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let label = if full_label {
+        format!("{short} {count}")
+    } else {
+        count
+    };
+    button.small().label(label)
+}
+
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
-        let diagnostics = self.diagnostic_counts(cx);
         let (path, name, dirty, source, page, resource_kind) =
             if let Some(editor) = self.target.as_ref().map(|editor| editor.read(cx)) {
                 let model = self.model.read(cx);
@@ -661,68 +737,6 @@ impl Render for StatusBar {
         {
             bar = bar.child(super::feishu::badge(state));
         }
-        if let Some(counts) = diagnostics {
-            let problem_label = |count: usize| {
-                crate::i18n::text(
-                    if count == 1 {
-                        "status.problems_one"
-                    } else {
-                        "status.problems_many"
-                    },
-                    &[("count".to_owned(), count.to_string())],
-                    &format!("{count} problems"),
-                )
-            };
-            let mut entries = vec![
-                ("status-errors", Icon::Error, counts.errors),
-                ("status-warnings", Icon::Warning, counts.warnings),
-                ("status-infos", Icon::Info, counts.infos),
-            ];
-            if window.viewport_size().width <= px(800.) {
-                let total = counts.errors + counts.warnings + counts.infos;
-                entries = entries
-                    .into_iter()
-                    .find(|(_, _, n)| *n > 0)
-                    .map(|(id, icon, _)| (id, icon, total))
-                    .into_iter()
-                    .collect();
-            }
-            for (id, icon, n) in entries {
-                if n > 0 {
-                    let label = problem_label(n);
-                    bar = bar.child(
-                        Button::new(id)
-                            .icon(icon)
-                            .label(n.to_string())
-                            .ghost()
-                            .small()
-                            .tooltip(label.clone())
-                            .accessibility_label(label)
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowProblems)),
-                            ),
-                    );
-                }
-            }
-        }
-        let pending = self.model.read(cx).server().proposals().count();
-        if pending > 0 {
-            let label = crate::i18n::text(
-                "workbench.pending",
-                &[("count".into(), pending.to_string())],
-                "Pending review",
-            );
-            bar = bar.child(
-                Button::new("status-review")
-                    .icon(Icon::Bot)
-                    .label(pending.to_string())
-                    .tooltip(label.clone())
-                    .accessibility_label(label)
-                    .ghost()
-                    .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusBarEvent::ShowReview))),
-            );
-        }
         if source && let Some(position) = self.position(cx) {
             let position = crate::i18n::text(
                 "status.position",
@@ -775,7 +789,10 @@ impl Render for StatusBar {
             .flex_none()
             .w_full()
             .children(self.notice_center_open.then(|| self.notice_center(cx)))
-            .child(bar.child(self.tasks.clone()))
+            .child(
+                bar.child(self.workspace_tools(window, cx))
+                    .child(self.tasks.clone()),
+            )
     }
 }
 

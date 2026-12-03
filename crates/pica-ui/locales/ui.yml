@@ -242,13 +242,6 @@ activity:
   search:
     en: "Search (%{mod}+Shift+F)"
     zh-CN: "搜索 (%{mod}+Shift+F)"
-  agent:
-    en: "Agent Review"
-    zh-CN: "Agent 审阅"
-  problems:
-    en: "Problems"
-    zh-CN: "问题"
-
 files:
   move_to_folder:
     en: "Move to Folder…"
@@ -734,12 +727,21 @@ status:
   position:
     en: "Ln %{line}, Col %{column}"
     zh-CN: "第 %{line} 行，第 %{column} 列"
-  problems_one:
-    en: "%{count} problem"
-    zh-CN: "%{count} 个问题"
-  problems_many:
-    en: "%{count} problems"
-    zh-CN: "%{count} 个问题"
+  workspace_problems:
+    en: "Workspace Problems"
+    zh-CN: "工作区问题"
+  workspace_problems_count:
+    en: "%{count} in the workspace scan"
+    zh-CN: "工作区扫描发现 %{count} 项"
+  document_problems_count:
+    en: "%{count} in the current document"
+    zh-CN: "当前文档有 %{count} 项"
+  agent_review:
+    en: "Agent Review"
+    zh-CN: "Agent 审阅"
+  review_short:
+    en: "Review"
+    zh-CN: "审阅"
   live:
     en: "Live"
     zh-CN: "实时"
@@ -887,6 +889,9 @@ shell:
   export_current:
     en: "Export current document"
     zh-CN: "导出当前文档"
+  format_short:
+    en: "Format"
+    zh-CN: "格式化"
   settings_tooltip:
     en: "Settings (%{mod}+,)"
     zh-CN: "设置 (%{mod}+,)"
@@ -1463,8 +1468,8 @@ settings:
     en: "Live mode highlights fenced code blocks with the existing asynchronous syntax highlighter."
     zh-CN: "Live 模式使用现有异步高亮器为围栏代码块着色。"
   editor_format_available:
-    en: "Format Document is available from Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction."
-    zh-CN: "可从“编辑”菜单、命令面板或 Shift+Alt+F 执行“格式化文档”；它使用同一棵 CST，整次修改可一步撤销。"
+    en: "Format Document is available from the Markdown tab bar, Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction."
+    zh-CN: "可通过 Markdown 标签栏的“格式化”按钮、“编辑”菜单、命令面板或 Shift+Alt+F 格式化文档。整次修改可一步撤销。"
   editor_preferences_note:
     en: "These capabilities have no separate preference switches yet. Custom formatting rules, format-on-save and embedded-language formatting are not implemented."
     zh-CN: "这些功能目前没有独立开关。自定义格式化规则、保存时格式化和嵌入语言格式化尚未实装。"

@@ -12,7 +12,6 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
 use pica_editor::{FindOptions, ProjectionPolicy};
 use pica_markdown::{CodeActionKind, DiagnosticCode, DiagnosticSeverity};
-use pica_ui::components::ActivityBar;
 use pica_ui::keymap::{Save, ToggleTheme};
 use pica_ui::math::{MathKey, Slot};
 use pica_ui::sidebar::search::DEBOUNCE;
@@ -835,9 +834,9 @@ fn workspace_problems_page_scans_filters_reveals_and_fixes_open_and_disk_files(
     let open = open_doc(&fx, cx, "a.md");
     insert(&fx, cx, open, 4, "中文🙂 \n\n```rust\nfn main() {}\n");
 
-    // The activity item opens a real main-area page; its badge covers both the
+    // The status item opens a real main-area page. Its badge covers both the
     // dirty open buffer and a file that has never been opened.
-    cx.update(|window, cx| window.click(ActivityBar::item_id(4), cx));
+    cx.update(|window, cx| window.click("status-problems", cx));
     settle_ui(cx);
     assert!(fx.view.read_with(cx, |view, _| view.problems_open()));
     let problems = fx
@@ -849,6 +848,14 @@ fn workspace_problems_page_scans_filters_reveals_and_fixes_open_and_disk_files(
         .expect("completed scan");
     assert!(report.is_complete(), "{report:?}");
     assert!(!problems.read_with(cx, |panel, _| panel.is_scanning()));
+    let badge = format!(
+        "Workspace Problems · {} in the workspace scan",
+        report.problem_count()
+    );
+    assert_eq!(
+        cx.update(|window, _| window.find("status-problems").label().map(str::to_owned)),
+        Some(badge),
+    );
     let open_file = report
         .files
         .iter()

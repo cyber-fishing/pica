@@ -647,6 +647,9 @@ impl WorkbenchView {
         let files = cx.new(|cx| FilesPanel::new(model.clone(), window, cx));
         let outline = cx.new(|cx| OutlinePanel::new(model.clone(), cx));
         let problems = cx.new(|cx| ProblemsPanel::new(model.clone(), cx));
+        status.update(cx, |status, cx| {
+            status.attach_problems(problems.clone(), cx)
+        });
         let review = cx.new(|cx| ReviewPanel::new(model.clone(), cx));
         let git = cx.new(|cx| GitPanel::new(model.clone(), window, cx));
         let publish = cx.new(|cx| {
@@ -845,9 +848,7 @@ impl WorkbenchView {
                 &status,
                 window,
                 |this, _, event: &StatusBarEvent, window, cx| match event {
-                    StatusBarEvent::ShowProblems => {
-                        this.show_panel(SidebarPanel::Problems, window, cx)
-                    }
+                    StatusBarEvent::ShowProblems => this.open_problems(window, cx),
                     StatusBarEvent::ShowReview => this.open_review(window, cx),
                     StatusBarEvent::ToggleSidebar => this.toggle_sidebar(window, cx),
                     StatusBarEvent::OpenDocument(doc) => this.activate(*doc, window, cx),
