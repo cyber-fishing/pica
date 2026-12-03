@@ -26,7 +26,7 @@ pub(crate) const RIGHT_MARGIN: f32 = 1.0;
 /// Space above and below the scrollbar track.
 pub(crate) const VERTICAL_MARGIN: f32 = 4.0;
 /// Minimum thumb length for long documents.
-pub(crate) const MIN_THUMB_HEIGHT: f32 = 32.0;
+pub(crate) const MIN_THUMB_HEIGHT: f32 = 24.0;
 
 /// A visible block with its layout.
 #[derive(Clone)]
