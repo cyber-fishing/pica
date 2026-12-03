@@ -699,8 +699,20 @@ impl WorkbenchView {
             cx.subscribe_in(
                 &folders,
                 window,
-                |this, _, e: &crate::folders::OpenEntry, window, cx| {
-                    this.open_tree_file(&e.0, window, cx)
+                |this, _, e: &crate::folders::OpenEntry, window, cx| match e {
+                    crate::folders::OpenEntry::Preview(path) => this.preview_file(path, window, cx),
+                    crate::folders::OpenEntry::Open(path) => this.open_tree_file(path, window, cx),
+                },
+            ),
+            cx.subscribe(
+                &folders,
+                |this, browser, _: &crate::folders::LocationChanged, cx| {
+                    if this.workspace_page_open(PaneTab::Folders)
+                        && let Some(files) = this.files().cloned()
+                    {
+                        let path = browser.read(cx).directory().cloned();
+                        files.update(cx, |files, cx| files.set_active(path, cx));
+                    }
                 },
             ),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -767,7 +779,7 @@ impl WorkbenchView {
                 |this, _, event: &FilesEvent, window, cx| match event {
                     FilesEvent::BrowseFolder(dir) => this.browse_folder(dir.clone(), window, cx),
                     FilesEvent::OpenFile(path) => this.open_tree_file(path, window, cx),
-                    FilesEvent::PreviewFile(path) => this.preview_tree_file(path, window, cx),
+                    FilesEvent::PreviewFile(path) => this.preview_file(path, window, cx),
                     FilesEvent::OpenFileInSplit(path) => {
                         this.open_tree_file_in_split(path, window, cx)
                     }

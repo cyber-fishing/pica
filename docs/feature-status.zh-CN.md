@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，阅读工作台与正文滚动基于 `main` 的 `263a183ad9ce2b1fa2f2229409ca996900dd1b50`。 [PR #364](https://github.com/shihuaidexianyu/pica/pull/364)
+- **核对基线**　2026-12-04，工作区位置栏和目录往返基于 `main` 的 `718aae18b152995f4eb4ed682ddbfa9015c9fcba`。 [PR #366](https://github.com/shihuaidexianyu/pica/pull/366)
+- 2026-12-04，阅读工作台与正文滚动基于 `main` 的 `263a183ad9ce2b1fa2f2229409ca996900dd1b50`。 [PR #364](https://github.com/shihuaidexianyu/pica/pull/364)
 - 2026-12-03，目录浏览页的忽略规则导入与停用基于 `main` 的 `38f6b75c0b7dc6d82e628b8d173cba144bb88977`。 [PR #362](https://github.com/shihuaidexianyu/pica/pull/362)
 - Live 表格操作基于 `main` 的 `ce2f6bf7e1edbe4f03621095bf1b8b12a18cdb5c`。 [PR #352](https://github.com/shihuaidexianyu/pica/pull/352)
 - 工作区网站渲染缓存基于 `main` 的 `8322cef8a68d8f3e1dc880cee1f0b03b4b6a7595`。 [PR #350](https://github.com/shihuaidexianyu/pica/pull/350)
@@ -35,6 +36,7 @@
 | 文件树拖放、键盘导航与 Finder 文件导入（拖入编辑器为插入链接 / 导入图片） | 已实装 | `b4f70fe`、`62c499e` |
 | 工作台入口、分屏、搜索、审阅、状态、比较恢复、菜单及设置 | 草稿 PR #305 | 同名路径、零命中继续搜索、随编辑移动的审阅返回位、只读版本比较和保留草稿的设置预览均可从工作台操作。Linux 实测与待验平台见 [验收记录](workbench-ui-acceptance.zh-CN.md)。 |
 | 工作区问题与 Agent 审阅入口 | 已实装 | #355。右下角的工作区问题和 Agent 审阅按钮常驻，有内容时显示数目，点击打开或激活已有标签页。#357 起，问题数采用最近的工作区扫描结果。 |
+| 工作区位置栏和目录往返 | 已实装（#365） | 侧栏工作区按钮打开目录页。文件标签和目录页共享可操作的祖先路径，深层目录可从菜单访问。画廊与列表默认单击进入临时预览，编辑自动保留。可通过位置栏返回原目录并保留浏览位置。 |
 | 阅读工作台与平滑滚动 | 已实装（#363） | 浅色和深色的文件树与标签采用更柔和的表面及选中状态。普通滚轮逐帧滚动，触控板跟随系统惯性。滚动沿用可见范围渲染，启用减少动效时滚轮直接移动。 |
 | 工作区文件夹的画廊、列表与分栏 | 部分实装（#299，随 #305 合入） | 点击侧栏目录名称进入主窗格，三种视图共享目录和选中项，可按名称或修改时间排序。画廊先显示文件名和打开方向，摘录或本地附图列为辅助内容。视图切换使用分段按钮，排序使用下拉菜单。目录页按工作区根目录的 `.picaignore` 筛选，默认隐藏规则文件。可用 `@include .gitignore` 导入根目录的 Git 规则，用 `@disable *.pdf` 等指令停用其中指定的规则。三种视图和目录计数使用相同的规则（#359、#361）。浏览位置与各目录视图保留到当前窗口关闭。万条目录的 release 数据见 [#295 验收记录](workbench-ui-acceptance.zh-CN.md)。[初版原生截图](assets/folder-browser.png) |
 | 重新打开工作区时恢复 Pane、标签和位置 | 已实装 | `471b5af` |

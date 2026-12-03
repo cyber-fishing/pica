@@ -130,6 +130,33 @@ fn another_tab_stays_usable_while_a_large_file_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn leaving_a_folder_cancels_the_result_of_its_pending_preview(cx: &mut TestAppContext) {
+    let (dir, view, cx) = fixture(cx);
+    std::fs::create_dir(dir.path().join("other")).expect("other directory");
+    view.update_in(cx, |view, window, cx| view.browse_folder(None, window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("end");
+    view.update_in(cx, |view, window, cx| {
+        let open = view.open.as_ref().expect("workspace");
+        let session = open.model.read(cx).session();
+        let note = session.resolve(LARGE).expect("large note path");
+        let other = session.resolve("other").expect("other directory path");
+        assert!(open.folders.read(cx).is_preview_target(&note, window));
+        view.preview_file(&note, window, cx);
+        assert_eq!(
+            view.open.as_ref().expect("workspace").staged.pending.len(),
+            1
+        );
+        view.browse_folder(Some(other), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(pending(&view, cx).is_empty());
+    assert_eq!(open_documents(&view, cx), 0);
+    assert_eq!(tab_count(&view, cx), 0);
+}
+
+#[gpui::test]
 fn a_file_that_cannot_be_decoded_leaves_nothing_behind(cx: &mut TestAppContext) {
     let (dir, view, cx) = fixture(cx);
     let mut bytes = large_text().into_bytes();

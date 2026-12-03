@@ -1,5 +1,6 @@
 //! A single workspace page that browses real folders without opening an editor per preview.
 mod data;
+mod location;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -16,6 +17,7 @@ use pica_workspace::{
 };
 
 use self::data::{Item, Preview, Source};
+pub(crate) use self::location::{workspace_location, workspace_name};
 use crate::settings::SettingsManager;
 
 type Directory = Option<WorkspacePath>;
@@ -47,10 +49,15 @@ struct Place {
     scroll: UniformListScrollHandle,
 }
 
-pub(crate) struct OpenEntry(pub WorkspacePath);
+pub(crate) enum OpenEntry {
+    Preview(WorkspacePath),
+    Open(WorkspacePath),
+}
 impl EventEmitter<OpenEntry> for FolderBrowser {}
 pub(crate) struct CreateNote(pub Option<WorkspacePath>);
 impl EventEmitter<CreateNote> for FolderBrowser {}
+pub(crate) struct LocationChanged;
+impl EventEmitter<LocationChanged> for FolderBrowser {}
 
 pub(crate) struct FolderBrowser {
     source: Source,
@@ -117,6 +124,18 @@ impl FolderBrowser {
         window.focus(&self.focus, cx);
     }
 
+    pub(crate) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    pub(crate) fn directory(&self) -> Option<&WorkspacePath> {
+        self.directory.as_ref()
+    }
+
+    pub(crate) fn is_preview_target(&self, path: &WorkspacePath, window: &Window) -> bool {
+        self.is_focused(window) && self.place.selected.as_ref() == Some(path)
+    }
+
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
@@ -172,6 +191,7 @@ impl FolderBrowser {
             self.siblings.clear();
             self.error = None;
             self.invalidate(cx);
+            cx.emit(LocationChanged);
         } else if self.error.is_some() {
             self.invalidate(cx);
         }
@@ -188,6 +208,7 @@ impl FolderBrowser {
                 *path = Some(new);
             }
         };
+        let previous = self.directory.clone();
         rebase(&mut self.directory);
         rebase(&mut self.place.selected);
         self.places = self
@@ -200,6 +221,9 @@ impl FolderBrowser {
             })
             .collect();
         self.invalidate(cx);
+        if self.directory != previous {
+            cx.emit(LocationChanged);
+        }
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -300,7 +324,7 @@ impl FolderBrowser {
         if entry.kind == EntryKind::Directory {
             self.enter(Some(entry.path), cx);
         } else {
-            cx.emit(OpenEntry(entry.path));
+            cx.emit(OpenEntry::Open(entry.path));
         }
     }
     fn click(&mut self, index: usize, count: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -312,14 +336,16 @@ impl FolderBrowser {
         let gesture = SettingsManager::global(cx).map_or(FileOpenGesture::default(), |s| {
             s.read(cx).settings().files.open_gesture
         });
-        let trigger = if self.place.view == View::Columns || gesture == FileOpenGesture::DoubleClick
-        {
-            2
-        } else {
-            1
-        };
-        if count == trigger {
-            self.activate(index, cx);
+        let select_only =
+            self.place.view == View::Columns || gesture == FileOpenGesture::DoubleClick;
+        let preview = row.entry.kind != EntryKind::Directory && gesture == FileOpenGesture::Preview;
+        match (select_only, count) {
+            (false, 1) if preview => {
+                cx.emit(OpenEntry::Preview(row.entry.path.clone()));
+            }
+            (false, 2) if preview => self.activate(index, cx),
+            (false, 1) | (true, 2) => self.activate(index, cx),
+            _ => {}
         }
         cx.notify();
     }

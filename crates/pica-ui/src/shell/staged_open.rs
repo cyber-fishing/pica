@@ -206,7 +206,7 @@ impl WorkbenchView {
         let pane = open.pane_index(entry.pane);
         let stale = match entry.intent {
             StagedIntent::Preview(origin) => {
-                pane.is_none_or(|pane| !origin.is_current(open, pane, window, cx))
+                pane.is_none_or(|pane| !origin.is_current(open, pane, &entry.path, window, cx))
             }
             StagedIntent::Split => pane.is_none(),
             _ => false,
@@ -272,8 +272,8 @@ impl WorkbenchView {
         if !open.panes[pane].editors.contains_key(&doc) {
             self.attach_editor_in(pane, doc, window, cx)?;
         }
-        if matches!(entry.intent, StagedIntent::Preview(_)) {
-            self.finish_tree_preview(pane, super::PaneTab::Document(doc), window, cx);
+        if let StagedIntent::Preview(origin) = entry.intent {
+            self.finish_file_preview(pane, super::PaneTab::Document(doc), origin, window, cx);
             return Ok(());
         }
         self.keep_preview(pane, super::PaneTab::Document(doc), cx);

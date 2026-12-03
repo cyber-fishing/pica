@@ -3383,6 +3383,9 @@ folders:
   browse:
     en: "Browse workspace folders"
     zh-CN: "浏览工作区文件夹"
+  ancestors:
+    en: "More folders in this path"
+    zh-CN: "路径中的更多目录"
   gallery:
     en: "Gallery"
     zh-CN: "画廊"
