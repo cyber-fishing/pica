@@ -40,65 +40,34 @@ fn glyph(kind: EntryKind) -> Icon {
 
 impl FolderBrowser {
     fn header(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let root = self
-            .source
-            .root
-            .file_name()
-            .unwrap_or(self.source.root.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let title = self
-            .directory
-            .as_ref()
-            .map_or(root.clone(), |p| p.file_name().to_owned());
-        let mut ancestors = Vec::new();
-        let mut next = self.directory.as_ref().and_then(|p| p.parent());
-        while let Some(dir) = next {
-            next = dir.parent();
-            ancestors.push(dir);
-        }
-        let trail = self.directory.is_some().then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .items_center()
-                .child(
-                    action("folder-parent", tr("folders.up"))
-                        .icon(Icon::ArrowUp)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.focus(window, cx);
-                            if let Some(path) = &this.directory {
-                                this.enter(path.parent(), cx);
-                            }
-                        })),
-                )
-                .child(action("folder-root", root.into()).on_click(cx.listener(
-                    |this, _, window, cx| {
+        let owner = cx.weak_entity();
+        let trail = super::workspace_location(
+            &self.source.root,
+            self.directory.as_ref(),
+            self.compact_toolbar,
+            move |directory, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.focus(window, cx);
+                    this.enter(directory, cx);
+                });
+            },
+        );
+        let location = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .children(self.directory.is_some().then(|| {
+                crate::components::icon_button("folder-parent", Icon::ArrowUp, tr("folders.up"))
+                    .inline_icon()
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.focus(window, cx);
-                        this.enter(None, cx);
-                    },
-                )))
-                .children(ancestors.into_iter().rev().enumerate().map(|(i, dir)| {
-                    div()
-                        .flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            Icon::ChevronRight
-                                .element()
-                                .size(12.)
-                                .color(theme.text_muted),
-                        )
-                        .child(
-                            action(("folder-ancestor", i), dir.file_name().to_owned().into())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.focus(window, cx);
-                                    this.enter(Some(dir.clone()), cx);
-                                })),
-                        )
-                }))
-        });
+                        if let Some(path) = &this.directory {
+                            this.enter(path.parent(), cx);
+                        }
+                    }))
+            }))
+            .child(trail);
         let modes = self.view_control(cx);
         let owner = cx.weak_entity();
         let sort = action(
@@ -157,7 +126,7 @@ impl FolderBrowser {
             .pb_3()
             .border_b_1()
             .border_color(theme.shell.border)
-            .children(trail)
+            .child(location)
             .child(
                 div()
                     .flex()
@@ -167,26 +136,13 @@ impl FolderBrowser {
                     .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .min_w_0()
-                            .items_baseline()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(25.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .when(self.error.is_none() && self.listing.is_none(), |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(theme.text_muted)
-                                        .child(number(self.rows.len())),
-                                )
-                            }),
+                            .flex_1()
+                            .text_size(px(theme.shell.ui_font_size_small))
+                            .text_color(theme.text_muted)
+                            .children(
+                                (self.error.is_none() && self.listing.is_none())
+                                    .then(|| number(self.rows.len())),
+                            ),
                     )
                     .child(tools),
             )

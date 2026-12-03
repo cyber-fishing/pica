@@ -1,4 +1,4 @@
-//! File-tree previews are temporary views in the pane's normal tab strip.
+//! File previews are temporary views in the pane's normal tab strip.
 
 use gpui::{App, Context, Focusable, Window};
 use pica_workspace::{DocumentId, WorkspacePath};
@@ -13,26 +13,49 @@ use super::{Open, PaneTab, ShellError, WorkbenchView};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PreviewOrigin {
     tab: Option<PaneTab>,
-    tree_focused: bool,
+    focus: PreviewFocus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewFocus {
+    Other,
+    Tree,
+    Folder,
 }
 
 impl PreviewOrigin {
     fn capture(open: &Open, pane: usize, window: &Window, cx: &App) -> Self {
-        Self {
-            tab: open.panes[pane].all_tabs.active(),
-            tree_focused: open.files.read(cx).focus_handle(cx).is_focused(window),
-        }
+        let tab = open.panes[pane].all_tabs.active();
+        let focus = if tab == Some(PaneTab::Folders) && open.folders.read(cx).is_focused(window) {
+            PreviewFocus::Folder
+        } else if open.files.read(cx).focus_handle(cx).is_focused(window) {
+            PreviewFocus::Tree
+        } else {
+            PreviewFocus::Other
+        };
+        Self { tab, focus }
     }
 
-    pub(super) fn is_current(self, open: &Open, pane: usize, window: &Window, cx: &App) -> bool {
+    pub(super) fn is_current(
+        self,
+        open: &Open,
+        pane: usize,
+        path: &WorkspacePath,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         open.active_pane == pane
             && open.panes[pane].all_tabs.active() == self.tab
-            && (!self.tree_focused || open.files.read(cx).focus_handle(cx).is_focused(window))
+            && match self.focus {
+                PreviewFocus::Other => true,
+                PreviewFocus::Tree => open.files.read(cx).focus_handle(cx).is_focused(window),
+                PreviewFocus::Folder => open.folders.read(cx).is_preview_target(path, window),
+            }
     }
 }
 
 impl WorkbenchView {
-    pub(super) fn preview_tree_file(
+    pub(super) fn preview_file(
         &mut self,
         path: &WorkspacePath,
         window: &mut Window,
@@ -84,11 +107,11 @@ impl WorkbenchView {
                 pane.all_tabs.activate(tab);
                 pane.sync_markdown_active();
             }
-            self.retarget_panels(cx);
+            self.retarget_preview(origin, window, cx);
         } else if path.is_pdf() {
             let id = self.register_pdf(pane, path)?;
             self.attach_pdf_in(pane, id, window, cx)?;
-            self.finish_tree_preview(pane, PaneTab::Pdf(id), window, cx);
+            self.finish_file_preview(pane, PaneTab::Pdf(id), origin, window, cx);
         } else if path.is_markdown() {
             if self.open_staged(pane, path, StagedIntent::Preview(origin), window, cx)? {
                 return Ok(());
@@ -96,7 +119,7 @@ impl WorkbenchView {
             let model = self.model().cloned().ok_or(ShellError::NoWorkspace)?;
             let doc = model.update(cx, |model, _| model.session_mut().open_document(path))?;
             self.attach_editor_in(pane, doc, window, cx)?;
-            self.finish_tree_preview(pane, PaneTab::Document(doc), window, cx);
+            self.finish_file_preview(pane, PaneTab::Document(doc), origin, window, cx);
         } else {
             self.open_resource_in_pane(
                 pane,
@@ -112,10 +135,11 @@ impl WorkbenchView {
         Ok(())
     }
 
-    pub(super) fn finish_tree_preview(
+    pub(super) fn finish_file_preview(
         &mut self,
         pane: usize,
         tab: PaneTab,
+        origin: PreviewOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -126,7 +150,7 @@ impl WorkbenchView {
         if target.all_tabs.contains(tab) {
             target.all_tabs.activate(tab);
             target.sync_markdown_active();
-            self.retarget_panels(cx);
+            self.retarget_preview(origin, window, cx);
             return;
         }
         let old = target.preview_tab.take();
@@ -151,6 +175,9 @@ impl WorkbenchView {
                     .is_some_and(|doc| doc.is_dirty());
                 if !dirty {
                     self.remove_tab_from_pane(pane, doc, window, cx);
+                    if origin.focus == PreviewFocus::Folder {
+                        self.retarget(window, cx);
+                    }
                     return;
                 }
             }
@@ -166,7 +193,20 @@ impl WorkbenchView {
             }
             _ => {}
         }
-        self.retarget_panels(cx);
+        self.retarget_preview(origin, window, cx);
+    }
+
+    fn retarget_preview(
+        &mut self,
+        origin: PreviewOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if origin.focus == PreviewFocus::Folder {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
     }
 
     pub(super) fn keep_preview(&mut self, pane: usize, tab: PaneTab, cx: &mut Context<Self>) {

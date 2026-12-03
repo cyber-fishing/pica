@@ -227,6 +227,116 @@ fn press_enter(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn browsing_previews_a_note_and_returns_to_the_scrolled_location(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point};
+
+    let (fx, cx) = fixture(cx);
+    let folder = fx.dir.path().join("notes/00-project/00-rounds");
+    std::fs::create_dir_all(&folder).expect("nested folder");
+    for index in 0..65 {
+        std::fs::write(folder.join(format!("{index:02}-note.md")), "# Reading").expect("note");
+    }
+    fx.view.update_in(cx, |_, _, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.open_gesture = pica_settings::FileOpenGesture::Preview;
+            manager.save(settings, cx).expect("preview settings");
+        });
+    });
+    focus_by_keyboard(cx, "browse-workspace-root");
+    press_enter(cx);
+
+    for _ in 0..3 {
+        render_frame(cx);
+        cx.update(|window, cx| window.click(("folder-entry", 0usize), cx));
+        cx.run_until_parked();
+    }
+    render_frame(cx);
+    cx.update(|window, cx| {
+        window.click(pica_ui::components::SegmentedControl::option_id(1), cx);
+    });
+    render_frame(cx);
+    let first_row = cx
+        .debug_bounds("folder-entry-0")
+        .expect("first list row")
+        .center();
+    cx.simulate_event(ScrollEvent {
+        position: first_row,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-900.0))),
+        touch_phase: TouchPhase::Moved,
+        ..ScrollEvent::default()
+    });
+    render_frame(cx);
+    let row = cx
+        .debug_bounds("folder-entry-30")
+        .expect("row after scrolling");
+    cx.simulate_click(row.center(), Modifiers::none());
+    render_frame(cx);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["notes/00-project/00-rounds/30-note.md"]
+    );
+
+    cx.update(|window, cx| window.click("workspace-location-parent", cx));
+    render_frame(cx);
+    let returned = cx
+        .debug_bounds("folder-entry-30")
+        .expect("row remains visible");
+    assert!((returned.origin.y - row.origin.y).abs() <= px(1.0));
+
+    let next = cx.debug_bounds("folder-entry-31").expect("next row");
+    cx.simulate_click(next.center(), Modifiers::none());
+    render_frame(cx);
+    let (doc, editor) = fx.view.read_with(cx, |view, _| {
+        (
+            view.active_document().expect("preview is active"),
+            view.active_editor().expect("preview editor").clone(),
+        )
+    });
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["notes/00-project/00-rounds/31-note.md"],
+        "the next file reuses the temporary tab"
+    );
+    let focus = editor.read_with(cx, |editor, _| editor.focus().clone());
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    cx.simulate_input("x");
+    assert!(dirty(&fx, cx, doc));
+
+    // The overflow contains all earlier directories, even inside a narrow split.
+    cx.simulate_resize(size(px(760.0), px(550.0)));
+    fx.view
+        .update_in(cx, |view, window, cx| view.split_right(window, cx));
+    render_frame(cx);
+    let more = cx.update(|window, _| {
+        window
+            .within(("pane-file-location", 0usize))
+            .find("workspace-location-more")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(more, Modifiers::none());
+    render_frame(cx);
+    let ancestor =
+        cx.update(|window, _| window.find_by_label("notes/00-project").bounds().center());
+    cx.simulate_click(ancestor, Modifiers::none());
+    render_frame(cx);
+    assert!(cx.debug_bounds("folder-browser").is_some());
+    let files = fx
+        .view
+        .read_with(cx, |view, _| view.files().expect("files").clone());
+    assert_eq!(
+        files.read_with(cx, |files, _| files
+            .selected_path()
+            .map(ToString::to_string)),
+        Some("notes/00-project".to_owned())
+    );
+    assert!(dirty(&fx, cx, doc));
+}
+
+#[gpui::test]
 fn the_files_eye_is_display_only_and_hiding_does_not_close_an_open_document(
     cx: &mut TestAppContext,
 ) {

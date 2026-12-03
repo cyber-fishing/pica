@@ -647,6 +647,11 @@ impl WorkbenchView {
         {
             open.problems
                 .update(cx, |problems, cx| problems.focus(window, cx));
+        } else if self.workspace_page_open(super::PaneTab::Folders)
+            && let Some(open) = &self.open
+        {
+            open.folders
+                .update(cx, |folders, cx| folders.focus(window, cx));
         }
     }
 
@@ -663,14 +668,16 @@ impl WorkbenchView {
         let editor = open.active_editor().cloned();
         let pdf = open.active_pdf().map(|(_, pdf)| pdf.clone());
         let resource = open.active_resource().map(|(_, resource)| resource.clone());
-        let active_path = open
-            .active()
-            .all_tabs
-            .active()
-            .and_then(|tab| self.tab_path(tab, cx))
-            .or_else(|| {
-                active.and_then(|doc| open.model.read(cx).session().document_path(doc).cloned())
-            });
+        let active_tab = open.active().all_tabs.active();
+        let active_path = if active_tab == Some(super::PaneTab::Folders) {
+            open.folders.read(cx).directory().cloned()
+        } else {
+            active_tab
+                .and_then(|tab| self.tab_path(tab, cx))
+                .or_else(|| {
+                    active.and_then(|doc| open.model.read(cx).session().document_path(doc).cloned())
+                })
+        };
         open.files
             .update(cx, |files, cx| files.set_active(active_path, cx));
         open.outline

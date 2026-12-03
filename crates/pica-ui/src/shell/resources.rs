@@ -545,7 +545,7 @@ impl WorkbenchView {
             return;
         };
         if let OpenSource::TreePreview(origin) = request.source
-            && !origin.is_current(open, pane, window, cx)
+            && !origin.is_current(open, pane, &request.path, window, cx)
         {
             return;
         }
@@ -719,8 +719,8 @@ impl WorkbenchView {
             });
         }
         let tab = PaneTab::Document(doc);
-        if request.source.is_preview() {
-            self.finish_tree_preview(pane, tab, window, cx);
+        if let OpenSource::TreePreview(origin) = request.source {
+            self.finish_file_preview(pane, tab, origin, window, cx);
             return Ok(());
         }
         self.keep_preview(pane, tab, cx);
@@ -922,8 +922,8 @@ impl WorkbenchView {
         pane_state.resources.insert(id, view);
         pane_state.resource_events.insert(id, subscription);
         let tab = PaneTab::Resource(id);
-        if request.source.is_preview() {
-            self.finish_tree_preview(pane, tab, window, cx);
+        if let OpenSource::TreePreview(origin) = request.source {
+            self.finish_file_preview(pane, tab, origin, window, cx);
             return Ok(());
         }
         let previous = pane_state.all_tabs.active();

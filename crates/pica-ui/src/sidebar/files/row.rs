@@ -14,7 +14,10 @@ use super::{CreateKind, FeishuCommand, FilesEvent, FilesPanel, TreeRow};
 use crate::action_registry::{
     self, ActionSurface, ActionTarget, EXPORT_DOCUMENT_ID, SITE_PUBLISH_ID,
 };
-use crate::components::{ContextMenuExt as _, Icon, ListRow, Menu, icon_button, test_target};
+use crate::components::{
+    Button, ContextMenuExt as _, Icon, ListRow, Menu, icon_button, test_target,
+};
+use crate::folders::workspace_name;
 use crate::i18n;
 use crate::shell::widgets::dirty_dot;
 use crate::site_visibility::Reason;
@@ -53,6 +56,26 @@ impl Render for FilesPanel {
                 )
                 .to_string()
             });
+        let workspace = workspace_name(self.model.read(cx).session().root());
+        let workspace_entry = if let Some(label) = drop_label {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(label)
+                .into_any_element()
+        } else {
+            Button::new("browse-workspace-root")
+                .small()
+                .ghost()
+                .icon(Icon::FolderOpen)
+                .label(workspace.clone())
+                .flex_fill()
+                .tooltip(i18n::tr("folders.browse"))
+                .accessibility_label(workspace)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
+                .into_any_element()
+        };
         let toolbar = div()
             .flex_none()
             .h(px(shell.tab_height))
@@ -63,26 +86,7 @@ impl Render for FilesPanel {
             .gap(px(shell.gap))
             .border_b_1()
             .border_color(shell.border.opacity(0.58))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .id("browse-workspace-root")
-                    .cursor_pointer()
-                    .tooltip(crate::components::tooltip(i18n::tr("folders.browse")))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::BrowseFolder(None))))
-                    .child(drop_label.unwrap_or_else(|| {
-                        self.model
-                            .read(cx)
-                            .session()
-                            .root()
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| i18n::tr("activity.files").to_string())
-                    })),
-            )
+            .child(workspace_entry)
             .child(
                 icon_button("files-new-note", Icon::FilePlus, i18n::tr("files.new_file")).on_click(
                     cx.listener(|this, _, window, cx| {
