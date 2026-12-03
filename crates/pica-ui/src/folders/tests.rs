@@ -93,8 +93,8 @@ fn gallery_omits_rule_files_from_both_the_entries_and_folder_counts() {
 
 #[gpui::test]
 fn gallery_controls_switch_views_sort_and_open_paths_at_narrow_width(cx: &mut TestAppContext) {
+    use crate::components::{TestQueryExt as _, TestWindowExt as _};
     use gpui::{Modifiers, px, size};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("研究")).unwrap();
