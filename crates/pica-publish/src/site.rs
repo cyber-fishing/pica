@@ -111,8 +111,13 @@ impl SiteRequest {
     ) -> Result<SiteReport, ExportError> {
         let status = self.environment.status();
         let runtime = require_ready(&status)?;
-        self.job(cancel)?
-            .run_with_progress(self.environment.as_ref(), runtime, cancel, progress)
+        self.job(cancel)?.run_with_workspace_cache(
+            self.environment.as_ref(),
+            runtime,
+            cancel,
+            &pica_settings::site_render_cache_dir(),
+            progress,
+        )
     }
 
     /// Builds the site into `output` for a publish, reusing cached pages and
@@ -120,20 +125,12 @@ impl SiteRequest {
     ///
     /// # Errors
     ///
-    /// A missing export runtime and the errors of [`SiteJob::run_cached`].
+    /// A missing export runtime and the errors of [`SiteJob::run_with_workspace_cache`].
     pub fn run_for_publish(
         &self,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
-        let status = self.environment.status();
-        let runtime = require_ready(&status)?;
-        self.job(cancel)?.run_cached(
-            self.environment.as_ref(),
-            runtime,
-            cancel,
-            &pica_settings::site_render_cache_dir(),
-            progress,
-        )
+        self.run_with_progress(cancel, progress)
     }
 }

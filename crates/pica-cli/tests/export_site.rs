@@ -43,6 +43,7 @@ fn a_dry_run_lists_pages_and_generated_files_and_writes_nothing() {
         ]
     );
     assert!(!site.exists());
+    assert!(!dir.path().join(".pica-cache").exists());
 }
 
 #[test]
@@ -130,6 +131,65 @@ mod installed {
     use super::*;
     use common::Installed;
     use pica_export::testing::FakeRuntime;
+
+    #[test]
+    fn full_exports_keep_reusable_html_out_of_git_and_the_exported_site() {
+        let runtime = FakeRuntime::recording().unwrap();
+        let notes = workspace(&[("a.md", b"# A\n")]);
+        let out = tempfile::tempdir().unwrap();
+        let site = out.path().join("site");
+        let app_cache = out.path().join("application");
+        let export = || {
+            // Use fresh installations of the same fake conversion runtime.
+            // The application cache and the workspace persist across commands.
+            let installed = Installed::new(&runtime);
+            let output = installed
+                .command()
+                .env("PICA_DATA_DIR", &app_cache)
+                .args([
+                    "export-site",
+                    "--workspace",
+                    s(notes.path()),
+                    "-o",
+                    s(&site),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            installed
+        };
+        let clean_runtime = Installed::new(&runtime);
+        let runtime_files =
+            |installation: &Installed| std::fs::read_dir(installation.bin()).unwrap().count();
+        let cold = export();
+        let original = std::fs::read(site.join("a.html")).unwrap();
+        assert!(runtime_files(&cold) > runtime_files(&clean_runtime));
+        let warm = export();
+        assert_eq!(runtime_files(&warm), runtime_files(&clean_runtime));
+        assert_eq!(std::fs::read(site.join("a.html")).unwrap(), original);
+        assert!(!site.join(".pica-cache").exists());
+
+        let git = |arguments: &[&str]| {
+            std::process::Command::new("git")
+                .args(["-C", s(notes.path())])
+                .args(arguments)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(
+            git(&[
+                "check-ignore",
+                "--quiet",
+                ".pica-cache/site-html/.gitignore"
+            ])
+            .status
+            .success()
+        );
+        let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+        assert!(status.status.success(), "{status:?}");
+        assert_eq!(status.stdout, b"?? a.md\n");
+    }
 
     #[test]
     fn the_bundled_pandoc_writes_every_page_and_notes_are_never_overwritten() {

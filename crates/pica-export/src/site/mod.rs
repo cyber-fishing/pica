@@ -420,7 +420,7 @@ impl SiteJob {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
-        self.build(environment, runtime, cancel, None, progress)
+        self.build(environment, runtime, cancel, CacheLocation::None, progress)
     }
 
     /// Builds the complete site, reusing HTML with identical converter inputs
@@ -441,7 +441,33 @@ impl SiteJob {
             environment,
             runtime,
             cancel,
-            Some(cache_directory),
+            CacheLocation::Application(cache_directory),
+            progress,
+        )
+    }
+
+    /// Builds a site with verified HTML cached under the workspace.
+    ///
+    /// The application directory stores the trusted output digests and can
+    /// supply HTML from older builds. Loss of either cache has no effect on the
+    /// correctness of the build.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [Self::run].
+    pub fn run_with_workspace_cache(
+        &self,
+        environment: &dyn ExportEnvironment,
+        runtime: &ReadyRuntime,
+        cancel: &CancelToken,
+        application_cache: &Path,
+        progress: &mut dyn FnMut(SiteBuildProgress),
+    ) -> Result<SiteReport, ExportError> {
+        self.build(
+            environment,
+            runtime,
+            cancel,
+            CacheLocation::Workspace(application_cache),
             progress,
         )
     }
@@ -451,13 +477,22 @@ impl SiteJob {
         environment: &dyn ExportEnvironment,
         runtime: &ReadyRuntime,
         cancel: &CancelToken,
-        cache_directory: Option<&Path>,
+        cache: CacheLocation<'_>,
         progress: &mut dyn FnMut(SiteBuildProgress),
     ) -> Result<SiteReport, ExportError> {
-        let cache = cache_directory.map(render_cache::RenderCache::new);
         let budget = Budget::starting_now(self.timeout, cancel);
         let model = self.model()?;
         let existing = output::check(&self.root, &self.output)?;
+        budget.check()?;
+        let cache = match cache {
+            CacheLocation::None => None,
+            CacheLocation::Application(directory) => {
+                Some(render_cache::RenderCache::new(directory))
+            }
+            CacheLocation::Workspace(directory) => {
+                render_cache::RenderCache::for_workspace(&self.root, directory)
+            }
+        };
         let parent = self
             .output
             .parent()
@@ -531,6 +566,12 @@ impl SiteJob {
             .map(|page| (page.path.as_str(), page))
             .collect()
     }
+}
+
+enum CacheLocation<'a> {
+    None,
+    Application(&'a Path),
+    Workspace(&'a Path),
 }
 
 /// Generated folder pages in the order the site writes them.

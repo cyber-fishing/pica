@@ -18,6 +18,7 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watche
 use crate::WorkspaceSession;
 use crate::changes::FileChanges;
 use crate::path::WorkspacePath;
+use crate::visibility::is_workspace_cache;
 
 const CHANNEL_CAPACITY: usize = 1_024;
 const MAX_EVENTS_PER_BATCH: usize = 1_024;
@@ -47,12 +48,19 @@ impl FileWatcher {
         let (sender, receiver) = sync_channel(CHANNEL_CAPACITY);
         let overflow = Arc::new(AtomicBool::new(false));
         let callback_overflow = Arc::clone(&overflow);
-        let callback = move |event| match sender.try_send(event) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                callback_overflow.store(true, Ordering::Release);
+        let watched_root = root.to_owned();
+        let callback = move |event: notify::Result<Event>| {
+            let mut event = event;
+            if let Ok(event) = &mut event
+                && discard_cache_paths(&watched_root, event)
+            {
+                return;
             }
-            Err(TrySendError::Disconnected(_)) => {}
+            match sender.try_send(event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => callback_overflow.store(true, Ordering::Release),
+                Err(TrySendError::Disconnected(_)) => {}
+            }
         };
         let mut queue = EventQueue::new(root);
         let mut watcher = match RecommendedWatcher::new(callback, Config::default()) {
@@ -103,6 +111,15 @@ impl FileWatcher {
         }
         update
     }
+}
+
+/// Excludes cache writes before they can fill the bounded watcher queue.
+fn discard_cache_paths(root: &Path, event: &mut Event) -> bool {
+    if event.paths.is_empty() {
+        return false;
+    }
+    event.paths.retain(|path| !is_workspace_cache(root, path));
+    event.paths.is_empty()
 }
 
 impl WorkspaceSession {
@@ -283,6 +300,21 @@ mod tests {
                 .map(|path| WorkspacePath::from_normalized((*path).to_owned()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn cache_paths_do_not_generate_changes_or_hide_a_move_out_of_the_cache() {
+        let root = Path::new(ROOT);
+        let mut cache_write = modified("/ws/.pica-cache/site-html/page.html");
+        assert!(discard_cache_paths(root, &mut cache_write));
+        let mut rename =
+            modified("/ws/.pica-cache/site-html/page.html").add_path(root.join("note.md"));
+        assert!(!discard_cache_paths(root, &mut rename));
+        assert_eq!(rename.paths, vec![root.join("note.md")]);
+        assert!(!discard_cache_paths(
+            root,
+            &mut Event::new(EventKind::Other)
+        ));
     }
 
     #[test]

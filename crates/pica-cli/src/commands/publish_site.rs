@@ -64,7 +64,7 @@ pub fn run(
         build_args.base_url = github_pages_url(&remote);
     }
     let job = site_job(&build_args, site_dir)?;
-    let report = build(&job, Some(&pica_settings::site_render_cache_dir()))?;
+    let report = build(&job)?;
     print_issues(out, &report.issues)?;
     print_unmatched(out, &report.unmatched)?;
 

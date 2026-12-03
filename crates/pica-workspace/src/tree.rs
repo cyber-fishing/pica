@@ -12,7 +12,7 @@ use crate::path::{WorkspacePath, is_markdown_name, is_pdf_name};
 use crate::registry::file_id;
 use crate::scan::ScanCancel;
 use crate::session::{EntryKind, TreeEntry, WorkspaceConfig, shown};
-use crate::visibility::Visibility;
+use crate::visibility::{Visibility, is_workspace_cache};
 
 /// Builds a walker over `root` that lists exactly what `visibility` admits.
 ///
@@ -40,7 +40,7 @@ fn walker(root: &Path, visibility: Arc<Visibility>, cancel: ScanCancel) -> WalkB
 fn classify(root: &Path, path: &Path, file_type: FileType, name: &str) -> Option<EntryKind> {
     let (is_dir, is_file) = if file_type.is_symlink() {
         let real = std::fs::canonicalize(path).ok()?;
-        if !real.starts_with(root) {
+        if !real.starts_with(root) || is_workspace_cache(root, &real) {
             return None;
         }
         let metadata = std::fs::metadata(&real).ok()?;

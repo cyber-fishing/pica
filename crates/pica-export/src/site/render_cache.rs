@@ -1,11 +1,12 @@
 //! A disposable cache of standalone HTML conversions. Builds still resolve the
 //! current site's links and resources, then identify the exact converter input.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde::Serialize;
@@ -16,6 +17,9 @@ use crate::error::ExportError;
 use crate::pandoc::ExportRequest;
 use crate::runtime::ReadyRuntime;
 
+mod workspace;
+use workspace::{RECEIPTS, WorkspaceCache, is_plain_directory};
+
 // Bump when the HTML invocation changes in a way the input does not capture.
 const FORMAT: &[u8] = b"pica-site-html-v1\0";
 const ENTRY_BYTES: u64 = 2 * 1024 * 1024;
@@ -23,19 +27,44 @@ const TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const TOTAL_ENTRIES: usize = 8192;
 
 pub(super) struct RenderCache<'a> {
-    directory: &'a Path,
+    directory: Cow<'a, Path>,
+    workspace: Option<WorkspaceCache>,
     inserted: Cell<bool>,
+    workspace_inserted: Cell<bool>,
 }
 
 impl<'a> RenderCache<'a> {
     pub(super) fn new(directory: &'a Path) -> Self {
         Self {
-            directory,
+            directory: Cow::Borrowed(directory),
+            workspace: None,
             inserted: Cell::new(false),
+            workspace_inserted: Cell::new(false),
         }
     }
 
-    fn entry(&self, identity: [u8; 32], input: &impl Serialize) -> Option<PathBuf> {
+    pub(super) fn for_workspace(root: &Path, directory: &Path) -> Option<Self> {
+        let root = root.canonicalize().ok()?;
+        // A caller-provided application directory must not make workspace files
+        // authoritative cache receipts, including through a symbolic link.
+        let target = super::output::resolve_target(directory).ok()?;
+        if target.starts_with(&root) {
+            return None;
+        }
+        fs::create_dir_all(&target).ok()?;
+        let directory = target.canonicalize().ok()?;
+        if directory.starts_with(&root) {
+            return None;
+        }
+        Some(Self {
+            workspace: WorkspaceCache::prepare(&root),
+            directory: Cow::Owned(directory),
+            inserted: Cell::new(false),
+            workspace_inserted: Cell::new(false),
+        })
+    }
+
+    fn name(&self, identity: [u8; 32], input: &impl Serialize) -> Option<String> {
         let mut hash = Sha256::new();
         hash.update(FORMAT);
         hash.update(identity);
@@ -45,10 +74,25 @@ impl<'a> RenderCache<'a> {
             write!(&mut name, "{byte:02x}").ok()?;
         }
         name.push_str(".html");
-        Some(self.directory.join(name))
+        Some(name)
     }
 
-    fn restore(path: &Path, output: &Path) -> bool {
+    fn restore(&self, name: &str, output: &Path) -> bool {
+        let receipts = self.directory.join(RECEIPTS);
+        if let Some(workspace) = &self.workspace
+            && workspace.restore(name, &receipts, output).is_some()
+        {
+            return true;
+        }
+        let path = self.directory.join(name);
+        let restored = Self::restore_trusted(&path, output);
+        if restored {
+            self.store_workspace(name, output);
+        }
+        restored
+    }
+
+    fn restore_trusted(path: &Path, output: &Path) -> bool {
         fs::symlink_metadata(path).is_ok_and(|metadata| {
             metadata.is_file()
                 && (1..=ENTRY_BYTES).contains(&metadata.len())
@@ -59,16 +103,31 @@ impl<'a> RenderCache<'a> {
         })
     }
 
-    fn store(&self, entry: &Path, output: &Path) -> io::Result<()> {
+    fn store_workspace(&self, name: &str, output: &Path) -> bool {
+        let Some(workspace) = &self.workspace else {
+            return false;
+        };
+        let receipts = self.directory.join(RECEIPTS);
+        let Some(stored) = workspace.store(name, &receipts, output) else {
+            return false;
+        };
+        self.workspace_inserted.set(true);
+        stored
+    }
+
+    fn store(&self, name: &str, output: &Path) -> io::Result<()> {
+        if self.store_workspace(name, output) {
+            return Ok(());
+        }
         let file = fs::File::open(output)?;
         if !(1..=ENTRY_BYTES).contains(&file.metadata()?.len()) {
             return Ok(());
         }
-        fs::create_dir_all(self.directory)?;
-        let mut temp = tempfile::NamedTempFile::new_in(self.directory)?;
+        fs::create_dir_all(&self.directory)?;
+        let mut temp = tempfile::NamedTempFile::new_in(&self.directory)?;
         let bytes = io::copy(&mut file.take(ENTRY_BYTES + 1), &mut temp)?;
         if (1..=ENTRY_BYTES).contains(&bytes) {
-            temp.persist(entry)?;
+            temp.persist(self.directory.join(name))?;
             self.inserted.set(true);
         }
         Ok(())
@@ -78,9 +137,41 @@ impl<'a> RenderCache<'a> {
 impl Drop for RenderCache<'_> {
     fn drop(&mut self) {
         if self.inserted.get() {
-            trim(self.directory, TOTAL_BYTES, TOTAL_ENTRIES);
+            trim(&self.directory, ".html", TOTAL_BYTES, TOTAL_ENTRIES);
+        }
+        if self.workspace_inserted.get() {
+            if let Some(directory) = self.workspace.as_ref().and_then(WorkspaceCache::directory) {
+                trim(directory, ".html", TOTAL_BYTES, TOTAL_ENTRIES);
+            }
+            // Receipts are small, and may be shared by several workspaces.
+            let receipts = self.directory.join(RECEIPTS);
+            if is_plain_directory(&receipts) {
+                trim(&receipts, ".sha256", 2 * 1024 * 1024, 65_536);
+            }
         }
     }
+}
+
+fn regular_file(path: &Path, min: u64, max: u64) -> Option<fs::File> {
+    let valid =
+        |metadata: fs::Metadata| metadata.is_file() && (min..=max).contains(&metadata.len());
+    if !valid(fs::symlink_metadata(path).ok()?) {
+        return None;
+    }
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()
+        .map(fs::File::from)?
+    };
+    #[cfg(not(unix))]
+    let file = fs::File::open(path).ok()?;
+    valid(file.metadata().ok()?).then_some(file)
 }
 
 /// Hashes shared layout input once instead of serializing it per document.
@@ -92,7 +183,7 @@ pub(super) fn fingerprint(input: &impl Serialize) -> Option<[u8; 32]> {
 
 pub(super) struct Entry<'a> {
     cache: &'a RenderCache<'a>,
-    path: PathBuf,
+    name: String,
 }
 
 pub(super) fn entry<'a>(
@@ -105,7 +196,7 @@ pub(super) fn entry<'a>(
     let identity = environment.html_cache_fingerprint(runtime)?;
     Some(Entry {
         cache,
-        path: cache.entry(identity, input)?,
+        name: cache.name(identity, input)?,
     })
 }
 
@@ -136,18 +227,18 @@ pub(super) fn render_entry(
     convert: impl FnOnce() -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
     if let Some(entry) = &entry
-        && RenderCache::restore(&entry.path, output)
+        && entry.cache.restore(&entry.name, output)
     {
         return Ok(());
     }
     convert()?;
     if let Some(entry) = entry {
-        let _ = entry.cache.store(&entry.path, output);
+        let _ = entry.cache.store(&entry.name, output);
     }
     Ok(())
 }
 
-fn trim(directory: &Path, max_bytes: u64, max_entries: usize) {
+fn trim(directory: &Path, suffix: &str, max_bytes: u64, max_entries: usize) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
@@ -155,7 +246,7 @@ fn trim(directory: &Path, max_bytes: u64, max_entries: usize) {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
-            let stem = name.to_str()?.strip_suffix(".html")?;
+            let stem = name.to_str()?.strip_suffix(suffix)?;
             if stem.len() != 64 || !stem.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return None;
             }
@@ -224,7 +315,7 @@ mod tests {
                 .expect("timestamp");
         }
 
-        trim(directory.path(), 4, 10);
+        trim(directory.path(), ".html", 4, 10);
         assert!(!old.exists());
         assert!(new.exists() && other.exists());
     }

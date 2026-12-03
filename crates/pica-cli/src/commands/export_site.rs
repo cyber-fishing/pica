@@ -1,7 +1,7 @@
 //! `pica export-site`: a workspace as a deployable static website.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use pica_export::{
@@ -51,20 +51,17 @@ pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob
 /// # Errors
 ///
 /// A runtime or export failure.
-pub(super) fn build(
-    job: &SiteJob,
-    cache: Option<&Path>,
-) -> Result<pica_export::SiteReport, CliError> {
+pub(super) fn build(job: &SiteJob) -> Result<pica_export::SiteReport, CliError> {
     let environment = BundledEnvironment::installed();
     let status = environment.status();
     let runtime = require_ready(&status)?;
-    let cancel = CancelToken::new();
-    let report = if let Some(cache) = cache {
-        job.run_cached(&environment, runtime, &cancel, cache, &mut |_| {})?
-    } else {
-        job.run(&environment, runtime, &cancel, &mut |_| {})?
-    };
-    Ok(report)
+    Ok(job.run_with_workspace_cache(
+        &environment,
+        runtime,
+        &CancelToken::new(),
+        &pica_settings::site_render_cache_dir(),
+        &mut |_| {},
+    )?)
 }
 
 /// Prints one line per problem the site build found.
@@ -152,7 +149,7 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
         }
         return Ok(Outcome::Success);
     }
-    let report = build(&job, None)?;
+    let report = build(&job)?;
     print_issues(out, &report.issues)?;
     print_unmatched(out, &report.unmatched)?;
     write_line(

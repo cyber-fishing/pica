@@ -236,7 +236,7 @@ pub fn user_data_dir() -> PathBuf {
     base.unwrap_or_default().join("pica")
 }
 
-/// The private application cache of generated site HTML.
+/// Trusted storage for workspace site cache digests and application-wide HTML.
 #[must_use]
 pub fn site_render_cache_dir() -> PathBuf {
     user_data_dir().join("site-html")
