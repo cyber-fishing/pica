@@ -39,9 +39,7 @@ impl Source {
         dir: Option<&WorkspacePath>,
         rules: &FolderViewRules,
     ) -> Result<Vec<TreeEntry>, WorkspaceError> {
-        let mut entries = self.files.folder(dir, self.ignored)?;
-        entries.retain(|entry| rules.admits(&entry.path, entry.kind == EntryKind::Directory));
-        Ok(entries)
+        self.files.folder_for_browser(dir, rules)
     }
 
     pub fn items(

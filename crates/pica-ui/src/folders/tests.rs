@@ -22,7 +22,7 @@ fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
         dialect: session.config().dialect,
         ignored: false,
     };
-    let rules = source.files.folder_view_rules();
+    let rules = source.files.folder_view_rules(source.ignored);
     let rows = source.items(None, &rules).unwrap();
     let folder = rows.iter().find(|r| r.entry.name == "notes").unwrap();
     let preview = source.preview(&folder.entry, &rules);
@@ -68,7 +68,7 @@ fn gallery_omits_rule_files_from_both_the_entries_and_folder_counts() {
             .iter()
             .any(|entry| entry.name == ".gitignore")
     );
-    let rules = source.files.folder_view_rules();
+    let rules = source.files.folder_view_rules(source.ignored);
     let root = source.items(None, &rules).unwrap();
     assert_eq!(root.len(), 1);
     let folder = &root[0].entry;
@@ -81,6 +81,7 @@ fn gallery_omits_rule_files_from_both_the_entries_and_folder_counts() {
     );
 
     source.ignored = true;
+    let rules = source.files.folder_view_rules(source.ignored);
     assert_eq!(source.preview(folder, &rules).count, Some(2));
     let names = source
         .items(Some(&folder.path), &rules)
@@ -89,6 +90,68 @@ fn gallery_omits_rule_files_from_both_the_entries_and_folder_counts() {
         .map(|item| item.entry.name)
         .collect::<Vec<_>>();
     assert_eq!(names, ["draft.md", "visible.md"]);
+}
+
+#[test]
+fn disabled_imports_reopen_directory_contents_in_the_browser_without_altering_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("资料")).unwrap();
+    for (path, text) in [
+        (".gitignore", "*.pdf\n/资料/\n*.tmp\n"),
+        (
+            ".picaignore",
+            "@include .gitignore\n@disable *.pdf\n@disable /资料/\n*.bak\n",
+        ),
+        ("资料/论文.pdf", ""),
+        ("资料/导出.tmp", ""),
+        ("资料/备份.bak", ""),
+        ("报告.pdf", ""),
+    ] {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    let config = pica_workspace::WorkspaceConfig {
+        show_hidden: true,
+        ..Default::default()
+    };
+    let session = WorkspaceSession::open(dir.path(), config).unwrap();
+    let mut source = Source {
+        root: session.root().into(),
+        files: session.file_lister(),
+        dialect: session.config().dialect,
+        ignored: false,
+    };
+
+    let rules = source.files.folder_view_rules(source.ignored);
+    let root = source.entries(None, &rules).unwrap();
+    assert_eq!(
+        root.iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["资料", "报告.pdf"]
+    );
+    let folder = &root[0];
+    assert_eq!(source.preview(folder, &rules).count, Some(1));
+    let children = source.entries(Some(&folder.path), &rules).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].name, "论文.pdf");
+
+    source.ignored = true;
+    let rules = source.files.folder_view_rules(source.ignored);
+    assert_eq!(source.preview(folder, &rules).count, Some(2));
+    let children = source.entries(Some(&folder.path), &rules).unwrap();
+    assert!(children.iter().any(|entry| entry.name == "导出.tmp"));
+    assert!(!children.iter().any(|entry| entry.name == "备份.bak"));
+
+    let tree = session.list_dir_for_tree(None, false).unwrap();
+    assert_eq!(tree.len(), 2);
+    assert!(tree.iter().any(|entry| entry.name == ".gitignore"));
+    assert!(tree.iter().any(|entry| entry.name == ".picaignore"));
+    assert!(
+        session
+            .list_dir_for_tree(Some(&folder.path), false)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[gpui::test]
