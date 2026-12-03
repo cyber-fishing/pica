@@ -304,6 +304,24 @@ impl McpServer {
                     {
                         self.prepare_live_rename(id, params)
                     }
+                    Some("proposal_accept")
+                        if self.initialized
+                            && self.live_agent.is_reviewer()
+                            && self.agent_review_enabled()
+                            && params
+                                .as_ref()
+                                .and_then(|params| params.pointer("/arguments/proposal_id"))
+                                .and_then(Value::as_u64)
+                                .and_then(|raw| self.proposals.get(ProposalId::new(raw)))
+                                .is_some_and(|proposal| {
+                                    matches!(proposal.action, ProposalAction::Export(_))
+                                }) =>
+                    {
+                        self.prepare_live_export_accept(id, params)
+                    }
+                    Some("doc_export") if self.initialized && !self.live_agent.is_reviewer() => {
+                        self.prepare_live_export(id, params)
+                    }
                     Some("doc_backlinks") if self.initialized => {
                         self.prepare_live_backlinks(id, params)
                     }

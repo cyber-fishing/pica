@@ -34,8 +34,9 @@ pub use error::{ErrorCode, McpError, ToolFailure};
 pub use history::{DecisionActor, ProposalState, ReviewDecision};
 pub use identity::LiveAgent;
 pub use live::{
-    LiveDiagnosticsReport, LiveFixBatch, LiveFixFile, LiveFixJob, LiveMessage, LivePreparedFix,
-    LiveReadResponse, LiveRename, LiveRenameResult, LiveSearch, RevealRequest,
+    ExportApprovalJob, ExportApprovalResult, LiveDiagnosticsReport, LiveExport, LiveExportResult,
+    LiveFixBatch, LiveFixFile, LiveFixJob, LiveMessage, LivePreparedFix, LiveReadResponse,
+    LiveRename, LiveRenameResult, LiveSearch, RevealRequest,
 };
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{

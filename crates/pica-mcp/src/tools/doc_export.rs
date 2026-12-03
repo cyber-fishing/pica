@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pica_export::{
-    ExportFormat, ExportRequest, ExportTheme, prepare_export, require_ready, stage_export,
+    CancelToken, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme, StagedExport,
+    prepare_export, require_ready, stage_export,
 };
 use pica_workspace::WorkspacePath;
 use serde::Deserialize;
@@ -92,18 +93,11 @@ impl Tool for DocExport {
     }
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
-        let args: Args = parse_args(args)?;
-        let action = validate_call(&mut ctx.gate, &args)?;
-        let Some(current_fingerprint) = action.expected_output_fingerprint.as_deref() else {
-            return apply_export(&mut ctx.gate, &action)
+        match export_intent(&mut ctx.gate, ctx.mode, args)? {
+            ExportIntent::Run(action) => apply_export(&mut ctx.gate, &action)
                 .map(|outcome| outcome.to_value())
-                .map_err(Into::into);
-        };
-
-        match ctx.mode {
-            WriteMode::ReadOnly => Err(policy::write_forbidden().into()),
-            WriteMode::ReviewRequired => {
-                check_supplied_fingerprint(&args, current_fingerprint)?;
+                .map_err(Into::into),
+            ExportIntent::Review(action) => {
                 let action = ProposalAction::Export(action);
                 let review = ProposalReview::capture(&mut ctx.gate, &action)?;
                 let id = ctx
@@ -111,19 +105,41 @@ impl Tool for DocExport {
                     .add(ctx.client, ctx.owner.clone(), action, review)?;
                 Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
             }
-            WriteMode::AutoApply => {
-                if args.expected_output_fingerprint.is_none() {
-                    return Err(ToolFailure::new(
-                        ErrorCode::InvalidArgument,
-                        "expected_output_fingerprint is required to overwrite in auto_apply mode",
-                    )
-                    .into());
-                }
-                check_supplied_fingerprint(&args, current_fingerprint)?;
-                apply_export(&mut ctx.gate, &action)
-                    .map(|outcome| outcome.to_value())
-                    .map_err(Into::into)
+        }
+    }
+}
+
+pub(crate) enum ExportIntent {
+    Run(ExportAction),
+    Review(ExportAction),
+}
+
+pub(crate) fn export_intent(
+    gate: &mut DocGate<'_>,
+    mode: WriteMode,
+    args: Value,
+) -> Result<ExportIntent, ToolError> {
+    let args: Args = parse_args(args)?;
+    let action = validate_call(gate, &args)?;
+    let Some(current_fingerprint) = action.expected_output_fingerprint.as_deref() else {
+        return Ok(ExportIntent::Run(action));
+    };
+    match mode {
+        WriteMode::ReadOnly => Err(policy::write_forbidden().into()),
+        WriteMode::ReviewRequired => {
+            check_supplied_fingerprint(&args, current_fingerprint)?;
+            Ok(ExportIntent::Review(action))
+        }
+        WriteMode::AutoApply => {
+            if args.expected_output_fingerprint.is_none() {
+                return Err(ToolFailure::new(
+                    ErrorCode::InvalidArgument,
+                    "expected_output_fingerprint is required to overwrite in auto_apply mode",
+                )
+                .into());
             }
+            check_supplied_fingerprint(&args, current_fingerprint)?;
+            Ok(ExportIntent::Run(action))
         }
     }
 }
@@ -209,88 +225,180 @@ pub(crate) fn apply_export(
     gate: &mut DocGate<'_>,
     action: &ExportAction,
 ) -> Result<ProposalOutcome, ToolFailure> {
-    let opened = gate.open_expecting(action.path.as_str(), action.base_revision)?;
-    let output_real = validate_output(gate, &opened, &action.output_path, action.format)?;
-    check_target_state(
-        &action.output_path,
-        &output_real,
-        action.expected_output_fingerprint.as_deref(),
-    )?;
+    ExportJob::capture(gate, action.clone())?
+        .run(gate.export, None)?
+        .publish(gate)
+}
 
-    let document = gate.session(opened.id)?;
-    let document_dir = opened
-        .path
-        .parent()
-        .map(|parent| gate.workspace.absolute(&parent))
-        .unwrap_or_else(|| gate.workspace.root().to_path_buf());
-    let prepared = prepare_export(
-        document.syntax(),
-        document.text(),
-        &document_dir,
-        action.format,
-        action.theme,
-    )?;
-    let status = gate.export.status();
-    let runtime = require_ready(&status)?;
-    if let Some(parent) = output_real.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            ToolFailure::new(
-                ErrorCode::IoError,
-                format!("cannot create the export output directory: {error}"),
-            )
-        })?;
-    }
-    let staged = stage_export(
-        runtime,
-        &ExportRequest {
-            document: prepared.document(),
-            format: action.format,
-            output: &output_real,
-            standalone: true,
-            resource_paths: prepared.resource_paths(),
-            stylesheets: prepared.stylesheets(),
-            embed_resources: action.format == ExportFormat::Html,
-            staging_root: (action.format == ExportFormat::Pdf).then(|| prepared.root()),
-            metadata: &[],
-            timeout: EXPORT_TIMEOUT,
-            cancel: None,
-        },
-    )?;
-    let bytes = staged.byte_len()?;
+pub(crate) struct ExportJob {
+    action: ExportAction,
+    document_dir: PathBuf,
+    output_real: PathBuf,
+    syntax: pica_markdown::SyntaxTree,
+    text: pica_buffer::Rope,
+}
 
-    // Pandoc has finished but nothing is visible yet. Re-resolve every path and
-    // compare the exact current target before consuming the staged output.
-    let publish_real = validate_output(gate, &opened, &action.output_path, action.format)?;
-    check_target_state(
-        &action.output_path,
-        &publish_real,
-        action.expected_output_fingerprint.as_deref(),
-    )?;
-    if publish_real != output_real {
-        return Err(output_changed(
-            "the output's real path changed during export; nothing was published",
-        ));
+impl ExportJob {
+    pub(crate) fn capture(
+        gate: &mut DocGate<'_>,
+        action: ExportAction,
+    ) -> Result<Self, ToolFailure> {
+        let opened = gate.open_expecting(action.path.as_str(), action.base_revision)?;
+        let output_real = validate_output(gate, &opened, &action.output_path, action.format)?;
+        check_target_state(
+            &action.output_path,
+            &output_real,
+            action.expected_output_fingerprint.as_deref(),
+        )?;
+        let document = gate.session(opened.id)?;
+        let document_dir = opened
+            .path
+            .parent()
+            .map(|parent| gate.workspace.absolute(&parent))
+            .unwrap_or_else(|| gate.workspace.root().to_path_buf());
+        Ok(Self {
+            action,
+            document_dir,
+            output_real,
+            syntax: document.syntax().clone(),
+            text: document.text().clone(),
+        })
     }
-    if action.expected_output_fingerprint.is_some() {
-        staged.publish()?;
-    } else if let Err(error) = staged.publish_new() {
-        if matches!(error, pica_export::ExportError::OutputExists { .. }) {
-            let current = inspect_target(&action.output_path, &publish_real)?
-                .ok_or_else(|| output_changed("the output target changed during publication"))?;
-            return Err(already_exists(&current));
+
+    pub(crate) fn run(
+        self,
+        environment: &dyn ExportEnvironment,
+        cancel: Option<&CancelToken>,
+    ) -> Result<PreparedArtifact, ToolFailure> {
+        check_cancelled(cancel)?;
+        let action = self.action;
+        let output_real = self.output_real;
+        let prepared = prepare_export(
+            &self.syntax,
+            &self.text,
+            &self.document_dir,
+            action.format,
+            action.theme,
+        )?;
+        check_cancelled(cancel)?;
+        let status = environment.status();
+        let runtime = require_ready(&status)?;
+        check_cancelled(cancel)?;
+        if let Some(parent) = output_real.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ToolFailure::new(
+                    ErrorCode::IoError,
+                    format!("cannot create the export output directory: {error}"),
+                )
+            })?;
         }
-        return Err(ToolFailure::from(error));
+        let staged = stage_export(
+            runtime,
+            &ExportRequest {
+                document: prepared.document(),
+                format: action.format,
+                output: &output_real,
+                standalone: true,
+                resource_paths: prepared.resource_paths(),
+                stylesheets: prepared.stylesheets(),
+                embed_resources: action.format == ExportFormat::Html,
+                staging_root: (action.format == ExportFormat::Pdf).then(|| prepared.root()),
+                metadata: &[],
+                timeout: EXPORT_TIMEOUT,
+                cancel,
+            },
+        )?;
+        let bytes = staged.byte_len()?;
+        check_cancelled(cancel)?;
+        Ok(PreparedArtifact {
+            action,
+            output_real,
+            staged,
+            bytes,
+            pandoc_version: runtime.pandoc().version.clone(),
+        })
+    }
+}
+
+fn check_cancelled(cancel: Option<&CancelToken>) -> Result<(), ToolFailure> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(ToolFailure::new(ErrorCode::Cancelled, "task cancelled"));
+    }
+    Ok(())
+}
+
+pub(crate) struct PreparedArtifact {
+    action: ExportAction,
+    output_real: PathBuf,
+    staged: StagedExport,
+    bytes: u64,
+    pandoc_version: String,
+}
+
+impl PreparedArtifact {
+    pub(crate) fn publish_reviewed(
+        self,
+        gate: &mut DocGate<'_>,
+        reviewed: &ProposalAction,
+    ) -> Result<ProposalOutcome, ToolFailure> {
+        if !matches!(reviewed, ProposalAction::Export(action) if *action == self.action) {
+            return Err(ToolFailure::new(
+                ErrorCode::PlanHashMismatch,
+                "the artifact no longer matches the export proposal",
+            ));
+        }
+        self.publish(gate)
     }
 
-    Ok(ProposalOutcome::Exported {
-        path: opened.path,
-        revision: opened.revision,
-        output_path: action.output_path.clone(),
-        format: action.format,
-        theme: action.theme,
-        pandoc_version: runtime.pandoc().version.clone(),
-        bytes,
-    })
+    pub(crate) fn overwrites(&self) -> bool {
+        self.action.expected_output_fingerprint.is_some()
+    }
+
+    pub(crate) fn publish(self, gate: &mut DocGate<'_>) -> Result<ProposalOutcome, ToolFailure> {
+        let Self {
+            action,
+            output_real,
+            staged,
+            bytes,
+            pandoc_version,
+        } = self;
+        let opened = gate.open_expecting(action.path.as_str(), action.base_revision)?;
+        // Pandoc has finished but nothing is visible yet. Re-resolve every path and
+        // compare the exact current target before consuming the staged output.
+        let publish_real = validate_output(gate, &opened, &action.output_path, action.format)?;
+        check_target_state(
+            &action.output_path,
+            &publish_real,
+            action.expected_output_fingerprint.as_deref(),
+        )?;
+        if publish_real != output_real {
+            return Err(output_changed(
+                "the output's real path changed during export; nothing was published",
+            ));
+        }
+        if action.expected_output_fingerprint.is_some() {
+            staged.publish()?;
+        } else if let Err(error) = staged.publish_new() {
+            if matches!(error, pica_export::ExportError::OutputExists { .. }) {
+                let current =
+                    inspect_target(&action.output_path, &publish_real)?.ok_or_else(|| {
+                        output_changed("the output target changed during publication")
+                    })?;
+                return Err(already_exists(&current));
+            }
+            return Err(ToolFailure::from(error));
+        }
+
+        Ok(ProposalOutcome::Exported {
+            path: opened.path,
+            revision: opened.revision,
+            output_path: action.output_path.clone(),
+            format: action.format,
+            theme: action.theme,
+            pandoc_version,
+            bytes,
+        })
+    }
 }
 
 fn validate_output(

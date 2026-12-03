@@ -221,6 +221,7 @@ impl From<pica_export::ExportError> for ToolFailure {
     fn from(error: pica_export::ExportError) -> Self {
         let code = match error {
             pica_export::ExportError::OutputExists { .. } => ErrorCode::AlreadyExists,
+            pica_export::ExportError::Cancelled => ErrorCode::Cancelled,
             _ => ErrorCode::ExportFailed,
         };
         Self::new(code, error.to_string())

@@ -1,6 +1,6 @@
 //! Local human review of Live-Attached Agent proposals.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Pixels,
@@ -45,6 +45,7 @@ pub struct ReviewPanel {
     manifests: Vec<ProposalManifest>,
     recent_decisions: Vec<ReviewDecision>,
     selected: Option<ProposalId>,
+    exporting: HashSet<ProposalId>,
     review: ReviewSession,
     proposal_focus: HashMap<ProposalId, FocusHandle>,
     page_focus: FocusHandle,
@@ -76,6 +77,7 @@ impl ReviewPanel {
             manifests: Vec::new(),
             recent_decisions: Vec::new(),
             selected: None,
+            exporting: HashSet::new(),
             review: ReviewSession::default(),
             proposal_focus: HashMap::new(),
             page_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -177,7 +179,9 @@ impl ReviewPanel {
     /// Whether Accept is disabled for the selected proposal.
     #[must_use]
     pub fn accept_disabled(&self) -> bool {
-        self.selected.is_none() || self.accept_block_reason().is_some()
+        self.selected.is_none()
+            || self.selected.is_some_and(|id| self.exporting.contains(&id))
+            || self.accept_block_reason().is_some()
     }
 
     /// The visible reason Accept is unavailable, if any.
@@ -357,6 +361,81 @@ impl ReviewPanel {
             self.error = rename_notice::partial_notice(outcome);
         }
         result
+    }
+
+    fn start_accept(&mut self, id: ProposalId, cx: &mut Context<Self>) {
+        if self.exporting.contains(&id) {
+            return;
+        }
+        let Some(manifest) = self.manifests.iter().find(|manifest| manifest.id == id) else {
+            return;
+        };
+        let hash = manifest.plan_hash.clone();
+        let review = self.review.clone();
+        let prepared = self.model.update(cx, |model, _| {
+            model.prepare_export_approval(id, &hash, &review)
+        });
+        let job = match prepared {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                let _ = self.accept(id, cx);
+                return;
+            }
+            Err(error) => {
+                self.error = Some(review_error_text(&error));
+                cx.notify();
+                return;
+            }
+        };
+        use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
+        let cancel = pica_export::CancelToken::new();
+        let stop = cancel.clone();
+        let task = TaskHandle::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Export,
+            Scope::Workspace,
+            job.title().to_owned(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        );
+        self.exporting.insert(id);
+        let model = self.model.downgrade();
+        let stop = cancel.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { job.run(&stop) })
+                .await;
+            let result = if cancel.is_cancelled() {
+                None
+            } else {
+                model
+                    .update(cx, |model, cx| model.complete_export_approval(prepared, cx))
+                    .ok()
+            };
+            if let Some(task) = task {
+                let (outcome, message) = match &result {
+                    Some(Ok(_)) => (Completion::Succeeded, String::new()),
+                    Some(Err(error)) => (Completion::Failed, review_error_text(error).to_string()),
+                    None => (Completion::Cancelled, String::new()),
+                };
+                cx.update(|cx| task.finish_simple(outcome, message, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.exporting.remove(&id);
+                if let Some(result) = result {
+                    this.error = result.as_ref().err().map(review_error_text);
+                    if result.is_ok() {
+                        cx.emit(ReviewEvent::Resolved);
+                    }
+                }
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Rejects a proposal without changing text or writing a file. Reject stays
@@ -990,8 +1069,9 @@ impl Render for ReviewPanel {
                                 .label(crate::i18n::tr("review.accept"))
                                 .primary()
                                 .disabled(accept_disabled)
+                                .loading(self.exporting.contains(&id))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.accept(id, cx);
+                                    this.start_accept(id, cx);
                                 })),
                         ),
                 )

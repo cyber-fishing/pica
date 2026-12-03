@@ -476,11 +476,27 @@ impl ProposalStore {
         actor: DecisionActor,
         changes: &mut Vec<crate::AgentChange>,
     ) -> Result<ProposalOutcome, McpError> {
+        self.accept_with(gate, id, expected_plan_hash, actor, |gate, proposal| {
+            crate::policy::apply(gate, &proposal.client, &proposal.action, changes)
+        })
+    }
+
+    pub(crate) fn accept_with(
+        &mut self,
+        gate: &mut DocGate<'_>,
+        id: ProposalId,
+        expected_plan_hash: &str,
+        actor: DecisionActor,
+        apply: impl FnOnce(
+            &mut DocGate<'_>,
+            &PendingAgentProposal,
+        ) -> Result<ProposalOutcome, ToolFailure>,
+    ) -> Result<ProposalOutcome, McpError> {
         let proposal = self.get(id).ok_or(McpError::ProposalNotFound(id))?;
         if proposal.plan_hash() != expected_plan_hash {
             return Err(McpError::PlanHashMismatch(id));
         }
-        let result = crate::policy::apply(gate, &proposal.client, &proposal.action, changes);
+        let result = apply(gate, proposal);
         let mut outcome = result.inspect_err(|error| self.record_error(id, error))?;
         let state = match &outcome {
             ProposalOutcome::Renamed {

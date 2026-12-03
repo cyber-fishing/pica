@@ -497,6 +497,51 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                             .await;
                         finish_read(task, result, cx)
                     }
+                    Ok((model, LiveMessage::Export(export))) => {
+                        let cancel = pica_export::CancelToken::new();
+                        let stop = cancel.clone();
+                        let title = export.title().to_owned();
+                        let task = cx.update(|cx| {
+                            TaskHandle::start(
+                                model.read(cx).task_center(),
+                                TaskKind::Export,
+                                Scope::Workspace,
+                                title,
+                                Progress::Indeterminate,
+                                move || stop.cancel(),
+                                cx,
+                            )
+                        });
+                        let stop = cancel.clone();
+                        let completed = cx
+                            .background_executor()
+                            .spawn(async move { export.run(&stop) })
+                            .await;
+                        let result = window.update(cx, |view, _, cx| {
+                            let Some(agent) = current_live_agent(view, &model, binding, cx)
+                                .filter(|_| !cancel.is_cancelled())
+                            else {
+                                return (completed.cancel(), Completion::Cancelled, String::new());
+                            };
+                            let (response, error) = model.update(cx, |model, cx| {
+                                model.complete_live_export(session, agent, completed, cx)
+                            });
+                            match error {
+                                Some(error) => (response, Completion::Failed, error),
+                                None => (response, Completion::Succeeded, String::new()),
+                            }
+                        });
+                        if let Some(task) = task {
+                            let (outcome, message) = result.as_ref().map_or(
+                                (Completion::Cancelled, String::new()),
+                                |(_, outcome, message)| (*outcome, message.clone()),
+                            );
+                            cx.update(|cx| task.finish_simple(outcome, message, cx));
+                        }
+                        Response::Mcp {
+                            message: Some(result.ok()?.0),
+                        }
+                    }
                     Ok((model, LiveMessage::Rename(rename))) => {
                         let task =
                             start_scan(&model, TaskKind::Check, "tasks.rename_references", cx);
@@ -571,7 +616,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         }
     }
 
-    fn current_live_writer(
+    fn current_live_agent(
         view: &WorkbenchView,
         model: &gpui::Entity<crate::model::WorkspaceModel>,
         binding: Option<&RegisteredAgent>,
@@ -582,7 +627,17 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             return None;
         }
         let agent = live_agent(binding, settings);
-        (!matches!(agent, LiveAgent::Revoked | LiveAgent::Reviewer(_))).then_some(agent)
+        (agent != LiveAgent::Revoked).then_some(agent)
+    }
+
+    fn current_live_writer(
+        view: &WorkbenchView,
+        model: &gpui::Entity<crate::model::WorkspaceModel>,
+        binding: Option<&RegisteredAgent>,
+        cx: &App,
+    ) -> Option<LiveAgent> {
+        current_live_agent(view, model, binding, cx)
+            .filter(|agent| !matches!(agent, LiveAgent::Reviewer(_)))
     }
 
     async fn run_live_fixes(
