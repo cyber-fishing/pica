@@ -80,12 +80,20 @@ fn read_patterns(root: &Path) -> Result<Option<String>, String> {
         Err(WorkspaceError::NotFound { .. }) => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    if !real.is_file() {
-        return Err(std::io::Error::from(ErrorKind::InvalidInput).to_string());
+    match std::fs::metadata(&real) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(std::io::Error::from(ErrorKind::InvalidInput).to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
     }
+    let file = match File::open(&real) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
     let mut text = String::new();
-    File::open(&real)
-        .and_then(|file| file.take(MAX_RULE_BYTES + 1).read_to_string(&mut text))
+    file.take(MAX_RULE_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|error| error.to_string())?;
     if text.len() as u64 > MAX_RULE_BYTES {
         return Err(std::io::Error::from(ErrorKind::FileTooLarge).to_string());
@@ -121,6 +129,15 @@ mod tests {
         assert!(rules.admits(&path("笔记/保留.tmp"), false));
         assert!(!rules.admits(&path("公开/草稿.pdf"), false));
         assert!(rules.admits(&path("公开/索引.pdf"), false));
+    }
+
+    #[test]
+    fn an_absent_rule_file_applies_the_defaults_without_a_warning() {
+        let temp = tempfile::tempdir().unwrap();
+        let rules = FolderViewRules::read(&temp.path().canonicalize().unwrap());
+        assert_eq!(rules.warning(), None);
+        assert!(!rules.admits(&path(".gitignore"), false));
+        assert!(rules.admits(&path("笔记.md"), false));
     }
 
     #[test]

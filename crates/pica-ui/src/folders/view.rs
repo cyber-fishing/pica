@@ -406,15 +406,13 @@ impl FolderBrowser {
                             .w_full()
                             .h(px(152.))
                             .pb_2()
-                            .flex()
+                            .grid()
+                            .grid_cols(u16::try_from(across).unwrap_or(1))
                             .gap_2()
-                            .children((row * across..(row + 1) * across).map(|index| {
-                                if index < this.rows.len() {
-                                    this.row(index, mode, &theme, cx)
-                                } else {
-                                    div().flex_1().min_w_0().into_any_element()
-                                }
-                            }))
+                            .children(
+                                (row * across..((row + 1) * across).min(this.rows.len()))
+                                    .map(|index| this.row(index, mode, &theme, cx)),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>()
