@@ -136,7 +136,17 @@ impl WorkbenchView {
         let outcome = if path.is_pdf() {
             self.open_pdf(path, window, cx)
         } else {
-            match self.open_staged(path, selection.clone(), window, cx) {
+            let Some(pane) = self.active_pane_index() else {
+                self.report(ShellError::NoWorkspace.to_string(), cx);
+                return;
+            };
+            match self.open_staged(
+                pane,
+                path,
+                super::staged_open::StagedIntent::Open(selection.clone()),
+                window,
+                cx,
+            ) {
                 // Opening in the background; it is noted when it finishes.
                 Ok(true) => return,
                 Ok(false) => self.open_file(path, selection, window, cx).map(|_| ()),
@@ -182,6 +192,7 @@ impl WorkbenchView {
         if !open.panes[pane].editors.contains_key(&doc) {
             self.attach_editor(doc, window, cx)?;
         }
+        self.keep_preview(pane, super::PaneTab::Document(doc), cx);
         self.activate_in_pane(pane, doc, window, cx);
         if let Some(range) = selection {
             self.select_opened(range, arrived, window, cx);
@@ -212,6 +223,14 @@ impl WorkbenchView {
             .as_ref()
             .ok_or(ShellError::NoWorkspace)?
             .active_pane;
+        if let Some(id) = self
+            .open
+            .as_ref()
+            .and_then(|open| open.pdf_paths.get(path))
+            .copied()
+        {
+            self.keep_preview(pane, super::PaneTab::Pdf(id), cx);
+        }
         self.open_pdf_in_pane(pane, path, None, window, cx)
     }
 
@@ -912,7 +931,8 @@ impl WorkbenchView {
         if !target.pdfs.contains_key(&id) {
             return;
         }
-        open.active_pane = pane;
+        let focused =
+            open.active_pane == pane && target.all_tabs.active() == Some(super::PaneTab::Pdf(id));
         self.remember_closed(pane, super::PaneTab::Pdf(id), cx);
         let Some(open) = self.open.as_mut() else {
             return;
@@ -921,7 +941,11 @@ impl WorkbenchView {
         target.close_pdf(id);
         target.pdfs.remove(&id);
         target.pdf_events.remove(&id);
-        self.retarget(window, cx);
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
         self.close_pane_if_empty(pane, window, cx);
     }
 
@@ -931,7 +955,9 @@ impl WorkbenchView {
             return;
         };
         let pane = open.active_pane;
-        match open.active().all_tabs.active() {
+        let active = open.active().all_tabs.active();
+        self.cancel_tree_previews(pane, None, cx);
+        match active {
             Some(super::PaneTab::Document(doc)) => self.close_tab(doc, window, cx),
             Some(super::PaneTab::Pdf(id)) => self.close_pdf_in_pane(pane, id, window, cx),
             Some(super::PaneTab::Resource(id)) => self.close_resource_in_pane(pane, id, window, cx),
@@ -1161,6 +1187,8 @@ impl WorkbenchView {
         if !target.tabs.contains(doc) {
             return;
         }
+        let focused = open.active_pane == pane
+            && target.all_tabs.active() == Some(super::PaneTab::Document(doc));
         target.close_document(doc);
         target.editors.remove(&doc);
         target.editor_events.remove(&doc);
@@ -1185,8 +1213,11 @@ impl WorkbenchView {
                 self.clear_recovery_path(doc, root, path, cx);
             }
         }
-        self.retarget(window, cx);
-        cx.notify();
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
     }
 
     fn tab_pane(&self, doc: DocumentId) -> Option<usize> {

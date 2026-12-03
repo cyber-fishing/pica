@@ -300,6 +300,63 @@ fn image_arrows_and_buttons_reuse_one_preview_in_a_narrow_window(cx: &mut TestAp
     assert_image_path(&view, cx, "subdir/only.png");
 }
 
+#[gpui::test]
+fn image_pinch_and_trackpad_swipe_use_the_same_preview_tab(cx: &mut TestAppContext) {
+    use gpui::{PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, point};
+
+    let dir = tempfile::tempdir().expect("dir");
+    for file in ["a.png", "b.png", "c.png"] {
+        image::RgbaImage::new(32, 32)
+            .save(dir.path().join(file))
+            .expect("image");
+    }
+    let (view, cx) = workbench(cx, dir.path(), None);
+    open(&view, cx, "a.png");
+    cx.update(|window, cx| window.render_frame(cx));
+    let position = cx.update(|window, _| window.find("resource-image-view").bounds().center());
+    let scroll = |cx: &mut VisualTestContext, phase, x, y| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            touch_phase: phase,
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            ..ScrollEvent::default()
+        });
+    };
+    scroll(cx, TouchPhase::Started, 0.0, 0.0);
+    scroll(cx, TouchPhase::Moved, -80.0, 80.0);
+    scroll(cx, TouchPhase::Ended, 0.0, 0.0);
+    assert_image_path(&view, cx, "a.png");
+
+    let pinch = |cx: &mut VisualTestContext, delta| {
+        cx.simulate_event(PinchEvent {
+            position,
+            delta,
+            phase: TouchPhase::Moved,
+            ..PinchEvent::default()
+        });
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    pinch(cx, 1.0);
+    scroll(cx, TouchPhase::Started, 0.0, 0.0);
+    scroll(cx, TouchPhase::Moved, -120.0, 0.0);
+    scroll(cx, TouchPhase::Ended, 0.0, 0.0);
+    assert_image_path(&view, cx, "a.png");
+
+    pinch(cx, -0.5);
+    scroll(cx, TouchPhase::Started, 0.0, 0.0);
+    scroll(cx, TouchPhase::Moved, -80.0, 2.0);
+    cx.run_until_parked();
+    assert_image_path(&view, cx, "b.png");
+    scroll(cx, TouchPhase::Ended, 0.0, 0.0);
+    scroll(cx, TouchPhase::Moved, -120.0, 0.0);
+    cx.run_until_parked();
+    assert_image_path(&view, cx, "b.png");
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["b.png"],
+    );
+}
+
 fn assert_image_path(view: &Entity<WorkbenchView>, cx: &mut VisualTestContext, expected: &str) {
     assert_eq!(
         active_resource(view, cx).read_with(cx, |resource, _| resource.path().to_string()),

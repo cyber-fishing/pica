@@ -465,6 +465,15 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                         cx.emit(FilesEvent::OpenFile(open_entry.clone()))
                     });
                 })
+                .item(i18n::tr("files.open_split"), {
+                    let files = files.clone();
+                    let entry = entry.clone();
+                    move |_, cx| {
+                        files.update(cx, |_, cx| {
+                            cx.emit(FilesEvent::OpenFileInSplit(entry.clone()))
+                        })
+                    }
+                })
                 .item(i18n::tr("files.open_new_window"), {
                     let files = files.clone();
                     let entry = entry.clone();

@@ -40,10 +40,10 @@
 
 | 入口 | 行为 | 与目标的差异 |
 | --- | --- | --- |
-| 文件树单击/双击（遵循 #244 偏好） | `OpenSource::FileTree` 进路由；右键「打开并播放」为 `PlayMedia` | 一致 |
+| 文件树单击/双击（遵循打开偏好） | 临时预览使用 `OpenSource::TreePreview`，保留打开使用 `FileTree`，「打开并播放」使用 `PlayMedia` | 一致 |
 | Quick Open | 列出全部 listed 文件，`QuickOpen` 进路由 | 一致 |
 | 文件树拖到 pane 正文/标签栏 | `DragDrop` 进路由，可选分屏 | 一致 |
-| 笔记内链接 `[x](clip.wav)` | 先拒绝缺失或 hidden 目标并给出带目的地的提示，其余 `MarkdownLink` 进路由 | 缺失文件的提示文字与其他入口不同，但都是 notice，不回退源码 |
+| 笔记内链接 `[x](clip.wav)` | 先校验路径并提示缺失或受保护的目标，其余 `MarkdownLink` 进路由 | 缺失文件的提示文字与其他入口不同，但都是 notice，不回退源码 |
 | 系统 Finder 拖入 Markdown 编辑器 | 媒体按资产导入并插入 `![]()`，其他文件插入链接 | 这是插入语义，不是打开，保持不变 |
 | 系统 Finder 拖入资源/PDF/RawSource/空 pane | 此前被静默忽略；现在工作区内通过 explicit-open 检查的文件按拖入顺序逐个打开（前一个资源分类完成后才打开下一个）；hidden/`.git`/`.pica-*` 报 `documents.cannot_open`，文件夹报 `editor_drop.folder`，工作区外的文件报 `editor_drop.skipped` | 本轮修复 |
 | macOS Finder「打开方式」、Dock、`open -a` | `open_file_urls` → `open_place` → `open_named`；Markdown/PDF 先过 `require_explicit_open`，其余进路由 | 一致 |

@@ -26,6 +26,12 @@ pub(crate) use keys::bindings_for;
 use names::markdown_extension_warning;
 pub use tree::{FileTree, TreeRow};
 
+fn file_open_gesture(cx: &gpui::App) -> FileOpenGesture {
+    SettingsManager::global(cx).map_or(FileOpenGesture::default(), |manager| {
+        manager.read(cx).settings().files.open_gesture
+    })
+}
+
 /// What the Files panel announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesEvent {
@@ -33,6 +39,10 @@ pub enum FilesEvent {
     BrowseFolder(Option<WorkspacePath>),
     /// The user requested a file open using the saved location preference.
     OpenFile(WorkspacePath),
+    /// Preview a file in the active pane without leaving the tree.
+    PreviewFile(WorkspacePath),
+    /// Open the file in a new pane.
+    OpenFileInSplit(WorkspacePath),
     /// The user explicitly requested a new window for this file.
     OpenFileInNewWindow(WorkspacePath),
     /// Focus a newly created note in the workbench that created it.
@@ -279,12 +289,12 @@ impl FilesPanel {
     }
 
     fn pointer_click(&mut self, index: usize, count: usize, cx: &mut Context<Self>) {
-        let gesture = SettingsManager::global(cx).map_or(FileOpenGesture::default(), |manager| {
-            manager.read(cx).settings().files.open_gesture
-        });
-        let open = match gesture {
-            FileOpenGesture::SingleClick => count == 1,
-            FileOpenGesture::DoubleClick => count == 2,
+        let gesture = file_open_gesture(cx);
+        let open: Option<fn(WorkspacePath) -> FilesEvent> = match (gesture, count) {
+            (FileOpenGesture::Preview, 1) => Some(FilesEvent::PreviewFile),
+            (FileOpenGesture::Preview | FileOpenGesture::DoubleClick, 2)
+            | (FileOpenGesture::SingleClick, 1) => Some(FilesEvent::OpenFile),
+            _ => None,
         };
         self.select_or_open(index, open, count == 1, cx);
     }
@@ -300,14 +310,14 @@ impl FilesPanel {
             self.tree.toggle(&path, self.model.read(cx).session());
             cx.notify();
         } else {
-            self.select_or_open(index, true, false, cx);
+            self.select_or_open(index, Some(FilesEvent::OpenFile), false, cx);
         }
     }
 
     fn select_or_open(
         &mut self,
         index: usize,
-        open_file: bool,
+        open_file: Option<fn(WorkspacePath) -> FilesEvent>,
         browse_folder: bool,
         cx: &mut Context<Self>,
     ) {
@@ -325,8 +335,10 @@ impl FilesPanel {
                 }
                 cx.emit(FilesEvent::BrowseFolder(Some(path)));
             }
-            EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other if open_file => {
-                cx.emit(FilesEvent::OpenFile(path));
+            EntryKind::Markdown | EntryKind::Pdf | EntryKind::Other => {
+                if let Some(open_file) = open_file {
+                    cx.emit(open_file(path));
+                }
             }
             _ => {}
         }

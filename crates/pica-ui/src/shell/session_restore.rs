@@ -158,6 +158,9 @@ impl WorkbenchView {
             let mut tabs = Vec::new();
             let mut active = None;
             for &tab in pane.all_tabs.tabs() {
+                if pane.preview_tab == Some(tab) {
+                    continue;
+                }
                 let saved = match tab {
                     PaneTab::Document(doc) => {
                         let path = model.session().document_path(doc);

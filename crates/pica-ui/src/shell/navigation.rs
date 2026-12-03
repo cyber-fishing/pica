@@ -583,6 +583,7 @@ mod tests {
         let mut nav = Navigation::new();
         nav.history.visit(place(&old));
         nav.closed.push(ClosedTab {
+            view: None,
             pane_id: 0,
             place: place(&old),
         });

@@ -1424,14 +1424,21 @@ impl SettingsPanel {
             i18n::tr("settings.file_open_gesture"),
             i18n::tr("settings.file_open_gesture_description"),
             SegmentedControl::new("settings-file-open-gesture")
-                .option(i18n::tr("settings.file_single_click"))
+                .option(i18n::tr("settings.file_click_preview"))
                 .option(i18n::tr("settings.file_double_click"))
-                .selected(usize::from(
-                    self.draft.files.open_gesture == FileOpenGesture::DoubleClick,
-                ))
+                .option(i18n::tr("settings.file_single_click"))
+                .selected(match self.draft.files.open_gesture {
+                    FileOpenGesture::Preview => 0,
+                    FileOpenGesture::DoubleClick => 1,
+                    FileOpenGesture::SingleClick => 2,
+                })
                 .on_change(move |index, _, cx| {
-                    if let Some(&gesture) =
-                        [FileOpenGesture::SingleClick, FileOpenGesture::DoubleClick].get(index)
+                    if let Some(&gesture) = [
+                        FileOpenGesture::Preview,
+                        FileOpenGesture::DoubleClick,
+                        FileOpenGesture::SingleClick,
+                    ]
+                    .get(index)
                     {
                         let _ =
                             changed.update(cx, |this, cx| this.set_file_open_gesture(gesture, cx));

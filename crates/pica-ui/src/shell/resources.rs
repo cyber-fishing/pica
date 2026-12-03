@@ -24,6 +24,7 @@ const RESOURCE_OPEN_DEADLINE: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenSource {
     FileTree,
+    TreePreview,
     QuickOpen,
     MarkdownLink,
     Ipc,
@@ -81,6 +82,15 @@ pub(crate) struct ResourceOpens {
 }
 
 impl ResourceOpens {
+    pub(super) fn cancel_previews(&mut self, pane_id: u64, except: Option<&WorkspacePath>) {
+        self.pending.retain(|_, pending| {
+            let request = &pending.request;
+            request.pane_id != pane_id
+                || request.source != OpenSource::TreePreview
+                || Some(&request.path) == except
+        });
+    }
+
     fn has_pending_for_pane(&self, pane_id: u64) -> bool {
         self.pending
             .values()
@@ -308,10 +318,21 @@ impl WorkbenchView {
             if activate_pane {
                 open.active_pane = pane;
             }
-            Self::apply_slot(&mut open.panes[pane], PaneTab::Resource(id), slot);
-            Self::finish_image_browse(&mut open.panes[pane], source);
-            let source_view = open.panes[pane].resources.get(&id).cloned();
-            self.retarget(window, cx);
+            let target = &mut open.panes[pane];
+            let tab = PaneTab::Resource(id);
+            if !matches!(source, OpenSource::ImageBrowse(_)) {
+                Self::apply_slot(target, tab, slot);
+            }
+            Self::finish_image_browse(target, source, tab, false);
+            let source_view = target.resources.get(&id).cloned();
+            if source == OpenSource::TreePreview {
+                self.retarget_panels(cx);
+            } else {
+                if !matches!(source, OpenSource::ImageBrowse(_) | OpenSource::Reload) {
+                    self.keep_preview(pane, tab, cx);
+                }
+                self.retarget(window, cx);
+            }
             if let Some(view) = source_view {
                 match source {
                     OpenSource::Navigation => {
@@ -330,6 +351,9 @@ impl WorkbenchView {
             .values_mut()
             .find(|pending| pending.request.pane_id == pane_id && pending.request.path == *path)
         {
+            if source == OpenSource::TreePreview && existing.request.source != source {
+                return Ok(());
+            }
             existing.request.slot = slot;
             existing.request.activate = activate;
             existing.request.activate_pane = activate_pane;
@@ -343,6 +367,7 @@ impl WorkbenchView {
         if open.resource_opens.pending.len() >= MAX_PENDING_RESOURCES {
             if source == OpenSource::ReopenClosed {
                 self.nav.closed.push(ClosedTab {
+                    view: None,
                     pane_id,
                     place: Location {
                         path: path.clone(),
@@ -412,6 +437,7 @@ impl WorkbenchView {
             return;
         }
         self.nav.closed.push(ClosedTab {
+            view: None,
             pane_id: request.pane_id,
             place: Location {
                 path: request.path.clone(),
@@ -428,6 +454,7 @@ impl WorkbenchView {
             return;
         };
         self.restore_closed_request(&pending.request);
+        self.discard_failed_resource_split(&pending.request, cx);
         let message = crate::i18n::text(
             "resource.open_timeout",
             &[("path".to_owned(), pending.request.path.to_string())],
@@ -436,6 +463,17 @@ impl WorkbenchView {
         .to_string();
         self.report(message, cx);
         self.finish_restore_tracking(cx);
+    }
+
+    fn discard_failed_resource_split(&mut self, request: &OpenRequest, cx: &mut Context<Self>) {
+        if request.source == OpenSource::Split
+            && let Some(open) = &self.open
+            && let Some(pane) = open.pane_index(request.pane_id)
+            && open.panes[pane].all_tabs.is_empty()
+            && !open.resource_opens.has_pending_for_pane(request.pane_id)
+        {
+            self.discard_pane(pane, cx);
+        }
     }
 
     fn finish_restore_tracking(&mut self, cx: &mut Context<Self>) {
@@ -482,6 +520,7 @@ impl WorkbenchView {
         request = pending.request.clone();
         if Instant::now() > pending.deadline {
             self.restore_closed_request(&request);
+            self.discard_failed_resource_split(&request, cx);
             let message = crate::i18n::text(
                 "resource.open_timeout",
                 &[("path".to_owned(), request.path.to_string())],
@@ -495,6 +534,9 @@ impl WorkbenchView {
             self.restore_closed_request(&request);
             return;
         };
+        if request.source == OpenSource::TreePreview && open.active_pane != pane {
+            return;
+        }
         if let OpenSource::ImageBrowse(id) = request.source
             && (open.active_pane != pane
                 || open.panes[pane].all_tabs.active() != Some(PaneTab::Resource(id)))
@@ -525,6 +567,7 @@ impl WorkbenchView {
             }
             Ok(_) => {
                 self.restore_closed_request(&request);
+                self.discard_failed_resource_split(&request, cx);
                 let message = crate::i18n::text(
                     "resource.changed_while_opening",
                     &[("path".to_owned(), request.path.to_string())],
@@ -536,6 +579,7 @@ impl WorkbenchView {
             }
             Err(error) => {
                 self.restore_closed_request(&request);
+                self.discard_failed_resource_split(&request, cx);
                 let message = crate::i18n::text(
                     "resource.open_failed",
                     &[
@@ -633,8 +677,9 @@ impl WorkbenchView {
             }
         }
         if let Err(error) = result {
+            self.discard_failed_resource_split(&request, cx);
             self.report_cannot_open(&path, &error, cx);
-        } else {
+        } else if request.source != OpenSource::TreePreview {
             self.note_opened(&path);
         }
     }
@@ -662,6 +707,11 @@ impl WorkbenchView {
             });
         }
         let tab = PaneTab::Document(doc);
+        if request.source == OpenSource::TreePreview {
+            self.finish_tree_preview(pane, tab, window, cx);
+            return Ok(());
+        }
+        self.keep_preview(pane, tab, cx);
         let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
         if request.activate_pane {
             open.active_pane = pane;
@@ -859,6 +909,11 @@ impl WorkbenchView {
         let pane_state = &mut open.panes[pane];
         pane_state.resources.insert(id, view);
         pane_state.resource_events.insert(id, subscription);
+        let tab = PaneTab::Resource(id);
+        if request.source == OpenSource::TreePreview {
+            self.finish_tree_preview(pane, tab, window, cx);
+            return Ok(());
+        }
         let previous = pane_state.all_tabs.active();
         pane_state.open_resource(id);
         if !request.activate {
@@ -868,8 +923,8 @@ impl WorkbenchView {
         } else if request.activate_pane {
             open.active_pane = pane;
         }
-        Self::apply_slot(pane_state, PaneTab::Resource(id), request.slot);
-        Self::finish_image_browse(pane_state, request.source);
+        Self::apply_slot(pane_state, tab, request.slot);
+        Self::finish_image_browse(pane_state, request.source, tab, true);
         self.retarget(window, cx);
         Ok(())
     }
@@ -928,8 +983,16 @@ impl WorkbenchView {
         }
     }
 
-    fn finish_image_browse(pane: &mut super::EditorPane, source: OpenSource) {
+    fn finish_image_browse(
+        pane: &mut super::EditorPane,
+        source: OpenSource,
+        tab: PaneTab,
+        new: bool,
+    ) {
         if let OpenSource::ImageBrowse(id) = source {
+            if new && pane.preview_tab == Some(PaneTab::Resource(id)) {
+                pane.preview_tab = Some(tab);
+            }
             pane.resources.remove(&id);
             pane.resource_events.remove(&id);
             pane.close_resource(id);
@@ -975,7 +1038,8 @@ impl WorkbenchView {
         if pane >= open.panes.len() || !open.panes[pane].resources.contains_key(&id) {
             return;
         }
-        open.active_pane = pane;
+        let focused = open.active_pane == pane
+            && open.panes[pane].all_tabs.active() == Some(PaneTab::Resource(id));
         self.remember_closed(pane, PaneTab::Resource(id), cx);
         let Some(open) = self.open.as_mut() else {
             return;
@@ -983,7 +1047,11 @@ impl WorkbenchView {
         open.panes[pane].resources.remove(&id);
         open.panes[pane].resource_events.remove(&id);
         open.panes[pane].close_resource(id);
-        self.retarget(window, cx);
+        if focused {
+            self.retarget(window, cx);
+        } else {
+            self.retarget_panels(cx);
+        }
         self.close_pane_if_empty(pane, window, cx);
     }
 

@@ -18,6 +18,7 @@ use gpui::{
 use pica_buffer::BufferOffset;
 use pica_workspace::{LoadedDocument, OpenStart, WorkspaceError, WorkspacePath};
 
+use super::closed_tabs::ClosedTab;
 use super::{Open, ShellError, WorkbenchView};
 use crate::components::{Icon, icon_button};
 use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
@@ -34,12 +35,19 @@ pub(crate) struct StagedOpens {
     pending: Vec<PendingOpen>,
 }
 
+pub(super) enum StagedIntent {
+    Open(Option<Range<BufferOffset>>),
+    Preview,
+    Split,
+    Reopen(ClosedTab),
+}
+
 struct PendingOpen {
     id: u64,
     path: WorkspacePath,
     /// The pane the document opens in (a stable id: indices shift).
     pane: u64,
-    selection: Option<Range<BufferOffset>>,
+    intent: StagedIntent,
     cancelled: Arc<AtomicBool>,
     task: Option<TaskHandle>,
 }
@@ -47,10 +55,6 @@ struct PendingOpen {
 impl StagedOpens {
     fn position(&self, id: u64) -> Option<usize> {
         self.pending.iter().position(|entry| entry.id == id)
-    }
-
-    fn contains(&self, path: &WorkspacePath) -> bool {
-        self.pending.iter().any(|entry| entry.path == *path)
     }
 }
 
@@ -66,13 +70,23 @@ impl WorkbenchView {
     /// it directly: it is small or already open.
     pub(super) fn open_staged(
         &mut self,
+        pane: usize,
         path: &WorkspacePath,
-        selection: Option<Range<BufferOffset>>,
+        intent: StagedIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, ShellError> {
-        let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
-        if open.staged.contains(path) {
+        let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
+        let pane = open.panes[pane].id;
+        if let Some(entry) = open
+            .staged
+            .pending
+            .iter_mut()
+            .find(|entry| entry.pane == pane && entry.path == *path)
+        {
+            if !matches!(intent, StagedIntent::Preview) {
+                entry.intent = intent;
+            }
             return Ok(true);
         }
         let start = open.model.read(cx).session().begin_open(path)?;
@@ -119,17 +133,38 @@ impl WorkbenchView {
             }
         })
         .detach();
-        let pane = open.panes[open.active_pane].id;
         open.staged.pending.push(PendingOpen {
             id,
             path: path.clone(),
             pane,
-            selection,
+            intent,
             cancelled,
             task,
         });
         cx.notify();
         Ok(true)
+    }
+
+    pub(super) fn cancel_staged_previews(
+        &mut self,
+        pane_id: u64,
+        except: Option<&WorkspacePath>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<_> = self
+            .open
+            .iter()
+            .flat_map(|open| &open.staged.pending)
+            .filter(|entry| {
+                matches!(entry.intent, StagedIntent::Preview)
+                    && entry.pane == pane_id
+                    && Some(&entry.path) != except
+            })
+            .map(|entry| entry.id)
+            .collect();
+        for id in ids {
+            self.cancel_staged_open(id, cx);
+        }
     }
 
     /// Abandons the background open `id`: no document is created.
@@ -142,7 +177,7 @@ impl WorkbenchView {
             if let Some(task) = &pending.task {
                 task.cancel(cx);
             }
-            drop(pending);
+            self.abandon_staged_intent(&pending, cx);
             cx.notify();
         }
     }
@@ -167,24 +202,51 @@ impl WorkbenchView {
         };
         let entry = open.staged.pending.remove(index);
         cx.notify();
-        if cancelled.load(Ordering::Relaxed) {
+        let pane_lost = open.pane_index(entry.pane).is_none();
+        if cancelled.load(Ordering::Relaxed)
+            || (matches!(entry.intent, StagedIntent::Preview)
+                && open.panes[open.active_pane].id != entry.pane)
+            || (matches!(entry.intent, StagedIntent::Split) && pane_lost)
+        {
+            self.abandon_staged_intent(&entry, cx);
             return (Completion::Cancelled, String::new());
         }
         let path = entry.path.clone();
         let outcome = match loaded {
             Ok(Some(loaded)) => self.publish_staged(&entry, loaded, window, cx),
-            Ok(None) => return (Completion::Cancelled, String::new()),
+            Ok(None) => {
+                self.abandon_staged_intent(&entry, cx);
+                return (Completion::Cancelled, String::new());
+            }
             Err(error) => Err(error.into()),
         };
         match outcome {
             Ok(()) => {
-                self.note_opened(&path);
+                if !matches!(entry.intent, StagedIntent::Preview) {
+                    self.note_opened(&path);
+                }
                 (Completion::Succeeded, String::new())
             }
             Err(error) => {
+                self.abandon_staged_intent(&entry, cx);
                 self.report_cannot_open(&path, &error, cx);
                 (Completion::Failed, error.to_string())
             }
+        }
+    }
+
+    fn abandon_staged_intent(&mut self, entry: &PendingOpen, cx: &mut Context<Self>) {
+        match &entry.intent {
+            StagedIntent::Split => {
+                if let Some(open) = &self.open
+                    && let Some(pane) = open.pane_index(entry.pane)
+                    && open.panes[pane].all_tabs.is_empty()
+                {
+                    self.discard_pane(pane, cx);
+                }
+            }
+            StagedIntent::Reopen(closed) => self.remember_failed_reopen(closed.clone()),
+            StagedIntent::Open(_) | StagedIntent::Preview => {}
         }
     }
 
@@ -199,16 +261,25 @@ impl WorkbenchView {
             .current_location(cx)
             .is_none_or(|here| here.path != entry.path);
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
+        let pane = open.pane_index(entry.pane).unwrap_or(open.active_pane);
         let doc = open
             .model
             .update(cx, |model, _| model.session_mut().finish_open(loaded))?;
-        let pane = open.pane_index(entry.pane).unwrap_or(open.active_pane);
         if !open.panes[pane].editors.contains_key(&doc) {
             self.attach_editor_in(pane, doc, window, cx)?;
         }
+        if matches!(entry.intent, StagedIntent::Preview) {
+            self.finish_tree_preview(pane, super::PaneTab::Document(doc), window, cx);
+            return Ok(());
+        }
+        self.keep_preview(pane, super::PaneTab::Document(doc), cx);
         self.activate_in_pane(pane, doc, window, cx);
-        if let Some(range) = entry.selection.clone() {
-            self.select_opened(range, arrived, window, cx);
+        match &entry.intent {
+            StagedIntent::Open(Some(range)) => {
+                self.select_opened(range.clone(), arrived, window, cx)
+            }
+            StagedIntent::Reopen(closed) => self.restore_closed_markdown(closed, window, cx),
+            _ => {}
         }
         Ok(())
     }
