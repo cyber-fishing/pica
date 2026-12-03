@@ -25,6 +25,7 @@ use crate::components::{
 };
 use crate::i18n::{self, Locale};
 use crate::model::WorkspaceModel;
+use crate::task_center::{Completion, Scope, TaskKind, scan::ScanTask};
 use crate::theme::Theme;
 
 pub use preview::HitPreview;
@@ -111,6 +112,7 @@ enum Summary {
     Idle,
     /// A search is running.
     Searching,
+    Cancelled,
     /// The search failed.
     Error(String),
     /// The counts of the last search.
@@ -162,6 +164,7 @@ impl Summary {
     fn message(&self) -> String {
         match self {
             Self::Idle => String::new(),
+            Self::Cancelled => i18n::tr("tasks.cancelled").to_string(),
             Self::Searching => i18n::tr("search.searching").to_string(),
             Self::Error(error) => error.clone(),
             Self::Results {
@@ -203,6 +206,12 @@ pub struct SearchPanel {
 }
 
 impl EventEmitter<SearchEvent> for SearchPanel {}
+
+impl Drop for SearchPanel {
+    fn drop(&mut self) {
+        self.cancel_scan();
+    }
+}
 
 impl SearchPanel {
     /// Creates the panel with an empty query.
@@ -339,21 +348,38 @@ impl SearchPanel {
             limit: HIT_LIMIT,
         };
         let snapshot = self.model.read(cx).session().snapshot();
-        let cancel = SearchCancel::new();
-        self.cancel = Some(cancel.clone());
+        let task = ScanTask::start(
+            self.model.read(cx).task_center(),
+            TaskKind::Search,
+            Scope::Workspace,
+            "tasks.workspace_search",
+            cx,
+        );
+        self.cancel = Some(task.cancel.clone());
         self.rows.clear();
         self.summary = Summary::Searching;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { snapshot.search_cancellable(&query, &cancel) })
+            let result = task
+                .run(cx, move |cancel, progress| {
+                    snapshot.search_with_progress(&query, cancel, |update| progress.report(update))
+                })
                 .await;
+            let (outcome, message) = match &result {
+                Ok(results) => (Completion::Succeeded, summarize(results).message()),
+                Err(error) => (Completion::Failed, error.to_string()),
+            };
+            let cancelled = cx.update(|cx| task.finish(outcome, message, cx));
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.cancel = None;
+                if cancelled {
+                    this.summary = Summary::Cancelled;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(results) => {
                         let stale = {
@@ -364,7 +390,7 @@ impl SearchPanel {
                                     .is_none_or(|document| document.revision() != *revision)
                             })
                         };
-                        if stale || results.cancelled {
+                        if stale {
                             this.schedule(cx);
                             return;
                         }
@@ -498,6 +524,7 @@ impl Render for SearchPanel {
                 EmptyState::new(Icon::Search, i18n::tr("search.empty_title"))
                     .description(i18n::tr("search.empty_description")),
             ),
+            Summary::Cancelled => Some(EmptyState::new(Icon::Search, i18n::tr("tasks.cancelled"))),
             Summary::Searching => Some(EmptyState::new(Icon::Search, i18n::tr("search.searching"))),
             Summary::Error(error) => Some(
                 EmptyState::new(Icon::Warning, i18n::tr("search.failed"))

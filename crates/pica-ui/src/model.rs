@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{Context, EventEmitter};
 use pica_buffer::{Revision, SelectionSet};
 use pica_editor::{DocumentSession, PaneId, PaneState};
 use pica_markdown::{CodeActionKind, Diagnostic, DiagnosticSet};
@@ -12,9 +12,11 @@ use pica_mcp::{
     ProposalOutcome, ProposalPreviewPage, ServerConfig,
 };
 use pica_workspace::{
-    DocumentId, WorkspaceDiagnosticFile, WorkspaceFixError, WorkspaceFixOutcome,
-    WorkspaceFixReport, WorkspacePath, WorkspaceSession,
+    DocumentId, PreparedSafeFix, ScanCancel, WorkspaceDiagnosticFile, WorkspaceFixError,
+    WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
 };
+
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 
 /// What a [`WorkspaceModel`] announces.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,8 +45,10 @@ pub enum ModelEvent {
 /// read it through [`WorkspaceModel::document`] and never cache it.
 pub struct WorkspaceModel {
     server: McpServer,
+    task_center: Option<gpui::WeakEntity<crate::task_center::TaskCenter>>,
     analysis: HashMap<DocumentId, (Revision, Arc<DiagnosticSet>)>,
-    analysis_pending: HashMap<DocumentId, Task<()>>,
+    analysis_pending: HashMap<DocumentId, ScanCancel>,
+    analysis_cancelled: HashMap<DocumentId, Revision>,
     latest_agent_activity: Option<AgentChange>,
     last_live_error: Option<String>,
 }
@@ -201,6 +205,14 @@ impl ReviewSession {
     }
 }
 
+impl Drop for WorkspaceModel {
+    fn drop(&mut self) {
+        for cancel in self.analysis_pending.values() {
+            cancel.cancel();
+        }
+    }
+}
+
 impl WorkspaceModel {
     /// Wraps an opened workspace.
     #[must_use]
@@ -215,11 +227,26 @@ impl WorkspaceModel {
         server.enable_live();
         Self {
             server,
+            task_center: None,
             analysis: HashMap::new(),
             analysis_pending: HashMap::new(),
+            analysis_cancelled: HashMap::new(),
             latest_agent_activity: None,
             last_live_error: None,
         }
+    }
+
+    pub(crate) fn task_center(&self) -> Option<gpui::Entity<crate::task_center::TaskCenter>> {
+        self.task_center
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+    }
+
+    pub(crate) fn set_task_center(
+        &mut self,
+        center: &gpui::Entity<crate::task_center::TaskCenter>,
+    ) {
+        self.task_center = Some(center.downgrade());
     }
 
     /// The workspace, for file-tree style queries.
@@ -244,7 +271,10 @@ impl WorkspaceModel {
     /// Releases the last tab's document, its diagnostic results and any
     /// pending delivery of background analysis.
     pub fn close_document(&mut self, id: DocumentId) {
-        self.analysis_pending.remove(&id);
+        if let Some(cancel) = self.analysis_pending.remove(&id) {
+            cancel.cancel();
+        }
+        self.analysis_cancelled.remove(&id);
         self.analysis.remove(&id);
         self.server.workspace_mut().close_document(id);
     }
@@ -280,35 +310,70 @@ impl WorkspaceModel {
         let Some(snapshot) = self.session().analysis_snapshot(id) else {
             return;
         };
+        let revision = snapshot.revision();
+        if self.analysis_cancelled.get(&id) == Some(&revision) {
+            return;
+        }
+        self.analysis_cancelled.remove(&id);
         let lint = self.session().lint_config().clone();
-        let task = cx.spawn(async move |this, cx| {
+        let cancel = ScanCancel::new();
+        let stop = cancel.clone();
+        let task = TaskHandle::start(
+            self.task_center(),
+            TaskKind::Check,
+            Scope::Document(id),
+            crate::i18n::tr("tasks.document_check").to_string(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        );
+        self.analysis_pending.insert(id, cancel.clone());
+        let worker_cancel = cancel.clone();
+        cx.spawn(async move |this, cx| {
             let report = cx
                 .background_executor()
-                .spawn(async move { snapshot.check_with_lints(&lint) })
+                .spawn(async move { snapshot.check_cancellable(&lint, &worker_cancel) })
                 .await;
-            this.update(cx, |model, cx| {
-                let Some(task) = model.analysis_pending.remove(&id) else {
+            let cancelled = cancel.is_cancelled();
+            if let Some(task) = task {
+                let outcome = if cancelled {
+                    Completion::Cancelled
+                } else {
+                    Completion::Succeeded
+                };
+                cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
+            }
+            let _ = this.update(cx, |model, cx| {
+                if !model
+                    .analysis_pending
+                    .get(&id)
+                    .is_some_and(|active| active.same_operation(&cancel))
+                {
+                    return;
+                }
+                model.analysis_pending.remove(&id);
+                let Some(current) = model.document(id).map(DocumentSession::revision) else {
                     return;
                 };
-                task.detach();
-                let Some(revision) = model.document(id).map(DocumentSession::revision) else {
-                    return;
-                };
-                if revision != report.revision {
-                    // A running synchronous scan cannot be preempted. Keep at
-                    // most one snapshot per document and then check the latest.
+                if current != revision {
                     model.ensure_analysis(id, cx);
                     return;
                 }
-                model
-                    .analysis
-                    .insert(id, (revision, Arc::new(report.diagnostics)));
-                cx.emit(ModelEvent::DiagnosticsChanged(id));
-                cx.notify();
-            })
-            .ok();
-        });
-        self.analysis_pending.insert(id, task);
+                if cancelled {
+                    model.analysis_cancelled.insert(id, revision);
+                    cx.notify();
+                    return;
+                }
+                if let Some(report) = report {
+                    model
+                        .analysis
+                        .insert(id, (revision, Arc::new(report.diagnostics)));
+                    cx.emit(ModelEvent::DiagnosticsChanged(id));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The shared MCP server and the Live workspace's proposal store.
@@ -588,6 +653,17 @@ impl WorkspaceModel {
             .apply_safe_workspace_fixes_report(files);
         self.announce_fixed_documents(report.changed_documents(), cx);
         report
+    }
+
+    pub(crate) fn apply_prepared_safe_fix(
+        &mut self,
+        file: &WorkspaceDiagnosticFile,
+        prepared: PreparedSafeFix,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceFixOutcome, WorkspaceFixError> {
+        let outcome = self.session_mut().apply_prepared_safe_fix(file, prepared)?;
+        self.announce_fixed_documents(outcome.document.into_iter().collect(), cx);
+        Ok(outcome)
     }
 
     /// Applies one fresh structured action to a scanned open or disk-only file.

@@ -33,7 +33,7 @@ pub use activity::{AgentChange, AgentEditRange};
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use history::{DecisionActor, ProposalState, ReviewDecision};
 pub use identity::LiveAgent;
-pub use live::{LiveDiagnosticsReport, LiveMessage, LiveSearch, RevealRequest};
+pub use live::{LiveDiagnosticsReport, LiveMessage, LiveReadResponse, LiveSearch, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
     ExportAction, PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome,

@@ -480,25 +480,41 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                     Err(response) => response,
                     Ok((_, LiveMessage::Response(message))) => Response::Mcp { message },
                     Ok((model, LiveMessage::Diagnostics(scan))) => {
-                        let report = cx
-                            .background_executor()
-                            .spawn(async move { scan.run() })
+                        let task = start_scan(&model, TaskKind::Check, "tasks.workspace_check", cx);
+                        let report = task
+                            .run(cx, move |cancel, progress| {
+                                scan.run_cancellable(cancel, |update| progress.report(update))
+                            })
                             .await;
                         let message = cx.update(|cx| {
-                            model.update(cx, |model, _| model.complete_live_diagnostics(report))
+                            if task.finish(Completion::Succeeded, String::new(), cx) {
+                                pica_mcp::McpServer::cancel_live_diagnostics(report)
+                            } else {
+                                model.update(cx, |model, _| model.complete_live_diagnostics(report))
+                            }
                         });
                         Response::Mcp {
                             message: Some(message),
                         }
                     }
-                    Ok((_, LiveMessage::Search(search))) => {
-                        let message = cx
-                            .background_executor()
-                            .spawn(async move { search.run() })
+                    Ok((model, LiveMessage::Search(search))) => {
+                        let task =
+                            start_scan(&model, TaskKind::Search, "tasks.workspace_search", cx);
+                        let result = task
+                            .run(cx, move |cancel, progress| {
+                                search.run_cancellable(cancel, |update| progress.report(update))
+                            })
                             .await;
-                        Response::Mcp {
-                            message: Some(message),
-                        }
+                        finish_read(task, result, cx)
+                    }
+                    Ok((model, LiveMessage::Index(index))) => {
+                        let task = start_scan(&model, TaskKind::Index, "tasks.workspace_index", cx);
+                        let result = task
+                            .run(cx, move |cancel, progress| {
+                                index.run_cancellable(cancel, |update| progress.report(update))
+                            })
+                            .await;
+                        finish_read(task, result, cx)
                     }
                 }
             }
@@ -508,6 +524,41 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             },
         };
         Some(response)
+    }
+
+    use crate::task_center::{Completion, Scope, TaskKind, scan::ScanTask};
+
+    fn start_scan(
+        model: &gpui::Entity<crate::model::WorkspaceModel>,
+        kind: TaskKind,
+        title: &'static str,
+        cx: &gpui::AsyncApp,
+    ) -> ScanTask {
+        cx.update(|cx| {
+            ScanTask::start(
+                model.read(cx).task_center(),
+                kind,
+                Scope::Workspace,
+                title,
+                cx,
+            )
+        })
+    }
+
+    fn finish_read(
+        task: ScanTask,
+        result: pica_mcp::LiveReadResponse,
+        cx: &gpui::AsyncApp,
+    ) -> Response {
+        let outcome = if result.succeeded() {
+            Completion::Succeeded
+        } else {
+            Completion::Failed
+        };
+        let cancelled = cx.update(|cx| task.finish(outcome, String::new(), cx));
+        Response::Mcp {
+            message: Some(result.complete(cancelled)),
+        }
     }
 
     let next_session = Arc::new(AtomicU64::new(1));

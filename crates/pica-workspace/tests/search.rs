@@ -234,3 +234,24 @@ fn open_document_hits_name_their_snapshot_revision() {
     assert_eq!(results.hits[0].revision, Some(revision));
     assert_eq!(results.open_revisions.get(&id), Some(&revision));
 }
+
+#[test]
+fn cancelling_during_file_progress_never_reads_later_files() {
+    use pica_workspace::ScanProgress;
+
+    let (_dir, ws) = workspace();
+    write(ws.root(), "a.md", "needle\n");
+    write(ws.root(), "b.md", "needle\n");
+    let cancel = SearchCancel::new();
+    let results = ws
+        .snapshot()
+        .search_with_progress(&query("needle", FindOptions::default()), &cancel, |stage| {
+            if matches!(stage, ScanProgress::Files { done: 1, total: 2 }) {
+                cancel.cancel();
+            }
+        })
+        .unwrap();
+    assert!(results.cancelled);
+    assert_eq!(results.hits.len(), 1);
+    assert_eq!(results.hits[0].path.as_str(), "a.md");
+}

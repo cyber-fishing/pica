@@ -220,6 +220,17 @@ pub struct RankedPath {
 /// of an unfiltered list.
 #[must_use]
 pub fn rank_paths(query: &str, paths: &[WorkspacePath], limit: usize) -> Vec<RankedPath> {
+    rank_paths_cancellable(query, paths, limit, &crate::ScanCancel::new())
+}
+
+/// Ranks paths with cancellation between candidates.
+#[must_use]
+pub fn rank_paths_cancellable(
+    query: &str,
+    paths: &[WorkspacePath],
+    limit: usize,
+    cancel: &crate::ScanCancel,
+) -> Vec<RankedPath> {
     let mut matcher = Matcher::new(query);
     if matcher.query.is_empty() {
         return Vec::new();
@@ -227,12 +238,17 @@ pub fn rank_paths(query: &str, paths: &[WorkspacePath], limit: usize) -> Vec<Ran
     let mut scored: Vec<(usize, i64)> = paths
         .iter()
         .enumerate()
+        .take_while(|_| !cancel.is_cancelled())
         .filter_map(|(index, path)| Some((index, matcher.score(path.as_str())?)))
         .collect();
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     scored.truncate(limit);
     scored
         .into_iter()
+        .take_while(|_| !cancel.is_cancelled())
         .filter_map(|(index, _)| {
             Some(RankedPath {
                 index,

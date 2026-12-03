@@ -4,8 +4,9 @@ use pica_buffer::{Revision, Rope, TextEdit};
 use pica_editor::SessionError;
 
 use crate::error::WorkspaceError;
-use crate::index::index_document;
+use crate::index::index_document_with_cancel;
 use crate::path::WorkspacePath;
+use crate::scan::{ScanCancel, ScanProgress};
 use crate::session::{DocumentId, WorkspaceSession, shown};
 use crate::snapshot::WorkspaceSnapshot;
 use crate::uri::encode_markdown_path;
@@ -133,21 +134,28 @@ impl RenameReferences {
 
     /// Builds a plan while streaming a fresh snapshot; unaffected source text
     /// is dropped immediately instead of being retained by the public index.
-    pub(crate) fn plan(
+    fn plan(
         from: &WorkspacePath,
         to: &WorkspacePath,
         snapshot: &WorkspaceSnapshot,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
     ) -> Result<Self, WorkspaceError> {
         let mut updates = Vec::new();
         let mut failure = None;
-        let skipped = snapshot.scan(|source| {
-            let document = index_document(snapshot, &source);
+        let skipped = snapshot.scan_with_progress(cancel, progress, |source| {
+            let Some(document) = index_document_with_cancel(snapshot, &source, cancel) else {
+                return false;
+            };
             let new_source = document
                 .path()
                 .rebase(from, to)
                 .unwrap_or_else(|| document.path().clone());
             let mut edits = Vec::new();
             for link in document.links() {
+                if cancel.is_cancelled() {
+                    return false;
+                }
                 let new_target = match (&link.target, link.status) {
                     (Some(old_target), _) => Some(
                         old_target
@@ -199,6 +207,9 @@ impl RenameReferences {
             });
             true
         });
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
         if let Some(error) = failure {
             return Err(error);
         }
@@ -228,18 +239,32 @@ impl WorkspaceSession {
         to: &WorkspacePath,
     ) -> Result<RenameReferences, WorkspaceError> {
         self.check_rename(from, to)?;
-        let mut plan = RenameReferences::plan(from, to, &self.snapshot())?;
-        if std::fs::symlink_metadata(self.absolute(from))
+        self.snapshot()
+            .plan_rename_references(from, to, &ScanCancel::new(), |_| {})
+    }
+}
+
+impl WorkspaceSnapshot {
+    /// Scans for references to update, with cancellation and file progress.
+    /// The workspace must validate the rename again before applying the plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns cancellation or invalid reference-edit errors.
+    pub fn plan_rename_references(
+        &self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> Result<RenameReferences, WorkspaceError> {
+        let mut plan = RenameReferences::plan(from, to, self, cancel, progress)?;
+        if std::fs::symlink_metadata(self.root.join(from.as_str()))
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
             plan.updates.clear();
             plan.skipped.clear();
         }
-        plan.moved_documents = self
-            .registry
-            .iter()
-            .filter_map(|(id, document)| document.path.rebase(from, to).map(|_| id))
-            .collect();
         Ok(plan)
     }
 }

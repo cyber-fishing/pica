@@ -104,7 +104,12 @@ impl WorkbenchView {
                 reason: "the PDF is not registered in this workspace".to_owned(),
             })?;
         let root = open.model.read(cx).session().root().to_path_buf();
-        let pdf = cx.new(|cx| PdfView::open(&root, path, window, cx));
+        let tasks = open
+            .model
+            .read(cx)
+            .task_center()
+            .map(|tasks| tasks.downgrade());
+        let pdf = cx.new(|cx| PdfView::open_with_tasks(&root, path, tasks, cx));
         let subscription = cx.subscribe_in(&pdf, window, |this, pdf, event: &PdfEvent, _, cx| {
             match event {
                 PdfEvent::Changed => {}

@@ -170,6 +170,74 @@ impl McpServer {
         }
     }
 
+    pub(crate) fn prepare_live_backlinks(
+        &mut self,
+        id: RequestId,
+        params: Option<Value>,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveIndex, LiveMessage, complete_tool};
+        let params: CallParams = match parse_params(params) {
+            Ok(params) => params,
+            Err(error) => {
+                return LiveMessage::Response(Some(crate::protocol::failure(Some(&id), &error)));
+            }
+        };
+        let args = params.arguments.unwrap_or_else(|| json!({}));
+        let result = tools::validate_payload(&args, self.config.max_payload_bytes)
+            .and_then(|()| tools::doc_backlinks::parse_path(args))
+            .and_then(|path| Ok(self.open_for_index(&path)?));
+        match result {
+            Ok(opened) => {
+                let snapshot = self.workspace.snapshot();
+                self.tidy();
+                LiveMessage::Index(LiveIndex {
+                    id,
+                    snapshot,
+                    opened,
+                    resource: None,
+                })
+            }
+            Err(error) => LiveMessage::Response(Some(complete_tool(id, Err(error)))),
+        }
+    }
+
+    pub(crate) fn prepare_live_backlinks_resource(
+        &mut self,
+        id: RequestId,
+        uri: String,
+    ) -> crate::live::LiveMessage {
+        use crate::live::{LiveIndex, LiveMessage};
+        let result = crate::resources::doc_metadata::backlinks_path(&self.workspace, &uri)
+            .ok_or(ResourceError::NotFound)
+            .and_then(|path| self.open_for_index(&path).map_err(ResourceError::from));
+        match result {
+            Ok(opened) => {
+                let snapshot = self.workspace.snapshot();
+                self.tidy();
+                LiveMessage::Index(LiveIndex {
+                    id,
+                    snapshot,
+                    opened,
+                    resource: Some(uri),
+                })
+            }
+            Err(error) => LiveMessage::Response(Some(crate::protocol::failure(
+                Some(&id),
+                &resource_error(error, &uri),
+            ))),
+        }
+    }
+
+    fn open_for_index(&mut self, path: &str) -> Result<crate::gate::Opened, ToolFailure> {
+        DocGate {
+            workspace: &mut self.workspace,
+            ledger: &mut self.ledger,
+            cache: &mut self.cache,
+            export: &*self.export,
+        }
+        .open(path)
+    }
+
     pub(crate) fn tools_call(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
         let params: CallParams = parse_params(params)?;
         let tool = self
@@ -275,12 +343,18 @@ impl McpServer {
             Ok(text) => Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": resource.mime_type(), "text": text }],
             })),
-            Err(ResourceError::NotFound) => Err(not_found()),
-            Err(ResourceError::InvalidParams(message)) => {
-                Err(RpcError::new(INVALID_PARAMS, message))
-            }
-            Err(ResourceError::DiskConflict(message)) => Err(RpcError::new(SERVER_ERROR, message)
-                .with_data(json!({ "uri": uri, "code": ErrorCode::DiskConflict.as_str() }))),
+            Err(error) => Err(resource_error(error, &uri)),
         }
+    }
+}
+
+fn resource_error(error: ResourceError, uri: &str) -> RpcError {
+    match error {
+        ResourceError::NotFound => {
+            RpcError::new(SERVER_ERROR, "resource not found").with_data(json!({ "uri": uri }))
+        }
+        ResourceError::InvalidParams(message) => RpcError::new(INVALID_PARAMS, message),
+        ResourceError::DiskConflict(message) => RpcError::new(SERVER_ERROR, message)
+            .with_data(json!({ "uri": uri, "code": ErrorCode::DiskConflict.as_str() })),
     }
 }

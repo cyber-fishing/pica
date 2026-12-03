@@ -18,7 +18,7 @@ mod doc_apply_edits;
 mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;
 mod doc_ast;
-mod doc_backlinks;
+pub(crate) mod doc_backlinks;
 mod doc_create;
 mod doc_diagnostics;
 mod doc_edit_section;
@@ -163,12 +163,9 @@ pub(crate) fn prepare_workspace_search(
     workspace_search::WorkspaceSearch::query(args)
 }
 
-/// Executes a prepared search on its captured immutable workspace.
-pub(crate) fn run_workspace_search(
-    snapshot: &pica_workspace::WorkspaceSnapshot,
-    query: &pica_workspace::SearchQuery,
-) -> Result<Value, ToolError> {
-    workspace_search::WorkspaceSearch::execute(snapshot, query)
+/// Formats the results of the shared workspace search.
+pub(crate) fn workspace_search_result(results: pica_workspace::SearchResults) -> Value {
+    workspace_search::WorkspaceSearch::result(results)
 }
 
 /// Validates the empty diagnostics argument object before a Live disk scan.

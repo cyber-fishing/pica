@@ -556,10 +556,12 @@ impl PagesRecovery {
     }
 
     fn run(self, mut task: TaskHandle, window: &mut Window, cx: &mut App) {
+        let cancel = pica_workspace::ScanCancel::new();
+        let stop = cancel.clone();
         if !task.enter(
             Phase::Running,
             stage(PAGES_STAGE, 6, WorkStatus::default()),
-            None,
+            Some(Box::new(move || stop.cancel())),
             cx,
         ) {
             return;
@@ -583,7 +585,7 @@ impl PagesRecovery {
         let progress = PublishProgress::default();
         progress.report(Operation::ConfigurePages);
         let checkpoint = self.checkpoint.clone();
-        let worker = cx.background_spawn(async move { checkpoint.ensure() });
+        let worker = cx.background_spawn(async move { checkpoint.ensure_cancellable(&cancel) });
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
             let outcome = work::observe(
@@ -611,6 +613,17 @@ impl PagesRecovery {
     ) {
         let address = match outcome {
             Ok(address) => address,
+            Err(AccountError::Cancelled) => {
+                let retry = self.clone().retry();
+                task.finish(
+                    Completion::Cancelled,
+                    i18n::tr("tasks.pages_cancelled").to_string(),
+                    self.warnings,
+                    Some(retry),
+                    cx,
+                );
+                return;
+            }
             Err(error) => {
                 let warnings = self.warnings.clone();
                 record_result_error(

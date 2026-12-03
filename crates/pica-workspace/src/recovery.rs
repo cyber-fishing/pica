@@ -283,6 +283,21 @@ impl RecoveryStore {
     /// Returns directory creation/read failures. Individual bad drafts become
     /// [`RecoveryWarning`] entries and are never deleted automatically.
     pub fn scan(&self) -> Result<RecoveryReport, RecoveryError> {
+        self.scan_cancellable(&crate::ScanCancel::new())
+    }
+
+    /// Scans complete drafts, stopping between files on cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the recovery directory or cancellation error.
+    pub fn scan_cancellable(
+        &self,
+        cancel: &crate::ScanCancel,
+    ) -> Result<RecoveryReport, RecoveryError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled.into());
+        }
         prepare_private_directory(&self.root)?;
         let mut report = RecoveryReport::default();
         let entries = std::fs::read_dir(&self.root).map_err(|source| RecoveryError::Io {
@@ -290,6 +305,9 @@ impl RecoveryStore {
             source,
         })?;
         for entry in entries {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled.into());
+            }
             let entry = entry.map_err(|source| RecoveryError::Io {
                 path: self.root.clone(),
                 source,

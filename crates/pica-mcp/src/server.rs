@@ -224,9 +224,8 @@ impl McpServer {
         self.with_live_client(session, |server| server.handle_message(line))
     }
 
-    /// Handles a Live message, returning an immutable background job for the
-    /// disk-scanning workspace search. Every write and every other method keeps
-    /// the existing synchronous shared-session path.
+    /// Handles a Live message, deferring workspace search, diagnostics and
+    /// indexing to immutable jobs for the desktop executor.
     pub fn handle_live_message_deferred(
         &mut self,
         session: u64,
@@ -261,6 +260,18 @@ impl McpServer {
                 let name = (method == "tools/call")
                     .then(|| params.as_ref()?.get("name")?.as_str())
                     .flatten();
+                if self.initialized
+                    && self.live_agent != LiveAgent::Revoked
+                    && method == "resources/read"
+                    && let Some(uri) = params
+                        .as_ref()
+                        .and_then(|params| params.get("uri"))
+                        .and_then(Value::as_str)
+                    && uri.starts_with("pica://doc/")
+                    && uri.ends_with("/backlinks")
+                {
+                    return self.prepare_live_backlinks_resource(id, uri.to_owned());
+                }
                 match name {
                     Some(_) if self.live_agent == LiveAgent::Revoked => {
                         crate::live::LiveMessage::Response(Some(crate::live::complete_tool(
@@ -274,6 +285,9 @@ impl McpServer {
                     }
                     Some("workspace_search") => self.prepare_live_search(id, params),
                     Some("workspace_diagnostics") => self.prepare_live_diagnostics(id, params),
+                    Some("doc_backlinks") if self.initialized => {
+                        self.prepare_live_backlinks(id, params)
+                    }
                     _ => {
                         let response = match self.dispatch(&method, params) {
                             Ok(result) => protocol::success(&id, result),

@@ -87,6 +87,7 @@ pub struct PdfView {
     failed_version: Option<FileVersion>,
     loading: bool,
     load_generation: u64,
+    load_cancel: Option<pica_workspace::ScanCancel>,
     cache: PdfCache,
     layout: ContinuousLayout,
     scroll_top: f32,
@@ -103,7 +104,16 @@ pub struct PdfView {
     select: SelectState,
     links: LinkState,
     find: Option<PdfFind>,
+    tasks: Option<gpui::WeakEntity<crate::task_center::TaskCenter>>,
     text_requested: HashMap<usize, gpui::Task<()>>,
+}
+
+impl Drop for PdfView {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.load_cancel {
+            cancel.cancel();
+        }
+    }
 }
 
 impl PdfView {
@@ -112,6 +122,15 @@ impl PdfView {
         root: &Path,
         path: WorkspacePath,
         _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::open_with_tasks(root, path, None, cx)
+    }
+
+    pub(crate) fn open_with_tasks(
+        root: &Path,
+        path: WorkspacePath,
+        tasks: Option<gpui::WeakEntity<crate::task_center::TaskCenter>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
@@ -123,6 +142,7 @@ impl PdfView {
             failed_version: None,
             loading: false,
             load_generation: 0,
+            load_cancel: None,
             cache: PdfCache::new(),
             layout: ContinuousLayout::new(&[], 0.0, PAGE_GAP),
             scroll_top: 0.0,
@@ -138,6 +158,7 @@ impl PdfView {
             select: SelectState::default(),
             links: LinkState::default(),
             find: None,
+            tasks,
             text_requested: HashMap::new(),
         };
         view.reload(cx);
@@ -234,19 +255,66 @@ impl PdfView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
+        if let Some(cancel) = self.load_cancel.take() {
+            cancel.cancel();
+        }
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         let root = self.root.clone();
         let path = self.root.join(self.path.as_str());
         self.loading = true;
         self.error = None;
+        let cancel = pica_workspace::ScanCancel::new();
+        self.load_cancel = Some(cancel.clone());
+        let stop = cancel.clone();
+        let name = self.path.file_name();
+        let task = TaskHandle::start(
+            self.tasks.as_ref().and_then(gpui::WeakEntity::upgrade),
+            TaskKind::Open,
+            Scope::Workspace,
+            crate::i18n::text(
+                "tasks.open_file",
+                &[("name".into(), name.to_owned())],
+                &format!("Open {name}"),
+            )
+            .to_string(),
+            Progress::Indeterminate,
+            move || stop.cancel(),
+            cx,
+        );
+        let worker_cancel = cancel.clone();
         cx.spawn(async move |this, cx| {
-            let outcome = cx
+            let result = cx
                 .background_executor()
-                .spawn(async move { pica_pdf::load(&root, &path) })
+                .spawn(async move {
+                    pica_pdf::load_unless_cancelled(&root, &path, || worker_cancel.is_cancelled())
+                })
                 .await;
-            this.update(cx, |this, cx| this.load_ready(generation, outcome, cx))
-                .ok();
+            let cancelled = cancel.is_cancelled();
+            if let Some(task) = task {
+                let (outcome, message) = match &result {
+                    _ if cancelled => (Completion::Cancelled, String::new()),
+                    Ok(_) => (Completion::Succeeded, String::new()),
+                    Err(error) => (Completion::Failed, error.to_string()),
+                };
+                cx.update(|cx| task.finish_simple(outcome, message, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.load_generation {
+                    return;
+                }
+                this.load_cancel = None;
+                if cancelled {
+                    this.loading = false;
+                    this.failed_version = FileVersion::of(&this.root.join(this.path.as_str()));
+                    cx.notify();
+                    return;
+                }
+                if let Some(result) = result.transpose() {
+                    this.load_ready(generation, result, cx);
+                }
+            });
         })
         .detach();
         cx.notify();

@@ -27,6 +27,7 @@ mod resource;
 mod resources;
 mod sandbox;
 mod save;
+mod scan;
 mod search;
 mod session;
 mod site_config;
@@ -44,14 +45,14 @@ pub use asset::{
 };
 pub use changes::FileChanges;
 pub use diagnostics::{
-    WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
-    WorkspaceDiagnosticsSnapshot, WorkspaceFixError, WorkspaceFixFileResult, WorkspaceFixOutcome,
-    WorkspaceFixReport, safe_workspace_fix_edits,
+    PreparedSafeFix, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport,
+    WorkspaceDiagnosticsCancel, WorkspaceDiagnosticsSnapshot, WorkspaceFixError,
+    WorkspaceFixFileResult, WorkspaceFixOutcome, WorkspaceFixReport, safe_workspace_fix_edits,
 };
 pub use disk::DiskState;
 pub use error::WorkspaceError;
-pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths};
-pub use import::{ImportOutcome, ImportPlan, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
+pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths, rank_paths_cancellable};
+pub use import::{ImportOutcome, ImportPlan, ImportRequest, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use media::{MediaProbeError, MediaProber, ResolvedMedia};
 pub use media_files::MediaFiles;
@@ -67,6 +68,7 @@ pub use resource::{
 };
 pub use resources::{AnalysisSnapshot, AsyncDiagnostics};
 pub use save::{SaveOutcome, SavePlan, SaveReceipt};
+pub use scan::{ScanCancel, ScanProgress};
 pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,

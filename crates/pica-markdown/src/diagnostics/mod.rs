@@ -319,20 +319,27 @@ impl FromIterator<Diagnostic> for DiagnosticSet {
 /// an incrementally reparsed tree gives the same set as a fresh parse.
 #[must_use]
 pub fn diagnostics(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
-    structural_diagnostics(tree, source)
+    structural_diagnostics(tree, source, &|| false).unwrap_or_default()
 }
 
-fn structural_diagnostics(tree: &SyntaxTree, source: &(impl TextSource + ?Sized)) -> DiagnosticSet {
-    if let Some(items) = tree.diagnostic_cache().document(tree.green()) {
-        return DiagnosticSet { items };
+fn structural_diagnostics(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    cancelled: &dyn Fn() -> bool,
+) -> Option<DiagnosticSet> {
+    if cancelled() {
+        return None;
     }
-    let mut items = walk::analyse_document(tree, source);
+    if let Some(items) = tree.diagnostic_cache().document(tree.green()) {
+        return Some(DiagnosticSet { items });
+    }
+    let mut items = walk::analyse_document(tree, source, cancelled)?;
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
     });
     tree.diagnostic_cache()
         .insert_document(tree.green(), items.clone());
-    DiagnosticSet { items }
+    Some(DiagnosticSet { items })
 }
 
 /// Computes structural/semantic diagnostics and the enabled workspace lints.
@@ -344,10 +351,24 @@ pub fn diagnostics_with_lints(
     source: &(impl TextSource + ?Sized),
     config: &LintConfig,
 ) -> DiagnosticSet {
-    let mut items = structural_diagnostics(tree, source).items;
-    items.extend(lint::analyse(tree, source, config));
+    diagnostics_with_lints_cancellable(tree, source, config, || false).unwrap_or_default()
+}
+
+/// Computes a complete diagnostic set or returns `None` when cancelled.
+#[must_use]
+pub fn diagnostics_with_lints_cancellable(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    config: &LintConfig,
+    cancelled: impl Fn() -> bool,
+) -> Option<DiagnosticSet> {
+    let mut items = structural_diagnostics(tree, source, &cancelled)?.items;
+    items.extend(lint::analyse(tree, source, config, &cancelled));
+    if cancelled() {
+        return None;
+    }
     items.sort_by(|a, b| {
         (a.span.start, a.span.end, a.code).cmp(&(b.span.start, b.span.end, b.code))
     });
-    DiagnosticSet { items }
+    (!cancelled()).then_some(DiagnosticSet { items })
 }

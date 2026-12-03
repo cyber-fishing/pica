@@ -17,6 +17,10 @@ fn target(workspace: &WorkspaceSession, uri: &str, suffix: &str) -> Option<Strin
     (path.is_markdown() && workspace.absolute(&path).is_file()).then_some(decoded)
 }
 
+pub(crate) fn backlinks_path(workspace: &WorkspaceSession, uri: &str) -> Option<String> {
+    target(workspace, uri, "/backlinks")
+}
+
 pub(super) struct DocFrontmatterResource;
 pub(super) struct DocAstResource;
 pub(super) struct DocBacklinksResource;
@@ -99,10 +103,10 @@ impl Resource for DocBacklinksResource {
         "application/json"
     }
     fn matches(&self, workspace: &WorkspaceSession, uri: &str) -> bool {
-        target(workspace, uri, "/backlinks").is_some()
+        backlinks_path(workspace, uri).is_some()
     }
     fn read(&self, ctx: &mut ResourceContext<'_>, uri: &str) -> Result<String, ResourceError> {
-        let path = target(ctx.gate.workspace, uri, "/backlinks").ok_or(ResourceError::NotFound)?;
+        let path = backlinks_path(ctx.gate.workspace, uri).ok_or(ResourceError::NotFound)?;
         let opened = ctx.gate.open(&path)?;
         let index = ctx.gate.workspace.workspace_index();
         Ok(backlinks_value(&opened.path, opened.revision, &index).to_string())

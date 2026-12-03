@@ -15,6 +15,8 @@ use pica_buffer::Revision;
 use pica_editor::FindJob;
 
 use super::FindBar;
+use crate::i18n;
+use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 
 /// How long typing must pause before the document is searched.
 pub const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -68,7 +70,7 @@ impl FindBar {
     pub(super) fn abandon(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.debounce = None;
-        self.scan = None;
+        self.scan = false;
         self.cancel.store(true, Ordering::Relaxed);
         self.searching = false;
     }
@@ -113,14 +115,46 @@ impl FindBar {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Arc::clone(&cancel);
         self.searching = true;
-        self.scan = Some(cx.spawn(async move |this, cx| {
+        let stop = cancel.clone();
+        let title = self.target.as_ref().map(|target| target.doc);
+        let task = title.and_then(|doc| {
+            TaskHandle::start(
+                self.model.read(cx).task_center(),
+                TaskKind::Search,
+                Scope::Document(doc),
+                i18n::tr("tasks.document_search").to_string(),
+                Progress::Indeterminate,
+                move || stop.store(true, Ordering::Relaxed),
+                cx,
+            )
+        });
+        let worker_cancel = cancel.clone();
+        self.scan = true;
+        cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { job.scan(&text, || cancel.load(Ordering::Relaxed)) })
+                .spawn(async move { job.scan(&text, || worker_cancel.load(Ordering::Relaxed)) })
                 .await;
-            this.update(cx, |this, cx| this.finish(generation, revision, found, cx))
-                .ok();
-        }));
+            let cancelled = cancel.load(Ordering::Relaxed);
+            if let Some(task) = task {
+                let outcome = if cancelled {
+                    Completion::Cancelled
+                } else {
+                    Completion::Succeeded
+                };
+                cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
+            }
+            this.update(cx, |this, cx| {
+                this.finish(
+                    generation,
+                    revision,
+                    if cancelled { None } else { found },
+                    cx,
+                )
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Publishes a finished scan if it is still the newest request and ran on
@@ -135,7 +169,13 @@ impl FindBar {
         if self.generation != generation {
             return;
         }
-        let Some(found) = found else { return };
+        let Some(found) = found else {
+            self.scan = false;
+            self.searching = false;
+            self.followup = None;
+            cx.notify();
+            return;
+        };
         let published = self
             .with_find(cx, |find, _, current| {
                 (current == revision).then(|| find.publish(found, revision))
@@ -147,7 +187,7 @@ impl FindBar {
             return;
         }
         self.searching = false;
-        self.scan = None;
+        self.scan = false;
         match self.followup.take() {
             Some(Followup::Select { past_selection }) => self.select(past_selection, cx),
             Some(Followup::Previous) => self.previous(cx),
@@ -169,7 +209,7 @@ impl FindBar {
         if current && !self.searching {
             return true;
         }
-        if self.scan.is_some() {
+        if self.scan {
             self.followup = Some(followup);
         } else {
             self.run(Some(followup), cx);

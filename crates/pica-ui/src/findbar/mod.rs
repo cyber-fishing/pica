@@ -62,7 +62,7 @@ pub struct FindBar {
     /// Bumped by every search request; only the newest may publish.
     generation: u64,
     debounce: Option<Task<()>>,
-    scan: Option<Task<()>>,
+    scan: bool,
     /// Tells the running scan to stop; replaced with each scan.
     cancel: Arc<AtomicBool>,
     searching: bool,
@@ -72,6 +72,12 @@ pub struct FindBar {
 }
 
 impl EventEmitter<FindBarEvent> for FindBar {}
+
+impl Drop for FindBar {
+    fn drop(&mut self) {
+        self.abandon();
+    }
+}
 
 impl FindBar {
     /// Creates a bar with an empty query and no target.
@@ -117,7 +123,7 @@ impl FindBar {
             error: None,
             generation: 0,
             debounce: None,
-            scan: None,
+            scan: false,
             cancel: Arc::default(),
             searching: false,
             followup: None,

@@ -196,10 +196,20 @@ impl WorkbenchView {
     ) {
         let model = target.env.model.read(cx);
         let Some(local) = model.document(target.document).map(LocalSnapshot::capture) else {
-            return;
+            return self.sync_failed(task, &LarkError::StalePlan, window, cx);
         };
         let files = model.session().media_files(&target.path);
         let (cancel, cli_path) = (CancelToken::new(), target.env.cli_path.clone());
+        let stop = cancel.clone();
+        let mut task = task;
+        if !task.enter(
+            crate::task_center::Phase::Running,
+            crate::task_center::Progress::Indeterminate,
+            Some(Box::new(move || stop.cancel())),
+            cx,
+        ) {
+            return self.sync_failed(task, &LarkError::Cancelled, window, cx);
+        }
         let (record, document) = (target.record, target.document);
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {

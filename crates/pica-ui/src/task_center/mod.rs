@@ -1,6 +1,7 @@
 //! Workbench task lifecycle and status-bar indicator.
 
 mod model;
+pub(crate) mod scan;
 mod view;
 pub(crate) mod work;
 
@@ -99,6 +100,24 @@ impl TaskCenter {
 }
 
 impl TaskHandle {
+    pub(crate) fn start(
+        center: Option<Entity<TaskCenter>>,
+        kind: TaskKind,
+        scope: Scope,
+        title: String,
+        progress: Progress,
+        cancel: impl Fn() + 'static,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let mut task = center?.update(cx, |center, cx| center.begin(kind, scope, title, cx));
+        task.enter(Phase::Running, progress, Some(Box::new(cancel)), cx);
+        Some(task)
+    }
+
+    pub(crate) fn finish_simple(self, outcome: Completion, message: String, cx: &mut App) {
+        self.finish(outcome, message, Vec::new(), None, cx);
+    }
+
     pub(crate) fn cancel(&self, cx: &mut App) {
         let _ = self
             .center
@@ -164,7 +183,14 @@ impl TaskHandle {
                     return false;
                 }
                 center.cancellations.remove(&self.token.id);
-                center.new_results |= center.list.is_none();
+                let attention = center.tasks.history().front().is_some_and(|completed| {
+                    outcome == Completion::Failed
+                        || matches!(
+                            completed.kind,
+                            TaskKind::Export | TaskKind::Publish | TaskKind::Import
+                        )
+                });
+                center.new_results |= center.list.is_none() && attention;
                 let actions: Vec<_> = actions.into_iter().collect();
                 if !actions.is_empty() {
                     center.results.insert(self.token.id, actions);

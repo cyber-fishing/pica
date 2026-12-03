@@ -5,6 +5,7 @@
 //! everything that touches the disk can then run on a background executor.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use pica_buffer::{BufferMetadata, Revision, Rope};
@@ -14,6 +15,7 @@ use crate::index::WorkspaceIndex;
 use crate::path::WorkspacePath;
 use crate::registry::{FileId, file_id};
 use crate::sandbox;
+use crate::scan::{ScanCancel, ScanProgress};
 use crate::search::{SearchQuery, SearchResults};
 use crate::session::{DocumentId, WorkspaceConfig, WorkspaceSession};
 use crate::tree;
@@ -108,6 +110,17 @@ impl WorkspaceSnapshot {
         WorkspaceIndex::build(self)
     }
 
+    /// Builds the index on a worker, returning `None` when stopped. A partial
+    /// result is never returned as the new index.
+    #[must_use]
+    pub fn index_cancellable(
+        &self,
+        cancel: &ScanCancel,
+        progress: impl FnMut(ScanProgress),
+    ) -> Option<WorkspaceIndex> {
+        WorkspaceIndex::build_cancellable(self, cancel, progress)
+    }
+
     /// Loads one file: from memory when a document for it is open, otherwise
     /// decoded from disk. `None` when it cannot be read as text.
     fn load(
@@ -115,6 +128,7 @@ impl WorkspaceSnapshot {
         path: WorkspacePath,
         real: &Path,
         identity: Option<FileId>,
+        cancel: &ScanCancel,
     ) -> Option<SnapshotDocument> {
         let open = self.open.iter().find(|document| {
             document.canonical == real
@@ -131,7 +145,7 @@ impl WorkspaceSnapshot {
                 original_bytes: None,
             });
         }
-        let bytes = std::fs::read(real).ok()?;
+        let bytes = read_file(real, cancel)?;
         let (text, metadata) = BufferMetadata::decode(&bytes).ok()?;
         Some(SnapshotDocument {
             id: None,
@@ -147,48 +161,94 @@ impl WorkspaceSnapshot {
     /// Loads the one file at `path` the way a scan would, or `None` when the
     /// path is not a listed readable Markdown file inside the sandbox.
     pub(crate) fn document_at(&self, path: &WorkspacePath) -> Option<SnapshotDocument> {
-        if !path.is_markdown() || !tree::is_listed(&self.root, &self.config, path).ok()? {
+        self.document_at_cancellable(path, &ScanCancel::new())
+    }
+
+    pub(crate) fn document_at_cancellable(
+        &self,
+        path: &WorkspacePath,
+        cancel: &ScanCancel,
+    ) -> Option<SnapshotDocument> {
+        if cancel.is_cancelled()
+            || !path.is_markdown()
+            || !tree::is_listed(&self.root, &self.config, path).ok()?
+        {
             return None;
         }
         let shown = PathBuf::from(path.as_str());
         let real = sandbox::check_real(&self.root, path, &shown).ok()?;
         let metadata = std::fs::metadata(&real).ok()?;
-        self.load(path.clone(), &real, file_id(&metadata))
+        self.load(path.clone(), &real, file_id(&metadata), cancel)
     }
 
-    /// Visits files in path order until `visit` returns `false`. Open documents
-    /// come from memory; disk files are decoded without changing their bytes.
-    pub(crate) fn scan(
+    pub(crate) fn scan_with_progress(
         &self,
+        cancel: &ScanCancel,
+        mut progress: impl FnMut(ScanProgress),
         mut visit: impl FnMut(SnapshotDocument) -> bool,
     ) -> Vec<WorkspacePath> {
         let mut skipped = Vec::new();
         let mut seen_paths = HashSet::new();
         let mut seen_ids = HashSet::new();
-        for path in tree::markdown_files(&self.root, &self.config) {
+        if cancel.is_cancelled() {
+            return skipped;
+        }
+        progress(ScanProgress::Discovering);
+        let paths = tree::markdown_files_cancellable(&self.root, &self.config, cancel);
+        let total = paths.len();
+        let complete = paths.into_iter().enumerate().all(|(done, path)| {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            progress(ScanProgress::Files { done, total });
+            if cancel.is_cancelled() {
+                return false;
+            }
             let shown = PathBuf::from(path.as_str());
             let Ok(real) = sandbox::check_real(&self.root, &path, &shown) else {
                 skipped.push(path);
-                continue;
+                return true;
             };
             let Ok(file_metadata) = std::fs::metadata(&real) else {
                 skipped.push(path);
-                continue;
+                return true;
             };
             let identity = file_id(&file_metadata);
-            // A canonical path catches symlinks; inode identity also catches
-            // hard links whose canonical names differ.
+            // Canonical paths catch symlinks and inode identities catch hard links.
             if !seen_paths.insert(real.clone()) || identity.is_some_and(|id| !seen_ids.insert(id)) {
-                continue;
+                return true;
             }
-            let Some(document) = self.load(path.clone(), &real, identity) else {
+            let document = self.load(path.clone(), &real, identity, cancel);
+            if cancel.is_cancelled() {
+                return false;
+            }
+            if let Some(document) = document {
+                visit(document)
+            } else {
                 skipped.push(path);
-                continue;
-            };
-            if !visit(document) {
-                break;
+                true
             }
+        });
+        if complete && !cancel.is_cancelled() {
+            progress(ScanProgress::Files { done: total, total });
         }
         skipped
     }
+}
+
+fn read_file(path: &Path, cancel: &ScanCancel) -> Option<Vec<u8>> {
+    let mut input = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    // Keep one bounded buffer on the worker stack, and poll between reads.
+    let mut chunk = [0; 32 * 1024];
+    while !cancel.is_cancelled() {
+        let size = match input.read(&mut chunk) {
+            Ok(0) => return Some(bytes),
+            Ok(size) => size,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        bytes.extend_from_slice(&chunk[..size]);
+    }
+    None
 }

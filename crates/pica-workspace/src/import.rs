@@ -11,12 +11,14 @@
 
 use std::collections::HashSet;
 use std::fs::Metadata;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use tempfile::Builder;
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
+use crate::scan::{ScanCancel, ScanProgress};
 use crate::session::{WorkspaceSession, shown};
 
 /// The most files and directories one import may create.
@@ -79,8 +81,19 @@ impl Budget {
     }
 }
 
+/// A guarded destination and sources whose measurement can run on a worker.
+pub struct ImportRequest {
+    root: PathBuf,
+    destination: Option<WorkspacePath>,
+    directory: PathBuf,
+    reserved: HashSet<PathBuf>,
+    sources: Vec<PathBuf>,
+}
+
 /// A validated, measured import that can run on any thread.
 pub struct ImportPlan {
+    root: PathBuf,
+    total: usize,
     destination: Option<WorkspacePath>,
     directory: PathBuf,
     /// Canonical paths of open documents: their names count as taken even
@@ -117,6 +130,20 @@ impl WorkspaceSession {
         sources: &[PathBuf],
         destination: Option<&WorkspacePath>,
     ) -> Result<ImportPlan, WorkspaceError> {
+        self.import_request(sources, destination)?
+            .measure(&ScanCancel::new())
+    }
+
+    /// Captures the destination, open names and sources before walking any directories.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sandbox or directory errors for the destination.
+    pub fn import_request(
+        &self,
+        sources: &[PathBuf],
+        destination: Option<&WorkspacePath>,
+    ) -> Result<ImportRequest, WorkspaceError> {
         let directory = match destination {
             Some(directory) => {
                 let real = self.checked_real(directory)?;
@@ -129,36 +156,16 @@ impl WorkspaceSession {
             }
             None => self.root.clone(),
         };
-        let mut budget = Budget::default();
-        let mut nodes = Vec::new();
-        for source in sources {
-            let meta = std::fs::symlink_metadata(source)
-                .map_err(|error| WorkspaceError::from_io(source, error))?;
-            if meta.is_dir() {
-                let canonical = std::fs::canonicalize(source)
-                    .map_err(|error| WorkspaceError::from_io(source, error))?;
-                if directory.starts_with(&canonical) {
-                    return Err(WorkspaceError::InvalidPath {
-                        path: source.clone(),
-                        reason: "cannot import a folder into itself",
-                    });
-                }
-            }
-            if let Some(node) = measure(source, &meta, &mut budget)? {
-                nodes.push(node);
-            }
-        }
-        let reserved = self
-            .registry
-            .iter()
-            .map(|(_, open)| open.canonical.clone())
-            .collect();
-        Ok(ImportPlan {
+        Ok(ImportRequest {
+            root: self.root.clone(),
             destination: destination.cloned(),
             directory,
-            reserved,
-            nodes,
-            skipped: budget.skipped,
+            reserved: self
+                .registry
+                .iter()
+                .map(|(_, open)| open.canonical.clone())
+                .collect(),
+            sources: sources.to_vec(),
         })
     }
 
@@ -190,6 +197,54 @@ impl WorkspaceSession {
     }
 }
 
+impl ImportRequest {
+    /// Measures the sources and copies them with cancellation and entry progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns discovery, copy and cancellation errors.
+    pub fn run(
+        self,
+        cancel: &ScanCancel,
+        mut progress: impl FnMut(ScanProgress),
+    ) -> Result<ImportOutcome, WorkspaceError> {
+        progress(ScanProgress::Discovering);
+        self.measure(cancel)?.run_with_progress(cancel, progress)
+    }
+
+    fn measure(self, cancel: &ScanCancel) -> Result<ImportPlan, WorkspaceError> {
+        let mut budget = Budget::default();
+        let mut nodes = Vec::new();
+        for source in &self.sources {
+            check_cancelled(cancel)?;
+            let meta = std::fs::symlink_metadata(source)
+                .map_err(|error| WorkspaceError::from_io(source, error))?;
+            if meta.is_dir() {
+                let canonical = std::fs::canonicalize(source)
+                    .map_err(|error| WorkspaceError::from_io(source, error))?;
+                if self.directory.starts_with(&canonical) {
+                    return Err(WorkspaceError::InvalidPath {
+                        path: source.clone(),
+                        reason: "cannot import a folder into itself",
+                    });
+                }
+            }
+            if let Some(node) = measure(source, &meta, &mut budget, cancel)? {
+                nodes.push(node);
+            }
+        }
+        Ok(ImportPlan {
+            root: self.root,
+            total: budget.entries,
+            destination: self.destination,
+            directory: self.directory,
+            reserved: self.reserved,
+            nodes,
+            skipped: budget.skipped,
+        })
+    }
+}
+
 impl ImportPlan {
     /// The entries the import will skip, known before it runs.
     #[must_use]
@@ -205,10 +260,47 @@ impl ImportPlan {
     /// Returns [`WorkspaceError::Io`] or the other file-system errors of the
     /// copy.
     pub fn run(self) -> Result<ImportOutcome, WorkspaceError> {
+        self.run_with_progress(&ScanCancel::new(), |_| {})
+    }
+
+    fn run_with_progress(
+        self,
+        cancel: &ScanCancel,
+        mut report: impl FnMut(ScanProgress),
+    ) -> Result<ImportOutcome, WorkspaceError> {
+        check_cancelled(cancel)?;
+        if let Some(destination) = &self.destination {
+            let real = crate::sandbox::check_real(&self.root, destination, &shown(destination))?;
+            if real != self.directory {
+                return Err(WorkspaceError::InvalidPath {
+                    path: shown(destination),
+                    reason: "import destination changed",
+                });
+            }
+        }
+        let mut done = 0;
+        report(ScanProgress::Files {
+            done,
+            total: self.total,
+        });
+        let mut progress = || {
+            done += 1;
+            report(ScanProgress::Files {
+                done,
+                total: self.total,
+            });
+        };
         let mut created: Vec<PathBuf> = Vec::with_capacity(self.nodes.len());
         let mut failure = None;
         for node in &self.nodes {
-            match copy_node(node, &self.directory, &self.reserved, &mut created) {
+            match copy_node(
+                node,
+                &self.directory,
+                &self.reserved,
+                &mut created,
+                cancel,
+                &mut progress,
+            ) {
                 Ok(()) => {}
                 Err(error) => {
                     failure = Some(error);
@@ -216,7 +308,7 @@ impl ImportPlan {
                 }
             }
         }
-        if let Some(error) = failure {
+        if let Some(error) = failure.or_else(|| check_cancelled(cancel).err()) {
             for path in created.iter().rev() {
                 // Best effort: the copy is already known to have failed.
                 if path.is_dir() {
@@ -265,7 +357,9 @@ fn measure(
     source: &Path,
     meta: &Metadata,
     budget: &mut Budget,
+    cancel: &ScanCancel,
 ) -> Result<Option<Node>, WorkspaceError> {
+    check_cancelled(cancel)?;
     if !meta.is_file() && !meta.is_dir() {
         budget.skipped.push(source.to_path_buf());
         return Ok(None);
@@ -287,7 +381,7 @@ fn measure(
         let path = child.path();
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|error| WorkspaceError::from_io(&path, error))?;
-        if let Some(node) = measure(&path, &meta, budget)? {
+        if let Some(node) = measure(&path, &meta, budget, cancel)? {
             children.push(node);
         }
     }
@@ -315,20 +409,31 @@ fn copy_node(
     directory: &Path,
     reserved: &HashSet<PathBuf>,
     created: &mut Vec<PathBuf>,
+    cancel: &ScanCancel,
+    progress: &mut impl FnMut(),
 ) -> Result<(), WorkspaceError> {
+    check_cancelled(cancel)?;
     let is_dir = node.children.is_some();
     let mut candidate = free_name(&node.name, is_dir, |taken| {
         is_taken(directory, reserved, taken)
     });
     let target = loop {
+        check_cancelled(cancel)?;
         let target = directory.join(&candidate);
         let claimed = match &node.children {
             Some(_) => std::fs::create_dir(&target)
                 .map(|()| true)
                 .or_else(already_exists),
-            None => copy_file(node, directory, &target),
+            None => copy_file(node, directory, &target, cancel),
         };
-        if claimed.map_err(|error| WorkspaceError::from_io(&target, error))? {
+        let claimed = claimed.map_err(|error| {
+            if cancel.is_cancelled() {
+                WorkspaceError::Cancelled
+            } else {
+                WorkspaceError::from_io(&target, error)
+            }
+        })?;
+        if claimed {
             break target;
         }
         candidate = free_name(&node.name, is_dir, |taken| {
@@ -336,10 +441,18 @@ fn copy_node(
         });
     };
     created.push(target.clone());
+    progress();
     for child in node.children.iter().flatten() {
         // Nothing nested can collide inside a folder this import just made,
         // and only the top-level entry needs removing on failure.
-        copy_node(child, &target, &HashSet::new(), &mut Vec::new())?;
+        copy_node(
+            child,
+            &target,
+            &HashSet::new(),
+            &mut Vec::new(),
+            cancel,
+            progress,
+        )?;
     }
     Ok(())
 }
@@ -356,20 +469,42 @@ fn already_exists(error: std::io::Error) -> std::io::Result<bool> {
 /// replacing anything, reading at most the measured length. `Ok(false)` means
 /// the name was taken meanwhile. The temporary file is removed on every
 /// failure path when it drops.
-fn copy_file(node: &Node, directory: &Path, target: &Path) -> std::io::Result<bool> {
-    use std::io::Read as _;
+fn copy_file(
+    node: &Node,
+    directory: &Path,
+    target: &Path,
+    cancel: &ScanCancel,
+) -> std::io::Result<bool> {
     let input = std::fs::File::open(&node.source)?;
     let permissions = input.metadata()?.permissions();
     let mut temp = Builder::new()
         .prefix(".pica-import-")
         .suffix(".tmp")
         .tempfile_in(directory)?;
-    std::io::copy(&mut input.take(node.len), &mut temp)?;
+    let mut input = input.take(node.len);
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(std::io::Error::other("operation cancelled"));
+        }
+        let len = input.read(&mut buffer)?;
+        if len == 0 {
+            break;
+        }
+        temp.write_all(&buffer[..len])?;
+    }
     temp.as_file().set_permissions(permissions)?;
     match temp.persist_noclobber(target) {
         Ok(_) => Ok(true),
         Err(error) => already_exists(error.error),
     }
+}
+
+fn check_cancelled(cancel: &ScanCancel) -> Result<(), WorkspaceError> {
+    if cancel.is_cancelled() {
+        return Err(WorkspaceError::Cancelled);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -384,6 +519,30 @@ mod tests {
         let session =
             WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
         (dir, session)
+    }
+
+    #[test]
+    fn cancellation_during_copy_rolls_back_the_entries_created_by_the_import() {
+        let (dir, session) = workspace();
+        let outside = outside();
+        let first = outside.path().join("first.md");
+        let second = outside.path().join("second.md");
+        std::fs::write(&first, "first").expect("source");
+        std::fs::write(&second, "second").expect("source");
+        let cancel = ScanCancel::new();
+        let result = session
+            .import_request(&[first, second], None)
+            .expect("request")
+            .run(&cancel, |progress| {
+                if matches!(progress, ScanProgress::Files { done: 1, total: 2 }) {
+                    assert!(dir.path().join("first.md").is_file());
+                    cancel.cancel();
+                }
+            });
+        assert!(matches!(result, Err(WorkspaceError::Cancelled)));
+        assert!(!dir.path().join("first.md").exists());
+        assert!(!dir.path().join("second.md").exists());
+        assert!(dir.path().join("文档 notes/报告 🙂.md").is_file());
     }
 
     fn outside() -> tempfile::TempDir {

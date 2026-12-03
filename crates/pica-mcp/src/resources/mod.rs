@@ -9,7 +9,7 @@ use crate::gate::DocGate;
 use crate::server::WriteMode;
 
 mod doc;
-mod doc_metadata;
+pub(crate) mod doc_metadata;
 mod doc_outline;
 mod editor;
 mod workspace_info;

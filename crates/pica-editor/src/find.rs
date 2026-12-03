@@ -93,26 +93,43 @@ impl FindJob {
         cancelled: impl Fn() -> bool,
     ) -> Option<Vec<Range<BufferOffset>>> {
         let mut matches = Vec::new();
+        self.visit_matches(text, cancelled, |range| {
+            matches.push(range);
+            true
+        })
+        .then_some(matches)
+    }
+
+    /// Visits nonempty matches in order. Returns `false` when `cancelled`
+    /// is set or `visit` stops early, without materializing other matches.
+    pub fn visit_matches(
+        &self,
+        text: &Rope,
+        cancelled: impl Fn() -> bool,
+        mut visit: impl FnMut(Range<BufferOffset>) -> bool,
+    ) -> bool {
         let Some(pattern) = &self.pattern else {
-            return Some(matches);
+            return !cancelled();
         };
         let rows = u32::try_from(text.line_count()).unwrap_or(u32::MAX);
         for row in 0..rows {
             if cancelled() {
-                return None;
+                return false;
             }
             let Some(line) = text.line_range(row) else {
                 break;
             };
             let content = text.slice(line.clone());
-            matches.extend(
-                pattern
-                    .find_iter(&content)
-                    .filter(|found| !found.is_empty())
-                    .map(|found| line.start + found.start()..line.start + found.end()),
-            );
+            for found in pattern
+                .find_iter(&content)
+                .filter(|found| !found.is_empty())
+            {
+                if cancelled() || !visit(line.start + found.start()..line.start + found.end()) {
+                    return false;
+                }
+            }
         }
-        Some(matches)
+        !cancelled()
     }
 }
 

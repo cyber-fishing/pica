@@ -7,13 +7,14 @@
 //! document atomically. Until then no half-built document exists anywhere.
 
 use std::fs::Metadata;
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pica_editor::DocumentSession;
 use pica_markdown::DialectFlags;
 
-use crate::disk::{Fingerprint, file_unchanged, read_regular};
+use crate::disk::{Fingerprint, file_unchanged, open_regular, read_regular};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::registry::{DocumentId, OpenDocument};
@@ -68,8 +69,8 @@ impl StagedOpen {
     }
 
     /// Like [`StagedOpen::load`], but gives up with `Ok(None)` when
-    /// `cancelled` is set once the file has been read, before the (much
-    /// longer) parse begins.
+    /// `cancelled` is set before publication. Large reads check between
+    /// chunks and a parser already running finishes before it discards the result.
     ///
     /// # Errors
     ///
@@ -78,11 +79,32 @@ impl StagedOpen {
         self,
         cancelled: &AtomicBool,
     ) -> Result<Option<LoadedDocument>, WorkspaceError> {
-        let (bytes, metadata) = self.read()?;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        self.parse(&bytes, &metadata).map(Some)
+        let display = shown(&self.path);
+        let (mut file, metadata) = open_regular(&self.canonical, &display)?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 32 * 1024];
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(WorkspaceError::from_io(&display, error)),
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let parsed = self.parse(&bytes, &metadata);
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        parsed.map(Some)
     }
 
     fn read(&self) -> Result<(Vec<u8>, Metadata), WorkspaceError> {

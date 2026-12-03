@@ -253,30 +253,12 @@ impl FilesPanel {
         }
 
         let relative = join_name(rename.from.parent().as_ref(), &name);
-        let to = match self.relocate(&rename.from, &relative, false, cx) {
-            Ok(to) => to,
-            Err(WorkspaceError::IncompleteRenamePlan { skipped }) => {
-                self.cancel_rename(cx);
-                // The prompt closes when this handler returns; opening the
-                // confirmation now would be closed with it.
-                let (files, from) = (cx.entity(), rename.from.clone());
-                window.defer(cx, move |window, cx| {
-                    files.update(cx, |this, cx| {
-                        this.confirm_incomplete_rename(&from, &relative, &skipped, window, cx);
-                    });
-                });
-                return Ok(PromptDecision::Close);
-            }
-            Err(error) => return Err(rename_error(&rename.from, &error)),
-        };
+        self.start_relocation(&rename.from, &relative, false, window, cx)
+            .map_err(|error| rename_error(&rename.from, &error))?;
         self.rename = None;
         self.dialog_field = None;
         self.context_menu = None;
         self.error = None;
-        cx.emit(FilesEvent::Renamed {
-            from: rename.from.clone(),
-            to,
-        });
         cx.notify();
         Ok(PromptDecision::Close)
     }

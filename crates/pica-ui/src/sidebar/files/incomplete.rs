@@ -77,20 +77,10 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.relocate(from, relative, true, cx) {
-            Ok(to) => {
-                self.select_path(&to);
-                self.reveal(&to, cx);
-                cx.emit(super::FilesEvent::Renamed {
-                    from: from.clone(),
-                    to,
-                });
-            }
-            Err(error) => {
-                self.tree.refresh(self.model.read(cx).session());
-                let message: SharedString = move_error(from, &error);
-                toast(window, cx, ToastKind::Error, message);
-            }
+        if let Err(error) = self.start_relocation(from, relative, true, window, cx) {
+            self.tree.refresh(self.model.read(cx).session());
+            let message: SharedString = move_error(from, &error);
+            toast(window, cx, ToastKind::Error, message);
         }
         cx.notify();
     }

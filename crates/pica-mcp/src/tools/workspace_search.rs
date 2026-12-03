@@ -1,7 +1,7 @@
 //! `workspace_search`: cross-file search.
 
 use pica_editor::FindOptions;
-use pica_workspace::{SearchQuery, WorkspaceSnapshot};
+use pica_workspace::{SearchQuery, SearchResults, WorkspaceSnapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -50,7 +50,10 @@ impl WorkspaceSearch {
         snapshot: &WorkspaceSnapshot,
         query: &SearchQuery,
     ) -> Result<Value, ToolError> {
-        let results = snapshot.search(query)?;
+        Ok(Self::result(snapshot.search(query)?))
+    }
+
+    pub(super) fn result(results: SearchResults) -> Value {
         let hits: Vec<Value> = results
             .hits
             .iter()
@@ -64,7 +67,7 @@ impl WorkspaceSearch {
             })
             .collect();
         let skipped: Vec<&str> = results.skipped.iter().map(|path| path.as_str()).collect();
-        Ok(json!({ "hits": hits, "truncated": results.truncated, "skipped": skipped }))
+        json!({ "hits": hits, "truncated": results.truncated, "skipped": skipped })
     }
 }
 
