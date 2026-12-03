@@ -228,26 +228,30 @@ pub(super) fn quit_all(current: WindowId, cx: &mut App) {
                     continue;
                 };
                 let choice = answer.await.unwrap_or(2);
-                let proceed = host
-                    .update(cx, |view, window, cx| {
-                        if !view.model().is_some_and(|current| current == &model) {
-                            return false;
+                let outcome = host.update(cx, |view, _, cx| {
+                    if view.model() != Some(&model) {
+                        return gpui::Task::ready(super::save_batch::BatchOutcome::Cancelled);
+                    }
+                    match choice {
+                        0 => view.save_documents(ids.clone(), cx),
+                        1 => {
+                            approved.extend(
+                                dirty
+                                    .into_iter()
+                                    .map(|(doc, _, revision)| ((model_id, doc), revision)),
+                            );
+                            gpui::Task::ready(super::save_batch::BatchOutcome::Saved)
                         }
+                        _ => gpui::Task::ready(super::save_batch::BatchOutcome::Cancelled),
+                    }
+                });
+                let Ok(outcome) = outcome else { return };
+                let proceed = outcome.await == super::save_batch::BatchOutcome::Saved;
+                let _ = host.update(cx, |view, _, cx| {
+                    if view.model() == Some(&model) {
                         view.release_autosave(&ids, cx);
-                        match choice {
-                            0 => view.save_documents(ids, window, cx),
-                            1 => {
-                                approved.extend(
-                                    dirty
-                                        .into_iter()
-                                        .map(|(doc, _, revision)| ((model_id, doc), revision)),
-                                );
-                                true
-                            }
-                            _ => false,
-                        }
-                    })
-                    .unwrap_or(false);
+                    }
+                });
                 if !proceed {
                     return;
                 }

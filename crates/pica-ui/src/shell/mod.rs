@@ -29,6 +29,7 @@ mod quit;
 mod recovery;
 mod render;
 mod resources;
+mod save_batch;
 mod save_commands;
 mod save_flow;
 mod session_cap;

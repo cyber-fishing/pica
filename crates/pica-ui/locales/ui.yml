@@ -2982,6 +2982,12 @@ publish_progress:
     zh-CN: "推送已取消，远端可能已接收提交。请先重新比较远端分支，再次确认发布。"
 
 tasks:
+  save_all:
+    en: "Save documents"
+    zh-CN: "保存文档"
+  files_saved:
+    en: "Files saved"
+    zh-CN: "已保存文件"
   open_file:
     en: "Open %{name}"
     zh-CN: "打开 %{name}"

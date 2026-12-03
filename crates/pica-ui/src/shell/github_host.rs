@@ -34,19 +34,42 @@ impl WorkbenchView {
             self.report(i18n::tr("github.open_folder_first"), cx);
             return;
         };
+        let model = open.model.downgrade();
+        let save = self.save_all(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = save.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.model() != model.upgrade().as_ref() {
+                    return;
+                }
+                match result {
+                    super::save_batch::BatchOutcome::Saved
+                        if this.dirty_documents(cx).is_empty() =>
+                    {
+                        this.start_github_docs(window, cx)
+                    }
+                    super::save_batch::BatchOutcome::Cancelled => {}
+                    super::save_batch::BatchOutcome::Saved
+                    | super::save_batch::BatchOutcome::Incomplete => components::toast(
+                        window,
+                        cx,
+                        ToastKind::Error,
+                        i18n::tr("site_export.unsaved_failed"),
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_github_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
         let session = open.model.read(cx).session();
         let root = session.root().to_path_buf();
         let config = *session.config();
         let tasks = open.status.read(cx).tasks().downgrade();
-        if !self.save_all(window, cx) {
-            components::toast(
-                window,
-                cx,
-                ToastKind::Error,
-                i18n::tr("site_export.unsaved_failed"),
-            );
-            return;
-        }
         let environment = self.export.environment();
         github::docs_site::start(
             window,
