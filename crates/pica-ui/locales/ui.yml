@@ -1324,8 +1324,8 @@ settings:
     en: "Formula Preview"
     zh-CN: "公式预览"
   plugin_math_preview_description:
-    en: "Typeset Markdown formulas in Live view and the outline."
-    zh-CN: "在实时视图和大纲中排版 Markdown 公式。"
+    en: "Typeset inline and block equations."
+    zh-CN: "排版行内公式和独立公式。"
   plugin_table_operations:
     en: "Table Operations"
     zh-CN: "表格操作"
@@ -1363,8 +1363,8 @@ settings:
     en: "Code Highlighting"
     zh-CN: "代码高亮"
   plugin_code_highlighting_description:
-    en: "Color fenced code by language in Live and Source."
-    zh-CN: "在 Live 和源码模式中，按语言为围栏代码块着色。"
+    en: "Color keywords, strings, and comments by language."
+    zh-CN: "按编程语言为关键字、字符串和注释着色。"
   plugin_note_media:
     en: "Note Media"
     zh-CN: "笔记媒体"
@@ -1453,8 +1453,8 @@ settings:
     en: "Publish panel or workspace menu"
     zh-CN: "发布面板或工作区菜单"
   plugin_math_preview_use:
-    en: "Formulas in Live"
-    zh-CN: "Live 模式的公式"
+    en: "Live view and Outline"
+    zh-CN: "Live 模式和大纲"
   plugin_media_preview_use:
     en: "Open a media file from the file tree"
     zh-CN: "从文件树打开媒体文件"
@@ -1495,8 +1495,8 @@ settings:
     en: "Mermaid Diagrams"
     zh-CN: "Mermaid 图表"
   plugin_mermaid_description:
-    en: "Render Mermaid code blocks as diagrams in Live."
-    zh-CN: "在 Live 模式中将 Mermaid 代码块显示为图表。"
+    en: "Preview flowcharts and other Mermaid diagrams."
+    zh-CN: "预览流程图和其他 Mermaid 图表。"
   feishu_cli_path:
     en: "Lark CLI executable"
     zh-CN: "Lark CLI 可执行文件"

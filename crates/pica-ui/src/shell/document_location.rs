@@ -56,14 +56,13 @@ impl WorkbenchView {
                 let button = Button::new(("document-return", pane_index))
                     .icon(Icon::ChevronLeft)
                     .ghost()
-                    .inline_icon()
                     .tooltip(label.clone())
                     .accessibility_label(label.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.return_from_document(pane_id, tab, destination, window, cx);
                     }));
                 if compact {
-                    button
+                    button.inline_icon()
                 } else {
                     button.label(label).small()
                 }

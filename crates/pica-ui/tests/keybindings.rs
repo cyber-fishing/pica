@@ -434,7 +434,7 @@ fn the_page_lists_problems_from_the_file_and_stays_searchable(cx: &mut TestAppCo
     panel.update(cx, |panel, cx| panel.set_query(title, cx));
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.visible_sections()),
-        [SettingsSection::Keybindings],
-        "a command's name finds its shortcut row"
+        [SettingsSection::Keybindings, SettingsSection::Plugins],
+        "a plugin command finds its shortcut row and the owning plugin"
     );
 }

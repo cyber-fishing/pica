@@ -29,7 +29,6 @@ impl SettingsPanel {
         let mut content = div().flex().flex_col().gap(px(shell.space_lg)).child(
             div().flex().child(
                 Button::new("plugins-enabled-only")
-                    .ghost()
                     .small()
                     .label(i18n::tr("settings.plugins_enabled_only"))
                     .selected(enabled_only)
