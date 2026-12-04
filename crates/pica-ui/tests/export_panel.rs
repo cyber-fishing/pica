@@ -21,7 +21,7 @@ use pica_export::{
 use pica_ui::components::{CONFIRM_BUTTON, close_dialog, has_dialog, toast_count};
 use pica_ui::export::{Blocker, Check, ExportPanel, Failure, Run, Unavailable};
 use pica_ui::keymap::ExportDocument;
-use pica_ui::{Theme, WorkbenchView};
+use pica_ui::{SettingsManager, Theme, WorkbenchView};
 
 const PRIMARY: &str = if cfg!(target_os = "macos") {
     "cmd"
@@ -133,6 +133,11 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("document_export", true);
+            manager.save(settings, cx).expect("enable document export");
+        });
         pica_ui::keymap::install(cx);
         pica_ui::shell::install_app_actions(cx);
     });
@@ -194,6 +199,19 @@ fn open_panel(fx: &Fixture, cx: &mut VisualTestContext) -> Entity<ExportPanel> {
 fn panel_open(fx: &Fixture, cx: &mut VisualTestContext) -> bool {
     fx.view
         .read_with(cx, |view, _| view.export_panel().is_some())
+}
+
+fn set_export_enabled(fx: &Fixture, cx: &mut VisualTestContext, enabled: bool) {
+    let manager = fx
+        .view
+        .read_with(cx, |view, _| view.settings_manager().clone());
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.set_enabled("document_export", enabled);
+        manager
+            .save(settings, cx)
+            .expect("save document export preference");
+    });
 }
 
 fn start(panel: &Entity<ExportPanel>, cx: &mut VisualTestContext) {
@@ -752,6 +770,63 @@ fn replacing_an_existing_output_needs_confirmation(cx: &mut TestAppContext) {
     settle(cx);
     assert!(matches!(run_of(&panel, cx), Run::Succeeded(_)));
     assert_ne!(std::fs::read_to_string(&output).unwrap(), "old");
+}
+
+#[gpui::test]
+fn a_confirmation_from_before_plugin_disable_cannot_restart_export(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let output = default_output(&fx);
+    std::fs::write(&output, "old").expect("existing output");
+    let panel = open_panel(&fx, cx);
+    start(&panel, cx);
+    settle(cx);
+    assert!(cx.update(has_dialog));
+
+    set_export_enabled(&fx, cx, false);
+    settle(cx);
+    assert!(!panel_open(&fx, cx));
+    assert!(cx.update(|window, _| window.try_find(("export-document", 0usize)).is_none()));
+    cx.dispatch_action(ExportDocument);
+    settle(cx);
+    assert!(!panel_open(&fx, cx));
+
+    set_export_enabled(&fx, cx, true);
+    settle(cx);
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    settle(cx);
+    assert_eq!(fx.environment.runs(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&output).expect("preserved file"),
+        "old"
+    );
+    let fresh = open_panel(&fx, cx);
+    assert_ne!(panel, fresh);
+    start(&fresh, cx);
+    settle(cx);
+    cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
+    settle(cx);
+    assert!(matches!(run_of(&fresh, cx), Run::Succeeded(_)));
+}
+
+#[gpui::test]
+fn disabling_export_cancels_the_task_and_releases_the_form(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+    start(&panel, cx);
+    assert!(matches!(run_of(&panel, cx), Run::Running { .. }));
+    let closed = panel.downgrade();
+    drop(panel);
+
+    set_export_enabled(&fx, cx, false);
+    settle(cx);
+    assert!(!panel_open(&fx, cx));
+    assert!(closed.upgrade().is_none());
+    assert!(!default_output(&fx).exists());
+    cx.update(|window, cx| window.click("task-center-button", cx));
+    settle(cx);
+    assert!(cx.update(|window, _| window.find("task-center-recent").visible()));
 }
 
 #[gpui::test]

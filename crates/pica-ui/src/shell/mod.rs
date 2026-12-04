@@ -10,7 +10,7 @@ mod comparison;
 mod disk;
 mod documents;
 mod events;
-mod export_host;
+pub(crate) mod export_host;
 mod external_drop;
 pub(crate) mod feishu;
 mod frame;
@@ -539,12 +539,10 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
-                    if change.previous.plugins.enabled(feishu::PLUGIN.id)
-                        != change.current.plugins.enabled(feishu::PLUGIN.id)
-                    {
-                        this.attach_feishu_status(cx);
-                    }
                     if change.previous.plugins != change.current.plugins {
+                        crate::official_plugins::workbench_activation_changed(
+                            this, change, window, cx,
+                        );
                         this.close_command_palette(window, cx);
                     }
                     let mcp = &change.current.mcp;

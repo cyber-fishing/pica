@@ -55,7 +55,11 @@ fn install(path: &Path, cx: &mut App) {
     KeybindingsManager::install(KeybindingsStore::load(path), cx);
     pica_ui::keymap::install(cx);
     pica_ui::i18n::assume_system_languages(&["en"], cx);
-    SettingsManager::ensure(cx);
+    SettingsManager::ensure(cx).update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.set_enabled("document_export", true);
+        manager.save(settings, cx).expect("enable document export");
+    });
 }
 
 /// Every chord the live keymap binds to `export`, as normalised text.

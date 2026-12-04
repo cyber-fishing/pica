@@ -1308,6 +1308,12 @@ settings:
   section_plugins_description:
     en: "Choose which bundled plugins to enable."
     zh-CN: "按需启用随 Pica 提供的插件。"
+  plugin_document_export:
+    en: "Document Export"
+    zh-CN: "文档导出"
+  plugin_document_export_description:
+    en: "Export the current Markdown document to PDF, HTML, or other formats."
+    zh-CN: "将当前 Markdown 文档导出为 PDF、HTML 等格式。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"

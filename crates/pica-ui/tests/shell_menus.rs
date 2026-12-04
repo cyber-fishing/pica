@@ -620,6 +620,18 @@ mod window_menu_tests {
         }
         click("File", cx);
         item("Open Recent", cx);
+        assert!(!items(cx).iter().any(|label| label == "Export…"));
+        cx.simulate_keystrokes("escape");
+        let settings = fx
+            .view
+            .read_with(cx, |view, _| view.settings_manager().clone());
+        settings.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("document_export", true);
+            manager.save(settings, cx).expect("enable document export");
+        });
+        cx.run_until_parked();
+        click("File", cx);
         item("Export…", cx);
         click("Export…", cx);
         assert!(

@@ -25,6 +25,7 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
         Contribution::Command(FEISHU_DIFF),
         Contribution::Command(FEISHU_CREATE),
         Contribution::WorkbenchActions(super::contribute_actions),
+        Contribution::WorkbenchActivation(|view, _, _, cx| view.attach_feishu_status(cx)),
         Contribution::Settings {
             search_keys: &["settings.feishu_cli_path", "settings.feishu_check"],
             render: SettingsPanel::feishu_section,

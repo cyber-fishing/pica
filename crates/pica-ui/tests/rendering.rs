@@ -355,7 +355,11 @@ mod rendering {
         cx.update(|cx| {
             Theme::light().install(cx);
             components::init(cx);
-            SettingsManager::ensure(cx);
+            SettingsManager::ensure(cx).update(cx, |manager, cx| {
+                let mut settings = manager.settings().clone();
+                settings.plugins.set_enabled("document_export", true);
+                manager.save(settings, cx).expect("enable document export");
+            });
             pica_ui::keymap::install(cx);
             set_locale("en", cx);
         });
@@ -944,9 +948,20 @@ mod rendering {
         let (rows, reason, shortcut, muted) = cx
             .update_window(window, |_, window, cx| {
                 window.find_by_label(&pica_ui::i18n::tr("command_palette.title"));
+                let media_row = workbench
+                    .read(cx)
+                    .command_palette()
+                    .expect("open command palette")
+                    .read(cx)
+                    .listed()
+                    .iter()
+                    .position(|id| *id == pica_ui::action_registry::INSERT_MEDIA_ID)
+                    .expect("insert media command");
                 let rows = window.find("command-palette-rows").bounds();
-                let reason = window.find(("command-palette-reason", 1usize)).bounds();
-                let shortcut = window.find(("command-palette-shortcut", 0usize)).bounds();
+                let reason = window.find(("command-palette-reason", media_row)).bounds();
+                let shortcut = window
+                    .find(("command-palette-shortcut", media_row))
+                    .bounds();
                 let muted = gpui::Rgba::from(Theme::current(cx).shell.text_muted);
                 (rows, reason, shortcut, muted)
             })

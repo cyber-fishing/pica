@@ -46,6 +46,9 @@ pub struct ExportPanel {
     pub(super) check_task: Task<()>,
     pub(super) run_task: Task<()>,
     pub(super) active: Option<TaskHandle>,
+    /// A form invalidated by stopping the plugin. Weak callbacks may still
+    /// reference it while its last task reports a terminal result.
+    retired: bool,
     /// Whether the target's text has emoji, per document revision: the PDF
     /// fonts have none, so the panel warns.
     emoji: Option<(DocumentId, Revision, bool)>,
@@ -103,6 +106,7 @@ impl ExportPanel {
             check_task: Task::ready(()),
             run_task: Task::ready(()),
             active: None,
+            retired: false,
             emoji: None,
             finished: None,
             _format_events: format_events,
@@ -309,7 +313,10 @@ impl ExportPanel {
     /// Inspects the output and starts the export. `confirmed` means the user
     /// agreed to replace the file that is there.
     fn start_checked(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocker().is_some() {
+        if self.retired
+            || !crate::shell::export_host::PLUGIN.enabled(cx)
+            || self.blocker().is_some()
+        {
             return;
         }
         let Ok(target) = &self.target else {
@@ -381,6 +388,17 @@ impl ExportPanel {
         if let Some(task) = &self.active {
             task.cancel(cx);
         }
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired
+    }
+
+    pub(crate) fn retire(&mut self, cx: &mut Context<Self>) {
+        self.retired = true;
+        self.check_task = Task::ready(());
+        self.cancel_export(cx);
+        cx.notify();
     }
 }
 

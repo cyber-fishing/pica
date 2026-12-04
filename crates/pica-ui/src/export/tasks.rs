@@ -53,7 +53,9 @@ impl ExportPanel {
     /// Verifies the bundled runtime again (Retry): every digest and version
     /// is recomputed instead of reusing the cached result.
     pub fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.verify_runtime(true, window, cx);
+        if !self.is_retired() && crate::shell::export_host::PLUGIN.enabled(cx) {
+            self.verify_runtime(true, window, cx);
+        }
     }
 
     /// Verifies the runtime in the background. The first check of a process

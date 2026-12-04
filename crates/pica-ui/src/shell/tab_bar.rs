@@ -424,7 +424,7 @@ impl WorkbenchView {
         let overflow_owner = cx.weak_entity();
         let target = self.action_target_for_tab(active_tab, cx);
         let overflow_export = action_registry::registry()
-            .resolve(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &target)
+            .resolve_active(EXPORT_DOCUMENT_ID, ActionSurface::Menu, &target, cx)
             .filter(|action| action.visible())
             .map(|action| (action.icon(), action.title(), action.enabled()));
         let overflow = icon_button(
@@ -500,10 +500,11 @@ impl WorkbenchView {
             menu
         });
         let export = active_tab.and_then(|tab| {
-            let action = action_registry::registry().resolve(
+            let action = action_registry::registry().resolve_active(
                 EXPORT_DOCUMENT_ID,
                 ActionSurface::Toolbar,
                 &target,
+                cx,
             )?;
             action.visible().then(|| {
                 icon_button(

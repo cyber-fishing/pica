@@ -17,9 +17,7 @@ use crate::export::Unavailable;
 use crate::github::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 use crate::i18n;
 use crate::keybindings::{Chord, KeybindingsManager, Resolution};
-use crate::keymap::{
-    ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
-};
+use crate::keymap::{OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection};
 use crate::shell::site_publish::PublishSite;
 use crate::site_visibility::ToggleSiteVisibility;
 
@@ -509,6 +507,20 @@ impl ActionRegistry {
         })
     }
 
+    /// Resolves a product UI entry only when its owning plugin is enabled.
+    pub(crate) fn resolve_active<'a>(
+        &'a self,
+        id: &str,
+        surface: ActionSurface,
+        target: &ActionTarget,
+        cx: &App,
+    ) -> Option<ResolvedAction<'a>> {
+        if !crate::official_plugins::action_available(id, cx) {
+            return None;
+        }
+        self.resolve(id, surface, target)
+    }
+
     /// Visible actions available to a surface, in stable registration order.
     #[must_use]
     pub fn visible_actions(
@@ -666,28 +678,6 @@ pub(crate) const ANY_TARGET: TargetRequirement = TargetRequirement {
 pub(crate) const MARKDOWN_TARGET: TargetRequirement = TargetRequirement {
     document: DocumentKind::Markdown,
     revision: NO_REVISION,
-};
-
-const EXPORT_DOCUMENT: ActionDescriptor = ActionDescriptor {
-    id: EXPORT_DOCUMENT_ID,
-    title_key: "menu.export",
-    accessibility_key: "shell.export_current",
-    icon: Icon::Export,
-    default_binding: Some(DefaultBinding {
-        mac: "cmd-shift-e",
-        other: "ctrl-shift-e",
-        context: None,
-    }),
-    target: TargetRequirement {
-        document: DocumentKind::Markdown,
-        revision: RevisionPolicy::BackgroundStart,
-    },
-    unavailable: UnavailablePolicy::Explain,
-    unavailable_key: None,
-    menu: true,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<ExportDocument>(),
 };
 
 const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
@@ -872,7 +862,6 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
 };
 
 const WORKBENCH_ACTIONS: &[ActionDescriptor] = &[
-    EXPORT_DOCUMENT,
     INSERT_MEDIA,
     OPEN_SETTINGS,
     TOGGLE_PROJECTION,
@@ -905,12 +894,13 @@ mod tests {
     use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
     use super::*;
+    use crate::keymap::ExportDocument;
 
     const fn descriptor(id: &'static str, binding: Option<DefaultBinding>) -> ActionDescriptor {
         ActionDescriptor {
             id,
             default_binding: binding,
-            ..EXPORT_DOCUMENT
+            ..INSERT_MEDIA
         }
     }
 
@@ -936,13 +926,10 @@ mod tests {
             }),
         ),
     ];
-    static DISABLED: [ActionDescriptor; 1] = [ActionDescriptor {
-        unavailable: UnavailablePolicy::Disable,
-        ..EXPORT_DOCUMENT
-    }];
+    static DISABLED: [ActionDescriptor; 1] = [INSERT_MEDIA];
     static MISSING_TITLE: [ActionDescriptor; 1] = [ActionDescriptor {
         title_key: "",
-        ..EXPORT_DOCUMENT
+        ..INSERT_MEDIA
     }];
     static DISJOINT_CONTEXTS: [ActionDescriptor; 2] = [
         descriptor(
@@ -1079,11 +1066,11 @@ mod tests {
         assert_eq!(
             ids[..5],
             [
-                EXPORT_DOCUMENT_ID,
                 INSERT_MEDIA_ID,
                 OPEN_SETTINGS_ID,
                 TOGGLE_PROJECTION_ID,
                 GITHUB_SIGN_IN_ID,
+                GITHUB_SIGN_OUT_ID,
             ],
             "the first commands keep their order as later ones are appended"
         );
@@ -1164,11 +1151,11 @@ mod tests {
         let registry = ActionRegistry::new(&DISABLED);
         let menu = registry
             .resolve(
-                EXPORT_DOCUMENT_ID,
+                INSERT_MEDIA_ID,
                 ActionSurface::Menu,
                 &ActionTarget::NoDocument,
             )
-            .expect("disabled menu export");
+            .expect("disabled menu command");
         assert!(menu.visible());
         assert!(!menu.enabled());
         assert_eq!(menu.unavailable(), Some(Unavailable::NoDocument));
@@ -1178,11 +1165,11 @@ mod tests {
         ));
         let toolbar = registry
             .resolve(
-                EXPORT_DOCUMENT_ID,
+                INSERT_MEDIA_ID,
                 ActionSurface::Toolbar,
                 &ActionTarget::NoDocument,
             )
-            .expect("disabled toolbar export");
+            .expect("disabled toolbar command");
         assert!(!toolbar.visible());
         assert!(!toolbar.enabled());
     }
@@ -1206,7 +1193,7 @@ mod tests {
         assert_eq!(
             ActionRegistry::new(&MISSING_TITLE).validate(),
             Err(vec![RegistryError::InvalidMetadata {
-                id: EXPORT_DOCUMENT_ID,
+                id: INSERT_MEDIA_ID,
             }])
         );
     }
