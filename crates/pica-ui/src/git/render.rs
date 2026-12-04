@@ -757,6 +757,7 @@ impl Render for GitPanel {
         };
         let publish = crate::action_registry::registry()
             .descriptor(crate::action_registry::SITE_PUBLISH_ID)
+            .filter(|_| crate::shell::site_publish::PLUGIN.enabled(cx))
             .map(|action| {
                 Button::new("git-panel-publish-site")
                     .label(if self.published_site.is_some() {

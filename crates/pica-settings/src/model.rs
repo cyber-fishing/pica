@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 10;
+pub const SETTINGS_VERSION: u32 = 11;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -166,6 +166,13 @@ impl Settings {
                 .plugins
                 .0
                 .entry("document_export".to_owned())
+                .or_insert(true);
+        }
+        if version < 11 {
+            settings
+                .plugins
+                .0
+                .entry("site_publishing".to_owned())
                 .or_insert(true);
         }
         if version < SETTINGS_VERSION {
@@ -743,6 +750,18 @@ mod tests {
     }
 
     #[test]
+    fn site_publishing_is_opt_in_on_install_and_preserved_on_upgrade() {
+        assert!(!Settings::default().plugins.enabled("site_publishing"));
+        let upgraded = Settings::from_toml("version = 10\n[plugins]\ndocument_export = false\n")
+            .expect("v10 config");
+        assert!(upgraded.plugins.enabled("site_publishing"));
+        assert!(!upgraded.plugins.enabled("document_export"));
+        let explicit = Settings::from_toml("version = 10\n[plugins]\nsite_publishing = false\n")
+            .expect("v10 config with explicit choice");
+        assert!(!explicit.plugins.enabled("site_publishing"));
+    }
+
+    #[test]
     fn pushes_use_git_push_until_the_user_picks_send_pack() {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
@@ -828,6 +847,7 @@ mod tests {
             "code_highlighting",
             "mermaid",
             "document_export",
+            "site_publishing",
         ] {
             migrated_defaults.plugins.set_enabled(id, true);
         }

@@ -59,6 +59,8 @@ impl PublishPanel {
     ) {
         let name = row.title().map_or_else(|| row.kind.clone(), str::to_owned);
         let (id, panel) = (row.id.clone(), cx.weak_entity());
+        let site = self.site.clone();
+        let confirm_site = site.clone();
         ConfirmDialog::new(
             i18n::tr("publish_center.remove_title"),
             i18n::text(
@@ -70,9 +72,13 @@ impl PublishPanel {
         .confirm_label(i18n::tr("publish_center.remove"))
         .danger()
         .open(window, cx, move |_, cx| {
+            if !confirm_site.active() {
+                return;
+            }
             let id = id.clone();
             let _ = panel.update(cx, |panel, cx| panel.remove(id, cx));
         });
+        site.track_dialog(window, cx, |_| {});
     }
 
     pub(super) fn row(&self, index: usize, row: &TargetRow, cx: &mut Context<Self>) -> AnyElement {

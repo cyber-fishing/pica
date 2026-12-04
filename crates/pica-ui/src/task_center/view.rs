@@ -143,7 +143,7 @@ impl TaskList {
             row = row.border_t_1().border_color(shell.border);
         }
         let icon = match (task.kind, task.scope) {
-            (TaskKind::Export, Scope::Workspace) => Icon::FolderOpen,
+            (TaskKind::Export, Scope::Workspace) | (TaskKind::SiteExport, _) => Icon::FolderOpen,
             (TaskKind::Export, Scope::Document(_)) => Icon::Export,
             (TaskKind::Publish, _) => Icon::ExternalLink,
             (TaskKind::Import, _) => Icon::FilePlus,
@@ -189,7 +189,8 @@ impl TaskList {
             .child(headline)
             .children(work_progress(task, shell))
             .children(task_details(task, expanded, failed, shell));
-        if task.cancellable || !results.is_empty() || can_expand {
+        let results = results.iter().filter(|action| action.available(cx));
+        if task.cancellable || results.clone().next().is_some() || can_expand {
             let center = self.center.clone();
             let actions = div()
                 .flex()
@@ -205,7 +206,7 @@ impl TaskList {
                             let _ = center.update(cx, |center, cx| center.cancel(token, cx));
                         })
                 }))
-                .children(results.iter().cloned().enumerate().map(|(index, action)| {
+                .children(results.cloned().enumerate().map(|(index, action)| {
                     let icon = match action.label {
                         "tasks.retry" => Icon::Refresh,
                         "export.reveal" => Icon::Folder,
@@ -222,6 +223,9 @@ impl TaskList {
                         .icon(icon)
                         .label(i18n::tr(action.label))
                         .on_click(move |_, window, cx| {
+                            if !action.available(cx) {
+                                return;
+                            }
                             if action.label != "export.reveal" {
                                 let _ =
                                     owner.update(cx, |center, cx| center.close_list(window, cx));

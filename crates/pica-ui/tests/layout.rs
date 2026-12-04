@@ -381,14 +381,26 @@ fn activity_status_and_tab_overflow_controls_are_live(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("status-sidebar", cx));
     settle(cx);
 
-    cx.update(|window, cx| window.click(ActivityBar::item_id(SidebarPanel::ALL.len()), cx));
+    let button = cx.update(|window, _| {
+        window
+            .find_by_label(&pica_ui::i18n::tr("menu.go_to_file"))
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(button, gpui::Modifiers::default());
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.quick_open().is_some()));
     cx.update(|window, cx| window.press("escape", cx));
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.quick_open().is_none()));
 
-    cx.update(|window, cx| window.click(ActivityBar::item_id(SidebarPanel::ALL.len() + 1), cx));
+    let button = cx.update(|window, _| {
+        window
+            .find_by_label(&pica_ui::i18n::tr("shell.settings_tooltip"))
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(button, gpui::Modifiers::default());
     settle(cx);
     assert!(fx.view.read_with(cx, |view, _| view.settings_open()));
     fx.view

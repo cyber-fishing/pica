@@ -136,6 +136,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
         SettingsManager::ensure(cx).update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
             settings.plugins.set_enabled("document_export", true);
+            settings.plugins.set_enabled("site_publishing", true);
             manager.save(settings, cx).expect("enable document export");
         });
         pica_ui::keymap::install(cx);
@@ -201,16 +202,14 @@ fn panel_open(fx: &Fixture, cx: &mut VisualTestContext) -> bool {
         .read_with(cx, |view, _| view.export_panel().is_some())
 }
 
-fn set_export_enabled(fx: &Fixture, cx: &mut VisualTestContext, enabled: bool) {
+fn set_plugin_enabled(fx: &Fixture, cx: &mut VisualTestContext, id: &str, enabled: bool) {
     let manager = fx
         .view
         .read_with(cx, |view, _| view.settings_manager().clone());
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
-        settings.plugins.set_enabled("document_export", enabled);
-        manager
-            .save(settings, cx)
-            .expect("save document export preference");
+        settings.plugins.set_enabled(id, enabled);
+        manager.save(settings, cx).expect("save plugin preference");
     });
 }
 
@@ -783,7 +782,7 @@ fn a_confirmation_from_before_plugin_disable_cannot_restart_export(cx: &mut Test
     settle(cx);
     assert!(cx.update(has_dialog));
 
-    set_export_enabled(&fx, cx, false);
+    set_plugin_enabled(&fx, cx, "document_export", false);
     settle(cx);
     assert!(!panel_open(&fx, cx));
     assert!(cx.update(|window, _| window.try_find(("export-document", 0usize)).is_none()));
@@ -791,7 +790,7 @@ fn a_confirmation_from_before_plugin_disable_cannot_restart_export(cx: &mut Test
     settle(cx);
     assert!(!panel_open(&fx, cx));
 
-    set_export_enabled(&fx, cx, true);
+    set_plugin_enabled(&fx, cx, "document_export", true);
     settle(cx);
     cx.update(|window, cx| window.click(CONFIRM_BUTTON, cx));
     settle(cx);
@@ -819,7 +818,7 @@ fn disabling_export_cancels_the_task_and_releases_the_form(cx: &mut TestAppConte
     let closed = panel.downgrade();
     drop(panel);
 
-    set_export_enabled(&fx, cx, false);
+    set_plugin_enabled(&fx, cx, "document_export", false);
     settle(cx);
     assert!(!panel_open(&fx, cx));
     assert!(closed.upgrade().is_none());
@@ -1275,6 +1274,81 @@ fn publishing_from_workspace_surfaces_opens_the_same_offline_preview(cx: &mut Te
     assert!(
         cx.update(has_dialog),
         "the task opens the same publish dialog"
+    );
+}
+
+#[gpui::test]
+fn disabling_site_publishing_retires_folder_picks_and_pending_exports(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    let root = tempfile::tempdir().expect("export parent");
+    let output = root.path().join("site");
+    let choose = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.click("files-workspace-menu", cx));
+        settle(cx);
+        click_menu_item("Export as Website…", cx);
+        assert!(cx.did_prompt_for_paths());
+    };
+
+    choose(cx);
+    set_plugin_enabled(&fx, cx, "site_publishing", false);
+    set_plugin_enabled(&fx, cx, "site_publishing", true);
+    cx.simulate_path_prompt_response(|_| Some(vec![output.clone()]));
+    settle(cx);
+    assert!(!cx.update(has_dialog));
+
+    choose(cx);
+    cx.simulate_path_prompt_response(|_| Some(vec![output.clone()]));
+    settle(cx);
+    assert!(cx.update(has_dialog));
+    set_plugin_enabled(&fx, cx, "site_publishing", false);
+    settle(cx);
+    assert!(!cx.update(has_dialog));
+    assert!(!output.exists());
+    assert_eq!(fx.environment.runs(), 0);
+
+    cx.update(|window, cx| window.click("files-workspace-menu", cx));
+    settle(cx);
+    let items = menu_labels(cx);
+    assert!(!items.iter().any(|label| label == "Export as Website…"));
+    assert!(!items.iter().any(|label| label == "Publish website…"));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.update(|window, _| window.find(("export-document", 0usize)).visible()));
+}
+
+#[gpui::test]
+fn disabling_site_publishing_closes_the_wizard_and_hides_its_sidebar(cx: &mut TestAppContext) {
+    use pica_ui::sidebar::SidebarPanel;
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    open_note(&fx, cx);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Git, window, cx);
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("git-panel-publish-site", cx));
+    settle(cx);
+    assert!(cx.update(has_dialog));
+
+    set_plugin_enabled(&fx, cx, "site_publishing", false);
+    settle(cx);
+    assert!(!cx.update(has_dialog));
+    assert!(cx.update(|window, _| window.try_find("git-panel-publish-site").is_none()));
+
+    set_plugin_enabled(&fx, cx, "site_publishing", true);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.show_panel(SidebarPanel::Publish, window, cx);
+    });
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.panel()),
+        Some(SidebarPanel::Publish)
+    );
+    set_plugin_enabled(&fx, cx, "site_publishing", false);
+    settle(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.panel()),
+        Some(SidebarPanel::Files)
     );
 }
 

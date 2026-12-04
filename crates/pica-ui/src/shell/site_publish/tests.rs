@@ -66,6 +66,7 @@ fn open<'a>(
     let started = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&started);
     let hooks = Hooks {
+        session: super::SiteSession::default(),
         tasks: None,
         guided: Rc::new(move |kind, _, _| seen.borrow_mut().push(kind.to_owned())),
         published: Rc::new(|_| {}),

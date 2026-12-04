@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，桌面单篇文档导出插件基于 `main` 的 `aa78f61295279b49c144482b4d46dd385b3216aa`。 [PR #377](https://github.com/shihuaidexianyu/pica/pull/377)
+- **核对基线**　2026-12-04，桌面站点发布插件基于 `main` 的 `5737041b3854c3bc98fa9de6e8c74c9e67685600`。
+- 2026-12-04，桌面单篇文档导出插件基于 `main` 的 `aa78f61295279b49c144482b4d46dd385b3216aa`。 [PR #377](https://github.com/shihuaidexianyu/pica/pull/377)
 - 2026-12-04，官方插件贡献装配基于 `main` 的 `f5c503baf4cdc40a5471478f512479c5ea32b202`。 [PR #375](https://github.com/shihuaidexianyu/pica/pull/375)
 - 2026-12-04，基础编辑边界与编辑增强插件基于 `main` 的 `929af6ee65b540fa7267dc60ab5b2e10361fa779`。 [PR #373](https://github.com/shihuaidexianyu/pica/pull/373)
 - 2026-12-04，随包官方插件和飞书启停基于 `main` 的 `d48adcebbb181f23cd9df61fa1b237599b7c6e55`。 [PR #370](https://github.com/shihuaidexianyu/pica/pull/370)
@@ -85,6 +86,7 @@
 | CLI 导出（`pica export`）与 MCP 导出工具 | 已实装 | CST → Pandoc JSON AST → 随包 `pandoc --from=json`（PDF 再经随包 Typst），见 `m3-acceptance.zh-CN.md` 与 ADR 0006；CLI 的 `--pandoc` / `--pdf-engine` 已删除，运行时相对 `pica` 可执行文件解析 |
 | 桌面 Export 面板与随包运行时状态 | 已实装（运行时安装包仅 macOS 有） | #376，启用「设置 → 官方插件 → 文档导出」可打开面板。新安装默认停用，旧设置升级时保留导出。停用会收起面板，通过任务中心请求取消当前转换。站点导出、网站发布、CLI 和 MCP 使用各自的入口。#336 将随包 Pandoc / Typst 版本、健康状态和重新检查移到「设置 → 导出」。运行时不可用时，导出面板提供打开该设置的按钮。PDF 两阶段（Pandoc → Typst，仅随包 Noto Sans SC 与 Typst 内置字体，禁用系统字体）；随包字体没有 emoji，含 emoji 的文档导出 PDF 时面板警告，emoji 显示为空框。见 ADR 0006 |
 | 多位置导出入口与准确文档绑定 | 已实装 | #110；File 菜单、Markdown pane 可见 Export 图标（18px glyph / 32×32 target，中英文 tooltip/可访问名称）、pane“⋯”、Markdown 标签及文件树右键菜单、快捷键均复用同一面板。标签绑定被点击的 pane/标签，文件树可打开未加载文件并复用已打开文档的未保存 revision；PDF、Settings、非 Markdown 不提供误导性的直接入口，溢出菜单保留原因说明。默认快捷键为 `Cmd/Ctrl+Shift+E`，因为 `Cmd/Ctrl+E` 已用于行内代码。#137 起，上述入口的标题、图标、默认键位、目标与 enabled/visible 状态由统一 ActionRegistry 解析；#138 增加命令面板入口，并在执行前重新 resolve 当前文档、保留后台开始时冻结 revision 的契约；用户可在「键盘快捷键」改键（#139），关闭再启用插件后仍沿用该键位 |
+| 桌面站点发布插件 | 已实装 | #378。在「设置 → 官方插件 → 站点发布」启停桌面站点导出、本地预览、Git 和 GitHub 文档站发布。新安装默认关闭，升级保留站点入口、发布目标和发布范围。停用时请求取消站点任务，增量缓存保留。独立 CLI 沿用原入口。 |
 | 静态站点导出（`pica export-site`、文件树右键“导出为网站…”） | 部分实装 | #140；`pica-export::site`：每个 Markdown 经 CST → Pandoc JSON AST → 随包 Pandoc HTML writer，另生成 `index.html`（按文件夹树）、`404.html`、`sitemap.xml`（需 `--base-url`）、`.nojekyll`、`.pica-site` 标记。相对 Markdown 链接按 AST `Link` 节点改写为对应 `.html`，锚点沿用 Pica heading slug 并报告缺失锚点；图片/音视频/被链接文件复用便携资源暂存（`assets/pica-<hash>.*`，越界、隐藏、过大者不复制，只报告）。所有链接相对，子路径部署（GitHub 项目页）无需改写；`--base-url` 只用于 sitemap 与 404 页。输出目录必须不存在、为空或带 `.pica-site` 标记（标记逐一列出生成的文件，夹带其他文件或 `.git` 即拒绝且不删任何东西），工作区本身、其父目录与工作区内部目录一律拒绝；被链接文件只复制文件树列出的（遵守 `.gitignore`），其余只报告；暂存目录 + 重命名，取消/失败/`--strict` 不留残余；两次导出字节一致。`--dry-run` 预览文件清单。#228：每页都是"侧边栏文件夹树 + 面包屑 + 正文 + 上一篇/下一篇"；根目录和每个文件夹各有一个卡片页（文件夹卡片：背板、三张叠纸、磨砂前板；笔记卡片：一张纸），预览来自同一份 AST；根目录另写 `site.json`；脚注在框架内；浅色/深色/窄屏都已用真实 Pandoc 人工检查。缺口：Pica 解析器没有 wiki-link 语法，故无 wiki-link 映射；桌面入口为“选文件夹 → 后台 dry run → 确认对话（页面/资源数、断链与略过的资源、是否替换旧导出）→ 可取消的后台导出 → toast”，没有 baseURL 输入（CLI 有）；真实 Pandoc 验收测试为 `#[ignore]`，本地未运行（无随包运行时）。见 `static-site-export.zh-CN.md` |
 | 工作区网站渲染缓存 | 已实装 | #349；桌面和 CLI 导出与发布共用 `.pica-cache/site-html/`，通过本机可信摘要校验缓存，输入变化按页重新转换。预演仅读取内容，缓存按磁盘预算清理。见 `static-site-export.zh-CN.md` §7 |
 | 站点发布范围：隐藏文档（`publish: false` / `draft: true`、`.pica-site.toml`） | 已实装 | #231；`pica-workspace::SiteVisibility` 解析 `hidden = ["路径", "文件夹/"]`，与 front matter 标记任一命中即不发布；隐藏页先于 `PageMap` 过滤，不出现在 HTML、侧边栏、卡片、`sitemap.xml`、`site.json`，指向它的链接变为文字并报告“指向未发布的文档”，独有资源不复制；`.pica-site.toml` 损坏或格式不认识时导出与发布拒绝，不会当作全部可见；写入走原子替换，不碰文档与撤销栈。文件树右键“在网站中隐藏/显示”、行内眼睛划线标记与悬停说明、命令面板“在网站中隐藏/显示当前文档”；导出与 GitHub 文档站预览显示“N 篇不会发布”和“管理…”勾选树（写回配置并刷新预览），有删除时确认框置顶醒目显示；CLI `--dry-run` 列出隐藏页。判定宁可不发布：条目不带 `/` 也能隐藏文件夹，路径按 NFC（macOS/Windows 另忽略大小写）匹配，front matter 键名不分大小写、值不明确或读不出来时隐藏该页并报告，找不到对应文件的条目逐条警告；被隐藏文件夹/文件里的图片、附件与原始 HTML 图片同样不复制；改名/移动会同步改写条目；写配置保留注释并检测并发修改；GitHub 发布推送前核对发布范围指纹。已发布后被隐藏的页面仍留在分支 git 历史里。缺口：勾选树一次性列出全部 Markdown，未做分页；未对真实 GitHub 与 Pages 做验收 |
@@ -132,7 +134,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | 飞书在线文档（Docx / 知识库）导入、同步与推送 | 部分实装（核心与桌面界面完成，待真实账户验收） | #325、`lark-sync.zh-CN.md` 第 12 节；`pica-lark::docx` 通过 `pica-markdown` CST 定位图片、代码与 HTML，保留导出转义，媒体下载有大小/数量上限且在下载中途拦截；覆盖前的风险清单 fail closed（含图片、附件、引用数据、未知标签），写入锁定 `--revision-id`、写后核对最新 revision 并以飞书渲染作 Base；冲突逐块选择并保留恢复副本；只上传工作区内可见的媒体文件。桌面有导入、链接已有文档（一次性选择）、查看差异、状态栏同步状态、逐块冲突审阅、推送确认、从笔记新建（选择我的空间/文档库/文件夹或知识库节点）与解除链接，走命令面板和文件树。真实账户需手动验收的步骤见第 12.5 节 |
-| 官方插件 | 部分实装（#371） | 「设置 → 官方插件」已支持飞书同步、Markdown 格式化、代码高亮、Mermaid 和单篇文档导出（#368、#372、#376）。#374 支持由插件声明命令、设置区和围栏预览，已迁移格式化、飞书和 Mermaid 的对应入口。新安装默认关闭这些插件，旧设置及快捷键沿用稳定 ID。其他贡献点及功能的迁移由 #371 跟踪。 |
+| 官方插件 | 部分实装（#371） | 「设置 → 官方插件」已支持飞书同步、Markdown 格式化、代码高亮、Mermaid、单篇文档导出和站点发布（#368、#372、#376、#378）。#374 支持由插件声明命令、设置区和围栏预览，已迁移格式化、飞书和 Mermaid 的对应入口。新安装默认关闭这些插件，旧设置及快捷键沿用稳定 ID。其他贡献点及功能的迁移由 #371 跟踪。 |
 | 飞书云空间原生 `.md` 手动双向同步 | 部分实装（同步核心与桌面连接检查） | #183、`lark-sync.zh-CN.md`；`pica-lark` 提供固定 CLI argv/stdin/env/cwd、结构化 envelope、可验证 history→fetch→history 快照、写后直接版本链检查、三方合并、条件替换的私有 Base/恢复存储和单事务 Rope 集成。启用飞书同步后可在官方插件设置中检查 CLI 版本和当前账号，其他验收见 #183。没有可验证账户身份时高层写入 fail closed，普通测试不访问真实账户 |
 
 ## 8. 平台、性能与发布

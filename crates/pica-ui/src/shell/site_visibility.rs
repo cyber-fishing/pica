@@ -24,6 +24,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !super::site_publish::PLUGIN.enabled(cx) {
+            return;
+        }
         let (Some(open), Some(document)) = (&self.open, self.active_document()) else {
             return;
         };
