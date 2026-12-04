@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，macOS 退出防误触基于 `main` 的 `816311bd27e522100d36fbfe500f6dbe1152df21`。 [PR #369](https://github.com/shihuaidexianyu/pica/pull/369)
+- **核对基线**　2026-12-04，随包官方插件和飞书启停基于 `main` 的 `d48adcebbb181f23cd9df61fa1b237599b7c6e55`。 [PR #370](https://github.com/shihuaidexianyu/pica/pull/370)
+- 2026-12-04，macOS 退出防误触基于 `main` 的 `816311bd27e522100d36fbfe500f6dbe1152df21`。 [PR #369](https://github.com/shihuaidexianyu/pica/pull/369)
 - 2026-12-04，工作区位置栏和目录往返基于 `main` 的 `718aae18b152995f4eb4ed682ddbfa9015c9fcba`。 [PR #366](https://github.com/shihuaidexianyu/pica/pull/366)
 - 2026-12-04，阅读工作台与正文滚动基于 `main` 的 `263a183ad9ce2b1fa2f2229409ca996900dd1b50`。 [PR #364](https://github.com/shihuaidexianyu/pica/pull/364)
 - 2026-12-03，目录浏览页的忽略规则导入与停用基于 `main` 的 `38f6b75c0b7dc6d82e628b8d173cba144bb88977`。 [PR #362](https://github.com/shihuaidexianyu/pica/pull/362)
