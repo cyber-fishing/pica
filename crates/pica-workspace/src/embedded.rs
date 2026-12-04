@@ -11,6 +11,7 @@ use pica_buffer::{BufferOffset, TextSource};
 use pica_markdown::cst::{child_of_kind, text_without_prefixes};
 use pica_markdown::{
     Diagnostic, DiagnosticCode, DiagnosticSet, RedElement, RedNode, SyntaxKind, SyntaxTree,
+    TokenKind,
 };
 
 /// Validates all math and Mermaid blocks in one immutable document snapshot.
@@ -29,6 +30,15 @@ pub(super) fn analyse(
                 }
             }
             SyntaxKind::InlineContent => {
+                // Inline math starts with a dollar run or an escaped paren.
+                if !tree.dialect().math
+                    || !node.children().any(|child| {
+                        matches!(child, RedElement::Token(token)
+                            if matches!(token.kind(), TokenKind::DollarRun | TokenKind::Backslash))
+                    })
+                {
+                    continue;
+                }
                 let resolved = tree.inline(source, &node);
                 let mut inline = vec![resolved];
                 while let Some(parent) = inline.pop().filter(|_| !cancelled()) {

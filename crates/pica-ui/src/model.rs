@@ -47,10 +47,16 @@ pub struct WorkspaceModel {
     server: McpServer,
     task_center: Option<gpui::WeakEntity<crate::task_center::TaskCenter>>,
     analysis: HashMap<DocumentId, (Revision, Arc<DiagnosticSet>)>,
-    analysis_pending: HashMap<DocumentId, ScanCancel>,
+    analysis_pending: HashMap<DocumentId, PendingAnalysis>,
     analysis_cancelled: HashMap<DocumentId, Revision>,
     latest_agent_activity: Option<AgentChange>,
     last_live_error: Option<String>,
+}
+
+struct PendingAnalysis {
+    revision: Revision,
+    cancel: ScanCancel,
+    superseded: bool,
 }
 
 struct LiveSnapshot {
@@ -207,8 +213,8 @@ impl ReviewSession {
 
 impl Drop for WorkspaceModel {
     fn drop(&mut self) {
-        for cancel in self.analysis_pending.values() {
-            cancel.cancel();
+        for pending in self.analysis_pending.values() {
+            pending.cancel.cancel();
         }
     }
 }
@@ -271,8 +277,8 @@ impl WorkspaceModel {
     /// Releases the last tab's document, its diagnostic results and any
     /// pending delivery of background analysis.
     pub fn close_document(&mut self, id: DocumentId) {
-        if let Some(cancel) = self.analysis_pending.remove(&id) {
-            cancel.cancel();
+        if let Some(pending) = self.analysis_pending.remove(&id) {
+            pending.cancel.cancel();
         }
         self.analysis_cancelled.remove(&id);
         self.analysis.remove(&id);
@@ -301,8 +307,8 @@ impl WorkspaceModel {
     }
 
     pub(crate) fn stop_analysis(&mut self) {
-        for (_, cancel) in self.analysis_pending.drain() {
-            cancel.cancel();
+        for (_, pending) in self.analysis_pending.drain() {
+            pending.cancel.cancel();
         }
         self.analysis.clear();
         self.analysis_cancelled.clear();
@@ -315,16 +321,26 @@ impl WorkspaceModel {
     }
 
     fn ensure_analysis(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if !crate::sidebar::CHECKS_PLUGIN.enabled(cx) || self.analysis_pending.contains_key(&id) {
+        if !crate::sidebar::CHECKS_PLUGIN.enabled(cx) {
+            return;
+        }
+        let Some(revision) = self.document(id).map(DocumentSession::revision) else {
+            return;
+        };
+        if let Some(pending) = self.analysis_pending.get_mut(&id) {
+            if pending.revision != revision && !pending.cancel.is_cancelled() {
+                pending.superseded = true;
+                pending.cancel.cancel();
+            }
+            // Wait for this worker to return before launching the newest revision.
+            return;
+        }
+        if self.analysis_cancelled.get(&id) == Some(&revision) {
             return;
         }
         let Some(snapshot) = self.session().analysis_snapshot(id) else {
             return;
         };
-        let revision = snapshot.revision();
-        if self.analysis_cancelled.get(&id) == Some(&revision) {
-            return;
-        }
         self.analysis_cancelled.remove(&id);
         let lint = self.session().lint_config().clone();
         let cancel = ScanCancel::new();
@@ -338,7 +354,14 @@ impl WorkspaceModel {
             move || stop.cancel(),
             cx,
         );
-        self.analysis_pending.insert(id, cancel.clone());
+        self.analysis_pending.insert(
+            id,
+            PendingAnalysis {
+                revision,
+                cancel: cancel.clone(),
+                superseded: false,
+            },
+        );
         let worker_cancel = cancel.clone();
         cx.spawn(async move |this, cx| {
             let report = cx
@@ -355,18 +378,20 @@ impl WorkspaceModel {
                 cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
             }
             let _ = this.update(cx, |model, cx| {
-                if !model
+                let Some(active) = model
                     .analysis_pending
                     .get(&id)
-                    .is_some_and(|active| active.same_operation(&cancel))
-                {
+                    .filter(|active| active.cancel.same_operation(&cancel))
+                else {
                     return;
-                }
+                };
+                let superseded = active.superseded;
                 model.analysis_pending.remove(&id);
                 let Some(current) = model.document(id).map(DocumentSession::revision) else {
                     return;
                 };
-                if current != revision {
+                // Undo may have restored the superseded job's exact revision.
+                if superseded || current != revision {
                     model.ensure_analysis(id, cx);
                     return;
                 }
@@ -881,6 +906,8 @@ mod tests {
 
         model.update(cx, |model, cx| {
             assert!(model.diagnostics(doc, cx).is_none());
+            let original = model.analysis_pending.get(&doc).expect("pending check");
+            let in_flight = original.cancel.clone();
             let mut len = source.len();
             for text in ["Middle revision\n", "Clean final revision\n"] {
                 let transaction = Transaction::new(vec![TextEdit::replace(
@@ -895,6 +922,15 @@ mod tests {
                     .expect("replace text");
                 len = text.len();
                 assert!(model.diagnostics(doc, cx).is_none());
+                assert!(in_flight.is_cancelled());
+                assert!(
+                    model
+                        .analysis_pending
+                        .get(&doc)
+                        .expect("same worker")
+                        .cancel
+                        .same_operation(&in_flight)
+                );
             }
         });
         cx.run_until_parked();
@@ -906,6 +942,44 @@ mod tests {
                 .expect("checked the latest revision");
             assert_eq!(*revision, model.document(doc).expect("document").revision());
             assert!(model.diagnostics(doc, cx).expect("ready").is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn undo_rechecks_a_revision_whose_pending_job_was_superseded(cx: &mut TestAppContext) {
+        enable_checks(cx);
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("note.md"), "[missing](missing.png)\n").expect("document");
+        let mut workspace =
+            WorkspaceSession::open(temp.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = workspace.resolve("note.md").expect("path");
+        let doc = workspace.open_document(&path).expect("document");
+        let model = cx.new(|_| WorkspaceModel::new(workspace));
+
+        model.update(cx, |model, cx| {
+            assert!(model.diagnostics(doc, cx).is_none());
+            let revision = model.document(doc).expect("document").revision();
+            let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "a")]);
+            model
+                .update_document(doc, cx, |document| {
+                    document.commit(None, &transaction, None, Timestamp::from_millis(0))
+                })
+                .expect("open document")
+                .expect("edit");
+            assert!(model.diagnostics(doc, cx).is_none());
+            model
+                .update_document(doc, cx, |document| document.undo(None))
+                .expect("open document")
+                .expect("undo");
+            assert_eq!(model.document(doc).expect("document").revision(), revision);
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            let diagnostics = model.diagnostics(doc, cx).expect("rechecked revision");
+            assert_eq!(
+                diagnostics.as_slice()[0].code,
+                pica_markdown::DiagnosticCode::Vmd203
+            );
         });
     }
 
