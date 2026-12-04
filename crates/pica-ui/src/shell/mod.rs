@@ -1177,10 +1177,9 @@ impl WorkbenchView {
         if let Some(index) = emptied.and_then(|id| self.open.as_ref()?.pane_index(id)) {
             self.close_pane_if_empty(index, window, cx);
         }
+        self.retarget_panels(cx);
         if focused {
             self.focus_editor_or_self(window, cx);
-        } else {
-            self.retarget_panels(cx);
         }
         cx.notify();
     }
