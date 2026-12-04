@@ -744,13 +744,17 @@ mod tests {
         assert_eq!(Settings::from_toml(&encoded).expect("reload"), old);
 
         // An empty path and a missing table migrate the same way.
+        let migrated_defaults = Settings {
+            plugins: PluginSettings { feishu: true },
+            ..Settings::default()
+        };
         for input in [
             "version = 6\n[export]\npandoc_path = ''\n",
             "version = 6\n[export]\n",
             "version = 5\n[files]\n",
         ] {
             let settings = Settings::from_toml(input).expect(input);
-            assert_eq!(settings, Settings::default(), "{input}");
+            assert_eq!(settings, migrated_defaults, "{input}");
         }
     }
 
@@ -761,6 +765,7 @@ mod tests {
             "version = 6\n[export]\nextra = 1\n",
             "version = 6\nexport = 3\n",
             "version = 7\n[export]\npandoc_path = '/x'\n",
+            "version = 8\n[export]\npandoc_path = '/x'\n",
         ] {
             assert!(Settings::from_toml(input).is_err(), "{input}");
         }
