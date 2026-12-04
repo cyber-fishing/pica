@@ -165,6 +165,12 @@ fn plain_text_uses_raw_source_and_never_dispatches_markdown_shortcuts(cx: &mut T
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(dir.path().join("笔记.txt"), "- item").expect("text");
     let (view, cx) = workbench(cx, dir.path(), None);
+    let settings = view.read_with(cx, |view, _| view.settings_manager().clone());
+    settings.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.formatter = true;
+        manager.save(settings, cx).expect("enable the formatter");
+    });
     open(&view, cx, "笔记.txt");
     assert!(cx.update(|window, _| window.try_find(("format-document", 0usize)).is_none()));
     let editor = view.read_with(cx, |view, _| view.active_editor().cloned().expect("editor"));
