@@ -112,4 +112,41 @@ mod tests {
             editor
         );
     }
+
+    #[test]
+    fn cancelled_and_expired_gestures_release_the_previous_surface() {
+        let routing = ScrollRouting::default();
+        let start = Instant::now();
+        let editor = point(px(640.0), px(130.0));
+        let tree = point(px(54.0), px(130.0));
+        let mut event = ScrollEvent {
+            position: editor,
+            touch_phase: TouchPhase::Started,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(2.0))),
+            ..ScrollEvent::default()
+        };
+        assert_eq!(routing.target(&event, start), editor);
+        event.position = tree;
+        event.touch_phase = TouchPhase::Cancelled;
+        assert_eq!(
+            routing.target(&event, start + Duration::from_millis(8)),
+            tree
+        );
+        event.touch_phase = TouchPhase::Moved;
+        assert_eq!(
+            routing.target(&event, start + Duration::from_millis(16)),
+            tree
+        );
+
+        let next = start + Duration::from_millis(20);
+        event.touch_phase = TouchPhase::Started;
+        assert_eq!(routing.target(&event, next), tree);
+        event.position = editor;
+        event.touch_phase = TouchPhase::Moved;
+        assert_eq!(routing.target(&event, next + MAX_SCROLL_GAP), tree);
+        assert_eq!(
+            routing.target(&event, next + MAX_SCROLL_GAP * 2 + Duration::from_millis(1)),
+            editor
+        );
+    }
 }
