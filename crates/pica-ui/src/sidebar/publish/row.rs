@@ -57,6 +57,9 @@ impl PublishPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !crate::shell::site_publish::PLUGIN.enabled(cx) {
+            return;
+        }
         let name = row.title().map_or_else(|| row.kind.clone(), str::to_owned);
         let (id, panel) = (row.id.clone(), cx.weak_entity());
         let site = self.site.clone();
@@ -72,7 +75,7 @@ impl PublishPanel {
         .confirm_label(i18n::tr("publish_center.remove"))
         .danger()
         .open(window, cx, move |_, cx| {
-            if !confirm_site.active() {
+            if !confirm_site.active() || !crate::shell::site_publish::PLUGIN.enabled(cx) {
                 return;
             }
             let id = id.clone();
