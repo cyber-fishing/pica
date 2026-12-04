@@ -119,7 +119,7 @@
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
 | MCP 客户端配置入口与实时编辑标注 | 已实装（#78 本轮范围） | 设置页提供 Live 配置、真实连接/待审/活动状态；实际 Agent 提交携带真实 client 与 UTF-8 编辑范围，所有已打开 Pane 显示可随后续编辑/历史操作映射的瞬态标记，过期、断开和视图释放会清理；Ready hunk 可打开准确 client/path/range，Stale 不导航。提案的发起连接可轮询状态、当前 revision 对比与保存结果，已用 Claude Code 验证 Live 握手。普通用户编辑不产生 Agent 活动，保存失败明确提示且提交仍可 Undo。覆盖连续事务、多文档/多 Pane、CJK/emoji、noop/stale/reject、Headless、保存失败与清理回归。持续 Agent 光标/presence、逐 token 写入不属于本功能；多角色审批、签发和吊销、人工接管以及 Agent 审批后的事务反馈由 #79 落地。用户指南见 `mcp-client.zh-CN.md` |
 | 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |
-| 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
+| 第三方插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；分层路线 A→B→C→D |
 
 ## 7. 外部同步
 
