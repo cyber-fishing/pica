@@ -48,12 +48,15 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = self.feishu_env(cx).and_then(|env| env.store_root);
-        let (kind, key) =
-            match link_store(root.as_deref()).and_then(|store| store.remove(&record.id)) {
-                Ok(()) => (ToastKind::Success, "feishu_sync.unlinked"),
-                Err(_) => (ToastKind::Error, "feishu_sync.err_other"),
-            };
+        let Some(env) = self.feishu_env(cx) else {
+            return;
+        };
+        let (kind, key) = match link_store(env.store_root.as_deref())
+            .and_then(|store| store.remove(&record.id))
+        {
+            Ok(()) => (ToastKind::Success, "feishu_sync.unlinked"),
+            Err(_) => (ToastKind::Error, "feishu_sync.err_other"),
+        };
         components::toast(window, cx, kind, i18n::tr(key));
         self.refresh_feishu_status(cx);
     }

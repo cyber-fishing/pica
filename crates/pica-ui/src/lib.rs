@@ -31,6 +31,7 @@ pub mod math;
 pub mod media;
 pub mod mermaid;
 pub mod model;
+mod official_plugins;
 pub mod pdf;
 pub mod quick_open;
 pub mod render_queue;

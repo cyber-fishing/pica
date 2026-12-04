@@ -445,6 +445,12 @@ struct ForeignBindings(Vec<KeyBinding>);
 
 impl Global for ForeignBindings {}
 
+pub(crate) fn reload_plugin_bindings(cx: &mut App) {
+    if cx.has_global::<ForeignBindings>() {
+        apply_keymap(cx);
+    }
+}
+
 /// Binds the keys and installs the menu bar.
 ///
 /// The editor's own bindings go in after the workbench's: where both claim a

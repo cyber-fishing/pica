@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，macOS 退出防误触基于 `main` 的 `816311bd27e522100d36fbfe500f6dbe1152df21`。 [PR #369](https://github.com/shihuaidexianyu/pica/pull/369)
+- **核对基线**　2026-12-04，随包官方插件和飞书启停基于 `main` 的 `d48adcebbb181f23cd9df61fa1b237599b7c6e55`。 [PR #370](https://github.com/shihuaidexianyu/pica/pull/370)
+- 2026-12-04，macOS 退出防误触基于 `main` 的 `816311bd27e522100d36fbfe500f6dbe1152df21`。 [PR #369](https://github.com/shihuaidexianyu/pica/pull/369)
 - 2026-12-04，工作区位置栏和目录往返基于 `main` 的 `718aae18b152995f4eb4ed682ddbfa9015c9fcba`。 [PR #366](https://github.com/shihuaidexianyu/pica/pull/366)
 - 2026-12-04，阅读工作台与正文滚动基于 `main` 的 `263a183ad9ce2b1fa2f2229409ca996900dd1b50`。 [PR #364](https://github.com/shihuaidexianyu/pica/pull/364)
 - 2026-12-03，目录浏览页的忽略规则导入与停用基于 `main` 的 `38f6b75c0b7dc6d82e628b8d173cba144bb88977`。 [PR #362](https://github.com/shihuaidexianyu/pica/pull/362)
@@ -121,14 +122,15 @@
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
 | MCP 客户端配置入口与实时编辑标注 | 已实装（#78 本轮范围） | 设置页提供 Live 配置、真实连接/待审/活动状态；实际 Agent 提交携带真实 client 与 UTF-8 编辑范围，所有已打开 Pane 显示可随后续编辑/历史操作映射的瞬态标记，过期、断开和视图释放会清理；Ready hunk 可打开准确 client/path/range，Stale 不导航。提案的发起连接可轮询状态、当前 revision 对比与保存结果，已用 Claude Code 验证 Live 握手。普通用户编辑不产生 Agent 活动，保存失败明确提示且提交仍可 Undo。覆盖连续事务、多文档/多 Pane、CJK/emoji、noop/stale/reject、Headless、保存失败与清理回归。持续 Agent 光标/presence、逐 token 写入不属于本功能；多角色审批、签发和吊销、人工接管以及 Agent 审批后的事务反馈由 #79 落地。用户指南见 `mcp-client.zh-CN.md` |
 | 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |
-| 插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；没有任何代码，分层路线 A→B→C→D |
+| 第三方插件生态（声明式扩展包、Wasm 插件与 SDK、块/面板渲染器、插件市场） | 设计中 | #157、#182、`plugin-system.zh-CN.md`；分层路线 A→B→C→D |
 
 ## 7. 外部同步
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | 飞书在线文档（Docx / 知识库）导入、同步与推送 | 部分实装（核心与桌面界面完成，待真实账户验收） | #325、`lark-sync.zh-CN.md` 第 12 节；`pica-lark::docx` 通过 `pica-markdown` CST 定位图片、代码与 HTML，保留导出转义，媒体下载有大小/数量上限且在下载中途拦截；覆盖前的风险清单 fail closed（含图片、附件、引用数据、未知标签），写入锁定 `--revision-id`、写后核对最新 revision 并以飞书渲染作 Base；冲突逐块选择并保留恢复副本；只上传工作区内可见的媒体文件。桌面有导入、链接已有文档（一次性选择）、查看差异、状态栏同步状态、逐块冲突审阅、推送确认、从笔记新建（选择我的空间/文档库/文件夹或知识库节点）与解除链接，走命令面板和文件树。真实账户需手动验收的步骤见第 12.5 节 |
-| 飞书云空间原生 `.md` 手动双向同步 | 部分实装（同步核心与桌面连接检查） | #183、`lark-sync.zh-CN.md`；`pica-lark` 提供固定 CLI argv/stdin/env/cwd、结构化 envelope、可验证 history→fetch→history 快照、写后直接版本链检查、三方合并、条件替换的私有 Base/恢复存储和单事务 Rope 集成。设置 → 飞书可以检查 CLI 版本和当前账号。桌面创建/链接/立即同步/diff/冲突 UI、链接已有文件的初始工作流、跨窗口单写者、指定版本读取和真实飞书账户验收仍由 #183 跟踪；没有可验证账户身份时高层写入 fail closed，普通测试不访问真实账户 |
+| 官方插件 | 已实装（#368） | 「设置 → 官方插件」可启停随应用分发的飞书同步。停用后撤下命令、文件菜单、快捷键和同步状态，保留配置及笔记绑定。新安装默认关闭，由旧设置升级时保留飞书能力。 |
+| 飞书云空间原生 `.md` 手动双向同步 | 部分实装（同步核心与桌面连接检查） | #183、`lark-sync.zh-CN.md`；`pica-lark` 提供固定 CLI argv/stdin/env/cwd、结构化 envelope、可验证 history→fetch→history 快照、写后直接版本链检查、三方合并、条件替换的私有 Base/恢复存储和单事务 Rope 集成。启用飞书同步后可在官方插件设置中检查 CLI 版本和当前账号，其他验收见 #183。没有可验证账户身份时高层写入 fail closed，普通测试不访问真实账户 |
 
 ## 8. 平台、性能与发布
 

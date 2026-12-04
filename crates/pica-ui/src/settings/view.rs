@@ -29,6 +29,7 @@ mod guidance;
 mod keybindings;
 mod mcp;
 mod mcp_credentials;
+mod plugins;
 mod push_command;
 mod states;
 
@@ -71,8 +72,8 @@ pub enum SettingsSection {
     Agent,
     /// MCP transport behaviour (`[mcp]`).
     Mcp,
-    /// Feishu CLI detection and connection settings (`[feishu]`).
-    Feishu,
+    /// Official plugin switches and their connection settings (`[plugins]`).
+    Plugins,
     /// Product information, not a persisted settings table.
     About,
 }
@@ -89,7 +90,7 @@ impl SettingsSection {
         Self::Keybindings,
         Self::Agent,
         Self::Mcp,
-        Self::Feishu,
+        Self::Plugins,
         Self::About,
     ];
 
@@ -105,7 +106,7 @@ impl SettingsSection {
             Self::Keybindings => "keybindings.section_title",
             Self::Agent => "settings.section_agent",
             Self::Mcp => "settings.section_mcp",
-            Self::Feishu => "settings.section_feishu",
+            Self::Plugins => "settings.section_plugins",
             Self::About => "settings.section_about",
         })
     }
@@ -122,7 +123,7 @@ impl SettingsSection {
             Self::Keybindings => "keybindings.section_description",
             Self::Agent => "settings.section_agent_description",
             Self::Mcp => "settings.section_mcp_description",
-            Self::Feishu => "settings.section_feishu_description",
+            Self::Plugins => "settings.section_plugins_description",
             Self::About => "settings.section_about_description",
         })
     }
@@ -248,6 +249,7 @@ enum DraftField {
     McpEnabled,
     McpWriteMode,
     McpAgentReview,
+    FeishuEnabled,
     FeishuCliPath,
 }
 
@@ -277,6 +279,7 @@ impl DraftField {
             Self::McpAgentReview => {
                 draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
             }
+            Self::FeishuEnabled => draft.plugins.feishu == committed.plugins.feishu,
             Self::FeishuCliPath => draft.feishu.cli_path == committed.feishu.cli_path,
         }
     }
@@ -879,7 +882,7 @@ impl SettingsPanel {
             .field()
             .is_some_and(|field| field.starts_with("feishu."))
         {
-            self.section = SettingsSection::Feishu;
+            self.section = SettingsSection::Plugins;
         }
     }
 
@@ -1033,6 +1036,17 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
+        let enabled_changed = merge_draft_value(
+            DraftField::FeishuEnabled,
+            &self.base.plugins.feishu,
+            &committed.plugins.feishu,
+            &mut self.draft.plugins.feishu,
+            false,
+            &mut self.conflicts,
+        );
+        if enabled_changed && !self.draft.plugins.feishu {
+            self.feishu_probe.reset();
+        }
         let refresh_feishu = merge_draft_value(
             DraftField::FeishuCliPath,
             &self.base.feishu.cli_path,
@@ -1069,6 +1083,9 @@ impl SettingsPanel {
     fn replace_draft(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         let refresh_feishu = self.draft.feishu.cli_path != settings.feishu.cli_path;
         self.draft = settings;
+        if !self.draft.plugins.feishu {
+            self.feishu_probe.reset();
+        }
         if refresh_feishu {
             self.sync_feishu_path(window, cx);
         }
@@ -1140,10 +1157,7 @@ impl SettingsPanel {
             SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
             SettingsSection::Mcp => self.mcp_matches(&query),
-            SettingsSection::Feishu => {
-                matches(i18n::tr("settings.feishu_cli_path"))
-                    || matches(i18n::tr("settings.feishu_check"))
-            }
+            SettingsSection::Plugins => self.plugins_match(&query),
             SettingsSection::Agent => matches(i18n::tr("settings.agent_skill")),
             SettingsSection::Editor => [
                 "settings.default_markdown_view",
@@ -1203,6 +1217,7 @@ impl SettingsPanel {
             DraftField::McpEnabled,
             DraftField::McpWriteMode,
             DraftField::McpAgentReview,
+            DraftField::FeishuEnabled,
             DraftField::FeishuCliPath,
         ];
         fields
@@ -1599,7 +1614,7 @@ impl Render for SettingsPanel {
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor => self.editor_section(cx),
                 SettingsSection::Mcp => self.mcp_section(cx),
-                SettingsSection::Feishu => self.feishu_section(cx),
+                SettingsSection::Plugins => self.plugins_section(cx),
                 SettingsSection::Agent => div()
                     .flex()
                     .flex_col()

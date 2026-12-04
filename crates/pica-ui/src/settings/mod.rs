@@ -222,6 +222,10 @@ impl SettingsManager {
                         crate::i18n::install(change.current.general.language, cx);
                     }
                     apply_theme(&change.current, cx);
+                    if change.previous.plugins != change.current.plugins {
+                        // The keymap reads this entity after the save update ends.
+                        cx.defer(crate::keymap::reload_plugin_bindings);
+                    }
                     cx.emit(SettingsEvent::Changed(change.clone()));
                     cx.refresh_windows();
                 }

@@ -35,6 +35,9 @@ pub(super) fn begin(
     cancel: &CancelToken,
     cx: &mut App,
 ) -> Option<TaskHandle> {
+    if !crate::official_plugins::FEISHU.enabled(cx) {
+        return None;
+    }
     let center: Entity<TaskCenter> = env.tasks.upgrade()?;
     let mut handle = center.update(cx, |center, cx| {
         center.begin(

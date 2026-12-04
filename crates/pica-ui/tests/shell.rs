@@ -2482,7 +2482,6 @@ fn right_clicking_blank_tree_space_creates_at_the_root(cx: &mut TestAppContext) 
             "Export as Website…",
             "Publish GitHub docs site…",
             "Publish website…",
-            "Import from Feishu…",
         ]
     );
 
@@ -2518,7 +2517,6 @@ fn floating_menus_do_not_move_rows_and_dismiss_without_stale_state(cx: &mut Test
             "Export as Website…",
             "Publish GitHub docs site…",
             "Publish website…",
-            "Import from Feishu…",
             "Hide on Website",
             "Rename (F2)",
             "Move to Folder…",

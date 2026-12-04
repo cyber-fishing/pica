@@ -1302,15 +1302,18 @@ settings:
   section_mcp_description:
     en: "Built-in MCP server behavior."
     zh-CN: "内置 MCP 服务器行为。"
-  section_feishu:
-    en: "Feishu"
-    zh-CN: "飞书"
-  section_feishu_description:
-    en: "Configure the official CLI and verify the signed-in account."
-    zh-CN: "设置官方 CLI，检查已登录的账号。"
-  state_feishu:
-    en: "Pica stores the executable path. The CLI manages the account."
-    zh-CN: "Pica 保存可执行文件路径，账号由 CLI 管理。"
+  section_plugins:
+    en: "Official Plugins"
+    zh-CN: "官方插件"
+  section_plugins_description:
+    en: "Choose which bundled plugins to enable."
+    zh-CN: "按需启用随 Pica 提供的插件。"
+  plugin_feishu:
+    en: "Feishu Sync"
+    zh-CN: "飞书同步"
+  plugin_feishu_description:
+    en: "Import Feishu documents and sync linked notes."
+    zh-CN: "导入飞书文档，同步已关联的笔记。"
   feishu_cli_path:
     en: "Lark CLI executable"
     zh-CN: "Lark CLI 可执行文件"
