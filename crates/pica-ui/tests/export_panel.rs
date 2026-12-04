@@ -138,6 +138,7 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
             settings.plugins.set_enabled("document_export", true);
             settings.plugins.set_enabled("site_publishing", true);
             settings.plugins.set_enabled("pdf_reader", true);
+            settings.plugins.set_enabled("media_preview", true);
             manager.save(settings, cx).expect("enable document export");
         });
         pica_ui::keymap::install(cx);

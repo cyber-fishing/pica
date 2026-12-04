@@ -1365,6 +1365,15 @@ settings:
   plugin_code_highlighting_description:
     en: "Color fenced code by language in Live and Source."
     zh-CN: "在 Live 和源码模式中，按语言为围栏代码块着色。"
+  plugin_media_preview:
+    en: "Media Preview"
+    zh-CN: "媒体预览"
+  plugin_media_preview_description:
+    en: "Open images, audio, and video in workspace tabs."
+    zh-CN: "在工作区标签页中预览图片、音频和视频。"
+  plugin_enable_media_preview:
+    en: "Enable Media Preview in Settings → Official Plugins to preview this file."
+    zh-CN: "在「设置 → 官方插件」启用媒体预览后即可预览此文件。"
   plugin_mermaid:
     en: "Mermaid Diagrams"
     zh-CN: "Mermaid 图表"

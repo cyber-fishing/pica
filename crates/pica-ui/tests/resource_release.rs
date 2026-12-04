@@ -65,6 +65,11 @@ fn workbench(cx: &mut TestAppContext, root: &Path) -> (Entity<WorkbenchView>, Vi
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("media_preview", true);
+            manager.save(settings, cx).expect("enable media preview");
+        });
         pica_ui::keymap::install(cx);
     });
     let slot: Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
@@ -138,6 +143,47 @@ fn drop_on_pane(cx: &mut VisualTestContext, paths: Vec<std::path::PathBuf>) {
     });
     cx.simulate_event(FileDropEvent::Submit { position });
     cx.run_until_parked();
+}
+
+fn set_preview(cx: &mut VisualTestContext, enabled: bool) {
+    cx.update(|_, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("media_preview", enabled);
+            manager.save(settings, cx).expect("set media preview");
+        });
+    });
+}
+
+#[gpui::test]
+fn disabling_preview_releases_the_player_and_blocks_late_opens(cx: &mut TestAppContext) {
+    let dir = fixture_dir();
+    let backend = install(cx);
+    let (view, mut cx) = workbench(cx, dir.path());
+    let cx = &mut cx;
+    open(&view, cx, "note.md");
+    open(&view, cx, AUDIO);
+    let tab = weak_active(&view, cx);
+    assert_eq!(backend.live_players(), 1);
+
+    set_preview(cx, false);
+    cx.run_until_parked();
+    assert!(tab.upgrade().is_none());
+    assert_eq!(backend.live_players(), 0);
+
+    set_preview(cx, true);
+    view.update_in(cx, |view, window, cx| {
+        view.open_named(AUDIO, window, cx)
+            .expect("start classification");
+    });
+    set_preview(cx, false);
+    set_preview(cx, true);
+    cx.run_until_parked();
+    assert_eq!(backend.live_players(), 0);
+    assert_eq!(backend.opened().len(), 1);
+
+    open(&view, cx, AUDIO);
+    assert_eq!(backend.live_players(), 1);
 }
 
 #[gpui::test]

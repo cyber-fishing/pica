@@ -52,6 +52,11 @@ fn workbench(cx: &mut TestAppContext, root: &Path) -> (Entity<WorkbenchView>, Vi
         pica_ui::media::install_backend(Rc::new(backend), cx);
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("media_preview", true);
+            manager.save(settings, cx).expect("enable media preview");
+        });
         pica_ui::keymap::install(cx);
     });
     let slot: Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();

@@ -493,7 +493,8 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                     }
                 });
         }
-        if media_playback_extension(&entry)
+        if crate::resource::PLUGIN.enabled(cx)
+            && media_playback_extension(&entry)
             && files.read(cx).selected_kind == Some(EntryKind::Other)
         {
             let play_files = files.clone();

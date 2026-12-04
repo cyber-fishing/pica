@@ -46,6 +46,7 @@ pub(crate) enum OpenSource {
 pub(crate) struct OpenRequest {
     id: u64,
     workspace_generation: u64,
+    media_preview_epoch: u64,
     pane_id: u64,
     path: WorkspacePath,
     slot: TabSlot,
@@ -365,6 +366,7 @@ impl WorkbenchView {
                 return Ok(());
             }
             existing.request.slot = slot;
+            existing.request.media_preview_epoch = self.media_preview_epoch;
             existing.request.activate = activate;
             existing.request.activate_pane = activate_pane;
             existing.request.source = source;
@@ -400,6 +402,7 @@ impl WorkbenchView {
         let request = OpenRequest {
             id,
             workspace_generation,
+            media_preview_epoch: self.media_preview_epoch,
             pane_id,
             path: path.clone(),
             slot,
@@ -555,11 +558,22 @@ impl WorkbenchView {
         {
             return;
         }
+        if request.media_preview_epoch != self.media_preview_epoch
+            && outcome
+                .as_ref()
+                .is_ok_and(|result| crate::resource::is_media_class(&result.class))
+        {
+            self.restore_closed_request(&request);
+            self.discard_failed_resource_split(&request, cx);
+            return;
+        }
         let classified = match outcome {
             Ok(classified) if classified.path == request.path && classified.is_current() => {
                 classified
             }
-            Ok(_) if !request.retried => {
+            Ok(_)
+                if !request.retried && request.media_preview_epoch == self.media_preview_epoch =>
+            {
                 self.open_resource_request(
                     pane,
                     &request.path,
@@ -941,12 +955,45 @@ impl WorkbenchView {
         Ok(())
     }
 
+    pub(crate) fn set_media_preview(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.media_preview_epoch = self.media_preview_epoch.wrapping_add(1);
+        let Some(open) = &self.open else { return };
+        let tabs: Vec<_> = open
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.resources
+                    .iter()
+                    .map(|(&id, view)| (pane.id, id, view.clone()))
+            })
+            .collect();
+        for (pane, id, view) in tabs {
+            if !enabled && view.read(cx).resource_kind().is_some() {
+                if let Some(index) = self.open.as_ref().and_then(|open| open.pane_index(pane)) {
+                    self.close_resource_in_pane(index, id, window, cx);
+                }
+            } else {
+                view.update(cx, |view, cx| view.set_preview_enabled(enabled, cx));
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn play_media_file(
         &mut self,
         path: &WorkspacePath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !crate::resource::PLUGIN.enabled(cx) {
+            self.report(crate::i18n::tr("settings.plugin_enable_media_preview"), cx);
+            return;
+        }
         let Some(pane) = self.open.as_ref().map(|open| open.active_pane) else {
             return;
         };

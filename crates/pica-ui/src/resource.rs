@@ -8,6 +8,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod image_viewport;
+
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "media_preview",
+        title_key: "settings.plugin_media_preview",
+        description_key: "settings.plugin_media_preview_description",
+        contributions: &[crate::official_plugins::Contribution::WorkbenchActivation(
+            |view, enabled, window, cx| view.set_media_preview(enabled, window, cx),
+        )],
+    };
+
+pub(crate) fn is_media_class(class: &ResourceClass) -> bool {
+    matches!(
+        class,
+        ResourceClass::Image(_) | ResourceClass::Audio(_) | ResourceClass::Video(_)
+    )
+}
 use image_viewport::{ImageSwipe, ImageViewport};
 use std::time::{Duration, Instant};
 
@@ -60,6 +77,7 @@ enum UnsupportedKind {
     NotAFile,
     Io,
     Changed,
+    MediaDisabled,
 }
 
 enum Body {
@@ -109,6 +127,15 @@ impl ResourceView {
         visible: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        if !PLUGIN.enabled(cx) {
+            return Self::read_only(
+                root,
+                config,
+                path,
+                Body::Unsupported(UnsupportedKind::MediaDisabled),
+                cx,
+            );
+        }
         let key = MediaKey::new(root, root.join(path.as_str()));
         let mut view = Self {
             root: root.to_path_buf(),
@@ -149,7 +176,12 @@ impl ResourceView {
         path: WorkspacePath,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::read_only(root, config, path, Body::Image(None), cx)
+        let body = if PLUGIN.enabled(cx) {
+            Body::Image(None)
+        } else {
+            Body::Unsupported(UnsupportedKind::MediaDisabled)
+        };
+        Self::read_only(root, config, path, body, cx)
     }
 
     pub(crate) fn binary(
@@ -202,6 +234,16 @@ impl ResourceView {
         }
     }
 
+    pub(crate) fn set_preview_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        if enabled
+            && self.visible
+            && matches!(self.body, Body::Unsupported(UnsupportedKind::MediaDisabled))
+        {
+            self.refresh(cx);
+        }
+    }
+
     /// The workspace-relative file shown by this view.
     #[must_use]
     pub fn path(&self) -> &WorkspacePath {
@@ -247,6 +289,11 @@ impl ResourceView {
         }
         self.visible = visible;
         if visible {
+            if PLUGIN.enabled(cx)
+                && matches!(self.body, Body::Unsupported(UnsupportedKind::MediaDisabled))
+            {
+                self.refresh(cx);
+            }
             if matches!(self.body, Body::Media { opened: false, .. }) {
                 self.open_player(cx);
             }
@@ -326,6 +373,16 @@ impl ResourceView {
             } else {
                 self.refresh_once(true, cx);
             }
+            return;
+        }
+        if !PLUGIN.enabled(cx)
+            && outcome
+                .as_ref()
+                .is_ok_and(|result| is_media_class(&result.class))
+        {
+            self.body = Body::Unsupported(UnsupportedKind::MediaDisabled);
+            self.requested_position = None;
+            cx.notify();
             return;
         }
         let keeps_position = matches!(
@@ -1213,5 +1270,6 @@ fn unsupported_key(kind: &UnsupportedKind) -> &'static str {
         UnsupportedKind::NotAFile => "resource.not_file",
         UnsupportedKind::Io => "resource.io_error",
         UnsupportedKind::Changed => "resource.changed_while_opening",
+        UnsupportedKind::MediaDisabled => "settings.plugin_enable_media_preview",
     }
 }
