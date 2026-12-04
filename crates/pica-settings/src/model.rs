@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 13;
+pub const SETTINGS_VERSION: u32 = 14;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -185,6 +185,13 @@ impl Settings {
                 .plugins
                 .0
                 .entry("pdf_reader".to_owned())
+                .or_insert(true);
+        }
+        if version < 14 {
+            settings
+                .plugins
+                .0
+                .entry("media_preview".to_owned())
                 .or_insert(true);
         }
         if version < SETTINGS_VERSION {
@@ -793,6 +800,15 @@ mod tests {
     }
 
     #[test]
+    fn media_preview_is_opt_in_on_install_and_preserved_on_upgrade() {
+        assert!(!Settings::default().plugins.enabled("media_preview"));
+        let upgraded = Settings::from_toml("version = 13\n[plugins]\npdf_reader = false\n")
+            .expect("v13 settings");
+        assert!(upgraded.plugins.enabled("media_preview"));
+        assert!(!upgraded.plugins.enabled("pdf_reader"));
+    }
+
+    #[test]
     fn pushes_use_git_push_until_the_user_picks_send_pack() {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
@@ -883,6 +899,7 @@ mod tests {
             "table_operations",
             "markdown_checks",
             "pdf_reader",
+            "media_preview",
         ] {
             migrated_defaults.plugins.set_enabled(id, true);
         }

@@ -75,6 +75,7 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::shell::export_host::PLUGIN,
     crate::shell::site_publish::PLUGIN,
     crate::math::PLUGIN,
+    crate::resource::PLUGIN,
     crate::editor::TABLE_PLUGIN,
     crate::sidebar::CHECKS_PLUGIN,
 ];

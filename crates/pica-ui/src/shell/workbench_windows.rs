@@ -243,6 +243,7 @@ mod tests {
                 settings.files.auto_save = AutoSaveMode::Off;
                 settings.files.open_location = FileOpenLocation::NewWindow;
                 settings.files.open_gesture = FileOpenGesture::SingleClick;
+                settings.plugins.set_enabled("media_preview", true);
                 manager.save(settings, cx).expect("save settings");
             });
         });

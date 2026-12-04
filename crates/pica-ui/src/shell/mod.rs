@@ -466,6 +466,7 @@ pub struct WorkbenchView {
     /// The export panel while it is showing.
     pub(crate) export: export_host::ExportHost,
     pub(crate) site_session: site_publish::SiteSession,
+    media_preview_epoch: u64,
     /// Feishu online-document links (#325).
     pub(crate) feishu: feishu::FeishuHost,
     /// Back/forward places and the recently closed tabs.
@@ -591,6 +592,7 @@ impl WorkbenchView {
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
             site_session: site_publish::SiteSession::default(),
+            media_preview_epoch: 0,
             feishu: feishu::FeishuHost::default(),
             nav: navigation::Navigation::new(),
             scroll_routing: scroll_origin::ScrollRouting::default(),
