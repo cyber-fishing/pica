@@ -136,6 +136,7 @@ fn quit_input() -> QuitInput {
 
 // The native menu item and its key equivalent dispatch the same GPUI action.
 // Inspect the AppKit event while dispatch is still on the platform event stack.
+// The action already identifies the shortcut across keyboard layouts.
 #[cfg(target_os = "macos")]
 fn native_quit_key_repeat() -> Option<bool> {
     use objc2::MainThreadMarker;
@@ -146,10 +147,6 @@ fn native_quit_key_repeat() -> Option<bool> {
         && event
             .modifierFlags()
             .contains(NSEventModifierFlags::Command)
-        && event
-            .charactersIgnoringModifiers()?
-            .to_string()
-            .eq_ignore_ascii_case("q")
     {
         Some(event.isARepeat())
     } else {
