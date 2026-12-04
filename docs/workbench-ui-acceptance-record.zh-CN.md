@@ -1,4 +1,4 @@
-# #295 验收记录：macOS 自动化回放
+# #295 验收记录：工作台自动化回放
 
 对应 [#295](https://github.com/shihuaidexianyu/pica/issues/295)，上级 [#283](https://github.com/shihuaidexianyu/pica/issues/283)。本页只记**自动化回放**的实测数据。真人走查的任务脚本和观察表在 [写作任务形成性走查](workbench-walkthrough.zh-CN.md)，两类数据分开记录，不能互相替代。Linux 的既有数据见 [原生工作台改版验收](workbench-ui-acceptance.zh-CN.md)。
 
@@ -12,14 +12,14 @@
 | tree | 平铺 10,000 篇短笔记，目标笔记 98 字符 |
 | long | 1 篇 1,000,000 字符的中英文长文（1,528,756 字节，299 个二级标题，约 11,900 个块） |
 
-[`scripts/ui_acceptance.sh`](../scripts/ui_acceptance.sh) 先以 `--no-run` 编好 [渲染测试](../crates/pica-ui/tests/rendering/acceptance_path.rs) 的 release 可执行文件，再按样本逐组运行（入口 `PICA_UI_ACCEPTANCE_PATH`，`PICA_UI_ACCEPTANCE_CASES` 选组）。每组先跑一轮预热并丢弃，再跑三轮计入结果。每轮都复制一份新的临时工作区，并新开一个 1200×800 的无头窗口（浅色、中文、编辑字号复位），接受提案时只写这份副本。一轮依次执行：
+[`scripts/ui_acceptance.sh`](../scripts/ui_acceptance.sh) 先编译 [release 渲染测试](../crates/pica-ui/tests/rendering/acceptance_path.rs)，再按样本逐组运行。每组先预热一轮，再计入三轮。每轮复制一个临时工作区并新开无头窗口，接受提案只写这份副本。可使用 `default`（1200×800，浅色中文）、`compact`（720×480，深色英文）或 `zoomed`（824×650，520 px 内容窗格，浅色中文，字号放大四档）。一轮依次执行以下动作。
 
 1. **打开工作区**（不计入首次反馈）：打开文件夹、排空后台任务并绘帧，记为 `open_ms`。tree 样本的 10,000 篇扫描算在这里。
 2. **找笔记**：在文件树点第一行。首次反馈 `first_ms` 从点击前计到第一次绘制结束，并断言这一帧里目标行可见、且文件树的选中项就是 `00-target.md`。可交互正文 `interactive_ms` 计到后台任务排空、再画两帧并拿到可编辑的编辑器。另核对打开文档的工作区路径就是 `00-target.md`。
 3. **浏览**：只对高于视口的目标笔记（long）来回滚动 48 帧，每帧 85 像素，并断言视口确实移动；small 和 tree 的目标笔记不足一屏，不测滚动，表中记「—」。
 4. **编辑**：交替输入「河」和「a」共 12 次。
-5. **审阅**：经 Live MCP 边界以 `review_required` 模式提交一份插在文首的提案，打开审阅页，等差异可见。
-6. **返回**：在审阅面板接受提案，等工作台自动回到写作窗格，检查光标是否随提案后移到原来的输入处。
+5. **审阅**：经 Live MCP 边界以 `review_required` 模式提交一份插在文首的提案，通过状态栏进入审阅页，等待差异可见。
+6. **返回**：点击审阅页的接受按钮，等待工作台自动回到写作窗格，检查光标是否随提案后移到原来的输入处。
 
 计时口径：
 
@@ -39,7 +39,27 @@
 
 **负载判定。** 脚本在每组运行前、后各采一次 `uptime`，任一次 1 分钟负载超过 0.5×CPU 数（macOS 取 `sysctl -n hw.ncpu`，Linux 取 `nproc`）即判为高负载。CSV 的 `load_before`、`load_after`、`loaded` 列记录结果，汇总表在组名后自动标「高负载，需重测」，这样的组不作基线。
 
-## 路径结果
+## Linux 路径结果
+
+2026-12-04，Linux 6.8.0-124-generic，Intel Xeon Platinum 8350C，128 个逻辑 CPU，release 构建 `bd0e5cc`。1 分钟负载 2.7–4.8。数据为每种尺寸和样本的三轮范围。首次反馈、就绪、输入及滚动的口径见上文。下表使用实际的审阅入口和接受按钮，两个过渡时长包含点击事件。 [默认窗口逐轮数据](assets/workbench-ui-path-linux-default.csv) · [窄窗逐轮数据](assets/workbench-ui-path-linux-compact.csv) · [放大字号逐轮数据](assets/workbench-ui-path-linux-zoomed.csv)
+
+| 窗口和样本 | 首次反馈 ms | 就绪 ms | 输入 P95 ms | 滚动 P95 ms | 接受并返回 ms | 光标恢复 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 默认 · 小工作区 | 5.7–6.1 | 14.1–15.1 | 11.6–14.4 | — | 27.9–35.6 | 3/3 |
+| 默认 · 万文件 | 7.8–9.1 | 20.1–23.9 | 16.3–19.6 | — | 55.6–59.4 | 3/3 |
+| 默认 · 百万字 | 3.2–3.3 | 321.9–326.6 | 186.0–201.6 | 4.6 | 207.2–209.3 | 3/3 |
+| 窄窗 · 小工作区 | 5.6–5.7 | 14.0–14.1 | 11.5–11.7 | — | 27.6–27.7 | 3/3 |
+| 窄窗 · 万文件 | 6.5–6.6 | 16.4–16.7 | 13.5–17.7 | — | 48.7–51.9 | 3/3 |
+| 窄窗 · 百万字 | 3.3 | 317.4–321.3 | 184.1–185.5 | 4.3 | 203.1–203.9 | 3/3 |
+| 放大字号 · 小工作区 | 5.6 | 13.8 | 11.3 | — | 27.5–27.7 | 3/3 |
+| 放大字号 · 万文件 | 7.2–7.3 | 18.4–18.7 | 14.9–15.0 | — | 45.2–49.5 | 3/3 |
+| 放大字号 · 百万字 | 3.2–3.3 | 320.7–325.5 | 185.8–200.1 | 4.3–4.4 | 204.3–206.2 | 3/3 |
+
+长文 432 个滚动帧均低于 8.33 ms。同一长文的输入到稳定 P95 为 184.1–201.6 ms，仅首次绘制为 2.5–2.6 ms。输入计时还包含文字事务、后台工作和最后一次绘制，需分别计时后归因。输入延迟继续在 #295 跟踪。
+
+冲突保全已通过 Linux 工程回归。普通保存遇到外部修改时保留两份内容。收起提示后仍可从文档位置栏打开比较并另存副本，原路径与同窗另一份未保存文档均保持原状。真人完成情况仍待观察。见 #391。
+
+## macOS 路径结果
 
 **方法已修正，旧数据作废，需在空闲机器重测。**
 
@@ -87,10 +107,10 @@
 
 | 维度 | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| 路径回放（1200×800 浅色中文） | 方法已修正，旧数据作废，需在空闲机器重测 | 待测 | 待测 |
+| 路径回放（1200×800 浅色中文） | 方法已修正，旧数据作废，需在空闲机器重测 | release 已测，三种样本各三轮 | 待测 |
 | 720×480、520 px 窗格、深色、放大字号、英文 | 仅滚动和输入，有负载，待空闲复测 | 已测，见 Linux 记录 | 待测 |
-| 路径回放的其他尺寸、主题、语言 | 待测 | 待测 | 待测 |
-| 冲突保全任务的回放 | 待测 | 待测 | 待测 |
+| 路径回放的其他尺寸、主题、语言 | 待测 | 720×480 深色英文和 520 px 内容窗格的放大字号均已测 | 待测 |
+| 冲突保全任务的回放 | 待测 | 已测比较、提示收起、普通保存拒绝覆盖、另存副本及另一个缓冲区保全 | 待测 |
 | 真实窗口呈现、刷新率、静止 30 s 空闲帧 | 待测 | 已测，见 Linux 记录 | 待测 |
 | 内存基线 | 沿用 #243，本页不测 | 沿用 #243 | 沿用 #243 |
 | 真人走查 3–5 人 | 未开展 | 未开展 | 未开展 |
@@ -99,15 +119,16 @@
 
 - **真实窗口**：无头窗口不经过合成器和显示器。要从按键到像素上屏的延迟、60/120 Hz 实际掉帧和静止 30 s 的空闲帧，需要在 release 桌面窗口里用系统工具采集，例如 Instruments 的 Core Animation 与 Time Profiler。
 - **输入法**：回放直接调用编辑器的文字事务入口，没有经过 macOS 输入法的组字过程。
-- **冲突保全任务**：未纳入自动回放，目前只有现有回归测试覆盖。
+- **冲突保全任务**：工程回归已覆盖具体操作，真人走查仍需观察入口是否容易找到。
 - **真人走查**：按走查文档执行，结果填入该文档的观察表。
 
 ## 复现
 
 ```bash
-./scripts/ui_acceptance.sh docs/assets/workbench-ui-path-macos.csv   # 路径回放：CSV（含各组负载）、.meta、.log，并打印汇总表
-./scripts/ui_acceptance.sh                                            # 不给路径时写到 $TMPDIR 下新建的 pica-ui-acceptance-out.* 目录
-python3 -I scripts/ui_acceptance_summary.py docs/assets/workbench-ui-path-macos.csv
+./scripts/ui_acceptance.sh /tmp/pica-path-default.csv default
+./scripts/ui_acceptance.sh /tmp/pica-path-compact.csv compact
+./scripts/ui_acceptance.sh /tmp/pica-path-zoomed.csv zoomed
+python3 -I scripts/ui_acceptance_summary.py /tmp/pica-path-default.csv
 python3 -I scripts/test_ui_acceptance.py                              # 样本、负载合并与汇总脚本的单测
 PICA_UI_ACCEPTANCE_BENCH=1 cargo test --release -p pica-ui --test rendering -- --nocapture   # 其他尺寸（旧口径）
 ```

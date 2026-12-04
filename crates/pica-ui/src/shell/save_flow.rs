@@ -107,7 +107,8 @@ impl WorkbenchView {
         if self.workspace_io.saves.borrow().is_saving(doc) {
             return Some(DocumentSaveState::Saving);
         }
-        if self.has_disk_conflict(doc) {
+        // A hidden notice still leaves both versions to compare or copy.
+        if self.disk_conflicts.contains_key(&doc) {
             return Some(DocumentSaveState::Conflict);
         }
         let failed = self.open.as_ref().is_some_and(|open| {

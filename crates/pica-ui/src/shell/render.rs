@@ -435,7 +435,7 @@ impl WorkbenchView {
                         )
                         .child(
                             Button::new(gpui::SharedString::from(format!("keep-editing-{doc:?}")))
-                                .label(crate::i18n::tr("shell.keep_editing"))
+                                .label(crate::i18n::tr("shell.hide_conflict_notice"))
                                 .small()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.keep_editing(doc, cx);

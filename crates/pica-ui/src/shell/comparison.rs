@@ -531,7 +531,7 @@ impl Render for Comparison {
                     .gap_1()
                     .child(
                         Button::new("compare-close")
-                            .label(i18n::tr("workbench.keep"))
+                            .label(i18n::tr("workbench.close_comparison"))
                             .on_click(|_, window, cx| components::close_dialog(window, cx)),
                     )
                     .child(

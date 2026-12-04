@@ -8,11 +8,11 @@
 2. 用 `python3 -I scripts/ui_acceptance_samples.py <输出目录>` 生成样本，每位试用者用一份新生成的 `small` 目录作为工作区。样本全是合成文字。
 3. 窗口为默认 1200×800，浅色，中文界面。
 4. 向试用者只念「任务」一栏，不提示菜单位置、快捷键或术语。观察员不得代为操作。试用者自己放弃或超过 5 分钟即记为未完成。
-5. 设置里 MCP 写入模式保持默认的「需审阅」。
+5. 在「设置 → 官方插件」启用「Live MCP」和「Agent 审阅」，将 Live MCP 写入模式设为「需审阅」。在「设置 → 文件」关闭自动保存，保存这两处设置后再开始。
 
 ### 观察员准备提案（A3 前）
 
-在另一台终端用随包的 `pica`（macOS 为 `Pica.app/Contents/MacOS/pica`，源码构建为 `cargo run -p pica-cli --`）执行 `pica mcp --live`，逐行粘贴下面三条请求。第三条里的 `<REV>` 换成第二条返回结果中 `structuredContent.revision` 的数字：
+在同一台机器另开一个终端，用随包的 `pica`（macOS 为 `Pica.app/Contents/MacOS/pica`，源码构建为 `cargo run -p pica-cli --`）执行 `pica mcp --live`，逐行粘贴下面三条请求。第三条里的 `<REV>` 换成第二条返回结果中 `structuredContent.revision` 的数字。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"walkthrough"}}}
@@ -42,7 +42,7 @@
 | --- | --- | --- |
 | B1 | 在「00-target」里写一句话，先不要保存。 | 标签显示未保存 |
 | B2 | （观察员在磁盘上另行修改同一文件。）请处理出现的提示，不要丢掉你写的那句。 | 两个版本都可比较 |
-| B3 | 保留你的版本并保存。 | 磁盘与屏幕一致，自己的句子仍在 |
+| B3 | 把你刚写的那句保存在一份新文件里，也保留对方改过的原文件。 | 副本包含自己的句子，原路径仍有外部修改，两份文件都可以打开 |
 
 ## 观察表
 
