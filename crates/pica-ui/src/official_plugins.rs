@@ -71,6 +71,7 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::mermaid::PLUGIN,
     crate::shell::feishu::PLUGIN,
     crate::shell::export_host::PLUGIN,
+    crate::shell::site_publish::PLUGIN,
 ];
 
 fn active_contributions(settings: &PluginSettings) -> impl Iterator<Item = Contribution> {

@@ -6,14 +6,13 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::site_publish::PublishSite;
 use super::split_drop::accepting_pane_drops;
 use super::{Open, WorkbenchView};
 use crate::components::{
     ActivityBar, Button, EmptyState, Icon, h_resizable, resizable_panel, test_target, tooltip,
 };
 use crate::editor::ToggleDraft;
-use crate::github::{CreateRepository, PublishDocsSite};
+use crate::github::CreateRepository;
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
     PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette,
@@ -21,7 +20,6 @@ use crate::keymap::{
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
-use crate::site_visibility::ToggleSiteVisibility;
 use crate::theme::Theme;
 
 impl Render for WorkbenchView {
@@ -59,13 +57,6 @@ impl Render for WorkbenchView {
         }))
         .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
             this.create_github_repository(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &PublishSite, window, cx| this.publish_site(window, cx)))
-        .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
-            this.publish_github_docs(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
-            this.toggle_active_site_visibility(window, cx);
         }))
         .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| {
             this.toggle_active_draft(cx);
@@ -372,13 +363,18 @@ impl WorkbenchView {
     }
 
     fn activity_bar(&self, open: &Open, cx: &mut Context<Self>) -> ActivityBar {
-        let active = SidebarPanel::ALL
+        let site_enabled = super::site_publish::PLUGIN.enabled(cx);
+        let panels: Vec<_> = SidebarPanel::ALL
+            .into_iter()
+            .filter(|panel| *panel != SidebarPanel::Publish || site_enabled)
+            .collect();
+        let active = panels
             .iter()
             .position(|panel| *panel == open.panel)
             .filter(|_| !self.layout.sidebar_collapsed);
         let owner = cx.weak_entity();
         let mut bar = ActivityBar::new("activity-bar").active(active);
-        for panel in SidebarPanel::ALL {
+        for panel in panels.iter().copied() {
             let icon = match panel {
                 SidebarPanel::Files => Icon::Files,
                 SidebarPanel::Outline => Icon::Outline,
@@ -392,10 +388,10 @@ impl WorkbenchView {
         bar.footer_item(Icon::TextSearch, crate::i18n::tr("menu.go_to_file"))
             .footer_item(Icon::Settings, crate::i18n::tr("shell.settings_tooltip"))
             .on_select(move |index, window, cx| {
-                let panels = SidebarPanel::ALL.len();
+                let count = panels.len();
                 let _ = owner.update(cx, |this, cx| match index {
-                    index if index < panels => {
-                        let panel = SidebarPanel::ALL[index];
+                    index if index < count => {
+                        let panel = panels[index];
                         let current = this.open.as_ref().is_some_and(|open| open.panel == panel);
                         if current && !this.layout.sidebar_collapsed {
                             this.set_sidebar_collapsed(true, window, cx);
@@ -403,8 +399,8 @@ impl WorkbenchView {
                             this.show_panel(panel, window, cx);
                         }
                     }
-                    index if index == panels => this.show_quick_open(window, cx),
-                    index if index == panels + 1 => this.open_settings(window, cx),
+                    index if index == count => this.show_quick_open(window, cx),
+                    index if index == count + 1 => this.open_settings(window, cx),
                     _ => {}
                 });
             })

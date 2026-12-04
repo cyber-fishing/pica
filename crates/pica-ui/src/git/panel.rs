@@ -287,11 +287,14 @@ impl GitPanel {
         let config = self.config.clone();
         let root = self.root(cx);
         let selection = self.selected.clone();
+        let site_enabled = crate::shell::site_publish::PLUGIN.enabled(cx);
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let publication = crate::shell::site_publish::last_publication(&root);
+                    let publication = site_enabled
+                        .then(|| crate::shell::site_publish::last_publication(&root))
+                        .flatten();
                     (
                         read_repository(&config, &root, selection.as_ref(), &cancel),
                         publication,

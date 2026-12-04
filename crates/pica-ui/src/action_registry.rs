@@ -14,12 +14,10 @@ use pica_workspace::{DocumentId, WorkspacePath};
 use crate::components::Icon;
 use crate::editor::{InsertImage, ToggleDraft};
 use crate::export::Unavailable;
-use crate::github::{CreateRepository, PublishDocsSite, SignIn, SignOut};
+use crate::github::{CreateRepository, SignIn, SignOut};
 use crate::i18n;
 use crate::keybindings::{Chord, KeybindingsManager, Resolution};
 use crate::keymap::{OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection};
-use crate::shell::site_publish::PublishSite;
-use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
@@ -801,51 +799,6 @@ const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<CreateRepository>(),
 };
 
-const SITE_PUBLISH: ActionDescriptor = ActionDescriptor {
-    id: SITE_PUBLISH_ID,
-    title_key: "site_publish.title",
-    accessibility_key: "site_publish.title",
-    icon: Icon::Export,
-    default_binding: None,
-    target: ANY_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: None,
-    menu: true,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<PublishSite>(),
-};
-
-const SITE_PUBLISH_GITHUB_DOCS: ActionDescriptor = ActionDescriptor {
-    id: SITE_PUBLISH_GITHUB_DOCS_ID,
-    title_key: "github.publish_docs",
-    accessibility_key: "github.publish_docs",
-    icon: Icon::Export,
-    default_binding: None,
-    target: ANY_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: None,
-    menu: false,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<PublishDocsSite>(),
-};
-
-const SITE_TOGGLE_VISIBILITY: ActionDescriptor = ActionDescriptor {
-    id: SITE_TOGGLE_VISIBILITY_ID,
-    title_key: "site_visibility.toggle",
-    accessibility_key: "site_visibility.toggle",
-    icon: Icon::EyeOff,
-    default_binding: None,
-    target: MARKDOWN_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<ToggleSiteVisibility>(),
-};
-
 const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     id: TOGGLE_DRAFT_ID,
     title_key: "frontmatter.toggle_draft",
@@ -869,9 +822,6 @@ const WORKBENCH_ACTIONS: &[ActionDescriptor] = &[
     GITHUB_SIGN_IN,
     GITHUB_SIGN_OUT,
     GITHUB_CREATE_REPOSITORY,
-    SITE_PUBLISH,
-    SITE_PUBLISH_GITHUB_DOCS,
-    SITE_TOGGLE_VISIBILITY,
     TOGGLE_DRAFT,
 ];
 static ACTIONS: LazyLock<Vec<ActionDescriptor>> = LazyLock::new(|| {

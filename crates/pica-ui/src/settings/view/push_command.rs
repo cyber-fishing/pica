@@ -42,7 +42,12 @@ impl SettingsPanel {
         .any(|key| i18n::tr(key).to_lowercase().contains(query))
     }
 
-    pub(super) fn refresh_publish_record(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_publish_record(&mut self, cx: &mut Context<Self>) {
+        if !crate::shell::site_publish::PLUGIN.enabled(cx) {
+            self.published_site = None;
+            cx.notify();
+            return;
+        }
         let Some(root) = self.mcp_workspace.clone() else {
             return;
         };
@@ -53,7 +58,9 @@ impl SettingsPanel {
                 .spawn(async move { crate::shell::site_publish::last_publication(&read_root) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.mcp_workspace.as_ref() == Some(&root) {
+                if crate::shell::site_publish::PLUGIN.enabled(cx)
+                    && this.mcp_workspace.as_ref() == Some(&root)
+                {
                     this.published_site = record;
                     cx.notify();
                 }
@@ -65,6 +72,9 @@ impl SettingsPanel {
     /// Forgets the shown publish target in the workspace's publish state, so
     /// that neither "Publish website…" nor the Publish panel fill it in again.
     fn clear_publish_record(&mut self, cx: &mut Context<Self>) {
+        if !crate::shell::site_publish::PLUGIN.enabled(cx) {
+            return;
+        }
         let (Some(root), Some(shown)) = (self.mcp_workspace.clone(), self.published_site.clone())
         else {
             return;
@@ -122,7 +132,9 @@ impl SettingsPanel {
                 this.set_push_command(GitSettings::default().push_command, cx);
             }),
         );
-        let publication = self.mcp_workspace.as_ref().map(|_| {
+        let publication = (crate::shell::site_publish::PLUGIN.enabled(cx)
+            && self.mcp_workspace.is_some())
+        .then(|| {
             let mut group = div()
                 .flex()
                 .flex_col()

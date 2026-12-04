@@ -13,7 +13,7 @@ pub(super) fn account_menu(cx: &App) -> Menu {
     let Some(info) = signed_in_info(cx) else {
         return Menu::new();
     };
-    Menu::new()
+    let mut menu = Menu::new()
         .disabled_item(menu_header(&info))
         .separator()
         .item_with_icon(
@@ -22,15 +22,17 @@ pub(super) fn account_menu(cx: &App) -> Menu {
             |window, cx| {
                 window.dispatch_action(Box::new(CreateRepository), cx);
             },
-        )
-        .item_with_icon(
+        );
+    if crate::shell::site_publish::PLUGIN.enabled(cx) {
+        menu = menu.item_with_icon(
             Icon::Export,
             i18n::tr("github.publish_docs"),
             |window, cx| {
                 window.dispatch_action(Box::new(PublishDocsSite), cx);
             },
-        )
-        .separator()
+        );
+    }
+    menu.separator()
         .item_with_icon(
             Icon::SignOut,
             i18n::tr("github.menu_sign_out"),

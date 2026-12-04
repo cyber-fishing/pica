@@ -16,6 +16,7 @@ use super::model::{Check, Lock, ManageTree};
 use crate::components::{self, Button, Checkbox, ToastKind};
 use crate::i18n;
 use crate::shell::site_export::args;
+use crate::shell::site_publish::SiteSession;
 use crate::theme::Theme;
 
 /// The height of the scrolling tree.
@@ -34,9 +35,10 @@ pub(crate) fn open(
     cx: &mut App,
     root: &Path,
     config: WorkspaceConfig,
+    site: SiteSession,
     on_saved: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    if components::has_dialog(window, cx) {
+    if !site.active() || components::has_dialog(window, cx) {
         return;
     }
     let (session, snapshot, tree) = match load(root, config) {
@@ -58,6 +60,7 @@ pub(crate) fn open(
         tree,
         error: None,
         on_saved,
+        site: site.clone(),
     });
     components::open_content_dialog(
         window,
@@ -66,6 +69,7 @@ pub(crate) fn open(
         view.into(),
         |_, _| {},
     );
+    site.track_dialog(window, cx, |_| {});
 }
 
 /// The workspace's documents, its list and the documents its front matter
@@ -95,6 +99,7 @@ struct ManageView {
     tree: ManageTree,
     error: Option<SharedString>,
     on_saved: AfterSave,
+    site: SiteSession,
 }
 
 impl ManageView {
@@ -104,6 +109,9 @@ impl ManageView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.site.active() {
+            return;
+        }
         match self
             .session
             .save_site_visibility(&self.snapshot, self.tree.visibility())

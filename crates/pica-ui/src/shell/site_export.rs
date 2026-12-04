@@ -11,13 +11,13 @@
 //! output of an earlier site export; `pica-export` refuses anything else.
 
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, PathPromptOptions, SharedString, Window};
 use pica_export::{CancelToken, ExportError, ExportTheme, SiteIssue, SiteIssueKind, SitePreview};
 
 use super::WorkbenchView;
+use super::site_publish::PLUGIN;
 use crate::components::{self, ConfirmDialog, ToastKind};
 use crate::i18n;
 use crate::task_center::work::{self, ProgressReporter};
@@ -32,6 +32,9 @@ impl WorkbenchView {
     /// Asks for a folder, shows what the export would do, and exports the
     /// workspace there as a website once the user confirms.
     pub(super) fn export_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(open) = &self.open else {
             self.report(i18n::tr("site_export.no_workspace"), cx);
             return;
@@ -42,16 +45,17 @@ impl WorkbenchView {
                 .read(cx)
                 .tasks()
                 .read(cx)
-                .has_active(TaskKind::Export, Scope::Workspace)
+                .has_active(TaskKind::SiteExport, Scope::Workspace)
         {
             return;
         }
         let model = open.model.downgrade();
+        let site = self.site_session.clone();
         let save = self.save_all(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.model() != model.upgrade().as_ref() {
+                if !site.active() || this.model() != model.upgrade().as_ref() {
                     return;
                 }
                 match result {
@@ -84,6 +88,7 @@ impl WorkbenchView {
             |name| name.to_string_lossy().into_owned(),
         );
         let environment = self.export.environment();
+        let site = self.site_session.clone();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -108,7 +113,9 @@ impl WorkbenchView {
                 strict: false,
             });
             this.update_in(cx, |this, window, cx| {
-                this.preview_site(request, window, cx);
+                if site.active() {
+                    this.preview_site(request, window, cx);
+                }
             })
             .ok();
         })
@@ -122,6 +129,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(center) = self
             .open
             .as_ref()
@@ -131,7 +141,7 @@ impl WorkbenchView {
         };
         if center
             .read(cx)
-            .has_active(TaskKind::Export, Scope::Workspace)
+            .has_active(TaskKind::SiteExport, Scope::Workspace)
         {
             return;
         }
@@ -140,9 +150,10 @@ impl WorkbenchView {
             |name| name.to_string_lossy().into_owned(),
         );
         let task = center.update(cx, |center, cx| {
-            center.begin(TaskKind::Export, Scope::Workspace, title, cx)
+            center.begin(TaskKind::SiteExport, Scope::Workspace, title, cx)
         });
         let preview = Arc::clone(&request);
+        let site = self.site_session.clone();
         run_site_task(
             task,
             "site_export.checking",
@@ -150,7 +161,11 @@ impl WorkbenchView {
             cx,
             move |cancel, _| preview.preview(cancel),
             move |this, task, preview, window, cx| {
-                this.confirm_site_export(request, task, preview, window, cx)
+                if site.active() {
+                    this.confirm_site_export(request, task, preview, window, cx);
+                } else {
+                    finish_site_failure(task, &ExportError::Cancelled, cx);
+                }
             },
         );
     }
@@ -182,6 +197,8 @@ impl WorkbenchView {
         let view = cx.weak_entity();
         let manage_view = view.clone();
         let manage_request = Arc::clone(&request);
+        let site = self.site_session.clone();
+        let manage_site = site.clone();
         let cancel_task = task.clone();
         let manage_task = task.clone();
         ConfirmDialog::new(i18n::tr("site_export.confirm_title"), message)
@@ -191,21 +208,35 @@ impl WorkbenchView {
             })
             .extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
                 finish_site_failure(manage_task.clone(), &ExportError::Cancelled, cx);
+                if !manage_site.active() {
+                    return;
+                }
                 let (view, request) = (manage_view.clone(), Arc::clone(&manage_request));
                 let (root, config) = (request.root.clone(), request.config);
-                crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
-                    let request = Arc::clone(&request);
-                    view.update(cx, |this, cx| this.preview_site(request, window, cx))
-                        .ok();
-                });
+                crate::site_visibility::manage(
+                    window,
+                    cx,
+                    &root,
+                    config,
+                    manage_site.clone(),
+                    move |window, cx| {
+                        let request = Arc::clone(&request);
+                        view.update(cx, |this, cx| this.preview_site(request, window, cx))
+                            .ok();
+                    },
+                );
             })
             .open(window, cx, move |window, cx| {
+                if !site.active() {
+                    return;
+                }
                 let request = Arc::clone(&request);
                 view.update(cx, |this, cx| {
                     this.write_site(request, task.clone(), window, cx)
                 })
                 .ok();
             });
+        self.site_session.track_dialog(window, cx, |_| {});
     }
 
     fn write_site(
@@ -229,19 +260,17 @@ impl WorkbenchView {
             },
             move |_, task, result, _, cx| match result {
                 Ok(report) => {
-                    let publish = ResultAction {
-                        label: "site_publish.title",
-                        run: Rc::new(move |window, cx| {
-                            let _ = workbench.update(cx, |view, cx| {
-                                if view
-                                    .model()
-                                    .is_some_and(|model| model.read(cx).session().root() == root)
-                                {
-                                    view.publish_site(window, cx);
-                                }
-                            });
-                        }),
-                    };
+                    let publish = ResultAction::new("site_publish.title", move |window, cx| {
+                        let _ = workbench.update(cx, |view, cx| {
+                            if view
+                                .model()
+                                .is_some_and(|model| model.read(cx).session().root() == root)
+                            {
+                                view.publish_site(window, cx);
+                            }
+                        });
+                    })
+                    .requiring(|cx| PLUGIN.enabled(cx));
                     task.finish(
                         Completion::Succeeded,
                         String::new(),

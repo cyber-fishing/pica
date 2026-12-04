@@ -24,6 +24,7 @@ use crate::github::publish::GitSitePublisher;
 use crate::github::{self, AccountError, AccountPhase, folder_name};
 use crate::i18n;
 use crate::shell::site_export::{SiteRequest, issue_line};
+use crate::shell::site_publish::SiteSession;
 use crate::task_center::work::{self, Operation, ProgressReporter, PublishProgress, WorkStatus};
 use crate::task_center::{
     Completion, Phase, Progress, ResultAction, Scope, TaskCenter, TaskHandle, TaskKind,
@@ -136,18 +137,31 @@ pub(crate) fn start(
     cx: &mut App,
     source: SiteSource,
     tasks: WeakEntity<TaskCenter>,
+    site: SiteSession,
 ) {
+    if !site.active() {
+        return;
+    }
     if github::is_signed_in(cx) {
-        begin(window, cx, source, tasks);
+        begin(window, cx, source, tasks, site);
     } else {
         github::sign_in_then(window, cx, move |window, cx| {
-            begin(window, cx, source, tasks)
+            begin(window, cx, source, tasks, site)
         });
     }
 }
 
 /// Creates the publish and runs its first step.
-fn begin(window: &mut Window, cx: &mut App, source: SiteSource, center: WeakEntity<TaskCenter>) {
+fn begin(
+    window: &mut Window,
+    cx: &mut App,
+    source: SiteSource,
+    center: WeakEntity<TaskCenter>,
+    site: SiteSession,
+) {
+    if !site.active() {
+        return;
+    }
     let Some(repositories) = github::repositories(cx) else {
         return;
     };
@@ -178,6 +192,7 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource, center: WeakEnti
                 flow,
                 task,
                 center,
+                site,
                 warnings: Vec::new(),
             },
             window,
@@ -188,6 +203,7 @@ fn begin(window: &mut Window, cx: &mut App, source: SiteSource, center: WeakEnti
 }
 
 struct PublishRun {
+    site: SiteSession,
     flow: DocsSitePublish,
     task: TaskHandle,
     center: WeakEntity<TaskCenter>,
@@ -243,18 +259,21 @@ fn run_step<T: Send + 'static>(
     next: impl FnOnce(PublishRun, T, &mut Window, &mut App) + 'static,
 ) {
     let canceller = run.flow.canceller();
-    if !run.task.enter(
-        Phase::Running,
-        stage(step.key, step.number, WorkStatus::default()),
-        Some(Box::new(move || canceller.cancel())),
-        cx,
-    ) {
+    if !run.site.active()
+        || !run.task.enter(
+            Phase::Running,
+            stage(step.key, step.number, WorkStatus::default()),
+            Some(Box::new(move || canceller.cancel())),
+            cx,
+        )
+    {
         record_failure(run.task, DocsError::Cancelled, run.warnings, window, cx);
         return;
     }
     let restart = step.restart;
     let handle = window.window_handle();
     let PublishRun {
+        site,
         mut flow,
         task,
         center,
@@ -279,10 +298,11 @@ fn run_step<T: Send + 'static>(
         cx.update(|cx| {
             handle
                 .update(cx, |_, window, cx| match outcome {
-                    Ok(value) if !task.is_cancelling(cx) => {
+                    Ok(value) if site.active() && !task.is_cancelling(cx) => {
                         github::show_pending_notices(window, cx);
                         next(
                             PublishRun {
+                                site,
                                 flow,
                                 task,
                                 center,
@@ -296,6 +316,7 @@ fn run_step<T: Send + 'static>(
                     Ok(_) => {
                         if let Some(checkpoint) = flow.pages_checkpoint() {
                             let recovery = PagesRecovery {
+                                site,
                                 checkpoint,
                                 center,
                                 warnings,
@@ -311,23 +332,29 @@ fn run_step<T: Send + 'static>(
                         } else {
                             record_failure(task, DocsError::Cancelled, warnings, window, cx);
                         }
+                        cx.background_spawn(async move { drop(flow) }).detach();
+                    }
+                    Err(error) if !site.active() && !matches!(error, DocsError::PushCancelled) => {
+                        record_failure(task, DocsError::Cancelled, warnings, window, cx);
+                        cx.background_spawn(async move { drop(flow) }).detach();
                     }
                     Err(DocsError::VisibilityChanged) => {
                         record_failure(task, DocsError::VisibilityChanged, warnings, window, cx);
                         if let Some(source) = restart {
-                            start(window, cx, source, center);
+                            start(window, cx, source, center, site);
                         }
                     }
                     Err(error) => {
                         let retry = flow
                             .source()
                             .filter(|_| !matches!(error, DocsError::Cancelled))
-                            .map(|source| ResultAction {
-                                label: "tasks.retry",
-                                run: Rc::new(move |window, cx| {
+                            .map(|source| {
+                                let available = site.clone();
+                                ResultAction::new("tasks.retry", move |window, cx| {
                                     crate::components::close_dialog(window, cx);
-                                    start(window, cx, source.clone(), center.clone());
-                                }),
+                                    start(window, cx, source.clone(), center.clone(), site.clone());
+                                })
+                                .requiring(move |_| available.active())
                             });
                         record_result_error(task, error, warnings, retry, window, cx);
                     }
@@ -396,10 +423,12 @@ fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut
     let message = preview_message(&preview);
     let source = flow.flow.source();
     let center = flow.center.clone();
+    let site = flow.site.clone();
     let waiting = Rc::new(RefCell::new(Some(flow)));
     let dropped = Rc::clone(&waiting);
     let cancelled = Rc::clone(&waiting);
     let local = Rc::clone(&waiting);
+    let retire = Rc::downgrade(&waiting);
     let mut dialog = ConfirmDialog::new(i18n::tr("github.docs_reviewing"), message)
         .confirm_label(i18n::tr("github.docs_confirm"))
         .cancel_label(i18n::tr("github.docs_back_to_editor"))
@@ -428,6 +457,7 @@ fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut
         dialog = dialog.danger();
     }
     if let Some(source) = source {
+        let site = site.clone();
         dialog = dialog.extra_action(i18n::tr("site_visibility.manage"), move |window, cx| {
             // The build is stale once the list changes: drop it and start over.
             if let Some(run) = dropped.borrow_mut().take() {
@@ -436,14 +466,24 @@ fn confirm(mut flow: PublishRun, preview: Preview, window: &mut Window, cx: &mut
             let source = source.clone();
             let center = center.clone();
             let (root, config) = (source.root.clone(), source.config);
-            crate::site_visibility::manage(window, cx, &root, config, move |window, cx| {
-                start(window, cx, source.clone(), center.clone());
+            crate::site_visibility::manage(window, cx, &root, config, site.clone(), {
+                let site = site.clone();
+                move |window, cx| {
+                    start(window, cx, source.clone(), center.clone(), site.clone());
+                }
             });
         });
     }
     dialog.open(window, cx, move |window, cx| {
         if let Some(flow) = waiting.borrow_mut().take() {
             push_step(flow, window, cx);
+        }
+    });
+    site.track_dialog(window, cx, move |cx| {
+        if let Some(waiting) = retire.upgrade()
+            && let Some(run) = waiting.borrow_mut().take()
+        {
+            cx.background_spawn(async move { drop(run.flow) }).detach();
         }
     });
 }
@@ -472,6 +512,7 @@ fn pages_step(run: PublishRun, window: &mut Window, cx: &mut App) {
     let source = run.flow.source();
     cx.background_spawn(async move { drop(run.flow) }).detach();
     PagesRecovery {
+        site: run.site,
         checkpoint,
         center: run.center,
         warnings: run.warnings,
@@ -493,6 +534,7 @@ fn stage(label: &'static str, step: u8, status: WorkStatus) -> Progress {
 
 #[derive(Clone)]
 struct PagesRecovery {
+    site: SiteSession,
     checkpoint: PagesCheckpoint,
     center: WeakEntity<TaskCenter>,
     warnings: Vec<String>,
@@ -527,21 +569,23 @@ fn record_published(source: Option<SiteSource>, address: &str, cx: &mut App) {
 
 impl PagesRecovery {
     fn retry(self) -> ResultAction {
-        ResultAction {
-            label: "github.docs_retry_pages",
-            run: Rc::new(move |window, cx| {
-                crate::components::close_dialog(window, cx);
-                let recovery = self.clone();
-                if github::is_signed_in(cx) {
-                    recovery.begin(window, cx);
-                } else {
-                    github::sign_in_then(window, cx, move |window, cx| recovery.begin(window, cx));
-                }
-            }),
-        }
+        let available = self.site.clone();
+        ResultAction::new("github.docs_retry_pages", move |window, cx| {
+            crate::components::close_dialog(window, cx);
+            let recovery = self.clone();
+            if github::is_signed_in(cx) {
+                recovery.begin(window, cx);
+            } else {
+                github::sign_in_then(window, cx, move |window, cx| recovery.begin(window, cx));
+            }
+        })
+        .requiring(move |_| available.active())
     }
 
     fn begin(self, window: &mut Window, cx: &mut App) {
+        if !self.site.active() {
+            return;
+        }
         let Ok(task) = self.center.update(cx, |center, cx| {
             center.begin(
                 TaskKind::Publish,
@@ -639,17 +683,14 @@ impl PagesRecovery {
         };
         record_published(self.source.clone(), &address, cx);
         let url = address.clone();
-        let action = Rc::new(move |window: &mut Window, cx: &mut App| {
+        let action = ResultAction::new("github.docs_open_site", move |window, cx| {
             github::links::open_site_or_refuse(&url, window, cx);
         });
         task.finish(
             Completion::Succeeded,
             String::new(),
             self.warnings,
-            Some(ResultAction {
-                label: "github.docs_open_site",
-                run: action,
-            }),
+            Some(action),
             cx,
         );
     }
@@ -661,6 +702,59 @@ mod tests {
 
     use super::*;
     use crate::components::TestWindowExt as _;
+
+    #[gpui::test]
+    fn retiring_the_plugin_discards_review_and_its_private_build(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::components::init(cx);
+            crate::theme::Theme::dark().install(cx);
+        });
+        let center = cx.new(TaskCenter::new);
+        let root = center.clone();
+        let (_, visual) =
+            cx.add_window_view(move |window, cx| crate::components::window_root(root, window, cx));
+        visual.simulate_resize(size(px(720.0), px(600.0)));
+        let (flow, preview, log) = super::super::tests::planned_review();
+        let index = flow
+            .local_preview()
+            .expect("preview")
+            .to_file_path()
+            .expect("file URL");
+        let before = github::lock_or_recover(&log).clone();
+        let site = SiteSession::default();
+        visual.update(|window, cx| {
+            let task = center.update(cx, |center, cx| {
+                center.begin(TaskKind::Publish, Scope::Workspace, "Docs".into(), cx)
+            });
+            confirm(
+                PublishRun {
+                    site: site.clone(),
+                    flow,
+                    task,
+                    center: center.downgrade(),
+                    warnings: Vec::new(),
+                },
+                preview,
+                window,
+                cx,
+            );
+        });
+        assert!(index.exists());
+        assert!(visual.update(crate::components::has_dialog));
+        visual.update(|window, cx| {
+            center.update(cx, |center, cx| {
+                center.retire_scope(TaskKind::Publish, Scope::Workspace, cx);
+            });
+            site.retire(window, cx);
+        });
+        visual.run_until_parked();
+        assert!(!visual.update(crate::components::has_dialog));
+        assert!(!index.exists());
+        assert_eq!(*github::lock_or_recover(&log), before);
+        assert!(!center.read_with(visual, |center, _| {
+            center.has_active(TaskKind::Publish, Scope::Workspace)
+        }));
+    }
 
     #[gpui::test]
     fn browser_preview_keeps_the_build_in_review_and_cancel_releases_it(cx: &mut TestAppContext) {
@@ -684,6 +778,7 @@ mod tests {
             });
             confirm(
                 PublishRun {
+                    site: SiteSession::default(),
                     flow,
                     task,
                     center: center.downgrade(),

@@ -23,7 +23,7 @@ use pica_ui::action_registry::{
     ActionSurface, ActionTarget, GITHUB_CREATE_REPOSITORY_ID, GITHUB_SIGN_IN_ID,
     GITHUB_SIGN_OUT_ID, SITE_PUBLISH_GITHUB_DOCS_ID, registry,
 };
-use pica_ui::components::{self, ActivityBar};
+use pica_ui::components;
 use pica_ui::github::{
     self, AccountError, AccountInfo, AccountPhase, AccountService, CreatedRepository,
     FakeAccountService, LiveGitHub, NewRepository, RepositoryService, SignIn, SignInCode, SignOut,
@@ -625,7 +625,6 @@ fn the_account_menu_lists_the_account_and_signs_out(cx: &mut TestAppContext) {
         [
             "The Octocat (@octocat)",
             "Create repository on GitHub…",
-            "Publish GitHub docs site…",
             "Sign out",
             "Manage access on GitHub…"
         ]
@@ -674,7 +673,7 @@ fn the_control_sits_below_settings_at_the_activity_bar_foot(cx: &mut TestAppCont
     let (_fx, cx) = app(cx, Arc::new(FakeAccountService::new()));
     let settings = cx.update(|window, _| {
         window
-            .find(ActivityBar::item_id(SidebarPanel::ALL.len() + 1))
+            .find_by_label(&pica_ui::i18n::tr("shell.settings_tooltip"))
             .bounds()
     });
     let account = cx.update(|window, _| window.find_by_label("Sign in with GitHub").bounds());

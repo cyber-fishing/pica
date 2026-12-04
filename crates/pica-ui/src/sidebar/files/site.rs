@@ -46,7 +46,16 @@ impl SiteMarks {
 impl FilesPanel {
     /// Reads `.pica-site.toml` again and forgets the cached front matter.
     pub(super) fn reload_site_marks(&mut self, cx: &App) {
-        self.site = SiteMarks::load(self.model.read(cx).session());
+        self.site = if crate::shell::site_publish::PLUGIN.enabled(cx) {
+            SiteMarks::load(self.model.read(cx).session())
+        } else {
+            SiteMarks::default()
+        };
+    }
+
+    pub(crate) fn refresh_site_marks(&mut self, cx: &mut Context<Self>) {
+        self.reload_site_marks(cx);
+        cx.notify();
     }
 
     /// The banner text while `.pica-site.toml` cannot be read.
@@ -73,6 +82,9 @@ impl FilesPanel {
         kind: EntryKind,
         cx: &App,
     ) -> Option<Reason> {
+        if !crate::shell::site_publish::PLUGIN.enabled(cx) {
+            return None;
+        }
         let front_matter = kind == EntryKind::Markdown && self.front_matter_hides(path, cx);
         Reason::of(&self.site.list, path.as_str(), front_matter)
     }
@@ -106,7 +118,9 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(kind, EntryKind::Markdown | EntryKind::Directory) {
+        if !crate::shell::site_publish::PLUGIN.enabled(cx)
+            || !matches!(kind, EntryKind::Markdown | EntryKind::Directory)
+        {
             return;
         }
         let reason = self.site_reason(path, kind, cx);

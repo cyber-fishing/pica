@@ -37,6 +37,7 @@ pub(crate) type GuidedStart = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// What the wizard calls back into the workbench for.
 #[derive(Clone)]
 pub(crate) struct Hooks {
+    pub(super) session: super::SiteSession,
     pub(super) tasks: Option<gpui::WeakEntity<TaskCenter>>,
     /// Starts a target's own guided flow, with its kind, once the wizard has
     /// closed.
@@ -117,6 +118,9 @@ impl PublishWizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.hooks.session.active() {
+            return;
+        }
         let Some(target) = self.service.registry().get(kind).cloned() else {
             return;
         };
@@ -263,10 +267,7 @@ impl PublishWizard {
             let action = receipt
                 .url
                 .filter(|url| is_site_link(url))
-                .map(|url| ResultAction {
-                    label: "site_publish.open",
-                    run: Rc::new(move |_, cx| cx.open_url(&url)),
-                });
+                .map(|url| ResultAction::new("site_publish.open", move |_, cx| cx.open_url(&url)));
             task.finish(Completion::Succeeded, message, warnings, action, cx);
         }
         components::close_dialog(window, cx);

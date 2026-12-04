@@ -16,19 +16,35 @@ use model::{Registry, TaskId, TaskToken};
 
 type Cancel = Box<dyn Fn()>;
 type ResultCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+type ResultAvailability = Rc<dyn Fn(&App) -> bool>;
 
 #[derive(Clone)]
 pub(crate) struct ResultAction {
     pub(crate) label: &'static str,
     pub(crate) run: ResultCallback,
+    availability: Option<ResultAvailability>,
 }
 
 impl ResultAction {
-    pub(crate) fn reveal(path: PathBuf) -> Self {
+    pub(crate) fn new(label: &'static str, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self {
-            label: "export.reveal",
-            run: Rc::new(move |_, cx| cx.reveal_path(&path)),
+            label,
+            run: Rc::new(run),
+            availability: None,
         }
+    }
+
+    pub(crate) fn requiring(mut self, available: impl Fn(&App) -> bool + 'static) -> Self {
+        self.availability = Some(Rc::new(available));
+        self
+    }
+
+    fn available(&self, cx: &App) -> bool {
+        self.availability.as_ref().is_none_or(|check| check(cx))
+    }
+
+    pub(crate) fn reveal(path: PathBuf) -> Self {
+        Self::new("export.reveal", move |_, cx| cx.reveal_path(&path))
     }
 }
 
@@ -74,6 +90,32 @@ impl TaskCenter {
             .any(|task| task.kind == kind && task.scope == scope)
     }
 
+    /// Retires work owned by a disabled feature. Running workers report their
+    /// own terminal result after cancellation. Confirmation rows have no worker.
+    pub(crate) fn retire_scope(&mut self, kind: TaskKind, scope: Scope, cx: &mut Context<Self>) {
+        let tasks: Vec<_> = self
+            .tasks
+            .active()
+            .iter()
+            .filter(|task| task.kind == kind && task.scope == scope)
+            .map(|task| (task.token, task.phase))
+            .collect();
+        for (token, phase) in tasks {
+            if phase == Phase::WaitingForConfirmation {
+                self.finish(
+                    token,
+                    Completion::Cancelled,
+                    String::new(),
+                    Vec::new(),
+                    None,
+                    cx,
+                );
+            } else {
+                self.cancel(token, cx);
+            }
+        }
+    }
+
     pub(crate) fn begin(
         &mut self,
         kind: TaskKind,
@@ -87,6 +129,37 @@ impl TaskCenter {
             center: cx.weak_entity(),
             token,
         }
+    }
+
+    fn finish(
+        &mut self,
+        token: TaskToken,
+        outcome: Completion,
+        message: String,
+        warnings: Vec<String>,
+        actions: impl IntoIterator<Item = ResultAction>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.tasks.finish(token, outcome, message, warnings) {
+            return false;
+        }
+        self.cancellations.remove(&token.id);
+        let attention = self.tasks.history().front().is_some_and(|completed| {
+            outcome == Completion::Failed
+                || matches!(
+                    completed.kind,
+                    TaskKind::Export | TaskKind::SiteExport | TaskKind::Publish | TaskKind::Import
+                )
+        });
+        self.new_results |= self.list.is_none() && attention;
+        let actions: Vec<_> = actions.into_iter().collect();
+        if !actions.is_empty() {
+            self.results.insert(token.id, actions);
+        }
+        self.results
+            .retain(|id, _| self.tasks.history().iter().any(|task| task.token.id == *id));
+        cx.notify();
+        true
     }
 
     fn cancel(&mut self, token: TaskToken, cx: &mut Context<Self>) {
@@ -179,31 +252,7 @@ impl TaskHandle {
     ) -> bool {
         self.center
             .update(cx, |center, cx| {
-                if !center.tasks.finish(self.token, outcome, message, warnings) {
-                    return false;
-                }
-                center.cancellations.remove(&self.token.id);
-                let attention = center.tasks.history().front().is_some_and(|completed| {
-                    outcome == Completion::Failed
-                        || matches!(
-                            completed.kind,
-                            TaskKind::Export | TaskKind::Publish | TaskKind::Import
-                        )
-                });
-                center.new_results |= center.list.is_none() && attention;
-                let actions: Vec<_> = actions.into_iter().collect();
-                if !actions.is_empty() {
-                    center.results.insert(self.token.id, actions);
-                }
-                center.results.retain(|id, _| {
-                    center
-                        .tasks
-                        .history()
-                        .iter()
-                        .any(|task| task.token.id == *id)
-                });
-                cx.notify();
-                true
+                center.finish(self.token, outcome, message, warnings, actions, cx)
             })
             .unwrap_or(false)
     }
@@ -331,10 +380,9 @@ mod tests {
                 Completion::Failed,
                 error.into(),
                 vec![warning.into()],
-                Some(ResultAction {
-                    label: "tasks.retry",
-                    run: Rc::new(move |_, _| called.set(true)),
-                }),
+                Some(ResultAction::new("tasks.retry", move |_, _| {
+                    called.set(true)
+                })),
                 cx,
             ));
             window.draw(cx).clear(cx);

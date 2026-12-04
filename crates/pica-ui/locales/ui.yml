@@ -1314,6 +1314,12 @@ settings:
   plugin_document_export_description:
     en: "Export the current Markdown document to PDF, HTML, or other formats."
     zh-CN: "将当前 Markdown 文档导出为 PDF、HTML 等格式。"
+  plugin_site_publishing:
+    en: "Website Publishing"
+    zh-CN: "站点发布"
+  plugin_site_publishing_description:
+    en: "Export, preview, and publish your workspace as a website."
+    zh-CN: "将工作区导出、预览或发布为网站。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"

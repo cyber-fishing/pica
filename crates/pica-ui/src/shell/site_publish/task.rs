@@ -17,7 +17,7 @@ impl PublishWizard {
         work: impl FnOnce(&Cancellation, &PublishProgress) -> Result<R, PublishError> + Send + 'static,
         done: impl FnOnce(&mut Self, R, Option<TaskHandle>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.pending.is_some() {
+        if !self.hooks.session.active() || self.pending.is_some() {
             return;
         }
         self.error = None;
@@ -71,7 +71,15 @@ impl PublishWizard {
             })
             .await;
             if cancel.is_cancelled() {
-                let _ = cx.update(|_, cx| finish_cancelled(task, label, cx));
+                let _ = cx.update(|_, cx| {
+                    if label == "site_publish.pushing" && result.is_ok() {
+                        if let Some(task) = task {
+                            task.finish_simple(Completion::Succeeded, String::new(), cx);
+                        }
+                    } else {
+                        finish_cancelled(task, label, cx);
+                    }
+                });
                 let _ = this.update(cx, |wizard, cx| {
                     wizard.pending = None;
                     cx.notify();

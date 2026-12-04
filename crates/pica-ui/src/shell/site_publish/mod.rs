@@ -2,6 +2,8 @@
 //! palette, Git panel and the Publish panel) all open the same wizard.
 
 mod form;
+mod plugin;
+pub(crate) use plugin::{PLUGIN, SiteSession};
 mod review;
 mod task;
 mod view;
@@ -33,6 +35,9 @@ impl WorkbenchView {
     /// "Publish website…": the wizard at the Git remote settings, filled with
     /// what the last publish used.
     pub(super) fn publish_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(service) = self.publish_service(cx) else {
             self.report(i18n::tr("site_export.no_workspace"), cx);
             return;
@@ -41,6 +46,7 @@ impl WorkbenchView {
             return;
         }
         let root = service.context().root.clone();
+        let session = self.site_session.clone();
         cx.spawn_in(window, async move |this, cx| {
             let read_root = root.clone();
             let values = cx
@@ -48,7 +54,8 @@ impl WorkbenchView {
                 .spawn(async move { last_publication(&read_root).map(|last| last.values) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if components::has_dialog(window, cx)
+                if !session.active()
+                    || components::has_dialog(window, cx)
                     || this
                         .model()
                         .is_none_or(|model| model.read(cx).session().root() != root)
@@ -72,6 +79,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         if matches!(event, PublishPanelEvent::Removed) {
             // The Git panel shows the last publish, which may be the one removed.
             if let Some(git) = self.git() {
@@ -113,6 +123,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         let hooks = self.wizard_hooks(cx);
         let guided = launch.kind.as_deref().filter(|kind| {
             service
@@ -126,6 +139,7 @@ impl WorkbenchView {
         }
         let wizard = wizard::entity_of(service, launch, hooks, window, cx);
         let weak = wizard.downgrade();
+        let retire = weak.clone();
         components::open_guarded_content_dialog(
             window,
             cx,
@@ -138,6 +152,13 @@ impl WorkbenchView {
                     .unwrap_or(true)
             },
         );
+        self.site_session.track_dialog(window, cx, move |cx| {
+            let _ = retire.update(cx, |wizard, cx| {
+                wizard.cancel();
+                wizard.set_step(wizard::Step::Target);
+                cx.notify();
+            });
+        });
     }
 
     /// Guided targets start their own flow; a publish refreshes the Git and
@@ -146,6 +167,7 @@ impl WorkbenchView {
         let git = self.git().map(Entity::downgrade);
         let panel = self.open.as_ref().map(|open| open.publish.downgrade());
         Hooks {
+            session: self.site_session.clone(),
             tasks: self
                 .open
                 .as_ref()

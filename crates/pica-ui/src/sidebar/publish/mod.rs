@@ -58,6 +58,7 @@ pub struct PublishPanel {
     registry: Arc<Registry>,
     load: Load,
     visible: bool,
+    site: crate::shell::site_publish::SiteSession,
 }
 
 impl EventEmitter<PublishPanelEvent> for PublishPanel {}
@@ -72,7 +73,12 @@ impl PublishPanel {
             registry,
             load: Load::Loading,
             visible: false,
+            site: crate::shell::site_publish::SiteSession::default(),
         }
+    }
+
+    pub(crate) fn set_site_session(&mut self, site: crate::shell::site_publish::SiteSession) {
+        self.site = site;
     }
 
     /// Reads the state again, in the background.

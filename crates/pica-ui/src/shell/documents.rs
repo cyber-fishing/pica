@@ -751,6 +751,9 @@ impl WorkbenchView {
 
     /// Shows a sidebar panel, or opens Review/Problems as a main-content page.
     pub fn show_panel(&mut self, panel: SidebarPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if panel == SidebarPanel::Publish && !super::site_publish::PLUGIN.enabled(cx) {
+            return;
+        }
         match panel {
             SidebarPanel::Review => {
                 self.open_review(window, cx);

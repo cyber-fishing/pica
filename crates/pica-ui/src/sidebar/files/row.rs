@@ -430,21 +430,24 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             });
         });
     }
-    let site_files = files.clone();
-    let publish_files = files.clone();
-    let git_site_files = files.clone();
-    menu = menu
-        .separator()
-        .item(i18n::tr("files.export_site"), move |_, cx| {
-            site_files.update(cx, |_, cx| cx.emit(FilesEvent::ExportSite));
-        })
-        .item(i18n::tr("github.publish_docs"), move |_, cx| {
-            publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
-        });
-    if let Some(action) = action_registry::registry().descriptor(SITE_PUBLISH_ID) {
-        menu = menu.item(action.title(), move |_, cx| {
-            git_site_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishSite));
-        });
+    let site_enabled = crate::shell::site_publish::PLUGIN.enabled(cx);
+    if site_enabled {
+        let site_files = files.clone();
+        let publish_files = files.clone();
+        let git_site_files = files.clone();
+        menu = menu
+            .separator()
+            .item(i18n::tr("files.export_site"), move |_, cx| {
+                site_files.update(cx, |_, cx| cx.emit(FilesEvent::ExportSite));
+            })
+            .item(i18n::tr("github.publish_docs"), move |_, cx| {
+                publish_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishGitHubDocs));
+            });
+        if let Some(action) = action_registry::registry().descriptor(SITE_PUBLISH_ID) {
+            menu = menu.item(action.title(), move |_, cx| {
+                git_site_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishSite));
+            });
+        }
     }
     let feishu_enabled = crate::shell::feishu::PLUGIN.enabled(cx);
     if feishu_enabled {
@@ -501,7 +504,9 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                 });
             });
         }
-        menu = site_visibility_item(menu, files, &entry, cx);
+        if site_enabled {
+            menu = site_visibility_item(menu, files, &entry, cx);
+        }
         if entry.is_markdown() {
             let target = files.update(cx, |this, cx| {
                 let model = this.model.read(cx);

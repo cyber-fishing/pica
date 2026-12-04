@@ -30,16 +30,20 @@ impl WorkbenchView {
     /// publishes it to the account's docs repository. Unsaved edits are saved
     /// first, because the site is built from the files on disk.
     pub(super) fn publish_github_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !super::site_publish::PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(open) = self.open.as_ref() else {
             self.report(i18n::tr("github.open_folder_first"), cx);
             return;
         };
         let model = open.model.downgrade();
+        let site = self.site_session.clone();
         let save = self.save_all(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.model() != model.upgrade().as_ref() {
+                if !site.active() || this.model() != model.upgrade().as_ref() {
                     return;
                 }
                 match result {
@@ -80,6 +84,7 @@ impl WorkbenchView {
                 environment,
             },
             tasks,
+            self.site_session.clone(),
         );
     }
 }

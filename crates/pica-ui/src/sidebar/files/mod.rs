@@ -171,7 +171,11 @@ impl FilesPanel {
         let model_changed = cx.observe(&model, |_, _, cx| cx.notify());
         let mut tree = FileTree::new();
         tree.refresh(model.read(cx).session());
-        let site = site::SiteMarks::load(model.read(cx).session());
+        let site = if crate::shell::site_publish::PLUGIN.enabled(cx) {
+            site::SiteMarks::load(model.read(cx).session())
+        } else {
+            site::SiteMarks::default()
+        };
         let locale = cx.observe_global_in::<Locale>(window, |this, window, cx| {
             let placeholder = i18n::tr("files.name_placeholder");
             let label = i18n::tr("files.name_label");

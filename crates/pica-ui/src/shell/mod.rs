@@ -462,6 +462,7 @@ pub struct WorkbenchView {
     pub(crate) command_palette: command_palette::CommandPaletteHost,
     /// The export panel while it is showing.
     pub(crate) export: export_host::ExportHost,
+    pub(crate) site_session: site_publish::SiteSession,
     /// Feishu online-document links (#325).
     pub(crate) feishu: feishu::FeishuHost,
     /// Back/forward places and the recently closed tabs.
@@ -586,6 +587,7 @@ impl WorkbenchView {
             quick_open: quick_open::QuickOpenHost::default(),
             command_palette: command_palette::CommandPaletteHost::default(),
             export,
+            site_session: site_publish::SiteSession::default(),
             feishu: feishu::FeishuHost::default(),
             nav: navigation::Navigation::new(),
             scroll_routing: scroll_origin::ScrollRouting::default(),
@@ -660,6 +662,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.retire_site_session(window, cx);
         let workspace = model.read(cx).session().root().to_path_buf();
         self.settings.update(cx, |settings, cx| {
             settings.set_mcp_workspace(Some(workspace), cx);
@@ -677,11 +680,13 @@ impl WorkbenchView {
         let git = cx.new(|cx| GitPanel::new(model.clone(), window, cx));
         let publish = cx.new(|cx| {
             let session = model.read(cx).session();
-            crate::sidebar::PublishPanel::new(
+            let mut panel = crate::sidebar::PublishPanel::new(
                 session.root().to_path_buf(),
                 *session.config(),
                 site_publish::registry(),
-            )
+            );
+            panel.set_site_session(self.site_session.clone());
+            panel
         });
         let search = cx.new(|cx| SearchPanel::new(model.clone(), window, cx));
         let find = cx.new(|cx| FindBar::new(model.clone(), window, cx));
