@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Issue #295 path measurement: find note -> edit -> review -> return.
-# Usage: ui_acceptance.sh [OUT_CSV]
+# Usage: ui_acceptance.sh [OUT_CSV] [default|compact|zoomed]
 #   (default: path.csv in a new pica-ui-acceptance-out.* directory under $TMPDIR)
 # Generates the synthetic samples, builds the release rendering harness first
 # (--no-run), then runs it once per sample group (one discarded warm-up round,
@@ -17,6 +17,11 @@ else
     OUT="$(mktemp -d "${TMPDIR:-/tmp}/pica-ui-acceptance-out.XXXXXX")/path.csv"
 fi
 CASES=(small tree long)
+LAYOUT="${2:-default}"
+case "$LAYOUT" in
+    default|compact|zoomed) ;;
+    *) echo "unknown layout: $LAYOUT (expected default, compact, or zoomed)" >&2; exit 2 ;;
+esac
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pica-ui-acceptance.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
@@ -33,7 +38,7 @@ ncpu() {
 }
 
 python3 -I "$ROOT/scripts/ui_acceptance_samples.py" "$WORK/samples"
-cargo test --manifest-path "$ROOT/Cargo.toml" --release -p pica-ui --test rendering \
+cargo test --manifest-path "$ROOT/Cargo.toml" --locked --release -p pica-ui --test rendering \
     --no-run --message-format=json >"$WORK/build.json"
 BIN="$(python3 -I "$ROOT/scripts/ui_acceptance_groups.py" executable "$WORK/build.json")"
 NCPU="$(ncpu)"
@@ -42,7 +47,7 @@ NCPU="$(ncpu)"
     echo "machine=$(machine)"
     echo "ncpu=$NCPU"
     echo "rustc=$(rustc --version)"
-    echo "settings=1200x800 light zh-CN zoom-reset headless-renderer TestDispatcher"
+    echo "settings=$LAYOUT headless-renderer TestDispatcher"
     echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >"$OUT.meta"
 cat "$OUT.meta" >&2
@@ -51,7 +56,7 @@ cat "$OUT.meta" >&2
 for case in "${CASES[@]}"; do
     echo "UI295_LOAD,$case,before,$(uptime)" >>"$OUT.log"
     (cd "$ROOT/crates/pica-ui" && PICA_UI_ACCEPTANCE_PATH="$WORK/samples" \
-        PICA_UI_ACCEPTANCE_CASES="$case" "$BIN") >>"$OUT.log" 2>&1
+        PICA_UI_ACCEPTANCE_CASES="$case" PICA_UI_ACCEPTANCE_LAYOUT="$LAYOUT" "$BIN") >>"$OUT.log" 2>&1
     echo "UI295_LOAD,$case,after,$(uptime)" >>"$OUT.log"
 done
 python3 -I "$ROOT/scripts/ui_acceptance_groups.py" merge "$OUT.log" "$NCPU" >"$OUT"

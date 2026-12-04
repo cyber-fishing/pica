@@ -10,8 +10,8 @@ use std::time::Duration;
 use gpui::{AppContext as _, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::test::TestWindowExt as _;
 use pica_buffer::{BufferOffset, TextEdit, TextSource, Timestamp, Transaction};
-use pica_ui::WorkbenchView;
 use pica_ui::components::{CANCEL_BUTTON, CONFIRM_BUTTON};
+use pica_ui::{DocumentSaveState, WorkbenchView};
 use pica_workspace::{DocumentId, RecoveryDraft, RecoveryStore, WorkspaceConfig, WorkspaceSession};
 
 #[gpui::test]
@@ -1110,8 +1110,50 @@ fn another_buffer_edit_after_preview_requires_a_new_comparison(cx: &mut TestAppC
 #[gpui::test]
 fn saving_a_comparison_copy_preserves_bom_original_path_and_dirty_buffer(cx: &mut TestAppContext) {
     let (fx, cx) = conflicting(cx, "\u{feff}# 原稿\r\n".as_bytes());
+    let other_name = "另一篇.md";
+    let other_disk = "# 另一篇\n";
+    std::fs::write(fx.workspace.join(other_name), other_disk).expect("second note");
+    let other = edit_and_draft(&fx.view, cx, other_name, "另一个未保存版本\n");
+    let other_buffer = document_text(&fx.view, cx, other);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_file_named(NAME, window, cx)
+            .expect("original note");
+    });
     external_conflict(&fx, cx, "磁盘新版");
-    cx.update(|w, cx| w.click(load_disk_button(fx.document), cx));
+    assert!(
+        !fx.view
+            .update_in(cx, |view, window, cx| view.save(fx.document, window, cx))
+    );
+    let compare = ("document-save-action", 0usize);
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.click(compare, cx);
+    });
+    cx.run_until_parked();
+    assert!(dialog_open(cx));
+    cx.update(|w, cx| w.click("compare-close", cx));
+    assert!(!dialog_open(cx));
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.has_disk_conflict(fx.document))
+    );
+    assert_eq!(document_text(&fx.view, cx, fx.document), fx.local);
+
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.click(format!("keep-editing-{:?}", fx.document), cx);
+    });
+    fx.view.read_with(cx, |view, cx| {
+        assert!(!view.has_disk_conflict(fx.document));
+        assert_eq!(
+            view.document_save_state(fx.document, cx),
+            Some(DocumentSaveState::Conflict)
+        );
+    });
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        w.click(compare, cx);
+    });
     cx.run_until_parked();
     let copy = fx.workspace.join("copy.md");
     cx.update(|w, cx| w.click("compare-save-as", cx));
@@ -1125,6 +1167,11 @@ fn saving_a_comparison_copy_preserves_bom_original_path_and_dirty_buffer(cx: &mu
         std::fs::read_to_string(fx.workspace.join(NAME)).expect("original"),
         "磁盘新版"
     );
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join(other_name)).expect("second note"),
+        other_disk
+    );
+    assert_eq!(document_text(&fx.view, cx, other), other_buffer);
     fx.view.read_with(cx, |v, cx| {
         let model = v.model().expect("workspace").read(cx);
         assert_eq!(
@@ -1136,6 +1183,10 @@ fn saving_a_comparison_copy_preserves_bom_original_path_and_dirty_buffer(cx: &mu
             NAME
         );
         assert!(model.document(fx.document).expect("document").is_dirty());
-        assert!(v.has_disk_conflict(fx.document));
+        assert!(model.document(other).expect("second document").is_dirty());
+        assert_eq!(
+            v.document_save_state(fx.document, cx),
+            Some(DocumentSaveState::Conflict)
+        );
     });
 }

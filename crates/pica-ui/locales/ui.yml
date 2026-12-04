@@ -907,9 +907,9 @@ shell:
   layout_save_failed:
     en: "Cannot save layout: %{error}"
     zh-CN: "无法保存布局：%{error}"
-  keep_editing:
-    en: "Keep Editing"
-    zh-CN: "继续编辑"
+  hide_conflict_notice:
+    en: "Hide this notice"
+    zh-CN: "收起此提示"
   save_as:
     en: "Save As…"
     zh-CN: "另存为…"
@@ -3739,9 +3739,9 @@ workbench:
   shown:
     en: "First %{count} characters shown"
     zh-CN: "显示前 %{count} 个字符"
-  keep:
-    en: "Continue editing"
-    zh-CN: "继续编辑"
+  close_comparison:
+    en: "Close comparison"
+    zh-CN: "关闭比较"
   recent_missing:
     en: "This location is no longer available. Locate it again or remove it from the list."
     zh-CN: "这个位置已失效。可以重新定位，或从列表中移除。"

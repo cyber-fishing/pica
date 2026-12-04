@@ -107,13 +107,16 @@ fn copy_case(source: &Path) -> tempfile::TempDir {
     copy
 }
 
-fn open_path_window(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Entity<WorkbenchView>) {
+fn open_path_window(
+    cx: &mut HeadlessAppContext,
+    dimensions: gpui::Size<Pixels>,
+) -> (AnyWindowHandle, Entity<WorkbenchView>) {
     cx.update(|cx| {
         components::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Default::default(),
-                    size: size(px(1200.), px(800.)),
+                    size: dimensions,
                 })),
                 focus: false,
                 show: false,
@@ -186,9 +189,10 @@ fn scroll_frames(
     for step in 0..PATH_SCROLL_STEPS {
         let dy = if step < PATH_SCROLL_STEPS / 2 { -85. } else { 85. };
         let frame = settled_frame(cx, window, editor, |window, cx| {
+            let viewport = window.viewport_size();
             window.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {
-                    position: point(px(890.), px(420.)),
+                    position: point(viewport.width * 0.74, viewport.height * 0.52),
                     delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
                     touch_phase: TouchPhase::Moved,
                     ..Default::default()
@@ -232,8 +236,9 @@ fn review_and_return(
         let model = view.read(cx).model().cloned().expect("workspace model");
         model.update(cx, queue_agent_proposal);
     });
+    render_frames(cx, window);
     let (review_start, frame) = transition_frame(cx, window, |window, cx| {
-        view.update(cx, |view, cx| view.open_review(window, cx));
+        window.click("status-review", cx);
     });
     round.review_frame_ms = frame;
     cx.run_until_parked();
@@ -244,12 +249,8 @@ fn review_and_return(
     })
     .expect("review frame");
 
-    let (return_start, frame) = transition_frame(cx, window, |_, cx| {
-        let review = view.read(cx).review().cloned().expect("review panel");
-        let id = review.read(cx).manifests()[0].id;
-        review
-            .update(cx, |panel, cx| panel.accept(id, cx))
-            .expect("accept proposal");
+    let (return_start, frame) = transition_frame(cx, window, |window, cx| {
+        window.click("agent-accept", cx);
     });
     round.return_frame_ms = frame;
     cx.run_until_parked();
@@ -262,11 +263,21 @@ fn review_and_return(
     });
 }
 
-/// One full pass over the path in a fresh default-size window.
-fn run_path_round(cx: &mut HeadlessAppContext, root: &Path, scrolls: bool) -> PathRound {
+/// One full pass over the path in a fresh window.
+fn run_path_round(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    scrolls: bool,
+    dimensions: gpui::Size<Pixels>,
+    check_pane_width: bool,
+) -> PathRound {
     let mut round = PathRound::default();
-    let (window, view) = open_path_window(cx);
+    let (window, view) = open_path_window(cx, dimensions);
     let editor = open_target(cx, window, &view, root, &mut round);
+    if check_pane_width {
+        let pane_width = cx.update(|cx| view.read(cx).editor_pane_sizes(cx)[0]);
+        assert!((pane_width - 520.).abs() < 1., "observed pane {pane_width}");
+    }
     let overflows = cx.update(|cx| editor.read(cx).scrollbar().is_some());
     assert_eq!(overflows, scrolls, "{PATH_TARGET} overflow under {root:?}");
     if scrolls {
@@ -295,10 +306,20 @@ fn selected_cases() -> Vec<(&'static str, bool)> {
 }
 
 fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
+    let layout = std::env::var("PICA_UI_ACCEPTANCE_LAYOUT").unwrap_or_else(|_| "default".into());
+    let (width, height, locale, theme, zoom_steps) = match layout.as_str() {
+        "default" => (1200., 800., "zh-CN", Theme::light(), 0),
+        "compact" => (720., 480., "en", Theme::dark(), 0),
+        "zoomed" => (824., 650., "zh-CN", Theme::light(), 4),
+        _ => panic!("unknown acceptance layout: {layout}"),
+    };
     cx.update(|cx| {
         SettingsManager::zoom_editor(pica_settings::ZoomStep::Reset, cx);
-        set_locale("zh-CN", cx);
-        Theme::light().install(cx);
+        for _ in 0..zoom_steps {
+            SettingsManager::zoom_editor(pica_settings::ZoomStep::In, cx);
+        }
+        set_locale(locale, cx);
+        theme.install(cx);
     });
     println!("{PATH_HEADER}");
     for (case, scrolls) in selected_cases() {
@@ -313,7 +334,14 @@ fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
         // Round 0 warms caches and the renderer; its numbers are discarded.
         for round in 0..=PATH_ROUNDS {
             let copy = copy_case(&source);
-            let row = run_path_round(cx, copy.path(), scrolls).csv(case, round, chars, files);
+            let row = run_path_round(
+                cx,
+                copy.path(),
+                scrolls,
+                size(px(width), px(height)),
+                layout == "zoomed",
+            )
+            .csv(case, round, chars, files);
             if round > 0 {
                 println!("{row}");
             }
