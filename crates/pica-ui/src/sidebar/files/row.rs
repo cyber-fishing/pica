@@ -519,7 +519,7 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
                     .unwrap_or_else(|| ActionTarget::WorkspaceMarkdown(entry.clone()))
             });
             let action = action_registry::registry()
-                .resolve(EXPORT_DOCUMENT_ID, ActionSurface::ContextMenu, &target)
+                .resolve_active(EXPORT_DOCUMENT_ID, ActionSurface::ContextMenu, &target, cx)
                 .filter(|action| action.visible());
             if let Some(action) = action {
                 menu = menu.separator();

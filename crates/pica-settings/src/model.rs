@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 9;
+pub const SETTINGS_VERSION: u32 = 10;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -160,6 +160,13 @@ impl Settings {
             for id in ["formatter", "code_highlighting", "mermaid"] {
                 settings.plugins.0.entry(id.to_owned()).or_insert(true);
             }
+        }
+        if version < 10 {
+            settings
+                .plugins
+                .0
+                .entry("document_export".to_owned())
+                .or_insert(true);
         }
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
@@ -720,6 +727,22 @@ mod tests {
     }
 
     #[test]
+    fn document_export_is_opt_in_on_a_fresh_install_and_kept_on_upgrade() {
+        assert!(!Settings::default().plugins.enabled("document_export"));
+        let original =
+            Settings::from_toml("version = 9\n[plugins]\nformatter = false\n").expect("v9 config");
+        assert!(original.plugins.enabled("document_export"));
+        assert!(!original.plugins.enabled("formatter"));
+        let mut disabled = original;
+        disabled.plugins.set_enabled("document_export", false);
+        let saved = disabled.to_toml().expect("save plugin choice");
+        assert_eq!(
+            Settings::from_toml(&saved).expect("read plugin choice"),
+            disabled
+        );
+    }
+
+    #[test]
     fn pushes_use_git_push_until_the_user_picks_send_pack() {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
@@ -794,12 +817,18 @@ mod tests {
         assert_eq!(old.layout.sidebar_width, 300.0);
         let encoded = old.to_toml().expect("serialize");
         assert!(!encoded.contains("pandoc"), "{encoded}");
-        assert!(!encoded.contains("export"), "{encoded}");
+        assert!(!encoded.lines().any(|line| line == "[export]"), "{encoded}");
         assert_eq!(Settings::from_toml(&encoded).expect("reload"), old);
 
         // An empty path and a missing table migrate the same way.
         let mut migrated_defaults = Settings::default();
-        for id in ["feishu", "formatter", "code_highlighting", "mermaid"] {
+        for id in [
+            "feishu",
+            "formatter",
+            "code_highlighting",
+            "mermaid",
+            "document_export",
+        ] {
             migrated_defaults.plugins.set_enabled(id, true);
         }
         for input in [

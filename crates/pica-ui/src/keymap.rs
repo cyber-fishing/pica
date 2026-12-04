@@ -6,8 +6,7 @@ use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemM
 use pica_settings::RecentEntry;
 
 use crate::action_registry::{
-    EXPORT_DOCUMENT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID,
-    TOGGLE_PROJECTION_ID, registry,
+    INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
 };
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
@@ -260,7 +259,7 @@ pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
 fn menus_with(recents: &[RecentEntry], plugins: &pica_settings::PluginSettings) -> Vec<Menu> {
     vec![
         app_menu(),
-        file_menu(recents),
+        file_menu(recents, plugins),
         edit_menu(plugins),
         view_menu(),
         go_menu(),
@@ -291,7 +290,7 @@ fn app_menu() -> Menu {
     }
 }
 
-fn file_menu(recents: &[RecentEntry]) -> Menu {
+fn file_menu(recents: &[RecentEntry], plugins: &pica_settings::PluginSettings) -> Menu {
     let mut recent_items: Vec<MenuItem> = recents
         .iter()
         .map(|entry| {
@@ -325,7 +324,10 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
         MenuItem::action(tr("menu.save_as"), SaveAs),
         MenuItem::action(tr("menu.rename_entry"), RenameEntry),
     ];
-    items.extend(registry().menu_item(EXPORT_DOCUMENT_ID));
+    items.extend(crate::official_plugins::menu_items(
+        plugins,
+        crate::official_plugins::MenuLocation::File,
+    ));
     items.extend([
         MenuItem::separator(),
         MenuItem::action(tr("menu.close_tab"), CloseTab),
@@ -357,7 +359,9 @@ fn edit_menu(plugins: &pica_settings::PluginSettings) -> Menu {
         tr("menu.insert_pdf_page_link"),
         InsertPdfPageLink,
     ));
-    let mut contributed = crate::official_plugins::edit_menu_items(plugins).peekable();
+    let mut contributed =
+        crate::official_plugins::menu_items(plugins, crate::official_plugins::MenuLocation::Edit)
+            .peekable();
     if contributed.peek().is_some() {
         items.push(MenuItem::separator());
         items.extend(contributed);

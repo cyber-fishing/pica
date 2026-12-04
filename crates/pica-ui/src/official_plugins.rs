@@ -1,7 +1,7 @@
 //! Static composition of the official plugins bundled with the desktop.
 
-use gpui::{AnyElement, App, Context, Div, Global, MenuItem};
-use pica_settings::PluginSettings;
+use gpui::{AnyElement, App, Context, Div, Global, MenuItem, Window};
+use pica_settings::{PluginSettings, SettingsChange};
 
 use crate::action_registry::{self, ActionDescriptor};
 use crate::editor::EditorView;
@@ -24,9 +24,11 @@ impl ActivePlugins {
 #[derive(Clone, Copy)]
 pub(crate) enum Contribution {
     Command(ActionDescriptor),
-    EditMenuCommand(ActionDescriptor),
+    MenuCommand(MenuLocation, ActionDescriptor),
+    AppActions(fn(&mut App)),
     EditorActions(fn(Div, &mut Context<EditorView>) -> Div),
     WorkbenchActions(fn(Div, &mut Context<WorkbenchView>) -> Div),
+    WorkbenchActivation(fn(&mut WorkbenchView, bool, &mut Window, &mut Context<WorkbenchView>)),
     Fence(&'static FenceRenderer),
     Settings {
         search_keys: &'static [&'static str],
@@ -34,10 +36,16 @@ pub(crate) enum Contribution {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuLocation {
+    File,
+    Edit,
+}
+
 impl Contribution {
     fn command(self) -> Option<ActionDescriptor> {
         match self {
-            Self::Command(action) | Self::EditMenuCommand(action) => Some(action),
+            Self::Command(action) | Self::MenuCommand(_, action) => Some(action),
             _ => None,
         }
     }
@@ -62,6 +70,7 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::highlight::PLUGIN,
     crate::mermaid::PLUGIN,
     crate::shell::feishu::PLUGIN,
+    crate::shell::export_host::PLUGIN,
 ];
 
 fn active_contributions(settings: &PluginSettings) -> impl Iterator<Item = Contribution> {
@@ -94,11 +103,45 @@ pub(crate) fn action_available(id: &str, cx: &App) -> bool {
         .is_none_or(|plugin| plugin.enabled(cx))
 }
 
-pub(crate) fn edit_menu_items(settings: &PluginSettings) -> impl Iterator<Item = MenuItem> {
-    active_contributions(settings).filter_map(|item| match item {
-        Contribution::EditMenuCommand(action) => action_registry::registry().menu_item(action.id()),
+pub(crate) fn menu_items(
+    settings: &PluginSettings,
+    location: MenuLocation,
+) -> impl Iterator<Item = MenuItem> + '_ {
+    active_contributions(settings).filter_map(move |item| match item {
+        Contribution::MenuCommand(menu, action) if menu == location => {
+            action_registry::registry().menu_item(action.id())
+        }
         _ => None,
     })
+}
+
+/// App actions are registered once. Their handlers check the active plugin
+/// state so they can be enabled and disabled without restarting the app.
+pub(crate) fn install_app_actions(cx: &mut App) {
+    for item in PLUGINS.iter().flat_map(|plugin| plugin.contributions) {
+        if let Contribution::AppActions(install) = item {
+            install(cx);
+        }
+    }
+}
+
+pub(crate) fn workbench_activation_changed(
+    view: &mut WorkbenchView,
+    change: &SettingsChange,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    for plugin in PLUGINS {
+        let enabled = change.current.plugins.enabled(plugin.id);
+        if enabled == change.previous.plugins.enabled(plugin.id) {
+            continue;
+        }
+        for item in plugin.contributions {
+            if let Contribution::WorkbenchActivation(apply) = item {
+                apply(view, enabled, window, cx);
+            }
+        }
+    }
 }
 
 pub(crate) fn editor_actions(mut root: Div, cx: &mut Context<EditorView>) -> Div {

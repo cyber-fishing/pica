@@ -37,10 +37,11 @@ pub(super) fn tab_context_menu(
             .read_with(cx, |this, cx| this.action_target_for_tab(Some(tab), cx))
             .ok()
             .and_then(|target| {
-                action_registry::registry().resolve(
+                action_registry::registry().resolve_active(
                     EXPORT_DOCUMENT_ID,
                     ActionSurface::ContextMenu,
                     &target,
+                    cx,
                 )
             })
             .filter(|action| action.visible());

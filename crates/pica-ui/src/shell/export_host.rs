@@ -1,6 +1,10 @@
 //! The workbench side of the export panel: opening it for the active tab,
 //! keeping its target in step with the tabs and handing focus back on close.
 
+mod plugin;
+
+pub(crate) use plugin::PLUGIN;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,9 +72,18 @@ impl WorkbenchView {
     /// already open. A tab that cannot be exported still opens it, with the
     /// reason.
     pub fn show_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         if let Some(showing) = &self.export.showing {
             let handle = showing.view.focus_handle(cx);
             window.focus(&handle, cx);
+            return;
+        }
+        if self.export.background.as_ref().is_some_and(|state| {
+            let panel = state.view.read(cx);
+            panel.is_retired() && panel.is_running()
+        }) {
             return;
         }
         let target = self.export_target(cx);
@@ -130,7 +143,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(tab, PaneTab::Document(_)) {
+        if PLUGIN.enabled(cx) && matches!(tab, PaneTab::Document(_)) {
             self.activate_pane_tab(pane, tab, window, cx);
             self.dispatch_export(surface, window, cx);
         }
@@ -139,6 +152,9 @@ impl WorkbenchView {
     /// Exports the current tab of `pane`, including the panel's explanatory
     /// unavailable state for PDF, settings and empty panes.
     pub(super) fn export_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         self.focus_pane(pane, window, cx);
         self.dispatch_export(ActionSurface::Menu, window, cx);
     }
@@ -151,6 +167,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         match self.open_file(path, None, window, cx) {
             Ok(_) => {
                 self.note_opened(path);
@@ -211,7 +230,7 @@ impl WorkbenchView {
             .and_then(|open| open.active().all_tabs.active());
         let target = self.action_target_for_tab(tab, cx);
         if let Some(action) =
-            action_registry::registry().resolve(EXPORT_DOCUMENT_ID, surface, &target)
+            action_registry::registry().resolve_active(EXPORT_DOCUMENT_ID, surface, &target, cx)
         {
             action.execute(window, cx);
         }
@@ -231,6 +250,18 @@ impl WorkbenchView {
             None => self.restore_focus(window, cx),
         }
         cx.notify();
+    }
+
+    /// Stops new work and leaves a cancelling task attached to its task center.
+    fn deactivate_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self
+            .export
+            .view()
+            .or_else(|| self.export.background.as_ref().map(|state| &state.view))
+        {
+            panel.update(cx, ExportPanel::retire);
+        }
+        self.close_export(window, cx);
     }
 
     /// Cancels the running export, if any, and waits briefly until its

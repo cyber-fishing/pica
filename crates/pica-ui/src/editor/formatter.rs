@@ -8,14 +8,14 @@ use crate::action_registry::{
     UnavailablePolicy,
 };
 use crate::components::Icon;
-use crate::official_plugins::{Contribution, OfficialPlugin};
+use crate::official_plugins::{Contribution, MenuLocation, OfficialPlugin};
 
 pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "formatter",
     title_key: "settings.plugin_formatter",
     description_key: "settings.plugin_formatter_description",
     contributions: &[
-        Contribution::EditMenuCommand(FORMAT_DOCUMENT),
+        Contribution::MenuCommand(MenuLocation::Edit, FORMAT_DOCUMENT),
         Contribution::EditorActions(attach),
     ],
 };

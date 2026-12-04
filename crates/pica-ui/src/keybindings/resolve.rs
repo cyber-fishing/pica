@@ -408,24 +408,25 @@ mod tests {
             Some("ctrl-shift-æ"),
             "a non-ASCII key is a valid chord"
         );
-        assert_eq!(
-            resolution.issues(),
-            [
-                Issue::UnknownAction {
-                    id: "no.such.command".to_owned()
-                },
-                Issue::InvalidChord {
-                    id: EXPORT_DOCUMENT_ID.to_owned(),
-                    chord: "e".to_owned(),
-                    error: ChordError::NeedsModifier,
-                },
-                Issue::InvalidChord {
-                    id: INSERT_MEDIA_ID.to_owned(),
-                    chord: "ctrl-".to_owned(),
-                    error: ChordError::Syntax,
-                },
-            ]
-        );
+        let expected = [
+            Issue::UnknownAction {
+                id: "no.such.command".to_owned(),
+            },
+            Issue::InvalidChord {
+                id: EXPORT_DOCUMENT_ID.to_owned(),
+                chord: "e".to_owned(),
+                error: ChordError::NeedsModifier,
+            },
+            Issue::InvalidChord {
+                id: INSERT_MEDIA_ID.to_owned(),
+                chord: "ctrl-".to_owned(),
+                error: ChordError::Syntax,
+            },
+        ];
+        assert_eq!(resolution.issues().len(), expected.len());
+        for issue in expected {
+            assert!(resolution.issues().contains(&issue), "{issue:?}");
+        }
     }
 
     #[test]
