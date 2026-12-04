@@ -30,6 +30,7 @@ pub(crate) enum Contribution {
     WorkbenchActions(fn(Div, &mut Context<WorkbenchView>) -> Div),
     WorkbenchActivation(fn(&mut WorkbenchView, bool, &mut Window, &mut Context<WorkbenchView>)),
     Fence(&'static FenceRenderer),
+    FormulaRenderer(crate::math::FormulaRenderer),
     Settings {
         search_keys: &'static [&'static str],
         render: fn(&SettingsPanel, &mut Context<SettingsPanel>) -> AnyElement,
@@ -72,6 +73,9 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::shell::feishu::PLUGIN,
     crate::shell::export_host::PLUGIN,
     crate::shell::site_publish::PLUGIN,
+    crate::math::PLUGIN,
+    crate::editor::TABLE_PLUGIN,
+    crate::sidebar::CHECKS_PLUGIN,
 ];
 
 fn active_contributions(settings: &PluginSettings) -> impl Iterator<Item = Contribution> {
@@ -79,6 +83,13 @@ fn active_contributions(settings: &PluginSettings) -> impl Iterator<Item = Contr
         .iter()
         .filter(|plugin| settings.enabled(plugin.id))
         .flat_map(|plugin| plugin.contributions.iter().copied())
+}
+
+pub(crate) fn formula_renderer(cx: &App) -> Option<crate::math::FormulaRenderer> {
+    active_contributions(ActivePlugins::current(cx)).find_map(|item| match item {
+        Contribution::FormulaRenderer(render) => Some(render),
+        _ => None,
+    })
 }
 
 /// All installed commands are known to the shortcut preferences even while

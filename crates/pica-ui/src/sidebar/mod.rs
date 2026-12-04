@@ -5,6 +5,7 @@ use gpui::SharedString;
 pub mod files;
 pub mod outline;
 pub mod problems;
+pub(crate) use problems::PLUGIN as CHECKS_PLUGIN;
 pub mod publish;
 pub mod review;
 pub mod search;

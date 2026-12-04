@@ -12,6 +12,7 @@ mod import_insert;
 mod import_job;
 mod input;
 mod island;
+pub(crate) use island::PLUGIN as TABLE_PLUGIN;
 mod metadata;
 mod motion;
 mod pointer;
@@ -146,7 +147,8 @@ pub struct EditorView {
     pub(crate) cache: BlockLayoutCache<BlockLayout>,
     /// Measured extents of the huge blocks the cache holds windowed layouts of.
     pub(crate) lazy: crate::canvas::LazyHeights,
-    pub(crate) math: MathStore,
+    pub(crate) math: Option<Rc<MathStore>>,
+    checks_enabled: bool,
     pub(crate) fences: Option<Rc<FenceStore>>,
     /// Test seam: keep async work queued instead of spawning it, so a test
     /// decides when it completes.
@@ -362,7 +364,8 @@ impl EditorView {
             hold_highlight_for_test: false,
             cache: BlockLayoutCache::new(),
             lazy: crate::canvas::LazyHeights::default(),
-            math: MathStore::new(),
+            math: crate::math::active_store(cx),
+            checks_enabled: crate::sidebar::CHECKS_PLUGIN.enabled(cx),
             fences: (!renderers.is_empty()).then(|| Rc::new(FenceStore::new(renderers))),
             highlighting: crate::highlight::enabled(cx).then(HighlightStore::new),
             media: MediaStore::new(),
@@ -567,7 +570,9 @@ impl EditorView {
     /// that `run_until_parked` never fires.
     #[doc(hidden)]
     pub fn hold_async_for_test(&mut self, hold: bool) {
-        self.math.isolate_gate_for_test();
+        if let Some(store) = &self.math {
+            store.isolate_gate_for_test();
+        }
         if let Some(store) = &self.fences {
             store.isolate_gate_for_test();
         }
@@ -670,7 +675,21 @@ impl EditorView {
             .map_or(&[][..], |store| store.renderers.as_slice());
         let fence_changed = previous != renderers;
         let highlighting = crate::highlight::enabled(cx);
-        if !fence_changed && highlighting == self.highlighting.is_some() {
+        let checks_enabled = crate::sidebar::CHECKS_PLUGIN.enabled(cx);
+        if checks_enabled != self.checks_enabled {
+            self.checks_enabled = checks_enabled;
+            self.invalidate(DirtyFlags::DIAGNOSTICS, cx);
+        }
+        let math_changed = crate::math::PLUGIN.enabled(cx) != self.math.is_some();
+        if math_changed {
+            self.math = crate::math::active_store(cx);
+            if self.hold_math_for_test
+                && let Some(store) = &self.math
+            {
+                store.isolate_gate_for_test();
+            }
+        }
+        if !fence_changed && !math_changed && highlighting == self.highlighting.is_some() {
             return;
         }
         if fence_changed {
@@ -681,6 +700,8 @@ impl EditorView {
                 }
                 store
             });
+        }
+        if fence_changed || math_changed {
             self.signature = None;
             self.lazy = crate::canvas::LazyHeights::default();
             self.inactive_lazy = None;
@@ -790,7 +811,6 @@ impl Render for EditorView {
             .bg(background)
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::table_context_menu))
             .on_drag_move(cx.listener(Self::on_file_drag))
             .on_drop(cx.listener(Self::on_file_drop))
             .on_scroll(cx.listener(Self::on_scroll))

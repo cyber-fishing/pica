@@ -357,6 +357,7 @@ mod rendering {
             components::init(cx);
             SettingsManager::ensure(cx).update(cx, |manager, cx| {
                 let mut settings = manager.settings().clone();
+                settings.plugins.set_enabled("markdown_checks", true);
                 settings.plugins.set_enabled("document_export", true);
                 manager.save(settings, cx).expect("enable document export");
             });

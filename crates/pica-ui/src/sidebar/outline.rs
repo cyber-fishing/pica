@@ -15,11 +15,12 @@ use pica_workspace::DocumentId;
 use crate::components::{CountBadge, EmptyState, Icon, ListRow, SectionHeader};
 use crate::math::render::MathError;
 use crate::math::source::inline_formulas;
-use crate::math::{MathImage, MathKey, MathStore, render_key};
+use crate::math::{MathImage, MathKey, MathStore};
 use crate::model::{ModelEvent, WorkspaceModel};
 use crate::render_queue::{Job, RETRY_DELAY, Slot};
 use crate::sidebar::visibility::PanelGate;
 use crate::theme::Theme;
+use std::rc::Rc;
 
 /// One semantic piece of a heading. Text and math source are derived view
 /// data; the document's Rope remains the only editable text truth.
@@ -165,9 +166,10 @@ pub struct OutlinePanel {
     model: Entity<WorkspaceModel>,
     doc: Option<DocumentId>,
     rows: Vec<OutlineRow>,
-    math: MathStore,
+    math: Option<Rc<MathStore>>,
     gate: PanelGate,
     _model_events: Subscription,
+    _plugins: Subscription,
 }
 
 impl EventEmitter<OutlineEvent> for OutlinePanel {}
@@ -183,11 +185,18 @@ impl OutlinePanel {
                 this.document_changed(cx);
             }
         });
+        let plugins = cx.observe_global::<crate::official_plugins::ActivePlugins>(|this, cx| {
+            if crate::math::PLUGIN.enabled(cx) != this.math.is_some() {
+                this.math = crate::math::active_store(cx);
+                cx.notify();
+            }
+        });
         Self {
             model,
             doc: None,
             rows: Vec::new(),
-            math: MathStore::new(),
+            math: crate::math::active_store(cx),
+            _plugins: plugins,
             gate: PanelGate::new(),
             _model_events: events,
         }
@@ -201,8 +210,8 @@ impl OutlinePanel {
 
     /// The bounded, single-flight RaTeX cache used by visible rows.
     #[must_use]
-    pub fn math(&self) -> &MathStore {
-        &self.math
+    pub fn math(&self) -> Option<&MathStore> {
+        self.math.as_deref()
     }
 
     /// Shows the outline of `doc` (or nothing).
@@ -256,25 +265,32 @@ impl OutlinePanel {
     }
 
     fn spawn_math(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.math.clone() else {
+            return;
+        };
         // Cancelled titles lost their pending slot; the next paint asks again.
-        if !self.math.renders.take_cancelled().is_empty() {
+        if !store.renders.take_cancelled().is_empty() {
             cx.notify();
         }
-        while let Some(job) = self.math.renders.start_next() {
+        while let Some(job) = store.renders.start_next() {
             let Job {
                 key,
                 generation,
                 permit,
             } = job;
+            let owner = Rc::downgrade(&store);
+            let render = store.render;
             cx.spawn(async move |this, cx| {
                 let work = key.clone();
                 let outcome = cx
                     .background_executor()
-                    .spawn(async move { render_key(&work) })
+                    .spawn(async move { render(&work) })
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    if this.math.renders.finish_job(&key, generation) {
+                    if let Some(store) = owner.upgrade()
+                        && store.renders.finish_job(&key, generation)
+                    {
                         this.math_ready(key, outcome, cx);
                     }
                     this.spawn_math(cx);
@@ -283,7 +299,7 @@ impl OutlinePanel {
             })
             .detach();
         }
-        if self.math.renders.needs_retry() {
+        if store.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_math(cx)).ok();
@@ -298,7 +314,8 @@ impl OutlinePanel {
         outcome: Result<MathImage, MathError>,
         cx: &mut Context<Self>,
     ) {
-        self.math.complete(key, outcome);
+        let Some(store) = &self.math else { return };
+        store.complete(key, outcome);
         // Row height is fixed; only the visible inline content changes.
         cx.notify();
     }
@@ -357,7 +374,12 @@ fn formula_part(
     }
 }
 
-fn render_title(row: &OutlineRow, theme: &Theme, math: &MathStore, scale: f32) -> AnyElement {
+fn render_title(
+    row: &OutlineRow,
+    theme: &Theme,
+    math: Option<&MathStore>,
+    scale: f32,
+) -> AnyElement {
     if row.parts.is_empty() {
         return div()
             .flex_1()
@@ -377,7 +399,11 @@ fn render_title(row: &OutlineRow, theme: &Theme, math: &MathStore, scale: f32) -
                 text_part(text, *style, false, index == last, theme)
             }
             OutlinePart::Math { source, display } => {
-                formula_part(source, *display, theme, math, scale)
+                if let Some(math) = math {
+                    formula_part(source, *display, theme, math, scale)
+                } else {
+                    text_part(source, RunStyle::MATH, false, index == last, theme)
+                }
             }
         });
     div()
@@ -419,7 +445,7 @@ impl Render for OutlinePanel {
                         .filter_map(|index| this.rows.get(index).map(|row| (index, row)))
                         .map(|(index, row)| {
                             let depth = usize::from(row.level.saturating_sub(1));
-                            let title = render_title(row, &theme, &this.math, scale);
+                            let title = render_title(row, &theme, this.math.as_deref(), scale);
                             let accessible = if row.title.is_empty() {
                                 crate::i18n::tr("outline.untitled").to_string()
                             } else {

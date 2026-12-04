@@ -46,7 +46,13 @@ fn fixture<'a>(cx: &'a mut TestAppContext, markdown: &str) -> (Fixture, &'a mut 
     let manager = cx.update(|cx| {
         pica_ui::keymap::install(cx);
         pica_ui::components::init(cx);
-        SettingsManager::ensure(cx)
+        let manager = SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("math_preview", true);
+            manager.save(settings, cx).expect("enable formula preview");
+        });
+        manager
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;

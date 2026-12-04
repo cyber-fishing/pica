@@ -110,7 +110,7 @@ fn with_context_at_width<R>(
             width,
             mode: Mode::Live,
             math: MathContext {
-                store: &math,
+                store: Some(&math),
                 reveal: &[],
                 scale: 1.0,
             },

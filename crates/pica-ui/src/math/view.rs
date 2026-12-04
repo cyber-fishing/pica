@@ -3,9 +3,10 @@
 use gpui::Context;
 
 use super::render::MathError;
-use super::store::{MathImage, MathKey, render_key};
+use super::store::{MathImage, MathKey};
 use crate::editor::{DirtyFlags, EditorView};
 use crate::render_queue::{Job, RETRY_DELAY};
+use std::rc::Rc;
 
 impl EditorView {
     /// Tells the math and fence queues which theme epoch the coming layout
@@ -13,7 +14,9 @@ impl EditorView {
     /// cancels the waiting requests and stales the running ones of the old
     /// epoch, never those the new layout is about to make.
     pub(crate) fn sync_render_epoch(&mut self, epoch: u64) {
-        self.math.renders.sync_epoch(epoch);
+        if let Some(store) = &self.math {
+            store.renders.sync_epoch(epoch);
+        }
         if let Some(store) = &self.fences {
             store.renders.sync_epoch(epoch);
         }
@@ -27,25 +30,32 @@ impl EditorView {
         if self.hold_math_for_test {
             return;
         }
-        let cancelled = self.math.renders.take_cancelled();
+        let Some(store) = self.math.clone() else {
+            return;
+        };
+        let cancelled = store.renders.take_cancelled();
         if !cancelled.is_empty() {
             self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on(key)));
         }
-        while let Some(job) = self.math.renders.start_next() {
+        while let Some(job) = store.renders.start_next() {
             let Job {
                 key,
                 generation,
                 permit,
             } = job;
+            let owner = Rc::downgrade(&store);
+            let render = store.render;
             cx.spawn(async move |this, cx| {
                 let work = key.clone();
                 let outcome = cx
                     .background_executor()
-                    .spawn(async move { render_key(&work) })
+                    .spawn(async move { render(&work) })
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    if this.math.renders.finish_job(&key, generation) {
+                    if let Some(store) = owner.upgrade()
+                        && store.renders.finish_job(&key, generation)
+                    {
                         this.math_ready(key, outcome, cx);
                     }
                     this.spawn_math(cx);
@@ -54,7 +64,7 @@ impl EditorView {
             })
             .detach();
         }
-        if self.math.renders.needs_retry() {
+        if store.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_math(cx)).ok();
@@ -67,7 +77,9 @@ impl EditorView {
     #[doc(hidden)]
     #[must_use]
     pub fn take_pending_math_for_test(&self) -> Vec<MathKey> {
-        self.math.take_requests()
+        self.math
+            .as_deref()
+            .map_or_else(Vec::new, super::MathStore::take_requests)
     }
 
     /// Test seam: delivers a render outcome exactly as the background task
@@ -91,7 +103,8 @@ impl EditorView {
         outcome: Result<MathImage, MathError>,
         cx: &mut Context<Self>,
     ) {
-        self.math.complete(key.clone(), outcome);
+        let Some(store) = &self.math else { return };
+        store.complete(key.clone(), outcome);
         self.evict_waiting(|layout| layout.waits_on(&key));
         self.invalidate(DirtyFlags::LAYOUT, cx);
     }

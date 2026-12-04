@@ -287,10 +287,15 @@ impl StatusBar {
         Some(line_column(document.text(), head))
     }
 
+    pub(super) fn reset_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.diagnostics = None;
+        cx.notify();
+    }
+
     /// The number of diagnostics of the followed document, recomputed only
     /// when its revision changed.
     pub fn diagnostic_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
-        if !self.target_is_markdown(cx) {
+        if !crate::sidebar::CHECKS_PLUGIN.enabled(cx) || !self.target_is_markdown(cx) {
             return None;
         }
         let doc = self.target.as_ref()?.read(cx).document_id();
@@ -542,7 +547,11 @@ impl StatusBar {
                 .flex_none()
                 .items_center()
                 .gap(px(Theme::current(cx).shell.space_xs))
-                .child(problems)
+                .children(
+                    crate::sidebar::CHECKS_PLUGIN
+                        .enabled(cx)
+                        .then_some(problems),
+                )
                 .child(review),
         )
     }

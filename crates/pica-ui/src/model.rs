@@ -286,6 +286,9 @@ impl WorkspaceModel {
         id: DocumentId,
         cx: &mut Context<Self>,
     ) -> Option<Arc<DiagnosticSet>> {
+        if !crate::sidebar::CHECKS_PLUGIN.enabled(cx) {
+            return None;
+        }
         let revision = self.document(id)?.revision();
         if let Some((cached, diagnostics)) = self.analysis.get(&id)
             && *cached == revision
@@ -297,6 +300,14 @@ impl WorkspaceModel {
         None
     }
 
+    pub(crate) fn stop_analysis(&mut self) {
+        for (_, cancel) in self.analysis_pending.drain() {
+            cancel.cancel();
+        }
+        self.analysis.clear();
+        self.analysis_cancelled.clear();
+    }
+
     pub(crate) fn has_diagnostics(&self, id: DocumentId) -> bool {
         self.analysis
             .get(&id)
@@ -304,7 +315,7 @@ impl WorkspaceModel {
     }
 
     fn ensure_analysis(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.analysis_pending.contains_key(&id) {
+        if !crate::sidebar::CHECKS_PLUGIN.enabled(cx) || self.analysis_pending.contains_key(&id) {
             return;
         }
         let Some(snapshot) = self.session().analysis_snapshot(id) else {
@@ -836,8 +847,19 @@ mod tests {
 
     use super::*;
 
+    fn enable_checks(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+                let mut settings = manager.settings().clone();
+                settings.plugins.set_enabled("markdown_checks", true);
+                manager.save(settings, cx).expect("enable checks");
+            });
+        });
+    }
+
     #[gpui::test]
     fn diagnostics_publish_only_the_latest_revision(cx: &mut TestAppContext) {
+        enable_checks(cx);
         let temp = tempfile::tempdir().expect("workspace");
         let source = "```rust\nlet invalid =\n";
         std::fs::write(temp.path().join("note.md"), source).expect("document");
@@ -879,6 +901,7 @@ mod tests {
 
     #[gpui::test]
     fn closing_documents_releases_cached_and_pending_diagnostics(cx: &mut TestAppContext) {
+        enable_checks(cx);
         let temp = tempfile::tempdir().expect("workspace");
         for name in ["ready.md", "pending.md"] {
             std::fs::write(temp.path().join(name), "[image](missing.png)\n").expect("document");

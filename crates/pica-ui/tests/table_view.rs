@@ -41,6 +41,11 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("table_operations", true);
+            manager.save(settings, cx).expect("enable test plugin");
+        });
         bind_keys(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
@@ -584,6 +589,36 @@ fn choose(cx: &mut VisualTestContext, label: &str) {
 
 fn preview(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     cx.update(|window, _| window.find("table-operation-preview").bounds())
+}
+
+#[gpui::test]
+fn disabling_table_operations_closes_the_menu_and_preserves_text_editing(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, DOC);
+    caret_at(&fx, cx, at("| d") + 2);
+    open_menu(cx);
+    cx.update(|_, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("table_operations", false);
+            manager
+                .save(settings, cx)
+                .expect("disable table operations");
+        });
+    });
+    settle(cx);
+    assert!(!menu_open(cx));
+    assert!(cx.update(|window, _| window.try_find("table-actions").is_none()));
+    let changed = fx.view.update(cx, |view, cx| {
+        view.apply_table_op(pica_editor::TableOp::InsertRow { at: 1 }, cx)
+            .expect("guarded operation")
+    });
+    assert!(!changed);
+    assert_eq!(table_text(&fx, cx), DOC);
+
+    cx.focus(&fx.view);
+    cx.simulate_input("X");
+    settle(cx);
+    assert!(table_text(&fx, cx).contains("Xd"));
 }
 
 #[gpui::test]

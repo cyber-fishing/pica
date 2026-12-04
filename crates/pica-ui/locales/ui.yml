@@ -1320,6 +1320,24 @@ settings:
   plugin_site_publishing_description:
     en: "Export, preview, and publish your workspace as a website."
     zh-CN: "将工作区导出、预览或发布为网站。"
+  plugin_math_preview:
+    en: "Formula Preview"
+    zh-CN: "公式预览"
+  plugin_math_preview_description:
+    en: "Typeset Markdown formulas in Live view and the outline."
+    zh-CN: "在实时视图和大纲中排版 Markdown 公式。"
+  plugin_table_operations:
+    en: "Table Operations"
+    zh-CN: "表格操作"
+  plugin_table_operations_description:
+    en: "Insert and delete rows or columns, and change column alignment in Live tables."
+    zh-CN: "在实时表格中增删行列和调整列对齐。"
+  plugin_markdown_checks:
+    en: "Markdown Checks and Fixes"
+    zh-CN: "Markdown 检查与修复"
+  plugin_markdown_checks_description:
+    en: "Check Markdown in the editor and across the workspace, and apply fixes."
+    zh-CN: "检查当前文档和工作区的 Markdown，并应用修复。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"

@@ -278,7 +278,33 @@ pub struct ProblemsPanel {
 
 impl EventEmitter<ProblemsEvent> for ProblemsPanel {}
 
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "markdown_checks",
+        title_key: "settings.plugin_markdown_checks",
+        description_key: "settings.plugin_markdown_checks_description",
+        contributions: &[crate::official_plugins::Contribution::WorkbenchActivation(
+            |view, enabled, window, cx| view.set_markdown_checks(enabled, window, cx),
+        )],
+    };
+
 impl ProblemsPanel {
+    pub(crate) fn stop_checks(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_scan();
+        if let Some(cancel) = self.fix_cancel.take() {
+            cancel.cancel();
+        }
+        self.rows.clear();
+        self.expanded.clear();
+        self.revision = None;
+        self.error = None;
+        self.hidden_count = None;
+        self.workspace = None;
+        self.workspace_expanded.clear();
+        self.last_fix = None;
+        cx.notify();
+    }
+
     /// Creates the page. The workbench starts the first workspace scan when
     /// a pane shows it.
     pub fn new(model: Entity<WorkspaceModel>, cx: &mut Context<Self>) -> Self {
@@ -369,6 +395,9 @@ impl ProblemsPanel {
     /// Workspace count while the Problems page is visible, or the active
     /// document's diagnostics while it is closed.
     pub fn badge_count(&mut self, cx: &mut Context<Self>) -> usize {
+        if !PLUGIN.enabled(cx) {
+            return 0;
+        }
         if self.gate.is_visible()
             && let Some(report) = &self.workspace
         {
@@ -608,6 +637,9 @@ impl ProblemsPanel {
         action_index: usize,
         cx: &mut Context<Self>,
     ) -> Result<Revision, QuickFixError> {
+        if !PLUGIN.enabled(cx) {
+            return Err(QuickFixError::ActionUnavailable);
+        }
         let doc = self.doc.ok_or(QuickFixError::NoDocument)?;
         let row = self
             .rows
@@ -660,6 +692,9 @@ impl ProblemsPanel {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<Revision, QuickFixError> {
+        if !PLUGIN.enabled(cx) {
+            return Err(QuickFixError::ActionUnavailable);
+        }
         let doc = self.doc.ok_or(QuickFixError::NoDocument)?;
         let expected = self.revision.ok_or(QuickFixError::ActionUnavailable)?;
         let prepared = {
@@ -693,6 +728,9 @@ impl ProblemsPanel {
 
     /// Starts a fresh background scan, cancelling the previous generation.
     pub fn scan_workspace(&mut self, cx: &mut Context<Self>) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         self.invalidate_scan();
         let generation = self.scan_generation;
         let snapshot = self.model.read(cx).session().diagnostics_snapshot();
@@ -758,7 +796,7 @@ impl ProblemsPanel {
     }
 
     fn schedule_workspace_scan(&mut self, cx: &mut Context<Self>) {
-        if !self.gate.is_visible() || self.fix_cancel.is_some() {
+        if !PLUGIN.enabled(cx) || !self.gate.is_visible() || self.fix_cancel.is_some() {
             return;
         }
         self.invalidate_scan();
@@ -810,6 +848,9 @@ impl ProblemsPanel {
         file: usize,
         cx: &mut Context<Self>,
     ) -> Option<Result<WorkspaceFixOutcome, WorkspaceFixError>> {
+        if !PLUGIN.enabled(cx) {
+            return None;
+        }
         let file = self.workspace.as_ref()?.files.get(file)?.clone();
         let path = file.path.clone();
         let mut report = self.model.update(cx, |model, cx| {
@@ -823,6 +864,9 @@ impl ProblemsPanel {
 
     /// Applies stable fixes independently to every fixable scanned file.
     pub fn apply_workspace_fixes(&mut self, cx: &mut Context<Self>) -> WorkspaceFixReport {
+        if !PLUGIN.enabled(cx) {
+            return WorkspaceFixReport::default();
+        }
         let files = self
             .workspace
             .as_ref()
@@ -837,7 +881,7 @@ impl ProblemsPanel {
     }
 
     fn start_workspace_fixes(&mut self, cx: &mut Context<Self>) {
-        if self.fix_cancel.is_some() {
+        if !PLUGIN.enabled(cx) || self.fix_cancel.is_some() {
             return;
         }
         let files: Vec<_> = self
@@ -891,9 +935,10 @@ impl ProblemsPanel {
                 let result = match plan {
                     Ok(plan) => {
                         let applied = model.update(cx, |model, cx| {
-                            model.apply_prepared_safe_fix(&file, plan, cx)
+                            (!cancel.is_cancelled() && PLUGIN.enabled(cx))
+                                .then(|| model.apply_prepared_safe_fix(&file, plan, cx))
                         });
-                        let Ok(applied) = applied else {
+                        let Ok(Some(applied)) = applied else {
                             cancel.cancel();
                             break;
                         };
@@ -944,6 +989,13 @@ impl ProblemsPanel {
                 cx.update(|cx| task.finish(outcome, message, warnings, None, cx));
             }
             let _ = this.update(cx, |this, cx| {
+                if !this
+                    .fix_cancel
+                    .as_ref()
+                    .is_some_and(|active| active.same_operation(&cancel))
+                {
+                    return;
+                }
                 this.fix_cancel = None;
                 this.last_fix = Some(summary);
                 if !report.files.is_empty() {
@@ -963,6 +1015,9 @@ impl ProblemsPanel {
         action: usize,
         cx: &mut Context<Self>,
     ) -> Option<Result<WorkspaceFixOutcome, WorkspaceFixError>> {
+        if !PLUGIN.enabled(cx) {
+            return None;
+        }
         let file = self.workspace.as_ref()?.files.get(file)?.clone();
         let diagnostic = file.diagnostics.as_slice().get(diagnostic)?.clone();
         let action = diagnostic.fixes.get(action)?.kind;
