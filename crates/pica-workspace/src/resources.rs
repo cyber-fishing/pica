@@ -193,8 +193,12 @@ pub(crate) fn collect_targets_cancellable(
     while let Some(node) = stack.pop().filter(|_| !cancel.is_cancelled()) {
         match node.kind() {
             SyntaxKind::InlineContent => {
-                let resolved = tree.inline(source, &node);
-                collect_inline_targets(source, tree, &resolved, out, cancel);
+                // Relative inline links and images need an opening bracket.
+                // References are checked at their definition below.
+                if has_token(&node, TokenKind::OpenBracket) {
+                    let resolved = tree.inline(source, &node);
+                    collect_inline_targets(source, tree, &resolved, out, cancel);
+                }
             }
             SyntaxKind::LinkReferenceDefinition => {
                 if let Some(destination) = child_of_kind(&node, SyntaxKind::Destination) {

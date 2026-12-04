@@ -46,6 +46,17 @@ fn visit<S: TextSource + ?Sized>(
         return;
     }
     let node = if node.kind() == SyntaxKind::InlineContent {
+        // List and blank-line lints inspect blocks. In one inline line only
+        // a trailing whitespace token can produce an inline lint.
+        if config.rules.trailing_whitespace == LintLevel::Off
+            || (node.green().first_line_ending().is_none()
+                && node
+                    .green()
+                    .last_token()
+                    .is_none_or(|token| token.kind != TokenKind::Whitespace))
+        {
+            return;
+        }
         tree.inline(source, &node)
     } else {
         node
