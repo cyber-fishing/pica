@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 7;
+pub const SETTINGS_VERSION: u32 = 8;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -64,6 +64,8 @@ pub struct Settings {
     pub mcp: McpSettings,
     /// Local CLI configuration for the Feishu connection.
     pub feishu: FeishuSettings,
+    /// Which official desktop plugins are enabled.
+    pub plugins: PluginSettings,
 }
 
 impl Default for Settings {
@@ -80,6 +82,7 @@ impl Default for Settings {
             agent: AgentSettings::default(),
             mcp: McpSettings::default(),
             feishu: FeishuSettings::default(),
+            plugins: PluginSettings::default(),
         }
     }
 }
@@ -146,7 +149,11 @@ impl Settings {
         {
             drop_export_section(root)?;
         }
+        let keep_feishu_enabled = version < 8 && document.get("plugins").is_none();
         let mut settings: Self = document.try_into()?;
+        if keep_feishu_enabled {
+            settings.plugins.feishu = true;
+        }
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
         }
@@ -446,6 +453,14 @@ pub enum McpWriteMode {
     AutoApply,
 }
 
+/// Preferences for bundled plugins. Fresh installations opt in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginSettings {
+    /// Enable Feishu document import and sync in the desktop app.
+    pub feishu: bool,
+}
+
 /// Feishu connection preferences. Credentials remain with the official CLI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -633,6 +648,21 @@ mod tests {
         assert_eq!(decoded.version, SETTINGS_VERSION);
         assert_eq!(decoded.files.asset_directory, "assets");
         assert!(!encoded.contains("[export]"), "{encoded}");
+    }
+
+    #[test]
+    fn the_feishu_plugin_is_opt_in_on_fresh_installs_and_preserved_on_upgrade() {
+        assert!(!Settings::default().plugins.feishu);
+        let old =
+            Settings::from_toml("version = 7\n[feishu]\ncli_path = ''\n").expect("legacy settings");
+        assert!(old.plugins.feishu);
+        let mut off = old;
+        off.plugins.feishu = false;
+        let saved = off.to_toml().expect("save plugin settings");
+        assert_eq!(
+            Settings::from_toml(&saved).expect("load plugin settings"),
+            off
+        );
     }
 
     #[test]

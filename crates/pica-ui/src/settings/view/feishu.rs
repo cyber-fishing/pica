@@ -55,6 +55,9 @@ impl SettingsPanel {
     }
 
     fn check_feishu(&mut self, cx: &mut Context<Self>) {
+        if !self.draft.plugins.feishu {
+            return;
+        }
         self.feishu_probe.reset();
         let path = self.draft.feishu.cli_path.clone();
         let cancel = CancelToken::new();
@@ -192,7 +195,8 @@ esac
             SettingsPanel::new(manager, window, cx)
         });
         panel.update_in(visual, |panel, window, cx| {
-            panel.select_section(super::super::SettingsSection::Feishu, cx);
+            panel.select_section(super::super::SettingsSection::Plugins, cx);
+            panel.draft.plugins.feishu = true;
             panel.feishu_cli_path.update(cx, |field, cx| {
                 field.set_text(cli.to_string_lossy().into_owned(), window, cx);
             });

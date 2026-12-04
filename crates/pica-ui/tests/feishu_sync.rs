@@ -24,6 +24,9 @@ use pica_ui::action_registry::{
     ActionSurface, ActionTarget, FEISHU_CREATE_ID, FEISHU_DIFF_ID, FEISHU_IMPORT_ID,
     FEISHU_LINK_ID, FEISHU_SYNC_ID, FEISHU_UNLINK_ID, registry,
 };
+use pica_ui::keybindings::{Chord, KeybindingsManager};
+use pica_ui::keymap::CURRENT_PLATFORM;
+use pica_ui::settings::SettingsSection;
 use pica_ui::{
     ImportFromFeishu, SettingsManager, SyncWithFeishu, Theme, UnlinkFromFeishu, WorkbenchView,
     components, i18n,
@@ -524,6 +527,81 @@ fn the_status_bar_shows_synced_local_changes_and_remote_updates(cx: &mut TestApp
         has_label(cx, "Feishu: Local changes"),
         "the merge still has to be pushed"
     );
+}
+
+#[gpui::test]
+fn disabling_feishu_hides_its_commands_and_preserves_note_links(cx: &mut TestAppContext) {
+    let (fx, cx) = imported(cx);
+    assert!(has_label(cx, "Feishu: Synced"));
+    let before = fx.fake.log();
+    let manager = fx
+        .view
+        .read_with(cx, |view, _| view.settings_manager().clone());
+    cx.update(|_, cx| {
+        let shortcut = Chord::parse("alt-shift-x", CURRENT_PLATFORM).expect("shortcut");
+        let command = registry().descriptor(FEISHU_SYNC_ID).expect("sync command");
+        KeybindingsManager::assign(command, &shortcut, false, cx).expect("assign shortcut");
+    });
+    let has_sync_shortcut = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_action(&SyncWithFeishu)
+                .next()
+                .is_some()
+        })
+    };
+    assert!(has_sync_shortcut(cx));
+
+    // A confirmation opened before disabling may still be clicked afterwards.
+    dispatch(cx, UnlinkFromFeishu);
+    assert!(has_dialog(cx));
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.feishu = false;
+        manager.save(settings, cx).expect("save disabled plugin");
+    });
+    settle(cx);
+    assert!(!has_sync_shortcut(cx));
+    click(cx, "feishu-unlink-confirm");
+    assert_eq!(records(&fx).len(), 1);
+    assert!(!has_label(cx, "Feishu: Synced"));
+    dispatch(cx, ImportFromFeishu);
+    dispatch(cx, SyncWithFeishu);
+    assert!(!has_dialog(cx));
+    assert_eq!(fx.fake.log(), before);
+
+    dispatch(cx, pica_ui::keymap::ShowCommandPalette);
+    let listed = fx.view.read_with(cx, |view, cx| {
+        view.command_palette().unwrap().read(cx).listed()
+    });
+    assert!(!listed.iter().any(|id| id.starts_with("feishu.")));
+    dispatch(cx, pica_ui::keymap::ShowCommandPalette);
+    fx.view
+        .update_in(cx, |view, window, cx| view.open_settings(window, cx));
+    let settings_panel = fx.view.read_with(cx, |view, _| view.settings().clone());
+    settings_panel.update(cx, |panel, cx| {
+        panel.select_section(SettingsSection::Plugins, cx)
+    });
+    settle(cx);
+    let toggle = cx.update(|window, _| window.find_by_label("Feishu Sync").bounds().center());
+    cx.simulate_click(toggle, Modifiers::default());
+    settle(cx);
+    assert!(
+        !has_sync_shortcut(cx),
+        "changing the draft does not enable the plugin"
+    );
+    click(cx, "settings-save");
+    assert!(has_sync_shortcut(cx));
+    fx.view
+        .update_in(cx, |view, window, cx| view.close_settings(window, cx));
+    settle(cx);
+    assert!(has_label(cx, "Feishu: Synced"));
+    dispatch(cx, pica_ui::keymap::ShowCommandPalette);
+    let listed = fx.view.read_with(cx, |view, cx| {
+        view.command_palette().unwrap().read(cx).listed()
+    });
+    assert!(listed.contains(&FEISHU_SYNC_ID));
 }
 
 #[gpui::test]

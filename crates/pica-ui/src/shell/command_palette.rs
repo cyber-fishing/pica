@@ -50,7 +50,10 @@ impl WorkbenchView {
         let actions = action_registry::registry()
             .visible_actions(ActionSurface::CommandPalette, &origin)
             .into_iter()
-            .filter(|action| action.descriptor().id() != SHOW_COMMAND_PALETTE_ID)
+            .filter(|action| {
+                let id = action.descriptor().id();
+                id != SHOW_COMMAND_PALETTE_ID && crate::official_plugins::action_available(id, cx)
+            })
             .collect();
         let previous_focus = window.focused(cx);
         let recent = self.command_palette.recent.clone();
@@ -114,7 +117,8 @@ impl WorkbenchView {
             cx.notify();
             return;
         }
-        if let Some(action) = registry.resolve(id, ActionSurface::CommandPalette, &current)
+        if crate::official_plugins::action_available(id, cx)
+            && let Some(action) = registry.resolve(id, ActionSurface::CommandPalette, &current)
             && action.enabled()
         {
             self.note_palette_action(id);

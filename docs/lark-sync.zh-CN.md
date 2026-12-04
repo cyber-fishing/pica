@@ -26,7 +26,7 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 
 `pica-lark` 可以依赖 `pica-buffer`、`pica-editor` 与 `pica-markdown`，不得依赖 GPUI。桌面通过 `pica-ui` 调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser：在线文档需要定位图片、代码与 HTML 时只读取它的 CST；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
 
-在「设置 → 飞书」可填写官方 `lark-cli` 的绝对路径，留空时使用 PATH。点击「检查连接」才会在后台检查版本，并调用 `lark-cli auth status --json --verify` 核验当前账号。检查可以取消，返回的账号和授权结果只显示在当前设置窗口。持久化的 `[feishu]` 表只有 `cli_path`。
+在「设置 → 官方插件」打开「飞书同步」并保存设置，即可使用飞书导入和同步。官方 `lark-cli` 可填写绝对路径，留空时使用 PATH。点击「检查连接」会在后台检查版本，并调用 `lark-cli auth status --json --verify` 核验当前账号。检查可以取消，结果只显示在当前设置窗口。`[plugins]` 保存启用状态，`[feishu]` 保存 `cli_path`。
 
 ## 3. CLI 安全合约
 

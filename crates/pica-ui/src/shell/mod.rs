@@ -539,6 +539,10 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
+                    if change.previous.plugins != change.current.plugins {
+                        this.attach_feishu_status(cx);
+                        this.close_command_palette(window, cx);
+                    }
                     let mcp = &change.current.mcp;
                     if let Some(open) = &this.open {
                         open.model.update(cx, |model, _| {

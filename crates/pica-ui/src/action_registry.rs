@@ -556,6 +556,7 @@ impl ActionRegistry {
     ) -> Vec<KeyBinding> {
         self.descriptors
             .iter()
+            .filter(|action| crate::official_plugins::action_available(action.id, cx))
             .filter_map(|action| {
                 let chord = effective.chord(action.id)?;
                 let default = action

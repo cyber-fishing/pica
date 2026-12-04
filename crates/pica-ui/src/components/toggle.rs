@@ -22,6 +22,7 @@ pub struct Switch {
     id: ElementId,
     checked: bool,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     disabled: bool,
     on_change: Option<ToggleHandler>,
 }
@@ -34,6 +35,7 @@ impl Switch {
             id: id.into(),
             checked: false,
             label: None,
+            accessibility_label: None,
             disabled: false,
             on_change: None,
         }
@@ -50,6 +52,13 @@ impl Switch {
     #[must_use]
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Names a switch when the setting's visible title is outside the control.
+    #[must_use]
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -75,6 +84,9 @@ impl RenderOnce for Switch {
             .disabled(self.disabled);
         if let Some(label) = self.label {
             switch = switch.label(label);
+        }
+        if let Some(label) = self.accessibility_label {
+            switch = switch.accessibility_label(label);
         }
         if let Some(handler) = self.on_change {
             switch = switch.on_change(move |checked, window, cx| handler(*checked, window, cx));

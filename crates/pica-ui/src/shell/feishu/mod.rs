@@ -23,7 +23,9 @@ mod url_dialog;
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Context, Entity, WeakEntity, Window, actions};
+use gpui::{
+    App, AppContext as _, Context, Entity, InteractiveElement, WeakEntity, Window, actions,
+};
 use pica_workspace::WorkspacePath;
 
 pub(crate) use status::{FeishuStatus, badge};
@@ -51,6 +53,33 @@ actions!(
     ]
 );
 
+pub(super) fn contribute_actions<E: InteractiveElement>(
+    root: E,
+    cx: &mut Context<WorkbenchView>,
+) -> E {
+    if !crate::official_plugins::FEISHU.enabled(cx) {
+        return root;
+    }
+    root.on_action(cx.listener(|this, _: &ImportFromFeishu, window, cx| {
+        this.run_feishu_command(FeishuCommand::Import, None, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &SyncWithFeishu, window, cx| {
+        this.run_feishu_command(FeishuCommand::Sync, None, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &UnlinkFromFeishu, window, cx| {
+        this.run_feishu_command(FeishuCommand::Unlink, None, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &LinkToFeishu, window, cx| {
+        this.run_feishu_command(FeishuCommand::Link, None, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &ShowFeishuDiff, window, cx| {
+        this.run_feishu_command(FeishuCommand::Diff, None, window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &CreateFeishuDocument, window, cx| {
+        this.run_feishu_command(FeishuCommand::Create, None, window, cx);
+    }))
+}
+
 /// Host-level state of the Feishu feature.
 #[derive(Default)]
 pub(crate) struct FeishuHost {
@@ -77,6 +106,9 @@ impl WorkbenchView {
     }
 
     pub(super) fn feishu_env(&self, cx: &App) -> Option<Env> {
+        if !crate::official_plugins::FEISHU.enabled(cx) {
+            return None;
+        }
         let open = self.open.as_ref()?;
         Some(Env {
             model: open.model.clone(),
@@ -97,11 +129,13 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let (model, root) = (open.model.clone(), self.feishu.store_root.clone());
-        let status = cx.new(|cx| FeishuStatus::new(model, root, cx));
+        let status = crate::official_plugins::FEISHU.enabled(cx).then(|| {
+            let (model, root) = (open.model.clone(), self.feishu.store_root.clone());
+            cx.new(|cx| FeishuStatus::new(model, root, cx))
+        });
         open.status
-            .update(cx, |bar, cx| bar.set_feishu(Some(status.clone()), cx));
-        self.feishu.status = Some(status);
+            .update(cx, |bar, cx| bar.set_feishu(status.clone(), cx));
+        self.feishu.status = status;
     }
 
     /// Re-reads the links after a Feishu job changed one.
@@ -123,7 +157,7 @@ impl WorkbenchView {
         }
     }
 
-    /// Runs a Files context-menu command on `path` (a folder for Import).
+    /// Runs an official plugin command on `path` or the active workbench target.
     pub(super) fn run_feishu_command(
         &mut self,
         command: FeishuCommand,
@@ -131,6 +165,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !crate::official_plugins::FEISHU.enabled(cx) {
+            return;
+        }
         match command {
             FeishuCommand::Import => self.import_from_feishu(path, window, cx),
             FeishuCommand::Link => self.link_to_feishu(path, window, cx),
