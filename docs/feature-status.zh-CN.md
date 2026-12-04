@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，桌面站点发布插件基于 `main` 的 `5737041b3854c3bc98fa9de6e8c74c9e67685600`。
+- **核对基线**　2026-12-04，桌面站点发布插件基于 `main` 的 `5737041b3854c3bc98fa9de6e8c74c9e67685600`。 [PR #379](https://github.com/shihuaidexianyu/pica/pull/379)
 - 2026-12-04，桌面单篇文档导出插件基于 `main` 的 `aa78f61295279b49c144482b4d46dd385b3216aa`。 [PR #377](https://github.com/shihuaidexianyu/pica/pull/377)
 - 2026-12-04，官方插件贡献装配基于 `main` 的 `f5c503baf4cdc40a5471478f512479c5ea32b202`。 [PR #375](https://github.com/shihuaidexianyu/pica/pull/375)
 - 2026-12-04，基础编辑边界与编辑增强插件基于 `main` 的 `929af6ee65b540fa7267dc60ab5b2e10361fa779`。 [PR #373](https://github.com/shihuaidexianyu/pica/pull/373)
