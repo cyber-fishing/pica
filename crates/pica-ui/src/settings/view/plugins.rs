@@ -4,7 +4,7 @@ use pica_settings::PluginSettings;
 use super::{SettingsPanel, choice_row};
 use crate::components::Switch;
 use crate::i18n;
-use crate::official_plugins::{OfficialPlugin, PLUGINS};
+use crate::official_plugins::{PLUGINS, PluginId};
 use crate::theme::Theme;
 
 impl SettingsPanel {
@@ -22,23 +22,23 @@ impl SettingsPanel {
             let label = i18n::tr(plugin.title_key);
             let panel = cx.weak_entity();
             choice_row(
-                plugin.id,
+                plugin.key,
                 label.clone(),
                 i18n::tr(plugin.description_key),
-                Switch::new(plugin.id)
-                    .checked((plugin.setting)(&self.draft.plugins))
+                Switch::new(plugin.key)
+                    .checked(plugin.id.setting(&self.draft.plugins))
                     .accessibility_label(label)
                     .on_change(move |enabled, _, cx| {
                         let _ = panel.update(cx, |this, cx| {
-                            this.set_plugin_enabled(plugin, enabled, cx);
+                            this.set_plugin_enabled(plugin.id, enabled, cx);
                         });
                     })
                     .into_any_element(),
                 &theme,
                 cx.listener(|this, _, _, cx| {
                     this.set_plugin_enabled(
-                        plugin,
-                        (plugin.setting)(&PluginSettings::default()),
+                        plugin.id,
+                        plugin.id.setting(&PluginSettings::default()),
                         cx,
                     );
                 }),
@@ -53,14 +53,9 @@ impl SettingsPanel {
         content.children(details).into_any_element()
     }
 
-    fn set_plugin_enabled(
-        &mut self,
-        plugin: &OfficialPlugin,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        (plugin.set_enabled)(&mut self.draft.plugins, enabled);
-        if !self.draft.plugins.feishu {
+    fn set_plugin_enabled(&mut self, plugin: PluginId, enabled: bool, cx: &mut Context<Self>) {
+        *plugin.setting_mut(&mut self.draft.plugins) = enabled;
+        if plugin == PluginId::Feishu && !enabled {
             self.feishu_probe.reset();
         }
         self.clear_resolved_conflicts();

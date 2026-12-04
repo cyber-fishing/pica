@@ -637,6 +637,26 @@ fn the_format_button_edits_its_split_document_and_undo_restores_it(cx: &mut Test
     let (fx, cx) = fixture(cx);
     let left = open_doc(&fx, cx, "a.md");
     insert(&fx, cx, left, "# 中文  \n\n\n-   项目 🙂 \n\n");
+    assert!(cx.update(|window, _| window.try_find(("format-document", 0usize)).is_none()));
+    let has_format_shortcut = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_action(&pica_ui::editor::FormatDocument)
+                .next()
+                .is_some()
+        })
+    };
+    assert!(!has_format_shortcut(cx));
+    let manager = fx
+        .view
+        .read_with(cx, |view, _| view.settings_manager().clone());
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.formatter = true;
+        manager.save(settings, cx).expect("enable the formatter");
+    });
+    assert!(has_format_shortcut(cx));
     fx.view
         .update_in(cx, |view, window, cx| view.split_right(window, cx));
     let right = open_doc(&fx, cx, "c.md");
@@ -670,6 +690,17 @@ fn the_format_button_edits_its_split_document_and_undo_restores_it(cx: &mut Test
     cx.simulate_keystrokes("secondary-z");
     settle(cx);
     assert_eq!(text(left, cx), original_left);
+
+    manager.update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.formatter = false;
+        manager.save(settings, cx).expect("disable the formatter");
+    });
+    assert!(!has_format_shortcut(cx));
+    cx.update(|window, cx| window.dispatch_action(Box::new(pica_ui::editor::FormatDocument), cx));
+    settle(cx);
+    assert_eq!(text(left, cx), original_left);
+    assert!(cx.update(|window, _| window.try_find(("format-document", 0usize)).is_none()));
 
     fx.view
         .update_in(cx, |view, window, cx| view.open_settings(window, cx));

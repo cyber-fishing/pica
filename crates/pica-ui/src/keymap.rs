@@ -254,10 +254,14 @@ pub(crate) fn palette_navigation_bindings(input_context: &'static str) -> Vec<Ke
 /// The application menu bar; `recents` fill File > Open Recent.
 #[must_use]
 pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
+    menus_with(recents, pica_settings::PluginSettings::default())
+}
+
+fn menus_with(recents: &[RecentEntry], plugins: pica_settings::PluginSettings) -> Vec<Menu> {
     vec![
         app_menu(),
         file_menu(recents),
-        edit_menu(),
+        edit_menu(plugins.formatter),
         view_menu(),
         go_menu(),
         window_menu(),
@@ -334,7 +338,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
     }
 }
 
-fn edit_menu() -> Menu {
+fn edit_menu(formatter: bool) -> Menu {
     let mut items = vec![
         MenuItem::os_action(tr("menu.undo"), Undo, OsAction::Undo),
         MenuItem::os_action(tr("menu.redo"), Redo, OsAction::Redo),
@@ -349,11 +353,14 @@ fn edit_menu() -> Menu {
         MenuItem::separator(),
     ];
     items.extend(registry().menu_item(INSERT_MEDIA_ID));
-    items.extend([
-        MenuItem::action(tr("menu.insert_pdf_page_link"), InsertPdfPageLink),
-        MenuItem::separator(),
-    ]);
-    items.extend(registry().menu_item(FORMAT_DOCUMENT_ID));
+    items.push(MenuItem::action(
+        tr("menu.insert_pdf_page_link"),
+        InsertPdfPageLink,
+    ));
+    if formatter {
+        items.push(MenuItem::separator());
+        items.extend(registry().menu_item(FORMAT_DOCUMENT_ID));
+    }
     Menu {
         name: tr("menu.edit"),
         disabled: false,
@@ -413,7 +420,10 @@ fn window_menu() -> Menu {
 
 /// Rebuilds the menu bar from the current recent places.
 pub fn refresh_menus(cx: &mut App) {
-    cx.set_menus(menus(&recents(cx)));
+    cx.set_menus(menus_with(
+        &recents(cx),
+        crate::official_plugins::ActivePlugins::current(cx),
+    ));
     crate::components::reload_window_menus(cx);
 }
 

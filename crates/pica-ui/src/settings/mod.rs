@@ -19,6 +19,7 @@ pub use view::{
 };
 
 use crate::components::ToastKind;
+use crate::official_plugins::ActivePlugins;
 use crate::shell::ThemeChoice;
 
 /// A settings replacement or draft-preview transition visible to every window.
@@ -84,6 +85,7 @@ impl SettingsManager {
     /// Installs `store` as the application-wide source and applies its theme
     /// and typography before any workbench window is opened.
     pub fn install(store: SettingsStore, cx: &mut App) -> Entity<Self> {
+        cx.set_global(ActivePlugins(store.settings().plugins));
         crate::i18n::install(store.settings().general.language, cx);
         apply_theme(store.settings(), cx);
         let manager = cx.new(|_| Self {
@@ -92,6 +94,7 @@ impl SettingsManager {
             last_error: None,
         });
         cx.set_global(SettingsGlobal(manager.clone()));
+        crate::keymap::reload_plugin_bindings(cx);
         cx.refresh_windows();
         manager
     }
@@ -218,14 +221,14 @@ impl SettingsManager {
                 self.last_error = None;
                 let previewed = self.preview.take().is_some();
                 if change.previous != change.current || previewed {
+                    if change.previous.plugins != change.current.plugins {
+                        cx.set_global(ActivePlugins(change.current.plugins));
+                        cx.defer(crate::keymap::reload_plugin_bindings);
+                    }
                     if change.language_changed() {
                         crate::i18n::install(change.current.general.language, cx);
                     }
                     apply_theme(&change.current, cx);
-                    if change.previous.plugins != change.current.plugins {
-                        // The keymap reads this entity after the save update ends.
-                        cx.defer(crate::keymap::reload_plugin_bindings);
-                    }
                     cx.emit(SettingsEvent::Changed(change.clone()));
                     cx.refresh_windows();
                 }

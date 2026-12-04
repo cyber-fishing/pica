@@ -48,9 +48,9 @@ pub struct BuildContext<'a> {
     /// Where decoded local Markdown images come from.
     pub media: MediaContext<'a>,
     /// Where statically rendered Mermaid diagrams come from.
-    pub mermaid: MermaidContext<'a>,
+    pub mermaid: Option<MermaidContext<'a>>,
     /// The bounded Tree-sitter scope cache.
-    pub highlighting: &'a HighlightStore,
+    pub highlighting: Option<&'a HighlightStore>,
     /// The document revision queued jobs must belong to.
     pub revision: Revision,
     /// The syntax tree of the document, for the structure of tables.
@@ -158,7 +158,7 @@ fn highlight_block(
     block: &BlockPresentation,
     body: Option<&std::ops::Range<BufferOffset>>,
 ) -> (Vec<BufferScopeSpan>, Option<HighlightDep>) {
-    let Some(body) = body else {
+    let (Some(store), Some(body)) = (cx.highlighting, body) else {
         return (Vec::new(), None);
     };
     let Some(leaf) = block.leaves.first() else {
@@ -173,7 +173,7 @@ fn highlight_block(
     let Some(source) = CodeSource::from_runs(text, body, &leaf.runs) else {
         return (Vec::new(), None);
     };
-    let Some((key, slot)) = cx.highlighting.lookup(&source, language, cx.revision) else {
+    let Some((key, slot)) = store.lookup(&source, language, cx.revision) else {
         return (Vec::new(), None);
     };
     match slot {
@@ -312,7 +312,9 @@ fn layout_leaf(
     };
     let has_media = media_block.is_some();
     let mermaid_block = if live && grid.is_none() && frontmatter.is_none() && !has_media {
-        mermaid_leaf::present(&cx.mermaid, theme, text, origin, leaf, mermaid_deps)
+        cx.mermaid.as_ref().and_then(|mermaid| {
+            mermaid_leaf::present(mermaid, theme, text, origin, leaf, mermaid_deps)
+        })
     } else {
         None
     };

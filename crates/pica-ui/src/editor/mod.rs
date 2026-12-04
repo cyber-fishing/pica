@@ -18,6 +18,7 @@ mod position;
 mod prepare;
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,7 @@ use crate::math::MathStore;
 use crate::media::{MediaStore, PlayerStore};
 use crate::mermaid::MermaidStore;
 use crate::model::{ModelEvent, WorkspaceModel};
+use crate::official_plugins::ActivePlugins;
 use crate::theme::Theme;
 
 /// Why a view could not be opened.
@@ -144,14 +146,14 @@ pub struct EditorView {
     /// Measured extents of the huge blocks the cache holds windowed layouts of.
     pub(crate) lazy: crate::canvas::LazyHeights,
     pub(crate) math: MathStore,
-    pub(crate) mermaid: MermaidStore,
+    pub(crate) mermaid: Option<Rc<MermaidStore>>,
     /// Test seam: keep async work queued instead of spawning it, so a test
     /// decides when it completes.
     pub(crate) hold_media_for_test: bool,
     pub(crate) hold_math_for_test: bool,
     pub(crate) hold_mermaid_for_test: bool,
     pub(crate) hold_highlight_for_test: bool,
-    pub(crate) highlighting: HighlightStore,
+    pub(crate) highlighting: Option<HighlightStore>,
     pub(crate) media: MediaStore,
     pub(crate) players: PlayerStore,
     /// Media imports still running; closing the view cancels them.
@@ -337,6 +339,8 @@ impl EditorView {
                 cx.notify();
             }
         });
+        let plugins = ActivePlugins::current(cx);
+        let plugin_changes = cx.observe_global::<ActivePlugins>(Self::sync_render_plugins);
         Self {
             model,
             doc,
@@ -358,8 +362,8 @@ impl EditorView {
             cache: BlockLayoutCache::new(),
             lazy: crate::canvas::LazyHeights::default(),
             math: MathStore::new(),
-            mermaid: MermaidStore::new(),
-            highlighting: HighlightStore::new(),
+            mermaid: plugins.mermaid.then(|| Rc::new(MermaidStore::new())),
+            highlighting: code_highlighting_enabled(plugins).then(HighlightStore::new),
             media: MediaStore::new(),
             players: PlayerStore::new(crate::media::backend_of(cx)),
             player_drag: None,
@@ -386,7 +390,7 @@ impl EditorView {
             agent_decorations: Vec::new(),
             started: Instant::now(),
             stats: FrameStats::default(),
-            _subscriptions: vec![subscription, blur, table_menu_blur],
+            _subscriptions: vec![subscription, blur, table_menu_blur, plugin_changes],
             _blink: blink,
         }
     }
@@ -447,7 +451,9 @@ impl EditorView {
     /// Counters of the asynchronous fenced-code scope cache.
     #[must_use]
     pub fn highlight_stats(&self) -> HighlightCacheStats {
-        self.highlighting.stats()
+        self.highlighting
+            .as_ref()
+            .map_or_else(HighlightCacheStats::default, HighlightStore::stats)
     }
 
     /// The scrollbar geometry of the last prepared frame, when the document
@@ -561,7 +567,9 @@ impl EditorView {
     #[doc(hidden)]
     pub fn hold_async_for_test(&mut self, hold: bool) {
         self.math.isolate_gate_for_test();
-        self.mermaid.isolate_gate_for_test();
+        if let Some(store) = &self.mermaid {
+            store.isolate_gate_for_test();
+        }
         self.media.isolate_gate_for_test();
         self.hold_media_for_test = hold;
         self.hold_math_for_test = hold;
@@ -653,6 +661,36 @@ impl EditorView {
         cx.notify();
     }
 
+    fn sync_render_plugins(&mut self, cx: &mut Context<Self>) {
+        let plugins = ActivePlugins::current(cx);
+        let mermaid_changed = plugins.mermaid != self.mermaid.is_some();
+        let highlighting = code_highlighting_enabled(plugins);
+        if !mermaid_changed && highlighting == self.highlighting.is_some() {
+            return;
+        }
+        if mermaid_changed {
+            self.mermaid = plugins.mermaid.then(|| {
+                let store = Rc::new(MermaidStore::new());
+                if self.hold_mermaid_for_test {
+                    store.isolate_gate_for_test();
+                }
+                store
+            });
+            self.signature = None;
+            self.lazy = crate::canvas::LazyHeights::default();
+            self.inactive_lazy = None;
+        }
+        if highlighting != self.highlighting.is_some() {
+            self.highlighting = highlighting.then(HighlightStore::new);
+        }
+        self.prepared = None;
+        self.cache.clear();
+        if let Some((_, cache)) = &mut self.inactive_cache {
+            cache.clear();
+        }
+        self.invalidate(DirtyFlags::LAYOUT, cx);
+    }
+
     /// Makes the caret visible and restarts its blink period.
     pub(crate) fn reset_blink(&mut self) {
         self.caret_visible = true;
@@ -720,6 +758,10 @@ fn estimator_of(theme: &Theme) -> pica_editor::HeightEstimator {
         bytes_per_line: 80,
         block_spacing: pica_editor::Pixels::new(theme.block_spacing),
     }
+}
+
+fn code_highlighting_enabled(plugins: pica_settings::PluginSettings) -> bool {
+    cfg!(feature = "syntax-highlighting") && plugins.code_highlighting
 }
 
 impl Focusable for EditorView {

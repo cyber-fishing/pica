@@ -612,6 +612,14 @@ fn insert_media_shortcut_uses_the_native_file_picker(cx: &mut TestAppContext) {
 fn format_document_shortcut_is_one_undo_step_and_inert_during_composition(cx: &mut TestAppContext) {
     let source = "# 标题  \n\n\n\n-   项目 🙂 \n";
     let (fx, cx) = fixture(cx, source);
+    cx.update(|_, cx| {
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.formatter = true;
+            manager.save(settings, cx).expect("enable the formatter");
+        });
+    });
     cx.simulate_keystrokes("shift-alt-f");
     assert_eq!(text(&fx, cx), "# 标题\n\n- 项目 🙂\n");
     cx.simulate_keystrokes("shift-alt-f");

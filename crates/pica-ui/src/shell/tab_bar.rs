@@ -518,6 +518,9 @@ impl WorkbenchView {
             })
         });
         let format = active_tab.and_then(|tab| {
+            if !crate::official_plugins::FORMATTER.enabled(cx) {
+                return None;
+            }
             let action = action_registry::registry()
                 .resolve(FORMAT_DOCUMENT_ID, ActionSurface::Toolbar, &target)
                 .filter(|action| action.visible() && action.enabled())?;
@@ -533,15 +536,16 @@ impl WorkbenchView {
                     })),
             )
         });
-        let feedback = active_tab.is_some_and(|tab| {
-            self.format_feedback.is_some_and(|(id, target, _)| {
-                target == tab
-                    && self
-                        .open
-                        .as_ref()
-                        .is_some_and(|open| open.panes[pane_index].id == id)
-            })
-        });
+        let feedback = crate::official_plugins::FORMATTER.enabled(cx)
+            && active_tab.is_some_and(|tab| {
+                self.format_feedback.is_some_and(|(id, target, _)| {
+                    target == tab
+                        && self
+                            .open
+                            .as_ref()
+                            .is_some_and(|open| open.panes[pane_index].id == id)
+                })
+            });
         let mut controls = div()
             .flex()
             .flex_row()
@@ -592,6 +596,9 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !crate::official_plugins::FORMATTER.enabled(cx) {
+            return;
+        }
         let PaneTab::Document(doc) = tab else {
             return;
         };

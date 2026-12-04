@@ -11,9 +11,9 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use pica_buffer::{BufferOffset, TextSource as _};
 use pica_editor::ProjectionPolicy;
 use pica_ui::action_registry::{
-    EXPORT_DOCUMENT_ID, FORMAT_DOCUMENT_ID, GITHUB_CREATE_REPOSITORY_ID, GITHUB_SIGN_IN_ID,
-    GITHUB_SIGN_OUT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SITE_PUBLISH_GITHUB_DOCS_ID,
-    SITE_PUBLISH_ID, SITE_TOGGLE_VISIBILITY_ID, TOGGLE_DRAFT_ID, TOGGLE_PROJECTION_ID,
+    EXPORT_DOCUMENT_ID, GITHUB_CREATE_REPOSITORY_ID, GITHUB_SIGN_IN_ID, GITHUB_SIGN_OUT_ID,
+    INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SITE_PUBLISH_GITHUB_DOCS_ID, SITE_PUBLISH_ID,
+    SITE_TOGGLE_VISIBILITY_ID, TOGGLE_DRAFT_ID, TOGGLE_PROJECTION_ID,
 };
 use pica_ui::command_palette::CommandPalette;
 use pica_ui::{Theme, WorkbenchView};
@@ -158,7 +158,6 @@ fn file_and_command_palettes_have_distinct_chords_and_data(cx: &mut TestAppConte
         [
             EXPORT_DOCUMENT_ID,
             INSERT_MEDIA_ID,
-            FORMAT_DOCUMENT_ID,
             OPEN_SETTINGS_ID,
             TOGGLE_PROJECTION_ID,
             GITHUB_SIGN_IN_ID,

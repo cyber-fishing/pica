@@ -1,5 +1,7 @@
 //! Delivering finished Mermaid renders back to the editor view.
 
+use std::rc::Rc;
+
 use gpui::Context;
 
 use super::render::MermaidError;
@@ -15,16 +17,20 @@ impl EditorView {
         if self.hold_mermaid_for_test {
             return;
         }
-        let cancelled = self.mermaid.renders.take_cancelled();
+        let Some(store) = self.mermaid.clone() else {
+            return;
+        };
+        let cancelled = store.renders.take_cancelled();
         if !cancelled.is_empty() {
             self.evict_waiting(|layout| cancelled.iter().any(|key| layout.waits_on_mermaid(key)));
         }
-        while let Some(job) = self.mermaid.renders.start_next() {
+        while let Some(job) = store.renders.start_next() {
             let Job {
                 key,
                 generation,
                 permit,
             } = job;
+            let store = Rc::downgrade(&store);
             cx.spawn(async move |this, cx| {
                 let work = key.clone();
                 let outcome = cx
@@ -33,7 +39,9 @@ impl EditorView {
                     .await;
                 drop(permit);
                 this.update(cx, |this, cx| {
-                    if this.mermaid.renders.finish_job(&key, generation) {
+                    if let Some(store) = store.upgrade()
+                        && store.renders.finish_job(&key, generation)
+                    {
                         this.mermaid_ready(key, outcome, cx);
                     }
                     this.spawn_mermaid(cx);
@@ -42,7 +50,7 @@ impl EditorView {
             })
             .detach();
         }
-        if self.mermaid.renders.needs_retry() {
+        if store.renders.needs_retry() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(RETRY_DELAY).await;
                 this.update(cx, |this, cx| this.spawn_mermaid(cx)).ok();
@@ -55,7 +63,9 @@ impl EditorView {
     #[doc(hidden)]
     #[must_use]
     pub fn take_pending_mermaid_for_test(&self) -> Vec<MermaidKey> {
-        self.mermaid.renders.take_requests()
+        self.mermaid
+            .as_ref()
+            .map_or_else(Vec::new, |store| store.renders.take_requests())
     }
 
     /// Test seam: delivers an outcome exactly as the background task does.
@@ -77,7 +87,10 @@ impl EditorView {
         outcome: Result<MermaidImage, MermaidError>,
         cx: &mut Context<Self>,
     ) {
-        self.mermaid.complete(key.clone(), outcome);
+        let Some(store) = &self.mermaid else {
+            return;
+        };
+        store.complete(key.clone(), outcome);
         self.evict_waiting(|layout| layout.waits_on_mermaid(&key));
         self.invalidate(DirtyFlags::LAYOUT, cx);
     }

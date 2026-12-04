@@ -302,7 +302,9 @@ impl EditorView {
     }
 
     pub(crate) fn format_document_changed(&mut self, cx: &mut Context<Self>) -> bool {
-        self.is_markdown(cx) && self.run(&pica_editor::format::format_document, cx)
+        crate::official_plugins::FORMATTER.enabled(cx)
+            && self.is_markdown(cx)
+            && self.run(&pica_editor::format::format_document, cx)
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {

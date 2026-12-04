@@ -516,7 +516,7 @@ fn the_menu_bar_has_the_standard_top_level_menus() {
 #[test]
 fn document_commands_in_the_application_menu_are_available_for_focus_dispatch() {
     use gpui::Action as _;
-    use pica_ui::editor::{FormatDocument, InsertImage};
+    use pica_ui::editor::InsertImage;
     use pica_ui::i18n::tr;
     use pica_ui::keymap::{OpenSettings, ToggleProjection};
 
@@ -524,7 +524,6 @@ fn document_commands_in_the_application_menu_are_available_for_focus_dispatch() 
     for (section, label, expected) in [
         ("menu.app", "menu.settings", OpenSettings.name()),
         ("menu.edit", "menu.insert_image", InsertImage.name()),
-        ("menu.edit", "menu.format_document", FormatDocument.name()),
         (
             "menu.view",
             "menu.toggle_projection",
