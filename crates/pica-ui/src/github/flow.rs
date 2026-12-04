@@ -37,6 +37,10 @@ impl Journey {
 /// dialog is open; says so in a toast when the account is already signed in.
 /// `resume` runs once a sign-in succeeds.
 pub(super) fn begin_sign_in(window: &mut Window, cx: &mut App, resume: Option<Resume>) {
+    let for_site = resume.is_some();
+    if !for_site && !super::PLUGIN.enabled(cx) {
+        return;
+    }
     let Some(account) = Account::current(cx) else {
         return;
     };
@@ -52,7 +56,13 @@ pub(super) fn begin_sign_in(window: &mut Window, cx: &mut App, resume: Option<Re
         return;
     }
     *account.resume.borrow_mut() = resume;
-    dialog::open(window, cx, &account.state, Arc::clone(&account.service));
+    dialog::open(
+        window,
+        cx,
+        &account.state,
+        Arc::clone(&account.service),
+        for_site,
+    );
     start_attempt(window, cx, &account);
 }
 

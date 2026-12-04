@@ -23,9 +23,9 @@ impl EditorView {
             cx.emit(EditorEvent::FilesDropped { paths });
             return;
         }
-        let (media, others): (Vec<_>, Vec<_>) = paths
-            .into_iter()
-            .partition(|path| pica_workspace::is_importable_media_path(path));
+        let (media, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+            self.note_media_enabled && pica_workspace::is_importable_media_path(path)
+        });
         let mut links = Vec::new();
         let mut skipped = Vec::new();
         {

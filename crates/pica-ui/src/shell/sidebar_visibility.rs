@@ -14,20 +14,22 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let shown = |panel| !self.layout.sidebar_collapsed && open.panel == panel;
+        let shown = |panel: SidebarPanel| {
+            panel.available(cx) && !self.layout.sidebar_collapsed && open.panel == panel
+        };
         let page_shown = |tab| {
             open.panes
                 .iter()
                 .any(|pane| pane.all_tabs.active() == Some(tab))
         };
+        let outline = shown(SidebarPanel::Outline);
+        let problems = page_shown(PaneTab::Problems);
+        let review = SidebarPanel::Review.available(cx) && page_shown(PaneTab::Review);
+        let git = shown(SidebarPanel::Git);
+        let publish = shown(SidebarPanel::Publish);
         open.folders.update(cx, |browser, cx| {
             browser.set_visible(page_shown(PaneTab::Folders), cx)
         });
-        let outline = shown(SidebarPanel::Outline);
-        let problems = page_shown(PaneTab::Problems);
-        let review = page_shown(PaneTab::Review);
-        let git = shown(SidebarPanel::Git);
-        let publish = super::site_publish::PLUGIN.enabled(cx) && shown(SidebarPanel::Publish);
         open.outline
             .update(cx, |panel, cx| panel.set_visible(outline, cx));
         open.problems

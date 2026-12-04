@@ -83,7 +83,8 @@ fn click_scrolled_asset_directory(
     previously_active_pane: Option<usize>,
 ) {
     panel.update(cx, |panel, cx| {
-        panel.select_section(pica_ui::settings::SettingsSection::Files, cx);
+        panel.set_plugin_enabled("note_media", true, cx);
+        panel.select_section(pica_ui::settings::SettingsSection::Plugins, cx);
     });
     let window_width = if previously_active_pane.is_some() {
         1_200.0
@@ -104,7 +105,10 @@ fn click_scrolled_asset_directory(
 
     cx.simulate_event(gpui::ScrollEvent {
         position: point(viewport.left() + px(5.0), viewport.center().y),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-2_000.0))),
+        delta: ScrollDelta::Pixels(point(
+            px(0.0),
+            viewport.center().y - input.bounds().center().y,
+        )),
         ..Default::default()
     });
     cx.run_until_parked();
@@ -363,11 +367,8 @@ fn the_settings_page_exposes_export_status_without_path_controls(cx: &mut TestAp
             "Typography",
             "Editor",
             "Files",
-            "Git",
             "Export",
             "Keybindings",
-            "Agent",
-            "Mcp",
             "Plugins",
             "About"
         ]
@@ -465,7 +466,7 @@ fn image_asset_directory_is_editable_validated_and_persisted(cx: &mut TestAppCon
     assert!(!panel.update(cx, |panel, cx| panel.save(cx)));
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.section()),
-        pica_ui::settings::SettingsSection::Files
+        pica_ui::settings::SettingsSection::Plugins
     );
     assert!(
         panel
@@ -1210,10 +1211,11 @@ fn mcp_permissions_apply_on_save_to_current_and_new_workspaces(cx: &mut TestAppC
 
     let panel = open(&view, cx);
     panel.update(cx, |panel, cx| {
-        panel.select_section(pica_ui::settings::SettingsSection::Mcp, cx);
+        panel.set_query("live mcp".to_owned(), cx);
+        panel.select_section(pica_ui::settings::SettingsSection::Plugins, cx);
     });
     cx.update(|window, cx| window.render_frame(cx));
-    cx.update(|window, cx| window.click("settings-mcp-enabled", cx));
+    panel.update(cx, |panel, cx| panel.set_mcp_enabled(true, cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.render_frame(cx));
     let viewport = cx
@@ -1248,7 +1250,7 @@ fn mcp_permissions_apply_on_save_to_current_and_new_workspaces(cx: &mut TestAppC
         "Save changes the existing desktop server"
     );
     let saved = SettingsStore::load(&settings_path);
-    assert!(!saved.settings().mcp.enabled);
+    assert!(saved.settings().plugins.enabled("live_mcp"));
     assert_eq!(
         saved.settings().mcp.write_mode,
         pica_settings::McpWriteMode::AutoApply
@@ -1376,7 +1378,9 @@ fn live_credentials_commit_immediately_and_review_policy_waits_for_save(cx: &mut
     let model = view.read_with(cx, |view, _| view.model().cloned().expect("model"));
     let panel = open(&view, cx);
     panel.update(cx, |panel, cx| {
-        panel.select_section(pica_ui::settings::SettingsSection::Mcp, cx);
+        panel.set_query("live mcp".to_owned(), cx);
+        panel.select_section(pica_ui::settings::SettingsSection::Plugins, cx);
+        panel.set_mcp_enabled(true, cx);
         panel.set_mcp_agent_review(true, cx);
     });
     click_credential_control("settings-mcp-register-reviewer".into(), cx);

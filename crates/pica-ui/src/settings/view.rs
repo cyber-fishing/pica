@@ -80,7 +80,7 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 10] = [
         Self::General,
         Self::Appearance,
         Self::Typography,
@@ -89,8 +89,6 @@ impl SettingsSection {
         Self::Git,
         Self::Export,
         Self::Keybindings,
-        Self::Agent,
-        Self::Mcp,
         Self::Plugins,
         Self::About,
     ];
@@ -247,7 +245,6 @@ enum DraftField {
     AutoSave,
     AutoSaveDelay,
     PushCommand,
-    McpEnabled,
     McpWriteMode,
     McpAgentReview,
     Plugin(&'static str),
@@ -275,7 +272,6 @@ impl DraftField {
                 draft.files.auto_save_delay_ms == committed.files.auto_save_delay_ms
             }
             Self::PushCommand => draft.git.push_command == committed.git.push_command,
-            Self::McpEnabled => draft.mcp.enabled == committed.mcp.enabled,
             Self::McpWriteMode => draft.mcp.write_mode == committed.mcp.write_mode,
             Self::McpAgentReview => {
                 draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
@@ -623,7 +619,15 @@ impl SettingsPanel {
     pub fn visible_sections(&self) -> Vec<SettingsSection> {
         SettingsSection::ALL
             .into_iter()
-            .filter(|section| self.section_matches(*section))
+            .filter(|section| {
+                (*section != SettingsSection::Git
+                    || self.draft.plugins.enabled(crate::git::PLUGIN.id)
+                    || self
+                        .draft
+                        .plugins
+                        .enabled(crate::shell::site_publish::PLUGIN.id))
+                    && self.section_matches(*section)
+            })
             .collect()
     }
 
@@ -648,8 +652,11 @@ impl SettingsPanel {
     /// Selects a category without changing this window's draft.
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.keybindings.cancel();
-        self.section = section;
-        match section {
+        self.section = match section {
+            SettingsSection::Mcp | SettingsSection::Agent => SettingsSection::Plugins,
+            _ => section,
+        };
+        match self.section {
             SettingsSection::Git => self.refresh_publish_record(cx),
             SettingsSection::Export => self.check_export_runtime(false, cx),
             _ => {}
@@ -867,24 +874,15 @@ impl SettingsPanel {
     }
 
     fn locate_error(&mut self, error: &SettingsError) {
-        if error
-            .field()
-            .is_some_and(|field| field.starts_with("typography."))
-        {
-            self.section = SettingsSection::Typography;
-        } else if error
-            .field()
-            .is_some_and(|field| field.starts_with("files."))
-        {
-            self.section = SettingsSection::Files;
-        } else if error.field().is_some_and(|field| field.starts_with("git.")) {
-            self.section = SettingsSection::Git;
-        } else if error
-            .field()
-            .is_some_and(|field| field.starts_with("feishu."))
-        {
-            self.section = SettingsSection::Plugins;
-        }
+        self.section = match error.field().and_then(|field| field.split_once('.')) {
+            Some(("typography", _)) => SettingsSection::Typography,
+            Some(("files", "asset_directory") | ("feishu", _) | ("mcp", _)) => {
+                SettingsSection::Plugins
+            }
+            Some(("files", _)) => SettingsSection::Files,
+            Some(("git", _)) => SettingsSection::Git,
+            _ => self.section,
+        };
     }
 
     fn reject(&mut self, error: String, cx: &mut Context<Self>) -> bool {
@@ -1010,14 +1008,6 @@ impl SettingsPanel {
             &self.base.git.push_command,
             &committed.git.push_command,
             &mut self.draft.git.push_command,
-            false,
-            &mut self.conflicts,
-        );
-        merge_draft_value(
-            DraftField::McpEnabled,
-            &self.base.mcp.enabled,
-            &committed.mcp.enabled,
-            &mut self.draft.mcp.enabled,
             false,
             &mut self.conflicts,
         );
@@ -1159,9 +1149,7 @@ impl SettingsPanel {
                 .into_iter()
                 .any(|field| matches(field.label()) || matches(field.description())),
             SettingsSection::Files => {
-                matches(i18n::tr("settings.asset_directory"))
-                    || matches(i18n::tr("settings.asset_directory_description"))
-                    || matches(i18n::tr("settings.file_open_gesture"))
+                matches(i18n::tr("settings.file_open_gesture"))
                     || matches(i18n::tr("settings.file_open_gesture_description"))
                     || matches(i18n::tr("settings.file_open_location"))
                     || matches(i18n::tr("settings.file_open_new_window"))
@@ -1169,7 +1157,9 @@ impl SettingsPanel {
             }
             SettingsSection::Git => self.push_command_matches(&query),
             SettingsSection::Keybindings => self.keybindings_match(&query),
-            SettingsSection::Mcp => self.mcp_matches(&query),
+            SettingsSection::Mcp => Self::MCP_SEARCH_KEYS
+                .iter()
+                .any(|key| matches(i18n::tr(key))),
             SettingsSection::Plugins => self.plugins_match(&query),
             SettingsSection::Agent => matches(i18n::tr("settings.agent_skill")),
             SettingsSection::Editor => [
@@ -1227,7 +1217,6 @@ impl SettingsPanel {
             DraftField::AutoSave,
             DraftField::AutoSaveDelay,
             DraftField::PushCommand,
-            DraftField::McpEnabled,
             DraftField::McpWriteMode,
             DraftField::McpAgentReview,
             DraftField::FeishuCliPath,
@@ -1382,21 +1371,25 @@ impl SettingsPanel {
         content.into_any_element()
     }
 
-    fn files_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::current(cx);
-        let asset_directory = choice_row(
+    pub(crate) fn asset_directory_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        choice_row(
             "asset-directory",
             i18n::tr("settings.asset_directory"),
             i18n::tr("settings.asset_directory_description"),
             self.asset_directory.clone().into_any_element(),
-            &theme,
+            &Theme::current(cx),
             cx.listener(|this, _, window, cx| {
                 let value = FilesSettings::default().asset_directory;
                 this.asset_directory.update(cx, |field, cx| {
                     field.set_text(value, window, cx);
                 });
             }),
-        );
+        )
+        .into_any_element()
+    }
+
+    fn files_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::current(cx);
         div()
             .flex()
             .flex_col()
@@ -1404,7 +1397,6 @@ impl SettingsPanel {
             .child(self.file_open_gesture_row(&theme, cx))
             .child(self.file_open_location_row(&theme, cx))
             .children(self.auto_save_rows(cx))
-            .child(asset_directory)
             .into_any_element()
     }
 
@@ -1626,15 +1618,9 @@ impl Render for SettingsPanel {
                 SettingsSection::Keybindings => self.keybindings_section(cx),
                 SettingsSection::About => self.about_section(cx),
                 SettingsSection::Editor => self.editor_section(cx),
-                SettingsSection::Mcp => self.mcp_section(cx),
-                SettingsSection::Plugins => self.plugins_section(cx),
-                SettingsSection::Agent => div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(shell.space_md))
-                    .child(Self::agent_skill_button())
-                    .child(self.planned_section(section, cx))
-                    .into_any_element(),
+                SettingsSection::Mcp | SettingsSection::Agent | SettingsSection::Plugins => {
+                    self.plugins_section(cx)
+                }
             }
         };
         div()

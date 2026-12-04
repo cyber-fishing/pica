@@ -405,6 +405,11 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<String>, ShellError> {
+        if !super::desktop_plugins::LIVE_MCP.enabled(cx) {
+            return Err(ShellError::PluginDisabled(crate::i18n::tr(
+                "settings.mcp_status_disabled",
+            )));
+        }
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         let model = open.model.clone();
         if let Some((document, editor)) = open
@@ -754,7 +759,7 @@ impl WorkbenchView {
 
     /// Shows a sidebar panel, or opens Review/Problems as a main-content page.
     pub fn show_panel(&mut self, panel: SidebarPanel, window: &mut Window, cx: &mut Context<Self>) {
-        if panel == SidebarPanel::Publish && !super::site_publish::PLUGIN.enabled(cx) {
+        if !panel.available(cx) {
             return;
         }
         match panel {

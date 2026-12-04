@@ -552,7 +552,11 @@ impl StatusBar {
                         .enabled(cx)
                         .then_some(problems),
                 )
-                .child(review),
+                .children(
+                    crate::sidebar::SidebarPanel::Review
+                        .available(cx)
+                        .then_some(review),
+                ),
         )
     }
 }

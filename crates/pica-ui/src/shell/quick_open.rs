@@ -92,6 +92,9 @@ impl WorkbenchView {
                             );
                         }
                         QuickOpenEvent::SearchText(query) => {
+                            if !super::desktop_plugins::WORKSPACE_TOOLS.enabled(cx) {
+                                return;
+                            }
                             this.show_panel(crate::sidebar::SidebarPanel::Search, window, cx);
                             if let Some(panel) = this.search() {
                                 panel.read(cx).field().clone().update(cx, |field, cx| {

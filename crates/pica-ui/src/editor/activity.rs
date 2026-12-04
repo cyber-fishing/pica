@@ -35,6 +35,9 @@ pub struct AgentDecorationSnapshot {
 
 impl EditorView {
     pub(super) fn show_agent_activity(&mut self, activity: &AgentChange, cx: &mut Context<Self>) {
+        if !crate::shell::desktop_plugins::AGENT_REVIEW.enabled(cx) {
+            return;
+        }
         let Some(client) = activity.client() else {
             return;
         };
@@ -53,7 +56,9 @@ impl EditorView {
         range: Range<BufferOffset>,
         cx: &mut Context<Self>,
     ) {
-        self.add_agent_decorations(client, std::iter::once(range), cx);
+        if crate::shell::desktop_plugins::AGENT_REVIEW.enabled(cx) {
+            self.add_agent_decorations(client, std::iter::once(range), cx);
+        }
     }
 
     fn add_agent_decorations(

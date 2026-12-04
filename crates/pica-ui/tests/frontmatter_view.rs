@@ -40,6 +40,11 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("workspace_tools", true);
+            manager.save(settings, cx).expect("enable metadata tools");
+        });
         bind_keys(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));

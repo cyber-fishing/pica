@@ -24,14 +24,29 @@ impl EditorView {
         track: TrackId,
         cancelled: bool,
         task: Option<TaskHandle>,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) {
+        if epoch != self.note_media_epoch {
+            let doc = self.doc;
+            self.model.update(cx, |model, _| {
+                model.configure_document(doc, |document| document.untrack(track));
+            });
+            if let Some(task) = task {
+                task.finish_simple(
+                    Completion::Cancelled,
+                    i18n::tr("editor.import_cancelled").to_string(),
+                    cx,
+                );
+            }
+            return;
+        }
         if self.marked_range(cx).is_some() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(COMPOSITION_POLL).await;
                 let detached = task.clone();
                 let complete = this.update(cx, |this, cx| {
-                    this.finish_import(batch, track, cancelled, task, cx);
+                    this.finish_import(batch, track, cancelled, task, epoch, cx);
                 });
                 if complete.is_err()
                     && let Some(task) = detached

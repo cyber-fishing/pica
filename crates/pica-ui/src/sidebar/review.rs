@@ -393,7 +393,7 @@ impl ReviewPanel {
         let task = TaskHandle::start(
             self.model.read(cx).task_center(),
             TaskKind::Export,
-            Scope::Workspace,
+            Scope::Plugin(crate::shell::desktop_plugins::AGENT_REVIEW.id),
             job.title().to_owned(),
             Progress::Indeterminate,
             move || stop.cancel(),

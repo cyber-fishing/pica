@@ -82,7 +82,14 @@ fn install_services<T: AccountService + RepositoryService>(
         // Labels below are English: "follow the system" must not depend on
         // this machine's language.
         i18n::assume_system_languages(&["en"], cx);
-        SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        let manager = SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("git", true);
+            settings.plugins.set_enabled("github", true);
+            manager.save(settings, cx).expect("enable Git and GitHub");
+        });
+        pica_ui::shell::install_app_actions(cx);
         i18n::set_locale("en", cx);
         github::install(service.clone(), service, cx);
     });

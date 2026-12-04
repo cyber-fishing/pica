@@ -37,6 +37,8 @@ fn manual_saving_only(cx: &mut gpui::App) {
     let manager = pica_ui::SettingsManager::ensure(cx);
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
+        settings.plugins.set_enabled("workspace_tools", true);
+        settings.plugins.set_enabled("agent_review", true);
         settings.plugins.set_enabled("markdown_checks", true);
         settings.files.auto_save = pica_settings::AutoSaveMode::Off;
         manager.save(settings, cx).expect("valid settings");

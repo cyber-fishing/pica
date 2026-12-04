@@ -283,9 +283,12 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "markdown_checks",
         title_key: "settings.plugin_markdown_checks",
         description_key: "settings.plugin_markdown_checks_description",
-        contributions: &[crate::official_plugins::Contribution::WorkbenchActivation(
-            |view, enabled, window, cx| view.set_markdown_checks(enabled, window, cx),
-        )],
+        contributions: &[
+            crate::official_plugins::Contribution::Panel(super::SidebarPanel::Problems),
+            crate::official_plugins::Contribution::WorkbenchActivation(
+                |view, enabled, window, cx| view.set_markdown_checks(enabled, window, cx),
+            ),
+        ],
     };
 
 impl ProblemsPanel {

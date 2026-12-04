@@ -13,6 +13,33 @@ mod source;
 mod store;
 mod view;
 
+use gpui::{Context, Div, InteractiveElement as _};
+
+use crate::action_registry::INSERT_MEDIA;
+use crate::editor::{EditorView, InsertImage};
+use crate::official_plugins::{Contribution, MenuLocation, OfficialPlugin};
+
+pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
+    id: "note_media",
+    title_key: "settings.plugin_note_media",
+    description_key: "settings.plugin_note_media_description",
+    contributions: &[
+        Contribution::MenuCommand(MenuLocation::Edit, INSERT_MEDIA),
+        Contribution::EditorActions(actions),
+        Contribution::Settings {
+            search_keys: &[
+                "settings.asset_directory",
+                "settings.asset_directory_description",
+            ],
+            render: crate::settings::SettingsPanel::asset_directory_row,
+        },
+    ],
+};
+
+fn actions(root: Div, cx: &mut Context<EditorView>) -> Div {
+    root.on_action(cx.listener(|view, _: &InsertImage, window, cx| view.choose_media(window, cx)))
+}
+
 use std::ops::Range;
 use std::path::Path;
 
@@ -43,6 +70,7 @@ pub(crate) struct MediaContext<'a> {
     /// Where decoded images are looked up and requested.
     pub store: &'a MediaStore,
     /// Open audio and video players.
+    pub playback_enabled: bool,
     pub players: &'a PlayerStore,
     /// The selections: an image they touch shows its Markdown source.
     pub reveal: &'a [Range<BufferOffset>],

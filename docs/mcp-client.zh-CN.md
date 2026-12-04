@@ -1,6 +1,6 @@
 # MCP 客户端配置指南
 
-本文面向使用 Claude Code、Codex 或通用 MCP stdio 客户端的用户。Pica 不主动改写第三方客户端配置；在 **设置 → MCP** 中选择权限并复制配置即可。
+本文面向使用 Claude Code、Codex 或通用 MCP stdio 客户端的用户。Pica 不主动改写第三方客户端配置；在 **设置 → 官方插件 → Live MCP** 中选择权限并复制配置即可。
 
 ## 1. Live 与 Headless 的区别
 
@@ -19,8 +19,8 @@
 
 ## 2. 从零连接 Live
 
-1. 在 Pica 中打开笔记文件夹，进入 **设置 → MCP**。
-2. 确认“启用 Live MCP”已打开。默认权限为“需审阅”；只在明确接受 Agent 不经人工确认直接修改并保存时选择“自动应用”。
+1. 在 Pica 中打开笔记文件夹，进入 **设置 → 官方插件 → Live MCP**。
+2. 在「设置 → 官方插件」打开 Live MCP。需要在 Pica 中审阅修改时，同时打开 Agent 审阅。默认权限为“需审阅”；只在明确接受 Agent 不经人工确认直接修改并保存时选择“自动应用”。
 3. 确认页面显示当前工作区、Live 可用和 `pica` CLI 的绝对路径。若 CLI 缺失，请保持桌面程序与随包 `pica` 的相对位置，或重新安装完整包。
 4. 点击“复制 Live 配置”，把 JSON 填入支持通用 stdio `command + args` 的 MCP 客户端。不要删除 `--live`；连接失败时 Pica 不会静默降级为 Headless。
 5. 启动客户端并先发起只读查询，例如读取工作区信息或文档大纲。Live 不可用时检查桌面是否打开同一工作区、设置开关是否开启，以及平台是否支持当前用户 Unix socket。
@@ -66,7 +66,7 @@ Pica 桌面打开该工作区时，`claude mcp list` 应显示 `Connected`。然
 
 ## 4. 让两个 Agent 分别写作和审阅
 
-1. 打开一份测试笔记所在的工作区。在 Pica 的 **设置 → MCP** 选择“需审阅”，开启“允许已登记的 Reviewer 审批”，然后保存设置。
+1. 打开一份测试笔记所在的工作区。在 Pica 的 **设置 → 官方插件 → Live MCP** 选择“需审阅”，开启“允许已登记的 Reviewer 审批”，然后保存设置。
 2. 为写作客户端 A 点击“登记 Author 并复制凭证”，将复制的凭证交给该客户端的 `PICA_MCP_CREDENTIAL` 环境配置。为审阅客户端 B 单独点击“登记 Reviewer 并复制凭证”，把新凭证只配置给 B。以设置中显示的指纹区分两条记录。
 3. 两个客户端都用“复制已登记客户端模板”获取同一工作区的 stdio 配置。将模板中的 `<credential>` 替换为对应凭证。凭证放在客户端的环境字段或秘密管理器中。启动后，`initialize` 的 `capabilities.experimental.picaReview.role` 应分别为 `author` 和 `reviewer`。
 4. 让 A 读取测试笔记，再用读取返回的 revision 提交修改。A 收到 `pending_review` 和 `proposal_id`。在 Pica 的 Review Center 可以看到相同的提案。

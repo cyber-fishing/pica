@@ -37,3 +37,21 @@ pub(crate) fn push_command(cx: &App) -> PushCommand {
         pica_settings::PushCommand::SendPack => PushCommand::SendPack,
     })
 }
+
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "git",
+        title_key: "settings.plugin_git",
+        description_key: "settings.plugin_git_description",
+        contributions: &[
+            crate::official_plugins::Contribution::Panel(crate::sidebar::SidebarPanel::Git),
+            crate::official_plugins::Contribution::WorkbenchActivation(
+                |view, enabled, window, cx| {
+                    if !enabled && let Some(panel) = view.git() {
+                        panel.update(cx, |panel, cx| panel.deactivate(cx));
+                    }
+                    view.fallback_sidebar([crate::sidebar::SidebarPanel::Git], window, cx);
+                },
+            ),
+        ],
+    };

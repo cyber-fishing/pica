@@ -14,7 +14,10 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            GitEvent::SaveThen(action) => self.save_then(*action, window, cx),
+            GitEvent::SaveThen(action) if crate::git::PLUGIN.enabled(cx) => {
+                self.save_then(*action, window, cx)
+            }
+            GitEvent::SaveThen(_) => {}
             GitEvent::Pulled => self.refresh_from_disk(window, cx),
             GitEvent::OpenFile(path) => {
                 let resolved = self.open.as_ref().and_then(|open| {
@@ -35,11 +38,14 @@ impl WorkbenchView {
         let Some(git) = self.open.as_ref().map(|open| open.git.clone()) else {
             return;
         };
+        let epoch = git.read(cx).activation_epoch;
         let save = self.save_all(cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.open.as_ref().is_some_and(|open| open.git == git) {
+                if this.open.as_ref().is_some_and(|open| open.git == git)
+                    && git.read(cx).activation_epoch == epoch
+                {
                     let clean = this.dirty_documents(cx).is_empty();
                     git.update(cx, |git, cx| match outcome {
                         super::save_batch::BatchOutcome::Saved if clean => {

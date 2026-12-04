@@ -135,6 +135,8 @@ fn fixture(cx: &mut TestAppContext, machine: Machine) -> (Fixture, &mut VisualTe
         pica_ui::components::init(cx);
         SettingsManager::ensure(cx).update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("agent_review", true);
+            settings.plugins.set_enabled("git", true);
             settings.plugins.set_enabled("document_export", true);
             settings.plugins.set_enabled("site_publishing", true);
             settings.plugins.set_enabled("pdf_reader", true);
@@ -1229,6 +1231,11 @@ fn publishing_from_workspace_surfaces_opens_the_same_offline_preview(cx: &mut Te
     cx.update(|window, cx| window.click("publish-site-cancel", cx));
     settle(cx);
 
+    set_plugin_enabled(&fx, cx, "git", false);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.panel()),
+        Some(pica_ui::sidebar::SidebarPanel::Files)
+    );
     fx.view
         .update_in(cx, |view, window, cx| view.show_command_palette(window, cx));
     cx.simulate_input("Publish website");

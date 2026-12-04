@@ -525,6 +525,16 @@ impl WorkspaceModel {
         }
     }
 
+    pub(crate) fn end_all_live_sessions(&mut self, cx: &mut Context<Self>) {
+        for session in self.server.end_all_live_sessions() {
+            cx.emit(ModelEvent::LiveSessionEnded(session));
+        }
+        self.server.clear_live_editor();
+        self.last_live_error = None;
+        cx.emit(ModelEvent::LiveStatusChanged);
+        cx.notify();
+    }
+
     /// Updates the Live-only active editor snapshot without touching text.
     pub fn set_live_editor(
         &mut self,

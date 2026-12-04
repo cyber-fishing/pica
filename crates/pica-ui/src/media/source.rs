@@ -34,7 +34,8 @@ pub(crate) fn present(
     let range = node.range();
     let revealed = touched(cx.reveal, &range);
     let slot = cx.store.lookup(&key);
-    if matches!(slot, Slot::Failed(_))
+    if cx.playback_enabled
+        && matches!(slot, Slot::Failed(_))
         && let Some(kind) = cx.store.playable(&key)
     {
         let view = cx.players.lookup(&key, kind);

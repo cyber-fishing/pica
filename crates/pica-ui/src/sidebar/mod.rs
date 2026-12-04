@@ -20,7 +20,7 @@ pub use review::{ReviewEvent, ReviewPanel};
 pub use search::{SearchEvent, SearchPanel, SearchRow, group_hits};
 
 /// Which panel the sidebar shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SidebarPanel {
     /// The folder tree.
     #[default]
@@ -48,6 +48,10 @@ impl SidebarPanel {
         Self::Git,
         Self::Publish,
     ];
+
+    pub(crate) fn available(self, cx: &gpui::App) -> bool {
+        crate::official_plugins::panel_available(self, cx)
+    }
 
     /// The switcher label in the current interface language.
     #[must_use]

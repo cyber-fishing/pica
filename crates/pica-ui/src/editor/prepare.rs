@@ -274,6 +274,7 @@ impl EditorView {
         let scale = window.scale_factor();
         let source = LayoutSource {
             build: BuildContext {
+                metadata_enabled: self.metadata_enabled,
                 theme: &theme,
                 text_system: window.text_system(),
                 width,
@@ -285,6 +286,7 @@ impl EditorView {
                 },
                 media: MediaContext {
                     store: &self.media,
+                    playback_enabled: self.note_media_enabled,
                     players: &self.players,
                     reveal: &reveal,
                     root,
@@ -539,6 +541,7 @@ impl EditorView {
         let scale = window.scale_factor();
         let source = LayoutSource {
             build: BuildContext {
+                metadata_enabled: self.metadata_enabled,
                 theme,
                 text_system: window.text_system(),
                 width: metrics.width,
@@ -550,6 +553,7 @@ impl EditorView {
                 },
                 media: MediaContext {
                     store: &self.media,
+                    playback_enabled: self.note_media_enabled,
                     players: &self.players,
                     reveal: &reveal,
                     root,

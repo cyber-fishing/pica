@@ -95,6 +95,7 @@ pub struct GitPanel {
     refresh_queued: bool,
     /// Bumped whenever the answer of a read in flight is no longer wanted.
     generation: u64,
+    pub(crate) activation_epoch: u64,
     gate: PanelGate,
     _subscriptions: Vec<Subscription>,
 }
@@ -153,6 +154,7 @@ impl GitPanel {
             reading: None,
             refresh_queued: false,
             generation: 0,
+            activation_epoch: 0,
             gate,
             _subscriptions: subscriptions,
         }
@@ -270,7 +272,7 @@ impl GitPanel {
     /// flight stops it (its answer would be stale) and queues exactly one
     /// more read, however many requests arrive.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.gate.admit(None, None) {
+        if !super::PLUGIN.enabled(cx) || !self.gate.admit(None, None) {
             return;
         }
         if let Some(reading) = &self.reading {
@@ -383,7 +385,8 @@ impl GitPanel {
                 view_model::describe(error)
             },
             error: !cancelled,
-            offers_sign_in: offers_sign_in(error, github::is_signed_in(cx)),
+            offers_sign_in: github::PLUGIN.enabled(cx)
+                && offers_sign_in(error, github::is_signed_in(cx)),
         });
         cx.notify();
     }
@@ -409,6 +412,9 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !super::PLUGIN.enabled(cx) {
+            return;
+        }
         let Load::Ready { repo, .. } = &self.load else {
             return;
         };
@@ -438,6 +444,22 @@ impl GitPanel {
             .ok();
         })
         .detach();
+    }
+
+    pub(crate) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.activation_epoch = self.activation_epoch.wrapping_add(1);
+        self.cancel_running();
+        if let Some(reading) = &self.reading {
+            reading.cancel();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.refresh_queued = false;
+        self.pending_push = None;
+        self.pending_resolve = None;
+        self.diff = None;
+        self.load = Load::Pending;
+        self.rows.clear();
+        self.set_visible(false, cx);
     }
 
     /// Stops the running operation; its process is killed.
@@ -602,9 +624,18 @@ impl GitPanel {
 
     /// Pulls once the GitHub credentials are known; see [`github::with_git_auth`].
     fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !github::PLUGIN.enabled(cx) {
+            self.run_pull(None, window, cx);
+            return;
+        }
+        let epoch = self.activation_epoch;
         let panel = cx.entity();
         github::with_git_auth(window, cx, move |auth, window, cx| {
-            panel.update(cx, |this, cx| this.run_pull(auth, window, cx));
+            panel.update(cx, |this, cx| {
+                if epoch == this.activation_epoch {
+                    this.run_pull(auth, window, cx);
+                }
+            });
         });
     }
 
@@ -634,7 +665,7 @@ impl GitPanel {
     /// Initializes a new local Git repository (`git init -b main`) in the
     /// workspace root and reloads the panel.
     pub fn init_repository(&mut self, cx: &mut Context<Self>) {
-        if self.is_running() {
+        if !super::PLUGIN.enabled(cx) || self.is_running() {
             return;
         }
         let root = self.root(cx);
@@ -676,12 +707,15 @@ impl GitPanel {
     /// Works out what a push would do and asks the user to confirm it.
     pub fn request_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_push = None;
+        let epoch = self.activation_epoch;
         self.run(
             "tasks.git_push_plan",
             |repo, cancel| repo.push_plan(cancel),
-            |this, plan, _, cx| {
-                this.pending_push = Some(plan);
-                cx.notify();
+            move |this, plan, _, cx| {
+                if this.activation_epoch == epoch {
+                    this.pending_push = Some(plan);
+                    cx.notify();
+                }
             },
             window,
             cx,
@@ -700,9 +734,18 @@ impl GitPanel {
         let Some(plan) = self.pending_push.take() else {
             return;
         };
+        if !github::PLUGIN.enabled(cx) {
+            self.run_push(plan, None, window, cx);
+            return;
+        }
+        let epoch = self.activation_epoch;
         let panel = cx.entity();
         github::with_git_auth(window, cx, move |auth, window, cx| {
-            panel.update(cx, |this, cx| this.run_push(plan, auth, window, cx));
+            panel.update(cx, |this, cx| {
+                if epoch == this.activation_epoch {
+                    this.run_push(plan, auth, window, cx);
+                }
+            });
         });
     }
 

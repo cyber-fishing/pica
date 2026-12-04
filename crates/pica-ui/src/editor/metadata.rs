@@ -27,6 +27,9 @@ impl EditorView {
     /// The structured card for a valid leading frontmatter block in view.
     /// Malformed or unclosed metadata never reaches this path and stays source.
     pub(crate) fn frontmatter_island(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.metadata_enabled {
+            return None;
+        }
         let frame = self.prepared.as_ref()?;
         let (block, leaf) = frame.blocks.iter().find_map(|block| {
             block

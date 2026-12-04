@@ -10,7 +10,7 @@ use pica_settings::{McpSettings, McpWriteMode};
 use serde_json::json;
 
 use super::{SettingsPanel, choice_row};
-use crate::components::{Button, SegmentedControl, Switch};
+use crate::components::{Button, SegmentedControl};
 use crate::i18n;
 use crate::theme::Theme;
 
@@ -123,11 +123,7 @@ impl SettingsPanel {
 
     /// Changes the draft Live switch. It takes effect only after Save.
     pub fn set_mcp_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.draft.mcp.enabled = enabled;
-        self.clear_resolved_conflicts();
-        self.status = None;
-        self.error = None;
-        cx.notify();
+        self.set_plugin_enabled(crate::shell::desktop_plugins::LIVE_MCP.id, enabled, cx);
     }
 
     /// Changes the draft Live write policy. It takes effect only after Save.
@@ -209,36 +205,32 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn mcp_matches(&self, query: &str) -> bool {
-        [
-            "settings.mcp_enabled",
-            "settings.mcp_enabled_description",
-            "settings.mcp_write_mode",
-            "settings.mcp_write_mode_description",
-            "settings.mcp_agent_review",
-            "settings.mcp_credentials",
-            "settings.mcp_register_author",
-            "settings.mcp_register_reviewer",
-            "settings.mcp_registered_config",
-            "settings.mcp_mode_read_only",
-            "settings.mcp_mode_review_required",
-            "settings.mcp_mode_auto_apply",
-            "settings.mcp_workspace",
-            "settings.mcp_live_status",
-            "settings.mcp_live_clients",
-            "settings.mcp_pending_reviews",
-            "settings.mcp_latest_activity",
-            "settings.mcp_live_error",
-            "settings.mcp_transport",
-            "settings.mcp_cli_path",
-            "settings.mcp_copy_live",
-            "settings.mcp_copy_headless",
-            "settings.mcp_open_guide",
-            "settings.agent_skill",
-        ]
-        .into_iter()
-        .any(|key| i18n::tr(key).to_lowercase().contains(query))
-    }
+    pub(crate) const MCP_SEARCH_KEYS: &'static [&'static str] = &[
+        "settings.mcp_enabled",
+        "settings.mcp_enabled_description",
+        "settings.mcp_write_mode",
+        "settings.mcp_write_mode_description",
+        "settings.mcp_agent_review",
+        "settings.mcp_credentials",
+        "settings.mcp_register_author",
+        "settings.mcp_register_reviewer",
+        "settings.mcp_registered_config",
+        "settings.mcp_mode_read_only",
+        "settings.mcp_mode_review_required",
+        "settings.mcp_mode_auto_apply",
+        "settings.mcp_workspace",
+        "settings.mcp_live_status",
+        "settings.mcp_live_clients",
+        "settings.mcp_pending_reviews",
+        "settings.mcp_latest_activity",
+        "settings.mcp_live_error",
+        "settings.mcp_transport",
+        "settings.mcp_cli_path",
+        "settings.mcp_copy_live",
+        "settings.mcp_copy_headless",
+        "settings.mcp_open_guide",
+        "settings.agent_skill",
+    ];
 
     pub(super) fn agent_skill_button() -> Button {
         Button::new("settings-open-agent-skill")
@@ -250,17 +242,19 @@ impl SettingsPanel {
             })
     }
 
-    pub(super) fn mcp_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn mcp_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
         let shell = theme.shell;
-        let enabled_changed = cx.weak_entity();
         let mode_changed = cx.weak_entity();
         let selected = WRITE_MODES
             .iter()
             .position(|mode| *mode == self.draft.mcp.write_mode)
             .unwrap_or(0);
-        let committed = &self.manager.read(cx).settings().mcp;
-        let live_status = if !committed.enabled {
+        let committed = self.manager.read(cx).settings();
+        let live_status = if !committed
+            .plugins
+            .enabled(crate::shell::desktop_plugins::LIVE_MCP.id)
+        {
             i18n::tr("settings.mcp_status_disabled")
         } else if !cfg!(unix) {
             i18n::tr("settings.mcp_status_unsupported")
@@ -332,23 +326,6 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap(px(shell.space_md))
-                .child(choice_row(
-                    "mcp-enabled",
-                    i18n::tr("settings.mcp_enabled"),
-                    i18n::tr("settings.mcp_enabled_description"),
-                    Switch::new("settings-mcp-enabled")
-                        .checked(self.draft.mcp.enabled)
-                        .label(i18n::tr("settings.mcp_enabled_switch"))
-                        .on_change(move |enabled, _, cx| {
-                            let _ = enabled_changed
-                                .update(cx, |this, cx| this.set_mcp_enabled(enabled, cx));
-                        })
-                        .into_any_element(),
-                    &theme,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_mcp_enabled(McpSettings::default().enabled, cx);
-                    }),
-                ))
                 .child(choice_row(
                     "mcp-write-mode",
                     i18n::tr("settings.mcp_write_mode"),

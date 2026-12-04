@@ -11,12 +11,10 @@ use super::{Open, WorkbenchView};
 use crate::components::{
     ActivityBar, Button, EmptyState, Icon, h_resizable, resizable_panel, test_target, tooltip,
 };
-use crate::editor::ToggleDraft;
-use crate::github::CreateRepository;
 use crate::keymap::{
     ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
-    RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette, SplitRight,
-    ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
+    RenameEntry, Save, SaveAs, ShowCommandPalette, SplitRight, ToggleNotificationCenter,
+    ToggleProjection, ToggleSidebar, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -55,12 +53,6 @@ impl Render for WorkbenchView {
         .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
             this.open_settings(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
-            this.create_github_repository(window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| {
-            this.toggle_active_draft(cx);
-        }))
         .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
             this.show_command_palette(window, cx);
         }))
@@ -88,9 +80,6 @@ impl Render for WorkbenchView {
             }
         }))
         .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
-        .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
-            this.show_panel(SidebarPanel::Search, window, cx);
-        }))
         .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
             SettingsManager::toggle_theme(cx);
         }))
@@ -360,10 +349,9 @@ impl WorkbenchView {
     }
 
     fn activity_bar(&self, open: &Open, cx: &mut Context<Self>) -> ActivityBar {
-        let site_enabled = super::site_publish::PLUGIN.enabled(cx);
         let panels: Vec<_> = SidebarPanel::ALL
             .into_iter()
-            .filter(|panel| *panel != SidebarPanel::Publish || site_enabled)
+            .filter(|panel| panel.available(cx))
             .collect();
         let active = panels
             .iter()

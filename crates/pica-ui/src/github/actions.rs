@@ -31,6 +31,9 @@ pub(super) fn install(cx: &mut App) {
 /// Runs `run` in the active window once the current dispatch has finished.
 fn run_in_active_window(cx: &mut App, run: fn(&mut Window, &mut App)) {
     cx.defer(move |cx| {
+        if !super::PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(window) = cx.active_window() else {
             return;
         };

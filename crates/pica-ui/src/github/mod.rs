@@ -26,16 +26,46 @@ mod session_slot;
 mod state;
 mod text;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gpui::{AnyElement, App, AppContext as _, Entity, Global, IntoElement as _, Window};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement,
+    IntoElement as _, Window,
+};
 use pica_git::HttpsAuth;
 
+use crate::action_registry::{GITHUB_CREATE_REPOSITORY, GITHUB_SIGN_IN, GITHUB_SIGN_OUT};
 use crate::components::{self, ToastKind};
 use crate::i18n;
+use crate::official_plugins::{ActivePlugins, Contribution, OfficialPlugin};
+use crate::shell::WorkbenchView;
+
+pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
+    id: "github",
+    title_key: "settings.plugin_github",
+    description_key: "settings.plugin_github_description",
+    contributions: &[
+        Contribution::Command(GITHUB_SIGN_IN),
+        Contribution::Command(GITHUB_SIGN_OUT),
+        Contribution::Command(GITHUB_CREATE_REPOSITORY),
+        Contribution::AppActions(actions::install),
+        Contribution::WorkbenchActions(workbench_actions),
+        Contribution::WorkbenchActivation(|view, enabled, _, cx| {
+            if !enabled {
+                view.retire_plugin_tasks("github", cx);
+            }
+        }),
+    ],
+};
+
+fn workbench_actions(root: Div, cx: &mut Context<WorkbenchView>) -> Div {
+    root.on_action(cx.listener(|view, _: &CreateRepository, window, cx| {
+        view.create_github_repository(window, cx);
+    }))
+}
 
 pub use actions::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 #[cfg(any(test, feature = "test-support"))]
@@ -78,9 +108,8 @@ impl Account {
     }
 }
 
-/// Installs the account and repository backends and the `github.*` command
-/// handlers. Call it once, before the first window opens. Until then the
-/// account control is not drawn.
+/// Installs the account and repository backends before opening the first window.
+/// The GitHub and site publishing plugins share this account state.
 pub fn install(
     service: Arc<dyn AccountService>,
     repositories: Arc<dyn RepositoryService>,
@@ -97,10 +126,23 @@ pub fn install(
         state,
         resume: Rc::default(),
     });
-    actions::install(cx);
     if signed_out {
+        let attempted = Cell::new(restore_for_enabled_features(cx));
+        cx.observe_global::<ActivePlugins>(move |cx| {
+            if !attempted.get() {
+                attempted.set(restore_for_enabled_features(cx));
+            }
+        })
+        .detach();
+    }
+}
+
+fn restore_for_enabled_features(cx: &mut App) -> bool {
+    let enabled = PLUGIN.enabled(cx) || crate::shell::site_publish::PLUGIN.enabled(cx);
+    if enabled {
         read_saved_sign_in(Restore::AtStartup, cx);
     }
+    enabled
 }
 
 enum Restore {
@@ -152,6 +194,9 @@ pub fn phase(cx: &App) -> Option<AccountPhase> {
 /// [`install`].
 #[must_use]
 pub fn account_control(cx: &App) -> Option<AnyElement> {
+    if !PLUGIN.enabled(cx) {
+        return None;
+    }
     let phase = phase(cx)?;
     Some(control::button(&phase).into_any_element())
 }
@@ -262,7 +307,13 @@ pub(crate) fn account_failed(error: &AccountError, window: &mut Window, cx: &mut
         ToastKind::Error,
         i18n::tr("github.sign_in_expired"),
         i18n::tr("github.sign_in_again"),
-        |window, cx| flow::begin_sign_in(window, cx, None),
+        |window, cx| {
+            if PLUGIN.enabled(cx) {
+                sign_in(window, cx);
+            } else if crate::shell::site_publish::PLUGIN.enabled(cx) {
+                sign_in_then(window, cx, |_, _| {});
+            }
+        },
     );
 }
 

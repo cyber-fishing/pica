@@ -24,6 +24,7 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     description_key: "settings.plugin_site_publishing_description",
     contributions: &[
         Contribution::Command(SITE_PUBLISH),
+        Contribution::Panel(SidebarPanel::Publish),
         Contribution::Command(SITE_PUBLISH_GITHUB_DOCS),
         Contribution::Command(SITE_TOGGLE_VISIBILITY),
         Contribution::WorkbenchActions(actions),

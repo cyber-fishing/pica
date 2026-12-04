@@ -678,7 +678,7 @@ pub(crate) const MARKDOWN_TARGET: TargetRequirement = TargetRequirement {
     revision: NO_REVISION,
 };
 
-const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
+pub(crate) const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     id: INSERT_MEDIA_ID,
     title_key: "menu.insert_image",
     accessibility_key: "menu.insert_image",
@@ -754,7 +754,7 @@ const SHOW_COMMAND_PALETTE: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ShowCommandPalette>(),
 };
 
-const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
+pub(crate) const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     id: GITHUB_SIGN_IN_ID,
     title_key: "github.sign_in",
     accessibility_key: "github.sign_in",
@@ -769,7 +769,7 @@ const GITHUB_SIGN_IN: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<SignIn>(),
 };
 
-const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
+pub(crate) const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
     id: GITHUB_SIGN_OUT_ID,
     title_key: "github.sign_out",
     accessibility_key: "github.sign_out",
@@ -784,7 +784,7 @@ const GITHUB_SIGN_OUT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<SignOut>(),
 };
 
-const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
+pub(crate) const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
     id: GITHUB_CREATE_REPOSITORY_ID,
     title_key: "github.create_repository",
     accessibility_key: "github.create_repository",
@@ -799,7 +799,7 @@ const GITHUB_CREATE_REPOSITORY: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<CreateRepository>(),
 };
 
-const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
+pub(crate) const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     id: TOGGLE_DRAFT_ID,
     title_key: "frontmatter.toggle_draft",
     accessibility_key: "frontmatter.toggle_draft",
@@ -814,16 +814,8 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ToggleDraft>(),
 };
 
-const WORKBENCH_ACTIONS: &[ActionDescriptor] = &[
-    INSERT_MEDIA,
-    OPEN_SETTINGS,
-    TOGGLE_PROJECTION,
-    SHOW_COMMAND_PALETTE,
-    GITHUB_SIGN_IN,
-    GITHUB_SIGN_OUT,
-    GITHUB_CREATE_REPOSITORY,
-    TOGGLE_DRAFT,
-];
+const WORKBENCH_ACTIONS: &[ActionDescriptor] =
+    &[OPEN_SETTINGS, TOGGLE_PROJECTION, SHOW_COMMAND_PALETTE];
 static ACTIONS: LazyLock<Vec<ActionDescriptor>> = LazyLock::new(|| {
     WORKBENCH_ACTIONS
         .iter()
@@ -1013,16 +1005,10 @@ mod tests {
             .map(ActionDescriptor::id)
             .collect();
         assert_eq!(ids, palette_ids, "registration order, nothing extra");
-        assert_eq!(
-            ids[..5],
-            [
-                INSERT_MEDIA_ID,
-                OPEN_SETTINGS_ID,
-                TOGGLE_PROJECTION_ID,
-                GITHUB_SIGN_IN_ID,
-                GITHUB_SIGN_OUT_ID,
-            ],
-            "the first commands keep their order as later ones are appended"
+        assert!(ids.starts_with(&[OPEN_SETTINGS_ID, TOGGLE_PROJECTION_ID]));
+        assert!(
+            ids.windows(2)
+                .any(|pair| pair == [GITHUB_SIGN_IN_ID, GITHUB_SIGN_OUT_ID])
         );
         let settings = registry()
             .resolve(

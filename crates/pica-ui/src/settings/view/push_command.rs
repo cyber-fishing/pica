@@ -163,7 +163,14 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(theme.shell.space_md))
-            .child(push)
+            .children(
+                (self.draft.plugins.enabled(crate::git::PLUGIN.id)
+                    || self
+                        .draft
+                        .plugins
+                        .enabled(crate::shell::site_publish::PLUGIN.id))
+                .then_some(push),
+            )
             .children(publication)
             .into_any_element()
     }

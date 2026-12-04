@@ -2,7 +2,7 @@
 //! not built yet, and a search that matches nothing.
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -70,40 +70,6 @@ impl SettingsPanel {
         self.draft.editor.default_markdown_view = mode;
         self.clear_resolved_conflicts();
         cx.notify();
-    }
-
-    /// The honest empty state of a category whose preferences are not built.
-    pub(super) fn planned_section(
-        &self,
-        section: SettingsSection,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let shell = Theme::current(cx).shell;
-        let items = section.planned().unwrap_or_default();
-        div()
-            .id("settings-planned")
-            .role(gpui::Role::List)
-            .aria_label(i18n::tr("settings.planned_title"))
-            .flex()
-            .flex_col()
-            .gap(px(shell.space_sm))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(i18n::tr("settings.planned_title")),
-            )
-            .children(items.into_iter().enumerate().map(|(index, item)| {
-                div()
-                    .id(("settings-planned-item", index))
-                    .debug_selector({
-                        let item = item.clone();
-                        move || format!("settings-planned-item:{item}")
-                    })
-                    .role(gpui::Role::ListItem)
-                    .text_color(shell.text_muted)
-                    .child(SharedString::from(format!("• {item}")))
-            }))
-            .into_any_element()
     }
 
     /// Shown instead of a category when the search matches nothing.

@@ -83,7 +83,10 @@ impl SettingsPanel {
         let theme = Theme::current(cx);
         let shell = theme.shell;
         let review_changed = cx.weak_entity();
-        let approval = (self.draft.mcp.enabled
+        let approval = (self
+            .draft
+            .plugins
+            .enabled(crate::shell::desktop_plugins::LIVE_MCP.id)
             && self.draft.mcp.write_mode == McpWriteMode::ReviewRequired)
             .then(|| {
                 choice_row(

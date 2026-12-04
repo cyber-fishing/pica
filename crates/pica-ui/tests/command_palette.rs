@@ -46,6 +46,13 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         pica_ui::components::init(cx);
         pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("note_media", true);
+            settings.plugins.set_enabled("github", true);
+            settings.plugins.set_enabled("workspace_tools", true);
+            manager.save(settings, cx).expect("enable test plugins");
+        });
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
             settings.plugins.set_enabled("pdf_reader", true);
             manager.save(settings, cx).expect("enable PDF reader");
         });
@@ -160,12 +167,13 @@ fn file_and_command_palettes_have_distinct_chords_and_data(cx: &mut TestAppConte
     assert_eq!(
         listed(&fx, cx),
         [
-            INSERT_MEDIA_ID,
             OPEN_SETTINGS_ID,
             TOGGLE_PROJECTION_ID,
+            INSERT_MEDIA_ID,
             GITHUB_SIGN_IN_ID,
             GITHUB_SIGN_OUT_ID,
             GITHUB_CREATE_REPOSITORY_ID,
+            "workspace.search",
             TOGGLE_DRAFT_ID,
         ]
     );

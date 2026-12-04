@@ -36,13 +36,14 @@ impl EditorView {
     /// queues; the file is read on the background executor and the backend
     /// is opened back on the main thread, never in prepaint or paint.
     pub(crate) fn spawn_players(&mut self, cx: &mut Context<Self>) {
-        if self.hold_media_for_test {
+        if !self.note_media_enabled || self.hold_media_for_test {
             return;
         }
         let requests = self.players.take_requests();
         if requests.is_empty() {
             return;
         }
+        let epoch = self.note_media_epoch;
         let config = *self.model.read(cx).session().config();
         for key in requests {
             let prober = MediaProber::new(key.root().to_path_buf(), config);
@@ -52,8 +53,12 @@ impl EditorView {
                     .background_executor()
                     .spawn(async move { prober.probe_path(work.path()) })
                     .await;
-                this.update(cx, |this, cx| this.player_probed(key, outcome, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    if this.note_media_epoch == epoch {
+                        this.player_probed(key, outcome, cx);
+                    }
+                })
+                .ok();
             })
             .detach();
         }

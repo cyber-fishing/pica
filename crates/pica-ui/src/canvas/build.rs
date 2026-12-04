@@ -35,6 +35,7 @@ const MIN_TEXT_WIDTH: f32 = 48.0;
 
 /// Everything shaping needs besides the block.
 pub struct BuildContext<'a> {
+    pub(crate) metadata_enabled: bool,
     /// The theme.
     pub theme: &'a Theme,
     /// The text system to shape with.
@@ -299,7 +300,7 @@ fn layout_leaf(
         0.0
     };
     let (grid, table) = layout_table(cx, text, (origin, leaf), top, indent, deps);
-    let frontmatter = if live && matches!(leaf.kind, LeafKind::Frontmatter) {
+    let frontmatter = if live && cx.metadata_enabled && matches!(leaf.kind, LeafKind::Frontmatter) {
         pica_editor::frontmatter_metadata(cx.syntax, text)
             .map(|metadata| pica_editor::frontmatter_summary(&metadata))
     } else {

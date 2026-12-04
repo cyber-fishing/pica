@@ -38,6 +38,7 @@ fn manual_saving_only(cx: &mut gpui::App) {
     let manager = pica_ui::SettingsManager::ensure(cx);
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
+        settings.plugins.set_enabled("live_mcp", true);
         settings.files.auto_save = pica_settings::AutoSaveMode::Off;
         manager.save(settings, cx).expect("valid settings");
     });
@@ -348,7 +349,7 @@ fn disabling_live_mcp_rejects_an_existing_connection_and_reenabling_restores_it(
             let manager = pica_ui::SettingsManager::global(cx).expect("settings manager");
             manager.update(cx, |manager, cx| {
                 let mut settings = manager.settings().clone();
-                settings.mcp.enabled = enabled;
+                settings.plugins.set_enabled("live_mcp", enabled);
                 manager.save(settings, cx).expect("save MCP switch");
             });
         });
