@@ -42,6 +42,14 @@ pub fn toast(window: &mut Window, cx: &mut App, kind: ToastKind, message: impl I
     window.push_notification(note.autohide(kind.hides_itself()), cx);
 }
 
+pub(crate) fn show_hint<T: 'static>(window: &mut Window, cx: &mut App, message: SharedString) {
+    window.push_notification(Notification::info(message).id::<T>().autohide(false), cx);
+}
+
+pub(crate) fn hide_hint<T: 'static>(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<T>(cx);
+}
+
 /// How many toasts `window` currently shows.
 #[must_use]
 pub fn toast_count(window: &mut Window, cx: &mut App) -> usize {

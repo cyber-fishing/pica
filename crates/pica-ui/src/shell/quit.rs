@@ -10,6 +10,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, App, Context, Entity, EntityId, Global, PromptLevel, WeakEntity, Window,
@@ -22,6 +23,202 @@ use pica_workspace::DocumentId;
 use super::{WorkbenchView, launch::WorkbenchWindow};
 use crate::keymap::Quit;
 use crate::model::WorkspaceModel;
+
+const QUIT_CONFIRMATION: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuitInput {
+    Explicit,
+    KeyPress,
+    KeyRepeat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirmation {
+    Ignore,
+    Warn,
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Attempt {
+    window: Option<WindowId>,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct QuitConfirmation(Option<Attempt>);
+
+impl Global for QuitConfirmation {}
+
+impl QuitConfirmation {
+    fn accept(&mut self, input: QuitInput, attempt: Attempt) -> Confirmation {
+        if input == QuitInput::KeyRepeat {
+            return Confirmation::Ignore;
+        }
+        let previous = self.0.take();
+        if input == QuitInput::Explicit
+            || previous.is_some_and(|previous| {
+                previous.window == attempt.window
+                    && attempt.started.duration_since(previous.started) < QUIT_CONFIRMATION
+            })
+        {
+            Confirmation::Quit
+        } else {
+            self.0 = Some(attempt);
+            Confirmation::Warn
+        }
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn two_distinct_presses_confirm_within_the_timeout() {
+        let start = Instant::now();
+        let attempt = |age| Attempt {
+            window: None,
+            started: start + age,
+        };
+        let mut guard = QuitConfirmation::default();
+
+        assert_eq!(
+            guard.accept(QuitInput::KeyPress, attempt(Duration::ZERO)),
+            Confirmation::Warn
+        );
+        assert_eq!(
+            guard.accept(QuitInput::KeyRepeat, attempt(Duration::from_millis(300))),
+            Confirmation::Ignore
+        );
+        assert_eq!(
+            guard.accept(QuitInput::KeyPress, attempt(Duration::from_secs(1))),
+            Confirmation::Quit
+        );
+        assert_eq!(
+            guard.accept(QuitInput::KeyPress, attempt(Duration::from_secs(2))),
+            Confirmation::Warn
+        );
+    }
+
+    #[test]
+    fn a_press_after_the_timeout_requires_confirmation_again() {
+        let start = Instant::now();
+        let attempt = |age| Attempt {
+            window: None,
+            started: start + age,
+        };
+        let mut guard = QuitConfirmation::default();
+
+        assert_eq!(
+            guard.accept(QuitInput::KeyPress, attempt(Duration::ZERO)),
+            Confirmation::Warn
+        );
+        assert_eq!(
+            guard.accept(QuitInput::KeyPress, attempt(QUIT_CONFIRMATION)),
+            Confirmation::Warn
+        );
+        assert_eq!(
+            guard.accept(QuitInput::Explicit, attempt(QUIT_CONFIRMATION)),
+            Confirmation::Quit
+        );
+    }
+}
+
+fn quit_input() -> QuitInput {
+    match native_quit_key_repeat() {
+        None => QuitInput::Explicit,
+        Some(false) => QuitInput::KeyPress,
+        Some(true) => QuitInput::KeyRepeat,
+    }
+}
+
+// The native menu item and its key equivalent dispatch the same GPUI action.
+// Inspect the AppKit event while dispatch is still on the platform event stack.
+// The action already identifies the shortcut across keyboard layouts.
+#[cfg(target_os = "macos")]
+fn native_quit_key_repeat() -> Option<bool> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+
+    let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
+    if event.r#type() == NSEventType::KeyDown
+        && event
+            .modifierFlags()
+            .contains(NSEventModifierFlags::Command)
+    {
+        Some(event.isARepeat())
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn native_quit_key_repeat() -> Option<bool> {
+    None
+}
+
+struct QuitHint;
+
+fn confirm(input: QuitInput, window: Option<&mut Window>, cx: &mut App) -> bool {
+    let attempt = Attempt {
+        window: window
+            .as_ref()
+            .map(|window| window.window_handle().window_id()),
+        started: cx.background_executor().now(),
+    };
+    let guard = cx.default_global::<QuitConfirmation>();
+    let had_hint = guard
+        .0
+        .is_some_and(|previous| previous.window == attempt.window);
+    match guard.accept(input, attempt) {
+        Confirmation::Ignore => false,
+        Confirmation::Warn => {
+            if let Some(window) = window {
+                show_quit_hint(attempt, window, cx);
+            }
+            false
+        }
+        Confirmation::Quit => {
+            if had_hint && let Some(window) = window {
+                crate::components::hide_hint::<QuitHint>(window, cx);
+            }
+            true
+        }
+    }
+}
+
+fn show_quit_hint(attempt: Attempt, window: &mut Window, cx: &mut App) {
+    crate::components::show_hint::<QuitHint>(window, cx, crate::i18n::tr("menu.quit_again"));
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(QUIT_CONFIRMATION).await;
+        let _ = handle.update(cx, |_, window, cx| {
+            let guard = cx.default_global::<QuitConfirmation>();
+            if guard.0 == Some(attempt) {
+                guard.0 = None;
+            }
+            if guard
+                .0
+                .is_none_or(|pending| pending.window != attempt.window)
+            {
+                crate::components::hide_hint::<QuitHint>(window, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub(super) fn request(
+    view: &mut WorkbenchView,
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) {
+    if confirm(quit_input(), Some(window), cx) {
+        view.quit(window, cx);
+    }
+}
 
 /// What ends the application once nothing unsaved stands in the way.
 #[derive(Clone)]
@@ -43,7 +240,22 @@ pub fn install_quit(cx: &mut App, exit: impl Fn(&mut App) + 'static) {
     cx.set_global(Exit(Rc::new(exit)));
     // The handler runs while the window that dispatched the action is being
     // updated, so the workbench is reached once that update is over.
-    cx.on_action(|_: &Quit, cx| cx.defer(quit_application));
+    cx.on_action(|_: &Quit, cx| {
+        let input = quit_input();
+        cx.defer(move |cx| {
+            let accepted = cx
+                .active_window()
+                .and_then(|window| {
+                    window
+                        .update(cx, |_, window, cx| confirm(input, Some(window), cx))
+                        .ok()
+                })
+                .unwrap_or_else(|| confirm(input, None, cx));
+            if accepted {
+                quit_application(cx);
+            }
+        });
+    });
 }
 
 /// Records a new workbench so [`install_quit`]'s handler can reach it.

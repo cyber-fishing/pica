@@ -10,6 +10,9 @@ menu:
   quit:
     en: "Quit Pica"
     zh-CN: "退出 Pica"
+  quit_again:
+    en: "Press ⌘Q again to quit"
+    zh-CN: "再按一次 ⌘Q 退出"
   file:
     en: "File"
     zh-CN: "文件"
