@@ -55,7 +55,7 @@ impl SettingsPanel {
     }
 
     fn check_feishu(&mut self, cx: &mut Context<Self>) {
-        if !self.draft.plugins.feishu {
+        if !self.draft.plugins.enabled(crate::shell::feishu::PLUGIN.id) {
             return;
         }
         self.feishu_probe.reset();
@@ -81,7 +81,7 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    pub(super) fn feishu_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn feishu_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
         let path = choice_row(
             "feishu-cli",
@@ -196,7 +196,7 @@ esac
         });
         panel.update_in(visual, |panel, window, cx| {
             panel.select_section(super::super::SettingsSection::Plugins, cx);
-            panel.draft.plugins.feishu = true;
+            panel.draft.plugins.set_enabled("feishu", true);
             panel.feishu_cli_path.update(cx, |field, cx| {
                 field.set_text(cli.to_string_lossy().into_owned(), window, cx);
             });

@@ -50,7 +50,7 @@ impl Render for WorkbenchView {
                 .track_focus(&self.focus_handle),
             cx,
         )
-        .map(|root| super::feishu::contribute_actions(root, cx))
+        .map(|root| crate::official_plugins::workbench_actions(root, cx))
         .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
             this.choose_folder(window, cx);
         }))

@@ -1,4 +1,4 @@
-//! What a Mermaid fence shows in Live mode: a static diagram, a placeholder,
+//! What a previewable fence shows in Live mode: an image, a placeholder,
 //! or its editable source with an optional preview or error message.
 
 use std::sync::Arc;
@@ -6,71 +6,71 @@ use std::sync::Arc;
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_editor::{Leaf, LeafKind, RunStyle};
 
-use super::MermaidContext;
-use super::render::MAX_SOURCE_BYTES;
-use super::store::{MermaidImage, MermaidKey};
-use crate::canvas::{BlockOffset, MermaidDep};
+use super::FenceContext;
+use super::store::{FenceImage, FenceKey, MAX_SOURCE_BYTES};
+use crate::canvas::{BlockOffset, FenceDep};
 use crate::render_queue::Slot;
 use crate::reveal::{block_range, touched};
 use crate::theme::Theme;
 
-/// The Live presentation of one Mermaid code fence.
-pub(crate) enum MermaidBlock {
+/// The Live presentation of a fence with an active renderer.
+pub(crate) enum FencePreview {
     /// The source is untouched; only the static image is shown.
-    Rendered(Arc<MermaidImage>),
+    Rendered(Arc<FenceImage>),
     /// The source is untouched and the first render is pending.
     Placeholder,
     /// The source is editable, with a preview below it when one is ready.
     Source {
         /// The ready preview, if any.
-        preview: Option<Arc<MermaidImage>>,
+        preview: Option<Arc<FenceImage>>,
         /// A parse, resource-limit or timeout error to show below the source.
         error: Option<Arc<str>>,
     },
 }
 
-/// Returns the Mermaid presentation of `leaf`; ordinary code fences and Source
+/// Returns the preview presentation of `leaf`; ordinary code fences and Source
 /// mode never enter this path.
 pub(crate) fn present(
-    cx: &MermaidContext<'_>,
+    cx: &FenceContext<'_>,
     theme: &Theme,
     text: &Rope,
     origin: BufferOffset,
     leaf: &Leaf,
-    deps: &mut Vec<MermaidDep>,
-) -> Option<MermaidBlock> {
+    deps: &mut Vec<FenceDep>,
+) -> Option<FencePreview> {
     let LeafKind::CodeBlock {
         language: Some(language),
     } = &leaf.kind
     else {
         return None;
     };
-    if !language.eq_ignore_ascii_case("mermaid") {
-        return None;
-    }
-    let source = code_source(text, leaf)?;
-    let key = MermaidKey::new(&source, theme, cx.scale);
+    let renderer = cx.store.renderer(language)?;
+    let source = code_source(text, leaf, renderer.max_source_bytes.min(MAX_SOURCE_BYTES))?;
+    let key = FenceKey::new(renderer, &source, theme, cx.scale);
     let range = block_range(text, &leaf.content_range);
     let revealed = touched(cx.reveal, &range);
     let slot = cx.store.lookup(&key);
-    deps.push(MermaidDep {
+    deps.push(FenceDep {
         range: BlockOffset::relative(origin, range.start)..BlockOffset::relative(origin, range.end),
         revealed,
         key,
         pending: matches!(slot, Slot::Pending),
     });
     Some(match (revealed, slot) {
-        (_, Slot::Failed(error)) => MermaidBlock::Source {
+        (_, Slot::Failed(error)) => FencePreview::Source {
             preview: None,
-            error: Some(error),
+            error: Some(Arc::from(format!(
+                "{}: {error}",
+                crate::i18n::tr(renderer.error_key)
+            ))),
         },
-        (false, Slot::Ready(image)) => MermaidBlock::Rendered(image),
-        (false, Slot::Pending) => MermaidBlock::Placeholder,
-        (true, Slot::Ready(image)) => MermaidBlock::Source {
+        (false, Slot::Ready(image)) => FencePreview::Rendered(image),
+        (false, Slot::Pending) => FencePreview::Placeholder,
+        (true, Slot::Ready(image)) => FencePreview::Source {
             preview: Some(image),
             error: None,
         },
-        (true, Slot::Pending) => MermaidBlock::Source {
+        (true, Slot::Pending) => FencePreview::Source {
             preview: None,
             error: None,
         },
@@ -79,16 +79,16 @@ pub(crate) fn present(
 
 /// Concatenates this leaf's CST-derived code runs, excluding fences and
 /// container prefixes. At most one Unicode scalar beyond the source limit is
-/// copied: the renderer then returns `TooLong`, which follows the same visible
+/// copied: the host returns a size error through the same visible
 /// error path as every other failure without allocating an enormous source.
-fn code_source(text: &Rope, leaf: &Leaf) -> Option<String> {
+fn code_source(text: &Rope, leaf: &Leaf, limit: usize) -> Option<String> {
     let mut source = String::new();
     for run in &leaf.runs {
         if !run.style.contains(RunStyle::CODE) || run.style.contains(RunStyle::SYNTAX) {
             continue;
         }
         let part = text.slice(run.range.clone());
-        let remaining = MAX_SOURCE_BYTES + 1 - source.len();
+        let remaining = limit + 1 - source.len();
         if part.len() >= remaining {
             let mut end = remaining;
             while end < part.len() && !part.is_char_boundary(end) {

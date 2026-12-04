@@ -47,7 +47,7 @@ pub(crate) use frontmatter::row_height as frontmatter_row_height;
 pub(crate) use hit_test::{
     caret_rect, line_of_caret, offset_at, offset_on_line, pick_span, snap_to_grapheme, visual_lines,
 };
-pub(crate) use layout::{MathDep, MediaDep, MermaidDep};
+pub(crate) use layout::{FenceDep, MathDep, MediaDep};
 pub(crate) use lazy::{Focus, LazySource, Request, Viewing, layout_cached};
 pub(crate) use textmap::LeafText;
 pub(crate) use vertical::block_gap;

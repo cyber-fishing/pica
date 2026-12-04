@@ -6,8 +6,8 @@ use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemM
 use pica_settings::RecentEntry;
 
 use crate::action_registry::{
-    EXPORT_DOCUMENT_ID, FORMAT_DOCUMENT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID,
-    SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
+    EXPORT_DOCUMENT_ID, INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID,
+    TOGGLE_PROJECTION_ID, registry,
 };
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
@@ -254,14 +254,14 @@ pub(crate) fn palette_navigation_bindings(input_context: &'static str) -> Vec<Ke
 /// The application menu bar; `recents` fill File > Open Recent.
 #[must_use]
 pub fn menus(recents: &[RecentEntry]) -> Vec<Menu> {
-    menus_with(recents, pica_settings::PluginSettings::default())
+    menus_with(recents, &pica_settings::PluginSettings::new())
 }
 
-fn menus_with(recents: &[RecentEntry], plugins: pica_settings::PluginSettings) -> Vec<Menu> {
+fn menus_with(recents: &[RecentEntry], plugins: &pica_settings::PluginSettings) -> Vec<Menu> {
     vec![
         app_menu(),
         file_menu(recents),
-        edit_menu(plugins.formatter),
+        edit_menu(plugins),
         view_menu(),
         go_menu(),
         window_menu(),
@@ -338,7 +338,7 @@ fn file_menu(recents: &[RecentEntry]) -> Menu {
     }
 }
 
-fn edit_menu(formatter: bool) -> Menu {
+fn edit_menu(plugins: &pica_settings::PluginSettings) -> Menu {
     let mut items = vec![
         MenuItem::os_action(tr("menu.undo"), Undo, OsAction::Undo),
         MenuItem::os_action(tr("menu.redo"), Redo, OsAction::Redo),
@@ -357,9 +357,10 @@ fn edit_menu(formatter: bool) -> Menu {
         tr("menu.insert_pdf_page_link"),
         InsertPdfPageLink,
     ));
-    if formatter {
+    let mut contributed = crate::official_plugins::edit_menu_items(plugins).peekable();
+    if contributed.peek().is_some() {
         items.push(MenuItem::separator());
-        items.extend(registry().menu_item(FORMAT_DOCUMENT_ID));
+        items.extend(contributed);
     }
     Menu {
         name: tr("menu.edit"),

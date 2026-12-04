@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::SettingsError;
@@ -150,22 +152,15 @@ impl Settings {
             drop_export_section(root)?;
         }
         let keep_feishu_enabled = version < 8 && document.get("plugins").is_none();
-        let missing_plugin = |key: &str| {
-            document
-                .get("plugins")
-                .and_then(|plugins| plugins.get(key))
-                .is_none()
-        };
-        let keep_formatter = version < 9 && missing_plugin("formatter");
-        let keep_highlighting = version < 9 && missing_plugin("code_highlighting");
-        let keep_mermaid = version < 9 && missing_plugin("mermaid");
         let mut settings: Self = document.try_into()?;
         if keep_feishu_enabled {
-            settings.plugins.feishu = true;
+            settings.plugins.set_enabled("feishu", true);
         }
-        settings.plugins.formatter |= keep_formatter;
-        settings.plugins.code_highlighting |= keep_highlighting;
-        settings.plugins.mermaid |= keep_mermaid;
+        if version < 9 {
+            for id in ["formatter", "code_highlighting", "mermaid"] {
+                settings.plugins.0.entry(id.to_owned()).or_insert(true);
+            }
+        }
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
         }
@@ -465,18 +460,29 @@ pub enum McpWriteMode {
     AutoApply,
 }
 
-/// Preferences for bundled plugins. Fresh installations opt in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PluginSettings {
-    /// Enable Feishu document import and sync in the desktop app.
-    pub feishu: bool,
-    /// Enable the desktop's Format Document command.
-    pub formatter: bool,
-    /// Color fenced code according to its declared language.
-    pub code_highlighting: bool,
-    /// Render Mermaid fenced code as a diagram in Live mode.
-    pub mermaid: bool,
+/// User choices keyed by stable plugin ID. The desktop selects the installed
+/// plugins; settings can also round-trip choices from other builds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PluginSettings(BTreeMap<String, bool>);
+
+impl PluginSettings {
+    /// An empty set of explicit preferences.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Plugins without an explicit preference default to disabled.
+    #[must_use]
+    pub fn enabled(&self, id: &str) -> bool {
+        self.0.get(id).copied().unwrap_or_default()
+    }
+
+    /// Records a preference without changing any other plugin's choice.
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) {
+        self.0.insert(id.to_owned(), enabled);
+    }
 }
 
 /// Feishu connection preferences. Credentials remain with the official CLI.
@@ -670,12 +676,12 @@ mod tests {
 
     #[test]
     fn the_feishu_plugin_is_opt_in_on_fresh_installs_and_preserved_on_upgrade() {
-        assert!(!Settings::default().plugins.feishu);
+        assert!(!Settings::default().plugins.enabled("feishu"));
         let old =
             Settings::from_toml("version = 7\n[feishu]\ncli_path = ''\n").expect("legacy settings");
-        assert!(old.plugins.feishu);
+        assert!(old.plugins.enabled("feishu"));
         let mut off = old;
-        off.plugins.feishu = false;
+        off.plugins.set_enabled("feishu", false);
         let saved = off.to_toml().expect("save plugin settings");
         assert_eq!(
             Settings::from_toml(&saved).expect("load plugin settings"),
@@ -686,22 +692,30 @@ mod tests {
     #[test]
     fn upgrading_keeps_feishu_choices_and_previously_available_editor_plugins() {
         let defaults = Settings::default().plugins;
-        assert!(!defaults.formatter && !defaults.code_highlighting && !defaults.mermaid);
         let old =
             Settings::from_toml("version = 8\n[plugins]\nfeishu = false\n").expect("v8 settings");
-        assert_eq!(
-            old.plugins,
-            PluginSettings {
-                feishu: false,
-                formatter: true,
-                code_highlighting: true,
-                mermaid: true,
-            }
-        );
+        assert!(!old.plugins.enabled("feishu"));
+        for id in ["formatter", "code_highlighting", "mermaid"] {
+            assert!(!defaults.enabled(id));
+            assert!(old.plugins.enabled(id));
+        }
         let migrated = old.to_toml().expect("save v9 settings");
         assert_eq!(
             Settings::from_toml(&migrated).expect("load v9 settings"),
             old
+        );
+    }
+
+    #[test]
+    fn plugin_settings_preserve_ids_unknown_to_this_build() {
+        let config = "version = 9\n[plugins]\n'example.preview' = true\nformatter = false\n";
+        let loaded = Settings::from_toml(config).expect("plugin choices");
+        assert!(loaded.plugins.enabled("example.preview"));
+        assert!(!loaded.plugins.enabled("formatter"));
+        let saved = loaded.to_toml().expect("save plugin choices");
+        assert_eq!(
+            Settings::from_toml(&saved).expect("load saved choices"),
+            loaded
         );
     }
 
@@ -784,15 +798,10 @@ mod tests {
         assert_eq!(Settings::from_toml(&encoded).expect("reload"), old);
 
         // An empty path and a missing table migrate the same way.
-        let migrated_defaults = Settings {
-            plugins: PluginSettings {
-                feishu: true,
-                formatter: true,
-                code_highlighting: true,
-                mermaid: true,
-            },
-            ..Settings::default()
-        };
+        let mut migrated_defaults = Settings::default();
+        for id in ["feishu", "formatter", "code_highlighting", "mermaid"] {
+            migrated_defaults.plugins.set_enabled(id, true);
+        }
         for input in [
             "version = 6\n[export]\npandoc_path = ''\n",
             "version = 6\n[export]\n",

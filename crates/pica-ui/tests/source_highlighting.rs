@@ -42,7 +42,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
         pica_ui::components::init(cx);
         let mut store = pica_settings::SettingsStore::in_memory();
         let mut settings = store.settings().clone();
-        settings.plugins.code_highlighting = true;
+        settings.plugins.set_enabled("code_highlighting", true);
         store
             .set_runtime(settings)
             .expect("enable code highlighting");
@@ -143,7 +143,7 @@ fn source_scopes_are_async_cached_across_themes_and_invalidated_by_content(
         let manager = pica_ui::SettingsManager::ensure(cx);
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
-            settings.plugins.code_highlighting = false;
+            settings.plugins.set_enabled("code_highlighting", false);
             manager
                 .save(settings, cx)
                 .expect("disable code highlighting");

@@ -168,7 +168,7 @@ fn plain_text_uses_raw_source_and_never_dispatches_markdown_shortcuts(cx: &mut T
     let settings = view.read_with(cx, |view, _| view.settings_manager().clone());
     settings.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
-        settings.plugins.formatter = true;
+        settings.plugins.set_enabled("formatter", true);
         manager.save(settings, cx).expect("enable the formatter");
     });
     open(&view, cx, "笔记.txt");

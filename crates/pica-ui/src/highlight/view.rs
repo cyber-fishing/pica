@@ -134,10 +134,9 @@ mod projection_tests {
 
     fn enable_highlighting(cx: &mut gpui::App) {
         Theme::light().install(cx);
-        cx.set_global(ActivePlugins(pica_settings::PluginSettings {
-            code_highlighting: true,
-            ..pica_settings::PluginSettings::default()
-        }));
+        let mut plugins = pica_settings::PluginSettings::new();
+        plugins.set_enabled(crate::highlight::PLUGIN.id, true);
+        cx.set_global(ActivePlugins(plugins));
     }
 
     impl Render for Root {

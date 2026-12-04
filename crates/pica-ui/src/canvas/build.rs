@@ -14,20 +14,20 @@ use crate::canvas::decor::{
 use crate::canvas::geometry::Rect;
 use crate::canvas::grid_build::layout_table;
 use crate::canvas::layout::{
-    BlockLayout, FrontmatterDep, HighlightDep, LeafLayout, MathBox, MathDep, MediaBox, MediaDep,
-    MermaidBox, MermaidDep, PlayerBox,
+    BlockLayout, FenceBox, FenceDep, FrontmatterDep, HighlightDep, LeafLayout, MathBox, MathDep,
+    MediaBox, MediaDep, PlayerBox,
 };
 use crate::canvas::shape::{RowMetrics, TextSpec, shape_rows, shape_text, tail_range};
 use crate::canvas::style::{Mode, leaf_style};
 use crate::canvas::textmap::BlockOffset;
 use crate::canvas::vertical::{BlockGap, leaf_gap};
+use crate::fence::leaf::{self as fence_leaf, FencePreview};
+use crate::fence::{FenceContext, FenceImage};
 use crate::highlight::{BufferScopeSpan, CodeSource, HighlightSlot, HighlightStore};
 use crate::math::inline::{self, Formula};
 use crate::math::leaf::{self, BlockMath};
 use crate::math::{MathContext, MathImage};
 use crate::media::{self, MediaBlock, MediaContext};
-use crate::mermaid::leaf::{self as mermaid_leaf, MermaidBlock};
-use crate::mermaid::{MermaidContext, MermaidImage};
 use crate::theme::Theme;
 
 /// The narrowest text area a leaf is shaped for.
@@ -47,8 +47,8 @@ pub struct BuildContext<'a> {
     pub math: MathContext<'a>,
     /// Where decoded local Markdown images come from.
     pub media: MediaContext<'a>,
-    /// Where statically rendered Mermaid diagrams come from.
-    pub mermaid: Option<MermaidContext<'a>>,
+    /// Where enabled fence preview results come from.
+    pub fences: Option<FenceContext<'a>>,
     /// The bounded Tree-sitter scope cache.
     pub highlighting: Option<&'a HighlightStore>,
     /// The document revision queued jobs must belong to.
@@ -95,7 +95,7 @@ pub(super) fn layout_part(
     let mut y = 0.0;
     let mut math = Vec::new();
     let mut media = Vec::new();
-    let mut mermaid = Vec::new();
+    let mut fences = Vec::new();
     let mut leaves = Vec::with_capacity(block.leaves.len());
     for (at, leaf) in block.leaves.iter().enumerate() {
         let next = block.leaves.get(at + 1);
@@ -114,7 +114,7 @@ pub(super) fn layout_part(
             LeafExtras {
                 math: &mut math,
                 media: &mut media,
-                mermaid: &mut mermaid,
+                fences: &mut fences,
                 highlight_scopes: &highlight_scopes,
             },
         );
@@ -146,7 +146,7 @@ pub(super) fn layout_part(
         range: BlockOffset::ZERO..BlockOffset::relative(origin, origin + len),
         math,
         media,
-        mermaid,
+        fences,
         highlight,
         windowed: false,
     }
@@ -250,7 +250,7 @@ fn fit(image: &MathImage, available: f32) -> (f32, f32) {
     fit_size(image.width, image.height, available)
 }
 
-fn fit_mermaid(image: &MermaidImage, available: f32) -> (f32, f32) {
+fn fit_fence(image: &FenceImage, available: f32) -> (f32, f32) {
     fit_size(image.width, image.height, available)
 }
 
@@ -266,7 +266,7 @@ fn fit_size(width: f32, height: f32, available: f32) -> (f32, f32) {
 struct LeafExtras<'a> {
     math: &'a mut Vec<MathDep>,
     media: &'a mut Vec<MediaDep>,
-    mermaid: &'a mut Vec<MermaidDep>,
+    fences: &'a mut Vec<FenceDep>,
     highlight_scopes: &'a [BufferScopeSpan],
 }
 
@@ -280,7 +280,7 @@ fn layout_leaf(
     let LeafExtras {
         math: deps,
         media: media_deps,
-        mermaid: mermaid_deps,
+        fences: fence_deps,
         highlight_scopes,
     } = extras;
     let Site {
@@ -311,25 +311,25 @@ fn layout_leaf(
         None
     };
     let has_media = media_block.is_some();
-    let mermaid_block = if live && grid.is_none() && frontmatter.is_none() && !has_media {
-        cx.mermaid.as_ref().and_then(|mermaid| {
-            mermaid_leaf::present(mermaid, theme, text, origin, leaf, mermaid_deps)
-        })
+    let fence_block = if live && grid.is_none() && frontmatter.is_none() && !has_media {
+        cx.fences
+            .as_ref()
+            .and_then(|fences| fence_leaf::present(fences, theme, text, origin, leaf, fence_deps))
     } else {
         None
     };
-    let has_mermaid = mermaid_block.is_some();
-    let mermaid_hides_source = matches!(
-        &mermaid_block,
-        Some(MermaidBlock::Rendered(_) | MermaidBlock::Placeholder)
+    let has_fence = fence_block.is_some();
+    let fence_hides_source = matches!(
+        &fence_block,
+        Some(FencePreview::Rendered(_) | FencePreview::Placeholder)
     );
-    let formulas = if grid.is_some() || frontmatter.is_some() || has_media || has_mermaid {
+    let formulas = if grid.is_some() || frontmatter.is_some() || has_media || has_fence {
         Formulas::default()
     } else {
         formulas_of(cx, text, origin, leaf, font_size, deps)
     };
     let surface = if formulas.rendered.is_some()
-        || matches!(&mermaid_block, Some(MermaidBlock::Rendered(_)))
+        || matches!(&fence_block, Some(FencePreview::Rendered(_)))
         || grid.is_some()
         || has_media
     {
@@ -378,7 +378,7 @@ fn layout_leaf(
     let available = (cx.width - text_left - pad).max(MIN_TEXT_WIDTH);
 
     let shows_text = !formulas.hides_source
-        && !mermaid_hides_source
+        && !fence_hides_source
         && grid.is_none()
         && frontmatter.is_none()
         && !has_media;
@@ -408,7 +408,7 @@ fn layout_leaf(
         width: available,
     };
     let (rows, row_top) = if formulas.rendered.is_some()
-        || matches!(&mermaid_block, Some(MermaidBlock::Rendered(_)))
+        || matches!(&fence_block, Some(FencePreview::Rendered(_)))
         || grid.is_some()
         || frontmatter.is_some()
         || has_media
@@ -449,12 +449,12 @@ fn layout_leaf(
         });
         height += gap + h;
     }
-    let mut mermaid_images = Vec::new();
-    match &mermaid_block {
-        Some(MermaidBlock::Rendered(image)) => {
-            let (w, h) = fit_mermaid(image, room.max(MIN_TEXT_WIDTH));
+    let mut fence_images = Vec::new();
+    match &fence_block {
+        Some(FencePreview::Rendered(image)) => {
+            let (w, h) = fit_fence(image, room.max(MIN_TEXT_WIDTH));
             height = h + 2.0 * theme.math_block_padding;
-            mermaid_images.push(MermaidBox {
+            fence_images.push(FenceBox {
                 image: Arc::clone(image),
                 x: centred(w),
                 y: top + theme.math_block_padding,
@@ -462,13 +462,13 @@ fn layout_leaf(
                 h,
             });
         }
-        Some(MermaidBlock::Source {
+        Some(FencePreview::Source {
             preview: Some(image),
             ..
         }) => {
-            let (w, h) = fit_mermaid(image, room.max(MIN_TEXT_WIDTH));
+            let (w, h) = fit_fence(image, room.max(MIN_TEXT_WIDTH));
             let gap = theme.math_block_padding;
-            mermaid_images.push(MermaidBox {
+            fence_images.push(FenceBox {
                 image: Arc::clone(image),
                 x: centred(w),
                 y: top + pad + row_top + gap,
@@ -548,14 +548,14 @@ fn layout_leaf(
             radius: theme.corner_radius,
         });
     }
-    let mermaid_error = match &mermaid_block {
-        Some(MermaidBlock::Source {
+    let fence_error = match &fence_block {
+        Some(FencePreview::Source {
             error: Some(error), ..
         }) => Some(error),
         _ => None,
     };
-    if let Some(error) = mermaid_error {
-        let mut message = format!("{}: {error}", crate::i18n::tr("mermaid.render_failed"));
+    if let Some(error) = fence_error {
+        let mut message = error.to_string();
         if message.chars().count() > 180 {
             message = message.chars().take(177).collect();
             message.push('…');
@@ -618,7 +618,7 @@ fn layout_leaf(
         math,
         media: media_images,
         players,
-        mermaid: mermaid_images,
+        fences: fence_images,
         grid,
         table,
         frontmatter: frontmatter.map(|summary| FrontmatterDep {

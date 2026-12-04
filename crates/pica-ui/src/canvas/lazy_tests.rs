@@ -15,10 +15,10 @@ use super::layout::BlockLayout;
 use super::lazy::{LazyHeights, LazySource, layout_windowed};
 use super::lazy_plan::GROUP_LEAVES;
 use super::style::Mode;
+use crate::fence::{FenceContext, FenceStore};
 use crate::highlight::HighlightStore;
 use crate::math::{MathContext, MathStore};
 use crate::media::{MediaContext, MediaStore, PlayerStore, backend_of};
-use crate::mermaid::{MermaidContext, MermaidStore};
 use crate::theme::Theme;
 
 mod edits;
@@ -97,7 +97,11 @@ fn with_context_at_width<R>(
     let (_, visual) = cx.add_window_view(|_, _| Blank);
     visual.update(|window, cx| {
         let theme = Theme::current(cx);
-        let (math, mermaid, media) = (MathStore::new(), MermaidStore::new(), MediaStore::new());
+        let (math, fences, media) = (
+            MathStore::new(),
+            FenceStore::new(vec![&crate::mermaid::RENDERER]),
+            MediaStore::new(),
+        );
         let players = PlayerStore::new(backend_of(cx));
         let highlighting = HighlightStore::new();
         let build = BuildContext {
@@ -117,8 +121,8 @@ fn with_context_at_width<R>(
                 root: std::path::Path::new("."),
                 document: "doc.md",
             },
-            mermaid: Some(MermaidContext {
-                store: &mermaid,
+            fences: Some(FenceContext {
+                store: &fences,
                 reveal: &[],
                 scale: 1.0,
             }),

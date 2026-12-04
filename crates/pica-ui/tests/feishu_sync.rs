@@ -558,7 +558,7 @@ fn disabling_feishu_hides_its_commands_and_preserves_note_links(cx: &mut TestApp
     assert!(has_dialog(cx));
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
-        settings.plugins.feishu = false;
+        settings.plugins.set_enabled("feishu", false);
         manager.save(settings, cx).expect("save disabled plugin");
     });
     settle(cx);

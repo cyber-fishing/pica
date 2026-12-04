@@ -616,7 +616,7 @@ fn format_document_shortcut_is_one_undo_step_and_inert_during_composition(cx: &m
         let manager = pica_ui::SettingsManager::ensure(cx);
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
-            settings.plugins.formatter = true;
+            settings.plugins.set_enabled("formatter", true);
             manager.save(settings, cx).expect("enable the formatter");
         });
     });
