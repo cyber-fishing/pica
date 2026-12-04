@@ -93,11 +93,19 @@ impl TaskCenter {
     /// Retires work owned by a disabled feature. Running workers report their
     /// own terminal result after cancellation. Confirmation rows have no worker.
     pub(crate) fn retire_scope(&mut self, kind: TaskKind, scope: Scope, cx: &mut Context<Self>) {
+        self.retire_matching(scope, Some(kind), cx);
+    }
+
+    pub(crate) fn retire_plugin(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.retire_matching(Scope::Plugin(id), None, cx);
+    }
+
+    fn retire_matching(&mut self, scope: Scope, kind: Option<TaskKind>, cx: &mut Context<Self>) {
         let tasks: Vec<_> = self
             .tasks
             .active()
             .iter()
-            .filter(|task| task.kind == kind && task.scope == scope)
+            .filter(|task| task.scope == scope && kind.is_none_or(|kind| task.kind == kind))
             .map(|task| (task.token, task.phase))
             .collect();
         for (token, phase) in tasks {

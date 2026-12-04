@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use pica_settings::{Language, SettingsStore};
-use pica_ui::settings::SettingsSection::{About, Agent, Git, Typography};
+use pica_ui::settings::SettingsSection::{About, Git, Plugins, Typography};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
@@ -42,13 +42,14 @@ fn search_follows_the_saved_language(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     panel.update(cx, |panel, cx| {
         panel.set_language(Language::SimplifiedChinese, cx);
+        panel.set_plugin_enabled("git", true, cx);
     });
     assert!(panel.update(cx, |panel, cx| panel.save(cx)));
     let sections = |cx: &mut VisualTestContext, query: &str| {
         panel.update(cx, |panel, cx| panel.set_query(query.to_owned(), cx));
         panel.read_with(cx, |panel, _| panel.visible_sections())
     };
-    assert_eq!(sections(cx, "尚未实装"), [Agent]);
+    assert_eq!(sections(cx, "笔记媒体"), [Plugins]);
     assert_eq!(sections(cx, "块内换行间距"), [Typography]);
     assert_eq!(sections(cx, "能力状态页"), [About]);
     assert_eq!(sections(cx, "推送命令"), [Git]);

@@ -32,6 +32,7 @@ fn fixture(
         let manager = crate::settings::SettingsManager::ensure(cx);
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("agent_review", true);
             settings.plugins.set_enabled("pdf_reader", true);
             settings.files.auto_save = pica_settings::AutoSaveMode::Off;
             manager.save(settings, cx).expect("valid settings");

@@ -581,7 +581,7 @@ pica/
 - Cargo manifest 定义实际依赖。生产和测试允许边、GPUI 及 Markdown 解析器隔离由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 和 `scripts/check-boundaries.sh` 校验；运行脚本并传入 `--graph` 可查看当前的依赖图。
 - `gpui-kit`（及其携带的 gpui-component）只允许出现在 `pica-ui/src/components/` 门面内，富文本/Markdown/HTML 视图、语法高亮与多行/代码编辑输入由 `clippy.toml` 与 `pica-ui/tests/component_boundary.rs` 禁用（[ADR 0001](adr/0001-ui-component-layer.zh-CN.md)）；
 - Single-Instance 与 Live-Attached 共用当前用户独占的有版本、有长度上限的本机 IPC；桌面宿主只拥有一个 `WorkspaceSession`，Live MCP 读取其未保存 `Rope`，所有提交仍经 `DocumentSession::commit` 并广播 `ModelEvent::DocumentChanged`，不得在 socket 线程持有第二份可变工作区或直接操作 GPUI Entity；
-- Settings → MCP 在同一用户配置中保存 Live 审核策略和凭证摘要。凭证签发、切换角色及吊销作为单独的原子提交，既有窗口的设置草稿继续按字段合并。设置预览不授予任何新权限。界面生成凭证时单独复制一次明文，客户端配置示例仅包含环境变量占位符。
+- 「设置 → 官方插件 → Live MCP」 在同一用户配置中保存 Live 审核策略和凭证摘要。凭证签发、切换角色及吊销作为单独的原子提交，既有窗口的设置草稿继续按字段合并。设置预览不授予任何新权限。界面生成凭证时单独复制一次明文，客户端配置示例仅包含环境变量占位符。
 - [Live 多角色审阅协议设计](mcp-reviewer-protocol.zh-CN.md) 将宿主分配的 principal、连接 session 和显示名分别建模。授权复查、一次性审批及文档提交在同一前台入口执行，审批 actor 与文本事务的 Author 归因分开记录。
 - 崩溃草稿是工作区外的版本化本地恢复副本，不是第二份运行时文本真相；恢复必须先形成待用户确认的 dirty 编辑，正常保存/明确放弃后清理，绝不在启动时静默覆盖磁盘；
 - 工作区问题、Agent 审阅与任务中心位于右下角状态栏。问题和审阅入口常驻，并打开或激活各自已有的工作区标签。问题角标始终来自最近一次完成的工作区扫描，工作区问题页可见时刷新扫描。Agent 审阅显示工作区待审数。Markdown 窗格的「格式化」按钮作用于该窗格，通过同一个 CST 命令提交一次可撤销的事务。已经符合规则时，按钮旁会短暂显示结果。

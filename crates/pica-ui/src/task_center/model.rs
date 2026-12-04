@@ -34,6 +34,7 @@ pub(crate) enum TaskKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Workspace,
+    Plugin(&'static str),
     Document(DocumentId),
 }
 

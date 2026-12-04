@@ -7,6 +7,7 @@ mod autosave;
 mod closed_tabs;
 mod command_palette;
 mod comparison;
+pub(crate) mod desktop_plugins;
 mod disk;
 mod documents;
 mod events;
@@ -116,7 +117,7 @@ pub enum ShellError {
     /// An operation needs an open folder and none is open.
     #[error("no folder is open")]
     NoWorkspace,
-    /// The file type's reader is currently disabled.
+    /// An operation needs an official plugin that is currently disabled.
     #[error("{0}")]
     PluginDisabled(SharedString),
     /// The workspace engine refused.
@@ -1001,6 +1002,9 @@ impl WorkbenchView {
 
     /// Opens the Agent review center as a full editor-pane page.
     pub fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !desktop_plugins::AGENT_REVIEW.enabled(cx) {
+            return;
+        }
         let already_open = self
             .open
             .as_ref()
@@ -1136,10 +1140,15 @@ impl WorkbenchView {
     /// Activates the one window-level page entity wherever its tab already
     /// lives, rather than cloning its state into another pane.
     fn open_workspace_page(&mut self, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
-        debug_assert!(matches!(
-            tab,
-            PaneTab::Review | PaneTab::Folders | PaneTab::Problems
-        ));
+        let available = match tab {
+            PaneTab::Review => SidebarPanel::Review.available(cx),
+            PaneTab::Problems => SidebarPanel::Problems.available(cx),
+            PaneTab::Folders => true,
+            _ => false,
+        };
+        if !available {
+            return;
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };

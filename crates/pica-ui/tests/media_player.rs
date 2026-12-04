@@ -92,6 +92,11 @@ fn fixture_sized_configured<'a>(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("note_media", true);
+            manager.save(settings, cx).expect("enable test plugins");
+        });
         pica_ui::keymap::install(cx);
         pica_ui::media::install_backend(Rc::new(installed), cx);
     });
@@ -899,4 +904,35 @@ fn playing_keeps_playing_through_a_scrub(cx: &mut TestAppContext) {
     );
     cx.run_until_parked();
     assert!(fx.backend.is_playing(0), "playback was not interrupted");
+}
+
+#[gpui::test]
+fn disabling_note_media_releases_players_and_preserves_the_embed(cx: &mut TestAppContext) {
+    let markdown = "intro\n\n![recording](recording.wav)\n";
+    let (fx, cx) = fixture(cx, markdown, &[("recording.wav", wav())]);
+    assert_eq!(fx.backend.live_players(), 1);
+    let set_enabled = |cx: &mut VisualTestContext, enabled| {
+        cx.update(|_, cx| {
+            pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+                let mut settings = manager.settings().clone();
+                settings.plugins.set_enabled("note_media", enabled);
+                manager.save(settings, cx).expect("save plugin choice");
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_enabled(cx, false);
+    assert_eq!(fx.backend.live_players(), 0);
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.visible_players_for_test().is_empty())
+    );
+    assert_eq!(
+        fx.model.read_with(cx, |model, _| {
+            model.document(fx.doc).expect("note").text().to_string()
+        }),
+        markdown
+    );
+    set_enabled(cx, true);
+    assert_eq!(fx.backend.live_players(), 1);
 }

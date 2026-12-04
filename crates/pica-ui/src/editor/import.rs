@@ -117,6 +117,16 @@ impl EditorView {
         if (sources.is_empty() && links.is_empty()) || self.marked_range(cx).is_some() {
             return;
         }
+        if !self.note_media_enabled {
+            let markdown = links.join("\n\n");
+            if !markdown.is_empty() {
+                self.run(
+                    &|session, pane| pica_editor::commands::paste(session, pane, &markdown),
+                    cx,
+                );
+            }
+            return;
+        }
         self.spawn_asset_import(
             Box::new(move |store, document, hooks| {
                 import_batch(store, document, &sources, links, hooks, |_, _| {})
@@ -142,6 +152,7 @@ impl EditorView {
                 .map_err(|error| error.to_string());
             (store, path)
         };
+        let epoch = self.note_media_epoch;
         let doc = self.doc;
         let Some(track) = self.model.update(cx, |model, _| {
             model.configure_document(doc, |document| document.track(selections))
@@ -165,7 +176,7 @@ impl EditorView {
             let detached_task = task.clone();
             let finished = this.update(cx, |this, cx| {
                 this.imports.retain(|running| !Arc::ptr_eq(running, &job));
-                this.finish_import(batch, track, job.was_cancelled(), task.take(), cx);
+                this.finish_import(batch, track, job.was_cancelled(), task.take(), epoch, cx);
             });
             if finished.is_err()
                 && let Some(task) = detached_task

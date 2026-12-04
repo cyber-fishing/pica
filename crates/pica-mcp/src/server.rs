@@ -371,6 +371,15 @@ impl McpServer {
             .is_some_and(|(initialized, _)| initialized)
     }
 
+    /// Ends desktop client lifecycles while preserving any queued proposals.
+    pub fn end_all_live_sessions(&mut self) -> Vec<u64> {
+        let sessions: Vec<_> = self.live_clients.keys().copied().collect();
+        for session in &sessions {
+            self.end_live_session(*session);
+        }
+        sessions
+    }
+
     /// Reads newline-delimited messages until EOF, writing one response line
     /// each and flushing. Malformed input is answered, never fatal. A line
     /// longer than `max_line_bytes` is drained without being buffered and

@@ -1365,6 +1365,42 @@ settings:
   plugin_code_highlighting_description:
     en: "Color fenced code by language in Live and Source."
     zh-CN: "在 Live 和源码模式中，按语言为围栏代码块着色。"
+  plugin_note_media:
+    en: "Note Media"
+    zh-CN: "笔记媒体"
+  plugin_note_media_description:
+    en: "Play media in notes and import images, audio, and video."
+    zh-CN: "在笔记内播放音视频并导入图片和音视频。"
+  plugin_git:
+    en: "Git"
+    zh-CN: "Git"
+  plugin_git_description:
+    en: "Review changes and manage the workspace Git repository."
+    zh-CN: "查看变更并管理工作区 Git 仓库。"
+  plugin_github:
+    en: "GitHub"
+    zh-CN: "GitHub"
+  plugin_github_description:
+    en: "Connect an account and create repositories on GitHub."
+    zh-CN: "连接账号并在 GitHub 上创建仓库。"
+  plugin_live_mcp:
+    en: "Live MCP"
+    zh-CN: "Live MCP"
+  plugin_live_mcp_description:
+    en: "Connect agents to the open workspace and configure their permissions."
+    zh-CN: "将 Agent 连接到当前工作区并配置权限。"
+  plugin_agent_review:
+    en: "Agent Review"
+    zh-CN: "Agent 审阅"
+  plugin_agent_review_description:
+    en: "Inspect and decide changes proposed by agents."
+    zh-CN: "查看 Agent 提案并决定是否接受。"
+  plugin_workspace_tools:
+    en: "Workspace Tools"
+    zh-CN: "工作区工具"
+  plugin_workspace_tools_description:
+    en: "Browse outlines, search across files, and edit note metadata."
+    zh-CN: "浏览大纲、跨文件搜索及编辑笔记元数据。"
   plugin_media_preview:
     en: "Media Preview"
     zh-CN: "媒体预览"
@@ -1519,8 +1555,8 @@ settings:
     en: "Manage formatting and rendering extensions in Official Plugins."
     zh-CN: "在「官方插件」管理格式化和渲染扩展。"
   state_files:
-    en: "Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."
-    zh-CN: "当前可设置：自动保存和媒体资源目录。尚不可设置：文件忽略规则。"
+    en: "Configure auto save and file-opening behavior."
+    zh-CN: "配置自动保存和文件打开方式。"
   state_git:
     en: "Available now: push command."
     zh-CN: "当前可设置：推送命令。"
@@ -1540,8 +1576,8 @@ settings:
     en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."
     zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 只回滚本窗口的预览。缩放快捷键会直接修改并保存正文字号。"
   scope_files:
-    en: "Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."
-    zh-CN: "点击保存后生效。媒体资源目录相对于工作区根目录，只影响之后添加的媒体文件。"
+    en: "Applies when you press Save."
+    zh-CN: "点击保存后生效。"
   scope_git:
     en: "Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."
     zh-CN: "点击保存后生效，无需重启；对 Git 面板、GitHub 文档站与 pica publish-site 的所有推送统一生效。"

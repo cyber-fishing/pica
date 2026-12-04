@@ -38,7 +38,7 @@ pub(crate) fn open(
     tasks: Option<Entity<TaskCenter>>,
     on_created: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    if components::has_dialog(window, cx) {
+    if !github::PLUGIN.enabled(cx) || components::has_dialog(window, cx) {
         return;
     }
     let Some(repositories) = crate::github::repositories(cx) else {
@@ -46,8 +46,21 @@ pub(crate) fn open(
     };
     let name = pica_github::suggest_repo_name(folder);
     let on_created: AfterCreate = Rc::new(on_created);
-    let view =
-        cx.new(|cx| CreateView::new(window, cx, root, name, repositories, tasks, on_created));
+    let view = cx.new(|cx| {
+        cx.observe_global_in::<crate::official_plugins::ActivePlugins>(
+            window,
+            |view: &mut CreateView, window, cx| {
+                if !github::PLUGIN.enabled(cx) {
+                    if let Some(cancel) = &view.cancel {
+                        cancel.cancel();
+                    }
+                    components::close_dialog(window, cx);
+                }
+            },
+        )
+        .detach();
+        CreateView::new(window, cx, root, name, repositories, tasks, on_created)
+    });
     components::open_content_dialog(
         window,
         cx,
@@ -174,7 +187,7 @@ impl CreateView {
 
     /// Starts `step` in the background, unless a step is already running.
     fn run(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !github::PLUGIN.enabled(cx) {
             return;
         }
         self.busy = true;
@@ -189,7 +202,7 @@ impl CreateView {
         let task = TaskHandle::start(
             self.tasks.as_ref().and_then(gpui::WeakEntity::upgrade),
             TaskKind::Git,
-            Scope::Workspace,
+            Scope::Plugin(github::PLUGIN.id),
             i18n::tr(title).to_string(),
             Progress::Indeterminate,
             move || stop.cancel(),

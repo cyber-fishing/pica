@@ -44,8 +44,23 @@ pub(super) fn open(
     cx: &mut App,
     state: &Entity<AccountState>,
     service: Arc<dyn AccountService>,
+    for_site: bool,
 ) {
-    let view = cx.new(|cx| SignInView::new(state.clone(), service, cx));
+    let view = cx.new(|cx| {
+        if !for_site {
+            cx.observe_global_in::<crate::official_plugins::ActivePlugins>(
+                window,
+                |_: &mut SignInView, window, cx| {
+                    if !super::PLUGIN.enabled(cx) {
+                        flow::cancel_sign_in(cx);
+                        components::close_dialog(window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
+        SignInView::new(state.clone(), service, cx)
+    });
     components::open_content_dialog(
         window,
         cx,

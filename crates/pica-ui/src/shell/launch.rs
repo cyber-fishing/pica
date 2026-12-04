@@ -406,7 +406,9 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             .update(cx, |view, _, cx| {
                 let open = view.open.as_ref()?;
                 let settings = &view.settings_manager().read(cx).settings().mcp;
-                if !settings.enabled || open.model.read(cx).session().root() != root {
+                if !super::desktop_plugins::LIVE_MCP.enabled(cx)
+                    || open.model.read(cx).session().root() != root
+                {
                     return None;
                 }
                 settings.credentials.authenticate(secret).cloned()
@@ -437,8 +439,8 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             Request::Mcp { message } if kind == ClientKind::Mcp => {
                 let result = window.update(cx, |view, window, cx| {
                     let settings = &view.settings_manager().read(cx).settings().mcp;
-                    if !settings.enabled {
-                        let message = "Live MCP is disabled in Settings → MCP";
+                    if !super::desktop_plugins::LIVE_MCP.enabled(cx) {
+                        let message = "Live MCP is disabled in Settings → Official Plugins";
                         view.report_live_ipc_error(message, cx);
                         return Err(failure("mcp_disabled", message));
                     }
@@ -505,7 +507,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
                             TaskHandle::start(
                                 model.read(cx).task_center(),
                                 TaskKind::Export,
-                                Scope::Workspace,
+                                Scope::Plugin(super::desktop_plugins::LIVE_MCP.id),
                                 title,
                                 Progress::Indeterminate,
                                 move || stop.cancel(),
@@ -623,7 +625,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         cx: &App,
     ) -> Option<LiveAgent> {
         let settings = &view.settings_manager().read(cx).settings().mcp;
-        if !settings.enabled || view.model() != Some(model) {
+        if !super::desktop_plugins::LIVE_MCP.enabled(cx) || view.model() != Some(model) {
             return None;
         }
         let agent = live_agent(binding, settings);
@@ -656,7 +658,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             TaskHandle::start(
                 model.read(cx).task_center(),
                 TaskKind::Check,
-                Scope::Workspace,
+                Scope::Plugin(super::desktop_plugins::LIVE_MCP.id),
                 title,
                 Progress::Count {
                     label: "tasks.files",
@@ -742,7 +744,7 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
             ScanTask::start(
                 model.read(cx).task_center(),
                 kind,
-                Scope::Workspace,
+                Scope::Plugin(super::desktop_plugins::LIVE_MCP.id),
                 title,
                 cx,
             )

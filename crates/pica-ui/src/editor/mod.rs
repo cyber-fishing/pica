@@ -149,6 +149,9 @@ pub struct EditorView {
     pub(crate) lazy: crate::canvas::LazyHeights,
     pub(crate) math: Option<Rc<MathStore>>,
     checks_enabled: bool,
+    metadata_enabled: bool,
+    pub(crate) note_media_enabled: bool,
+    pub(crate) note_media_epoch: u64,
     pub(crate) fences: Option<Rc<FenceStore>>,
     /// Test seam: keep async work queued instead of spawning it, so a test
     /// decides when it completes.
@@ -366,6 +369,9 @@ impl EditorView {
             lazy: crate::canvas::LazyHeights::default(),
             math: crate::math::active_store(cx),
             checks_enabled: crate::sidebar::CHECKS_PLUGIN.enabled(cx),
+            metadata_enabled: crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx),
+            note_media_enabled: crate::media::PLUGIN.enabled(cx),
+            note_media_epoch: 0,
             fences: (!renderers.is_empty()).then(|| Rc::new(FenceStore::new(renderers))),
             highlighting: crate::highlight::enabled(cx).then(HighlightStore::new),
             media: MediaStore::new(),
@@ -668,6 +674,24 @@ impl EditorView {
     }
 
     fn sync_render_plugins(&mut self, cx: &mut Context<Self>) {
+        let note_media_enabled = crate::media::PLUGIN.enabled(cx);
+        let note_media_changed = note_media_enabled != self.note_media_enabled;
+        if note_media_changed {
+            self.note_media_enabled = note_media_enabled;
+            self.note_media_epoch = self.note_media_epoch.wrapping_add(1);
+            if !note_media_enabled {
+                self.cancel_imports();
+                self.players = PlayerStore::new(crate::media::backend_of(cx));
+                self.player_drag = None;
+                self.player_hover = None;
+            }
+        }
+        let metadata_enabled = crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx);
+        let metadata_changed = metadata_enabled != self.metadata_enabled;
+        self.metadata_enabled = metadata_enabled;
+        if !crate::shell::desktop_plugins::AGENT_REVIEW.enabled(cx) {
+            self.clear_agent_decorations(cx);
+        }
         let renderers = fence_renderers(cx).collect::<Vec<_>>();
         let previous = self
             .fences
@@ -689,7 +713,9 @@ impl EditorView {
                 store.isolate_gate_for_test();
             }
         }
-        if !fence_changed && !math_changed && highlighting == self.highlighting.is_some() {
+        let islands_changed =
+            fence_changed || math_changed || note_media_changed || metadata_changed;
+        if !islands_changed && highlighting == self.highlighting.is_some() {
             return;
         }
         if fence_changed {
@@ -701,7 +727,7 @@ impl EditorView {
                 store
             });
         }
-        if fence_changed || math_changed {
+        if islands_changed {
             self.signature = None;
             self.lazy = crate::canvas::LazyHeights::default();
             self.inactive_lazy = None;

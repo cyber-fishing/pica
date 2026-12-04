@@ -21,7 +21,19 @@ struct Fixture {
     doc: DocumentId,
 }
 
+fn enable_plugins(cx: &mut gpui::App) {
+    pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+        let mut settings = manager.settings().clone();
+        settings.plugins.set_enabled("agent_review", true);
+        settings.plugins.set_enabled("live_mcp", true);
+        manager
+            .save(settings, cx)
+            .expect("enable Agent and MCP plugins");
+    });
+}
+
 fn fixture(cx: &mut TestAppContext, mode: WriteMode) -> Fixture {
+    cx.update(enable_plugins);
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("doc.md"), "hello 中文🙂\r\n").expect("write");
     let mut workspace =
@@ -360,7 +372,10 @@ fn active_context_and_reveal_use_the_real_workbench_pane(cx: &mut TestAppContext
         "# Other\n\n## Target 标题\nbody\n",
     )
     .expect("second");
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        enable_plugins(cx);
+    });
     let (view, cx) = cx.add_window_view(WorkbenchView::new);
     view.update_in(cx, |view, window, cx| {
         view.open_folder(dir.path(), window, cx).expect("folder");
@@ -463,7 +478,10 @@ fn agent_ranges_cover_documents_and_panes_remap_expire_and_release(cx: &mut Test
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("first.md"), "你🙂abc\n").expect("first");
     std::fs::write(dir.path().join("second.md"), "other\n").expect("second");
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        enable_plugins(cx);
+    });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Default::default();
     let out = std::rc::Rc::clone(&slot);
     let (_, cx) = cx.add_window_view(move |window, cx| {
@@ -686,7 +704,10 @@ fn agent_ranges_cover_documents_and_panes_remap_expire_and_release(cx: &mut Test
 #[gpui::test]
 fn releasing_an_editor_untracks_its_agent_decorations(cx: &mut TestAppContext) {
     let fx = fixture(cx, WriteMode::AutoApply);
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        enable_plugins(cx);
+    });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<pica_ui::EditorView>>>> =
         Default::default();
     let out = std::rc::Rc::clone(&slot);
@@ -726,7 +747,10 @@ fn ready_hunks_navigate_and_disconnect_preserves_review_without_decorations(
 ) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("first.md"), "你🙂abc\n").expect("first");
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        enable_plugins(cx);
+    });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> = Default::default();
     let out = std::rc::Rc::clone(&slot);
     let (_, cx) = cx.add_window_view(move |window, cx| {
@@ -843,7 +867,10 @@ fn reviewer_acceptance_notifies_both_panes_with_the_author_and_one_undo(cx: &mut
     let note = dir.path().join("笔记 🙂.md");
     let before = "旧稿🙂\r\n";
     std::fs::write(&note, before).expect("write");
-    cx.update(pica_ui::components::init);
+    cx.update(|cx| {
+        pica_ui::components::init(cx);
+        enable_plugins(cx);
+    });
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let out = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {

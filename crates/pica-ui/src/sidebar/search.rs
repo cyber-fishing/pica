@@ -305,6 +305,16 @@ impl SearchPanel {
             .is_some_and(|cancel| !cancel.is_cancelled())
     }
 
+    pub(crate) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        self.cancel_scan();
+        self.generation = self.generation.wrapping_add(1);
+        self.selection = None;
+        self.rows.clear();
+        self.summary = Summary::Idle;
+        cx.notify();
+    }
+
     fn cancel_scan(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
@@ -312,6 +322,9 @@ impl SearchPanel {
     }
 
     fn schedule(&mut self, cx: &mut Context<Self>) {
+        if !crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx) {
+            return;
+        }
         self.cancel_scan();
         self.selection = None;
         self.rows.clear();
@@ -330,6 +343,9 @@ impl SearchPanel {
 
     /// Runs the search for the current query and options right now.
     pub fn run(&mut self, cx: &mut Context<Self>) {
+        if !crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx) {
+            return;
+        }
         self.debounce = None;
         self.cancel_scan();
         self.generation = self.generation.wrapping_add(1);

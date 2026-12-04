@@ -3,28 +3,28 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use super::{SettingsPanel, choice_row};
 use crate::components::Switch;
 use crate::i18n;
-use crate::official_plugins::{Contribution, PLUGINS};
+use crate::official_plugins::{Contribution, OfficialPlugin, PLUGINS};
 use crate::theme::Theme;
 
 impl SettingsPanel {
     pub(super) fn plugins_match(&self, query: &str) -> bool {
-        let matches = |key| i18n::tr(key).to_lowercase().contains(query);
-        PLUGINS.iter().any(|plugin| {
-            matches(plugin.title_key)
-                || matches(plugin.description_key)
-                || plugin.contributions.iter().any(|item| match item {
-                    Contribution::Settings { search_keys, .. } => {
-                        search_keys.iter().copied().any(matches)
-                    }
-                    _ => false,
-                })
-        })
+        PLUGINS.iter().any(|plugin| plugin_matches(plugin, query))
     }
 
     pub(super) fn plugins_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::current(cx);
         let mut content = div().flex().flex_col().gap(px(theme.shell.space_md));
-        for plugin in PLUGINS {
+        let query = self.query.trim().to_lowercase();
+        let matches_section = [
+            super::SettingsSection::Plugins.title(),
+            super::SettingsSection::Plugins.description(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&query));
+        for plugin in PLUGINS
+            .iter()
+            .filter(|plugin| matches_section || plugin_matches(plugin, &query))
+        {
             let label = i18n::tr(plugin.title_key);
             let panel = cx.weak_entity();
             let enabled = self.draft.plugins.enabled(plugin.id);
@@ -57,7 +57,8 @@ impl SettingsPanel {
         content.into_any_element()
     }
 
-    fn set_plugin_enabled(&mut self, plugin: &str, enabled: bool, cx: &mut Context<Self>) {
+    /// Changes a draft plugin choice until the user saves settings.
+    pub fn set_plugin_enabled(&mut self, plugin: &str, enabled: bool, cx: &mut Context<Self>) {
         self.draft.plugins.set_enabled(plugin, enabled);
         if plugin == crate::shell::feishu::PLUGIN.id && !enabled {
             self.feishu_probe.reset();
@@ -67,4 +68,14 @@ impl SettingsPanel {
         self.status = None;
         cx.notify();
     }
+}
+
+fn plugin_matches(plugin: &OfficialPlugin, query: &str) -> bool {
+    let matches = |key| i18n::tr(key).to_lowercase().contains(query);
+    matches(plugin.title_key)
+        || matches(plugin.description_key)
+        || plugin.contributions.iter().any(|item| match item {
+            Contribution::Settings { search_keys, .. } => search_keys.iter().copied().any(matches),
+            _ => false,
+        })
 }

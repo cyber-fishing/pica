@@ -15,16 +15,22 @@ use pica_settings::SettingsStore;
 use pica_ui::settings::{BuildInfo, MCP_GUIDE_URL, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
-use SettingsSection::{
-    About, Agent, Appearance, Editor, Files, General, Git, Mcp, Plugins, Typography,
-};
+use SettingsSection::{About, Appearance, Editor, Files, General, Git, Plugins, Typography};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
         pica_ui::components::init(cx);
         pica_ui::keymap::install(cx);
         pica_ui::i18n::assume_system_languages(&["en"], cx);
-        SettingsManager::install(SettingsStore::in_memory(), cx);
+        let manager = SettingsManager::install(SettingsStore::in_memory(), cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("git", true);
+            settings.plugins.set_enabled("live_mcp", true);
+            manager
+                .save(settings, cx)
+                .expect("enable settings under test");
+        });
     });
     let slot: Rc<RefCell<Option<Entity<WorkbenchView>>>> = Rc::default();
     let out = Rc::clone(&slot);
@@ -53,13 +59,13 @@ fn sections_for(
 fn search_matches_status_scope_and_feature_texts(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let cases: [(&str, &[SettingsSection]); 15] = [
-        ("preferences not implemented", &[Agent]),
+        ("Agent Review", &[Plugins]),
         ("installed with pica", &[About]),
         ("markdown formatter", &[Plugins]),
-        ("write permission", &[Mcp]),
-        ("Live availability", &[Mcp]),
+        ("write permission", &[Plugins]),
+        ("Live availability", &[Plugins]),
         ("rolls back only", &[Typography]),
-        ("ignore rules", &[Files]),
+        ("file-opening behavior", &[Files]),
         ("cancels only this window's preview", &[Appearance]),
         ("every open window", &[General]),
         ("wrapped-line", &[Typography]),
@@ -136,15 +142,13 @@ fn an_empty_search_is_cleared_from_the_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    let expected: [(SettingsSection, Vec<String>); 9] = [
+    let expected: [(SettingsSection, Vec<String>); 7] = [
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
         (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
         (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
         (Editor, vec!["Manage formatting and rendering extensions in Official Plugins.".to_owned()]),
-        (Files, vec![r#"Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."#.to_owned()]),
+        (Files, vec![r#"Configure auto save and file-opening behavior."#.to_owned(), r#"Applies when you press Save."#.to_owned()]),
         (Git, vec![r#"Available now: push command."#.to_owned(), r#"Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."#.to_owned()]),
-        (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
-        (Mcp, vec![r#"Available now: Live MCP enablement, write permissions, local status and copyable Live / Headless stdio configurations."#.to_owned(), r#"Save applies Live enablement and permissions immediately to this desktop and every connected client. Pending proposals are preserved. Independent Headless processes keep their own --mode."#.to_owned()]),
         (About, vec![r#"Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."#.to_owned(), BuildInfo::current().version.to_owned()]),
     ];
     for (section, texts) in expected {
@@ -176,7 +180,10 @@ fn official_plugins_have_independent_accessible_switches(cx: &mut TestAppContext
 #[gpui::test]
 fn mcp_has_real_controls_and_opens_the_user_guide(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    panel.update(cx, |panel, cx| panel.select_section(Mcp, cx));
+    panel.update(cx, |panel, cx| {
+        panel.set_query("live mcp".to_owned(), cx);
+        panel.select_section(Plugins, cx);
+    });
     cx.update(|window, cx| window.render_frame(cx));
     assert!(cx.debug_bounds("settings-mcp").is_some());
     assert!(shown(

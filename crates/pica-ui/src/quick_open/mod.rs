@@ -234,7 +234,10 @@ impl QuickOpen {
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get(self.selection.index()) {
             cx.emit(QuickOpenEvent::Open(row.path.clone()));
-        } else if self.loaded && !self.ranking_pending {
+        } else if self.loaded
+            && !self.ranking_pending
+            && crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx)
+        {
             let query = self.input.read(cx).value(cx);
             if !query.trim().is_empty() {
                 cx.emit(QuickOpenEvent::SearchText(query.to_string()));
@@ -304,6 +307,7 @@ impl Render for QuickOpen {
             let mut state = EmptyState::new(Icon::Search, i18n::tr(message));
             if self.loaded
                 && !self.ranking_pending
+                && crate::shell::desktop_plugins::WORKSPACE_TOOLS.enabled(cx)
                 && !self.input.read(cx).value(cx).trim().is_empty()
             {
                 state = state.action(

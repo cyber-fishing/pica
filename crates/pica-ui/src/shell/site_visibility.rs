@@ -10,6 +10,9 @@ impl WorkbenchView {
     /// Toggles the standard draft field of the active document. The editor
     /// reports malformed or ambiguous metadata through its ordinary event.
     pub(super) fn toggle_active_draft(&mut self, cx: &mut Context<Self>) {
+        if !super::desktop_plugins::WORKSPACE_TOOLS.enabled(cx) {
+            return;
+        }
         let Some(editor) = self.active_editor().cloned() else {
             return;
         };

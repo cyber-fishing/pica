@@ -134,7 +134,7 @@ impl GitPanel {
             .text_color(color)
             .whitespace_normal()
             .child(text);
-        let line = if offers_sign_in {
+        let line = if offers_sign_in && github::PLUGIN.enabled(cx) {
             line.child(
                 div()
                     .debug_selector(|| "git-sign-in-offer".to_owned())
@@ -154,22 +154,24 @@ impl GitPanel {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        (status.remotes.is_empty() && github::is_signed_in(cx)).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(theme.shell.gap))
-                .px(px(theme.shell.panel_padding))
-                .py(px(theme.shell.gap))
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .whitespace_normal()
-                        .child(i18n::tr("git.no_remote_offer")),
-                )
-                .child(create_repository_button(cx))
-                .into_any_element()
-        })
+        (status.remotes.is_empty() && github::PLUGIN.enabled(cx) && github::is_signed_in(cx)).then(
+            || {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme.shell.gap))
+                    .px(px(theme.shell.panel_padding))
+                    .py(px(theme.shell.gap))
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .whitespace_normal()
+                            .child(i18n::tr("git.no_remote_offer")),
+                    )
+                    .child(create_repository_button(cx))
+                    .into_any_element()
+            },
+        )
     }
 
     fn running_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -736,7 +738,7 @@ impl Render for GitPanel {
                         .items_center()
                         .gap(px(theme.shell.gap))
                         .child(init_repository_button(cx));
-                    if github::is_signed_in(cx) {
+                    if github::PLUGIN.enabled(cx) && github::is_signed_in(cx) {
                         actions = actions.child(create_repository_button(cx));
                     }
                     let state = EmptyState::new(Icon::GitBranch, i18n::tr("git.no_repo_title"))

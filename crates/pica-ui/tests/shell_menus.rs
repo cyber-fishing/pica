@@ -37,7 +37,12 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         // Prompt buttons are answered by their English labels; the default
         // "follow the system" language must not depend on this machine.
         pica_ui::i18n::assume_system_languages(&["en"], cx);
-        SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        let manager = SettingsManager::install(SettingsStore::load(&settings_path), cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("note_media", true);
+            manager.save(settings, cx).expect("enable media import");
+        });
         pica_ui::shell::install_app_state(pica_settings::AppState::default(), None, cx);
         keymap::install(cx);
         pica_ui::shell::install_quit(cx, |_| {});
@@ -516,14 +521,12 @@ fn the_menu_bar_has_the_standard_top_level_menus() {
 #[test]
 fn document_commands_in_the_application_menu_are_available_for_focus_dispatch() {
     use gpui::Action as _;
-    use pica_ui::editor::InsertImage;
     use pica_ui::i18n::tr;
     use pica_ui::keymap::{OpenSettings, ToggleProjection};
 
     let menus = keymap::menus(&[]);
     for (section, label, expected) in [
         ("menu.app", "menu.settings", OpenSettings.name()),
-        ("menu.edit", "menu.insert_image", InsertImage.name()),
         (
             "menu.view",
             "menu.toggle_projection",

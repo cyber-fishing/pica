@@ -12,7 +12,10 @@ impl WorkbenchView {
     /// "Create repository on GitHub…": names a repository for the open
     /// workspace, makes the workspace a repository if needed, and links the
     /// repository as `origin`. Nothing is committed or pushed.
-    pub(super) fn create_github_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn create_github_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !github::PLUGIN.enabled(cx) {
+            return;
+        }
         let Some(open) = self.open.as_ref() else {
             self.report(i18n::tr("github.open_folder_first"), cx);
             return;

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 14;
+pub const SETTINGS_VERSION: u32 = 15;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -151,6 +151,16 @@ impl Settings {
         {
             drop_export_section(root)?;
         }
+        let legacy_mcp_enabled = if version < 15 {
+            document
+                .get_mut("mcp")
+                .and_then(toml::Value::as_table_mut)
+                .and_then(|mcp| mcp.remove("enabled"))
+                .map(|enabled| enabled.try_into::<bool>())
+                .transpose()?
+        } else {
+            None
+        };
         let keep_feishu_enabled = version < 8 && document.get("plugins").is_none();
         let mut settings: Self = document.try_into()?;
         if keep_feishu_enabled {
@@ -193,6 +203,22 @@ impl Settings {
                 .0
                 .entry("media_preview".to_owned())
                 .or_insert(true);
+        }
+        if version < 15 {
+            for id in [
+                "note_media",
+                "git",
+                "github",
+                "agent_review",
+                "workspace_tools",
+            ] {
+                settings.plugins.0.entry(id.to_owned()).or_insert(true);
+            }
+            settings
+                .plugins
+                .0
+                .entry("live_mcp".to_owned())
+                .or_insert(legacy_mcp_enabled.unwrap_or(true));
         }
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
@@ -545,28 +571,15 @@ impl SettingsSectionModel for FeishuSettings {
 }
 
 /// Built-in Live MCP behaviour, separate from independent Headless processes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpSettings {
-    /// Whether the desktop accepts and serves Live MCP requests.
-    pub enabled: bool,
     /// The write policy shared by every Live client of the desktop.
     pub write_mode: McpWriteMode,
     /// Whether registered Reviewers may decide proposals in review-required mode.
     pub allow_agent_review: bool,
     /// The local registry of hashes and role assignments.
     pub credentials: crate::McpCredentials,
-}
-
-impl Default for McpSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            write_mode: McpWriteMode::default(),
-            allow_agent_review: false,
-            credentials: crate::McpCredentials::default(),
-        }
-    }
 }
 
 impl SettingsSectionModel for McpSettings {
@@ -900,6 +913,12 @@ mod tests {
             "markdown_checks",
             "pdf_reader",
             "media_preview",
+            "note_media",
+            "git",
+            "github",
+            "agent_review",
+            "workspace_tools",
+            "live_mcp",
         ] {
             migrated_defaults.plugins.set_enabled(id, true);
         }
@@ -1047,9 +1066,26 @@ mod tests {
     }
 
     #[test]
+    fn desktop_plugin_migration_preserves_mcp_choice_and_existing_plugin_overrides() {
+        let settings = Settings::from_toml(
+            "version = 14\n[mcp]\nenabled = false\nwrite_mode = 'auto_apply'\n[plugins]\ngit = false\n",
+        )
+        .expect("upgrade the previous desktop settings");
+        assert!(!settings.plugins.enabled("live_mcp"));
+        assert!(!settings.plugins.enabled("git"));
+        assert_eq!(settings.mcp.write_mode, McpWriteMode::AutoApply);
+        for id in ["note_media", "github", "agent_review", "workspace_tools"] {
+            assert!(settings.plugins.enabled(id));
+            assert!(!Settings::default().plugins.enabled(id));
+        }
+        let serialized = settings.to_toml().expect("save migrated settings");
+        assert_eq!(Settings::from_toml(&serialized).expect("reload"), settings);
+    }
+
+    #[test]
     fn mcp_defaults_and_every_write_mode_round_trip() {
         let defaults = Settings::from_toml("version = 7\n[mcp]\n").expect("default MCP section");
-        assert!(defaults.mcp.enabled);
+        assert!(defaults.plugins.enabled("live_mcp"));
         assert_eq!(defaults.mcp.write_mode, McpWriteMode::ReviewRequired);
 
         for (mode, written) in [
@@ -1058,10 +1094,10 @@ mod tests {
             (McpWriteMode::AutoApply, "auto_apply"),
         ] {
             let mut settings = Settings::default();
-            settings.mcp.enabled = false;
+            settings.plugins.set_enabled("live_mcp", false);
             settings.mcp.write_mode = mode;
             let encoded = settings.to_toml().expect("serialize MCP settings");
-            assert!(encoded.contains("enabled = false"), "{encoded}");
+            assert!(encoded.contains("live_mcp = false"), "{encoded}");
             assert!(
                 encoded.contains(&format!("write_mode = \"{written}\"")),
                 "{encoded}"

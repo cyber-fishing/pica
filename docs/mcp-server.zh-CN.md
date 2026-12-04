@@ -207,9 +207,9 @@ Author 可轮询 `proposal_get` 查看自己发起的提案，Reviewer 可查询
 
 ### 6.4 桌面 Live 配置、启停与运行时权限
 
-设置页 MCP 分类对应持久化 `[mcp]`：
+「设置 → 官方插件」用 `plugins.live_mcp` 保存桌面启用状态，`[mcp]` 保存策略与凭证：
 
-- `enabled = true` 保持现有默认可用行为；关闭后，桌面拒绝所有 Live MCP 请求（包括已有连接上的后续请求），错误码为 `mcp_disabled`。同一 Single-Instance socket 仍处理桌面激活/打开文件请求，不能为了关闭 MCP 破坏二次启动；
+- 新安装默认关闭 Live MCP。升级时保留旧 `mcp.enabled` 的选择。关闭后，桌面结束 Live 会话、取消该插件的后台任务，并拒绝 Live 请求（包括已有连接上的后续请求），错误码为 `mcp_disabled`。同一 Single-Instance socket 仍处理桌面激活与打开文件。
 - `write_mode = "read_only" | "review_required" | "auto_apply"` 默认 `review_required`。保存后当前工作区的 `McpServer` 立即更换策略，所有现有及后续 Live 客户端共享这一策略；不能只写入文件、等待下次启动；
 - `allow_agent_review = false` 默认由用户处理待审提案。在 `review_required` 下开启后，已登记的 Reviewer 可以审批其他 principal 的提案。前台每次决定前复核当前设置和角色，已有提案继续等待决定；
 - 开关只管桌面 **Live-Attached**。`pica mcp --headless` 是用户显式启动、独立读写磁盘的进程，其 `--mode` 只属于该进程；桌面设置不能停止或修改已运行的 Headless 进程，也不得把 Headless 显示成桌面实时连接。

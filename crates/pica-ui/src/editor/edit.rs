@@ -388,7 +388,8 @@ impl EditorView {
             return;
         }
         let data = crate::clipboard::read(cx);
-        if self.is_markdown(cx)
+        if self.note_media_enabled
+            && self.is_markdown(cx)
             && let Some(image) = data.image
         {
             self.paste_image(image.bytes, cx);
@@ -429,7 +430,10 @@ impl EditorView {
 
     fn paste_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.spawn_asset_import(
-            Box::new(move |store, document, _hooks| {
+            Box::new(move |store, document, job| {
+                if job.was_cancelled() {
+                    return ImportBatch::inserted(String::new());
+                }
                 let imported = store
                     .and_then(|store| {
                         store
@@ -447,9 +451,10 @@ impl EditorView {
     }
 
     pub(crate) fn choose_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_markdown(cx) || self.marked_range(cx).is_some() {
+        if !self.note_media_enabled || !self.is_markdown(cx) || self.marked_range(cx).is_some() {
             return;
         }
+        let epoch = self.note_media_epoch;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -461,8 +466,10 @@ impl EditorView {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                this.import_media_files(paths, cx);
+                if epoch == this.note_media_epoch {
+                    window.focus(&this.focus_handle, cx);
+                    this.import_media_files(paths, cx);
+                }
             })
             .ok();
         })

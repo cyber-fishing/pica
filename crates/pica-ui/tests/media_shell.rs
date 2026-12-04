@@ -36,6 +36,7 @@ fn workbench<'a>(
         pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
             settings.plugins.set_enabled("media_preview", true);
+            settings.plugins.set_enabled("note_media", true);
             manager.save(settings, cx).expect("enable media preview");
         });
         pica_ui::keymap::install(cx);

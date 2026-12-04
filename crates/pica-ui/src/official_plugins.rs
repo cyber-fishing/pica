@@ -8,6 +8,7 @@ use crate::editor::EditorView;
 use crate::fence::FenceRenderer;
 use crate::settings::SettingsPanel;
 use crate::shell::WorkbenchView;
+use crate::sidebar::SidebarPanel;
 
 /// The committed activation state shared by settings, surfaces and views.
 pub(crate) struct ActivePlugins(pub PluginSettings);
@@ -31,6 +32,7 @@ pub(crate) enum Contribution {
     WorkbenchActivation(fn(&mut WorkbenchView, bool, &mut Window, &mut Context<WorkbenchView>)),
     Fence(&'static FenceRenderer),
     FormulaRenderer(crate::math::FormulaRenderer),
+    Panel(SidebarPanel),
     Settings {
         search_keys: &'static [&'static str],
         render: fn(&SettingsPanel, &mut Context<SettingsPanel>) -> AnyElement,
@@ -78,6 +80,12 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::resource::PLUGIN,
     crate::editor::TABLE_PLUGIN,
     crate::sidebar::CHECKS_PLUGIN,
+    crate::media::PLUGIN,
+    crate::git::PLUGIN,
+    crate::github::PLUGIN,
+    crate::shell::desktop_plugins::LIVE_MCP,
+    crate::shell::desktop_plugins::AGENT_REVIEW,
+    crate::shell::desktop_plugins::WORKSPACE_TOOLS,
 ];
 
 fn active_contributions(settings: &PluginSettings) -> impl Iterator<Item = Contribution> {
@@ -103,6 +111,18 @@ pub(crate) fn commands() -> impl Iterator<Item = ActionDescriptor> {
             .iter()
             .filter_map(|item| item.command())
     })
+}
+
+pub(crate) fn panel_available(panel: SidebarPanel, cx: &App) -> bool {
+    PLUGINS
+        .iter()
+        .find(|plugin| {
+            plugin
+                .contributions
+                .iter()
+                .any(|item| matches!(item, Contribution::Panel(owned) if *owned == panel))
+        })
+        .is_none_or(|plugin| plugin.enabled(cx))
 }
 
 pub(crate) fn action_available(id: &str, cx: &App) -> bool {
@@ -203,6 +223,7 @@ mod tests {
     fn installed_plugins_declare_unique_ids_commands_and_languages() {
         let mut ids = HashSet::new();
         let mut languages = HashSet::new();
+        let mut panels = HashSet::new();
         for plugin in PLUGINS {
             assert!(
                 !plugin.id.is_empty() && ids.insert(plugin.id),
@@ -210,6 +231,10 @@ mod tests {
                 plugin.id
             );
             for item in plugin.contributions {
+                if let Contribution::Panel(panel) = item {
+                    assert!(*panel != SidebarPanel::Files);
+                    assert!(panels.insert(panel));
+                }
                 if let Contribution::Fence(renderer) = item {
                     assert!(!renderer.language.is_empty());
                     assert!(languages.insert(renderer.language.to_ascii_lowercase()));

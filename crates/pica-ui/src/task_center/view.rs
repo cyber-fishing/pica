@@ -143,7 +143,9 @@ impl TaskList {
             row = row.border_t_1().border_color(shell.border);
         }
         let icon = match (task.kind, task.scope) {
-            (TaskKind::Export, Scope::Workspace) | (TaskKind::SiteExport, _) => Icon::FolderOpen,
+            (TaskKind::Export, Scope::Workspace | Scope::Plugin(_)) | (TaskKind::SiteExport, _) => {
+                Icon::FolderOpen
+            }
             (TaskKind::Export, Scope::Document(_)) => Icon::Export,
             (TaskKind::Publish, _) => Icon::ExternalLink,
             (TaskKind::Import, _) => Icon::FilePlus,

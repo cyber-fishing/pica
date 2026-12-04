@@ -105,6 +105,7 @@ fn with_context_at_width<R>(
         let players = PlayerStore::new(backend_of(cx));
         let highlighting = HighlightStore::new();
         let build = BuildContext {
+            metadata_enabled: false,
             theme: &theme,
             text_system: window.text_system(),
             width,
@@ -115,6 +116,7 @@ fn with_context_at_width<R>(
                 scale: 1.0,
             },
             media: MediaContext {
+                playback_enabled: false,
                 store: &media,
                 players: &players,
                 reveal: &[],

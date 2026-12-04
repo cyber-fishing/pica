@@ -6,7 +6,7 @@ use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemM
 use pica_settings::RecentEntry;
 
 use crate::action_registry::{
-    INSERT_MEDIA_ID, OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
+    OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
 };
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
@@ -198,7 +198,6 @@ fn workbench_fixed_bindings(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new(p("cmd-alt-right", "ctrl-alt-right"), FocusNextPane, None),
         KeyBinding::new("f2", RenameEntry, None),
         KeyBinding::new(p("cmd-f", "ctrl-f"), Find, None),
-        KeyBinding::new(p("cmd-shift-f", "ctrl-shift-f"), SearchInWorkspace, None),
         KeyBinding::new(p("cmd-shift-b", "ctrl-shift-b"), ToggleSidebar, None),
         KeyBinding::new(
             p("cmd-shift-n", "ctrl-shift-n"),
@@ -350,10 +349,7 @@ fn edit_menu(plugins: &pica_settings::PluginSettings) -> Menu {
         MenuItem::os_action(tr("menu.select_all"), SelectAll, OsAction::SelectAll),
         MenuItem::separator(),
         MenuItem::action(tr("menu.find"), Find),
-        MenuItem::action(tr("menu.search_workspace"), SearchInWorkspace),
-        MenuItem::separator(),
     ];
-    items.extend(registry().menu_item(INSERT_MEDIA_ID));
     let mut contributed =
         crate::official_plugins::menu_items(plugins, crate::official_plugins::MenuLocation::Edit)
             .peekable();
