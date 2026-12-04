@@ -116,6 +116,9 @@ pub enum ShellError {
     /// An operation needs an open folder and none is open.
     #[error("no folder is open")]
     NoWorkspace,
+    /// The file type's reader is currently disabled.
+    #[error("{0}")]
+    PluginDisabled(SharedString),
     /// The workspace engine refused.
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),

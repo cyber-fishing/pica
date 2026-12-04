@@ -109,7 +109,7 @@ impl WorkbenchView {
             }
             self.retarget_preview(origin, window, cx);
         } else if path.is_pdf() {
-            let id = self.register_pdf(pane, path)?;
+            let id = self.register_pdf(pane, path, cx)?;
             self.attach_pdf_in(pane, id, window, cx)?;
             self.finish_file_preview(pane, PaneTab::Pdf(id), origin, window, cx);
         } else if path.is_markdown() {

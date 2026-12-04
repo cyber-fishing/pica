@@ -87,6 +87,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
+        crate::pdf::require_reader(cx)?;
         let open = self.open.as_ref().ok_or(ShellError::NoWorkspace)?;
         if open
             .panes

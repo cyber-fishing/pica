@@ -89,6 +89,11 @@ fn open(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("pdf_reader", true);
+            manager.save(settings, cx).expect("enable PDF reader");
+        });
         pica_ui::keymap::install(cx);
     });
     let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<WorkbenchView>>>> =
