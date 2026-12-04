@@ -45,6 +45,17 @@ fn latex_errors_map_to_utf8_body_offsets() {
 }
 
 #[test]
+fn parenthesized_inline_math_is_checked_inside_a_quote() {
+    let (_, set) = diagnostics("> 中文开头\r\n> 继续 \\(\\frac{1}\\) 并结束\r\n");
+    assert_eq!(
+        set.iter()
+            .filter(|d| d.code == DiagnosticCode::Vmd201)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn mermaid_errors_map_to_the_source_line_after_crlf_and_cjk() {
     let source =
         "Intro\r\n\r\n```mermaid\r\nflowchart TD\r\n  甲[开始] --> 乙[结束]\r\n  -->\r\n```\r\n";

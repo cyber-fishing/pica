@@ -43,6 +43,18 @@ fn existing_local_targets_and_external_uris_are_quiet() {
 }
 
 #[test]
+fn plain_paragraphs_do_not_fill_the_inline_cache_during_resource_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let text = "普通段落。 The river turns east.\r\n\r\n".repeat(128);
+    let (workspace, id) = open(root.path(), &text);
+    let syntax = workspace.document(id).unwrap().syntax();
+    assert_eq!(syntax.inline_cache_stats().entries, 0);
+    let report = workspace.analysis_snapshot(id).unwrap().check();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(syntax.inline_cache_stats().entries, 0);
+}
+
+#[test]
 fn missing_targets_and_workspace_escape_are_reported_without_io_writes() {
     let source = concat!(
         "![missing](assets/不存在🙂.png)\n",
