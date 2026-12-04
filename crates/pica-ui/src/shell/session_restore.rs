@@ -401,7 +401,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<PaneTab, ShellError> {
         let tab = if path.is_pdf() {
-            let id = self.register_pdf(pane, path)?;
+            let id = self.register_pdf(pane, path, cx)?;
             self.attach_pdf_in(pane, id, window, cx)?;
             PaneTab::Pdf(id)
         } else {

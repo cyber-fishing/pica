@@ -14,9 +14,9 @@ use crate::components::{
 use crate::editor::ToggleDraft;
 use crate::github::CreateRepository;
 use crate::keymap::{
-    ClosePane, CloseTab, Find, FocusNextPane, InsertPdfPageLink, NextTab, OpenFolder, OpenSettings,
-    PreviousTab, Quit, RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette,
-    SplitRight, ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
+    ClosePane, CloseTab, Find, FocusNextPane, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
+    RenameEntry, Save, SaveAs, SearchInWorkspace, ShowCommandPalette, SplitRight,
+    ToggleNotificationCenter, ToggleProjection, ToggleSidebar, ToggleTheme,
 };
 use crate::settings::SettingsManager;
 use crate::sidebar::SidebarPanel;
@@ -90,9 +90,6 @@ impl Render for WorkbenchView {
         .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
         .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
             this.show_panel(SidebarPanel::Search, window, cx);
-        }))
-        .on_action(cx.listener(|this, _: &InsertPdfPageLink, _, cx| {
-            this.insert_pdf_page_link(cx);
         }))
         .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
             SettingsManager::toggle_theme(cx);

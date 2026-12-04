@@ -239,6 +239,7 @@ mod tests {
             quit::install_quit(cx, move |_| counter.set(counter.get() + 1));
             SettingsManager::ensure(cx).update(cx, |manager, cx| {
                 let mut settings = manager.settings().clone();
+                settings.plugins.set_enabled("pdf_reader", true);
                 settings.files.auto_save = AutoSaveMode::Off;
                 settings.files.open_location = FileOpenLocation::NewWindow;
                 settings.files.open_gesture = FileOpenGesture::SingleClick;

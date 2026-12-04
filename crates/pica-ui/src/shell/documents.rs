@@ -212,6 +212,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
+        crate::pdf::require_reader(cx)?;
         if !path.is_pdf() {
             return Err(ShellError::Path {
                 path: path.as_str().into(),
@@ -242,7 +243,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
-        let id = self.register_pdf(pane, path)?;
+        let id = self.register_pdf(pane, path, cx)?;
         self.attach_pdf_in(pane, id, window, cx)?;
         let pdf = {
             let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
@@ -265,7 +266,9 @@ impl WorkbenchView {
         &mut self,
         pane: usize,
         path: &WorkspacePath,
+        cx: &gpui::App,
     ) -> Result<PdfId, ShellError> {
+        crate::pdf::require_reader(cx)?;
         let open = self.open.as_mut().ok_or(ShellError::NoWorkspace)?;
         if pane >= open.panes.len() {
             return Err(ShellError::NoWorkspace);
@@ -922,6 +925,30 @@ impl WorkbenchView {
             .ok();
         })
         .detach();
+    }
+
+    /// Retires all PDF views while retaining other tabs and their edits.
+    pub(crate) fn close_pdf_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let tabs: Vec<_> = open
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.all_tabs.tabs().iter().filter_map(|tab| match tab {
+                    super::PaneTab::Pdf(id) => Some((pane.id, *id)),
+                    _ => None,
+                })
+            })
+            .collect();
+        for (pane, id) in tabs {
+            if let Some(index) = self.open.as_ref().and_then(|open| open.pane_index(pane)) {
+                self.close_pdf_in_pane(index, id, window, cx);
+            }
+        }
+        if let Some(open) = &mut self.open {
+            open.pdf_paths.clear();
+        }
+        cx.notify();
     }
 
     /// Closes a PDF tab immediately. Read-only resources have no dirty prompt.

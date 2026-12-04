@@ -348,6 +348,9 @@ impl WorkbenchView {
     /// visible in another pane. Returns `false` when there is no such target or
     /// the editor cannot accept text (for example during IME composition).
     pub fn insert_pdf_page_link(&mut self, cx: &mut Context<Self>) -> bool {
+        if !crate::pdf::PLUGIN.enabled(cx) {
+            return false;
+        }
         let Some((editor, link)) = self.open.as_ref().and_then(|open| {
             let source = open.active_pane;
             let document = open.active_document()?;

@@ -1338,6 +1338,15 @@ settings:
   plugin_markdown_checks_description:
     en: "Check Markdown in the editor and across the workspace, and apply fixes."
     zh-CN: "检查当前文档和工作区的 Markdown，并应用修复。"
+  plugin_pdf_reader:
+    en: "PDF Reader"
+    zh-CN: "PDF 阅读器"
+  plugin_pdf_reader_description:
+    en: "Read, search, and link to local PDF pages."
+    zh-CN: "阅读、搜索本地 PDF 并链接到指定页。"
+  plugin_enable_pdf_reader:
+    en: "Enable PDF Reader in Settings → Official Plugins to open PDFs."
+    zh-CN: "在「设置 → 官方插件」启用 PDF 阅读器后即可打开 PDF。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"

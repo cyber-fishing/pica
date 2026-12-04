@@ -69,6 +69,11 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("pdf_reader", true);
+            manager.save(settings, cx).expect("enable PDF reader");
+        });
         pica_ui::keymap::install(cx);
     });
     let (view, visual) = cx.add_window_view(WorkbenchView::new);
@@ -120,6 +125,42 @@ fn text(fx: &Fixture, cx: &mut VisualTestContext, doc: DocumentId) -> String {
             .slice(BufferOffset::ZERO..document.text().end())
             .into_owned()
     })
+}
+
+#[gpui::test]
+fn disabling_pdf_reader_releases_views_and_guards_explicit_open(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let doc = open_note(&fx, cx);
+    fx.view.update_in(cx, |view, window, cx| {
+        view.open_named("deck.pdf", window, cx).expect("open PDF");
+        view.split_right(window, cx);
+    });
+    cx.run_until_parked();
+    let first = pdf_view(&fx, cx, 0, "deck.pdf").downgrade();
+    let second = pdf_view(&fx, cx, 1, "deck.pdf").downgrade();
+
+    cx.update(|_, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("pdf_reader", false);
+            manager.save(settings, cx).expect("disable PDF reader");
+        });
+    });
+    cx.run_until_parked();
+    assert!(first.upgrade().is_none());
+    assert!(second.upgrade().is_none());
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(doc)
+    );
+    let error = fx.view.update_in(cx, |view, window, cx| {
+        view.open_named("deck.pdf", window, cx)
+            .expect_err("PDF reader is disabled")
+    });
+    assert!(matches!(
+        error,
+        pica_ui::shell::ShellError::PluginDisabled(_)
+    ));
 }
 
 #[gpui::test]

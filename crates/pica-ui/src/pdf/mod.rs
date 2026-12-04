@@ -16,6 +16,8 @@ mod links;
 mod matches;
 mod navigate;
 mod plan;
+mod plugin;
+pub(crate) use plugin::{PLUGIN, require_reader};
 mod position;
 mod scrollbar;
 mod select;

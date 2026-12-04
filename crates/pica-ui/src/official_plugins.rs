@@ -71,6 +71,7 @@ pub(crate) const PLUGINS: &[OfficialPlugin] = &[
     crate::highlight::PLUGIN,
     crate::mermaid::PLUGIN,
     crate::shell::feishu::PLUGIN,
+    crate::pdf::PLUGIN,
     crate::shell::export_host::PLUGIN,
     crate::shell::site_publish::PLUGIN,
     crate::math::PLUGIN,

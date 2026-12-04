@@ -199,7 +199,6 @@ fn workbench_fixed_bindings(platform: ShortcutPlatform) -> Vec<KeyBinding> {
         KeyBinding::new("f2", RenameEntry, None),
         KeyBinding::new(p("cmd-f", "ctrl-f"), Find, None),
         KeyBinding::new(p("cmd-shift-f", "ctrl-shift-f"), SearchInWorkspace, None),
-        KeyBinding::new(p("cmd-alt-l", "ctrl-alt-l"), InsertPdfPageLink, None),
         KeyBinding::new(p("cmd-shift-b", "ctrl-shift-b"), ToggleSidebar, None),
         KeyBinding::new(
             p("cmd-shift-n", "ctrl-shift-n"),
@@ -355,10 +354,6 @@ fn edit_menu(plugins: &pica_settings::PluginSettings) -> Menu {
         MenuItem::separator(),
     ];
     items.extend(registry().menu_item(INSERT_MEDIA_ID));
-    items.push(MenuItem::action(
-        tr("menu.insert_pdf_page_link"),
-        InsertPdfPageLink,
-    ));
     let mut contributed =
         crate::official_plugins::menu_items(plugins, crate::official_plugins::MenuLocation::Edit)
             .peekable();
