@@ -230,7 +230,7 @@ impl HighlightStore {
         let current = inner
             .entries
             .get(&request.key)
-            .is_some_and(|entry| matches!(entry, Entry::Pending { id, .. } if *id == request.id));
+            .is_some_and(|entry| matches!(entry, Entry::Pending { id, cancel, .. } if *id == request.id && Arc::ptr_eq(cancel, &request.cancel)));
         if !current {
             return false;
         }

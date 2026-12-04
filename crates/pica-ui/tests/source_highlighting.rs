@@ -40,6 +40,13 @@ fn fixture<'a>(cx: &'a mut TestAppContext, text: &str) -> (Fixture, &'a mut Visu
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        let mut store = pica_settings::SettingsStore::in_memory();
+        let mut settings = store.settings().clone();
+        settings.plugins.code_highlighting = true;
+        store
+            .set_runtime(settings)
+            .expect("enable code highlighting");
+        pica_ui::SettingsManager::install(store, cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
@@ -131,4 +138,20 @@ fn source_scopes_are_async_cached_across_themes_and_invalidated_by_content(
     assert_eq!(edited.ready, 3, "{edited:?}");
     assert_eq!(edited.pending, 0, "{edited:?}");
     assert_eq!(edited.failed, 0, "{edited:?}");
+
+    cx.update(|_, cx| {
+        let manager = pica_ui::SettingsManager::ensure(cx);
+        manager.update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.code_highlighting = false;
+            manager
+                .save(settings, cx)
+                .expect("disable code highlighting");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.highlight_stats()),
+        pica_ui::highlight::HighlightCacheStats::default()
+    );
 }

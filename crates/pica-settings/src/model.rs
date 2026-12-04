@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 8;
+pub const SETTINGS_VERSION: u32 = 9;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -150,10 +150,22 @@ impl Settings {
             drop_export_section(root)?;
         }
         let keep_feishu_enabled = version < 8 && document.get("plugins").is_none();
+        let missing_plugin = |key: &str| {
+            document
+                .get("plugins")
+                .and_then(|plugins| plugins.get(key))
+                .is_none()
+        };
+        let keep_formatter = version < 9 && missing_plugin("formatter");
+        let keep_highlighting = version < 9 && missing_plugin("code_highlighting");
+        let keep_mermaid = version < 9 && missing_plugin("mermaid");
         let mut settings: Self = document.try_into()?;
         if keep_feishu_enabled {
             settings.plugins.feishu = true;
         }
+        settings.plugins.formatter |= keep_formatter;
+        settings.plugins.code_highlighting |= keep_highlighting;
+        settings.plugins.mermaid |= keep_mermaid;
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
         }
@@ -459,6 +471,12 @@ pub enum McpWriteMode {
 pub struct PluginSettings {
     /// Enable Feishu document import and sync in the desktop app.
     pub feishu: bool,
+    /// Enable the desktop's Format Document command.
+    pub formatter: bool,
+    /// Color fenced code according to its declared language.
+    pub code_highlighting: bool,
+    /// Render Mermaid fenced code as a diagram in Live mode.
+    pub mermaid: bool,
 }
 
 /// Feishu connection preferences. Credentials remain with the official CLI.
@@ -666,6 +684,28 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_keeps_feishu_choices_and_previously_available_editor_plugins() {
+        let defaults = Settings::default().plugins;
+        assert!(!defaults.formatter && !defaults.code_highlighting && !defaults.mermaid);
+        let old =
+            Settings::from_toml("version = 8\n[plugins]\nfeishu = false\n").expect("v8 settings");
+        assert_eq!(
+            old.plugins,
+            PluginSettings {
+                feishu: false,
+                formatter: true,
+                code_highlighting: true,
+                mermaid: true,
+            }
+        );
+        let migrated = old.to_toml().expect("save v9 settings");
+        assert_eq!(
+            Settings::from_toml(&migrated).expect("load v9 settings"),
+            old
+        );
+    }
+
+    #[test]
     fn pushes_use_git_push_until_the_user_picks_send_pack() {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
@@ -745,7 +785,12 @@ mod tests {
 
         // An empty path and a missing table migrate the same way.
         let migrated_defaults = Settings {
-            plugins: PluginSettings { feishu: true },
+            plugins: PluginSettings {
+                feishu: true,
+                formatter: true,
+                code_highlighting: true,
+                mermaid: true,
+            },
             ..Settings::default()
         };
         for input in [

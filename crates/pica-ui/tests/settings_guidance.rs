@@ -15,7 +15,9 @@ use pica_settings::SettingsStore;
 use pica_ui::settings::{BuildInfo, MCP_GUIDE_URL, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
-use SettingsSection::{About, Agent, Appearance, Editor, Files, General, Git, Mcp, Typography};
+use SettingsSection::{
+    About, Agent, Appearance, Editor, Files, General, Git, Mcp, Plugins, Typography,
+};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -53,7 +55,7 @@ fn search_matches_status_scope_and_feature_texts(cx: &mut TestAppContext) {
     let cases: [(&str, &[SettingsSection]); 15] = [
         ("preferences not implemented", &[Agent]),
         ("installed with pica", &[About]),
-        ("fenced-code", &[Editor]),
+        ("markdown formatter", &[Plugins]),
         ("write permission", &[Mcp]),
         ("Live availability", &[Mcp]),
         ("rolls back only", &[Typography]),
@@ -138,7 +140,7 @@ fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
         (General, vec![r#"Available now: interface language."#.to_owned(), r#"Applies when you press Save, in every open window. Cancel discards the change."#.to_owned()]),
         (Appearance, vec![r#"Available now: light, dark or follow the system."#.to_owned(), r#"Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."#.to_owned()]),
         (Typography, vec![r#"Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."#.to_owned(), r#"Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."#.to_owned()]),
-        (Editor, vec![r#"Available now: fenced-code syntax highlighting in Live mode and CST-driven Format Document."#.to_owned()]),
+        (Editor, vec!["Manage formatting and rendering extensions in Official Plugins.".to_owned()]),
         (Files, vec![r#"Available now: auto save and the media asset folder. Not configurable yet: file ignore rules."#.to_owned(), r#"Applies when you press Save. The media asset folder is relative to the workspace root and only affects media added afterwards."#.to_owned()]),
         (Git, vec![r#"Available now: push command."#.to_owned(), r#"Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."#.to_owned()]),
         (Agent, vec![r#"Preferences not implemented yet. Agent review itself works."#.to_owned()]),
@@ -158,17 +160,17 @@ fn every_category_renders_its_status_and_scope_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn editor_features_replace_the_stale_planned_list(cx: &mut TestAppContext) {
+fn official_plugins_have_independent_accessible_switches(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    panel.update(cx, |panel, cx| panel.select_section(Editor, cx));
+    panel.update(cx, |panel, cx| panel.select_section(Plugins, cx));
     cx.update(|window, cx| window.render_frame(cx));
-    for item in [
-        "Live mode highlights fenced code blocks with the existing asynchronous syntax highlighter.",
-        "Format Document is available from the Markdown tab bar, Edit, the command palette and Shift+Alt+F. It uses the same CST and produces one undoable transaction.",
-    ] {
-        assert!(shown(cx, "settings-editor-capability", item), "{item}");
-    }
-    assert!(cx.debug_bounds("settings-planned").is_none());
+    cx.update(|window, _| {
+        for item in ["Markdown Formatter", "Mermaid Diagrams", "Feishu Sync"] {
+            window.find_by_label(item);
+        }
+        #[cfg(feature = "syntax-highlighting")]
+        window.find_by_label("Code Highlighting");
+    });
 }
 
 #[gpui::test]

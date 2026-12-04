@@ -290,12 +290,12 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
-                mermaid: MermaidContext {
-                    store: &self.mermaid,
+                mermaid: self.mermaid.as_deref().map(|store| MermaidContext {
+                    store,
                     reveal: &reveal,
                     scale,
-                },
-                highlighting: &self.highlighting,
+                }),
+                highlighting: self.highlighting.as_ref(),
                 revision: document.revision(),
                 syntax: document.syntax(),
             },
@@ -399,7 +399,9 @@ impl EditorView {
         }) {
             return;
         }
-        self.highlighting.advance_revision(revision);
+        if let Some(store) = &self.highlighting {
+            store.advance_revision(revision);
+        }
         let current_policy = self.map.as_ref().map(ViewportProjection::policy);
         if current_policy != Some(policy) {
             // The remembered heights belong to the layouts: they swap together.
@@ -553,12 +555,12 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
-                mermaid: MermaidContext {
-                    store: &self.mermaid,
+                mermaid: self.mermaid.as_deref().map(|store| MermaidContext {
+                    store,
                     reveal: &reveal,
                     scale,
-                },
-                highlighting: &self.highlighting,
+                }),
+                highlighting: self.highlighting.as_ref(),
                 revision: document.revision(),
                 syntax: document.syntax(),
             },
@@ -762,7 +764,10 @@ fn layout_visible(
         document_path: Arc::clone(&source.document_path),
     };
     let reveal = source.build.math.reveal;
-    let code_body = code_body_range(&node);
+    let code_body = source
+        .build
+        .highlighting
+        .and_then(|_| code_body_range(&node));
     let current = |layout: &BlockLayout| layout.is_current(range.start, reveal, source.scale_bits);
     let eager = || {
         present_block(source.text, source.syntax, source.map, index)

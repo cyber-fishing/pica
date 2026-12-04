@@ -21,7 +21,10 @@ impl EditorView {
         if self.hold_highlight_for_test {
             return;
         }
-        for request in self.highlighting.take_requests() {
+        let Some(store) = &self.highlighting else {
+            return;
+        };
+        for request in store.take_requests() {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
                 let outcome =
@@ -38,7 +41,9 @@ impl EditorView {
     #[cfg(all(test, feature = "syntax-highlighting"))]
     #[must_use]
     pub(crate) fn take_pending_highlight_for_test(&self) -> Vec<HighlightRequest> {
-        self.highlighting.take_requests()
+        self.highlighting
+            .as_ref()
+            .map_or_else(Vec::new, super::HighlightStore::take_requests)
     }
 
     /// Test seam: delivers a scope outcome exactly as the background task
@@ -59,7 +64,10 @@ impl EditorView {
         outcome: ScopeResult,
         cx: &mut Context<Self>,
     ) {
-        if !self.highlighting.complete(&request, outcome) {
+        let Some(store) = &self.highlighting else {
+            return;
+        };
+        if !store.complete(&request, outcome) {
             return;
         }
         self.evict_waiting(|layout| layout.waits_on_highlight(&request.key));
@@ -119,9 +127,18 @@ mod projection_tests {
     use super::*;
     use crate::editor::EditorView;
     use crate::model::WorkspaceModel;
+    use crate::official_plugins::ActivePlugins;
     use crate::theme::Theme;
 
     struct Root(Entity<EditorView>);
+
+    fn enable_highlighting(cx: &mut gpui::App) {
+        Theme::light().install(cx);
+        cx.set_global(ActivePlugins(pica_settings::PluginSettings {
+            code_highlighting: true,
+            ..pica_settings::PluginSettings::default()
+        }));
+    }
 
     impl Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -137,7 +154,7 @@ mod projection_tests {
             WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
         let path = session.resolve("doc.md").expect("resolve");
         let doc = session.open_document(&path).expect("open");
-        cx.update(|cx| Theme::light().install(cx));
+        cx.update(enable_highlighting);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let mut opened = None;
         let (_, visual) = cx.add_window_view(|window, cx| {
@@ -208,7 +225,7 @@ fn 名() { 😀 }
             WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("workspace");
         let path = session.resolve("doc.md").expect("resolve");
         let doc = session.open_document(&path).expect("open");
-        cx.update(|cx| Theme::light().install(cx));
+        cx.update(enable_highlighting);
         let model = cx.new(|_| WorkspaceModel::new(session));
         let mut opened = None;
         let (_, visual) = cx.add_window_view(|window, cx| {

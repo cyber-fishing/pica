@@ -117,12 +117,12 @@ fn with_context_at_width<R>(
                 root: std::path::Path::new("."),
                 document: "doc.md",
             },
-            mermaid: MermaidContext {
+            mermaid: Some(MermaidContext {
                 store: &mermaid,
                 reveal: &[],
                 scale: 1.0,
-            },
-            highlighting: &highlighting,
+            }),
+            highlighting: Some(&highlighting),
             revision: Revision::new(1),
             syntax: &fixture.syntax,
         };

@@ -48,6 +48,11 @@ fn fixture<'a>(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        let mut store = pica_settings::SettingsStore::in_memory();
+        let mut settings = store.settings().clone();
+        settings.plugins.mermaid = true;
+        store.set_runtime(settings).expect("enable Mermaid");
+        pica_ui::SettingsManager::install(store, cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
@@ -81,6 +86,34 @@ fn complete(fx: &Fixture, cx: &mut VisualTestContext, key: MermaidKey) {
         view.complete_mermaid_for_test(key, outcome, cx)
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn switching_mermaid_off_restores_editable_code_and_releases_the_render(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, &format!("intro\n\n{DIAGRAM}after\n"), true);
+    let key = pending(&fx, cx).pop().expect("request while enabled");
+    let body = "intro\n\n".len() + DIAGRAM.find("flowchart").expect("body");
+    complete(&fx, cx, key.clone());
+    assert!(caret_bounds(&fx, cx, body).is_none());
+
+    let set_enabled = |cx: &mut VisualTestContext, enabled| {
+        cx.update(|_, cx| {
+            let manager = pica_ui::SettingsManager::ensure(cx);
+            manager.update(cx, |manager, cx| {
+                let mut settings = manager.settings().clone();
+                settings.plugins.mermaid = enabled;
+                manager
+                    .save(settings, cx)
+                    .expect("save Mermaid plugin state");
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_enabled(cx, false);
+    assert!(caret_bounds(&fx, cx, body).is_some());
+    assert!(pending(&fx, cx).is_empty());
+    set_enabled(cx, true);
+    assert_eq!(pending(&fx, cx).len(), 1, "the old render was released");
 }
 
 fn block_height(fx: &Fixture, cx: &mut VisualTestContext, offset: usize) -> f32 {

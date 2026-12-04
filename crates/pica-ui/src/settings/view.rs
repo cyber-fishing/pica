@@ -19,6 +19,7 @@ use crate::components::{
     SliderEvent, TextInput, TextInputEvent, test_target,
 };
 use crate::i18n;
+use crate::official_plugins::PluginId;
 use crate::theme::Theme;
 
 mod about;
@@ -249,7 +250,7 @@ enum DraftField {
     McpEnabled,
     McpWriteMode,
     McpAgentReview,
-    FeishuEnabled,
+    Plugin(PluginId),
     FeishuCliPath,
 }
 
@@ -279,7 +280,7 @@ impl DraftField {
             Self::McpAgentReview => {
                 draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
             }
-            Self::FeishuEnabled => draft.plugins.feishu == committed.plugins.feishu,
+            Self::Plugin(id) => id.setting(&draft.plugins) == id.setting(&committed.plugins),
             Self::FeishuCliPath => draft.feishu.cli_path == committed.feishu.cli_path,
         }
     }
@@ -1036,15 +1037,18 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
-        let enabled_changed = merge_draft_value(
-            DraftField::FeishuEnabled,
-            &self.base.plugins.feishu,
-            &committed.plugins.feishu,
-            &mut self.draft.plugins.feishu,
-            false,
-            &mut self.conflicts,
-        );
-        if enabled_changed && !self.draft.plugins.feishu {
+        let feishu_was_enabled = self.draft.plugins.feishu;
+        for id in PluginId::ALL {
+            merge_draft_value(
+                DraftField::Plugin(id),
+                &id.setting(&self.base.plugins),
+                &id.setting(&committed.plugins),
+                id.setting_mut(&mut self.draft.plugins),
+                false,
+                &mut self.conflicts,
+            );
+        }
+        if feishu_was_enabled && !self.draft.plugins.feishu {
             self.feishu_probe.reset();
         }
         let refresh_feishu = merge_draft_value(
@@ -1217,11 +1221,11 @@ impl SettingsPanel {
             DraftField::McpEnabled,
             DraftField::McpWriteMode,
             DraftField::McpAgentReview,
-            DraftField::FeishuEnabled,
             DraftField::FeishuCliPath,
         ];
         fields
             .into_iter()
+            .chain(PluginId::ALL.into_iter().map(DraftField::Plugin))
             .filter(|f| !f.matches_committed(&self.base, &self.draft))
             .count()
             + NumericField::ALL

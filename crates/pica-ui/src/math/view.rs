@@ -14,7 +14,9 @@ impl EditorView {
     /// epoch, never those the new layout is about to make.
     pub(crate) fn sync_render_epoch(&mut self, epoch: u64) {
         self.math.renders.sync_epoch(epoch);
-        self.mermaid.renders.sync_epoch(epoch);
+        if let Some(store) = &self.mermaid {
+            store.renders.sync_epoch(epoch);
+        }
     }
 
     /// Starts background renders for the waiting formulas, as many as the
