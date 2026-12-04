@@ -227,6 +227,8 @@ impl HighlightStore {
     /// A superseded completion is ignored rather than resurrecting stale state.
     pub(crate) fn complete(&self, request: &HighlightRequest, outcome: super::ScopeResult) -> bool {
         let mut inner = self.inner.borrow_mut();
+        // A plugin restart creates a new store whose job counters start over.
+        // The cancellation token identifies the exact request across stores.
         let current = inner
             .entries
             .get(&request.key)
@@ -348,15 +350,11 @@ mod tests {
             store.lookup(&source, "rust", Revision::new(1)),
             Some((_, HighlightSlot::Pending))
         ));
-        assert_eq!(store.take_requests().len(), 1);
+        let mut requests = store.take_requests();
+        assert_eq!(requests.len(), 1);
         assert!(store.take_requests().is_empty());
-        let request = HighlightRequest {
-            id: 1,
-            key: key.clone(),
-            revision: Revision::new(1),
-            source: source.clone(),
-            cancel: Arc::new(AtomicUsize::new(0)),
-        };
+        let request = requests.pop().expect("the queued request");
+        assert_eq!(request.key, key);
         assert!(store.complete(
             &request,
             Ok(vec![ScopeSpan {
@@ -404,6 +402,21 @@ mod tests {
             store.lookup(&new.source, "rust", Revision::new(2)),
             Some((_, HighlightSlot::Failed))
         ));
+    }
+
+    #[cfg(feature = "syntax-highlighting")]
+    #[test]
+    fn a_completion_from_before_plugin_restart_cannot_write_into_the_new_store() {
+        let old = {
+            let store = HighlightStore::new();
+            request(&store, "fn same() {}", 1)
+        };
+        let restarted = HighlightStore::new();
+        let fresh = request(&restarted, "fn same() {}", 1);
+        assert_eq!(old.id, fresh.id);
+        assert_eq!(old.key, fresh.key);
+        assert!(!restarted.complete(&old, Ok(Vec::new())));
+        assert!(restarted.complete(&fresh, Ok(Vec::new())));
     }
 
     #[cfg(not(feature = "syntax-highlighting"))]
