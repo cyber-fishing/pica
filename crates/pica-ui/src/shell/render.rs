@@ -1,5 +1,6 @@
 //! Painting of the workbench and the wiring of its actions.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     Render, StatefulInteractiveElement, Styled, Window, div, px,
@@ -38,7 +39,7 @@ impl Render for WorkbenchView {
                 None => self.empty_state(&theme, cx),
             }
         };
-        let root = super::navigation::handle_navigation(
+        super::navigation::handle_navigation(
             div()
                 .key_context("PicaWorkbench")
                 .capture_key_down(|ev, window, cx| {
@@ -48,102 +49,100 @@ impl Render for WorkbenchView {
                 })
                 .track_focus(&self.focus_handle),
             cx,
-        );
-        super::feishu::contribute_actions(root, cx)
-            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
-                this.choose_folder(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
-                this.create_github_repository(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &PublishSite, window, cx| this.publish_site(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
-                this.publish_github_docs(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
-                this.toggle_active_site_visibility(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| {
-                this.toggle_active_draft(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
-                this.show_command_palette(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
-            .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
-                if let Some(doc) = this.active_document() {
-                    this.save_as(doc, window, cx);
+        )
+        .map(|root| super::feishu::contribute_actions(root, cx))
+        .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+            this.choose_folder(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+            this.open_settings(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CreateRepository, window, cx| {
+            this.create_github_repository(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &PublishSite, window, cx| this.publish_site(window, cx)))
+        .on_action(cx.listener(|this, _: &PublishDocsSite, window, cx| {
+            this.publish_github_docs(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSiteVisibility, window, cx| {
+            this.toggle_active_site_visibility(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleDraft, _, cx| {
+            this.toggle_active_draft(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ShowCommandPalette, window, cx| {
+            this.show_command_palette(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Save, window, cx| this.save_active(window, cx)))
+        .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
+            if let Some(doc) = this.active_document() {
+                this.save_as(doc, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+            this.close_active_tab(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+            this.split_right(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+            this.close_active_pane(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+            this.focus_next_pane(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+            if let Some(files) = this.open.as_ref().map(|open| open.files.clone()) {
+                files.update(cx, |files, cx| files.rename_selected(window, cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
+        .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
+            this.show_panel(SidebarPanel::Search, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &InsertPdfPageLink, _, cx| {
+            this.insert_pdf_page_link(cx);
+        }))
+        .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
+            SettingsManager::toggle_theme(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
+            this.toggle_projection(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+            this.toggle_sidebar(window, cx);
+        }))
+        .on_action(
+            cx.listener(|this, _: &ToggleNotificationCenter, window, cx| {
+                if let Some(open) = &this.open {
+                    open.status.update(cx, |status, cx| {
+                        status.toggle_notice_center(window, cx);
+                    });
                 }
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_active_tab(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
-                this.split_right(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
-                this.close_active_pane(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
-                this.focus_next_pane(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
-                if let Some(files) = this.open.as_ref().map(|open| open.files.clone()) {
-                    files.update(cx, |files, cx| files.rename_selected(window, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Find, window, cx| this.show_find(window, cx)))
-            .on_action(cx.listener(|this, _: &SearchInWorkspace, window, cx| {
-                this.show_panel(SidebarPanel::Search, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &InsertPdfPageLink, _, cx| {
-                this.insert_pdf_page_link(cx);
-            }))
-            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
-                SettingsManager::toggle_theme(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleProjection, _, cx| {
-                this.toggle_projection(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                this.toggle_sidebar(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &ToggleNotificationCenter, window, cx| {
-                    if let Some(open) = &this.open {
-                        open.status.update(cx, |status, cx| {
-                            status.toggle_notice_center(window, cx);
-                        });
-                    }
-                }),
-            )
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.previous_tab(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.next_tab(window, cx)))
-            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.editor_background)
-            .text_color(theme.text)
-            .font(gpui::Font {
-                fallbacks: Some(theme.ui_font_fallbacks.clone()),
-                ..gpui::font(theme.ui_font.clone())
-            })
-            // Pinned, not inherited from `rem`: the component layer's root
-            // rescales `rem` to size its own controls.
-            .text_size(px(theme.shell.ui_font_size_inherited))
-            .child(self.scroll_routing.capture())
-            .child(body)
-            .children(self.quick_open.view().cloned())
-            .children(self.command_palette.view().cloned())
-            .children(self.export.view().cloned())
+            }),
+        )
+        .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+            this.previous_tab(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextTab, window, cx| this.next_tab(window, cx)))
+        .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme.editor_background)
+        .text_color(theme.text)
+        .font(gpui::Font {
+            fallbacks: Some(theme.ui_font_fallbacks.clone()),
+            ..gpui::font(theme.ui_font.clone())
+        })
+        // Pinned, not inherited from `rem`: the component layer's root
+        // rescales `rem` to size its own controls.
+        .text_size(px(theme.shell.ui_font_size_inherited))
+        .child(self.scroll_routing.capture())
+        .child(body)
+        .children(self.quick_open.view().cloned())
+        .children(self.command_palette.view().cloned())
+        .children(self.export.view().cloned())
     }
 }
 
