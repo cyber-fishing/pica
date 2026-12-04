@@ -368,7 +368,7 @@ fn the_settings_page_exposes_export_status_without_path_controls(cx: &mut TestAp
             "Keybindings",
             "Agent",
             "Mcp",
-            "Feishu",
+            "Plugins",
             "About"
         ]
     );
