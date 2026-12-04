@@ -56,6 +56,7 @@ pub struct WorkspaceModel {
 struct PendingAnalysis {
     revision: Revision,
     cancel: ScanCancel,
+    superseded: bool,
 }
 
 struct LiveSnapshot {
@@ -326,8 +327,9 @@ impl WorkspaceModel {
         let Some(revision) = self.document(id).map(DocumentSession::revision) else {
             return;
         };
-        if let Some(pending) = self.analysis_pending.get(&id) {
-            if pending.revision != revision {
+        if let Some(pending) = self.analysis_pending.get_mut(&id) {
+            if pending.revision != revision && !pending.cancel.is_cancelled() {
+                pending.superseded = true;
                 pending.cancel.cancel();
             }
             // Wait for this worker to return before launching the newest revision.
@@ -357,6 +359,7 @@ impl WorkspaceModel {
             PendingAnalysis {
                 revision,
                 cancel: cancel.clone(),
+                superseded: false,
             },
         );
         let worker_cancel = cancel.clone();
@@ -375,18 +378,20 @@ impl WorkspaceModel {
                 cx.update(|cx| task.finish_simple(outcome, String::new(), cx));
             }
             let _ = this.update(cx, |model, cx| {
-                if !model
+                let Some(active) = model
                     .analysis_pending
                     .get(&id)
-                    .is_some_and(|active| active.cancel.same_operation(&cancel))
-                {
+                    .filter(|active| active.cancel.same_operation(&cancel))
+                else {
                     return;
-                }
+                };
+                let superseded = active.superseded;
                 model.analysis_pending.remove(&id);
                 let Some(current) = model.document(id).map(DocumentSession::revision) else {
                     return;
                 };
-                if current != revision {
+                // Undo may have restored the superseded job's exact revision.
+                if superseded || current != revision {
                     model.ensure_analysis(id, cx);
                     return;
                 }
@@ -937,6 +942,44 @@ mod tests {
                 .expect("checked the latest revision");
             assert_eq!(*revision, model.document(doc).expect("document").revision());
             assert!(model.diagnostics(doc, cx).expect("ready").is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn undo_rechecks_a_revision_whose_pending_job_was_superseded(cx: &mut TestAppContext) {
+        enable_checks(cx);
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("note.md"), "[missing](missing.png)\n").expect("document");
+        let mut workspace =
+            WorkspaceSession::open(temp.path(), WorkspaceConfig::default()).expect("workspace");
+        let path = workspace.resolve("note.md").expect("path");
+        let doc = workspace.open_document(&path).expect("document");
+        let model = cx.new(|_| WorkspaceModel::new(workspace));
+
+        model.update(cx, |model, cx| {
+            assert!(model.diagnostics(doc, cx).is_none());
+            let revision = model.document(doc).expect("document").revision();
+            let transaction = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "a")]);
+            model
+                .update_document(doc, cx, |document| {
+                    document.commit(None, &transaction, None, Timestamp::from_millis(0))
+                })
+                .expect("open document")
+                .expect("edit");
+            assert!(model.diagnostics(doc, cx).is_none());
+            model
+                .update_document(doc, cx, |document| document.undo(None))
+                .expect("open document")
+                .expect("undo");
+            assert_eq!(model.document(doc).expect("document").revision(), revision);
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            let diagnostics = model.diagnostics(doc, cx).expect("rechecked revision");
+            assert_eq!(
+                diagnostics.as_slice()[0].code,
+                pica_markdown::DiagnosticCode::Vmd203
+            );
         });
     }
 
