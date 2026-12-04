@@ -42,6 +42,7 @@ pub fn present(
     if !matches!(leaf.kind, LeafKind::MathBlock) {
         return None;
     }
+    let store = cx.store?;
     let source = text.slice(block_body(&leaf.runs)?);
     if source.trim().is_empty() {
         return None;
@@ -50,7 +51,7 @@ pub fn present(
     let key = MathKey::new(&source, true, size, theme.text, cx.scale);
     let range = block_range(text, &leaf.content_range);
     let revealed = touched(cx.reveal, &range);
-    let slot = cx.store.lookup(&key);
+    let slot = store.lookup(&key);
     deps.push(MathDep {
         range: BlockOffset::relative(origin, range.start)..BlockOffset::relative(origin, range.end),
         revealed,

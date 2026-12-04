@@ -329,7 +329,7 @@ impl ActionDescriptor {
         Chord::parse(text, platform).ok().map(|chord| chord.label())
     }
 
-    fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
+    pub(crate) fn key_binding(&self, platform: ShortcutPlatform) -> Option<KeyBinding> {
         let metadata = self.default_binding?;
         Some((self.action.bind)(
             metadata.chord(platform),

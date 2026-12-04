@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::SettingsError;
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 11;
+pub const SETTINGS_VERSION: u32 = 12;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -174,6 +174,11 @@ impl Settings {
                 .0
                 .entry("site_publishing".to_owned())
                 .or_insert(true);
+        }
+        if version < 12 {
+            for id in ["math_preview", "table_operations", "markdown_checks"] {
+                settings.plugins.0.entry(id.to_owned()).or_insert(true);
+            }
         }
         if version < SETTINGS_VERSION {
             settings.version = SETTINGS_VERSION;
@@ -762,6 +767,16 @@ mod tests {
     }
 
     #[test]
+    fn editing_tools_are_opt_in_on_install_and_preserved_on_upgrade() {
+        let upgraded = Settings::from_toml("version = 11\n[plugins]\nmath_preview = false\n")
+            .expect("v11 config");
+        for id in ["math_preview", "table_operations", "markdown_checks"] {
+            assert!(!Settings::default().plugins.enabled(id));
+            assert_eq!(upgraded.plugins.enabled(id), id != "math_preview");
+        }
+    }
+
+    #[test]
     fn pushes_use_git_push_until_the_user_picks_send_pack() {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
@@ -848,6 +863,9 @@ mod tests {
             "mermaid",
             "document_export",
             "site_publishing",
+            "math_preview",
+            "table_operations",
+            "markdown_checks",
         ] {
             migrated_defaults.plugins.set_enabled(id, true);
         }

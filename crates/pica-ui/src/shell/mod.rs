@@ -1102,9 +1102,30 @@ impl WorkbenchView {
         }
     }
 
+    pub(crate) fn set_markdown_checks(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &self.open {
+            open.status
+                .update(cx, |status, cx| status.reset_diagnostics(cx));
+            if !enabled {
+                open.model.update(cx, |model, _| model.stop_analysis());
+                open.problems.update(cx, |panel, cx| panel.stop_checks(cx));
+            }
+        }
+        if !enabled {
+            self.close_workspace_page(PaneTab::Problems, window, cx);
+        }
+    }
+
     /// Opens the workspace-wide diagnostics page as a full editor-pane page.
     pub fn open_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_workspace_page(PaneTab::Problems, window, cx);
+        if crate::sidebar::CHECKS_PLUGIN.enabled(cx) {
+            self.open_workspace_page(PaneTab::Problems, window, cx);
+        }
     }
 
     /// Activates the one window-level page entity wherever its tab already

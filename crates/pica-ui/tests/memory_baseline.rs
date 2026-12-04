@@ -127,6 +127,11 @@ fn gpui_first_frame_memory(cx: &mut TestAppContext) {
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("markdown_checks", true);
+            manager.save(settings, cx).expect("enable test plugin");
+        });
         pica_ui::keymap::install(cx);
     });
     let model = cx.new(|_| WorkspaceModel::new(session));

@@ -72,6 +72,9 @@ pub fn plan(
     (font_size, color): (f32, Hsla),
     deps: &mut Vec<MathDep>,
 ) -> Vec<Formula> {
+    let Some(store) = cx.store else {
+        return Vec::new();
+    };
     let mut formulas = Vec::new();
     for found in inline_formulas(text, &leaf.runs) {
         let linked = leaf
@@ -84,7 +87,7 @@ pub fn plan(
         }
         let key = MathKey::new(&source, found.display, font_size, color, cx.scale);
         let revealed = touched(cx.reveal, &found.range);
-        let slot = cx.store.lookup(&key);
+        let slot = store.lookup(&key);
         deps.push(MathDep {
             range: BlockOffset::relative(origin, found.range.start)
                 ..BlockOffset::relative(origin, found.range.end),

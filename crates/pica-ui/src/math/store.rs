@@ -106,17 +106,23 @@ pub fn render_key(key: &MathKey) -> Result<MathImage, MathError> {
 /// The formulas of a view; see the module documentation.
 pub struct MathStore {
     pub(crate) renders: RenderStore<MathKey, MathImage>,
+    pub(crate) render: super::FormulaRenderer,
 }
 
 impl Default for MathStore {
     fn default() -> Self {
-        Self {
-            renders: RenderStore::new(CAPACITY, MAX_CACHE_BYTES),
-        }
+        Self::with_renderer(render_key)
     }
 }
 
 impl MathStore {
+    pub(crate) fn with_renderer(render: super::FormulaRenderer) -> Self {
+        Self {
+            renders: RenderStore::new(CAPACITY, MAX_CACHE_BYTES),
+            render,
+        }
+    }
+
     /// Gives this store a private concurrency gate for deterministic tests.
     #[doc(hidden)]
     pub fn isolate_gate_for_test(&self) {

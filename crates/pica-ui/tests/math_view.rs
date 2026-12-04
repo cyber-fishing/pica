@@ -50,6 +50,11 @@ fn fixture_with_hold<'a>(
     cx.update(|cx| {
         Theme::light().install(cx);
         pica_ui::components::init(cx);
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("math_preview", true);
+            manager.save(settings, cx).expect("enable test plugin");
+        });
     });
     let model = cx.new(|_| WorkspaceModel::new(session));
     let mut view = None;
@@ -150,6 +155,43 @@ fn replace(fx: &Fixture, cx: &mut VisualTestContext, at: usize, len: usize, with
             )
         });
     });
+}
+
+#[gpui::test]
+fn disabling_formula_preview_keeps_formula_source_editable(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture_with_hold(cx, BLOCK, true);
+    cx.run_until_parked();
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, _| view.take_pending_math_for_test())
+            .len(),
+        1
+    );
+    cx.update(|_, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("math_preview", false);
+            manager.save(settings, cx).expect("disable formulas");
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        bounds_x(&fx, cx, 4).is_some(),
+        "Live text has a caret position"
+    );
+    assert!(
+        fx.view
+            .read_with(cx, |view, _| view.take_pending_math_for_test())
+            .is_empty()
+    );
+    assert_eq!(
+        fx.model.read_with(cx, |model, _| model
+            .document(fx.doc)
+            .expect("note")
+            .text()
+            .to_string()),
+        BLOCK
+    );
 }
 
 #[gpui::test]

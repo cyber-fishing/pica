@@ -45,6 +45,7 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         // These tests ask about unsaved tabs; autosave has its own tests.
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("markdown_checks", true);
             settings.files.auto_save = pica_settings::AutoSaveMode::Off;
             manager.save(settings, cx).expect("valid settings");
         });

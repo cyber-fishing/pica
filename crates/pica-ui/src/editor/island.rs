@@ -265,8 +265,56 @@ impl<'a> Geometry<'a> {
     }
 }
 
+pub(super) const TABLE_ACTION: crate::action_registry::ActionDescriptor = {
+    use crate::action_registry::{
+        ActionDescriptor, ActionFactory, DefaultBinding, MARKDOWN_TARGET, UnavailablePolicy,
+    };
+    ActionDescriptor {
+        id: "editor.table_operations",
+        title_key: "table.actions",
+        accessibility_key: "table.actions",
+        icon: crate::components::Icon::Ellipsis,
+        default_binding: Some(DefaultBinding {
+            mac: "shift-f10",
+            other: "shift-f10",
+            context: Some(super::actions::KEY_CONTEXT),
+        }),
+        target: MARKDOWN_TARGET,
+        unavailable: UnavailablePolicy::Disable,
+        unavailable_key: None,
+        menu: false,
+        command_palette: false,
+        rebindable: false,
+        action: ActionFactory::of::<super::actions::OpenTableMenu>(),
+    }
+};
+
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "table_operations",
+        title_key: "settings.plugin_table_operations",
+        description_key: "settings.plugin_table_operations_description",
+        contributions: &[
+            crate::official_plugins::Contribution::Command(TABLE_ACTION),
+            crate::official_plugins::Contribution::EditorActions(|root, cx| {
+                root.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(EditorView::table_context_menu),
+                )
+                .on_action(cx.listener(
+                    |view, _: &super::actions::OpenTableMenu, window, cx| {
+                        view.open_table_menu(window, cx);
+                    },
+                ))
+            }),
+        ],
+    };
+
 impl EditorView {
     fn table_target(&self, cx: &App) -> Option<Target> {
+        if !PLUGIN.enabled(cx) {
+            return None;
+        }
         let document = self.model.read(cx).document(self.doc)?;
         let pane = document.pane(self.pane)?;
         if pane.projection() != ProjectionPolicy::LiveWysiwyg {
@@ -320,6 +368,9 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !PLUGIN.enabled(cx) {
+            return;
+        }
         let Some((block, x, y)) = self.block_at(event.position) else {
             return;
         };

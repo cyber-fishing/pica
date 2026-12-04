@@ -279,7 +279,7 @@ impl EditorView {
                 width,
                 mode: Mode::of(map.policy()),
                 math: MathContext {
-                    store: &self.math,
+                    store: self.math.as_deref(),
                     reveal: &reveal,
                     scale,
                 },
@@ -544,7 +544,7 @@ impl EditorView {
                 width: metrics.width,
                 mode: metrics.mode,
                 math: MathContext {
-                    store: &self.math,
+                    store: self.math.as_deref(),
                     reveal: &reveal,
                     scale,
                 },

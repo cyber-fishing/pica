@@ -211,7 +211,9 @@ impl EditorView {
         operation: TableOp,
         cx: &mut Context<Self>,
     ) -> Result<bool, pica_editor::TableError> {
-        if !self.is_markdown(cx) {
+        if !self.is_markdown(cx)
+            || (!matches!(operation, TableOp::SetCell { .. }) && !super::TABLE_PLUGIN.enabled(cx))
+        {
             return Ok(false);
         }
         let transaction = {

@@ -21,10 +21,27 @@ mod view;
 pub use cache::Slot;
 pub use store::{MathImage, MathKey, MathStore, render_key};
 
+pub(crate) type FormulaRenderer = fn(&MathKey) -> Result<MathImage, render::MathError>;
+
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "math_preview",
+        title_key: "settings.plugin_math_preview",
+        description_key: "settings.plugin_math_preview_description",
+        contributions: &[crate::official_plugins::Contribution::FormulaRenderer(
+            render_key,
+        )],
+    };
+
+pub(crate) fn active_store(cx: &gpui::App) -> Option<std::rc::Rc<MathStore>> {
+    crate::official_plugins::formula_renderer(cx)
+        .map(|render| std::rc::Rc::new(MathStore::with_renderer(render)))
+}
+
 /// What laying a block out needs to know about formulas.
 pub struct MathContext<'a> {
     /// Where typeset formulas are looked up (and requested).
-    pub store: &'a MathStore,
+    pub store: Option<&'a MathStore>,
     /// The selections: a formula they touch shows its source.
     pub reveal: &'a [Range<BufferOffset>],
     /// Device pixels per logical pixel.

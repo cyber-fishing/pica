@@ -58,6 +58,8 @@ fn fixture_with_lint_config<'a>(
         let manager = pica_ui::SettingsManager::ensure(cx);
         manager.update(cx, |manager, cx| {
             let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("markdown_checks", true);
+            settings.plugins.set_enabled("math_preview", true);
             settings.files.auto_save = pica_settings::AutoSaveMode::Off;
             // These scenarios exercise retained tabs. Default previews have
             // their own pointer/keyboard tests in files_dnd.
@@ -576,7 +578,9 @@ fn outline_math_is_async_stable_and_source_targets_survive_restyling(cx: &mut Te
     };
     let slot = |source: &str, theme: &Theme, cx: &mut VisualTestContext| {
         let key = key(source, theme);
-        outline.read_with(cx, |outline, _| outline.math().lookup(&key))
+        outline.read_with(cx, |outline, _| {
+            outline.math().expect("formula plugin").lookup(&key)
+        })
     };
     assert!(matches!(slot("e^{i\\pi}", &theme, cx), Slot::Ready(_)));
     assert!(matches!(slot("x^2", &theme, cx), Slot::Ready(_)));
@@ -671,6 +675,49 @@ fn problems_follow_edits_and_reveal_the_exact_source_range(cx: &mut TestAppConte
         .update_in(cx, |v, window, cx| v.activate(clean, window, cx));
     show(&fx, cx, SidebarPanel::Problems);
     assert!(problems.read_with(cx, |p, _| p.rows().is_empty()));
+}
+
+#[gpui::test]
+fn disabling_checks_closes_problems_and_blocks_old_fixes(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let source = "heading\n\n```rust\nlet x = 1;\n";
+    std::fs::write(fx.dir.path().join("a.md"), source).expect("problem source");
+    let doc = open_doc(&fx, cx, "a.md");
+    show(&fx, cx, SidebarPanel::Problems);
+    let problems = fx
+        .view
+        .read_with(cx, |view, _| view.problems().cloned())
+        .expect("problems");
+    assert!(!problems.read_with(cx, |panel, _| panel.rows().is_empty()));
+
+    cx.update(|_, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("markdown_checks", false);
+            manager.save(settings, cx).expect("disable checks");
+        });
+    });
+    settle_ui(cx);
+    assert!(!fx.view.read_with(cx, |view, _| view.problems_open()));
+    assert!(cx.update(|window, _| window.try_find("status-problems").is_none()));
+    problems.update(cx, |panel, cx| {
+        assert!(panel.rows().is_empty());
+        assert!(panel.apply_quickfix(0, 0, cx).is_err());
+        panel.scan_workspace(cx);
+        assert!(!panel.is_scanning());
+    });
+    assert_eq!(
+        fx.view.read_with(cx, |view, cx| {
+            view.model()
+                .expect("workspace")
+                .read(cx)
+                .document(doc)
+                .expect("note")
+                .text()
+                .to_string()
+        }),
+        source
+    );
 }
 
 #[gpui::test]
