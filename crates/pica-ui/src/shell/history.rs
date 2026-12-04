@@ -40,6 +40,10 @@ impl<L: Place> History<L> {
         self.entries.get(self.cursor)
     }
 
+    pub(super) fn has_previous(&self) -> bool {
+        self.cursor > 0
+    }
+
     /// Replaces the current place with `place`: the user moved inside it.
     pub(super) fn update_current(&mut self, place: L) {
         match self.entries.get_mut(self.cursor) {

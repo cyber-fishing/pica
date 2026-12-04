@@ -621,40 +621,9 @@ impl WorkbenchView {
         let tab_strip = self.tab_strip(open, pane_index, theme, cx);
         let pane = &open.panes[pane_index];
         let active = pane.all_tabs.active();
-        let location = active.and_then(|tab| self.tab_path(tab, cx)).map(|path| {
-            let pane_id = pane.id;
-            let owner = cx.weak_entity();
-            let compact = open
-                .pane_resize
-                .read(cx)
-                .sizes()
-                .get(pane_index)
-                .map_or(open.panes.len() > 1, |width| *width < px(360.0));
-            div()
-                .id(("pane-file-location", pane_index))
-                .debug_selector(move || format!("pane-file-location-{pane_index}"))
-                .flex_none()
-                .min_w_0()
-                .px(px(shell.space_sm))
-                .bg(theme.editor_background)
-                .text_color(shell.text)
-                .text_size(px(shell.ui_font_size_small))
-                .child(crate::folders::workspace_location(
-                    open.model.read(cx).session().root(),
-                    Some(&path),
-                    compact,
-                    move |directory, window, cx| {
-                        let _ = owner.update(cx, |this, cx| {
-                            if let Some(open) = &mut this.open
-                                && let Some(index) = open.pane_index(pane_id)
-                            {
-                                open.active_pane = index;
-                                this.browse_folder(directory, window, cx);
-                            }
-                        });
-                    },
-                ))
-        });
+        let location = active
+            .and_then(|tab| self.tab_path(tab, cx))
+            .map(|path| self.document_location(open, pane_index, active, &path, theme, cx));
         let content = match active {
             Some(super::PaneTab::Document(doc)) => match pane.editors.get(&doc) {
                 Some(editor) => div().size_full().child(editor.clone()).into_any_element(),

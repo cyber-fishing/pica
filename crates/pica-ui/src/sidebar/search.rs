@@ -448,8 +448,14 @@ impl SearchPanel {
             cx.notify();
         }
     }
+    pub(crate) fn selected_path(&self) -> Option<&WorkspacePath> {
+        match self.rows.get(self.selection?)? {
+            SearchRow::File { path, .. } | SearchRow::Hit { path, .. } => Some(path),
+        }
+    }
+
     pub(crate) fn has_selection(&self) -> bool {
-        self.selection.is_some()
+        self.selected_path().is_some()
     }
 
     /// Handles a click on row `index`.

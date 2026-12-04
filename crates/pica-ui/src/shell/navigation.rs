@@ -248,7 +248,10 @@ impl WorkbenchView {
         self.nav.followed = path;
     }
 
-    fn note_location(&mut self, cx: &gpui::App) {
+    pub(super) fn note_location(&mut self, cx: &gpui::App) {
+        if self.active_is_preview() {
+            return;
+        }
         let Some(now) = self.current_location(cx) else {
             return;
         };
@@ -272,7 +275,7 @@ impl WorkbenchView {
     /// Follows the caret of the active editor: small moves refine the
     /// current place, a large one starts a new place.
     pub(super) fn note_caret_moved(&mut self, editor: &Entity<EditorView>, cx: &gpui::App) {
-        if self.nav.replaying || self.active_editor() != Some(editor) {
+        if self.nav.replaying || self.active_is_preview() || self.active_editor() != Some(editor) {
             return;
         }
         let Some(now) = self
@@ -365,9 +368,26 @@ impl WorkbenchView {
         })
     }
 
+    fn active_is_preview(&self) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            let pane = open.active();
+            pane.preview_tab.is_some() && pane.preview_tab == pane.all_tabs.active()
+        })
+    }
+
     /// Goes to the previous place.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_history(false, window, cx);
+        if let Some((pane, origin)) = self.open.as_ref().and_then(|open| {
+            let pane = open.active();
+            let previous = pane.preview_from?;
+            (self.active_is_preview() && pane.all_tabs.contains(previous))
+                .then_some((open.active_pane, previous))
+        }) {
+            self.cancel_tree_previews(pane, None, cx);
+            self.activate_pane_tab(pane, origin, window, cx);
+        } else {
+            self.step_history(false, window, cx);
+        }
     }
 
     /// Goes to the next place after going back.

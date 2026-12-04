@@ -23,6 +23,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "note_media",
     title_key: "settings.plugin_note_media",
     description_key: "settings.plugin_note_media_description",
+    category: crate::official_plugins::PluginCategory::Browse,
+    use_hint_key: "settings.plugin_note_media_use",
     contributions: &[
         Contribution::MenuCommand(MenuLocation::Edit, INSERT_MEDIA),
         Contribution::EditorActions(actions),

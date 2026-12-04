@@ -22,6 +22,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "site_publishing",
     title_key: "settings.plugin_site_publishing",
     description_key: "settings.plugin_site_publishing_description",
+    category: crate::official_plugins::PluginCategory::Publishing,
+    use_hint_key: "settings.plugin_site_publishing_use",
     contributions: &[
         Contribution::Command(SITE_PUBLISH),
         Contribution::Panel(SidebarPanel::Publish),

@@ -377,6 +377,8 @@ pub struct SettingsPanel {
     export_runtime: export_runtime::RuntimeProbe,
     keybindings: KeybindingsState,
     query: String,
+    enabled_plugins_only: bool,
+    open_plugin_configuration: Option<&'static str>,
     numbers: [NumberControl; 5],
     preview: Option<TypographyPreview>,
     preview_error: Option<SharedString>,
@@ -547,6 +549,8 @@ impl SettingsPanel {
             export_runtime: export_runtime::RuntimeProbe::default(),
             keybindings: KeybindingsState::default(),
             query: String::new(),
+            enabled_plugins_only: false,
+            open_plugin_configuration: None,
             numbers,
             preview,
             preview_error,
@@ -652,6 +656,9 @@ impl SettingsPanel {
     /// Selects a category without changing this window's draft.
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.keybindings.cancel();
+        if section == SettingsSection::Mcp {
+            self.open_plugin_configuration = Some(crate::shell::desktop_plugins::LIVE_MCP.id);
+        }
         self.section = match section {
             SettingsSection::Mcp | SettingsSection::Agent => SettingsSection::Plugins,
             _ => section,

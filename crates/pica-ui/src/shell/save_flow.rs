@@ -111,9 +111,15 @@ impl WorkbenchView {
             return Some(DocumentSaveState::Conflict);
         }
         let failed = self.open.as_ref().is_some_and(|open| {
-            open.status.read(cx).notices().iter().any(|notice| {
-                notice.document == Some(doc) && notice.kind == super::NoticeKind::Save
-            })
+            (self.autosave.has_failure(doc)
+                && open
+                    .model
+                    .read(cx)
+                    .document(doc)
+                    .is_some_and(|doc| doc.is_dirty()))
+                || open.status.read(cx).notices().iter().any(|notice| {
+                    notice.document == Some(doc) && notice.kind == super::NoticeKind::Save
+                })
         });
         failed.then_some(DocumentSaveState::Failed)
     }

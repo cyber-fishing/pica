@@ -15,7 +15,9 @@ use pica_settings::SettingsStore;
 use pica_ui::settings::{BuildInfo, MCP_GUIDE_URL, STATUS_PAGE_URL, SettingsSection};
 use pica_ui::{SettingsManager, SettingsPanel, WorkbenchView};
 
-use SettingsSection::{About, Appearance, Editor, Files, General, Git, Plugins, Typography};
+use SettingsSection::{
+    About, Appearance, Editor, Files, General, Git, Keybindings, Plugins, Typography,
+};
 
 fn open(cx: &mut TestAppContext) -> (Entity<SettingsPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -246,4 +248,33 @@ fn an_offline_update_check_is_a_nonblocking_status(cx: &mut TestAppContext) {
         "Updates cannot be checked right now. Editing is unaffected; try again later."
     ));
     assert!(!panel.update(cx, |panel, cx| panel.open_release_page(cx)));
+}
+
+#[gpui::test]
+fn plugin_management_finds_commands_and_filters_by_the_draft_activation(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    assert_eq!(
+        sections_for(&panel, cx, "Insert Image or Media"),
+        [Keybindings, Plugins]
+    );
+    panel.update(cx, |panel, cx| panel.select_section(Plugins, cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, _| window.find_by_label("Note Media"));
+
+    cx.update(|window, cx| window.click("plugins-enabled-only", cx));
+    cx.update(|window, cx| window.render_frame(cx));
+    assert!(cx.update(|window, _| window.try_find("plugins-show-all").is_some()));
+
+    panel.update(cx, |panel, cx| {
+        panel.set_plugin_enabled("note_media", true, cx)
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    cx.update(|window, _| {
+        window.find_by_label("Note Media");
+        window.find_by_label("Media asset folder");
+        assert!(window.try_find("plugins-show-all").is_none());
+    });
+
+    panel.update_in(cx, |panel, window, cx| panel.cancel(window, cx));
+    assert!(!panel.read_with(cx, |panel, _| panel.draft().plugins.enabled("note_media")));
 }

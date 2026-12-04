@@ -14,6 +14,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "formatter",
     title_key: "settings.plugin_formatter",
     description_key: "settings.plugin_formatter_description",
+    category: crate::official_plugins::PluginCategory::Writing,
+    use_hint_key: "settings.plugin_formatter_use",
     contributions: &[
         Contribution::MenuCommand(MenuLocation::Edit, FORMAT_DOCUMENT),
         Contribution::EditorActions(attach),

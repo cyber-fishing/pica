@@ -133,6 +133,10 @@ impl AutoSave {
         self.restored.remove(&doc);
     }
 
+    pub(super) fn has_failure(&self, doc: DocumentId) -> bool {
+        self.failures.shown.contains_key(&doc)
+    }
+
     /// Forgets every timer and failure; used when another workspace opens.
     pub(super) fn reset(&mut self) {
         self.debounce.armed.clear();
@@ -415,17 +419,18 @@ impl WorkbenchView {
                     cx,
                 );
             }
-        } else if origin == Origin::Explicit
-            || self.autosave.failures.is_new(doc, FailureKind::of(error))
-        {
-            self.report_document(
-                doc,
-                NoticeKind::Save,
-                NoticeSeverity::Error,
-                save_notice(error),
-                error.to_string(),
-                cx,
-            );
+        } else {
+            let changed = self.autosave.failures.is_new(doc, FailureKind::of(error));
+            if changed || origin == Origin::Explicit {
+                self.report_document(
+                    doc,
+                    NoticeKind::Save,
+                    NoticeSeverity::Error,
+                    save_notice(error),
+                    error.to_string(),
+                    cx,
+                );
+            }
         }
     }
 }

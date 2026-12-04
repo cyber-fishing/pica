@@ -14,6 +14,8 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "media_preview",
         title_key: "settings.plugin_media_preview",
         description_key: "settings.plugin_media_preview_description",
+        category: crate::official_plugins::PluginCategory::Browse,
+        use_hint_key: "settings.plugin_media_preview_use",
         contributions: &[crate::official_plugins::Contribution::WorkbenchActivation(
             |view, enabled, window, cx| view.set_media_preview(enabled, window, cx),
         )],

@@ -30,6 +30,7 @@ mod rendering {
     use gpui_kit::test::{TestQueryExt as _, TestSupportExt as _, TestWindowExt as _};
     use image::RgbaImage;
     use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
+    use pica_ui::settings::SettingsSection;
     use pica_ui::{
         NoticeDraft, NoticeKind, NoticeSeverity, SettingsManager, Theme, ThemeChoice,
         WorkbenchView, components,
@@ -571,6 +572,7 @@ mod rendering {
         capture_workspace_pages(&mut cx, window, &workbench, screenshot_directory.as_deref());
         if let Some(directory) = screenshot_directory.as_deref() {
             capture_folders(&mut cx, window, &workbench, directory);
+            capture_plugin_management(&mut cx, &root, directory);
         }
 
         println!(
@@ -621,6 +623,42 @@ mod rendering {
                 assert!(!document.is_dirty(), "projection changes no text");
             })
             .expect("verify projection");
+        }
+    }
+
+    fn capture_plugin_management(cx: &mut HeadlessAppContext, root: &Path, directory: &Path) {
+        let store = RecoveryStore::new(root.join(".pica-rendering-recovery"));
+        let (window, workbench) = open_narrow_workbench(cx, root, store, None);
+        cx.update_window(window, |_, window, cx| {
+            workbench.update(cx, |view, cx| {
+                view.open_settings(window, cx);
+                view.settings().update(cx, |panel, cx| {
+                    panel.select_section(SettingsSection::Plugins, cx);
+                });
+            });
+        })
+        .expect("open plugin management");
+
+        for (locale, theme, file) in [
+            ("en", ThemeChoice::Light, "plugins-narrow-light-en.png"),
+            ("zh-CN", ThemeChoice::Dark, "plugins-narrow-dark-zh-CN.png"),
+        ] {
+            cx.update(|cx| {
+                set_locale(locale, cx);
+                theme.install(cx);
+            });
+            render_frames(cx, window);
+            let filter = cx
+                .update_window(window, |_, window, _| {
+                    let filter = window.find("plugins-enabled-only");
+                    assert!(filter.visible(), "{locale}: visible enabled-only filter");
+                    filter.bounds()
+                })
+                .expect("inspect plugin filter");
+            assert_inside("plugin filter", filter);
+            let image = cx.capture_screenshot(window).expect("capture plugins");
+            assert_rendered(file, &image, NARROW_WIDTH as u32, NARROW_HEIGHT as u32);
+            save(Some(directory), file, &image);
         }
     }
 
