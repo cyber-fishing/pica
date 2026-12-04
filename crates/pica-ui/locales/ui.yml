@@ -1324,8 +1324,8 @@ settings:
     en: "Formula Preview"
     zh-CN: "公式预览"
   plugin_math_preview_description:
-    en: "Typeset Markdown formulas in Live view and the outline."
-    zh-CN: "在实时视图和大纲中排版 Markdown 公式。"
+    en: "Typeset inline and block equations."
+    zh-CN: "排版行内公式和独立公式。"
   plugin_table_operations:
     en: "Table Operations"
     zh-CN: "表格操作"
@@ -1363,8 +1363,8 @@ settings:
     en: "Code Highlighting"
     zh-CN: "代码高亮"
   plugin_code_highlighting_description:
-    en: "Color fenced code by language in Live and Source."
-    zh-CN: "在 Live 和源码模式中，按语言为围栏代码块着色。"
+    en: "Color keywords, strings, and comments by language."
+    zh-CN: "按编程语言为关键字、字符串和注释着色。"
   plugin_note_media:
     en: "Note Media"
     zh-CN: "笔记媒体"
@@ -1401,6 +1401,87 @@ settings:
   plugin_workspace_tools_description:
     en: "Browse outlines, search across files, and edit note metadata."
     zh-CN: "浏览大纲、跨文件搜索及编辑笔记元数据。"
+  plugins_category_writing:
+    en: "Writing and checks"
+    zh-CN: "写作与检查"
+  plugins_category_browse:
+    en: "Browsing and resources"
+    zh-CN: "浏览与资源"
+  plugins_category_publishing:
+    en: "Export and publishing"
+    zh-CN: "导出与发布"
+  plugins_category_connections:
+    en: "Sync and version control"
+    zh-CN: "同步与版本管理"
+  plugins_category_agents:
+    en: "Agents and review"
+    zh-CN: "Agent 与审阅"
+  plugins_enabled_only:
+    en: "Enabled only"
+    zh-CN: "仅显示已启用"
+  plugins_empty_enabled:
+    en: "No enabled plugins match your search."
+    zh-CN: "当前范围内没有已启用的插件。"
+  plugins_show_all:
+    en: "Show all plugins"
+    zh-CN: "显示所有插件"
+  plugin_show_settings:
+    en: "Show settings"
+    zh-CN: "展开设置"
+  plugin_hide_settings:
+    en: "Hide settings"
+    zh-CN: "收起设置"
+  plugin_formatter_use:
+    en: "Editor toolbar or Edit menu"
+    zh-CN: "编辑器工具栏或「编辑」菜单"
+  plugin_code_highlighting_use:
+    en: "Code blocks in Live and Source"
+    zh-CN: "Live 和源码模式的代码块"
+  plugin_mermaid_use:
+    en: "Mermaid blocks in Live"
+    zh-CN: "Live 模式的 Mermaid 围栏"
+  plugin_feishu_use:
+    en: "File tree menu and linked-note status"
+    zh-CN: "文件树菜单及已关联笔记的状态栏"
+  plugin_pdf_reader_use:
+    en: "Open a PDF from the file tree"
+    zh-CN: "从文件树打开 PDF"
+  plugin_document_export_use:
+    en: "Editor toolbar or File menu"
+    zh-CN: "编辑器工具栏或「文件」菜单"
+  plugin_site_publishing_use:
+    en: "Publish panel or workspace menu"
+    zh-CN: "发布面板或工作区菜单"
+  plugin_math_preview_use:
+    en: "Live view and Outline"
+    zh-CN: "Live 模式和大纲"
+  plugin_media_preview_use:
+    en: "Open a media file from the file tree"
+    zh-CN: "从文件树打开媒体文件"
+  plugin_table_operations_use:
+    en: "Choose a table cell in Live"
+    zh-CN: "在 Live 模式选择一个表格单元格"
+  plugin_markdown_checks_use:
+    en: "Problems in the status bar"
+    zh-CN: "状态栏中的「问题」"
+  plugin_note_media_use:
+    en: "Media in notes or Insert Image or Media in the Edit menu"
+    zh-CN: "笔记内的媒体，或「编辑 → 插入图片或媒体」"
+  plugin_git_use:
+    en: "Git panel in the sidebar"
+    zh-CN: "左侧的 Git 面板"
+  plugin_github_use:
+    en: "Account button at the bottom of the sidebar"
+    zh-CN: "左侧底部的账号按钮"
+  plugin_live_mcp_use:
+    en: "Copy a client configuration from this plugin’s settings"
+    zh-CN: "在此插件的设置中复制客户端配置"
+  plugin_agent_review_use:
+    en: "Agent Review in the status bar"
+    zh-CN: "状态栏中的「Agent 审阅」"
+  plugin_workspace_tools_use:
+    en: "Outline and Search in the sidebar"
+    zh-CN: "左侧的大纲和搜索"
   plugin_media_preview:
     en: "Media Preview"
     zh-CN: "媒体预览"
@@ -1414,8 +1495,8 @@ settings:
     en: "Mermaid Diagrams"
     zh-CN: "Mermaid 图表"
   plugin_mermaid_description:
-    en: "Render Mermaid code blocks as diagrams in Live."
-    zh-CN: "在 Live 模式中将 Mermaid 代码块显示为图表。"
+    en: "Preview flowcharts and other Mermaid diagrams."
+    zh-CN: "预览流程图和其他 Mermaid 图表。"
   feishu_cli_path:
     en: "Lark CLI executable"
     zh-CN: "Lark CLI 可执行文件"
@@ -2305,6 +2386,18 @@ resource:
     zh-CN: "正在打开的文件过多，请等部分文件完成后再试"
 
 save_state:
+  saved:
+    en: "Saved"
+    zh-CN: "已保存"
+  unsaved:
+    en: "Unsaved"
+    zh-CN: "未保存"
+  retry_save:
+    en: "Retry save"
+    zh-CN: "重试保存"
+  compare_versions:
+    en: "Compare versions"
+    zh-CN: "比较版本"
   saving:
     en: "Saving…"
     zh-CN: "正在保存…"
@@ -3544,6 +3637,15 @@ folders:
     zh-CN: "收起 %{name}"
 
 workbench:
+  return_to_folder:
+    en: "Back to folder"
+    zh-CN: "返回目录"
+  return_to_note:
+    en: "Back to note"
+    zh-CN: "返回笔记"
+  return_to_results:
+    en: "Back to results"
+    zh-CN: "返回搜索结果"
   save_copy:
     en: "Save a copy…"
     zh-CN: "另存副本…"

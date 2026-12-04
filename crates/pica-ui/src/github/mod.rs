@@ -47,6 +47,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "github",
     title_key: "settings.plugin_github",
     description_key: "settings.plugin_github_description",
+    category: crate::official_plugins::PluginCategory::Connections,
+    use_hint_key: "settings.plugin_github_use",
     contributions: &[
         Contribution::Command(GITHUB_SIGN_IN),
         Contribution::Command(GITHUB_SIGN_OUT),

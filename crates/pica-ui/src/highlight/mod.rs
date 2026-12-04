@@ -32,6 +32,8 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "code_highlighting",
         title_key: "settings.plugin_code_highlighting",
         description_key: "settings.plugin_code_highlighting_description",
+        category: crate::official_plugins::PluginCategory::Writing,
+        use_hint_key: "settings.plugin_code_highlighting_use",
         contributions: &[],
     };
 

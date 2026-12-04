@@ -16,6 +16,8 @@ pub(crate) const WORKSPACE_TOOLS: OfficialPlugin = OfficialPlugin {
     id: "workspace_tools",
     title_key: "settings.plugin_workspace_tools",
     description_key: "settings.plugin_workspace_tools_description",
+    category: crate::official_plugins::PluginCategory::Browse,
+    use_hint_key: "settings.plugin_workspace_tools_use",
     contributions: &[
         Contribution::MenuCommand(
             MenuLocation::Edit,
@@ -55,6 +57,8 @@ pub(crate) const AGENT_REVIEW: OfficialPlugin = OfficialPlugin {
     id: "agent_review",
     title_key: "settings.plugin_agent_review",
     description_key: "settings.plugin_agent_review_description",
+    category: crate::official_plugins::PluginCategory::Agents,
+    use_hint_key: "settings.plugin_agent_review_use",
     contributions: &[
         Contribution::Panel(SidebarPanel::Review),
         Contribution::WorkbenchActivation(|view, enabled, window, cx| {
@@ -71,6 +75,8 @@ pub(crate) const LIVE_MCP: OfficialPlugin = OfficialPlugin {
     id: "live_mcp",
     title_key: "settings.plugin_live_mcp",
     description_key: "settings.plugin_live_mcp_description",
+    category: crate::official_plugins::PluginCategory::Agents,
+    use_hint_key: "settings.plugin_live_mcp_use",
     contributions: &[
         Contribution::Settings {
             search_keys: crate::settings::SettingsPanel::MCP_SEARCH_KEYS,

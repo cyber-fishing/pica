@@ -17,6 +17,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "feishu",
     title_key: "settings.plugin_feishu",
     description_key: "settings.plugin_feishu_description",
+    category: crate::official_plugins::PluginCategory::Connections,
+    use_hint_key: "settings.plugin_feishu_use",
     contributions: &[
         Contribution::Command(FEISHU_IMPORT),
         Contribution::Command(FEISHU_SYNC),

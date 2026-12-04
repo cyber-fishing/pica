@@ -284,7 +284,7 @@ fn browsing_previews_a_note_and_returns_to_the_scrolled_location(cx: &mut TestAp
         ["notes/00-project/00-rounds/30-note.md"]
     );
 
-    cx.update(|window, cx| window.click("workspace-location-parent", cx));
+    cx.update(|window, cx| window.click(("document-return", 0usize), cx));
     render_frame(cx);
     let returned = cx
         .debug_bounds("folder-entry-30")
@@ -1302,6 +1302,15 @@ fn a_search_finds_a_cjk_term_and_opens_the_hit(cx: &mut TestAppContext) {
             .map(|d| d.text().slice(selected.clone()).into_owned())
     });
     assert_eq!(picked.as_deref(), Some("搜索词"));
+    render_frame(cx);
+    cx.update(|window, cx| window.click(("document-return", 0usize), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        field.read_with(cx, |field, cx| field.value(cx).to_owned()),
+        "搜索词"
+    );
+    assert_eq!(search.read_with(cx, |search, _| search.rows().len()), 3);
+    assert!(cx.update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window)));
 }
 
 #[gpui::test]
@@ -3113,4 +3122,88 @@ fn the_workspace_menu_moves_a_selected_note_into_an_existing_folder(cx: &mut Tes
             Some("notes/项目 🙂/a.md")
         );
     });
+}
+
+#[gpui::test]
+fn returning_from_several_previews_keeps_the_writing_position(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let writing = open_doc(&fx, cx, "a.md");
+    let editor = fx
+        .view
+        .read_with(cx, |view, _| view.active_editor().cloned().expect("editor"));
+    cx.simulate_keystrokes(DOC_END);
+    let (selections, scroll) = editor.read_with(cx, |editor, cx| {
+        (editor.selections(cx), editor.scroll_anchor(cx))
+    });
+    fx.view.update_in(cx, |_, _, cx| {
+        pica_ui::SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.files.open_gesture = pica_settings::FileOpenGesture::Preview;
+            manager.save(settings, cx).expect("preview settings");
+        });
+    });
+    let tree = fx
+        .view
+        .read_with(cx, |view, _| view.files().cloned().expect("file tree"));
+    for file in ["c.md", "d.md"] {
+        std::fs::write(fx.dir.path().join(file), "# Quick read\n").expect("preview note");
+    }
+    tree.update(cx, |tree, cx| tree.refresh(cx));
+    for file in ["c.md", "d.md"] {
+        let row = tree.read_with(cx, |tree, _| {
+            tree.rows()
+                .iter()
+                .position(|row| row.entry.name == file)
+                .expect("preview row")
+        });
+        tree.update(cx, |tree, cx| tree.click_row(row, cx));
+        cx.run_until_parked();
+    }
+    render_frame(cx);
+    assert_eq!(
+        fx.view
+            .read_with(cx, |view, cx| view.pane_tab_paths_for_test(0, cx)),
+        ["a.md", "d.md"]
+    );
+    cx.update(|window, cx| window.click(("document-return", 0usize), cx));
+    render_frame(cx);
+    assert_eq!(
+        fx.view.read_with(cx, |view, _| view.active_document()),
+        Some(writing)
+    );
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.selections(cx), selections);
+        assert_eq!(editor.scroll_anchor(cx), scroll);
+    });
+}
+
+#[gpui::test]
+fn retry_from_the_document_location_writes_only_that_document(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx);
+    let first = open_doc(&fx, cx, "a.md");
+    let second = open_doc(&fx, cx, "c.md");
+    let path = fx.dir.path().join("a.md");
+    insert(&fx, cx, first, 0, "Retained change\n");
+    insert(&fx, cx, second, 0, "Unsaved second note\n");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("note metadata")
+        .permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).expect("make note read-only");
+    assert!(!save_document(&fx, cx, first));
+    assert!(dirty(&fx, cx, first));
+    open_doc(&fx, cx, "a.md");
+    render_frame(cx);
+    assert!(cx.update(|window, _| window.try_find(("document-save-action", 0usize)).is_some()));
+    make_writable(&path);
+    cx.update(|window, cx| window.click(("document-save-action", 0usize), cx));
+    render_frame(cx);
+    assert!(
+        std::fs::read_to_string(&path)
+            .expect("saved note")
+            .starts_with("Retained change")
+    );
+    assert!(!dirty(&fx, cx, first));
+    assert!(dirty(&fx, cx, second));
+    assert!(cx.update(|window, _| window.try_find(("document-save-action", 0usize)).is_none()));
 }

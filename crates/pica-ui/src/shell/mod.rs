@@ -9,6 +9,7 @@ mod command_palette;
 mod comparison;
 pub(crate) mod desktop_plugins;
 mod disk;
+mod document_location;
 mod documents;
 mod events;
 pub(crate) mod export_host;
@@ -199,6 +200,10 @@ pub(crate) struct EditorPane {
     pub(crate) tabs: TabStrip<DocumentId>,
     pub(crate) all_tabs: TabStrip<PaneTab>,
     pub(crate) preview_tab: Option<PaneTab>,
+    /// The retained tab this pane was showing before a chain of previews.
+    preview_from: Option<PaneTab>,
+    /// The latest result opened from workspace search in this pane.
+    search_return: Option<WorkspacePath>,
     pub(crate) editors: HashMap<DocumentId, Entity<EditorView>>,
     pub(crate) editor_events: HashMap<DocumentId, Subscription>,
     pub(crate) pdfs: HashMap<PdfId, Entity<PdfView>>,
@@ -219,6 +224,8 @@ impl EditorPane {
             tabs: TabStrip::new(),
             all_tabs: TabStrip::new(),
             preview_tab: None,
+            preview_from: None,
+            search_return: None,
             editors: HashMap::new(),
             editor_events: HashMap::new(),
             pdfs: HashMap::new(),
@@ -879,7 +886,10 @@ impl WorkbenchView {
                 window,
                 |this, _, event: &SearchEvent, window, cx| match event {
                     SearchEvent::Open { path, range } => {
-                        this.open_or_report(path, range.clone(), window, cx)
+                        if let Some(open) = &mut this.open {
+                            open.active_mut().search_return = Some(path.clone());
+                        }
+                        this.open_or_report(path, range.clone(), window, cx);
                     }
                     SearchEvent::FindFile(query) => {
                         this.show_quick_open(window, cx);

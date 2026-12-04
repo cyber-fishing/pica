@@ -581,12 +581,18 @@ fn disabling_feishu_hides_its_commands_and_preserves_note_links(cx: &mut TestApp
         .update_in(cx, |view, window, cx| view.open_settings(window, cx));
     let settings_panel = fx.view.read_with(cx, |view, _| view.settings().clone());
     settings_panel.update(cx, |panel, cx| {
-        panel.select_section(SettingsSection::Plugins, cx)
+        panel.set_query("Feishu Sync".to_owned(), cx);
+        panel.select_section(SettingsSection::Plugins, cx);
     });
     settle(cx);
-    let toggle = cx.update(|window, _| window.find_by_label("Feishu Sync").bounds().center());
+    let toggle = cx.update(|window, _| {
+        let toggle = window.find_by_label("Feishu Sync");
+        assert!(toggle.visible());
+        toggle.bounds().center()
+    });
     cx.simulate_click(toggle, Modifiers::default());
     settle(cx);
+    assert!(settings_panel.read_with(cx, |panel, _| panel.draft().plugins.enabled("feishu")));
     assert!(
         !has_sync_shortcut(cx),
         "changing the draft does not enable the plugin"

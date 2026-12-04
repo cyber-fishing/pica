@@ -62,6 +62,8 @@ pub enum Icon {
     ChevronDown,
     /// A chevron pointing right: collapsed.
     ChevronRight,
+    /// A chevron pointing left: return to a previous location.
+    ChevronLeft,
     /// Three dots: more actions.
     Ellipsis,
     /// An encircled `i`: information.
@@ -138,6 +140,7 @@ impl Icon {
         Self::Check,
         Self::ChevronDown,
         Self::ChevronRight,
+        Self::ChevronLeft,
         Self::Ellipsis,
         Self::Info,
         Self::Warning,
@@ -191,6 +194,7 @@ impl Icon {
             Self::Check => IconName::Check,
             Self::ChevronDown => IconName::ChevronDown,
             Self::ChevronRight => IconName::ChevronRight,
+            Self::ChevronLeft => IconName::ChevronLeft,
             Self::Ellipsis => IconName::Ellipsis,
             Self::Info => IconName::Info,
             Self::Warning => IconName::TriangleAlert,

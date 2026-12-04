@@ -9,6 +9,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "mermaid",
     title_key: "settings.plugin_mermaid",
     description_key: "settings.plugin_mermaid_description",
+    category: crate::official_plugins::PluginCategory::Writing,
+    use_hint_key: "settings.plugin_mermaid_use",
     contributions: &[Contribution::Fence(&RENDERER)],
 };
 

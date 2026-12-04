@@ -14,6 +14,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "pdf_reader",
     title_key: "settings.plugin_pdf_reader",
     description_key: "settings.plugin_pdf_reader_description",
+    category: crate::official_plugins::PluginCategory::Browse,
+    use_hint_key: "settings.plugin_pdf_reader_use",
     contributions: &[
         Contribution::MenuCommand(MenuLocation::Edit, INSERT_PDF_PAGE_LINK),
         Contribution::WorkbenchActions(actions),

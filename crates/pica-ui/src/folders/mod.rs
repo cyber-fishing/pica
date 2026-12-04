@@ -132,8 +132,12 @@ impl FolderBrowser {
         self.directory.as_ref()
     }
 
+    pub(crate) fn selected_path(&self) -> Option<&WorkspacePath> {
+        self.place.selected.as_ref()
+    }
+
     pub(crate) fn is_preview_target(&self, path: &WorkspacePath, window: &Window) -> bool {
-        self.is_focused(window) && self.place.selected.as_ref() == Some(path)
+        self.is_focused(window) && self.selected_path() == Some(path)
     }
 
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {

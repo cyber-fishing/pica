@@ -46,10 +46,40 @@ pub(crate) enum MenuLocation {
 }
 
 impl Contribution {
-    fn command(self) -> Option<ActionDescriptor> {
+    pub(crate) fn command(self) -> Option<ActionDescriptor> {
         match self {
             Self::Command(action) | Self::MenuCommand(_, action) => Some(action),
             _ => None,
+        }
+    }
+}
+
+/// The primary group under which users can find a bundled plugin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginCategory {
+    Writing,
+    Browse,
+    Publishing,
+    Connections,
+    Agents,
+}
+
+impl PluginCategory {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Writing,
+        Self::Browse,
+        Self::Publishing,
+        Self::Connections,
+        Self::Agents,
+    ];
+
+    pub(crate) fn title_key(self) -> &'static str {
+        match self {
+            Self::Writing => "settings.plugins_category_writing",
+            Self::Browse => "settings.plugins_category_browse",
+            Self::Publishing => "settings.plugins_category_publishing",
+            Self::Connections => "settings.plugins_category_connections",
+            Self::Agents => "settings.plugins_category_agents",
         }
     }
 }
@@ -58,6 +88,8 @@ pub(crate) struct OfficialPlugin {
     pub id: &'static str,
     pub title_key: &'static str,
     pub description_key: &'static str,
+    pub category: PluginCategory,
+    pub use_hint_key: &'static str,
     pub contributions: &'static [Contribution],
 }
 

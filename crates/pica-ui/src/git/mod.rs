@@ -43,6 +43,8 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "git",
         title_key: "settings.plugin_git",
         description_key: "settings.plugin_git_description",
+        category: crate::official_plugins::PluginCategory::Connections,
+        use_hint_key: "settings.plugin_git_use",
         contributions: &[
             crate::official_plugins::Contribution::Panel(crate::sidebar::SidebarPanel::Git),
             crate::official_plugins::Contribution::WorkbenchActivation(

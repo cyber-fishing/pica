@@ -294,6 +294,8 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "table_operations",
         title_key: "settings.plugin_table_operations",
         description_key: "settings.plugin_table_operations_description",
+        category: crate::official_plugins::PluginCategory::Writing,
+        use_hint_key: "settings.plugin_table_operations_use",
         contributions: &[
             crate::official_plugins::Contribution::Command(TABLE_ACTION),
             crate::official_plugins::Contribution::EditorActions(|root, cx| {

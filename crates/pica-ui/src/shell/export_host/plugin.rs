@@ -15,6 +15,8 @@ pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
     id: "document_export",
     title_key: "settings.plugin_document_export",
     description_key: "settings.plugin_document_export_description",
+    category: crate::official_plugins::PluginCategory::Publishing,
+    use_hint_key: "settings.plugin_document_export_use",
     contributions: &[
         Contribution::MenuCommand(MenuLocation::File, EXPORT_DOCUMENT),
         Contribution::AppActions(install_actions),

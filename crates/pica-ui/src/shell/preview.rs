@@ -154,6 +154,9 @@ impl WorkbenchView {
             return;
         }
         let old = target.preview_tab.take();
+        if old.is_none() || origin.tab != old {
+            target.preview_from = origin.tab;
+        }
         let before = old.or_else(|| {
             let active = target.all_tabs.active()?;
             let index = target
@@ -180,6 +183,7 @@ impl WorkbenchView {
                     }
                     return;
                 }
+                target.preview_from = old;
             }
             Some(PaneTab::Pdf(id)) => {
                 target.pdfs.remove(&id);
@@ -214,6 +218,8 @@ impl WorkbenchView {
             && pane.preview_tab == Some(tab)
         {
             pane.preview_tab = None;
+            pane.preview_from = None;
+            self.note_location(cx);
             self.schedule_session_save(cx);
             cx.notify();
         }
@@ -227,10 +233,12 @@ impl WorkbenchView {
         for pane in &mut open.panes {
             if pane.preview_tab == Some(PaneTab::Document(doc)) {
                 pane.preview_tab = None;
+                pane.preview_from = None;
                 kept = true;
             }
         }
         if kept {
+            self.note_location(cx);
             self.schedule_session_save(cx);
             cx.notify();
         }

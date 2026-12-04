@@ -28,6 +28,8 @@ pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
         id: "math_preview",
         title_key: "settings.plugin_math_preview",
         description_key: "settings.plugin_math_preview_description",
+        category: crate::official_plugins::PluginCategory::Writing,
+        use_hint_key: "settings.plugin_math_preview_use",
         contributions: &[crate::official_plugins::Contribution::FormulaRenderer(
             render_key,
         )],
