@@ -145,7 +145,7 @@ impl Render for WorkbenchView {
             this.previous_tab(window, cx);
         }))
         .on_action(cx.listener(|this, _: &NextTab, window, cx| this.next_tab(window, cx)))
-        .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+        .on_action(cx.listener(|this, _: &Quit, window, cx| super::quit::request(this, window, cx)))
         .size_full()
         .flex()
         .flex_col()

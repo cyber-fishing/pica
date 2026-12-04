@@ -76,6 +76,7 @@ pub use slider::{Slider, SliderEvent};
 pub use strings::UiStrings;
 pub use theme::sync_theme;
 pub use toast::{ToastKind, clear_toasts, toast, toast_count, toast_with_action};
+pub(crate) use toast::{hide_hint, show_hint};
 pub use toggle::{Checkbox, SegmentedControl, Switch};
 pub use tooltip::tooltip;
 
