@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，基础编辑边界与编辑增强插件基于 `main` 的 `929af6ee65b540fa7267dc60ab5b2e10361fa779`。 [PR #373](https://github.com/shihuaidexianyu/pica/pull/373)
+- **核对基线**　2026-12-04，官方插件贡献装配基于 `main` 的 `f5c503baf4cdc40a5471478f512479c5ea32b202`。 [PR #375](https://github.com/shihuaidexianyu/pica/pull/375)
+- 2026-12-04，基础编辑边界与编辑增强插件基于 `main` 的 `929af6ee65b540fa7267dc60ab5b2e10361fa779`。 [PR #373](https://github.com/shihuaidexianyu/pica/pull/373)
 - 2026-12-04，随包官方插件和飞书启停基于 `main` 的 `d48adcebbb181f23cd9df61fa1b237599b7c6e55`。 [PR #370](https://github.com/shihuaidexianyu/pica/pull/370)
 - 2026-12-04，macOS 退出防误触基于 `main` 的 `816311bd27e522100d36fbfe500f6dbe1152df21`。 [PR #369](https://github.com/shihuaidexianyu/pica/pull/369)
 - 2026-12-04，工作区位置栏和目录往返基于 `main` 的 `718aae18b152995f4eb4ed682ddbfa9015c9fcba`。 [PR #366](https://github.com/shihuaidexianyu/pica/pull/366)
@@ -130,7 +131,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | 飞书在线文档（Docx / 知识库）导入、同步与推送 | 部分实装（核心与桌面界面完成，待真实账户验收） | #325、`lark-sync.zh-CN.md` 第 12 节；`pica-lark::docx` 通过 `pica-markdown` CST 定位图片、代码与 HTML，保留导出转义，媒体下载有大小/数量上限且在下载中途拦截；覆盖前的风险清单 fail closed（含图片、附件、引用数据、未知标签），写入锁定 `--revision-id`、写后核对最新 revision 并以飞书渲染作 Base；冲突逐块选择并保留恢复副本；只上传工作区内可见的媒体文件。桌面有导入、链接已有文档（一次性选择）、查看差异、状态栏同步状态、逐块冲突审阅、推送确认、从笔记新建（选择我的空间/文档库/文件夹或知识库节点）与解除链接，走命令面板和文件树。真实账户需手动验收的步骤见第 12.5 节 |
-| 官方插件 | 部分实装（#371） | 「设置 → 官方插件」已支持飞书同步、Markdown 格式化、代码高亮和 Mermaid（#368、#372）。新安装默认关闭这些插件，升级保留原有选择与此前可用的能力。导出、发布、独立资源视图和其他集成的迁移由 #371 跟踪。 |
+| 官方插件 | 部分实装（#371） | 「设置 → 官方插件」已支持飞书同步、Markdown 格式化、代码高亮和 Mermaid（#368、#372）。#374 支持由插件声明命令、设置区和围栏预览，已迁移格式化、飞书和 Mermaid 的对应入口。新安装默认关闭这些插件，旧设置及快捷键沿用稳定 ID。其他贡献点及功能的迁移由 #371 跟踪。 |
 | 飞书云空间原生 `.md` 手动双向同步 | 部分实装（同步核心与桌面连接检查） | #183、`lark-sync.zh-CN.md`；`pica-lark` 提供固定 CLI argv/stdin/env/cwd、结构化 envelope、可验证 history→fetch→history 快照、写后直接版本链检查、三方合并、条件替换的私有 Base/恢复存储和单事务 Rope 集成。启用飞书同步后可在官方插件设置中检查 CLI 版本和当前账号，其他验收见 #183。没有可验证账户身份时高层写入 fail closed，普通测试不访问真实账户 |
 
 ## 8. 平台、性能与发布

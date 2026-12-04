@@ -22,10 +22,10 @@ use crate::canvas::{
     layout_cached, scroll_by,
 };
 use crate::editor::DirtyFlags;
+use crate::fence::FenceContext;
 use crate::highlight::code_body_range;
 use crate::math::MathContext;
 use crate::media::MediaContext;
-use crate::mermaid::MermaidContext;
 use crate::theme::Theme;
 
 /// The ranges whose Markdown syntax must stay visible: every selection and
@@ -170,7 +170,7 @@ impl EditorView {
         self.spawn_math(cx);
         self.spawn_media(cx);
         self.spawn_players(cx);
-        self.spawn_mermaid(cx);
+        self.spawn_fence(cx);
         self.spawn_highlighting(cx);
         if dirty.contains(DirtyFlags::DIAGNOSTICS) {
             let doc = self.doc;
@@ -290,7 +290,7 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
-                mermaid: self.mermaid.as_deref().map(|store| MermaidContext {
+                fences: self.fences.as_deref().map(|store| FenceContext {
                     store,
                     reveal: &reveal,
                     scale,
@@ -555,7 +555,7 @@ impl EditorView {
                     root,
                     document: document_path.as_str(),
                 },
-                mermaid: self.mermaid.as_deref().map(|store| MermaidContext {
+                fences: self.fences.as_deref().map(|store| FenceContext {
                     store,
                     reveal: &reveal,
                     scale,
@@ -814,7 +814,7 @@ fn empty_layout(range: &Range<BufferOffset>) -> BlockLayout {
         range: BlockOffset::ZERO..BlockOffset::relative(range.start, range.end),
         math: Vec::new(),
         media: Vec::new(),
-        mermaid: Vec::new(),
+        fences: Vec::new(),
         highlight: None,
         windowed: false,
     }

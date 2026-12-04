@@ -199,7 +199,7 @@ mod tests {
                     math: Vec::new(),
                     media: Vec::new(),
                     players: Vec::new(),
-                    mermaid: Vec::new(),
+                    fences: Vec::new(),
                     grid: None,
                     table: None,
                     frontmatter: None,

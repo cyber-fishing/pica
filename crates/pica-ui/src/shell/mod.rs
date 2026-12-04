@@ -12,7 +12,7 @@ mod documents;
 mod events;
 mod export_host;
 mod external_drop;
-mod feishu;
+pub(crate) mod feishu;
 mod frame;
 mod git_host;
 mod github_host;
@@ -539,7 +539,9 @@ impl WorkbenchView {
                 }
                 SettingsEvent::Changed(change) => {
                     this.autosave_enabled(change.previous.files.auto_save, cx);
-                    if change.previous.plugins.feishu != change.current.plugins.feishu {
+                    if change.previous.plugins.enabled(feishu::PLUGIN.id)
+                        != change.current.plugins.enabled(feishu::PLUGIN.id)
+                    {
                         this.attach_feishu_status(cx);
                     }
                     if change.previous.plugins != change.current.plugins {

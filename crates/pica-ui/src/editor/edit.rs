@@ -296,17 +296,6 @@ impl EditorView {
         );
     }
 
-    /// Format Document: one transaction, so one Undo step.
-    pub(crate) fn format_document(&mut self, cx: &mut Context<Self>) {
-        self.format_document_changed(cx);
-    }
-
-    pub(crate) fn format_document_changed(&mut self, cx: &mut Context<Self>) -> bool {
-        crate::official_plugins::FORMATTER.enabled(cx)
-            && self.is_markdown(cx)
-            && self.run(&pica_editor::format::format_document, cx)
-    }
-
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
         self.history_step(true, cx);
     }

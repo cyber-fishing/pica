@@ -213,7 +213,6 @@ pub(crate) fn register(mut el: Div, cx: &mut Context<EditorView>) -> Div {
         Copy => |view, cx| view.copy(cx);
         Cut => |view, cx| view.cut(cx);
         Paste => |view, cx| view.paste(cx);
-        FormatDocument => |view, cx| view.format_document(cx);
     }
     el = on::<InsertImage>(el, cx, |view, window, cx| view.choose_media(window, cx));
     el = on::<FocusNextPlayer>(el, cx, |view, _, cx| {

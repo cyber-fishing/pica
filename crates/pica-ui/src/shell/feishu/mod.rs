@@ -14,6 +14,7 @@ mod diff;
 mod import;
 mod job;
 mod link;
+mod plugin;
 mod review;
 mod review_text;
 mod status;
@@ -28,6 +29,7 @@ use gpui::{
 };
 use pica_workspace::WorkspacePath;
 
+pub(crate) use plugin::PLUGIN;
 pub(crate) use status::{FeishuStatus, badge};
 
 use super::WorkbenchView;
@@ -53,13 +55,7 @@ actions!(
     ]
 );
 
-pub(super) fn contribute_actions<E: InteractiveElement>(
-    root: E,
-    cx: &mut Context<WorkbenchView>,
-) -> E {
-    if !crate::official_plugins::FEISHU.enabled(cx) {
-        return root;
-    }
+fn contribute_actions(root: gpui::Div, cx: &mut Context<WorkbenchView>) -> gpui::Div {
     root.on_action(cx.listener(|this, _: &ImportFromFeishu, window, cx| {
         this.run_feishu_command(FeishuCommand::Import, None, window, cx);
     }))
@@ -106,7 +102,7 @@ impl WorkbenchView {
     }
 
     pub(super) fn feishu_env(&self, cx: &App) -> Option<Env> {
-        if !crate::official_plugins::FEISHU.enabled(cx) {
+        if !PLUGIN.enabled(cx) {
             return None;
         }
         let open = self.open.as_ref()?;
@@ -129,7 +125,7 @@ impl WorkbenchView {
         let Some(open) = self.open.as_ref() else {
             return;
         };
-        let status = crate::official_plugins::FEISHU.enabled(cx).then(|| {
+        let status = PLUGIN.enabled(cx).then(|| {
             let (model, root) = (open.model.clone(), self.feishu.store_root.clone());
             cx.new(|cx| FeishuStatus::new(model, root, cx))
         });
@@ -165,7 +161,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !crate::official_plugins::FEISHU.enabled(cx) {
+        if !PLUGIN.enabled(cx) {
             return;
         }
         match command {

@@ -446,7 +446,7 @@ fn context_menu_for(files: &Entity<FilesPanel>, _window: &mut Window, cx: &mut A
             git_site_files.update(cx, |_, cx| cx.emit(FilesEvent::PublishSite));
         });
     }
-    let feishu_enabled = crate::official_plugins::FEISHU.enabled(cx);
+    let feishu_enabled = crate::shell::feishu::PLUGIN.enabled(cx);
     if feishu_enabled {
         let feishu_files = files.clone();
         let directory = target.as_ref().and_then(|target| target.directory.clone());

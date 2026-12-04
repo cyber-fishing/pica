@@ -12,8 +12,7 @@ use gpui::{
 };
 use pica_buffer::{BufferOffset, SelectionSet, TextEdit, Timestamp, Transaction};
 use pica_editor::{ProjectionPolicy, ScrollAnchor};
-use pica_ui::mermaid::render::MermaidError;
-use pica_ui::mermaid::{MermaidKey, render_key};
+use pica_ui::fence::{FenceKey, render_key};
 use pica_ui::{DirtyFlags, EditorView, Theme, WorkspaceModel};
 use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 
@@ -50,7 +49,7 @@ fn fixture<'a>(
         pica_ui::components::init(cx);
         let mut store = pica_settings::SettingsStore::in_memory();
         let mut settings = store.settings().clone();
-        settings.plugins.mermaid = true;
+        settings.plugins.set_enabled("mermaid", true);
         store.set_runtime(settings).expect("enable Mermaid");
         pica_ui::SettingsManager::install(store, cx);
     });
@@ -75,15 +74,15 @@ fn fixture<'a>(
     )
 }
 
-fn pending(fx: &Fixture, cx: &mut VisualTestContext) -> Vec<MermaidKey> {
+fn pending(fx: &Fixture, cx: &mut VisualTestContext) -> Vec<FenceKey> {
     fx.view
-        .read_with(cx, |view, _| view.take_pending_mermaid_for_test())
+        .read_with(cx, |view, _| view.take_pending_fence_for_test())
 }
 
-fn complete(fx: &Fixture, cx: &mut VisualTestContext, key: MermaidKey) {
+fn complete(fx: &Fixture, cx: &mut VisualTestContext, key: FenceKey) {
     let outcome = render_key(&key);
     fx.view.update(cx, |view, cx| {
-        view.complete_mermaid_for_test(key, outcome, cx)
+        view.complete_fence_for_test(key, outcome, cx)
     });
     cx.run_until_parked();
 }
@@ -101,7 +100,7 @@ fn switching_mermaid_off_restores_editable_code_and_releases_the_render(cx: &mut
             let manager = pica_ui::SettingsManager::ensure(cx);
             manager.update(cx, |manager, cx| {
                 let mut settings = manager.settings().clone();
-                settings.plugins.mermaid = enabled;
+                settings.plugins.set_enabled("mermaid", enabled);
                 manager
                     .save(settings, cx)
                     .expect("save Mermaid plugin state");
@@ -210,11 +209,7 @@ fn a_failed_diagram_keeps_the_code_fence_and_adds_an_error_hint(cx: &mut TestApp
     let key = pending(&fx, cx).pop().expect("Mermaid request");
     let placeholder = block_height(&fx, cx, start);
     fx.view.update(cx, |view, cx| {
-        view.complete_mermaid_for_test(
-            key,
-            Err(MermaidError::Parse("invalid diagram for test".into())),
-            cx,
-        );
+        view.complete_fence_for_test(key, Err("invalid diagram for test".into()), cx);
     });
     cx.run_until_parked();
     let body = start + source[start..].find("this is").expect("invalid body");

@@ -48,8 +48,8 @@ impl LeafLayout {
         for player in &mut self.players {
             player.y += dy;
         }
-        for mermaid in &mut self.mermaid {
-            mermaid.y += dy;
+        for fences in &mut self.fences {
+            fences.y += dy;
         }
         if let Some(grid) = &mut self.grid {
             grid.translate_y(dy);

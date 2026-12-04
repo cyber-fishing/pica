@@ -518,7 +518,7 @@ impl WorkbenchView {
             })
         });
         let format = active_tab.and_then(|tab| {
-            if !crate::official_plugins::FORMATTER.enabled(cx) {
+            if !crate::official_plugins::action_available(FORMAT_DOCUMENT_ID, cx) {
                 return None;
             }
             let action = action_registry::registry()
@@ -536,7 +536,7 @@ impl WorkbenchView {
                     })),
             )
         });
-        let feedback = crate::official_plugins::FORMATTER.enabled(cx)
+        let feedback = crate::official_plugins::action_available(FORMAT_DOCUMENT_ID, cx)
             && active_tab.is_some_and(|tab| {
                 self.format_feedback.is_some_and(|(id, target, _)| {
                     target == tab
@@ -596,7 +596,7 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !crate::official_plugins::FORMATTER.enabled(cx) {
+        if !crate::official_plugins::action_available(FORMAT_DOCUMENT_ID, cx) {
             return;
         }
         let PaneTab::Document(doc) = tab else {

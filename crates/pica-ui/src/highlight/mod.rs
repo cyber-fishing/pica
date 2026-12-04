@@ -26,6 +26,27 @@ use pica_markdown::{RedNode, SyntaxKind};
 pub(crate) use store::HighlightSlot;
 pub use store::{HighlightCacheStats, HighlightError, HighlightStore};
 
+#[cfg(feature = "syntax-highlighting")]
+pub(crate) const PLUGIN: crate::official_plugins::OfficialPlugin =
+    crate::official_plugins::OfficialPlugin {
+        id: "code_highlighting",
+        title_key: "settings.plugin_code_highlighting",
+        description_key: "settings.plugin_code_highlighting_description",
+        contributions: &[],
+    };
+
+pub(crate) fn enabled(cx: &gpui::App) -> bool {
+    #[cfg(feature = "syntax-highlighting")]
+    {
+        PLUGIN.enabled(cx)
+    }
+    #[cfg(not(feature = "syntax-highlighting"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
 /// The largest code body submitted to Tree-sitter.
 const MAX_CODE_BYTES: usize = 256 * 1024;
 /// A line larger than the canvas's shaping chunk is never sent to a parser.

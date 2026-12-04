@@ -8,13 +8,13 @@ use crate::editor::{DirtyFlags, EditorView};
 use crate::render_queue::{Job, RETRY_DELAY};
 
 impl EditorView {
-    /// Tells the Math and Mermaid queues which theme epoch the coming layout
+    /// Tells the math and fence queues which theme epoch the coming layout
     /// belongs to. It must run before layout asks for renders: a change
     /// cancels the waiting requests and stales the running ones of the old
     /// epoch, never those the new layout is about to make.
     pub(crate) fn sync_render_epoch(&mut self, epoch: u64) {
         self.math.renders.sync_epoch(epoch);
-        if let Some(store) = &self.mermaid {
+        if let Some(store) = &self.fences {
             store.renders.sync_epoch(epoch);
         }
     }

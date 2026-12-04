@@ -19,6 +19,7 @@ pub mod command_palette;
 pub mod components;
 pub mod editor;
 pub mod export;
+pub mod fence;
 pub mod findbar;
 mod folders;
 pub mod git;

@@ -251,7 +251,7 @@ fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) 
         range: BlockOffset::ZERO..BlockOffset::relative(source.origin, source.origin + len),
         math: deps.math,
         media: deps.media,
-        mermaid: deps.mermaid,
+        fences: deps.fences,
         highlight: None,
         windowed: true,
     };
@@ -272,14 +272,14 @@ fn shape(source: &LazySource<'_>, previous: Option<&Measured>, need: &Need<'_>) 
 struct Deps {
     math: Vec<crate::canvas::layout::MathDep>,
     media: Vec<crate::canvas::layout::MediaDep>,
-    mermaid: Vec<crate::canvas::layout::MermaidDep>,
+    fences: Vec<crate::canvas::layout::FenceDep>,
 }
 
 impl Deps {
     fn take(&mut self, layout: &mut BlockLayout) {
         self.math.append(&mut layout.math);
         self.media.append(&mut layout.media);
-        self.mermaid.append(&mut layout.mermaid);
+        self.fences.append(&mut layout.fences);
     }
 }
 
@@ -321,7 +321,7 @@ fn placeholder(source: &LazySource<'_>, leaf: &Leaf, top: f32, height: f32) -> L
         math: Vec::new(),
         media: Vec::new(),
         players: Vec::new(),
-        mermaid: Vec::new(),
+        fences: Vec::new(),
         grid: None,
         table: None,
         frontmatter: None,

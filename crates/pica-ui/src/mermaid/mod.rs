@@ -1,25 +1,38 @@
-//! Native Mermaid diagrams (docs §7.3): the existing pure-Rust Mermaid
-//! renderer typesets a fenced code body off the paint thread, and the canvas
-//! paints a static raster image. No WebView, JavaScript or external command is
-//! involved, so diagram links and scripts have no executable representation.
+//! The bundled Mermaid renderer for Markdown code fences in Live mode.
 
-pub(crate) mod leaf;
 pub mod render;
-pub mod store;
-mod view;
 
-use std::ops::Range;
+use crate::fence::{FenceRaster, FenceRenderOptions, FenceRenderer};
+use crate::official_plugins::{Contribution, OfficialPlugin};
 
-use pica_buffer::BufferOffset;
+pub(crate) const PLUGIN: OfficialPlugin = OfficialPlugin {
+    id: "mermaid",
+    title_key: "settings.plugin_mermaid",
+    description_key: "settings.plugin_mermaid_description",
+    contributions: &[Contribution::Fence(&RENDERER)],
+};
 
-pub use store::{MermaidImage, MermaidKey, MermaidStore, render_key};
+pub(crate) static RENDERER: FenceRenderer = FenceRenderer {
+    language: "mermaid",
+    error_key: "mermaid.render_failed",
+    max_source_bytes: render::MAX_SOURCE_BYTES,
+    render: render_fence,
+};
 
-/// What laying a block out needs to know about Mermaid diagrams.
-pub struct MermaidContext<'a> {
-    /// Where rendered diagrams are looked up (and requested).
-    pub store: &'a MermaidStore,
-    /// The selections: a diagram they touch shows its source.
-    pub reveal: &'a [Range<BufferOffset>],
-    /// Device pixels per logical pixel.
-    pub scale: f32,
+fn render_fence(source: &str, options: &FenceRenderOptions) -> Result<FenceRaster, String> {
+    let image = render::render(
+        source,
+        &render::RenderOptions {
+            dark: options.dark,
+            scale: options.scale,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(FenceRaster {
+        pixels: image.pixels,
+        width_px: image.width_px,
+        height_px: image.height_px,
+        width: image.width,
+        height: image.height,
+    })
 }

@@ -5,6 +5,7 @@ mod activity;
 mod dirty;
 mod drop;
 mod edit;
+pub(crate) mod formatter;
 mod ime;
 mod import;
 mod import_insert;
@@ -45,12 +46,12 @@ pub use prepare::FrameStats;
 use crate::canvas::{
     BlockLayout, BlockLayoutCache, EditorCanvasElement, PreparedFrame, ScrollbarGeometry,
 };
+use crate::fence::FenceStore;
 use crate::highlight::{HighlightCacheStats, HighlightStore};
 use crate::math::MathStore;
 use crate::media::{MediaStore, PlayerStore};
-use crate::mermaid::MermaidStore;
 use crate::model::{ModelEvent, WorkspaceModel};
-use crate::official_plugins::ActivePlugins;
+use crate::official_plugins::{ActivePlugins, fence_renderers};
 use crate::theme::Theme;
 
 /// Why a view could not be opened.
@@ -146,12 +147,12 @@ pub struct EditorView {
     /// Measured extents of the huge blocks the cache holds windowed layouts of.
     pub(crate) lazy: crate::canvas::LazyHeights,
     pub(crate) math: MathStore,
-    pub(crate) mermaid: Option<Rc<MermaidStore>>,
+    pub(crate) fences: Option<Rc<FenceStore>>,
     /// Test seam: keep async work queued instead of spawning it, so a test
     /// decides when it completes.
     pub(crate) hold_media_for_test: bool,
     pub(crate) hold_math_for_test: bool,
-    pub(crate) hold_mermaid_for_test: bool,
+    pub(crate) hold_fence_for_test: bool,
     pub(crate) hold_highlight_for_test: bool,
     pub(crate) highlighting: Option<HighlightStore>,
     pub(crate) media: MediaStore,
@@ -339,7 +340,7 @@ impl EditorView {
                 cx.notify();
             }
         });
-        let plugins = ActivePlugins::current(cx);
+        let renderers = fence_renderers(cx).collect::<Vec<_>>();
         let plugin_changes = cx.observe_global::<ActivePlugins>(Self::sync_render_plugins);
         Self {
             model,
@@ -357,13 +358,13 @@ impl EditorView {
             inactive_lazy: None,
             hold_media_for_test: false,
             hold_math_for_test: false,
-            hold_mermaid_for_test: false,
+            hold_fence_for_test: false,
             hold_highlight_for_test: false,
             cache: BlockLayoutCache::new(),
             lazy: crate::canvas::LazyHeights::default(),
             math: MathStore::new(),
-            mermaid: plugins.mermaid.then(|| Rc::new(MermaidStore::new())),
-            highlighting: code_highlighting_enabled(plugins).then(HighlightStore::new),
+            fences: (!renderers.is_empty()).then(|| Rc::new(FenceStore::new(renderers))),
+            highlighting: crate::highlight::enabled(cx).then(HighlightStore::new),
             media: MediaStore::new(),
             players: PlayerStore::new(crate::media::backend_of(cx)),
             player_drag: None,
@@ -567,13 +568,13 @@ impl EditorView {
     #[doc(hidden)]
     pub fn hold_async_for_test(&mut self, hold: bool) {
         self.math.isolate_gate_for_test();
-        if let Some(store) = &self.mermaid {
+        if let Some(store) = &self.fences {
             store.isolate_gate_for_test();
         }
         self.media.isolate_gate_for_test();
         self.hold_media_for_test = hold;
         self.hold_math_for_test = hold;
-        self.hold_mermaid_for_test = hold;
+        self.hold_fence_for_test = hold;
         self.hold_highlight_for_test = hold;
     }
 
@@ -586,7 +587,7 @@ impl EditorView {
         let waiting = |layout: &crate::canvas::BlockLayout| {
             layout.math.iter().any(|dep| dep.pending)
                 || layout.media.iter().any(|dep| dep.pending)
-                || layout.mermaid.iter().any(|dep| dep.pending)
+                || layout.fences.iter().any(|dep| dep.pending)
                 || layout.highlight.is_some()
         };
         let count = |cache: &crate::canvas::BlockLayoutCache<crate::canvas::BlockLayout>| {
@@ -662,16 +663,20 @@ impl EditorView {
     }
 
     fn sync_render_plugins(&mut self, cx: &mut Context<Self>) {
-        let plugins = ActivePlugins::current(cx);
-        let mermaid_changed = plugins.mermaid != self.mermaid.is_some();
-        let highlighting = code_highlighting_enabled(plugins);
-        if !mermaid_changed && highlighting == self.highlighting.is_some() {
+        let renderers = fence_renderers(cx).collect::<Vec<_>>();
+        let previous = self
+            .fences
+            .as_ref()
+            .map_or(&[][..], |store| store.renderers.as_slice());
+        let fence_changed = previous != renderers;
+        let highlighting = crate::highlight::enabled(cx);
+        if !fence_changed && highlighting == self.highlighting.is_some() {
             return;
         }
-        if mermaid_changed {
-            self.mermaid = plugins.mermaid.then(|| {
-                let store = Rc::new(MermaidStore::new());
-                if self.hold_mermaid_for_test {
+        if fence_changed {
+            self.fences = (!renderers.is_empty()).then(|| {
+                let store = Rc::new(FenceStore::new(renderers));
+                if self.hold_fence_for_test {
                     store.isolate_gate_for_test();
                 }
                 store
@@ -760,10 +765,6 @@ fn estimator_of(theme: &Theme) -> pica_editor::HeightEstimator {
     }
 }
 
-fn code_highlighting_enabled(plugins: pica_settings::PluginSettings) -> bool {
-    cfg!(feature = "syntax-highlighting") && plugins.code_highlighting
-}
-
 impl Focusable for EditorView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -799,6 +800,7 @@ impl Render for EditorView {
             .children(self.frontmatter_island(cx))
             .children(table_controls);
         let root = actions::register(root, cx);
+        let root = crate::official_plugins::editor_actions(root, cx);
         // The focused object menu is a sibling so editing shortcuts stay scoped to the editor.
         div()
             .size_full()

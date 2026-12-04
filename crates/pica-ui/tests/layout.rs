@@ -653,7 +653,7 @@ fn the_format_button_edits_its_split_document_and_undo_restores_it(cx: &mut Test
         .read_with(cx, |view, _| view.settings_manager().clone());
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
-        settings.plugins.formatter = true;
+        settings.plugins.set_enabled("formatter", true);
         manager.save(settings, cx).expect("enable the formatter");
     });
     assert!(has_format_shortcut(cx));
@@ -693,7 +693,7 @@ fn the_format_button_edits_its_split_document_and_undo_restores_it(cx: &mut Test
 
     manager.update(cx, |manager, cx| {
         let mut settings = manager.settings().clone();
-        settings.plugins.formatter = false;
+        settings.plugins.set_enabled("formatter", false);
         manager.save(settings, cx).expect("disable the formatter");
     });
     assert!(!has_format_shortcut(cx));

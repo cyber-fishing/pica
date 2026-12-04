@@ -19,7 +19,7 @@ use crate::components::{
     SliderEvent, TextInput, TextInputEvent, test_target,
 };
 use crate::i18n;
-use crate::official_plugins::PluginId;
+use crate::official_plugins::PLUGINS;
 use crate::theme::Theme;
 
 mod about;
@@ -250,7 +250,7 @@ enum DraftField {
     McpEnabled,
     McpWriteMode,
     McpAgentReview,
-    Plugin(PluginId),
+    Plugin(&'static str),
     FeishuCliPath,
 }
 
@@ -280,7 +280,7 @@ impl DraftField {
             Self::McpAgentReview => {
                 draft.mcp.allow_agent_review == committed.mcp.allow_agent_review
             }
-            Self::Plugin(id) => id.setting(&draft.plugins) == id.setting(&committed.plugins),
+            Self::Plugin(id) => draft.plugins.enabled(id) == committed.plugins.enabled(id),
             Self::FeishuCliPath => draft.feishu.cli_path == committed.feishu.cli_path,
         }
     }
@@ -1037,18 +1037,27 @@ impl SettingsPanel {
             false,
             &mut self.conflicts,
         );
-        let feishu_was_enabled = self.draft.plugins.feishu;
-        for id in PluginId::ALL {
+        let feishu = crate::shell::feishu::PLUGIN.id;
+        let feishu_was_enabled = self.draft.plugins.enabled(feishu);
+        let mut plugins = committed.plugins.clone();
+        for plugin in PLUGINS {
+            let id = plugin.id;
+            let mut enabled = self.draft.plugins.enabled(id);
+            let committed_enabled = committed.plugins.enabled(id);
             merge_draft_value(
                 DraftField::Plugin(id),
-                &id.setting(&self.base.plugins),
-                &id.setting(&committed.plugins),
-                id.setting_mut(&mut self.draft.plugins),
+                &self.base.plugins.enabled(id),
+                &committed_enabled,
+                &mut enabled,
                 false,
                 &mut self.conflicts,
             );
+            if enabled != committed_enabled {
+                plugins.set_enabled(id, enabled);
+            }
         }
-        if feishu_was_enabled && !self.draft.plugins.feishu {
+        self.draft.plugins = plugins;
+        if feishu_was_enabled && !self.draft.plugins.enabled(feishu) {
             self.feishu_probe.reset();
         }
         let refresh_feishu = merge_draft_value(
@@ -1087,7 +1096,7 @@ impl SettingsPanel {
     fn replace_draft(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         let refresh_feishu = self.draft.feishu.cli_path != settings.feishu.cli_path;
         self.draft = settings;
-        if !self.draft.plugins.feishu {
+        if !self.draft.plugins.enabled(crate::shell::feishu::PLUGIN.id) {
             self.feishu_probe.reset();
         }
         if refresh_feishu {
@@ -1225,7 +1234,7 @@ impl SettingsPanel {
         ];
         fields
             .into_iter()
-            .chain(PluginId::ALL.into_iter().map(DraftField::Plugin))
+            .chain(PLUGINS.iter().map(|plugin| DraftField::Plugin(plugin.id)))
             .filter(|f| !f.matches_committed(&self.base, &self.draft))
             .count()
             + NumericField::ALL

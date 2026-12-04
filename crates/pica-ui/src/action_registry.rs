@@ -5,13 +5,14 @@
 //! one existing GPUI action, while the owning view keeps the business logic.
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, MenuItem, SharedString, Window};
 use pica_buffer::Revision;
 use pica_workspace::{DocumentId, WorkspacePath};
 
 use crate::components::Icon;
-use crate::editor::{FormatDocument, InsertImage, ToggleDraft};
+use crate::editor::{InsertImage, ToggleDraft};
 use crate::export::Unavailable;
 use crate::github::{CreateRepository, PublishDocsSite, SignIn, SignOut};
 use crate::i18n;
@@ -20,10 +21,6 @@ use crate::keymap::{
     ExportDocument, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
 };
 use crate::shell::site_publish::PublishSite;
-use crate::shell::{
-    CreateFeishuDocument, ImportFromFeishu, LinkToFeishu, ShowFeishuDiff, SyncWithFeishu,
-    UnlinkFromFeishu,
-};
 use crate::site_visibility::ToggleSiteVisibility;
 
 /// Stable identifier of the local-document export command.
@@ -68,14 +65,14 @@ pub const FEISHU_DIFF_ID: &str = "feishu.diff";
 pub const FEISHU_CREATE_ID: &str = "feishu.create";
 
 #[derive(Clone, Copy)]
-struct ActionFactory {
+pub(crate) struct ActionFactory {
     instantiate: fn() -> Box<dyn Action>,
     bind: fn(&'static str, Option<&'static str>) -> KeyBinding,
 }
 
 impl ActionFactory {
     /// GPUI's static binding constructor takes a concrete action type.
-    const fn of<A: Action + Default>() -> Self {
+    pub(crate) const fn of<A: Action + Default>() -> Self {
         Self {
             instantiate: || Box::new(A::default()),
             bind: |chord, context| KeyBinding::new(chord, A::default(), context),
@@ -260,19 +257,19 @@ impl ActionTarget {
 /// Immutable metadata for one compiled-in product action.
 #[derive(Clone, Copy)]
 pub struct ActionDescriptor {
-    id: &'static str,
-    title_key: &'static str,
-    accessibility_key: &'static str,
-    icon: Icon,
-    default_binding: Option<DefaultBinding>,
-    target: TargetRequirement,
-    unavailable: UnavailablePolicy,
+    pub(crate) id: &'static str,
+    pub(crate) title_key: &'static str,
+    pub(crate) accessibility_key: &'static str,
+    pub(crate) icon: Icon,
+    pub(crate) default_binding: Option<DefaultBinding>,
+    pub(crate) target: TargetRequirement,
+    pub(crate) unavailable: UnavailablePolicy,
     /// Target-explanation override for disabled non-export commands.
-    unavailable_key: Option<&'static str>,
-    menu: bool,
-    command_palette: bool,
-    rebindable: bool,
-    action: ActionFactory,
+    pub(crate) unavailable_key: Option<&'static str>,
+    pub(crate) menu: bool,
+    pub(crate) command_palette: bool,
+    pub(crate) rebindable: bool,
+    pub(crate) action: ActionFactory,
 }
 
 impl ActionDescriptor {
@@ -450,7 +447,7 @@ impl ResolvedAction<'_> {
 
     /// Dispatches the one existing GPUI action. Disabled commands are inert.
     pub fn execute(&self, window: &mut Window, cx: &mut App) {
-        if self.enabled {
+        if self.enabled && crate::official_plugins::action_available(self.descriptor.id, cx) {
             window.dispatch_action((self.descriptor.action.instantiate)(), cx);
         }
     }
@@ -662,11 +659,11 @@ pub enum RegistryError {
 }
 
 const NO_REVISION: RevisionPolicy = RevisionPolicy::NotCaptured;
-const ANY_TARGET: TargetRequirement = TargetRequirement {
+pub(crate) const ANY_TARGET: TargetRequirement = TargetRequirement {
     document: DocumentKind::Any,
     revision: NO_REVISION,
 };
-const MARKDOWN_TARGET: TargetRequirement = TargetRequirement {
+pub(crate) const MARKDOWN_TARGET: TargetRequirement = TargetRequirement {
     document: DocumentKind::Markdown,
     revision: NO_REVISION,
 };
@@ -710,25 +707,6 @@ const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     command_palette: true,
     rebindable: true,
     action: ActionFactory::of::<InsertImage>(),
-};
-
-const FORMAT_DOCUMENT: ActionDescriptor = ActionDescriptor {
-    id: FORMAT_DOCUMENT_ID,
-    title_key: "menu.format_document",
-    accessibility_key: "menu.format_document",
-    icon: Icon::FileText,
-    default_binding: Some(DefaultBinding {
-        mac: "shift-alt-f",
-        other: "shift-alt-f",
-        context: Some(crate::editor::KEY_CONTEXT),
-    }),
-    target: MARKDOWN_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: true,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<FormatDocument>(),
 };
 
 const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
@@ -893,94 +871,9 @@ const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ToggleDraft>(),
 };
 
-const FEISHU_IMPORT: ActionDescriptor = ActionDescriptor {
-    id: FEISHU_IMPORT_ID,
-    title_key: "feishu_sync.import_title",
-    accessibility_key: "feishu_sync.import_title",
-    icon: Icon::FilePlus,
-    default_binding: None,
-    target: ANY_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: None,
-    menu: false,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<ImportFromFeishu>(),
-};
-
-const FEISHU_SYNC: ActionDescriptor = ActionDescriptor {
-    id: FEISHU_SYNC_ID,
-    title_key: "feishu_sync.sync_title",
-    accessibility_key: "feishu_sync.sync_title",
-    icon: Icon::ExternalLink,
-    default_binding: None,
-    target: MARKDOWN_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<SyncWithFeishu>(),
-};
-
-const FEISHU_UNLINK: ActionDescriptor = ActionDescriptor {
-    id: FEISHU_UNLINK_ID,
-    title_key: "feishu_sync.unlink_title",
-    accessibility_key: "feishu_sync.unlink_title",
-    icon: Icon::ExternalLink,
-    default_binding: None,
-    target: MARKDOWN_TARGET,
-    unavailable: UnavailablePolicy::Disable,
-    unavailable_key: Some("command_palette.unavailable_markdown"),
-    menu: false,
-    command_palette: true,
-    rebindable: true,
-    action: ActionFactory::of::<UnlinkFromFeishu>(),
-};
-
-const fn feishu_note_command(
-    id: &'static str,
-    title_key: &'static str,
-    action: ActionFactory,
-) -> ActionDescriptor {
-    ActionDescriptor {
-        id,
-        title_key,
-        accessibility_key: title_key,
-        icon: Icon::ExternalLink,
-        default_binding: None,
-        target: MARKDOWN_TARGET,
-        unavailable: UnavailablePolicy::Disable,
-        unavailable_key: Some("command_palette.unavailable_markdown"),
-        menu: false,
-        command_palette: true,
-        rebindable: true,
-        action,
-    }
-}
-
-const FEISHU_LINK: ActionDescriptor = feishu_note_command(
-    FEISHU_LINK_ID,
-    "feishu_sync.link_title",
-    ActionFactory::of::<LinkToFeishu>(),
-);
-
-const FEISHU_DIFF: ActionDescriptor = feishu_note_command(
-    FEISHU_DIFF_ID,
-    "feishu_sync.diff_title",
-    ActionFactory::of::<ShowFeishuDiff>(),
-);
-
-const FEISHU_CREATE: ActionDescriptor = feishu_note_command(
-    FEISHU_CREATE_ID,
-    "feishu_sync.create_title",
-    ActionFactory::of::<CreateFeishuDocument>(),
-);
-
-static ACTIONS: [ActionDescriptor; 19] = [
+const WORKBENCH_ACTIONS: &[ActionDescriptor] = &[
     EXPORT_DOCUMENT,
     INSERT_MEDIA,
-    FORMAT_DOCUMENT,
     OPEN_SETTINGS,
     TOGGLE_PROJECTION,
     SHOW_COMMAND_PALETTE,
@@ -991,14 +884,15 @@ static ACTIONS: [ActionDescriptor; 19] = [
     SITE_PUBLISH_GITHUB_DOCS,
     SITE_TOGGLE_VISIBILITY,
     TOGGLE_DRAFT,
-    FEISHU_IMPORT,
-    FEISHU_SYNC,
-    FEISHU_UNLINK,
-    FEISHU_LINK,
-    FEISHU_DIFF,
-    FEISHU_CREATE,
 ];
-static REGISTRY: ActionRegistry = ActionRegistry::new(&ACTIONS);
+static ACTIONS: LazyLock<Vec<ActionDescriptor>> = LazyLock::new(|| {
+    WORKBENCH_ACTIONS
+        .iter()
+        .copied()
+        .chain(crate::official_plugins::commands())
+        .collect()
+});
+static REGISTRY: LazyLock<ActionRegistry> = LazyLock::new(|| ActionRegistry::new(&ACTIONS));
 
 /// The process-wide closed product registry.
 #[must_use]
@@ -1187,9 +1081,9 @@ mod tests {
             [
                 EXPORT_DOCUMENT_ID,
                 INSERT_MEDIA_ID,
-                FORMAT_DOCUMENT_ID,
                 OPEN_SETTINGS_ID,
                 TOGGLE_PROJECTION_ID,
+                GITHUB_SIGN_IN_ID,
             ],
             "the first commands keep their order as later ones are appended"
         );
@@ -1295,7 +1189,7 @@ mod tests {
 
     #[test]
     fn every_default_binding_matches_the_dispatched_action() {
-        for descriptor in &ACTIONS {
+        for descriptor in registry().descriptors() {
             for platform in [ShortcutPlatform::Mac, ShortcutPlatform::Other] {
                 let binding = descriptor.key_binding(platform);
                 assert_eq!(binding.is_some(), descriptor.default_binding().is_some());

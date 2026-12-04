@@ -15,11 +15,11 @@ use crate::canvas::geometry::{self, Rect, RowShape};
 use crate::canvas::grid::{Grid, TableDep};
 use crate::canvas::style::Surface;
 use crate::canvas::textmap::{BlockOffset, ShapedIndex, TextMap};
+use crate::fence::{FenceImage, FenceKey};
 use crate::highlight::CodeKey;
 use crate::math::inline::Placeholder;
 use crate::math::{MathImage, MathKey};
 use crate::media::{MediaImage, MediaKey};
-use crate::mermaid::{MermaidImage, MermaidKey};
 use pica_buffer::{Bias, BufferOffset};
 
 /// One hard line of a leaf, shaped and wrapped.
@@ -103,10 +103,10 @@ pub struct PlayerBox {
     pub h: f32,
 }
 
-/// A statically rendered Mermaid diagram placed in a leaf.
-pub struct MermaidBox {
+/// A rasterized fence preview placed in a leaf.
+pub struct FenceBox {
     /// The image to paint.
-    pub image: Arc<MermaidImage>,
+    pub image: Arc<FenceImage>,
     /// Left edge.
     pub x: f32,
     /// Top edge.
@@ -149,14 +149,14 @@ pub struct MediaDep {
     pub pending: bool,
 }
 
-/// What a block's layout assumed about one Mermaid diagram.
-pub struct MermaidDep {
+/// What a block's layout assumed about one fence preview.
+pub struct FenceDep {
     /// The fence range whose selection reveals the source.
     pub range: Range<BlockOffset>,
     /// Whether this layout showed the source.
     pub revealed: bool,
     /// Source, theme-epoch and scale key.
-    pub key: MermaidKey,
+    pub key: FenceKey,
     /// Whether this layout is waiting for the render.
     pub pending: bool,
 }
@@ -202,8 +202,8 @@ pub struct LeafLayout {
     pub media: Vec<MediaBox>,
     /// The audio and video players placed in this leaf.
     pub players: Vec<PlayerBox>,
-    /// The static Mermaid diagram painted in this leaf.
-    pub mermaid: Vec<MermaidBox>,
+    /// The fence preview images painted in this leaf.
+    pub fences: Vec<FenceBox>,
     /// The grid of a table shown rendered; the leaf has no rows then.
     pub grid: Option<Grid>,
     /// What a table's layout assumed about the selection.
@@ -411,8 +411,8 @@ pub struct BlockLayout {
     pub math: Vec<MathDep>,
     /// The local Markdown images the layout depends on.
     pub media: Vec<MediaDep>,
-    /// The Mermaid diagrams the layout depends on.
-    pub mermaid: Vec<MermaidDep>,
+    /// The fence previews the layout depends on.
+    pub fences: Vec<FenceDep>,
     /// A pending Tree-sitter scope request, if this is a supported code block.
     pub highlight: Option<HighlightDep>,
     /// Only the leaves of some groups are shaped (a huge block laid out by
@@ -441,14 +441,14 @@ impl BlockLayout {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             crate::reveal::touched(reveal, &range) == dep.revealed
         });
-        let mermaid = self.mermaid.iter().all(|dep| {
+        let fences = self.fences.iter().all(|dep| {
             let range = dep.range.start.absolute(origin)..dep.range.end.absolute(origin);
             dep.key.scale_bits == scale_bits
                 && crate::reveal::touched(reveal, &range) == dep.revealed
         });
         formulas
             && media
-            && mermaid
+            && fences
             && self
                 .leaves
                 .iter()
@@ -471,12 +471,10 @@ impl BlockLayout {
         self.media.iter().any(|dep| dep.pending && dep.key == *key)
     }
 
-    /// Whether the layout is waiting for the Mermaid render of `key`.
+    /// Whether the layout is waiting for the fence preview of `key`.
     #[must_use]
-    pub fn waits_on_mermaid(&self, key: &MermaidKey) -> bool {
-        self.mermaid
-            .iter()
-            .any(|dep| dep.pending && dep.key == *key)
+    pub fn waits_on_fence(&self, key: &FenceKey) -> bool {
+        self.fences.iter().any(|dep| dep.pending && dep.key == *key)
     }
 
     /// Whether the layout is waiting for the code-body scopes of `key`.
