@@ -308,11 +308,12 @@ fn selected_cases() -> Vec<(&'static str, bool)> {
 fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
     let layout = std::env::var("PICA_UI_ACCEPTANCE_LAYOUT").unwrap_or_else(|_| "default".into());
     let (width, height, locale, theme, zoom_steps) = match layout.as_str() {
-        "default" => (1200., 800., "zh-CN", Theme::light(), 0),
-        "compact" => (720., 480., "en", Theme::dark(), 0),
-        "zoomed" => (824., 650., "zh-CN", Theme::light(), 4),
-        _ => panic!("unknown acceptance layout: {layout}"),
-    };
+        "default" => Some((1200., 800., "zh-CN", Theme::light(), 0)),
+        "compact" => Some((720., 480., "en", Theme::dark(), 0)),
+        "zoomed" => Some((824., 650., "zh-CN", Theme::light(), 4)),
+        _ => None,
+    }
+    .expect("PICA_UI_ACCEPTANCE_LAYOUT must be default, compact, or zoomed");
     cx.update(|cx| {
         SettingsManager::zoom_editor(pica_settings::ZoomStep::Reset, cx);
         for _ in 0..zoom_steps {
