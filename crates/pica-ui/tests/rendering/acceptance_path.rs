@@ -32,18 +32,28 @@ fn settled_frame(
     input: impl FnOnce(&mut gpui::Window, &mut gpui::App),
 ) -> InputFrame {
     let start = Instant::now();
-    let (paint, prepare) = cx
+    let (event, paint, prepare) = cx
         .update_window(window, |_, w, cx| {
+            let event_start = Instant::now();
             input(w, cx);
-            (timed_draw(w, cx), prepare_ms(editor, cx))
+            let event = millis(event_start);
+            (event, timed_draw(w, cx), prepare_ms(editor, cx))
         })
         .expect("input frame");
+    let first = millis(start);
+    let drain_start = Instant::now();
     cx.run_until_parked();
-    cx.update_window(window, |_, w, cx| w.draw(cx).clear(cx))
+    let drain = millis(drain_start);
+    let redraw = cx
+        .update_window(window, |_, w, cx| timed_draw(w, cx))
         .expect("settled frame");
     InputFrame {
         settled: millis(start),
+        event,
         paint,
+        first,
+        drain,
+        redraw,
         prepare,
     }
 }
@@ -314,7 +324,14 @@ fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
         _ => None,
     }
     .expect("PICA_UI_ACCEPTANCE_LAYOUT must be default, compact, or zoomed");
+    let checks = std::env::var("PICA_UI_ACCEPTANCE_CHECKS").unwrap_or_else(|_| "on".into());
+    assert!(matches!(checks.as_str(), "on" | "off"), "unknown Markdown checks option: {checks}");
     cx.update(|cx| {
+        SettingsManager::ensure(cx).update(cx, |manager, cx| {
+            let mut settings = manager.settings().clone();
+            settings.plugins.set_enabled("markdown_checks", checks == "on");
+            manager.save(settings, cx).expect("acceptance settings");
+        });
         SettingsManager::zoom_editor(pica_settings::ZoomStep::Reset, cx);
         for _ in 0..zoom_steps {
             SettingsManager::zoom_editor(pica_settings::ZoomStep::In, cx);
@@ -323,6 +340,7 @@ fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
         theme.install(cx);
     });
     println!("{PATH_HEADER}");
+    println!("{INPUT_HEADER}");
     for (case, scrolls) in selected_cases() {
         let source = samples.join(case);
         let files = std::fs::read_dir(&source)
@@ -335,16 +353,16 @@ fn measure_path(cx: &mut HeadlessAppContext, samples: &Path) {
         // Round 0 warms caches and the renderer; its numbers are discarded.
         for round in 0..=PATH_ROUNDS {
             let copy = copy_case(&source);
-            let row = run_path_round(
+            let measured = run_path_round(
                 cx,
                 copy.path(),
                 scrolls,
                 size(px(width), px(height)),
                 layout == "zoomed",
-            )
-            .csv(case, round, chars, files);
+            );
             if round > 0 {
-                println!("{row}");
+                println!("{}", measured.csv(case, round, chars, files));
+                println!("{}", measured.input_csv(case, round, &checks));
             }
         }
     }

@@ -8,6 +8,7 @@
 # each group. Writes the per-round CSV (with each group's load), OUT_CSV.meta
 # (build, machine), OUT_CSV.log (raw harness output) and prints a Markdown
 # summary that marks groups whose 1-minute load exceeded 0.5 x CPU count.
+# PICA_UI_ACCEPTANCE_CHECKS=off runs the same path without desktop diagnostics.
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -47,7 +48,7 @@ NCPU="$(ncpu)"
     echo "machine=$(machine)"
     echo "ncpu=$NCPU"
     echo "rustc=$(rustc --version)"
-    echo "settings=$LAYOUT headless-renderer TestDispatcher"
+    echo "settings=$LAYOUT checks=${PICA_UI_ACCEPTANCE_CHECKS:-on} headless-renderer TestDispatcher"
     echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >"$OUT.meta"
 cat "$OUT.meta" >&2
@@ -61,4 +62,6 @@ for case in "${CASES[@]}"; do
 done
 python3 -I "$ROOT/scripts/ui_acceptance_groups.py" merge "$OUT.log" "$NCPU" >"$OUT"
 echo "wrote $OUT" >&2
+awk -F, '/^UI393_INPUT_HEADER,/ && !header++ || /^UI393_INPUT,/ { sub(/^[^,]+,/, ""); print }' \
+    "$OUT.log" >"$OUT.input.csv"
 python3 -I "$ROOT/scripts/ui_acceptance_summary.py" "$OUT"
