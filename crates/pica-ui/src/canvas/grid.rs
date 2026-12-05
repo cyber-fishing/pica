@@ -51,6 +51,18 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// The painted table's outer edges in block coordinates.
+    pub(crate) fn bounds(&self) -> Option<Rect> {
+        let (&x, &right) = self.column_edges.first().zip(self.column_edges.last())?;
+        let (&y, &bottom) = self.row_edges.first().zip(self.row_edges.last())?;
+        Some(Rect {
+            x,
+            y,
+            w: right - x,
+            h: bottom - y,
+        })
+    }
+
     /// The box of `cell` including its padding, block-local.
     #[must_use]
     pub fn cell_rect(&self, cell: &GridCell) -> Rect {

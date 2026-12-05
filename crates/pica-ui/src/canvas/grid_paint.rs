@@ -19,10 +19,15 @@ pub(super) fn paint_grid(
     height: f32,
     window: &mut Window,
 ) {
-    let (Some(left), Some(right)) = (grid.column_edges.first(), grid.column_edges.last()) else {
+    let Some(Rect {
+        x: left,
+        y: top,
+        w: width,
+        h: extent,
+    }) = grid.bounds()
+    else {
         return;
     };
-    let width = (right - left).max(0.0);
     let thickness = theme.table_rule_width;
     let visible = |top: f32, extent: f32| dy + top + extent >= 0.0 && dy + top <= height;
     let paint = |rect: Rect, color, window: &mut Window| {
@@ -45,7 +50,7 @@ pub(super) fn paint_grid(
         };
         if let Some(color) = color {
             let rect = Rect {
-                x: *left,
+                x: left,
                 y: *top,
                 w: width,
                 h: bottom - top,
@@ -53,9 +58,6 @@ pub(super) fn paint_grid(
             paint(rect, color, window);
         }
     }
-    let (Some(top), Some(bottom)) = (grid.row_edges.first(), grid.row_edges.last()) else {
-        return;
-    };
     let last = grid.row_edges.len().saturating_sub(1);
     for (at, edge) in grid.row_edges.iter().enumerate() {
         if !visible(*edge, thickness) {
@@ -64,14 +66,14 @@ pub(super) fn paint_grid(
         // The outer rules sit inside the table so its extent stays exact.
         let y = if at == last { edge - thickness } else { *edge };
         let rect = Rect {
-            x: *left,
+            x: left,
             y,
             w: width,
             h: thickness,
         };
         paint(rect, theme.table_rule, window);
     }
-    if !visible(*top, bottom - top) {
+    if !visible(top, extent) {
         return;
     }
     let last = grid.column_edges.len().saturating_sub(1);
@@ -79,9 +81,9 @@ pub(super) fn paint_grid(
         let x = if at == last { edge - thickness } else { *edge };
         let rect = Rect {
             x,
-            y: *top,
+            y: top,
             w: thickness,
-            h: bottom - top,
+            h: extent,
         };
         paint(rect, theme.table_rule, window);
     }
