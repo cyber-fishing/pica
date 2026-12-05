@@ -779,12 +779,20 @@ fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut T
     for width in [800.0, 420.0, 800.0] {
         cx.simulate_resize(size(px(width), px(600.0)));
         settle(cx);
-        let (cell_text_left, _) = spot(&fx, cx, header);
-        let grid_left = cell_text_left - Theme::light().table_cell_padding_x;
         let trigger = cx.update(|window, _| window.find("table-actions").bounds());
-        assert!((f32::from(trigger.origin.x) - grid_left).abs() <= 3.0);
+        assert!((trigger.center().y - px(before.1)).abs() <= px(2.0));
         open_menu(cx);
-        let bounds = cx.update(|window, _| window.find("preview-menu").bounds());
+        let (outline, bounds) = cx.update(|window, _| {
+            (
+                window.find("table-object-outline").bounds(),
+                window.find("preview-menu").bounds(),
+            )
+        });
+        assert!(
+            (trigger.right() < outline.left() && bounds.right() < outline.left())
+                || (trigger.left() > outline.right() && bounds.left() > outline.right()),
+            "the trigger and its menu share the same side of a short table"
+        );
         assert!(bounds.origin.x >= px(0.0));
         assert!(bounds.origin.x + bounds.size.width <= px(width));
         cx.simulate_keystrokes("escape");
@@ -796,6 +804,90 @@ fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut T
     });
     settle(cx);
     assert!(cx.update(|window, _| window.find_all("table-actions").is_empty()));
+}
+
+#[gpui::test]
+fn table_controls_follow_the_selected_row_in_the_scrolled_frame(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
+
+    let mut sample = "intro\n\n".repeat(4);
+    sample.push_str("| Question | Answer |\n| --- | --- |\n| selected | A |\n");
+    sample.push_str(&"| next | B |\n".repeat(40));
+    let (fx, cx) = fixture(cx, &sample);
+    cx.simulate_resize(size(px(1600.), px(720.)));
+    let cell = sample.find("selected").expect("first body cell");
+    caret_at(&fx, cx, cell);
+    settle(cx);
+    let trigger = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("table-actions")
+                .map(|button| button.bounds())
+        })
+    };
+    let scroll = |cx: &mut VisualTestContext, dy: f32| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(1120.), px(250.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        // Verify after one render, without waiting for an unrelated redraw or caret blink.
+        cx.update(|window, cx| window.render_frame(cx));
+    };
+    let before = trigger(cx).expect("selected row has an action");
+    let (_, caret_y) = spot(&fx, cx, cell);
+    assert!((before.center().y - px(caret_y)).abs() <= px(2.0));
+    scroll(cx, -38.0);
+    let after = trigger(cx).expect("row remains visible");
+    assert_eq!(after.origin.x, before.origin.x);
+    assert!((before.origin.y - after.origin.y - px(38.0)).abs() <= px(1.0));
+
+    open_menu(cx);
+    let menu =
+        |cx: &mut VisualTestContext| cx.update(|window, _| window.find("preview-menu").bounds());
+    let initial_menu = menu(cx);
+    scroll(cx, -20.0);
+    let moved_menu = menu(cx);
+    assert!((initial_menu.origin.y - moved_menu.origin.y - px(20.0)).abs() <= px(1.0));
+    scroll(cx, -340.0);
+    assert!(
+        !menu_open(cx),
+        "the menu closes once its selected row leaves the pane"
+    );
+    assert!(
+        trigger(cx).is_none(),
+        "no trigger stays at the top of the table"
+    );
+    cx.simulate_keystrokes("shift-f10");
+    settle(cx);
+    assert!(
+        !menu_open(cx),
+        "keyboard cannot reopen a menu for a hidden row"
+    );
+
+    scroll(cx, 398.0);
+    assert_eq!(trigger(cx), Some(before));
+}
+
+#[gpui::test]
+fn selecting_another_table_moves_the_action_to_the_new_row(cx: &mut TestAppContext) {
+    let sample = format!("{DOC}\n| Other | Table |\n| --- | --- |\n| second | cell |\n");
+    let (fx, cx) = fixture(cx, &sample);
+    cx.simulate_resize(size(px(1600.), px(720.)));
+    caret_at(&fx, cx, at("| d") + 2);
+    settle(cx);
+    open_menu(cx);
+    let other = sample.find("second").expect("second table body");
+    let (x, y) = spot(&fx, cx, other);
+    click(cx, (x + 1.0, y));
+    settle(cx);
+    assert!(!menu_open(cx));
+    let trigger = cx.update(|window, _| window.find("table-actions").bounds());
+    assert!((trigger.center().y - px(y)).abs() <= px(2.0));
+    open_menu(cx);
+    let cell = cx.update(|window, _| window.find("table-reference-cell").bounds());
+    assert!((cell.center().y - px(y)).abs() <= px(2.0));
 }
 
 #[gpui::test]

@@ -336,8 +336,10 @@ impl EditorView {
             }
         });
         let focus_handle = cx.focus_handle();
-        let blur = cx.on_focus_out(&focus_handle, window, |this, _, _, _| {
+        let focus_in = cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify());
+        let blur = cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
             this.cancel_wheel_motion();
+            cx.notify();
         });
         let table_menu_focus = cx.focus_handle();
         let table_menu_blur = cx.on_focus_out(&table_menu_focus, window, |this, _, _, cx| {
@@ -400,7 +402,13 @@ impl EditorView {
             agent_decorations: Vec::new(),
             started: Instant::now(),
             stats: FrameStats::default(),
-            _subscriptions: vec![subscription, blur, table_menu_blur, plugin_changes],
+            _subscriptions: vec![
+                subscription,
+                focus_in,
+                blur,
+                table_menu_blur,
+                plugin_changes,
+            ],
             _blink: blink,
         }
     }
@@ -819,7 +827,7 @@ impl Focusable for EditorView {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = Theme::current(cx).editor_background;
         let cursor = if self.scrollbar_hovered || self.scrollbar_drag.is_some() {
             CursorStyle::Arrow
@@ -828,7 +836,8 @@ impl Render for EditorView {
         } else {
             CursorStyle::IBeam
         };
-        let (table_controls, table_menu) = self.table_island(window, cx);
+        let table_overlay = (self.table_menu.is_some() || island::PLUGIN.enabled(cx))
+            .then(|| Self::table_overlay(cx.entity()));
         let root = div()
             .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -843,15 +852,13 @@ impl Render for EditorView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .child(EditorCanvasElement::new(cx.entity()))
-            .children(self.frontmatter_island(cx))
-            .children(table_controls);
+            .children(self.frontmatter_island(cx));
         let root = actions::register(root, cx);
         let root = crate::official_plugins::editor_actions(root, cx);
-        // The focused object menu is a sibling so editing shortcuts stay scoped to the editor.
         div()
             .size_full()
             .overflow_hidden()
             .child(root)
-            .children(table_menu)
+            .children(table_overlay)
     }
 }
