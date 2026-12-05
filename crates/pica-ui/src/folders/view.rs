@@ -1,11 +1,12 @@
 use gpui::{
-    AnyElement, Context, Corners, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
-    img, prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
+    Window, div, font, prelude::FluentBuilder, px, relative, uniform_list,
 };
+use pica_editor::{ListMarker, RunStyle};
 use pica_workspace::EntryKind;
 
-use super::data::{Item, Preview};
+use super::data::{Preview, PreviewLine};
 use super::{FolderBrowser, View};
 use crate::components::{Button, ControlSize, Icon, Menu, SegmentedControl};
 use crate::i18n::{self, tr};
@@ -242,11 +243,13 @@ impl FolderBrowser {
                 .previews
                 .iter()
                 .find(|(p, _)| p == &entry.path)
-                .map(|(_, v)| v.as_ref());
-            let caption = preview
-                .and_then(|p| p.count)
-                .map(number)
-                .unwrap_or_else(|| kind_name(entry.kind));
+                .map(|(_, preview)| preview);
+            let caption = (entry.kind != EntryKind::Markdown).then(|| {
+                preview
+                    .and_then(|p| p.count)
+                    .map(number)
+                    .unwrap_or_else(|| kind_name(entry.kind))
+            });
             let header = div()
                 .flex_none()
                 .flex()
@@ -283,13 +286,13 @@ impl FolderBrowser {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(entry.name.clone()),
                         )
-                        .child(
+                        .children(caption.map(|caption| {
                             div()
                                 .truncate()
                                 .text_size(px(shell.ui_font_size_small))
                                 .text_color(theme.text_muted)
-                                .child(caption),
-                        ),
+                                .child(caption)
+                        })),
                 )
                 .child(
                     Icon::ChevronRight
@@ -298,12 +301,11 @@ impl FolderBrowser {
                         .color(theme.text_muted),
                 );
             return crate::components::test_target(
-                base.flex()
-                    .flex_col()
-                    .p_3()
-                    .gap_2()
-                    .child(header)
-                    .children(preview.and_then(|preview| card_preview(item, preview, theme))),
+                base.flex().flex_col().p_3().gap_2().child(header).children(
+                    preview
+                        .and_then(|preview| preview_content(preview, theme))
+                        .map(|content| content.flex_1()),
+                ),
             )
             .into_any_element();
         }
@@ -448,22 +450,7 @@ impl FolderBrowser {
                 )
                 .when_some(cached, |d, p| {
                     d.when_some(p.count, |d, count| d.child(number(count)))
-                        .when(!p.excerpt.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .max_h(px(68.))
-                                    .overflow_hidden()
-                                    .child(p.excerpt.clone()),
-                            )
-                        })
-                        .when_some(p.image.as_ref(), |d, image| {
-                            d.child(
-                                img(image.image.clone())
-                                    .w_full()
-                                    .h(px(75.))
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        })
+                        .children(preview_content(p, theme))
                 })
         });
         let peers = self.wide && !self.siblings.is_empty();
@@ -517,43 +504,94 @@ impl FolderBrowser {
     }
 }
 
-fn card_preview(item: &Item, preview: &Preview, theme: &Theme) -> Option<gpui::Div> {
+fn preview_content(preview: &Preview, theme: &Theme) -> Option<gpui::Div> {
     let shell = theme.shell;
-    if let Some(image) = &preview.image {
-        let image = image.image.clone();
-        let corners = Corners::all(px(shell.radius_sm));
-        return Some(
-            div().flex_1().min_h_0().overflow_hidden().child(
-                // Thumbnail dimensions affect drawing only. An Img's intrinsic
-                // aspect ratio can make its layout exceed this flex slot.
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, (), window, _| {
-                        let fit = ObjectFit::Contain.get_bounds(bounds, image.size(0));
-                        let _ = window.paint_image(bounds, fit, corners, image.clone(), 0, false);
-                    },
-                )
-                .size_full(),
-            ),
-        );
-    }
-    let has_title = !preview.title.is_empty() && preview.title != item.entry.name;
-    (has_title || !preview.excerpt.is_empty()).then(|| {
+    let mut prose = font(theme.body_font.clone());
+    prose.fallbacks = Some(theme.body_font_fallbacks.clone());
+    (!preview.lines.is_empty()).then(|| {
         div()
+            .flex()
+            .flex_col()
+            .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .border_t_1()
             .border_color(shell.border)
-            .pt_2()
+            .pt_1()
+            .font(prose)
             .text_size(px(shell.ui_font_size_small))
             .text_color(theme.text_muted)
-            .when(has_title, |d| {
-                d.child(div().truncate().child(preview.title.clone()))
-            })
-            .when(!preview.excerpt.is_empty(), |d| {
-                d.child(div().line_clamp(2).child(preview.excerpt.clone()))
-            })
+            .line_height(px(shell.ui_font_size_small * 1.3))
+            .children(
+                preview
+                    .lines
+                    .iter()
+                    .map(|line| preview_line(line, preview.lines.len() <= 2, theme)),
+            )
     })
+}
+
+fn preview_line(line: &PreviewLine, wrap: bool, theme: &Theme) -> gpui::Div {
+    let marker = line.marker.map(|marker| match marker {
+        ListMarker::Bullet => "•".to_owned(),
+        ListMarker::Ordered { number } => format!("{number}."),
+        ListMarker::Task { checked, .. } => if checked { "☑" } else { "☐" }.to_owned(),
+    });
+    let text = StyledText::new(line.text.clone())
+        .with_highlights(line.styles.iter().map(|(range, style)| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    font_weight: style.contains(RunStyle::STRONG).then_some(FontWeight::BOLD),
+                    font_style: style
+                        .contains(RunStyle::EMPHASIS)
+                        .then_some(FontStyle::Italic),
+                    color: style.contains(RunStyle::LINK).then_some(theme.link),
+                    background_color: style
+                        .contains(RunStyle::CODE)
+                        .then_some(theme.code_background),
+                    strikethrough: style.contains(RunStyle::STRIKETHROUGH).then_some(
+                        StrikethroughStyle {
+                            thickness: px(1.),
+                            color: None,
+                        },
+                    ),
+                    ..Default::default()
+                },
+            )
+        }))
+        .with_font_family_overrides(
+            line.styles
+                .iter()
+                .filter(|(_, style)| style.contains(RunStyle::CODE))
+                .map(|(range, _)| (range.clone(), theme.mono_font.clone())),
+        );
+    let rows = if wrap && !line.heading && marker.is_none() {
+        2
+    } else {
+        1
+    };
+    div()
+        .flex()
+        .flex_none()
+        .min_w_0()
+        .gap_1()
+        .when(line.quoted, |d| {
+            d.border_l_2().border_color(theme.quote_bar).pl_1()
+        })
+        .children(marker.map(|marker| div().flex_none().child(marker)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_clamp(rows)
+                .when(line.heading, |d| {
+                    d.text_size(px(theme.shell.ui_font_size))
+                        .text_color(theme.text)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(text),
+        )
 }
 
 impl FolderBrowser {

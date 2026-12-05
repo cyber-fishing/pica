@@ -69,7 +69,7 @@ pub(crate) struct FolderBrowser {
     rules: Option<Arc<FolderViewRules>>,
     listing: Option<Task<()>>,
     preview_task: Option<Task<()>>,
-    previews: VecDeque<(WorkspacePath, Arc<Preview>)>,
+    previews: VecDeque<(WorkspacePath, Preview)>,
     error: Option<String>,
     dirty: bool,
     visible: bool,
@@ -81,7 +81,6 @@ pub(crate) struct FolderBrowser {
 
 impl FolderBrowser {
     pub(crate) fn new(session: &WorkspaceSession, cx: &Context<Self>) -> Self {
-        cx.on_release(Self::clear_previews).detach();
         Self {
             source: Source {
                 root: session.root().into(),
@@ -105,18 +104,6 @@ impl FolderBrowser {
             wide: true,
             compact_toolbar: false,
             focus: cx.focus_handle(),
-        }
-    }
-
-    fn clear_previews(&mut self, cx: &mut gpui::App) {
-        for (_, preview) in self.previews.drain(..) {
-            Self::drop_preview(&preview, cx);
-        }
-    }
-    fn drop_preview(preview: &Preview, cx: &mut gpui::App) {
-        if let Some(image) = &preview.image {
-            let image = image.image.clone();
-            cx.defer(move |cx| cx.drop_image(image, None));
         }
     }
 
@@ -152,7 +139,7 @@ impl FolderBrowser {
         } else {
             self.dirty |= self.listing.take().is_some();
             self.preview_task = None;
-            self.clear_previews(cx);
+            self.previews.clear();
         }
     }
 
@@ -172,7 +159,7 @@ impl FolderBrowser {
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         self.preview_task = None;
-        self.clear_previews(cx);
+        self.previews.clear();
         if self.visible {
             self.reload(cx);
         }
@@ -381,7 +368,7 @@ impl FolderBrowser {
                     requested
                         .into_iter()
                         .map(|entry| {
-                            let preview = Arc::new(source.preview(&entry, &rules));
+                            let preview = source.preview(&entry, &rules);
                             (entry.path, preview)
                         })
                         .collect::<Vec<_>>()
@@ -391,9 +378,7 @@ impl FolderBrowser {
                 this.preview_task = None;
                 this.previews.extend(loaded);
                 while this.previews.len() > PREVIEW_CAPACITY {
-                    if let Some((_, old)) = this.previews.pop_front() {
-                        Self::drop_preview(&old, cx);
-                    }
+                    this.previews.pop_front();
                 }
                 cx.notify();
             });
