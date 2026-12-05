@@ -2,16 +2,18 @@ use super::*;
 use gpui::{AppContext as _, TestAppContext};
 
 #[test]
-fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
+fn folder_snippet_renders_markdown_from_a_bounded_prefix() {
+    use pica_editor::{ListMarker, RunStyle};
+
     let dir = tempfile::tempdir().unwrap();
     let notes = dir.path().join("notes");
     std::fs::create_dir(&notes).unwrap();
-    std::fs::write(notes.join("a.md"), "# First note\n").unwrap();
-    std::fs::write(notes.join("b.md"), "# River map\n\n![River](../map.png)\n").unwrap();
+    std::fs::write(notes.join("a.md"), "![Cover](../map.png)\n").unwrap();
+    std::fs::write(
+        notes.join("b.md"),
+        "# **River** map\n\n![River](../map.png)\n\nRead *field notes* with `pica` and [水](river.md).\n\n1. Inspect the map\n\n> Check the source\n\n# Beyond the preview",
+    ).unwrap();
     std::fs::write(notes.join("c.md"), "水".repeat(9000)).unwrap();
-    image::RgbaImage::new(24, 12)
-        .save(dir.path().join("map.png"))
-        .unwrap();
 
     let session = WorkspaceSession::open(dir.path(), Default::default()).unwrap();
     let source = Source {
@@ -27,8 +29,28 @@ fn folder_cover_uses_a_real_illustration_and_a_bounded_markdown_prefix() {
     let folder = rows.iter().find(|r| r.entry.name == "notes").unwrap();
     let preview = source.preview(&folder.entry, &rules);
     assert_eq!(preview.count, Some(3));
-    assert_eq!(preview.title, "River map");
-    assert!(preview.image.is_some());
+    assert_eq!(preview.lines.len(), 4);
+    assert!(preview.lines[0].heading);
+    assert_eq!(preview.lines[0].text, "River map");
+    assert_eq!(preview.lines[0].styles, [(0..5, RunStyle::STRONG)]);
+
+    let paragraph = &preview.lines[1];
+    assert_eq!(paragraph.text, "Read field notes with pica and 水.");
+    for (expected, style) in [
+        ("field notes", RunStyle::EMPHASIS),
+        ("pica", RunStyle::CODE),
+        ("水", RunStyle::LINK),
+    ] {
+        assert!(paragraph.styles.iter().any(|(range, run)| {
+            run.contains(style) && &paragraph.text[range.clone()] == expected
+        }));
+    }
+    assert_eq!(
+        preview.lines[2].marker,
+        Some(ListMarker::Ordered { number: 1 })
+    );
+    assert!(preview.lines[3].quoted);
+    assert_eq!(preview.lines[3].text, "Check the source");
     let prefix = source
         .files
         .markdown_prefix(&session.resolve("notes/c.md").unwrap())
@@ -239,7 +261,10 @@ fn gallery_previews_stay_in_their_rows_and_clicks_open_only_the_hit_card(cx: &mu
             .unwrap();
     }
     for (file, text) in [
-        ("a.md", "![Tall diagram](.assets/portrait.png)"),
+        (
+            "a.md",
+            "![Tall diagram](.assets/portrait.png)\n\n# **Portrait**\n\nA long paragraph with *words* and `code`.",
+        ),
         ("b.md", "![Wide diagram](.assets/landscape.png)"),
         (
             "c.md",
@@ -272,13 +297,23 @@ fn gallery_previews_stay_in_their_rows_and_clicks_open_only_the_hit_card(cx: &mu
     visual.run_until_parked();
     view.read_with(visual, |view, _| {
         assert_eq!(view.rows.len(), 4);
-        assert_eq!(
-            view.previews
+        let (a, b) = (
+            view.rows[0].entry.path.clone(),
+            view.rows[1].entry.path.clone(),
+        );
+        let preview = |path| {
+            &view
+                .previews
                 .iter()
-                .filter(|(_, p)| p.image.is_some())
-                .count(),
-            2,
-            "both thumbnails must be loaded"
+                .find(|(p, _)| p == path)
+                .unwrap()
+                .1
+                .lines
+        };
+        assert_eq!(preview(&a)[0].text, "Portrait");
+        assert!(
+            preview(&b).is_empty(),
+            "a media-only note keeps its file header"
         );
     });
 
@@ -326,13 +361,13 @@ fn gallery_previews_stay_in_their_rows_and_clicks_open_only_the_hit_card(cx: &mu
         );
     }
 
-    let over_thumbnail = visual.update(|window, cx| {
+    let over_preview = visual.update(|window, cx| {
         window.render_frame(cx);
-        let card = window.find_by_label("b.md").bounds();
+        let card = window.find_by_label("a.md").bounds();
         point(card.center().x, card.bottom() - px(20.))
     });
     visual.simulate_event(ScrollEvent {
-        position: over_thumbnail,
+        position: over_preview,
         delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
         touch_phase: TouchPhase::Moved,
         ..Default::default()
