@@ -36,6 +36,6 @@ pub use enter::enter;
 pub use heading::set_heading_level;
 pub use inline::{InlineFormat, toggle_inline};
 pub use link::{insert_link, paste, paste_at, paste_html};
-pub use list::{indent, outdent};
+pub use list::{indent, indent_or_insert_tab, outdent};
 pub use task::toggle_task;
 pub use typing::{delete_forward, insert_text};
