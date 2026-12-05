@@ -3,13 +3,15 @@
 use std::ops::Range;
 
 use pica_buffer::{Bias, BufferOffset, Rope, TextEdit, TextSource, Transaction, UndoPolicy};
-use pica_markdown::{RedNode, SyntaxKind, TokenKind};
+use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, TokenKind};
 
 use super::context::{
     Context, Segment, SegmentKind, line_segments, prefix_end, row_of, snapped_selections,
 };
 use super::edit::finish;
+use super::typing::insert_text;
 use super::verify::Preview;
+use crate::sync::changed_blocks;
 use crate::syntax_query::ItemParts;
 use crate::{DocumentSession, PaneState};
 
@@ -37,7 +39,14 @@ pub(crate) enum Direction {
 /// there.
 #[must_use]
 pub fn indent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
-    shift(session, pane, Direction::In)
+    shift(session, pane, Direction::In, false)
+}
+
+/// Handles Tab in Markdown. Outside a list it inserts a literal tab; a
+/// refused structural move leaves the text and selections intact.
+#[must_use]
+pub fn indent_or_insert_tab(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
+    shift(session, pane, Direction::In, true)
 }
 
 /// Moves every list item touched by the selections out one nesting level,
@@ -47,17 +56,26 @@ pub fn indent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction
 /// an IME composition is active, this returns `None`.
 #[must_use]
 pub fn outdent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
-    shift(session, pane, Direction::Out)
+    shift(session, pane, Direction::Out, false)
 }
 
-fn shift(session: &DocumentSession, pane: &PaneState, direction: Direction) -> Option<Transaction> {
+fn shift(
+    session: &DocumentSession,
+    pane: &PaneState,
+    direction: Direction,
+    tab_outside_list: bool,
+) -> Option<Transaction> {
     if pane.marked_range().is_some() {
         return None;
     }
     let selections = snapped_selections(session, pane);
+    let items = touched_items(session, &selections);
+    if items.is_empty() && tab_outside_list {
+        return insert_text(session, pane, "\t");
+    }
     let mut moved: Vec<(RedNode, Option<u64>)> = Vec::new();
     let mut edits: Vec<TextEdit> = Vec::new();
-    for item in touched_items(session, &selections) {
+    for item in items {
         let Some(shift) = item_shift_edits(session, &item, direction) else {
             continue;
         };
@@ -137,6 +155,12 @@ fn nested_after(session: &DocumentSession, edits: &[TextEdit], items: &[RedNode]
         return None;
     }
     let preview = Preview::new(session, edits)?;
+    // A moved item can nest correctly even while one of its descendants is
+    // absorbed as paragraph text. Compare the affected blocks on both sides.
+    let (old, new) = changed_blocks(session.syntax(), preview.syntax());
+    if count_list_items(session.syntax(), old) != count_list_items(preview.syntax(), new) {
+        return None;
+    }
     for item in items {
         let mut anchor = previous_sibling(item)?;
         while items.contains(&anchor) {
@@ -163,6 +187,20 @@ fn nested_after(session: &DocumentSession, edits: &[TextEdit], items: &[RedNode]
         }
     }
     Some(())
+}
+
+fn count_list_items(tree: &SyntaxTree, blocks: Range<usize>) -> usize {
+    let mut pending: Vec<_> = blocks
+        .filter_map(|index| tree.top_level_block(index))
+        .collect();
+    let mut count = 0;
+    while let Some(node) = pending.pop() {
+        if node.kind() == SyntaxKind::ListItem {
+            count += 1;
+        }
+        pending.extend(node.child_nodes());
+    }
+    count
 }
 
 /// Returns the innermost list items on the rows the selections cover,

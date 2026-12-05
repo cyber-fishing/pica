@@ -260,12 +260,7 @@ impl EditorView {
         if self.navigate_table(TableNavigation::Next, cx) {
             return;
         }
-        if !self.run(&commands::indent, cx) {
-            self.run(
-                &|session, pane| commands::insert_text(session, pane, "\t"),
-                cx,
-            );
-        }
+        self.run(&commands::indent_or_insert_tab, cx);
     }
 
     pub(crate) fn outdent(&mut self, cx: &mut Context<Self>) {

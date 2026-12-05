@@ -389,6 +389,17 @@ fn tab_outside_a_list_types_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_preserves_list_children_when_indent_would_turn_one_into_text(cx: &mut TestAppContext) {
+    let source = "\r\n-\n [\n\neste\n  - y\n\n   - e\r\n    - e\n";
+    let (fx, cx) = fixture(cx, source);
+    set_selection(&fx, cx, 2, source.len() - 1);
+    let before = selection(&fx, cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(&fx, cx), source);
+    assert_eq!(selection(&fx, cx), before);
+}
+
+#[gpui::test]
 fn format_shortcuts_round_trip(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, "a word b\n");
     set_selection(&fx, cx, 2, 6);

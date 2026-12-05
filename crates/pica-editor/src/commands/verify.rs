@@ -39,6 +39,11 @@ impl Preview {
         &self.text
     }
 
+    /// The incrementally reparsed tree after the edits.
+    pub(crate) fn syntax(&self) -> &SyntaxTree {
+        &self.tree
+    }
+
     /// Maps an offset of the original text to the edited text.
     pub(crate) fn map(&self, offset: BufferOffset, bias: Bias) -> BufferOffset {
         transform_offset(offset, bias, &self.edits)
