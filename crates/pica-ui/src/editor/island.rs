@@ -1,19 +1,19 @@
 //! Live table actions use the painted grid for anchoring and previews.
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, ScrollHandle, Styled, Window, div, px,
+    AnyElement, App, AvailableSpace, Context, Entity, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, ScrollHandle, Styled, Window, canvas,
+    div, px,
 };
 use pica_buffer::{BufferOffset, Revision, SelectionSet};
 use pica_editor::{ColumnAlignment, ProjectionPolicy, TableOp, TableView};
 
 use super::EditorView;
 use crate::canvas::{Grid, PreparedFrame, Rect};
-use crate::components::{Button, PreviewMenuItem, preview_menu, test_target};
+use crate::components::{Button, Icon, PreviewMenuItem, preview_menu, test_target};
 use crate::i18n::tr;
 use crate::theme::Theme;
 
-const TRIGGER_HEIGHT: f32 = 30.0;
 const MENU_WIDTH: f32 = 264.0;
 const MENU_HEIGHT: f32 = 366.0;
 const INSERT_MARK: f32 = 3.0;
@@ -209,56 +209,95 @@ impl<'a> Geometry<'a> {
         })
     }
 
-    fn menu_bounds(&self, frame: &PreparedFrame, cell: Option<Rect>, gap: f32) -> Rect {
+    fn visible_row(&self, frame: &PreparedFrame, target: Target) -> Option<Rect> {
+        let y = *self.grid.row_edges.get(target.row)? + self.dy;
+        let h = *self.grid.row_edges.get(target.row + 1)? + self.dy - y;
+        let center = y + h / 2.0;
+        (0.0..f32::from(frame.bounds.size.height))
+            .contains(&center)
+            .then_some(Rect {
+                y,
+                h,
+                ..self.bounds
+            })
+    }
+
+    fn beside(row: Rect, pane_width: f32, width: f32, gap: f32) -> Option<f32> {
+        let left = row.x - gap - width;
+        let right = row.x + row.w + gap;
+        if left >= gap {
+            Some(left)
+        } else if right + width + gap <= pane_width {
+            Some(right)
+        } else {
+            None
+        }
+    }
+
+    fn trigger_bounds(frame: &PreparedFrame, row: Rect, shell: crate::ShellTheme) -> Option<Rect> {
+        let size = shell.inline_hit_target;
+        let gap = shell.space_xs;
+        let y = row.y + (row.h - size) / 2.0;
+        if y < 0.0 || y + size > f32::from(frame.bounds.size.height) {
+            return None;
+        }
+        let pane_width = f32::from(frame.bounds.size.width);
+        let x = match Self::beside(row, pane_width, MENU_WIDTH, shell.space_sm) {
+            Some(menu_x) if menu_x < row.x => row.x - gap - size,
+            Some(_) => row.x + row.w + gap,
+            None => Self::beside(row, pane_width, size, gap)?,
+        };
+        Some(Rect {
+            x,
+            y,
+            w: size,
+            h: size,
+        })
+    }
+
+    fn menu_bounds(frame: &PreparedFrame, row: Rect, cell: Option<Rect>, gap: f32) -> Rect {
         let pane_width = f32::from(frame.bounds.size.width);
         let pane_height = f32::from(frame.bounds.size.height);
         let width = MENU_WIDTH.min((pane_width - 2.0 * gap).max(1.0));
         let height = MENU_HEIGHT.min((pane_height - 2.0 * gap).max(1.0));
-        let right = self.bounds.x + self.bounds.w;
-        let bottom = self.bounds.y + self.bounds.h;
         let max_x = (pane_width - width - gap).max(gap);
         let max_y = (pane_height - height - gap).max(gap);
-        let alongside = self.bounds.y.clamp(gap, max_y);
-        let left = self.bounds.x.clamp(gap, max_x);
-        let (x, y) = if right + gap <= max_x {
-            (right + gap, alongside)
-        } else if self.bounds.x - width - gap >= gap {
-            (self.bounds.x - width - gap, alongside)
-        } else if self.bounds.y >= height + 2.0 * gap {
-            (left, self.bounds.y - height - gap)
-        } else if bottom + gap <= max_y {
-            (left, (bottom + gap).max(gap))
-        } else {
-            // Keep the reference row visible when the full table fills the pane.
-            let cell = cell.unwrap_or(self.bounds);
-            let cell_bottom = cell.y + cell.h;
-            let above = cell.y - 2.0 * gap;
-            let below = pane_height - cell_bottom - 2.0 * gap;
-            let room = above.max(below);
-            if room >= 96.0 {
-                let height = height.min(room);
-                let y = if above >= below {
-                    cell.y - gap - height
-                } else {
-                    cell_bottom + gap
-                };
-                return Rect {
-                    x: left,
-                    y,
-                    w: width,
-                    h: height,
-                };
-            }
-            let x = if cell.x + cell.w / 2.0 < pane_width / 2.0 {
-                max_x
-            } else {
-                gap
+        let alongside = row.y.clamp(gap, max_y);
+        if let Some(x) = Self::beside(row, pane_width, width, gap) {
+            return Rect {
+                x,
+                y: alongside,
+                w: width,
+                h: height,
             };
-            (x, alongside)
+        }
+        let bottom = row.y + row.h;
+        let above = row.y - 2.0 * gap;
+        let below = pane_height - bottom - 2.0 * gap;
+        let room = above.max(below);
+        if room >= 96.0 {
+            let height = height.min(room);
+            let y = if above >= below {
+                row.y - gap - height
+            } else {
+                bottom + gap
+            };
+            return Rect {
+                x: row.x.clamp(gap, max_x),
+                y,
+                w: width,
+                h: height,
+            };
+        }
+        let cell = cell.unwrap_or(row);
+        let x = if cell.x + cell.w / 2.0 < pane_width / 2.0 {
+            max_x
+        } else {
+            gap
         };
         Rect {
             x,
-            y,
+            y: alongside,
             w: width,
             h: height,
         }
@@ -350,7 +389,7 @@ impl EditorView {
         if self
             .prepared
             .as_ref()
-            .and_then(|frame| Geometry::in_frame(frame, target.start))
+            .and_then(|frame| Geometry::in_frame(frame, target.start)?.visible_row(frame, target))
             .is_none()
         {
             return;
@@ -497,13 +536,40 @@ impl EditorView {
         window.prevent_default();
     }
 
-    /// The trigger or table decoration, and the menu with its own key scope.
-    pub(super) fn table_island(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, Option<AnyElement>) {
-        let current = self.table_target(cx);
+    /// Laid out after the document canvas has prepared this frame's grid.
+    /// Its sibling key scope keeps editing shortcuts out of the focused menu.
+    pub(super) fn table_overlay(view: Entity<Self>) -> impl IntoElement {
+        canvas(
+            move |bounds, window, cx| {
+                let island = view.update(cx, |view, cx| view.table_island(window, cx))?;
+                let mut layer = div().size_full().child(island).into_any_element();
+                layer.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                Some(layer)
+            },
+            |_, layer, window, cx| {
+                if let Some(mut layer) = layer {
+                    layer.paint(window, cx);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn table_island(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let current =
+            if self.focus_handle.is_focused(window) || self.table_menu_focus.is_focused(window) {
+                self.table_target(cx)
+            } else {
+                None
+            };
         if self
             .table_menu
             .as_ref()
@@ -511,36 +577,33 @@ impl EditorView {
         {
             self.close_table_menu(window, cx);
         }
-        let Some((frame, geometry)) = current.and_then(|target| {
+        let Some((frame, geometry, row)) = current.and_then(|target| {
             let frame = self.prepared.as_ref()?;
-            Some((frame, Geometry::in_frame(frame, target.start)?))
+            let geometry = Geometry::in_frame(frame, target.start)?;
+            let row = geometry.visible_row(frame, target)?;
+            Some((frame, geometry, row))
         }) else {
             self.close_table_menu(window, cx);
-            return (None, None);
+            return None;
         };
         let shell = Theme::current(cx).shell;
         let bounds = geometry.bounds;
         let Some(menu) = &self.table_menu else {
-            let trigger = div()
-                .absolute()
-                .left(px(bounds.x))
-                .top(px((bounds.y - TRIGGER_HEIGHT).max(0.0)))
-                .bg(shell.surface)
-                .rounded(px(shell.radius_md))
-                .border_1()
-                .border_color(shell.border)
+            let anchor = Geometry::trigger_bounds(frame, row, shell)?;
+            let trigger = rect_element(anchor)
+                .block_mouse_except_scroll()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new("table-actions")
-                        .label(tr("table.actions"))
+                        .icon(Icon::Ellipsis)
                         .tooltip(tr("table.current_scope"))
-                        .ghost()
-                        .small()
+                        .accessibility_label(tr("table.actions"))
+                        .inline_icon()
                         .on_click(
                             cx.listener(|this, _, window, cx| this.open_table_menu(window, cx)),
                         ),
                 );
-            return (Some(trigger.into_any_element()), None);
+            return Some(trigger.into_any_element());
         };
 
         let choices = menu.target.choices();
@@ -582,7 +645,7 @@ impl EditorView {
                     .border_1()
                     .border_color(shell.accent),
             ));
-        let panel = geometry.menu_bounds(frame, cell, shell.space_sm);
+        let panel = Geometry::menu_bounds(frame, row, cell, shell.space_sm);
         let popup = preview_menu(
             tr("table.actions"),
             choices.into_iter().map(|choice| choice.item),
@@ -613,9 +676,12 @@ impl EditorView {
         .track_focus(&self.table_menu_focus)
         .on_key_down(cx.listener(Self::table_menu_keys))
         .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_table_menu(window, cx)));
-        (
-            Some(decoration.into_any_element()),
-            Some(test_target(popup).into_any_element()),
+        Some(
+            div()
+                .size_full()
+                .child(decoration)
+                .child(test_target(popup))
+                .into_any_element(),
         )
     }
 }
