@@ -224,6 +224,134 @@ fn gallery_controls_switch_views_sort_and_open_paths_at_narrow_width(cx: &mut Te
 }
 
 #[gpui::test]
+fn gallery_previews_stay_in_their_rows_and_clicks_open_only_the_hit_card(cx: &mut TestAppContext) {
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TouchPhase,
+        point, px, size,
+    };
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join(".assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (file, width, height) in [("portrait", 90, 360), ("landscape", 360, 90)] {
+        image::RgbaImage::new(width, height)
+            .save(assets.join(format!("{file}.png")))
+            .unwrap();
+    }
+    for (file, text) in [
+        ("a.md", "![Tall diagram](.assets/portrait.png)"),
+        ("b.md", "![Wide diagram](.assets/landscape.png)"),
+        (
+            "c.md",
+            "# Text-only note\n\nAn excerpt long enough to wrap at a narrow width.",
+        ),
+        ("d.md", "Another text-only note."),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+
+    let session = WorkspaceSession::open(dir.path(), Default::default()).unwrap();
+    cx.update(|cx| {
+        crate::Theme::dark().install(cx);
+        crate::components::init(cx);
+    });
+    let (view, visual) = cx.add_window_view(move |_, cx| FolderBrowser::new(&session, cx));
+    visual.simulate_resize(size(px(640.), px(460.)));
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = events.clone();
+    let _subscription = visual.update(|window, cx| {
+        window.subscribe(&view, cx, move |_, event, _, _| {
+            let (opened, path) = match event {
+                OpenEntry::Preview(path) => (false, path),
+                OpenEntry::Open(path) => (true, path),
+            };
+            captured.borrow_mut().push((opened, path.to_string()));
+        })
+    });
+    view.update(visual, |view, cx| view.set_visible(true, cx));
+    visual.run_until_parked();
+    view.read_with(visual, |view, _| {
+        assert_eq!(view.rows.len(), 4);
+        assert_eq!(
+            view.previews
+                .iter()
+                .filter(|(_, p)| p.image.is_some())
+                .count(),
+            2,
+            "both thumbnails must be loaded"
+        );
+    });
+
+    for (width, below) in [(640., "c.md"), (400., "b.md")] {
+        visual.simulate_resize(size(px(width), px(460.)));
+        visual.run_until_parked();
+        let (above, below_bounds) = visual.update(|window, cx| {
+            window.render_frame(cx);
+            (
+                window.find_by_label("a.md").bounds(),
+                window.find_by_label(below).bounds(),
+            )
+        });
+        assert!(
+            above.bottom() < below_bounds.top(),
+            "{width}px: first card {above:?} overlaps the next row {below_bounds:?}"
+        );
+        assert_eq!(above.size.height, below_bounds.size.height);
+        let x = below_bounds.center().x;
+        let gap = point(x, (above.bottom() + below_bounds.top()) / 2.);
+        events.borrow_mut().clear();
+        visual.simulate_click(gap, Modifiers::none());
+        assert!(events.borrow().is_empty(), "row gutter opened a file");
+
+        let header = point(x, below_bounds.top() + px(16.));
+        visual.simulate_mouse_move(header, None, Modifiers::none());
+        visual.simulate_click(header, Modifiers::none());
+        assert_eq!(*events.borrow(), [(false, below.to_owned())]);
+        visual.simulate_event(MouseDownEvent {
+            position: header,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(MouseUpEvent {
+            position: header,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+        });
+        assert_eq!(
+            *events.borrow(),
+            [(false, below.to_owned()), (true, below.to_owned())]
+        );
+    }
+
+    let over_thumbnail = visual.update(|window, cx| {
+        window.render_frame(cx);
+        let card = window.find_by_label("b.md").bounds();
+        point(card.center().x, card.bottom() - px(20.))
+    });
+    visual.simulate_event(ScrollEvent {
+        position: over_thumbnail,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
+        touch_phase: TouchPhase::Moved,
+        ..Default::default()
+    });
+    let last = visual.update(|window, cx| {
+        window.render_frame(cx);
+        let card = window.find_by_label("d.md");
+        assert!(
+            card.visible(),
+            "scroll over a card should reach the last row"
+        );
+        card.bounds().center()
+    });
+    events.borrow_mut().clear();
+    visual.simulate_click(last, Modifiers::none());
+    assert_eq!(*events.borrow(), [(false, "d.md".to_owned())]);
+}
+
+#[gpui::test]
 fn each_directory_restores_its_view_selection_and_sort_after_a_rename(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("notes")).unwrap();

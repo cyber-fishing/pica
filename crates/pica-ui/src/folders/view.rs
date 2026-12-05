@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, Context, Corners, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
+    img, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use pica_workspace::EntryKind;
 
@@ -203,19 +203,31 @@ impl FolderBrowser {
                 d.hover(|d| d.bg(shell.row_hover))
             })
             .when(mode == View::Gallery, |d| {
-                d.rounded(px(shell.radius_md))
+                let surface = if chosen {
+                    shell.surface.blend(shell.row_active)
+                } else {
+                    shell.surface
+                };
+                d.h_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .block_mouse_except_scroll()
+                    .rounded(px(shell.radius_md))
                     .border_1()
                     .border_color(if chosen {
                         shell.focus_ring
                     } else {
                         shell.border
                     })
-                    .bg(if chosen {
-                        shell.row_active
-                    } else {
-                        shell.surface
+                    .bg(surface)
+                    .hover(|d| {
+                        d.bg(shell.surface.blend(shell.row_hover))
+                            .border_color(if chosen {
+                                shell.focus_ring
+                            } else {
+                                shell.text_muted
+                            })
                     })
-                    .hover(|d| d.bg(shell.row_hover).border_color(shell.text_muted))
             })
             .when(chosen && mode != View::Gallery, |d| d.bg(shell.row_active))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
@@ -236,6 +248,7 @@ impl FolderBrowser {
                 .map(number)
                 .unwrap_or_else(|| kind_name(entry.kind));
             let header = div()
+                .flex_none()
                 .flex()
                 .w_full()
                 .items_center()
@@ -285,8 +298,7 @@ impl FolderBrowser {
                         .color(theme.text_muted),
                 );
             return crate::components::test_target(
-                base.flex_1()
-                    .flex()
+                base.flex()
                     .flex_col()
                     .p_3()
                     .gap_2()
@@ -363,6 +375,8 @@ impl FolderBrowser {
                             .h(px(152.))
                             .pb_2()
                             .grid()
+                            // Keep the grid track inside the height used by the virtual list.
+                            .grid_rows(1)
                             .grid_cols(u16::try_from(across).unwrap_or(1))
                             .gap_2()
                             .children(
@@ -506,17 +520,21 @@ impl FolderBrowser {
 fn card_preview(item: &Item, preview: &Preview, theme: &Theme) -> Option<gpui::Div> {
     let shell = theme.shell;
     if let Some(image) = &preview.image {
+        let image = image.image.clone();
+        let corners = Corners::all(px(shell.radius_sm));
         return Some(
-            div()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .rounded(px(shell.radius_sm))
-                .child(
-                    img(image.image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                ),
+            div().flex_1().min_h_0().overflow_hidden().child(
+                // Thumbnail dimensions affect drawing only. An Img's intrinsic
+                // aspect ratio can make its layout exceed this flex slot.
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let fit = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+                        let _ = window.paint_image(bounds, fit, corners, image.clone(), 0, false);
+                    },
+                )
+                .size_full(),
+            ),
         );
     }
     let has_title = !preview.title.is_empty() && preview.title != item.entry.name;
