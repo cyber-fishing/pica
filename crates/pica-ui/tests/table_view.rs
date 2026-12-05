@@ -321,6 +321,13 @@ fn a_table_in_a_quote_is_indented_like_other_leaves(cx: &mut TestAppContext) {
         x > theme.container_indent + theme.table_cell_padding_x,
         "indented by the quote: {x}"
     );
+    caret_at(&fx, cx, text.find("c |").expect("quoted body cell"));
+    settle(cx);
+    let trigger = cx.update(|window, _| window.find("table-actions").bounds());
+    open_menu(cx);
+    let outline = cx.update(|window, _| window.find("table-object-outline").bounds());
+    assert_eq!(trigger.top(), outline.top());
+    assert_eq!(outline.left(), px(x - theme.table_cell_padding_x));
 }
 
 #[gpui::test]
@@ -780,7 +787,6 @@ fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut T
         cx.simulate_resize(size(px(width), px(600.0)));
         settle(cx);
         let trigger = cx.update(|window, _| window.find("table-actions").bounds());
-        assert!((trigger.center().y - px(before.1)).abs() <= px(2.0));
         open_menu(cx);
         let (outline, bounds) = cx.update(|window, _| {
             (
@@ -788,6 +794,7 @@ fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut T
                 window.find("preview-menu").bounds(),
             )
         });
+        assert_eq!(trigger.top(), outline.top());
         assert!(
             (trigger.right() < outline.left() && bounds.right() < outline.left())
                 || (trigger.left() > outline.right() && bounds.left() > outline.right()),
@@ -807,7 +814,7 @@ fn the_trigger_follows_the_short_grid_and_the_menu_fits_a_narrow_pane(cx: &mut T
 }
 
 #[gpui::test]
-fn table_controls_follow_the_selected_row_in_the_scrolled_frame(cx: &mut TestAppContext) {
+fn table_controls_stay_at_the_table_corner_across_selection_and_scroll(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
 
     let mut sample = "intro\n\n".repeat(4);
@@ -835,11 +842,17 @@ fn table_controls_follow_the_selected_row_in_the_scrolled_frame(cx: &mut TestApp
         // Verify after one render, without waiting for an unrelated redraw or caret blink.
         cx.update(|window, cx| window.render_frame(cx));
     };
-    let before = trigger(cx).expect("selected row has an action");
-    let (_, caret_y) = spot(&fx, cx, cell);
-    assert!((before.center().y - px(caret_y)).abs() <= px(2.0));
+    let before = trigger(cx).expect("selected table has an action");
+    let other = sample.find("next | B").expect("second body row") + "next | ".len();
+    caret_at(&fx, cx, other);
+    settle(cx);
+    assert_eq!(
+        trigger(cx),
+        Some(before),
+        "changing row and column keeps the corner"
+    );
     scroll(cx, -38.0);
-    let after = trigger(cx).expect("row remains visible");
+    let after = trigger(cx).expect("corner remains visible");
     assert_eq!(after.origin.x, before.origin.x);
     assert!((before.origin.y - after.origin.y - px(38.0)).abs() <= px(1.0));
 
@@ -847,13 +860,17 @@ fn table_controls_follow_the_selected_row_in_the_scrolled_frame(cx: &mut TestApp
     let menu =
         |cx: &mut VisualTestContext| cx.update(|window, _| window.find("preview-menu").bounds());
     let initial_menu = menu(cx);
+    let reference = cx.update(|window, _| window.find("table-reference-cell").bounds());
+    let (x, y) = spot(&fx, cx, other);
+    assert!(reference.contains(&point(px(x), px(y))));
     scroll(cx, -20.0);
     let moved_menu = menu(cx);
     assert!((initial_menu.origin.y - moved_menu.origin.y - px(20.0)).abs() <= px(1.0));
-    scroll(cx, -340.0);
+    let total = f32::from(before.top()) + 15.0;
+    scroll(cx, 58.0 - total);
     assert!(
         !menu_open(cx),
-        "the menu closes once its selected row leaves the pane"
+        "the menu closes when its table corner leaves, even with the cell still visible"
     );
     assert!(
         trigger(cx).is_none(),
@@ -862,16 +879,18 @@ fn table_controls_follow_the_selected_row_in_the_scrolled_frame(cx: &mut TestApp
     cx.simulate_keystrokes("shift-f10");
     settle(cx);
     assert!(
-        !menu_open(cx),
-        "keyboard cannot reopen a menu for a hidden row"
+        menu_open(cx),
+        "the visible cell provides an explicit keyboard fallback"
     );
+    cx.simulate_keystrokes("escape");
+    settle(cx);
 
-    scroll(cx, 398.0);
+    scroll(cx, total);
     assert_eq!(trigger(cx), Some(before));
 }
 
 #[gpui::test]
-fn selecting_another_table_moves_the_action_to_the_new_row(cx: &mut TestAppContext) {
+fn selecting_another_table_moves_the_action_to_the_new_table(cx: &mut TestAppContext) {
     let sample = format!("{DOC}\n| Other | Table |\n| --- | --- |\n| second | cell |\n");
     let (fx, cx) = fixture(cx, &sample);
     cx.simulate_resize(size(px(1600.), px(720.)));
@@ -884,9 +903,14 @@ fn selecting_another_table_moves_the_action_to_the_new_row(cx: &mut TestAppConte
     settle(cx);
     assert!(!menu_open(cx));
     let trigger = cx.update(|window, _| window.find("table-actions").bounds());
-    assert!((trigger.center().y - px(y)).abs() <= px(2.0));
     open_menu(cx);
-    let cell = cx.update(|window, _| window.find("table-reference-cell").bounds());
+    let (outline, cell) = cx.update(|window, _| {
+        (
+            window.find("table-object-outline").bounds(),
+            window.find("table-reference-cell").bounds(),
+        )
+    });
+    assert_eq!(trigger.top(), outline.top());
     assert!((cell.center().y - px(y)).abs() <= px(2.0));
 }
 
