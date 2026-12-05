@@ -1,7 +1,7 @@
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    prelude::FluentBuilder, px, relative, uniform_list,
+    AnyElement, Context, Corners, FontWeight, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
+    img, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use pica_workspace::EntryKind;
 
@@ -520,17 +520,21 @@ impl FolderBrowser {
 fn card_preview(item: &Item, preview: &Preview, theme: &Theme) -> Option<gpui::Div> {
     let shell = theme.shell;
     if let Some(image) = &preview.image {
+        let image = image.image.clone();
+        let corners = Corners::all(px(shell.radius_sm));
         return Some(
-            div()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .rounded(px(shell.radius_sm))
-                .child(
-                    img(image.image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
+            div().flex_1().min_h_0().overflow_hidden().child(
+                // Thumbnail dimensions affect drawing only. An Img's intrinsic
+                // aspect ratio can make its layout exceed this flex slot.
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let fit = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+                        let _ = window.paint_image(bounds, fit, corners, image.clone(), 0, false);
+                    },
+                )
+                .size_full(),
+            ),
         );
     }
     let has_title = !preview.title.is_empty() && preview.title != item.entry.name;
