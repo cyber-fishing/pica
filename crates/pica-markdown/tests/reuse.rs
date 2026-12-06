@@ -42,8 +42,8 @@ fn edit(
 }
 
 fn blocks(tree: &SyntaxTree) -> Vec<Arc<GreenNode>> {
-    tree.green()
-        .children()
+    let children = tree.green().children();
+    children
         .iter()
         .filter_map(|child| child.as_node().cloned())
         .collect()

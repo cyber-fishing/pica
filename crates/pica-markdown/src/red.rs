@@ -159,8 +159,9 @@ impl RedNode {
                 Some(block) => ChildRef::from(block.children.get(index)?),
                 None => local.as_mut()?.next()?,
             };
+            let length = child.text_len() as usize;
             let element = self.element(child, offset, index, decoded.as_ref());
-            offset += child.text_len() as usize;
+            offset += length;
             index += 1;
             Some(element)
         })
@@ -180,18 +181,15 @@ impl RedNode {
 
     fn element(
         &self,
-        child: ChildRef<'_>,
+        child: ChildRef,
         offset: BufferOffset,
         index: usize,
         decoded: Option<&Arc<Expansion>>,
     ) -> RedElement {
         match child {
-            ChildRef::Node(green) => RedElement::Node(self.child_node(
-                Arc::clone(green),
-                offset,
-                index,
-                decoded.cloned(),
-            )),
+            ChildRef::Node(green) => {
+                RedElement::Node(self.child_node(green, offset, index, decoded.cloned()))
+            }
             ChildRef::Token(token) => RedElement::Token(RedToken {
                 parent: self.clone(),
                 token,

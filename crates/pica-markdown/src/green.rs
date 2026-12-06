@@ -105,15 +105,19 @@ impl From<Arc<GreenNode>> for GreenChild {
     }
 }
 
-/// A view that keeps nodes borrowed and tokens small enough to decode inline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ChildRef<'a> {
-    Node(&'a Arc<GreenNode>),
+/// A child of a [`GreenNode`], cheap to produce for either representation.
+///
+/// The node is held by value rather than borrowed: a packed block's children
+/// live in a reclaimable decode, so an iterator over them cannot hand out
+/// borrows of the block itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ChildRef {
+    Node(Arc<GreenNode>),
     Token(GreenToken),
 }
 
-impl ChildRef<'_> {
-    pub(crate) fn text_len(self) -> u32 {
+impl ChildRef {
+    pub(crate) fn text_len(&self) -> u32 {
         match self {
             Self::Node(node) => node.text_len(),
             Self::Token(token) => token.len,
@@ -122,16 +126,16 @@ impl ChildRef<'_> {
 
     pub(crate) fn owned(self) -> GreenChild {
         match self {
-            Self::Node(node) => GreenChild::Node(Arc::clone(node)),
+            Self::Node(node) => GreenChild::Node(node),
             Self::Token(token) => GreenChild::Token(token),
         }
     }
 }
 
-impl<'a> From<&'a GreenChild> for ChildRef<'a> {
-    fn from(child: &'a GreenChild) -> Self {
+impl From<&GreenChild> for ChildRef {
+    fn from(child: &GreenChild) -> Self {
         match child {
-            GreenChild::Node(node) => Self::Node(node),
+            GreenChild::Node(node) => Self::Node(Arc::clone(node)),
             GreenChild::Token(token) => Self::Token(*token),
         }
     }
@@ -227,13 +231,20 @@ enum Children {
 }
 
 impl Children {
-    fn local(&self) -> &[GreenChild] {
+    /// The children stored inline, or `None` when they live in a packed
+    /// representation that must be decoded first.
+    ///
+    /// A packed block's decoded form is reclaimable, so it cannot be handed
+    /// out as a borrow of `self`; callers go through
+    /// [`GreenNode::expand_block`] and hold the returned handle.
+    fn local(&self) -> Option<&[GreenChild]> {
         match self {
-            Self::Empty | Self::Document(_) => &[],
-            Self::One(child) => std::slice::from_ref(child),
-            Self::Many(children) => children,
-            Self::Tokens(tokens) => tokens.flat(),
-            Self::Block(block) => block.flat(),
+            Self::Empty | Self::Document(_) => Some(&[]),
+            Self::One(child) => Some(std::slice::from_ref(child)),
+            Self::Many(children) => Some(children),
+            // Both packed forms decode into reclaimable handles, so they cannot
+            // be handed out as a borrow of `self`.
+            Self::Tokens(_) | Self::Block(_) => None,
         }
     }
 }
@@ -267,7 +278,7 @@ enum ChildRefs<'a> {
 }
 
 impl<'a> Iterator for ChildRefs<'a> {
-    type Item = ChildRef<'a>;
+    type Item = ChildRef;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
@@ -436,7 +447,8 @@ impl GreenNode {
         }
         let mut base = 0_u32;
         for child in self.elements() {
-            let first = match child {
+            let length = child.text_len();
+            let first = match &child {
                 ChildRef::Node(node) => node.first_line_ending(),
                 ChildRef::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
                 ChildRef::Token(_) => None,
@@ -444,7 +456,7 @@ impl GreenNode {
             if let Some(offset) = first {
                 return Some(base.saturating_add(offset));
             }
-            base = base.saturating_add(child.text_len());
+            base = base.saturating_add(length);
         }
         None
     }
@@ -493,51 +505,104 @@ impl GreenNode {
 
     /// Returns the children in source order.
     ///
-    /// A document root, packed block or packed token run materializes a compatibility
-    /// slice on first use. Red-tree traversal works directly on compact data.
+    /// A document root or packed token run materializes a compatibility slice
+    /// on first use. A packed block is decoded into a handle the caller owns:
+    /// the decode is reclaimable, so it cannot be pinned for the block's
+    /// lifetime. Red-tree traversal works directly on compact data and never
+    /// needs this.
     #[must_use]
-    pub fn children(&self) -> &[GreenChild] {
+    pub fn children(&self) -> Arc<[GreenChild]> {
         if let Some(document) = self.document() {
-            return document
-                .flat
-                .get_or_init(|| {
-                    document
-                        .tree
-                        .iter()
-                        .map(|block| block.child.clone())
-                        .collect()
-                })
-                .as_ref();
+            return Arc::clone(document.flat.get_or_init(|| {
+                document
+                    .tree
+                    .iter()
+                    .map(|block| block.child.clone())
+                    .collect()
+            }));
         }
-        self.children.local()
+        if let Some(expansion) = self.expand_block(false) {
+            return Arc::from(&*expansion.children);
+        }
+        if let Children::Tokens(tokens) = &self.children {
+            return Arc::clone(&tokens.decode().children);
+        }
+        // Only the packed forms are absent here, and both were handled above.
+        let Some(local) = self.children.local() else {
+            return Arc::from(&[][..]);
+        };
+        Arc::from(local)
     }
 
-    /// Iterates over borrowed children without flattening a document root.
-    /// On a packed block or token run, this materializes the borrowed compatibility
-    /// slice, like [`children`](Self::children).
-    pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
-        self.borrowed_children()
+    /// Iterates over the children in source order, without flattening a
+    /// document root.
+    ///
+    /// On a packed block this decodes the block into a handle the returned
+    /// iterator owns, so the decode can be reclaimed once the iterator drops.
+    pub fn children_iter(&self) -> impl Iterator<Item = GreenChild> + '_ {
+        let expansion = self.expand_block(false);
+        let tokens = match &self.children {
+            Children::Tokens(tokens) => Some(tokens.decode()),
+            _ => None,
+        };
+        let document = self.document().map(|document| document.tree.iter());
+        let borrowed = if expansion.is_some() || tokens.is_some() || document.is_some() {
+            None
+        } else {
+            self.children.local()
+        };
+        expansion
+            .into_iter()
+            .flat_map(|expansion| {
+                // Keep the decode alive for as long as this iterator lives.
+                let expansion = Arc::clone(&expansion);
+                (0..expansion.children.len()).map(move |index| expansion.children[index].clone())
+            })
+            .chain(tokens.into_iter().flat_map(|tokens| {
+                let children = Arc::clone(&tokens.children);
+                (0..children.len()).map(move |index| children[index].clone())
+            }))
+            .chain(
+                document
+                    .into_iter()
+                    .flatten()
+                    .map(|block| block.child.clone()),
+            )
+            .chain(borrowed.into_iter().flatten().cloned())
     }
 
+    /// Iterates over children that are stored inline or in a token run.
+    ///
+    /// A packed block is not handled here: its children live in a reclaimable
+    /// decode, so callers that need them hold the handle from
+    /// [`GreenNode::expand_block`] and read `Expansion::children`, which is
+    /// what `RedNode::children` and `with_elements` do.
     fn borrowed_children(&self) -> ChildrenIter<'_> {
         if let Some(document) = self.document() {
             ChildrenIter::Document(document.tree.iter())
         } else {
-            ChildrenIter::Slice(self.children.local().iter())
+            ChildrenIter::Slice(
+                self.children
+                    .local()
+                    .unwrap_or_else(|| unreachable!("packed forms are decoded into owned handles"))
+                    .iter(),
+            )
         }
     }
 
-    pub(crate) fn elements(&self) -> impl Iterator<Item = ChildRef<'_>> + '_ {
+    /// Iterates over children, decoding a packed token run from its words.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a packed block; use [`GreenNode::expand_block`] for those.
+    pub(crate) fn elements(&self) -> impl Iterator<Item = ChildRef> + '_ {
         match &self.children {
             Children::Tokens(tokens) => ChildRefs::Tokens(tokens.iter()),
             _ => ChildRefs::Borrowed(self.borrowed_children()),
         }
     }
 
-    fn with_elements<R>(
-        &self,
-        read: impl FnOnce(&mut dyn Iterator<Item = ChildRef<'_>>) -> R,
-    ) -> R {
+    fn with_elements<R>(&self, read: impl FnOnce(&mut dyn Iterator<Item = ChildRef>) -> R) -> R {
         if let Some(expanded) = self.expand_block(false) {
             read(&mut expanded.children.iter().map(ChildRef::from))
         } else {
@@ -551,15 +616,26 @@ impl GreenNode {
 
     /// Returns one child. Document children are looked up in the persistent
     /// top-level tree without first flattening the whole document.
+    ///
+    /// The child is returned by value because a packed block's decode is
+    /// reclaimable and cannot be pinned for the block's lifetime.
     #[must_use]
-    pub fn child(&self, index: usize) -> Option<&GreenChild> {
+    pub fn child(&self, index: usize) -> Option<GreenChild> {
         if let Some(document) = self.document() {
             let mut cursor = document.tree.cursor();
             cursor.seek(&GreenChildIndex(index), Bias::Right);
-            cursor.item().map(|block| &block.child)
-        } else {
-            self.children.local().get(index)
+            return cursor.item().map(|block| block.child.clone());
         }
+        if let Some(expansion) = self.expand_block(false) {
+            return expansion.children.get(index).cloned();
+        }
+        if let Children::Tokens(tokens) = &self.children {
+            return tokens.decode().children.get(index).cloned();
+        }
+        self.children
+            .local()
+            .and_then(|local| local.get(index))
+            .cloned()
     }
 }
 
@@ -700,8 +776,15 @@ mod tests {
         };
         let bytes = packed.retained_bytes(&mut Default::default());
         assert_eq!(resolved(&packed), resolved(&unpacked));
+        // Resolving inline content reads the packed words directly, so it
+        // leaves no decode behind.
         assert_eq!(packed.retained_bytes(&mut Default::default()), bytes);
-        assert_eq!(packed.children(), unpacked.children());
-        assert!(packed.retained_bytes(&mut Default::default()) > bytes);
+        // The compatibility slice shares the run's decode and hands it back
+        // with the handle: nothing is pinned once the slice is dropped.
+        {
+            let slice = packed.children();
+            assert_eq!(&*slice, &*unpacked.children());
+        }
+        assert_eq!(packed.retained_bytes(&mut Default::default()), bytes);
     }
 }

@@ -1,7 +1,7 @@
 //! Dense storage for a node whose children are all tokens.
 
 use std::mem::size_of;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::{GreenChild, GreenToken};
 use crate::syntax_kind::TokenKind;
@@ -56,11 +56,23 @@ pub(super) fn write_token(words: &mut Vec<u16>, token: GreenToken) {
     }
 }
 
+/// The decoded form of a token run, reachable only through a weak reference so
+/// that walking a tree through the compatibility API does not pin it.
+#[derive(Debug)]
+pub(super) struct TokenFlat {
+    /// An `Arc` so the compatibility API can hand out a slice that shares this
+    /// decode instead of copying it.
+    pub(super) children: Arc<[GreenChild]>,
+}
+
 pub(super) struct TokenRun {
     words: Box<[u16]>,
     // Borrowed GreenChild access is a public API. Red traversal reads words
-    // directly so it never populates this compatibility slice.
-    flat: OnceLock<Box<[GreenChild]>>,
+    // directly so it never populates this compatibility slice. The decode is
+    // held weakly: an earlier `OnceLock<Box<[GreenChild]>>` pinned it for the
+    // run's lifetime, so one full walk grew a document's retained bytes with
+    // no way to give them back (issue #405).
+    flat: Mutex<Weak<TokenFlat>>,
 }
 
 impl TokenRun {
@@ -81,7 +93,7 @@ impl TokenRun {
         }
         Some(Self {
             words: words.into_boxed_slice(),
-            flat: OnceLock::new(),
+            flat: Mutex::default(),
         })
     }
 
@@ -96,17 +108,31 @@ impl TokenRun {
     pub(super) fn from_words(words: &[u16]) -> Self {
         Self {
             words: words.into(),
-            flat: OnceLock::new(),
+            flat: Mutex::default(),
         }
     }
 
-    pub(super) fn flat(&self) -> &[GreenChild] {
-        self.flat
-            .get_or_init(|| self.iter().map(GreenChild::Token).collect())
+    /// Decodes this run, reusing a live decode when one exists.
+    pub(super) fn decode(&self) -> Arc<TokenFlat> {
+        let mut flat = self.flat.lock().unwrap_or_else(PoisonError::into_inner);
+        flat.upgrade().unwrap_or_else(|| {
+            let decoded = Arc::new(TokenFlat {
+                children: self.iter().map(GreenChild::Token).collect(),
+            });
+            *flat = Arc::downgrade(&decoded);
+            decoded
+        })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        let flat_bytes = self.flat.get().map_or(0, |flat| size_of_val(&**flat));
+        let flat_bytes = self
+            .flat
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
+            .map_or(0, |flat| {
+                size_of::<TokenFlat>() + 2 * size_of::<usize>() + size_of_val(&*flat.children)
+            });
         size_of::<Self>() + size_of_val(&*self.words) + flat_bytes
     }
 }
@@ -154,6 +180,19 @@ mod tests {
                 .eq(children.iter().cloned())
         );
         assert!(run.retained_bytes() < size_of_val(children.as_slice()));
-        assert_eq!(run.flat(), children);
+        assert_eq!(&*run.decode().children, children.as_slice());
+    }
+
+    #[test]
+    fn a_decode_is_released_when_its_last_handle_drops() {
+        let children: Vec<_> = (0..16)
+            .map(|len| GreenToken::new(TokenKind::Text, len).into())
+            .collect();
+        let run = TokenRun::pack(&children).unwrap();
+        let packed = run.retained_bytes();
+        let decoded = run.decode();
+        assert!(run.retained_bytes() > packed, "a live decode is counted");
+        drop(decoded);
+        assert_eq!(run.retained_bytes(), packed, "the decode was reclaimed");
     }
 }

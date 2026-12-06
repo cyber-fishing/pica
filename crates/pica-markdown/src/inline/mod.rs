@@ -109,7 +109,7 @@ fn virtual_text(
         match child {
             ChildRef::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => gaps.push(Gap {
                 at: text.len(),
-                node: Arc::clone(node),
+                node,
             }),
             _ => text.push_str(raw.get(offset..end)?),
         }

@@ -85,11 +85,12 @@ fn html_skeleton(html: &str) -> Vec<String> {
 }
 
 fn heading_level(node: &GreenNode) -> usize {
-    for child in node.children() {
+    for child in node.children().iter() {
         if let Some(marker) = child.as_node()
             && marker.kind() == SyntaxKind::HeadingMarker
         {
-            let token = marker.children()[0].as_token().unwrap();
+            let marker_children = marker.children();
+            let token = marker_children[0].as_token().unwrap();
             return match token.kind {
                 TokenKind::HashRun => token.len as usize,
                 TokenKind::EqualsRun => 1,
@@ -101,25 +102,26 @@ fn heading_level(node: &GreenNode) -> usize {
 }
 
 fn is_ordered(list: &GreenNode) -> bool {
-    let item = list
-        .children()
+    let list_children = list.children();
+    let item = list_children
         .iter()
         .filter_map(GreenChild::as_node)
         .find(|node| node.kind() == SyntaxKind::ListItem)
         .unwrap();
-    let marker = item
-        .children()
+    let item_children = item.children();
+    let marker = item_children
         .iter()
         .filter_map(GreenChild::as_node)
         .find(|node| node.kind() == SyntaxKind::ListMarker)
         .unwrap();
-    marker.children()[0].as_token().unwrap().kind == TokenKind::Text
+    let marker_children = marker.children();
+    marker_children[0].as_token().unwrap().kind == TokenKind::Text
 }
 
 fn tree_skeleton(node: &GreenNode, start: usize, text: &str, tight: bool, out: &mut Vec<String>) {
     let children = |inner_tight: bool, out: &mut Vec<String>| {
         let mut offset = start;
-        for child in node.children() {
+        for child in node.children().iter() {
             if let Some(child) = child.as_node() {
                 tree_skeleton(child, offset, text, inner_tight, out);
             }

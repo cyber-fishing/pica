@@ -117,6 +117,7 @@ pub(super) fn is_tight(children: &[GreenChild]) -> bool {
             continue;
         };
         let item_children = item.children();
+        let item_children: &[GreenChild] = &item_children;
         let blocks: Vec<usize> = item_children
             .iter()
             .enumerate()

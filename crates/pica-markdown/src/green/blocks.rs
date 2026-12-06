@@ -1,7 +1,7 @@
 //! Lossless records and bounded read-through expansion for completed blocks.
 
 use std::mem::size_of;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::tokens::{KIND_MASK, TokenRun, read_token, write_token};
 use super::{ChildRef, Children, GreenChild, GreenNode, NodeFlags};
@@ -131,12 +131,20 @@ impl BlockCache {
     }
 }
 
+/// A packed block: its subtree as a `u16` record stream.
+///
+/// Decoding is deliberately not pinned. `weak` and the bounded `BlockCache`
+/// between them hold the only references to a decoded [`Expansion`], so one
+/// full walk through the compatibility API raises the tree's retained bytes
+/// only while the walk's own handles live; dropping them lets the cache evict
+/// it. An earlier `flat: OnceLock<Arc<Expansion>>` pinned every decoded
+/// expansion for the block's lifetime, which made one walk grow a document's
+/// retained bytes by 58% with no way to give them back.
 #[derive(Debug)]
 pub(super) struct PackedBlock {
     words: Box<[u16]>,
     cache: Arc<BlockCache>,
     weak: Mutex<Weak<Expansion>>,
-    flat: OnceLock<Arc<Expansion>>,
     first_line_ending: Option<u32>,
     expanded_bytes: usize,
 }
@@ -164,7 +172,6 @@ impl PackedBlock {
             words: words.into_boxed_slice(),
             cache: Arc::clone(cache),
             weak: Mutex::default(),
-            flat: OnceLock::new(),
             first_line_ending: node.first_line_ending(),
             expanded_bytes: expanded_bytes
                 + if matches!(node.children, Children::One(_)) {
@@ -183,10 +190,12 @@ impl PackedBlock {
         self.words == other.words
     }
 
+    /// Decodes this block, reusing a live expansion when one exists.
+    ///
+    /// The returned handle keeps the expansion alive for as long as the caller
+    /// needs it and no longer: nothing pins it beyond `weak` and, when `keep`
+    /// is set, the bounded `BlockCache`.
     pub(super) fn expand(self: &Arc<Self>, keep: bool) -> Arc<Expansion> {
-        if let Some(flat) = self.flat.get() {
-            return Arc::clone(flat);
-        }
         let expansion = {
             let mut weak = self.weak.lock().unwrap_or_else(PoisonError::into_inner);
             weak.upgrade().unwrap_or_else(|| {
@@ -204,20 +213,23 @@ impl PackedBlock {
         expansion
     }
 
-    pub(super) fn flat(self: &Arc<Self>) -> &[GreenChild] {
-        let expansion = self.flat.get_or_init(|| self.expand(false));
-        &expansion.children
-    }
-
     pub(super) fn retained_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
         let address = std::ptr::from_ref(self) as usize;
         if !seen.insert(address) {
             return 0;
         }
         let mut bytes = size_of::<Self>() + 2 * size_of::<usize>() + size_of_val(&*self.words);
-        if let Some(flat) = self.flat.get() {
-            bytes += size_of::<Expansion>() + 2 * size_of::<usize>() + size_of_val(&*flat.children);
-            for child in &flat.children {
+        // A decoded expansion is reachable only through `weak`, so it is not
+        // retained by this block and is accounted for by `BlockCache` instead.
+        if let Some(expansion) = self
+            .weak
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
+        {
+            bytes +=
+                size_of::<Expansion>() + 2 * size_of::<usize>() + size_of_val(&*expansion.children);
+            for child in &expansion.children {
                 if let GreenChild::Node(node) = child {
                     bytes += node.retained_bytes(seen);
                 }
@@ -268,7 +280,7 @@ fn write_children(
                 words.push((fields << TAG_BITS) | NODE_TAG);
                 let length_at = words.len();
                 words.push(0);
-                write_children(child, words, depth + 1, expanded)?;
+                write_children(&child, words, depth + 1, expanded)?;
                 words[length_at] = u16::try_from(words.len() - length_at - 1).ok()?;
             }
         }

@@ -120,7 +120,7 @@ pub fn assert_lossless(tree: &SyntaxTree, text: &str) {
         expected_start = range.end.get();
     }
     assert_eq!(rebuilt, text);
-    for child in tree.green().children() {
+    for child in tree.green().children().iter() {
         assert!(child.as_node().is_some(), "document children are nodes");
     }
 }
