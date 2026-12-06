@@ -27,6 +27,7 @@ pica-publish = { path = "crates/pica-publish" }
 pica-release = { path = "crates/pica-release" }
 pica-media = { path = "crates/pica-media" }
 pica-media-avf = { path = "crates/pica-media-avf" }
+pica-alloc = { path = "crates/pica-alloc" }
 pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.

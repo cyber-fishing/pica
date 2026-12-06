@@ -16,6 +16,7 @@ use pica_workspace::{
     WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
 };
 
+use crate::memory::release_freed_memory;
 use crate::task_center::{Completion, Progress, Scope, TaskHandle, TaskKind};
 
 /// What a [`WorkspaceModel`] announces.
@@ -282,7 +283,10 @@ impl WorkspaceModel {
         }
         self.analysis_cancelled.remove(&id);
         self.analysis.remove(&id);
-        self.server.workspace_mut().close_document(id);
+        let closed = self.server.workspace_mut().close_document(id);
+        if closed.is_some() && self.server.workspace().open_documents().next().is_none() {
+            release_freed_memory();
+        }
     }
 
     /// Returns the current revision's diagnostics, queuing background work

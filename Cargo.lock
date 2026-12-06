@@ -5920,6 +5920,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pica-alloc"
+version = "0.1.0"
+
+[[package]]
 name = "pica-buffer"
 version = "0.1.0"
 dependencies = [
@@ -6178,6 +6182,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "pica-alloc",
  "pica-buffer",
  "pica-editor",
  "pica-export",

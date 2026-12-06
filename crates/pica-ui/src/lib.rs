@@ -30,6 +30,7 @@ pub mod keybindings;
 pub mod keymap;
 pub mod math;
 pub mod media;
+mod memory;
 pub mod mermaid;
 pub mod model;
 mod official_plugins;

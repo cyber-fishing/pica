@@ -10,6 +10,7 @@ import sys
 
 # See ADR 0009. Allowed edges are an upper bound. Cargo manifests own the graph.
 PRODUCTION = {
+    "pica-alloc": set(),
     "pica-buffer": set(),
     "pica-cli": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-ipc",
@@ -31,7 +32,7 @@ PRODUCTION = {
     "pica-release": set(),
     "pica-settings": set(),
     "pica-ui": {
-        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
+        "pica-alloc", "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
         "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
         "pica-pdf", "pica-publish", "pica-release", "pica-settings", "pica-workspace",
     },
