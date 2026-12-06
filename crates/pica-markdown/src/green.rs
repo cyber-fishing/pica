@@ -14,7 +14,6 @@ use std::mem::size_of;
 use std::sync::{Arc, OnceLock};
 
 use bitflags::bitflags;
-use pica_buffer::Bias;
 use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
 use crate::refs::BlockReferences;
@@ -232,8 +231,9 @@ impl Children {
             Self::Empty | Self::Document(_) => &[],
             Self::One(child) => std::slice::from_ref(child),
             Self::Many(children) => children,
-            Self::Tokens(tokens) => tokens.flat(),
-            Self::Block(block) => block.flat(),
+            // Both packed forms are read through their compact records; see
+            // `GreenNode::elements` and `GreenNode::expand_block`.
+            Self::Tokens(_) | Self::Block(_) => &[],
         }
     }
 }
@@ -491,34 +491,11 @@ impl GreenNode {
         bytes
     }
 
-    /// Returns the children in source order.
+    /// Iterates over children that are stored inline or in a token run.
     ///
-    /// A document root, packed block or packed token run materializes a compatibility
-    /// slice on first use. Red-tree traversal works directly on compact data.
-    #[must_use]
-    pub fn children(&self) -> &[GreenChild] {
-        if let Some(document) = self.document() {
-            return document
-                .flat
-                .get_or_init(|| {
-                    document
-                        .tree
-                        .iter()
-                        .map(|block| block.child.clone())
-                        .collect()
-                })
-                .as_ref();
-        }
-        self.children.local()
-    }
-
-    /// Iterates over borrowed children without flattening a document root.
-    /// On a packed block or token run, this materializes the borrowed compatibility
-    /// slice, like [`children`](Self::children).
-    pub fn children_iter(&self) -> impl Iterator<Item = &GreenChild> + '_ {
-        self.borrowed_children()
-    }
-
+    /// A packed block is not handled here: its children live in a reclaimable
+    /// decode, so callers hold the handle from [`GreenNode::expand_block`],
+    /// which is what `RedNode::children` and `with_elements` do.
     fn borrowed_children(&self) -> ChildrenIter<'_> {
         if let Some(document) = self.document() {
             ChildrenIter::Document(document.tree.iter())
@@ -548,19 +525,6 @@ impl GreenNode {
     pub(crate) fn has_packed_tokens(&self) -> bool {
         matches!(self.children, Children::Tokens(_))
     }
-
-    /// Returns one child. Document children are looked up in the persistent
-    /// top-level tree without first flattening the whole document.
-    #[must_use]
-    pub fn child(&self, index: usize) -> Option<&GreenChild> {
-        if let Some(document) = self.document() {
-            let mut cursor = document.tree.cursor();
-            cursor.seek(&GreenChildIndex(index), Bias::Right);
-            cursor.item().map(|block| &block.child)
-        } else {
-            self.children.local().get(index)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -585,7 +549,7 @@ mod tests {
             ],
         );
         assert_eq!(heading.text_len(), 11);
-        assert_eq!(heading.children().len(), 4);
+        assert_eq!(heading.elements().count(), 4);
         assert_eq!(heading.kind(), SyntaxKind::Heading);
     }
 
@@ -627,7 +591,7 @@ mod tests {
 
         let root = document();
         let before = root.retained_bytes(&mut Default::default());
-        assert_eq!(root.children_iter().count(), 128);
+        assert_eq!(root.elements().count(), 128);
         assert_eq!(
             crate::red::RedNode::new_root(Arc::clone(&root))
                 .children()
@@ -642,13 +606,83 @@ mod tests {
             state.finish()
         };
         assert_eq!(hash(&root), hash(&other));
+        // Traversing a document root never materializes a child slice.
         assert_eq!(root.retained_bytes(&mut Default::default()), before);
-        assert!(root.document().unwrap().flat.get().is_none());
+    }
 
-        // The old slice API remains available to non-hot compatibility users.
-        assert_eq!(root.children().len(), 128);
-        assert!(root.document().unwrap().flat.get().is_some());
-        assert!(root.retained_bytes(&mut Default::default()) > before);
+    #[test]
+    fn no_traversal_path_grows_retained_bytes() {
+        // Issue #405: a borrowed compatibility API used to pin every decode
+        // for the block's lifetime, so one full walk grew a document's
+        // retained bytes by 58%. There is no such API any more; this guards
+        // against one coming back.
+        use crate::{DialectFlags, RedElement, RedNode, SyntaxTree};
+        use pica_buffer::Rope;
+
+        let mut text = String::from("[ref]: https://example.com \"t\"\r\n\r\n");
+        for index in 0..600 {
+            text.push_str(
+                "中文🙂éclair **加粗** `代码` $E=mc^2$ [链接](https://example.com) \
+                 ![图](img/a.png) <span>html</span> 𝔘 text\r\n\r\n",
+            );
+            if index % 8 == 0 {
+                text.push_str("```rust\r\nfn main() { println!(\"Hello 世界\"); }\r\n```\r\n\r\n");
+                text.push_str("| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\n");
+            }
+        }
+        let rope = Rope::from(text.as_str());
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let before = tree.green_memory_bytes();
+
+        // The Red path, which is what production code uses.
+        let mut visited = 0_usize;
+        let mut stack = vec![tree.root()];
+        while let Some(node) = stack.pop() {
+            visited += 1;
+            for child in node.children() {
+                if let RedElement::Node(inner) = child {
+                    stack.push(inner);
+                }
+            }
+        }
+        assert!(visited > 2_000, "must reach the whole tree, got {visited}");
+        assert_eq!(
+            tree.green_memory_bytes(),
+            before,
+            "a full Red walk grew retained bytes"
+        );
+
+        // The internal Green paths that remain.
+        let mut visited = 0_usize;
+        let mut stack = vec![Arc::clone(tree.green())];
+        while let Some(node) = stack.pop() {
+            visited += 1;
+            if let Some(expansion) = node.expand_block(false) {
+                for child in &expansion.children {
+                    if let GreenChild::Node(inner) = child {
+                        stack.push(Arc::clone(inner));
+                    }
+                }
+                continue;
+            }
+            for child in node.elements() {
+                if let ChildRef::Node(inner) = child {
+                    stack.push(Arc::clone(inner));
+                }
+            }
+        }
+        assert!(visited > 2_000, "must reach the whole tree, got {visited}");
+        assert_eq!(
+            tree.green_memory_bytes(),
+            before,
+            "a full Green walk grew retained bytes"
+        );
+
+        // A second walk must not grow it either.
+        let _ = RedNode::new_root(Arc::clone(tree.green()))
+            .children()
+            .count();
+        assert_eq!(tree.green_memory_bytes(), before);
     }
 
     #[test]
@@ -701,7 +735,13 @@ mod tests {
         let bytes = packed.retained_bytes(&mut Default::default());
         assert_eq!(resolved(&packed), resolved(&unpacked));
         assert_eq!(packed.retained_bytes(&mut Default::default()), bytes);
-        assert_eq!(packed.children(), unpacked.children());
-        assert!(packed.retained_bytes(&mut Default::default()) > bytes);
+        assert!(
+            packed
+                .elements()
+                .map(ChildRef::owned)
+                .eq(unpacked.elements().map(ChildRef::owned))
+        );
+        // Reading a packed run never leaves a decode behind.
+        assert_eq!(packed.retained_bytes(&mut Default::default()), bytes);
     }
 }

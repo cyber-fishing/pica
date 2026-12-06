@@ -5,7 +5,7 @@
 
 use pica_buffer::{BufferOffset, TextSource};
 use pica_markdown::{
-    DialectFlags, GreenChild, GreenNode, RedNode, SyntaxKind, SyntaxTree, TokenKind,
+    DialectFlags, RedNode, SyntaxKind, SyntaxTree, TokenKind,
     token_text_matches,
 };
 
@@ -120,29 +120,27 @@ pub fn assert_lossless(tree: &SyntaxTree, text: &str) {
         expected_start = range.end.get();
     }
     assert_eq!(rebuilt, text);
-    for child in tree.green().children() {
-        assert!(child.as_node().is_some(), "document children are nodes");
+    for child in tree.root().children() {
+        assert!(
+            matches!(child, pica_markdown::RedElement::Node(_)),
+            "document children are nodes"
+        );
     }
 }
 
 /// Renders the node structure of a tree (no tokens) as an S-expression:
 /// `Kind`, `Kind[FLAGS]` or `(Kind child ...)`.
 pub fn shape(tree: &SyntaxTree) -> String {
-    node_shape(tree.green())
+    node_shape(&tree.root())
 }
 
-fn node_shape(node: &GreenNode) -> String {
+fn node_shape(node: &RedNode) -> String {
     let mut name = format!("{:?}", node.kind());
     let flags: Vec<&str> = node.flags().iter_names().map(|(name, _)| name).collect();
     if !flags.is_empty() {
         name.push_str(&format!("[{}]", flags.join("|")));
     }
-    let children: Vec<String> = node
-        .children()
-        .iter()
-        .filter_map(GreenChild::as_node)
-        .map(|child| node_shape(child))
-        .collect();
+    let children: Vec<String> = node.child_nodes().map(|child| node_shape(&child)).collect();
     if children.is_empty() {
         name
     } else {

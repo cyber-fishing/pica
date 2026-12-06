@@ -1,7 +1,6 @@
 //! Dense storage for a node whose children are all tokens.
 
 use std::mem::size_of;
-use std::sync::OnceLock;
 
 use super::{GreenChild, GreenToken};
 use crate::syntax_kind::TokenKind;
@@ -56,11 +55,15 @@ pub(super) fn write_token(words: &mut Vec<u16>, token: GreenToken) {
     }
 }
 
+/// A run of tokens as `u16` words.
+///
+/// The words are the only representation: there is no decoded `GreenChild`
+/// slice. Red traversal and `GreenNode::elements` read them directly. An
+/// earlier `flat: OnceLock<Box<[GreenChild]>>` existed only for a borrowed
+/// compatibility API that pinned every decode for the run's lifetime
+/// (issue #405).
 pub(super) struct TokenRun {
     words: Box<[u16]>,
-    // Borrowed GreenChild access is a public API. Red traversal reads words
-    // directly so it never populates this compatibility slice.
-    flat: OnceLock<Box<[GreenChild]>>,
 }
 
 impl TokenRun {
@@ -81,7 +84,6 @@ impl TokenRun {
         }
         Some(Self {
             words: words.into_boxed_slice(),
-            flat: OnceLock::new(),
         })
     }
 
@@ -96,18 +98,11 @@ impl TokenRun {
     pub(super) fn from_words(words: &[u16]) -> Self {
         Self {
             words: words.into(),
-            flat: OnceLock::new(),
         }
     }
 
-    pub(super) fn flat(&self) -> &[GreenChild] {
-        self.flat
-            .get_or_init(|| self.iter().map(GreenChild::Token).collect())
-    }
-
     pub(super) fn retained_bytes(&self) -> usize {
-        let flat_bytes = self.flat.get().map_or(0, |flat| size_of_val(&**flat));
-        size_of::<Self>() + size_of_val(&*self.words) + flat_bytes
+        size_of::<Self>() + size_of_val(&*self.words)
     }
 }
 
@@ -154,6 +149,5 @@ mod tests {
                 .eq(children.iter().cloned())
         );
         assert!(run.retained_bytes() < size_of_val(children.as_slice()));
-        assert_eq!(run.flat(), children);
     }
 }

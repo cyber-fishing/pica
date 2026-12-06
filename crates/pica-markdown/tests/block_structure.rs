@@ -8,7 +8,9 @@
 mod common;
 
 use common::{assert_lossless, commonmark_shape, pica_shape, spec_examples};
-use pica_markdown::{DialectFlags, GreenChild, GreenNode, SyntaxKind, SyntaxTree};
+use std::sync::Arc;
+
+use pica_markdown::{DialectFlags, GreenNode, RedNode, SyntaxKind, SyntaxTree};
 
 /// `(input, shape with the Pica dialect, shape with strict CommonMark)`;
 /// `None` means "same as Pica".
@@ -377,13 +379,11 @@ const EXTENSION_KINDS: [SyntaxKind; 7] = [
     SyntaxKind::TaskCheckbox,
 ];
 
-fn contains_kind(node: &GreenNode, kinds: &[SyntaxKind]) -> bool {
+fn contains_kind(node: &Arc<GreenNode>, kinds: &[SyntaxKind]) -> bool {
     kinds.contains(&node.kind())
-        || node
-            .children()
-            .iter()
-            .filter_map(GreenChild::as_node)
-            .any(|child| contains_kind(child, kinds))
+        || RedNode::new_root(Arc::clone(node))
+            .child_nodes()
+            .any(|child| contains_kind(child.green(), kinds))
 }
 
 #[test]

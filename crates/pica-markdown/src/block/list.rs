@@ -1,6 +1,6 @@
 //! List markers and the tight/loose rule (CommonMark §5.2, §5.3).
 
-use crate::green::GreenChild;
+use crate::green::{ChildRef, GreenChild};
 use crate::syntax_kind::SyntaxKind;
 
 /// The longest run of digits an ordered list marker may have.
@@ -82,9 +82,9 @@ fn trailing_blank(child: &GreenChild) -> bool {
     if !matches!(node.kind(), SyntaxKind::List | SyntaxKind::ListItem) {
         return false;
     }
-    match node.children().last() {
-        Some(last) if node_kind(last) == Some(SyntaxKind::BlankLines) => true,
-        Some(last) => trailing_blank(last),
+    match node.elements().last() {
+        Some(last) if node_kind(&last.owned()) == Some(SyntaxKind::BlankLines) => true,
+        Some(last) => trailing_blank(&last.owned()),
         None => false,
     }
 }
@@ -116,7 +116,7 @@ pub(super) fn is_tight(children: &[GreenChild]) -> bool {
         let Some(item) = children.get(index).and_then(GreenChild::as_node) else {
             continue;
         };
-        let item_children = item.children();
+        let item_children: Vec<GreenChild> = item.elements().map(ChildRef::owned).collect();
         let blocks: Vec<usize> = item_children
             .iter()
             .enumerate()
@@ -128,7 +128,7 @@ pub(super) fn is_tight(children: &[GreenChild]) -> bool {
             .collect();
         for (block_position, &block) in blocks.iter().enumerate() {
             let has_next_block = block_position + 1 < blocks.len();
-            if ends_with_blank(item_children, block) && (has_next_item || has_next_block) {
+            if ends_with_blank(&item_children, block) && (has_next_item || has_next_block) {
                 return false;
             }
         }

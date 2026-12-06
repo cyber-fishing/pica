@@ -6,9 +6,11 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{Chunked, assert_lossless, spec_examples};
 use pica_markdown::{
-    DialectFlags, GreenChild, GreenNode, NodeFlags, SyntaxKind, SyntaxTree, TokenKind,
+    DialectFlags, GreenNode, NodeFlags, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind,
 };
 
 #[test]
@@ -84,46 +86,56 @@ fn html_skeleton(html: &str) -> Vec<String> {
     tags
 }
 
-fn heading_level(node: &GreenNode) -> usize {
-    for child in node.children() {
-        if let Some(marker) = child.as_node()
-            && marker.kind() == SyntaxKind::HeadingMarker
-        {
-            let token = marker.children()[0].as_token().unwrap();
-            return match token.kind {
-                TokenKind::HashRun => token.len as usize,
-                TokenKind::EqualsRun => 1,
-                _ => 2,
-            };
+fn heading_level(node: &Arc<GreenNode>) -> usize {
+    let root = RedNode::new_root(Arc::clone(node));
+    for marker in root.child_nodes() {
+        if marker.kind() != SyntaxKind::HeadingMarker {
+            continue;
         }
+        let Some(RedElement::Token(token)) = marker.children().next() else {
+            panic!("heading marker without a token");
+        };
+        return match token.kind() {
+            TokenKind::HashRun => token.green().len as usize,
+            TokenKind::EqualsRun => 1,
+            _ => 2,
+        };
     }
     panic!("heading without marker");
 }
 
-fn is_ordered(list: &GreenNode) -> bool {
-    let item = list
-        .children()
-        .iter()
-        .filter_map(GreenChild::as_node)
+fn is_ordered(list: &Arc<GreenNode>) -> bool {
+    let root = RedNode::new_root(Arc::clone(list));
+    let item = root
+        .child_nodes()
         .find(|node| node.kind() == SyntaxKind::ListItem)
         .unwrap();
     let marker = item
-        .children()
-        .iter()
-        .filter_map(GreenChild::as_node)
+        .child_nodes()
         .find(|node| node.kind() == SyntaxKind::ListMarker)
         .unwrap();
-    marker.children()[0].as_token().unwrap().kind == TokenKind::Text
+    let Some(RedElement::Token(token)) = marker.children().next() else {
+        panic!("list marker without a token");
+    };
+    token.kind() == TokenKind::Text
 }
 
-fn tree_skeleton(node: &GreenNode, start: usize, text: &str, tight: bool, out: &mut Vec<String>) {
+fn tree_skeleton(
+    node: &Arc<GreenNode>,
+    start: usize,
+    text: &str,
+    tight: bool,
+    out: &mut Vec<String>,
+) {
     let children = |inner_tight: bool, out: &mut Vec<String>| {
         let mut offset = start;
-        for child in node.children() {
-            if let Some(child) = child.as_node() {
-                tree_skeleton(child, offset, text, inner_tight, out);
+        let root = RedNode::new_root(Arc::clone(node));
+        for child in root.children() {
+            if let RedElement::Node(child) = &child {
+                tree_skeleton(child.green(), offset, text, inner_tight, out);
             }
-            offset += child.text_len() as usize;
+            let range = child.range();
+            offset += range.end.get() - range.start.get();
         }
     };
     let wrap = |tag: &str, inner_tight: bool, out: &mut Vec<String>| {

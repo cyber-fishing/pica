@@ -1,7 +1,7 @@
 //! Lossless records and bounded read-through expansion for completed blocks.
 
 use std::mem::size_of;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use super::tokens::{KIND_MASK, TokenRun, read_token, write_token};
 use super::{ChildRef, Children, GreenChild, GreenNode, NodeFlags};
@@ -136,7 +136,6 @@ pub(super) struct PackedBlock {
     words: Box<[u16]>,
     cache: Arc<BlockCache>,
     weak: Mutex<Weak<Expansion>>,
-    flat: OnceLock<Arc<Expansion>>,
     first_line_ending: Option<u32>,
     expanded_bytes: usize,
 }
@@ -164,7 +163,6 @@ impl PackedBlock {
             words: words.into_boxed_slice(),
             cache: Arc::clone(cache),
             weak: Mutex::default(),
-            flat: OnceLock::new(),
             first_line_ending: node.first_line_ending(),
             expanded_bytes: expanded_bytes
                 + if matches!(node.children, Children::One(_)) {
@@ -184,9 +182,6 @@ impl PackedBlock {
     }
 
     pub(super) fn expand(self: &Arc<Self>, keep: bool) -> Arc<Expansion> {
-        if let Some(flat) = self.flat.get() {
-            return Arc::clone(flat);
-        }
         let expansion = {
             let mut weak = self.weak.lock().unwrap_or_else(PoisonError::into_inner);
             weak.upgrade().unwrap_or_else(|| {
@@ -204,26 +199,14 @@ impl PackedBlock {
         expansion
     }
 
-    pub(super) fn flat(self: &Arc<Self>) -> &[GreenChild] {
-        let expansion = self.flat.get_or_init(|| self.expand(false));
-        &expansion.children
-    }
-
     pub(super) fn retained_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
         let address = std::ptr::from_ref(self) as usize;
         if !seen.insert(address) {
             return 0;
         }
-        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>() + size_of_val(&*self.words);
-        if let Some(flat) = self.flat.get() {
-            bytes += size_of::<Expansion>() + 2 * size_of::<usize>() + size_of_val(&*flat.children);
-            for child in &flat.children {
-                if let GreenChild::Node(node) = child {
-                    bytes += node.retained_bytes(seen);
-                }
-            }
-        }
-        bytes
+        // A decoded expansion is reachable only through `weak` and the bounded
+        // `BlockCache`, so this block does not retain it.
+        size_of::<Self>() + 2 * size_of::<usize>() + size_of_val(&*self.words)
     }
 }
 
