@@ -26,6 +26,7 @@ PRODUCTION = {
     "pica-mcp": {"pica-buffer", "pica-editor", "pica-export", "pica-markdown", "pica-workspace"},
     "pica-media": set(),
     "pica-media-avf": {"pica-media"},
+    "pica-mem": set(),
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
