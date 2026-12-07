@@ -203,7 +203,18 @@ impl Parser<'_> {
     pub(super) fn process_emphasis(&mut self, bottom: Option<usize>) {
         let mut openers_bottom = [bottom; BUCKETS];
         // The first closer candidate is the lowest delimiter above `bottom`.
+        // `bottom` is the delimiter that was on top when the bracket opened,
+        // or `None` for the bottom of the whole stack, so it is an index into
+        // the arena and not a position in the linked list. When the link text
+        // held no delimiters of its own, `bottom` *is* the current top and
+        // walking `prev` would pass it and run down the whole stack. The
+        // delimiters down there are still waiting for a closer, so that walk
+        // is paid once per link and makes a paragraph of links and emphasis
+        // quadratic. With nothing above `bottom` there is nothing to do.
         let mut closer = self.delims.top;
+        if closer == bottom {
+            closer = None;
+        }
         while let Some(current) = closer {
             match self.delims.get(current) {
                 Some(delim) if delim.prev != bottom => closer = delim.prev,
