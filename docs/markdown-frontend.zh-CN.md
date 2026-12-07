@@ -157,6 +157,9 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 - 当渲染视口、编辑命令、诊断或导出需要某块的行内 CST 时，以 `Arc<GreenNode>` 身份查 byte-weighted LRU，并精确比较该项记录的引用快照；超过常规 byte budget 的结果只占一个全局 oversized 槽位，任何新超大值都会替换旧值，既允许同一不可变块的重复消费者命中，又不按编辑代际累积。未命中或引用值变化时运行完整 CommonMark/GFM/Pica 行内解析器（Unicode punctuation/symbol flanking、跨软换行 delimiter stack、3 的倍数规则、括号嵌套与引用解析、Code Span、Inline Math、Footnote Ref、HTML Entity）。
 - 解析同时记录成功和失败的 link/footnote label 查找。快照直接保存有效 `LinkDefinition` 与脚注编号，不使用可能发生碰撞的哈希值作为正确性依据；无依赖块的空快照跨 `reference_epoch` 始终有效，未相关 label 的变化不得使其失效。DisplayMap 合并块内各行内快照，仅在对应快照失配时重算该块。
 - 缓存预算按保守 heap-byte 权重限界，不能只用条数限制让少量巨大块绕过上限。entry 仍保留 key 的 `Arc` 并做指针一致性校验，防止地址复用假命中。
+- **两套投影 API 的边界**（2026-12-01 `b233bcc` 起）：
+  - `ViewportProjection`（`pica-editor::display_map::viewport`）是**按需**的：构造时不访问任何块，只在 `FoldSource::fold_at` / `folds_in` 查询到某个顶层块时才对该块调用 `block_candidates` → `inline_with_snapshot`。缓存为 LRU 128 块 / 2 MiB，外加一个超大块槽位。**桌面正文、大纲与文件夹预览都走这条 API**，它满足本节“只为被查询的块运行行内解析”。
+  - `DisplayMap::build`（`pica-editor::display_map`）是**急切**的：对每个顶层块投影，10 MiB 语料会解析全部 365,782 个行内节点。它只作为测试、基准与内存基线的**参照实现**存在（`ViewportProjection` 的单元测试用它校验逐偏移等价），**没有生产调用方**；用它测得的数字不代表用户路径。
 - **收益**：打开 10 MB 文件几乎瞬间完成块级骨架、大纲和滚动范围建立，只为屏幕可见的几十个块运行行内解析；普通打字只重算 1 个段落，新增无关引用定义不再清空整篇行内与投影缓存。
 
 ---
