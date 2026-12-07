@@ -15,6 +15,16 @@
 //! a block an edit did not touch is reused as is, and both mapping directions
 //! cost O(log N) in the number of blocks plus O(log K) in the folds of one
 //! block.
+//!
+//! # Eager reference implementation
+//!
+//! [`DisplayMap::build`] projects **every** top-level block, resolving the
+//! inline content of each one. It is the reference the tests, the benchmarks
+//! and the memory baseline compare against, and it has no production caller:
+//! the desktop editor, the outline and the folder previews all use the lazy
+//! [`ViewportProjection`], which resolves only the blocks that are queried
+//! (see `docs/markdown-frontend.zh-CN.md` §5.3). Numbers measured through
+//! this API therefore describe the reference, not the path a user takes.
 
 mod block;
 mod candidates;
@@ -98,7 +108,12 @@ impl fmt::Debug for DisplayMap {
 }
 
 impl DisplayMap {
-    /// Builds the projection of `text` under `policy`.
+    /// Builds the projection of `text` under `policy`, visiting every
+    /// top-level block and resolving the inline content of each one.
+    ///
+    /// This is the eager reference implementation; see the module
+    /// documentation. Production code uses [`ViewportProjection`], which
+    /// resolves only the blocks a view queries.
     ///
     /// `reveal` are buffer ranges (selections, the IME marked range) whose
     /// syntax must stay visible: a fold is dropped when a reveal range
