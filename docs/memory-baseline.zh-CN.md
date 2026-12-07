@@ -267,6 +267,10 @@ xvfb-run -a python3 scripts/desktop_memory_baseline.py \
 
 同一进程里，trim 前后的匿名 PSS 相差约 506 MiB，文件映射 PSS 基本持平。关闭以后观察到的大部分匿名驻留可由 glibc 归还，剩余约 10 MiB 的匿名 PSS 增量仍待分解。打开文件时的 CST、编辑器布局、渲染峰值和 macOS physical footprint 需要各自独立采样。
 
+> **2026-12-07 补充：无头核心的驻留分解。** 上表的 506 MiB 与剩余约 10 MiB 都来自**真实桌面进程**。为了确定核心本身在关闭后是否保留内存，另用一次性探针（未入库）在同一台 Linux 机器上只测无头核心，走真实的 `WorkspaceSession::open` → `open_document` → `close_document` 并显式 drop 返回的 `DocumentSession`，每个采样点之前由 `LD_PRELOAD` 的 `scripts/fixtures/glibc_memory_trim.c` 执行一次 `malloc_trim(0)`。10 MiB 富 Markdown 的完整会话峰值 `RssAnon` 为 155.2–156.1 MiB，关闭并 trim 后为 2.8 MiB；连续四轮开/关为 2.8 → 3.0 → 3.0 → 3.0 MiB，不随轮次增长。剩余约 2.2 MiB 由 glibc `mallinfo2` 归因为分配器空闲页（存活分配 `uordblks` 稳定在 0.53–0.54 MiB），`MALLOC_ARENA_MAX=1` 下数值不变。分阶段看，工作区层残留 0，文档开/关 +0.6 MiB，加上按需投影与资源分析 +1.7 MiB。
+>
+> 结论：核心在关闭后不保留文档级内存，行内缓存与诊断缓存随 `SyntaxTree` 一起释放。本节剩余约 10 MiB 里的绝大部分属于桌面常驻状态（窗口、布局缓存、GPUI 运行时），**不是编辑器核心**，但仍然未分解；macOS physical footprint 与分配栈数据仍无。完整表格与判定见 [Pica 核心契约](core-contract.zh-CN.md) §5.5 与 G-4。
+
 已打开文档的同步诊断结果、异步结果和排队的分析所属同一个文档 ID。最后一个标签关闭时，桌面释放对应缓存，并取消该 ID 的待处理分析。仍在执行的后台解析按当前任务边界结束，结果在文档关闭或 revision 变化后丢弃。
 
 复现实验需 Linux glibc、`cc` 和 §7 的桌面基准依赖。探针仅注入本次合成实验的单个 Pica 进程。

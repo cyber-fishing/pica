@@ -198,12 +198,12 @@ CI 不运行该门禁（两个 workflow 都是 `workflow_dispatch`），必须�
 | Token / CST | ≤ 4 B/char | 7.718 B/source-byte（10 MiB）；22.784（500 表格）；72.552（50 层嵌套） | **未达**，见 G-3 |
 | 10 MiB 无头进程 RSS | — | 解析后 107.5 MiB → 投影后 265.7 MiB → 缓存稳定后 283.1 MiB | 记录 |
 | 2.4 MB 单块无头进程 RSS | — | 解析后 7.6 MiB → 投影后 93.4 MiB → 32 次编辑后 186.4 MiB（VmHWM 222.1 MiB） | 记录 |
-| 关闭 10 MiB 文档后的内存归还 | — | glibc `malloc_trim` 前后匿名 PSS 相差约 506 MiB；剩余约 10 MiB 未分解 | 记录，见 G-4 |
+| 关闭 10 MiB 文档后的内存归还 | — | 桌面进程：glibc `malloc_trim` 前后匿名 PSS 相差约 506 MiB，剩余约 10 MiB 未分解（已归档，2026-11）<br>无头核心：关闭并 drop 后 RssAnon 155.8 → `malloc_trim` 后 2.8 MiB；四轮不增长 | 记录，见 G-4 |
 
 数据来源：
 
-- **本次在本机复测**：10 MiB 单键 reparse、全量块解析、Green 指标（Markdown 基准）；10 MiB 与单块语料的无头投影、编辑、RSS（`memory_baseline`）；单块编辑的拆分与行内节点数、构造二分与行数缩放（临时探针，脚本未入库）。
-- **来自已归档文档，本次未复测**（本机缺少 GPUI 原生依赖，`pica-ui` 无法编译）：100k 行各项、模式切换、滚动、分屏、resize、光标帧（`m4-acceptance.zh-CN.md` §5，2026-11-25）；关闭后归还（`memory-baseline.zh-CN.md` §9）。
+- **本次在本机复测**：10 MiB 单键 reparse、全量块解析、Green 指标（Markdown 基准）；10 MiB 与单块语料的无头投影、编辑、RSS（`memory_baseline`）；单块编辑的拆分与行内节点数、构造二分与行数缩放（临时探针，脚本未入库）；无头核心关闭文档后的驻留分解（§5.5，临时探针，脚本未入库）。
+- **来自已归档文档，本次未复测**（本机缺少 GPUI 原生依赖，`pica-ui` 无法编译）：100k 行各项、模式切换、滚动、分屏、resize、光标帧（`m4-acceptance.zh-CN.md` §5，2026-11-25）；**桌面进程**关闭后归还（`memory-baseline.zh-CN.md` §9，2026-11）。
 - 单块 32 次编辑修复前复测为 60.5 s；机器高负载时一次为 115.9 s。`memory-baseline.zh-CN.md` 记录的 2026-11-28 数值为 170.8 s。表中 8.22 s 是修复 `process_emphasis` 的二次遍历（§7 G-1）之后在同一台机器、同一命令下的复测。
 - 桌面路径一行是临时探针的结果：单块语料中间一次单字节替换，然后对中间 2,000 字节的视口范围调用 `FoldSource::folds_in`。探针脚本未入库；断言的形式留在 `pica-editor` 的测试里尚待补（见 §7 G-1）。
 - 100k 行语料是 50,000 个段落加 50,000 个空行，约 1.32 MiB，不是 10 MiB 语料。该测量早于 `32d51d8`（2026-11-28，≥ 128 KiB 的文件经后台线程读取并解析）。测试调用的是同步的 `open_file_named`，不经过分阶段打开，所以这组数字度量的是同步命令，不是用户实际看到的打开过程；按新路径重测的记录不存在。`m4-acceptance.zh-CN.md` §6 也把“可交互首帧”与“完整 Live 就绪”列为尚未分别度量的未达项。
@@ -265,6 +265,34 @@ G-3 的关闭标准要求“给出按节点种类的分解”。分解用一次�
 
 这三个方向记为 G-17，留待单独决策（见 §7）。G-3 按“保留为未达项 + 附分解”关闭。
 
+### 5.5 关闭 10 MiB 文档后的驻留分解（2026-12-07，无头核心）
+
+G-4 的关闭标准有两半：**关闭后 2 秒的驻留与打开前相差在可解释范围内**，以及**有 macOS physical footprint 与分配栈数据**。本机是 Linux，只能测前一半的一半——无头核心。桌面进程那一半需要 GPUI 宿主，macOS 那一半需要 macOS。
+
+**口径**。release 构建；语料是 10 MiB 富 Markdown（标题、强调、行内代码、公式、列表、链接、围栏代码、表格、CJK、emoji，与 `memory_baseline` 的 `rich_10_mib` 同类）；走真实的 `WorkspaceSession::open` → `open_document` → `close_document` 路径，并显式 drop `close_document` 返回的 `DocumentSession`（它把会话交还给调用方，不 drop 就不算关闭）。测量 `/proc/self/status` 的 `VmRSS` / `RssAnon` / `VmHWM`，每个采样点之前由 `LD_PRELOAD` 注入的 `scripts/fixtures/glibc_memory_trim.c` 在 `SIGUSR2` 上执行一次 `malloc_trim(0)`。探针未入库。环境：Linux x86_64，glibc 2.39。
+
+**四个阶段，每个阶段结束后先 trim 再采样**（因此数值是 trim 之后）：
+
+| 阶段 | VmRSS | RssAnon | VmHWM |
+| --- | ---: | ---: | ---: |
+| 起始（10 MiB 文件已写盘） | 3.3 | 0.6 | 13.2 |
+| A：只开工作区（列举文件、列目录），drop | 4.7 | 0.6 | 13.2 |
+| B：A + 打开文档再关闭，drop | 5.9 | 1.2 | 119.3 |
+| C 第 1 轮：B + 桌面用的 `ViewportProjection`（一个 4 KB 视口）+ 结构诊断 + `analysis_snapshot().check()` 资源分析，关闭，drop | 8.4 | 2.9 | 160.9 |
+| C 第 2 轮：同上 | 8.5 | 3.0 | 166.8 |
+
+峰值：完整会话 160.6–161.5 MiB（`RssAnon` 155.2–156.1）。同一路径连续四轮开/关，每轮后 trim：`RssAnon` 为 2.8 → 3.0 → 3.0 → 3.0 MiB，**不随轮次增长**。
+
+**结论**：
+
+1. **核心在关闭后不保留任何文档级内存。** 从 155.8 MiB 降到 2.8 MiB，且多轮不增长——没有泄漏，也没有只涨不降的缓存。行内缓存与诊断缓存都挂在 `SyntaxTree` 上（`inline/cache.rs`、`diagnostics/cache.rs`），随会话一起释放；它们不是进程级 `static`。
+2. **剩余约 2.2 MiB 是分配器空闲页，不是存活对象。** 用 glibc `mallinfo2` 在 trim 之后读数：存活分配 `uordblks` 稳定在 0.53–0.54 MiB，而 arena 是 146.00 / 140.13 MiB 的“已向 OS 保留但空闲”空间；`malloc_trim` 归还了其中绝大部分，剩下 `RssAnon` 2.9 / 3.0 MiB 与之吻合。`MALLOC_ARENA_MAX=1` 下数值不变（2.9 / 3.0），排除线程 arena 造成的假象。
+3. **分阶段归因**：工作区层（文件树、忽略规则、配置）残留 0；文档开/关本身 +0.6 MiB；加上投影与资源分析后 +1.7 MiB——都在上面 2.2 MiB 的分配器空闲页之内。`pica-workspace` 里唯一的进程级缓存 `media.rs` 的 `PROBES` 有界（1024 项、每项是路径 + 长度 + mtime + 探测结果），不解释这个量级。
+4. **这不改变 §9 的桌面结论。** `memory-baseline.zh-CN.md` §9 的 506 MiB 归还是**真实桌面进程**（Xvfb + Vulkan lavapipe + release `pica-desktop`）的数字：trim 后匿名 PSS 70.9–71.0 MiB，相对“工作区已打开、尚无标签”的 61.1 MiB 增量约 10 MiB。无头核心的 2.2 MiB 只能解释其中一小部分，其余属于桌面常驻状态（窗口、布局缓存、GPUI 运行时），**本次未分解**。
+5. **产品代码不调用 `malloc_trim`。** 全仓库只有 `scripts/desktop_memory_baseline.py` 的 `--trim-after-close` 通过注入探针调用它。所以“关闭后 2 秒驻留 602.5 MiB”是 glibc 的保留策略，不是 Pica 持有的内存；用户看到的归还取决于 glibc 的自动 trim 阈值（`M_TRIM_THRESHOLD`）与后台线程。
+
+**因此 G-4 的判定**：无头核心这一半**已关闭**（关闭后驻留与打开前相差 2.2 MiB，全部可由分配器空闲页解释，多轮不增长）；桌面进程的 10 MiB 增量与 macOS physical footprint / 分配栈数据**仍未关闭**。是否在关闭大文档后由产品主动归还（调 `malloc_trim` 或 `mallopt`）是独立的产品决策，不属于本项的关闭标准。
+
 ---
 
 ## 6. 插件接缝
@@ -313,7 +341,7 @@ G-3 的关闭标准要求“给出按节点种类的分解”。分解用一次�
 | G-1 | 2.4 MB 单块内每次按键超过预算 | **已修复的部分**（2026-12-07，`inline/emphasis.rs`）：`process_emphasis` 找“`bottom` 之上的最低定界符”时以 `delim.prev != bottom` 为终止条件，链接文本内没有新定界符（`top == bottom`）时会越过 `bottom` 走到整个栈底，而栈里的定界符只在文档末尾才配对，于是每次链接闭合都付一次 O(栈深)。构造二分显示只有“链接与强调定界符同时出现”才触发（去掉链接 631 → 18.8 ns/B，去掉强调 631 → 17.6 ns/B），行数 4,096 → 65,536 时每字节耗时 84 → 159 → 306 → 636 → 1,282 ns/B。修复后行内解析在该语料上为 53.6 ms（21.5 ns/B），4k → 64k 行保持 19.8 → 24.2 ns/B；桌面路径单次按键 1,791 → 228 ms，`memory_baseline` 32 次编辑 58.2 → 8.22 s。<br>**剩余部分**：单块内一次按键仍要整块重解析行内内容并整块重算折叠（reparse 约 33 ms + 折叠解析约 228 ms）。行内缓存按 Green 节点身份命中，块一旦被编辑身份就变；`ViewportProjection` 的按需只到**块**粒度（一个 2.4 MB 的段落是一个块），块内没有分窗 | ① 行内解析与折叠计算随块大小**线性**（已关闭：`inline_lossless::links_and_emphasis_are_linear`，回退修复即失败）；② 单块内单次按键的核心更新 < 1 ms——**注意**架构 §13.1 的这一预算是对多块大文档写的（保障是“局部块重解析 + `LOCAL_EDIT` 单块失效”），对“单个 2.4 MB 块”从未单列过预算；若超大块必须分窗解析，则要求可见窗口内 < 1 ms、整块解析不阻塞按键，并在架构 §13.1 单列这一预算；③ `pica-editor` 中补一条 `ViewportProjection` 的单块按键回归测试，断言上述预算；④ 增量等价测试与 `memory_baseline` 的逐字段断言不变 |
 | G-2 | 急切投影 `DisplayMap::build` 为**每个**块解析行内内容 | `display_map/rules.rs:74` 的 `block_candidates` 对每个 `InlineContent` 调用 `syntax.inline_with_snapshot`；10 MiB 语料有 365,782 个行内节点，首次急切投影全部解析。**这不影响桌面编辑路径**：`b233bcc`（2026-12-01）引入按需的 `ViewportProjection`（只为被查询的块解析折叠，LRU 128 块 / 2 MiB），`pica-ui` 的非测试调用方只有三处：正文 `editor/prepare.rs:454`、大纲 `sidebar/outline.rs:67`（只对标题块调用 `present_block`）、文件夹预览 `folders/data.rs:125`（只读文件前缀的前几行）。`pica-ui` 里 9 处 `DisplayMap::build` 全部位于 `#[cfg(test)]` 模块，`folds_in` / `fold_at` 的非测试调用方只有 `editor/prepare.rs:839` 与 `editor/motion.rs:43`。`PaneState` 不持有 `DisplayMap`，只持有 `ProjectionPolicy`；投影快照由 `EditorView` 持有。与 `markdown-frontend.zh-CN.md` §5.3“只为屏幕可见的几十个块运行行内解析”矛盾的是测试、基准和基线脚本所走的这条 API，不是用户打开文档的路径 | **②③④ 已关闭（2026-12-07）**：② 保留 `DisplayMap::build` 作为急切参照实现，并在 `display_map/mod.rs` 的模块文档、`build` 的 doc comment、`markdown-frontend.zh-CN.md` §5.3、架构 §6.1 写明“生产路径只用 `ViewportProjection`，`DisplayMap` 无生产调用方”；架构 §6.2、§3 状态表、§10 大纲行内投影里“`PaneState` 持有 `DisplayMap`”的描述已按实现更正；③ 新增 `display_map::viewport::tests::blocks_outside_the_queried_range_resolve_no_inline_content`：以 `SyntaxTree::inline_cache_stats().entries` 为观测量，断言构造投影解析 0 块、查询一个块解析 1 个、同一块再查不新增、跨块范围只解析其中含行内内容的块、`RawSource` 解析 0 个，而同一文档的急切 `DisplayMap::build` 解析全部 200 个段落；把构造函数改成急切后该测试失败（`left: 200, right: 0`）；④ `pica-editor` 359 个测试全绿。<br>**① 未关闭**：`m4_performance` 的“打开 + 首个可交互帧” < 100 ms 需要 GPUI 宿主，本机无法运行；且现有记录早于分阶段打开与按需投影，测的是同步命令（见 §5.2 末条） |
 | G-3 | Green CST 内存高于 4 B/char | 紧凑记录之后仍为 7.718 B/source-byte；表格（22.784）与深层嵌套（72.552）更高 | **已按“未达 + 分解”关闭**（2026-12-07）：分解见 §5.4，与 `green_memory_bytes()` 逐字节相等。结论是开销集中在每个顶层块的固定成本（索引每块 64.7 字节、节点自身 48 字节），不在 token 表示；三个方向的合计上限只到 4.813，仍高于 4，且每一个都是设计变更（记为 G-17）。**预算判定仍为未达** |
-| G-4 | 关闭大文档后内存未归还 | Linux glibc 保留已释放页；`malloc_trim` 可归还约 506 MiB，剩余约 10 MiB 未分解；无 macOS 数据 | 关闭后 2 秒的驻留与打开前相差在可解释范围内；有 macOS physical footprint 与分配栈数据 |
+| G-4 | 关闭大文档后内存未归还 | Linux glibc 保留已释放页；`malloc_trim` 可归还约 506 MiB，剩余约 10 MiB 未分解；无 macOS 数据 | **无头核心一半已关闭（2026-12-07，见 §5.5）**：走真实 `close_document` 并 drop 返回的 `DocumentSession`，关闭后 `malloc_trim` 把 `RssAnon` 从 155.8 降到 2.8 MiB；连续四轮开/关为 2.8 → 3.0 → 3.0 → 3.0 MiB，不随轮次增长；剩余约 2.2 MiB 由 `mallinfo2` 归因为分配器空闲页（存活分配稳定在 0.53–0.54 MiB，arena 140–146 MiB 已归还），`MALLOC_ARENA_MAX=1` 下不变。行内缓存与诊断缓存挂在 `SyntaxTree` 上、随会话释放，不是进程级 `static`。<br>**未关闭的一半**：① §9 的 506 MiB 与剩余约 10 MiB 来自**真实桌面进程**，无头核心的 2.2 MiB 只能解释其中一小部分，其余属于桌面常驻状态（窗口、布局缓存、GPUI 运行时），需要 GPUI 宿主才能分解；② macOS physical footprint 与分配栈数据仍无。产品代码不调用 `malloc_trim`——是否在关闭大文档后主动归还是独立的产品决策，不属于本项关闭标准 |
 | G-17 | Green CST 表示的三个优化方向（从 G-3 拆出） | §5.4 的分解给出每个方向的**上限**：`BlankLines` 合并或内联 ≤ 18,688,273 字节（23.1%，7.718 → 5.935）；去掉每节点 `Arc` 头 ≤ 7,294,512 字节（9.0% → 7.022）；`GreenChildSummary` 24 → 12 字节 ≤ 4,476,132 字节（5.5% → 7.291）。三者合计 ≤ 30,458,917 字节（37.6% → 4.813），**仍高于 4**，所以这不是“做完就达标”的清单 | 逐项单独决策与立项；每项都要先写设计文档（`BlankLines` 合并改顶层块边界语义；去 `Arc` 头触碰 `pica-markdown` 里 12 处指针身份依赖；`GreenChildSummary` 是 `pica_buffer::SumTree` 的通用 `Summary`，宽度变化传导到所有使用方），再实现并复测增量等价、坐标映射与无损保存 |
 
 ### P1 结构
@@ -356,7 +384,7 @@ G-3 的关闭标准要求“给出按节点种类的分解”。分解用一次�
    - **G-1**：二次项已修复；剩余的“单块整块重解析”未关闭（见 §7 G-1 的关闭标准 ②③）。
    - **G-2**：②③④ 已关闭；①（首帧 < 100 ms）需要 GPUI 宿主，未关闭。
    - **G-3**：已按“未达 + 分解”关闭（§5.4）；预算判定仍为未达。
-   - **G-4**：未开始。
+   - **G-4**：无头核心一半已关闭（§5.5）；桌面进程的 10 MiB 增量与 macOS 数据未关闭。
    - **G-17**：从 G-3 拆出的优化方向，待单独决策，不阻塞 P0 的其余项。
 3. **P1**：G-6（静态检查）→ G-7（核心回归套件）→ G-5（能力槽改造）→ G-8。顺序不能颠倒：先有护栏和回归，再动结构。**全部在 `pica-ui` 内，本机无法编译与验证**。
 4. **P2**：G-11 / G-12 → G-9 / G-10 → G-13 – G-16。同样全部在 `pica-ui` 内。
