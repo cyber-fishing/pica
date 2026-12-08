@@ -24,7 +24,7 @@
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
 | `pica-workbench` | UI 框架无关的应用核心。首批持有 `TabStrip`、Agent `ReviewSession` / `ReviewError`、导航 `History` / `ClosedStack` 和任务 `Registry`；后续按 ADR 0011 迁入窗格和工作区用例。不得持有 GPUI/Rune 窗口、绘制或 executor 类型 | 普通 Rust 状态转换、审阅游标、任务代际/进度与兼容调用方回归 |
-| `pica-rune-ui` | 仅重写分支的 Rune 试验宿主。R1 持有真实 `WorkspaceSession`、共享 `TabStrip` 和只读 Rune 视图；正文仍由 `DocumentSession` 持有。不得链接 GPUI、采用 Rune `TextEdit` 或引入第二 Markdown parser（ADR 0012） | 固定 revision 构建、真实工作区普通测试、Rune headless 标签/正文测试；编辑、IME、长文档与三平台不在 R1 已通过范围 |
+| `pica-rune-ui` | 仅重写分支的 Rune 试验宿主。R2 首个切片持有真实 `WorkspaceSession`、共享 `TabStrip` 与每标签独立 `PaneState`；CST 派生只读语义快照驱动 Rune 元素树，正文和 undo 仍由 `DocumentSession` 持有。不得链接 GPUI、采用 Rune `TextEdit` 作为正文或引入第二 Markdown parser（ADR 0012） | 固定 revision 构建、真实工作区普通测试、Rune headless 编辑/标签/输入测试、原子保存与 dirty guard；精确指针命中、完整 Live、长文档、OS IME 与三平台不在已通过范围 |
 | `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有面板、导航和任务生命周期，标签与审阅纯状态消费 `pica-workbench`；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
 
 Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。

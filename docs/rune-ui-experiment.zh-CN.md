@@ -1,6 +1,6 @@
 # RUNEUI 试验：先解耦应用核心，再重写 UI 宿主
 
-状态：**Experimental / R0 首批解耦固定于 `70df1ce`；R1 只读代码级切片已在 `feat/rune-ui-rewrite` 验证，未做真实窗口验收**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
+状态：**Experimental / R0 固定于 `70df1ce`，R1 只读切片固定于 `72c14e6`；R2 首个原生可编辑切片已在 `feat/rune-ui-rewrite` 完成代码级和 Rune headless 首帧验证，功能迁移仍在继续**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
 
 ## 目标
 
@@ -51,12 +51,13 @@
 3. 验证基本窗口构建、标签事件、真实正文和 headless 测试。后台任务、完整 ActionRegistry 和主题映射仍属后续工作。Rune `TextInput` 只可用于短文本 chrome。
 4. R1 通过后才进入 R2 编辑器适配；每次上游升级必须同步全部 pin 并复跑两个宿主和边界检查。
 
-### R2 · 编辑器适配层
+### R2 · Rune 原生编辑器
 
-1. 保留 `ViewportProjection`、`HeightSumTree` 和 `ScrollAnchor`，只将可见块投影为 Rune 内容。
-2. 重建 shaping、wrap、hit-testing、selection、caret 和 BufferOffset/DisplayPoint 映射，不保留 GPUI `WrappedLine`。
-3. 用 `ime_cursor + on_ime` 实现窗口/pane 路由、preedit/commit、candidate bounds 和组合期命令冻结。
-4. 只有高层元素路线经实测不可行时才评估 `Compositor`；不得默认依赖 Rune 私有渲染内部或维护 fork。
+1. 以 `Runtime<S>`、`view(&S, &mut Cx<S>)`、带稳定 key 的语义块元素树组织编辑器。`ViewportProjection` 与 `present_block` 提供 CST 派生内容，Rune 负责 reconciliation、布局、焦点、滚动和绘制；不迁移 GPUI 单画布、`BlockLayoutCache`、Entity 通知或 executor。
+2. 首个可运行切片优先打通真实文档的键盘编辑、grapheme caret/selection、undo/redo、原子保存和 dirty 关闭保护。展示模型是只读派生数据，不是第二份正文。允许先投影全部块，但必须明确标为未虚拟化，不能宣称长文档性能达标。
+3. 普通字符走 `Key::Text`，组合输入走 `ime_cursor + App::on_ime`；preedit 只作瞬态呈现，Commit 才生成 Pica `Transaction`，组合期冻结结构命令。指针命中必须来自真实文本布局，禁止按假定字宽伪造 BufferOffset。
+4. 视觉与交互按 Rune 原生方式重新设计，不复刻 GPUI 组件结构或做 `ShellTheme` 翻译。先验证元素树主链路；只有实测证明高层元素不足时，才评估局部 `Compositor`，不得默认依赖私有渲染内部或长期 fork。
+5. `HeightSumTree` / `ScrollAnchor` 所表达的稳定滚动目标不变，但不要求沿用 GPUI 的具体高度缓存和坐标实现。虚拟化、完整 Live 编辑、异步 islands 与三平台真实 IME 仍需单独验收。
 
 ### R3 · Islands、资源与异步任务
 

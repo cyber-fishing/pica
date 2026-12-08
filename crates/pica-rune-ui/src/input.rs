@@ -1,0 +1,402 @@
+//! Rune keyboard, clipboard and input-method routing for Pica commands.
+//!
+//! Rune owns event delivery and the system clipboard. `WorkbenchState` owns the
+//! document, selections and transient composition; no Rune text widget is used
+//! as a second editing buffer. Plain typing arrives as [`Key::Text`], while IME
+//! text is inserted only by [`Ime::Commit`].
+
+use pica_editor::Direction;
+use rune::{Ime, Key, KeyEvent, Tx};
+
+use crate::state::WorkbenchState;
+
+/// Routes a key from the focused editor into a Pica editing command.
+///
+/// The view installs this on the editor element, not as a window-wide capture.
+/// Consequently Tab traversal and typing in other Rune controls are left alone.
+/// `false` means that the key was not a supported editing action (or that the
+/// action was a no-op at a document boundary), so Rune may continue routing it.
+pub fn key(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.active_document().is_none() || tx.text_focused() {
+        return false;
+    }
+
+    if let Some(command) = event.edit_command() {
+        let handled = match command {
+            'a' => state.select_all(),
+            'c' => copy(state, tx),
+            'x' => cut(state, tx),
+            's' => state.save_active().is_ok(),
+            'z' if event.mods.shift => state.redo(),
+            'z' => state.undo(),
+            'y' => state.redo(),
+            // Native paste remains asynchronous and reaches the root on_paste.
+            'v' => false,
+            _ => false,
+        };
+        if handled {
+            reveal_caret(tx);
+        }
+        return handled;
+    }
+
+    // A Command variant with non-standard modifiers, Ctrl/Alt text chords and
+    // application shortcuts must never leak into the document as plain text.
+    if matches!(event.key, Key::Command(_)) || event.is_command_chord() {
+        return false;
+    }
+
+    let has_shortcut_modifier =
+        event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
+    let handled = match &event.key {
+        Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => state.insert_text(text),
+        Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
+        Key::Enter => state.enter(),
+        Key::Backspace => state.backspace(),
+        Key::Delete => state.delete_forward(),
+        Key::Left | Key::Right
+            if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo =>
+        {
+            false
+        }
+        Key::Left => state.move_caret(Direction::Left, event.mods.shift),
+        Key::Right => state.move_caret(Direction::Right, event.mods.shift),
+        // Tab and Shift+Tab belong to Rune's focus ring. Arrow Up/Down, Home,
+        // End and word motion are deliberately not claimed by this first slice.
+        Key::Tab | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+            false
+        }
+        Key::Escape if state.composition_text().is_some() => {
+            state.ime_cancel();
+            true
+        }
+        _ => false,
+    };
+    if handled {
+        reveal_caret(tx);
+    }
+    handled
+}
+
+/// Handles Rune's app-owned IME stream for the focused Pica editor.
+///
+/// `App::on_ime` installs this function. Preedit remains transient in
+/// `WorkbenchState` and never changes the Rope. Commit goes through the normal
+/// Pica insertion command exactly once. Rune already clears preedit before a
+/// mid-composition `Disabled`, and cancelling again is harmless.
+///
+/// Reconversion ([`Ime::Select`]) is not yet represented by the workbench API;
+/// it returns `false` without changing the selection or composition.
+pub fn ime(state: &mut WorkbenchState, event: &Ime, tx: &mut Tx) -> bool {
+    let composing = state.composition_text().is_some();
+    if tx.text_focused() && !composing {
+        return false;
+    }
+
+    let handled = match event {
+        Ime::Preedit(text, _, _) => {
+            if state.active_document().is_none() {
+                false
+            } else {
+                state.ime_preedit(text.clone());
+                true
+            }
+        }
+        Ime::Commit(text) => {
+            if state.active_document().is_none() {
+                false
+            } else {
+                let changed = state.ime_commit(text.clone());
+                // A valid non-empty commit is consumed even if the core rejects
+                // it: the state records that failure and it must not fall through
+                // and be inserted a second time by another handler.
+                changed || composing || !text.is_empty()
+            }
+        }
+        Ime::Enabled => state.active_document().is_some(),
+        Ime::Disabled => {
+            state.ime_cancel();
+            true
+        }
+        Ime::Select(_) => false,
+    };
+    if handled && matches!(event, Ime::Commit(_)) {
+        reveal_caret(tx);
+    }
+    handled
+}
+
+/// Routes the root Rune paste hook's plain text through Pica's insert command.
+pub fn paste(state: &mut WorkbenchState, text: &str, tx: &mut Tx) {
+    if text.is_empty() || tx.text_focused() || state.active_document().is_none() {
+        return;
+    }
+    if state.insert_text(text) {
+        reveal_caret(tx);
+    }
+}
+
+fn copy(state: &WorkbenchState, tx: &mut Tx) -> bool {
+    let Some(selected) = state.selected_text() else {
+        return false;
+    };
+    tx.copy(selected);
+    true
+}
+
+fn cut(state: &mut WorkbenchState, tx: &mut Tx) -> bool {
+    let Some(selected) = state.selected_text() else {
+        return false;
+    };
+    if !state.cut_selection() {
+        return false;
+    }
+    tx.copy(selected);
+    true
+}
+
+fn reveal_caret(tx: &mut Tx) {
+    tx.scroll_into_view(crate::view::EDITOR_CARET);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::fs;
+
+    use rune::clipboard;
+    use rune::{Env, KeyEvent, Mods, Runtime};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::view::view;
+
+    fn workspace(source: &str) -> (TempDir, WorkbenchState) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("note.md"), source).unwrap();
+        let mut state = WorkbenchState::open(&root).unwrap();
+        state.open_markdown("note.md").unwrap();
+        (temp, state)
+    }
+
+    fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
+        let mut runtime = Runtime::new(state, view, (900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click("editor");
+        runtime
+    }
+
+    fn press(runtime: &mut Runtime<WorkbenchState>, event: KeyEvent) {
+        runtime.key(event);
+        runtime.frame(1.0 / 60.0);
+    }
+
+    fn primary() -> Mods {
+        Mods {
+            cmd: true,
+            ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+            ..Mods::default()
+        }
+    }
+
+    fn command(c: char) -> KeyEvent {
+        KeyEvent {
+            key: Key::Command(c),
+            mods: primary(),
+        }
+    }
+
+    #[test]
+    fn runtime_text_enter_delete_and_undo_change_the_real_rope() {
+        let (_temp, state) = workspace("start");
+        let mut runtime = runtime(state);
+        runtime.state.select_all();
+
+        press(&mut runtime, Key::Text("你🙂".to_owned()).into());
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("你🙂")
+        );
+
+        press(&mut runtime, KeyEvent::from(Key::Enter));
+        press(&mut runtime, Key::Text("next".to_owned()).into());
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("你🙂\nnext")
+        );
+
+        press(&mut runtime, KeyEvent::from(Key::Backspace));
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("你🙂\nnex")
+        );
+        press(&mut runtime, command('z'));
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("你🙂\nnext")
+        );
+
+        let mut redo = command('z');
+        redo.mods.shift = true;
+        press(&mut runtime, redo);
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("你🙂\nnex")
+        );
+    }
+
+    #[test]
+    fn primary_save_writes_the_edited_utf8_file() {
+        let (temp, state) = workspace("before");
+        let mut runtime = runtime(state);
+        runtime.state.select_all();
+        press(&mut runtime, Key::Text("保存🙂".to_owned()).into());
+        assert!(runtime.state.is_dirty());
+
+        press(&mut runtime, command('s'));
+        assert!(!runtime.state.is_dirty());
+        assert_eq!(
+            fs::read_to_string(temp.path().join("workspace/note.md")).unwrap(),
+            "保存🙂"
+        );
+        assert_eq!(runtime.state.status(), Some("Saved note.md"));
+    }
+
+    #[test]
+    fn preedit_is_transient_and_cjk_emoji_commit_lands_once() {
+        let (_temp, mut state) = workspace("original");
+        let mut tx = Tx::default();
+        assert!(ime(
+            &mut state,
+            &Ime::Preedit("にほ".to_owned(), None, Vec::new()),
+            &mut tx
+        ));
+        assert_eq!(state.composition_text(), Some("にほ"));
+        assert_eq!(
+            state
+                .document_text(state.active_document().unwrap())
+                .as_deref(),
+            Some("original")
+        );
+
+        assert!(ime(&mut state, &Ime::Commit("日本🙂".to_owned()), &mut tx));
+        assert_eq!(state.composition_text(), None);
+        assert_eq!(
+            state
+                .document_text(state.active_document().unwrap())
+                .as_deref(),
+            Some("日本🙂original")
+        );
+    }
+
+    #[test]
+    fn disabled_and_empty_preedit_cancel_without_inserting() {
+        let (_temp, mut state) = workspace("safe");
+        let mut tx = Tx::default();
+        ime(
+            &mut state,
+            &Ime::Preedit("draft".to_owned(), None, Vec::new()),
+            &mut tx,
+        );
+        assert!(ime(&mut state, &Ime::Disabled, &mut tx));
+        assert_eq!(state.composition_text(), None);
+        assert_eq!(
+            state
+                .document_text(state.active_document().unwrap())
+                .as_deref(),
+            Some("safe")
+        );
+
+        ime(
+            &mut state,
+            &Ime::Preedit("draft".to_owned(), None, Vec::new()),
+            &mut tx,
+        );
+        assert!(ime(
+            &mut state,
+            &Ime::Preedit(String::new(), None, Vec::new()),
+            &mut tx
+        ));
+        assert_eq!(state.composition_text(), None);
+        assert!(!ime(&mut state, &Ime::Select(0..2), &mut tx));
+        assert_eq!(
+            state
+                .document_text(state.active_document().unwrap())
+                .as_deref(),
+            Some("safe")
+        );
+    }
+
+    #[test]
+    fn runtime_copy_cut_and_root_paste_use_the_rune_clipboard() {
+        let (_temp, state) = workspace("copy 中文🙂");
+        let mut runtime = runtime(state);
+        let board = clipboard::memory();
+        runtime.use_clipboard(&board);
+
+        press(&mut runtime, command('a'));
+        press(&mut runtime, command('c'));
+        assert_eq!(
+            board.text().as_deref().map(String::as_str),
+            Some("copy 中文🙂")
+        );
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("copy 中文🙂")
+        );
+
+        press(&mut runtime, command('x'));
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("")
+        );
+        runtime.paste("粘贴🙂");
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("粘贴🙂")
+        );
+    }
+
+    #[test]
+    fn tab_unknown_chords_and_paste_command_are_not_reported_as_edits() {
+        let (_temp, mut state) = workspace("same");
+        let mut tx = Tx::default();
+        assert!(!key(&mut state, &KeyEvent::from(Key::Tab), &mut tx));
+        assert!(!key(&mut state, &command('v'), &mut tx));
+        assert!(!key(&mut state, &command('q'), &mut tx));
+        assert_eq!(
+            state
+                .document_text(state.active_document().unwrap())
+                .as_deref(),
+            Some("same")
+        );
+    }
+}

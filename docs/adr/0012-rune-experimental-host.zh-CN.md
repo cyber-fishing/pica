@@ -12,16 +12,18 @@ ADR 0011 已将首批应用状态迁入无 UI 框架的 `pica-workbench`。Rune 
 2. Rune 及上游要求的 `[patch.crates-io]` 全部固定到 `7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1`。升级必须整组进行，并重新运行两个宿主及依赖边界验证；不得只升级 `rune` 而留下不同 revision 的平台补丁。
 3. 只有 `pica-rune-ui` 可以链接 Rune。`pica-workbench`、领域 crate、CLI 和现有 GPUI 宿主不得依赖 Rune。Rune 宿主不得链接 GPUI。
 4. Rune `TextInput` / `TextArea` 仅可用于短文本窗口外围字段。正文不得采用 Rune `TextEdit` 的 `String`、history 或 display map，也不得采用 `rune-kit::Markdown` 或任何第二 Markdown parser。
-5. R1 只实现真实工作区上的只读正文与标签垂直切片。编辑、IME、Live 投影、长文档虚拟化、异步 islands、多窗口和正式打包均保持未实装状态，不能由“窗口能显示文本”推断完成。
+5. R1 只实现真实工作区上的只读正文与标签垂直切片。R2 才接入真实编辑与保存；长文档虚拟化、异步 islands、多窗口和正式打包不得由“窗口能显示或编辑文本”推断完成。
 6. R1 直接位于独立 Git 分支的主 Cargo workspace 中，以实际验证整组上游 patch 与现有 GPUI 依赖图能否共存。这不改变 ADR 0011 的核心依赖禁令。
 7. Rune headless 测试必须使用真实 `WorkspaceSession` / `DocumentSession` 和共享 `TabStrip`，不得以 mock 文本或复制标签规则代替核心集成。
+8. Rune 宿主采用 `Runtime<S>` 和声明式 `view` 的原生状态驱动，优先把 CST 派生的语义块映射为带稳定 key 的元素树，由 Rune 管理 reconciliation、布局、焦点、滚动与绘制。不得迁移 GPUI 单画布、Entity 通知、executor 或组件主题翻译层。保留 Pica 正文、事务、解析、坐标与保存契约，但不要求保留 GPUI 的呈现实现。
+9. Rune 正文编辑不使用 `TextEdit` 作为文本真相。普通键、IME、剪贴板与指针经 Rune 事件适配为 Pica 命令/事务；preedit 仅是瞬态组合状态，Commit 才写入 `DocumentSession`。精确命中测试必须有真实文本布局依据，禁止按假设字宽伪造偏移。
 
 ## 后果
 
 - 同一 workspace 会暂时解析两套 UI 框架及其上游依赖，构建成本和 lockfile 维护成本增加；这是试验分支的明确成本，不是正式架构终态。
 - 上游 patch 可能影响两个宿主共享的传递依赖。每次升级都要重新验证，不得假定 patch 只作用于 Rune。
-- 若 R1 必须引入第二正文真相、第二 parser、私有渲染 API 或长期 fork，按试验文档停止扩大迁移。
-- R2 才处理 `ViewportProjection`、shape/hit-testing、caret/selection 和 IME；R4 才讨论替换正式 GPUI 宿主。
+- 若 R1/R2 必须引入第二正文真相、第二 parser、私有渲染 API 或长期 fork，按试验文档停止扩大迁移。
+- R2 先验证 Pica 事务与 Rune 原生元素、输入和布局能否组成可保存编辑器；R4 才讨论替换正式 GPUI 宿主。
 
 ## 首批验收
 

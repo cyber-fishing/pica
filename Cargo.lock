@@ -6724,6 +6724,7 @@ name = "pica-rune-ui"
 version = "0.1.0"
 dependencies = [
  "pica-buffer",
+ "pica-editor",
  "pica-workbench",
  "pica-workspace",
  "rune",

@@ -1,204 +1,702 @@
-//! The read-only Rune workbench view.
+//! The editable, Rune-native writing workbench.
+//!
+//! Rune elements are semantic projections of `WorkbenchState`, never editable
+//! document storage. Pointer presses only focus the editor: exact pointer-to-
+//! buffer mapping needs measured text layout, not guessed monospace widths.
+//! Every block is projected here; the native scroll view is not virtualized.
 
-use rune::tok::{self, Theme, type_};
-use rune::{Color, Cx, El, ScrollSpec, col, row, text};
+use std::ops::Range;
 
-use crate::state::WorkbenchState;
+use pica_buffer::Bias;
+use pica_editor::{DisplayMap, LeafKind, ProjectionPolicy, RunStyle, TokenClass};
 use pica_workspace::DocumentId;
+use rune::{
+    Color, Cursor, Cx, El, InlineBox, ScrollSpec, Span, TextHighlight, TextStyle, col, el, row,
+    text,
+};
 
-/// Builds the workbench element tree for the current headless state.
-///
-/// This first vertical slice deliberately paints plain source text. It does not
-/// parse Markdown or provide editing, and the scrolling text is not virtualized.
-pub fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
-    let theme = tok::theme(cx.system_dark());
-    let accent = tok::accent(0, cx.system_dark());
+use crate::document::{DocumentSnapshot, LeafSnapshot, TextRun, snapshot};
+use crate::input;
+use crate::state::WorkbenchState;
+use crate::theme::{WorkbenchTheme, focus_color};
+
+pub(crate) const EDITOR_KEY: &str = "editor";
+pub(crate) const EDITOR_CARET: &str = "editor-caret";
+
+/// Builds the quiet writing workspace from the current shared workbench state.
+pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
+    let theme = WorkbenchTheme::new(cx.system_dark());
     let active = state.active_document();
     let mut tabs = row()
         .key("document-tabs")
         .role("tablist")
         .label("Open documents")
         .w_full()
-        .gap(6.0)
+        .min_h(40.0)
+        .gap(4.0)
+        .items_center()
         .scroll_x();
-
     for (index, &id) in state.tabs().tabs().iter().enumerate() {
-        let path = state
-            .document_path(id)
-            .map_or("Unknown document", |path| path.as_str());
-        let title = state
-            .document_path(id)
-            .map_or("Unknown document", |path| path.file_name());
-        let is_active = active == Some(id);
-        let tab = row()
-            .key(tab_key(id))
-            .role("tab")
-            .label(path)
-            .checked(is_active)
-            .position_in_set(index + 1, state.tabs().tabs().len())
-            .focusable(true)
-            .h(32.0)
-            .px(12.0)
-            .center_y()
-            .radius(6.0)
-            .fill(if is_active {
-                accent.alpha(0.18)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(theme.hover)
-            .press(theme.press)
-            .on_press(move |state: &mut WorkbenchState| {
-                state.activate(id);
-            })
-            .child(
-                text(title)
-                    .font(type_::LABEL)
-                    .color(if is_active { accent } else { theme.text })
-                    .a11y_hidden(),
-            );
-        let close = row()
+        tabs = tabs.child(tab_view(state, id, active == Some(id), index, theme));
+    }
+
+    let content = active.map_or_else(|| empty_state(theme), |id| document_view(state, id, theme));
+    col()
+        .key("workbench")
+        .label("Pica writing workspace")
+        .w_full()
+        .h_full()
+        .fill(theme.canvas)
+        .on_key(input::key)
+        .on_paste(input::paste)
+        .child(
+            col()
+                .key("workspace-chrome")
+                .w_full()
+                .px(28.0)
+                .pt(18.0)
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .gap(12.0)
+                        .child(
+                            text("Pica")
+                                .key("app-header")
+                                .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                                .color(theme.ink),
+                        )
+                        .child(text("Markdown notes").font(theme.detail).color(theme.muted)),
+                )
+                .child(tabs)
+                .child(el().w_full().h(1.0).fill(theme.rule)),
+        )
+        .child(content)
+        .child(status_view(state, active, theme))
+}
+
+fn tab_view(
+    state: &WorkbenchState,
+    id: DocumentId,
+    active: bool,
+    index: usize,
+    theme: WorkbenchTheme,
+) -> El {
+    let path = state
+        .document_path(id)
+        .map_or("Unknown document", |path| path.as_str());
+    let title = state
+        .document_path(id)
+        .map_or("Unknown document", |path| path.file_name());
+    let dirty = state.document_is_dirty(id).unwrap_or(false);
+    let tab_title = if dirty {
+        format!("{title} — unsaved")
+    } else {
+        title.to_owned()
+    };
+    let tab = row()
+        .key(tab_key(id))
+        .role("tab")
+        .label(format!(
+            "{path}{}",
+            if dirty { ", unsaved changes" } else { "" }
+        ))
+        .checked(active)
+        .position_in_set(index + 1, state.tabs().tabs().len())
+        .focusable(true)
+        .min_h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .fill(if active {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .border_sides(
+            [0.0, 0.0, if active { 3.0 } else { 0.0 }, 0.0],
+            theme.accent,
+        )
+        .hover(theme.hover)
+        .press(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(move |state: &mut WorkbenchState, tx| {
+            state.activate(id);
+            tx.focus(EDITOR_KEY, false);
+        })
+        .child(
+            text(tab_title)
+                .font(theme.ui)
+                .color(if active { theme.ink } else { theme.muted })
+                .a11y_hidden(),
+        )
+        .child(
+            el().key(tab_dirty_key(id))
+                .size(5.0, 5.0)
+                .radius(3.0)
+                .fill(if dirty {
+                    theme.accent
+                } else {
+                    Color::TRANSPARENT
+                })
+                .label(if dirty { "Unsaved" } else { "Saved" }),
+        );
+    row().key(tab_item_key(id)).items_center().child(tab).child(
+        row()
             .key(close_key(id))
             .role("button")
             .label(format!("Close {path}"))
             .focusable(true)
-            .size(28.0, 28.0)
+            .size(30.0, 30.0)
             .center()
-            .radius(6.0)
+            .radius(4.0)
             .hover(theme.hover)
-            .press(theme.press)
+            .press(theme.hover)
+            .focus_ring(1.5, 1.0, focus_color(theme))
             .on_press(move |state: &mut WorkbenchState| {
+                // Dirty close stays open; state.status carries the reason.
                 let _ = state.close(id);
             })
-            .child(
-                text("×")
-                    .font(type_::BODY)
-                    .color(theme.text_secondary)
-                    .a11y_hidden(),
-            );
-        tabs = tabs.child(
-            row()
-                .key(tab_item_key(id))
-                .center_y()
-                .gap(2.0)
-                .child(tab)
-                .child(close),
-        );
-    }
-
-    let content = active.map_or_else(|| empty_state(theme), |id| document_view(state, id, theme));
-
-    col()
-        .key("workbench")
-        .label("Pica workbench")
-        .w_full()
-        .h_full()
-        .padding(20.0)
-        .gap(16.0)
-        .fill(theme.bg)
-        .child(
-            text("Pica RUNEUI")
-                .key("app-header")
-                .font(type_::LABEL)
-                .color(theme.text_secondary),
-        )
-        .child(tabs)
-        .child(content)
+            .child(text("×").font(theme.ui).color(theme.muted).a11y_hidden()),
+    )
 }
 
-fn empty_state(theme: Theme) -> El {
+fn empty_state(theme: WorkbenchTheme) -> El {
     col()
         .key("empty-state")
         .w_full()
         .grow(1.0)
+        .min_h(0.0)
         .center()
-        .gap(8.0)
+        .px(32.0)
+        .gap(12.0)
         .child(
-            text("No document open")
+            text("A clear page, when you’re ready")
                 .key("empty-title")
-                .font(type_::TITLE)
-                .color(theme.text),
+                .font(theme.title)
+                .color(theme.ink),
         )
         .child(
-            text("Open a Markdown document from the workspace to read it here.")
+            text("Open a Markdown document from the workspace to start writing.")
                 .key("empty-message")
-                .font(type_::BODY)
-                .color(theme.text_secondary),
+                .font(theme.ui)
+                .color(theme.muted),
         )
 }
 
-fn document_view(state: &WorkbenchState, id: DocumentId, theme: Theme) -> El {
+fn document_view(state: &WorkbenchState, id: DocumentId, theme: WorkbenchTheme) -> El {
     let path = state
         .document_path(id)
         .map_or("Unknown document", |path| path.as_str());
-    let revision = state.document_revision(id).map_or_else(
-        || "unknown".to_owned(),
-        |revision| revision.get().to_string(),
+    let title = state
+        .document_path(id)
+        .map_or("Unknown document", |path| path.file_name());
+    let projection = state.projection().unwrap_or(ProjectionPolicy::RawSource);
+    let snapshot = state
+        .document_and_pane(id)
+        .map(|(document, pane)| snapshot(document, pane, projection));
+    let body = snapshot.as_ref().map_or_else(
+        || {
+            text("This document session is unavailable. Reopen the file and try again.")
+                .font(theme.ui)
+                .color(theme.error)
+                .wrap()
+        },
+        |snapshot| semantic_document(state, id, snapshot, theme),
     );
-    let contents = state.document_text(id).unwrap_or_default();
 
     col()
         .key("document")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(12.0)
+        .fill(theme.paper)
         .child(
-            text(format!("{path} · Revision {revision}"))
-                .key("document-metadata")
-                .font(type_::LABEL)
-                .color(theme.text_secondary),
+            col()
+                .w_full()
+                .max_w(1000.0)
+                .self_center()
+                .px(44.0)
+                .pt(30.0)
+                .pb(20.0)
+                .gap(14.0)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(20.0)
+                        .child(
+                            col()
+                                .min_w(0.0)
+                                .gap(5.0)
+                                .child(
+                                    text(title)
+                                        .key("document-title")
+                                        .font(theme.title)
+                                        .color(theme.ink)
+                                        .wrap(),
+                                )
+                                .child(
+                                    text(path)
+                                        .key("document-path")
+                                        .font(theme.detail)
+                                        .color(theme.muted),
+                                ),
+                        )
+                        .child(projection_control(projection, theme)),
+                ),
         )
         .child(
             col()
                 .key("document-scroll")
+                .role("region")
+                .label(format!("Document: {path}"))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(16.0)
-                .radius(8.0)
-                .fill(theme.card)
+                .fill(theme.paper)
                 .scroll(ScrollSpec::default())
                 .child(
-                    text(contents)
-                        .key(document_text_key(id))
-                        .label(format!("Read-only document: {path}"))
-                        .font(type_::BODY.lh(22.0).mono())
-                        .color(theme.text)
+                    col()
+                        .key(EDITOR_KEY)
+                        .role("textbox")
+                        .label(format!(
+                            "Edit {path}. Keyboard editing; pointer clicks focus without moving the caret."
+                        ))
+                        .focusable(true)
+                        .autofocus()
                         .w_full()
-                        .selectable(true),
+                        .max_w(1000.0)
+                        .self_center()
+                        .min_h(260.0)
+                        .px(44.0)
+                        .pt(12.0)
+                        .pb(80.0)
+                        .fill(theme.paper)
+                        .cursor(Cursor::Text)
+                        .focus_ring(2.0, -2.0, focus_color(theme))
+                        .on_focus_change(|state: &mut WorkbenchState, focused, _| {
+                            if !focused {
+                                state.ime_cancel();
+                            }
+                        })
+                        .on_key(input::key)
+                        .child(body),
                 ),
+        )
+}
+
+fn projection_control(projection: ProjectionPolicy, theme: WorkbenchTheme) -> El {
+    row()
+        .key("projection-control")
+        .role("group")
+        .label("Document projection")
+        .gap(2.0)
+        .child(projection_button(
+            "projection-raw",
+            "Source",
+            ProjectionPolicy::RawSource,
+            projection,
+            theme,
+        ))
+        .child(projection_button(
+            "projection-live",
+            "Live preview",
+            ProjectionPolicy::LiveWysiwyg,
+            projection,
+            theme,
+        ))
+}
+
+fn projection_button(
+    key: &'static str,
+    label: &'static str,
+    policy: ProjectionPolicy,
+    current: ProjectionPolicy,
+    theme: WorkbenchTheme,
+) -> El {
+    let active = policy == current;
+    row()
+        .key(key)
+        .role("button")
+        .label(if active {
+            format!("{label}, selected")
+        } else {
+            format!("Show {label}")
+        })
+        .checked(active)
+        .focusable(true)
+        .h(31.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(if active {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press(move |state: &mut WorkbenchState| {
+            state.set_projection(policy);
+        })
+        .child(
+            text(label)
+                .font(theme.detail)
+                .color(if active { theme.ink } else { theme.muted })
+                .a11y_hidden(),
+        )
+}
+
+/// A transient visual leaf. Its text is immediately consumed by Rune's text
+/// element; it is never stored as the editor's text truth.
+struct LeafDisplay {
+    text: String,
+    spans: Vec<Span>,
+    caret_at: Option<usize>,
+    selections: Vec<Range<usize>>,
+}
+
+fn semantic_document(
+    state: &WorkbenchState,
+    id: DocumentId,
+    snapshot: &DocumentSnapshot,
+    theme: WorkbenchTheme,
+) -> El {
+    let revision = snapshot.revision.get();
+    let Some((document, pane)) = state.document_and_pane(id) else {
+        return text("Document unavailable").color(theme.error);
+    };
+    let reveal: Vec<_> = pane
+        .selections()
+        .iter()
+        .map(|selection| selection.range())
+        .chain(pane.marked_range())
+        .collect();
+    // This full document slice already visits every block. Its DisplayMap also
+    // supplies exact buffer/display offsets for the caret and raw selection.
+    let map = DisplayMap::build(
+        document.text(),
+        document.syntax(),
+        snapshot.policy,
+        &reveal,
+        None,
+    );
+    let selection = pane.selections().primary();
+    let caret_buffer = pane
+        .marked_range()
+        .as_ref()
+        .map_or(selection.head, |range| range.start);
+    let caret_display = map.to_display(caret_buffer, Bias::Right).get();
+    let display_selection = map.buffer_range_to_display_range(&selection.range());
+    let preedit = state.composition_text();
+    let mut caret_rendered = false;
+    let mut display_start = 0_usize;
+    let mut blocks = col().w_full().gap(4.0);
+
+    for block in &snapshot.blocks {
+        let mut block_element = col()
+            .key(block_key(id, revision, block.index))
+            .w_full()
+            .gap(0.0);
+        for leaf in &block.leaves {
+            let display_end = map.to_display(leaf.range.end, Bias::Right).get();
+            // A block-leaf boundary is a source boundary, not an invented
+            // display character. Resolve a boundary to the following leaf;
+            // only the final document boundary belongs to the previous leaf.
+            let is_final_leaf = leaf.range.end == document.text().end();
+            let caret_here = !caret_rendered
+                && caret_display >= display_start
+                && (caret_display < display_end || is_final_leaf && caret_display == display_end);
+            let caret_start =
+                caret_here.then(|| map.to_display(leaf.range.start, Bias::Right).get());
+            let leaf_selection = map.buffer_range_to_display_range(&leaf.range);
+            let display = leaf_display(
+                leaf,
+                leaf_selection.start.get(),
+                caret_start.zip(caret_here.then_some(caret_display)),
+                snapshot.policy,
+                &display_selection,
+                &leaf_selection,
+                preedit,
+                theme,
+            );
+            caret_rendered |= display.caret_at.is_some();
+            block_element = block_element.child(leaf_element(leaf, display, theme));
+            display_start = display_end;
+        }
+        blocks = blocks.child(block_element);
+    }
+    if !caret_rendered {
+        let spans = preedit
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                vec![
+                    Span::new(0, text.len())
+                        .color(theme.preedit)
+                        .underline(theme.preedit),
+                ]
+            })
+            .unwrap_or_default();
+        blocks = blocks.child(
+            text(preedit.unwrap_or(""))
+                .key("document-trailing-caret")
+                .font(theme.source)
+                .color(theme.ink)
+                .w_full()
+                .wrap()
+                .spans(spans)
+                .inline(
+                    0,
+                    InlineBox::new(2.0, theme.source.line_px()),
+                    caret(theme).ime_cursor(),
+                ),
+        );
+    }
+    blocks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn leaf_display(
+    leaf: &LeafSnapshot,
+    display_start: usize,
+    caret: Option<(usize, usize)>,
+    policy: ProjectionPolicy,
+    selection: &Range<pica_editor::DisplayOffset>,
+    leaf_selection: &Range<pica_editor::DisplayOffset>,
+    preedit: Option<&str>,
+    theme: WorkbenchTheme,
+) -> LeafDisplay {
+    let mut content = String::new();
+    let mut spans = Vec::new();
+    let mut caret_at = None;
+    let mut selections = Vec::new();
+    for run in &leaf.runs {
+        let start = content.len();
+        content.push_str(&run.text);
+        let end = content.len();
+        if end > start {
+            spans.push(run_span(run, start..end, &leaf.kind, theme));
+        }
+        let run_start = display_start + start;
+        let run_end = display_start + end;
+        if caret_at.is_none()
+            && let Some((caret_leaf_start, caret)) = caret
+        {
+            if caret == run_start {
+                caret_at = Some(start);
+            } else if caret == run_end {
+                caret_at = Some(end);
+            } else if caret > run_start && caret < run_end {
+                caret_at = Some(start + caret - run_start);
+            } else if caret_leaf_start >= run_start && caret_leaf_start <= run_end {
+                // A fold can collapse this leaf's leading source range. Its
+                // caret still belongs at the first actually visible glyph.
+                caret_at = Some(start);
+            }
+        }
+        if policy == ProjectionPolicy::RawSource
+            && preedit.is_none()
+            && selection.start < selection.end
+            && leaf_selection.start.get() <= run_start
+            && leaf_selection.end.get() >= run_end
+        {
+            let start = selection.start.get().clamp(run_start, run_end) - run_start + start;
+            let end = selection.end.get().clamp(run_start, run_end) - run_start + start;
+            if start < end {
+                selections.push(start..end);
+            }
+        }
+    }
+    if caret.is_some() && caret_at.is_none() && leaf.runs.is_empty() {
+        caret_at = Some(0);
+    }
+    let preedit_start = caret_at.and_then(|at| {
+        preedit.map(|text| {
+            content.insert_str(at, text);
+            at
+        })
+    });
+    if let Some(start) = preedit_start {
+        let end = start + preedit.map_or(0, str::len);
+        spans.push(
+            Span::new(start, end)
+                .color(theme.preedit)
+                .underline(theme.preedit),
+        );
+    }
+    LeafDisplay {
+        text: content,
+        spans,
+        caret_at,
+        selections,
+    }
+}
+
+fn leaf_element(leaf: &LeafSnapshot, display: LeafDisplay, theme: WorkbenchTheme) -> El {
+    let LeafDisplay {
+        text: content,
+        spans,
+        caret_at,
+        selections,
+    } = display;
+    let font = leaf_font(leaf, theme);
+    let label = format!("Markdown {:?}: {}", leaf.kind, content);
+    let mut element = text(content)
+        .key(leaf_key(leaf))
+        .label(label)
+        .font(font)
+        .color(theme.ink)
+        .w_full()
+        .wrap()
+        .spans(spans);
+    if let Some(at) = caret_at {
+        element = element.inline(
+            at,
+            InlineBox::new(2.0, font.line_px()),
+            caret(theme).ime_cursor(),
+        );
+    }
+    for selection in selections {
+        element = element.text_highlight(TextHighlight::new(selection, theme.selection));
+    }
+    element
+}
+
+fn caret(theme: WorkbenchTheme) -> El {
+    el().key(EDITOR_CARET)
+        .size(2.0, theme.source.line_px())
+        .fill(theme.accent)
+        .a11y_hidden()
+}
+
+fn leaf_font(leaf: &LeafSnapshot, theme: WorkbenchTheme) -> TextStyle {
+    match leaf.kind {
+        LeafKind::Heading { level: 1 } => TextStyle::new(26.0, 600.0).lh(37.0),
+        LeafKind::Heading { level: 2 } => TextStyle::new(21.0, 600.0).lh(31.0),
+        LeafKind::Heading { .. } => TextStyle::new(17.0, 600.0).lh(28.0),
+        _ => theme.source,
+    }
+}
+
+fn run_span(run: &TextRun, range: Range<usize>, kind: &LeafKind, theme: WorkbenchTheme) -> Span {
+    let mut span = Span::new(range.start, range.end);
+    if run.style.contains(RunStyle::STRONG) || matches!(kind, LeafKind::Heading { .. }) {
+        span = span.bold();
+    }
+    if run.style.contains(RunStyle::EMPHASIS) {
+        span = span.italic();
+    }
+    if run.style.contains(RunStyle::CODE)
+        || run.style.contains(RunStyle::MATH)
+        || run.style.contains(RunStyle::HTML)
+    {
+        span = span.mono();
+    }
+    if run.style.contains(RunStyle::LINK) {
+        span = span.color(theme.accent).underline(theme.accent);
+    } else {
+        let color = match run.class {
+            TokenClass::Text | TokenClass::Heading | TokenClass::Table | TokenClass::Code => None,
+            TokenClass::Marker | TokenClass::Delimiter | TokenClass::LinkTarget => {
+                Some(theme.muted)
+            }
+            TokenClass::Math | TokenClass::Link => Some(theme.accent),
+            TokenClass::Frontmatter | TokenClass::Html => Some(theme.preedit),
+        };
+        if let Some(color) = color {
+            span = span.color(color);
+        }
+    }
+    if run.style.contains(RunStyle::SYNTAX) {
+        span = span.color(theme.muted);
+    }
+    span
+}
+
+fn status_view(state: &WorkbenchState, active: Option<DocumentId>, theme: WorkbenchTheme) -> El {
+    let status = state.status();
+    let error = status.is_some_and(|status| {
+        status.starts_with("could not") || status.starts_with("save changes before closing")
+    });
+    let save_state = match active {
+        Some(_) if state.is_dirty() => "Unsaved changes",
+        Some(_) => "Saved",
+        None => "No open document",
+    };
+    row()
+        .key("document-status")
+        .role("status")
+        .label(status.unwrap_or(save_state))
+        .w_full()
+        .min_h(40.0)
+        .px(28.0)
+        .gap(14.0)
+        .items_center()
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(if error {
+            theme.error
+        } else if state.is_dirty() {
+            theme.accent
+        } else {
+            theme.saved
+        }))
+        .child(
+            text(status.unwrap_or(save_state))
+                .key("status-message")
+                .font(theme.detail)
+                .color(if error { theme.error } else { theme.muted })
+                .a11y_hidden(),
+        )
+        .child(
+            text(if active.is_some() {
+                "Ctrl/Cmd+S to save"
+            } else {
+                ""
+            })
+            .font(theme.detail)
+            .color(theme.muted)
+            .a11y_hidden(),
         )
 }
 
 fn document_key(id: DocumentId) -> String {
     format!("{id:?}")
 }
-
 fn tab_item_key(id: DocumentId) -> String {
     format!("tab-item-{}", document_key(id))
 }
-
 fn tab_key(id: DocumentId) -> String {
     format!("tab-{}", document_key(id))
 }
-
+fn tab_dirty_key(id: DocumentId) -> String {
+    format!("tab-dirty-{}", document_key(id))
+}
 fn close_key(id: DocumentId) -> String {
     format!("close-{}", document_key(id))
 }
-
-fn document_text_key(id: DocumentId) -> String {
-    format!("document-text-{}", document_key(id))
+fn block_key(id: DocumentId, revision: u64, index: usize) -> String {
+    format!("block-{}-r{revision}-{index}", document_key(id))
+}
+fn leaf_key(leaf: &LeafSnapshot) -> String {
+    format!(
+        "leaf-{}-{}-{}",
+        leaf.range.start.get(),
+        leaf.range.end.get(),
+        leaf.index
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use rune::{ElementInfo, Env, Runtime};
-    use tempfile::TempDir;
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use rune::{ElementInfo, Env, Runtime};
+    use std::fs;
+    use tempfile::TempDir;
 
     fn workspace() -> (TempDir, WorkbenchState) {
         let temp = tempfile::tempdir().unwrap();
@@ -217,15 +715,7 @@ mod tests {
     }
 
     fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
-        let mut runtime = Runtime::new(
-            state,
-            view,
-            (900.0, 600.0),
-            Env {
-                system_dark: true,
-                scale: 1.0,
-            },
-        );
+        let mut runtime = Runtime::new(state, view, (900.0, 650.0), Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime
     }
@@ -245,107 +735,113 @@ mod tests {
             .any(|element| element.key.as_deref() == Some(key))
     }
 
-    fn click(runtime: &mut Runtime<WorkbenchState>, key: &str) {
-        runtime.click(key);
-    }
-
-    fn settle(runtime: &mut Runtime<WorkbenchState>) {
-        runtime.settle_all();
-        runtime.frame(1.0 / 60.0);
-    }
-
     #[test]
-    fn empty_workspace_explains_how_to_begin() {
+    fn empty_workspace_invites_writing() {
         let (_temp, state) = workspace();
         let runtime = runtime(state);
-
         assert_eq!(
             element(&runtime, "app-header").text.as_deref(),
-            Some("Pica RUNEUI")
+            Some("Pica")
         );
         assert_eq!(
             element(&runtime, "empty-title").text.as_deref(),
-            Some("No document open")
+            Some("A clear page, when you’re ready")
         );
         assert_eq!(
             element(&runtime, "empty-message").text.as_deref(),
-            Some("Open a Markdown document from the workspace to read it here.")
+            Some("Open a Markdown document from the workspace to start writing.")
         );
     }
 
     #[test]
-    fn tabs_switch_and_close_through_pointer_events_preserving_unicode_text() {
+    fn semantic_tabs_switch_and_close_with_pointer_events_preserving_unicode() {
         let (temp, mut state) = workspace();
-        let first_text = "# 第一篇\r\n\r\n你好，Rune！🦀🙂\r\n";
-        let second_text = "# Second\n\nNested 中文 🙂\n";
-        write(&temp, "第一篇.md", first_text);
-        write(&temp, "nested/second.markdown", second_text);
+        write(&temp, "第一篇.md", "# 第一篇\r\n\r\n你好，Rune！🦀🙂\r\n");
+        write(
+            &temp,
+            "nested/second.markdown",
+            "# Second\n\nNested 中文 🙂\n",
+        );
         let first = state.open_markdown("第一篇.md").unwrap();
         let second = state.open_markdown("nested/second.markdown").unwrap();
         let mut runtime = runtime(state);
-
-        assert_eq!(
-            element(&runtime, &document_text_key(second))
-                .text
-                .as_deref(),
-            Some(second_text)
-        );
-        assert_eq!(
-            element(&runtime, "document-metadata").text.as_deref(),
-            Some("nested/second.markdown · Revision 0")
-        );
         assert_eq!(element(&runtime, &tab_key(second)).role, "tab");
         assert_eq!(
             element(&runtime, &close_key(second)).label.as_deref(),
             Some("Close nested/second.markdown")
         );
+        assert!(has_key(&runtime, &block_key(second, 0, 0)));
+        assert!(element(&runtime, EDITOR_KEY).focusable);
 
-        click(&mut runtime, &tab_key(first));
+        runtime.click(&tab_key(first));
         assert_eq!(runtime.state.active_document(), Some(first));
-        assert_eq!(
-            element(&runtime, &document_text_key(first)).text.as_deref(),
-            Some(first_text)
-        );
-        assert!(has_key(&runtime, &document_text_key(first)));
-
-        click(&mut runtime, &close_key(first));
-        assert_eq!(runtime.state.active_document(), Some(second));
-        assert!(runtime.find(&tab_key(first)).is_none());
-        let closed_tab = element(&runtime, &tab_key(first));
-        assert!(closed_tab.exiting && closed_tab.inert);
-
-        // Rune retires removed keyed elements through its default opacity exit.
-        // Once that exit lands, the closed tab must leave the presented tree too.
-        settle(&mut runtime);
+        assert!(element(&runtime, EDITOR_KEY).focused);
+        assert!(has_key(&runtime, &block_key(first, 0, 0)));
+        let removed = block_key(second, 0, 0);
+        assert!(runtime.find(&removed).is_none());
         assert!(
-            !has_key(&runtime, &tab_key(first)),
-            "closed tab remains after its exit settles: {:?}",
             runtime
                 .elements()
                 .iter()
-                .map(|element| {
-                    (
-                        element.key.as_deref(),
-                        element.exiting,
-                        element.inert,
-                        element.focused,
-                    )
-                })
-                .collect::<Vec<_>>()
+                .filter(|element| element.key.as_deref() == Some(removed.as_str()))
+                .all(|element| element.exiting && element.inert)
         );
-        assert_eq!(
-            element(&runtime, &document_text_key(second))
-                .text
-                .as_deref(),
-            Some(second_text)
-        );
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(!has_key(&runtime, &removed));
 
-        click(&mut runtime, &close_key(second));
+        runtime.click(&close_key(first));
+        assert_eq!(runtime.state.active_document(), Some(second));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(!has_key(&runtime, &tab_key(first)));
+        assert_eq!(
+            runtime.state.document_text(second).as_deref(),
+            Some("# Second\n\nNested 中文 🙂\n")
+        );
+        runtime.click(&close_key(second));
         assert_eq!(runtime.state.active_document(), None);
-        assert!(runtime.state.tabs().is_empty());
         assert_eq!(
             element(&runtime, "empty-title").text.as_deref(),
-            Some("No document open")
+            Some("A clear page, when you’re ready")
         );
+    }
+
+    #[test]
+    fn dirty_close_keeps_tab_and_surfaces_save_direction() {
+        let (temp, mut state) = workspace();
+        write(&temp, "draft.md", "draft");
+        let id = state.open_markdown("draft.md").unwrap();
+        state.insert_text("edited");
+        let mut runtime = runtime(state);
+        runtime.click(&close_key(id));
+        assert_eq!(runtime.state.active_document(), Some(id));
+        assert_eq!(
+            element(&runtime, "status-message").text.as_deref(),
+            Some("save changes before closing: draft.md")
+        );
+        assert_eq!(element(&runtime, "document-status").role, "status");
+    }
+
+    #[test]
+    fn live_projection_control_uses_the_pica_projection() {
+        let (temp, mut state) = workspace();
+        write(&temp, "live.md", "before *强调🙂* after");
+        state.open_markdown("live.md").unwrap();
+        let mut runtime = runtime(state);
+        assert_eq!(
+            runtime.state.projection(),
+            Some(ProjectionPolicy::RawSource)
+        );
+        runtime.click("projection-live");
+        assert_eq!(
+            runtime.state.projection(),
+            Some(ProjectionPolicy::LiveWysiwyg)
+        );
+        assert_eq!(
+            element(&runtime, "projection-live").label.as_deref(),
+            Some("Live preview, selected")
+        );
+        assert!(has_key(&runtime, EDITOR_CARET));
     }
 }
