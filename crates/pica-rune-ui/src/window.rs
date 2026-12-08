@@ -5,7 +5,8 @@
 //! Rune's window key selects the routed state; it is never a document identity.
 
 use rune::{
-    App, AppSpec, CloseResponse, El, QuitReason, QuitResponse, SharedWindowSpec, Tx, row, text,
+    App, AppSpec, CloseResponse, El, Key, KeyEvent, QuitReason, QuitResponse, SharedWindowSpec, Tx,
+    row, text,
 };
 
 use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
@@ -14,6 +15,7 @@ use crate::{input, view};
 
 const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
 pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
+pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
@@ -26,6 +28,7 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
     .init(move || state)
     .centered()
     .on_ime(input::ime::<WorkbenchState>)
+    .on_key_capture(command_key_capture)
     .on_close_request(close_request)
     .on_quit_request_with_reason(quit_request)
 }
@@ -39,9 +42,38 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     )
     .centered()
     .on_ime(input::ime::<WorkbenchState>)
+    .on_key_capture(command_key_capture)
     .on_close_request(close_request)
     .on_open_failed(window_open_failed)
     .on_close(close_window)
+}
+
+fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Key::Command(command) = event.key else {
+        return false;
+    };
+    let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        event.mods.cmd && !event.mods.ctrl
+    } else {
+        event.mods.ctrl
+    };
+    if !primary || event.mods.alt || event.mods.logo || !matches!(command, 'p' | 'k') {
+        return false;
+    }
+    if command == 'p' && !event.mods.shift || command == 'k' && event.mods.shift {
+        return false;
+    }
+    let key = WorkbenchState::event_key(tx).to_owned();
+    let Some(palette) = state.palette_mut(&key) else {
+        return false;
+    };
+    if command == 'k' && palette.is_open() {
+        palette.close();
+    } else {
+        palette.open();
+        tx.focus(crate::commands::QUERY_KEY, false);
+    }
+    true
 }
 
 fn close_request(state: &mut WorkbenchState, tx: &mut Tx) -> CloseResponse {
@@ -90,7 +122,27 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
     QuitResponse::Defer
 }
 
+pub(crate) fn request_workspace_quit(state: &mut WorkbenchState, tx: &mut Tx) {
+    // Tx::quit deliberately bypasses Rune's quit hooks; first apply the same
+    // all-window dirty guard as native quit.
+    if let Some(dirty) = state.refuse_unsaved_workspace_close() {
+        tx.focus_window(dirty);
+    } else {
+        tx.quit();
+    }
+}
+
 /// Opens another native window on this same folder and shared document registry.
+pub(crate) fn open_workspace_window(state: &mut WorkbenchState, tx: &mut Tx) {
+    let source = WorkbenchState::event_key(tx).to_owned();
+    let key = state.allocate_window_key(&source);
+    if let Err(error) = state.add_window(&key) {
+        state.route(&source, |window| window.report(error));
+        return;
+    }
+    tx.open_shared_window(shared_window(key));
+}
+
 pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
     row()
         .key(NEW_WINDOW_KEY)
@@ -105,17 +157,44 @@ pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
         .hover(theme.hover)
         .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(|state: &mut WorkbenchState, tx| {
-            let source = WorkbenchState::event_key(tx).to_owned();
-            let key = state.allocate_window_key(&source);
-            if let Err(error) = state.add_window(&key) {
-                state.route(&source, |window| window.report(error));
-                return;
-            }
-            tx.open_shared_window(shared_window(key));
-        })
+        .on_press_tx(open_workspace_window)
         .child(
             text("New window")
+                .font(theme.detail)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+}
+
+/// Opens the closed command registry in the originating native window.
+pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
+    row()
+        .key(COMMANDS_KEY)
+        .role("button")
+        .label("Open command palette")
+        .help("Search every available workbench command (Cmd/Ctrl+Shift+P)")
+        .focusable(true)
+        .min_h(28.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .hover(theme.hover)
+        .press(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(|state: &mut WorkbenchState, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            if state
+                .palette_mut(&key)
+                .is_some_and(|palette| {
+                    palette.open();
+                    true
+                })
+            {
+                tx.focus(crate::commands::QUERY_KEY, false);
+            }
+        })
+        .child(
+            text("Commands")
                 .font(theme.detail)
                 .color(theme.muted)
                 .a11y_hidden(),
@@ -319,6 +398,22 @@ mod tests {
         });
         runtime.set_window_key(Some(MAIN_WINDOW_KEY));
         assert_eq!(runtime.state.document_revision(id), before);
+    }
+
+    #[test]
+    fn native_palette_opens_and_routes_commands_per_window() {
+        let (_temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let key = open_second(&mut runtime);
+        runtime.with_window(&key, |window| {
+            window.click(COMMANDS_KEY);
+            window.frame(1.0 / 60.0);
+            assert!(
+                window.state.view(Some(&key)).unwrap().window.palette.is_open(),
+                "the button opens only the emitting window's palette"
+            );
+            assert!(!window.state.windows[MAIN_WINDOW_KEY].palette.is_open());
+        });
     }
 
     #[test]

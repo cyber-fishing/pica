@@ -56,6 +56,7 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
         || empty_state(theme),
         |id| document_view::<S>(&state, id, theme),
     );
+    let palette_open = state.window.palette.is_open();
     col()
         .key("workbench")
         .label("Pica writing workspace")
@@ -83,7 +84,8 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
                                 .color(theme.ink),
                         )
                         .child(text("Markdown notes").font(theme.detail).color(theme.muted))
-                        .child(crate::window::new_window_button(theme)),
+                        .child(crate::window::new_window_button(theme))
+                        .child(crate::window::command_palette_button(theme)),
                 )
                 .child(tabs)
                 .child(el().w_full().h(1.0).fill(theme.rule)),
@@ -135,6 +137,29 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
                 ),
         )
         .child(status_view(&state, active, theme))
+        .child(if palette_open {
+            palette_view::<S>(&state, cx)
+        } else {
+            el()
+        })
+}
+
+fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
+    let key = cx
+        .window_key()
+        .unwrap_or(crate::state::MAIN_WINDOW_KEY)
+        .to_owned();
+    crate::commands::view(
+        state,
+        &state.window.palette,
+        cx,
+        move |state| {
+            state
+                .palette_mut(&key)
+                .unwrap_or_else(|| unreachable!("view's Rune window exists"))
+        },
+        |state, effect, tx| state.command_effect(effect, tx),
+    )
 }
 
 fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
@@ -818,7 +843,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
-    use rune::{ElementInfo, Env, Runtime};
+    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
     use std::fs;
     use tempfile::TempDir;
 
@@ -947,6 +972,72 @@ mod tests {
             Some("save changes before closing: draft.md")
         );
         assert_eq!(element(&runtime, "document-status").role, "status");
+    }
+
+    #[test]
+    fn command_palette_shortcut_filters_and_executes_in_the_originating_window() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "first 中文🙂");
+        let id = state.open_markdown("note.md").unwrap();
+        let mut runtime = crate::window::app(state)
+            .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.key(KeyEvent {
+            key: Key::Command('p'),
+            mods: Mods {
+                cmd: true,
+                ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        runtime.frame(1.0 / 60.0);
+        assert!(has_key(&runtime, crate::commands::PALETTE_KEY));
+        assert!(element(&runtime, crate::commands::QUERY_KEY).focused);
+
+        runtime.key(Key::Text("实时".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.key(KeyEvent::from(Key::Enter));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
+        assert_eq!(runtime.state.document_text(id).as_deref(), Some("first 中文🙂"));
+    }
+
+    #[test]
+    fn palette_quit_command_checks_shared_dirty_windows_before_quitting() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "before");
+        state.open_markdown("note.md").unwrap();
+        state.insert_text("draft ");
+        let mut runtime = crate::window::app(state)
+            .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click(crate::window::COMMANDS_KEY);
+        runtime.frame(1.0 / 60.0);
+        runtime.key(Key::Text("退出".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.click(&crate::commands::row_key(crate::commands::CommandId::Quit));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(!runtime.quitted());
+        assert!(runtime.state.is_dirty());
+        assert_eq!(
+            runtime.state.status(),
+            Some("Save unsaved changes in note.md before closing this window."),
+            "quit command did not preserve the dirty-close notice; palette state: {:#?}",
+            runtime.elements().into_iter().map(|element| element.key).collect::<Vec<_>>()
+        );
+
+        runtime.state.save_active().unwrap();
+        runtime.click(crate::window::COMMANDS_KEY);
+        runtime.frame(1.0 / 60.0);
+        runtime.key(Key::Text("退出".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.click(&crate::commands::row_key(crate::commands::CommandId::Quit));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.quitted());
     }
 
     #[test]

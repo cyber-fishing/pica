@@ -24,6 +24,7 @@ use pica_workspace::{
     DocumentId, WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
+use crate::commands::Palette;
 use crate::find::{FindPanel, FindStep};
 use crate::navigation::Navigation;
 
@@ -98,6 +99,8 @@ pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
     pub(crate) navigation: Navigation,
     pub(crate) find: FindPanel,
+    pub(crate) palette: Palette,
+    pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoal>,
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
@@ -110,6 +113,8 @@ impl WindowState {
             pane: WorkspacePane::new(),
             navigation: Navigation::new(workspace)?,
             find: FindPanel::new(),
+            palette: Palette::default(),
+            vertical_goal: None,
             composition: None,
             status: None,
             notice: None,
@@ -147,6 +152,8 @@ pub(crate) trait WindowHost: 'static {
     fn view(&self, key: Option<&str>) -> Option<WindowView<'_>>;
     fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation>;
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel>;
+    fn palette_mut(&mut self, key: &str) -> Option<&mut Palette>;
+    fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx);
     fn route<R>(
         &mut self,
         key: &str,
@@ -173,6 +180,33 @@ impl WindowHost for WorkbenchState {
 
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel> {
         Some(&mut self.windows.get_mut(key)?.find)
+    }
+
+    fn palette_mut(&mut self, key: &str) -> Option<&mut Palette> {
+        Some(&mut self.windows.get_mut(key)?.palette)
+    }
+
+    fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx) {
+        use crate::commands::CommandEffect;
+
+        let key = Self::event_key(tx).to_owned();
+        match effect {
+            CommandEffect::NewWindow => crate::window::open_workspace_window(self, tx),
+            CommandEffect::Find => {
+                self.route(&key, |window| window.window.find.open());
+                tx.focus(crate::find::QUERY_KEY, false);
+            }
+            CommandEffect::Quit => {
+                crate::window::request_workspace_quit(self, tx);
+            }
+            CommandEffect::WorkspaceSearch => {
+                self.route(&key, |window| {
+                    window.report(WorkbenchError::Host(
+                        "Workspace search is not available in this Rune build yet.".to_owned(),
+                    ));
+                });
+            }
+        }
     }
 
     fn route<R>(

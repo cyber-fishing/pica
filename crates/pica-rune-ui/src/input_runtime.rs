@@ -585,6 +585,12 @@ fn modifier_chords_never_become_document_text() {
             },
         },
         plain(Key::Tab),
+    ] {
+        fixture.press(event);
+        assert_eq!(fixture.active_text(), "same");
+        assert_eq!(fixture.selection(fixture.active()), (0, 0));
+    }
+    for event in [
         plain(Key::Up),
         plain(Key::Down),
         plain(Key::Home),
@@ -592,7 +598,7 @@ fn modifier_chords_never_become_document_text() {
     ] {
         fixture.press(event);
         assert_eq!(fixture.active_text(), "same");
-        assert_eq!(fixture.selection(fixture.active()), (0, 0));
+        assert_eq!(fixture.selection(fixture.active()), (4, 4));
     }
     assert!(!fixture.runtime.state.is_dirty());
 }

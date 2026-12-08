@@ -1,0 +1,2019 @@
+//! Workspace-wide search and the current document's outline for the Rune host.
+//!
+//! Both features are read-only projections. Search delegates matching to
+//! [`pica_workspace::WorkspaceSnapshot::search_cancellable`], which searches
+//! open documents from their unsaved `Rope` and everything else from disk.
+//! The outline delegates heading extraction to
+//! [`pica_workspace::WorkspaceIndex`], which itself calls
+//! `pica_markdown::outline` on the shared CST. This module never parses
+//! Markdown, never reads files itself and never owns document text.
+//!
+//! # Background tasks
+//!
+//! The module models work explicitly instead of spawning it:
+//!
+//! * [`WorkspaceSearch::begin`] captures an immutable snapshot, invalidates
+//!   older results and returns an owned [`SearchTask`].
+//! * [`Outline::begin`] does the same for one document's outline and returns
+//!   an [`OutlineTask`].
+//! * The host runs the task on its own executor and calls `run()` there.
+//! * The host publishes the result with [`WorkspaceSearch::publish`] or
+//!   [`Outline::publish`], supplying the live open-document revisions.
+//!   Publication rejects results captured at an older revision, so a stale
+//!   hit's byte offsets are never applied to newer text.
+//!
+//! The views are native Rune elements. They only call back into the host:
+//! [`search_view`] and [`outline_view`] report an [`OpenRequest`] (workspace
+//! path plus optional [`BufferOffset`] range), and the host decides how to
+//! open the path, move the caret and report errors.
+//!
+//! # UTF-8
+//!
+//! Every offset here is a UTF-8 byte offset from `pica-buffer`. Search preview
+//! match ranges are clamped to character boundaries before they reach a Rune
+//! span, and outline targets come from the shared CST's `title_range`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Range;
+use std::rc::Rc;
+
+use pica_buffer::{BufferOffset, Revision};
+use pica_editor::FindOptions;
+use pica_workspace::{
+    DocumentId, SearchCancel, SearchHit, SearchQuery, SearchResults, WorkspaceError, WorkspacePath,
+    WorkspaceSnapshot,
+};
+use rune::{
+    Color, Cx, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, oklch, oklcha,
+    row, text, text_input,
+};
+
+/// Root key of the search panel.
+pub const SEARCH_KEY: &str = "workspace-search";
+/// Key of the native single-line query field.
+pub const SEARCH_FIELD_KEY: &str = "workspace-search-field";
+/// Key of the scrollable result list.
+pub const SEARCH_RESULTS_KEY: &str = "workspace-search-results";
+/// Key of the summary line.
+pub const SEARCH_STATUS_KEY: &str = "workspace-search-status";
+/// Key of the initial guidance shown before any query.
+pub const SEARCH_IDLE_KEY: &str = "workspace-search-idle";
+/// Key of the guidance shown when a query has no matches.
+pub const SEARCH_EMPTY_KEY: &str = "workspace-search-no-results";
+
+/// Root key of the outline panel.
+pub const OUTLINE_KEY: &str = "document-outline";
+/// Key of the scrollable heading list.
+pub const OUTLINE_LIST_KEY: &str = "document-outline-list";
+/// Key of the "no document open" guidance.
+pub const OUTLINE_NO_DOCUMENT_KEY: &str = "document-outline-no-document";
+/// Key of the "document has no headings" guidance.
+pub const OUTLINE_EMPTY_KEY: &str = "document-outline-empty";
+/// Key of the guidance shown while headings are read.
+pub const OUTLINE_LOADING_KEY: &str = "document-outline-loading";
+/// Key of the outline's progress or error line.
+pub const OUTLINE_STATUS_KEY: &str = "document-outline-status";
+/// Key of the button that asks the host to rebuild the outline.
+pub const OUTLINE_REFRESH_KEY: &str = "document-outline-refresh";
+/// Key of the outline's heading count.
+pub const OUTLINE_COUNT_KEY: &str = "document-outline-count";
+
+/// Default maximum number of search hits.
+pub const DEFAULT_SEARCH_LIMIT: usize = 500;
+
+/// Display text for a heading whose title has no visible characters.
+pub const UNTITLED_HEADING: &str = "(untitled heading)";
+
+/// A stable element key for a search hit.
+#[must_use]
+pub fn search_hit_key(path: &WorkspacePath, range: &Range<BufferOffset>) -> String {
+    format!("search-hit-{}-{}", path.as_str(), range.start.get())
+}
+
+/// A stable element key for a result file heading.
+#[must_use]
+pub fn search_file_key(path: &WorkspacePath) -> String {
+    format!("search-file-{}", path.as_str())
+}
+
+/// A stable element key for one outline row.
+#[must_use]
+pub fn outline_entry_key(index: usize) -> String {
+    format!("outline-entry-{index}")
+}
+
+/// A host request to open one workspace document at an optional byte range.
+///
+/// `range` is `Some` for a search hit (the match) and for an outline entry
+/// (an empty range at the heading title start, so the host places the caret
+/// without selecting the heading). It is `None` when a result file heading is
+/// activated and no particular offset is meant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenRequest {
+    /// The normalized workspace-relative Markdown path.
+    pub path: WorkspacePath,
+    /// UTF-8 byte range to reveal or select, valid at the revision that
+    /// produced the request.
+    pub range: Option<Range<BufferOffset>>,
+}
+
+impl OpenRequest {
+    /// Builds a request for `path`.
+    #[must_use]
+    pub fn new(path: WorkspacePath, range: Option<Range<BufferOffset>>) -> Self {
+        Self { path, range }
+    }
+}
+
+/// The lifecycle of one search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchPhase {
+    /// No query has been run yet, or the results were cleared.
+    Idle,
+    /// A task was started; its result has not been published.
+    Searching,
+    /// The last search completed.
+    Ready {
+        /// Number of hits.
+        hits: usize,
+        /// Number of distinct files.
+        files: usize,
+    },
+    /// The last scan was stopped before it completed.
+    Cancelled,
+    /// The query could not be compiled or the scan failed.
+    Failed(String),
+}
+
+/// One line of the grouped search results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchRow {
+    /// A file heading with its hit count.
+    File {
+        /// The file.
+        path: WorkspacePath,
+        /// How many hits the file has.
+        count: usize,
+    },
+    /// One match.
+    Hit {
+        /// The file.
+        path: WorkspacePath,
+        /// Byte range of the match in the file text.
+        range: Range<BufferOffset>,
+        /// Zero-based row of the match.
+        line: u32,
+        /// The matching line, cut around the match.
+        preview: Preview,
+    },
+}
+
+impl SearchRow {
+    /// The file this row belongs to.
+    #[must_use]
+    pub fn path(&self) -> &WorkspacePath {
+        match self {
+            Self::File { path, .. } | Self::Hit { path, .. } => path,
+        }
+    }
+}
+
+/// A matching line cut to at most 200 characters around the match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// The visible line text.
+    pub text: String,
+    /// Byte range of the match inside [`Self::text`], always on character
+    /// boundaries.
+    pub match_range: Range<usize>,
+    /// Whether text was cut from before the preview.
+    pub cut_start: bool,
+    /// Whether the line continues after the preview.
+    pub cut_end: bool,
+}
+
+/// What happened when a search result was published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchPublish {
+    /// The result belongs to the current generation and revision and is now
+    /// visible.
+    Applied,
+    /// The result is older than the current generation, or an open document
+    /// moved since the snapshot; discard it and, for a moved revision,
+    /// schedule the search again.
+    Stale,
+    /// The scan or its query was cancelled; no partial result is shown.
+    Cancelled,
+    /// The query was invalid or the scan failed.
+    Failed,
+}
+
+/// The query, results and editing state of one workspace search panel.
+///
+/// The query is a chrome [`TextEdit`]; it is never document text. The search
+/// input is an immutable [`WorkspaceSnapshot`] captured by [`Self::begin`].
+pub struct WorkspaceSearch {
+    query: TextEdit,
+    options: FindOptions,
+    limit: usize,
+    phase: SearchPhase,
+    rows: Vec<SearchRow>,
+    truncated: bool,
+    skipped: Vec<WorkspacePath>,
+    open_revisions: BTreeMap<DocumentId, Revision>,
+    generation: u64,
+    cancel: Option<SearchCancel>,
+}
+
+impl Default for WorkspaceSearch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkspaceSearch {
+    /// Creates an empty search with literal, case-insensitive matching.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            query: TextEdit::default(),
+            options: FindOptions::default(),
+            limit: DEFAULT_SEARCH_LIMIT,
+            phase: SearchPhase::Idle,
+            rows: Vec::new(),
+            truncated: false,
+            skipped: Vec::new(),
+            open_revisions: BTreeMap::new(),
+            generation: 0,
+            cancel: None,
+        }
+    }
+
+    /// The native short-text model to bind to Rune's `text_input`.
+    pub fn query_edit(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    /// The current query text.
+    #[must_use]
+    pub fn query(&self) -> &str {
+        &self.query.text
+    }
+
+    /// Sets the query programmatically. A host must call [`Self::begin`] to
+    /// search it.
+    pub fn set_query(&mut self, query: impl Into<String>) {
+        self.query = TextEdit::new(query.into());
+    }
+
+    /// How the query is matched.
+    #[must_use]
+    pub fn options(&self) -> FindOptions {
+        self.options
+    }
+
+    /// Replaces the matching options for the next [`Self::begin`].
+    pub fn set_options(&mut self, options: FindOptions) {
+        self.options = options;
+    }
+
+    /// The maximum number of hits.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Replaces the hit limit for the next [`Self::begin`].
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
+    /// The lifecycle of the last search.
+    #[must_use]
+    pub fn phase(&self) -> &SearchPhase {
+        &self.phase
+    }
+
+    /// The grouped rows of the last applied result.
+    #[must_use]
+    pub fn rows(&self) -> &[SearchRow] {
+        &self.rows
+    }
+
+    /// Whether the hit limit cut the last result short.
+    #[must_use]
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Files the last scan could not read as UTF-8.
+    #[must_use]
+    pub fn skipped(&self) -> &[WorkspacePath] {
+        &self.skipped
+    }
+
+    /// Open-document revisions scanned into the last applied result.
+    #[must_use]
+    pub fn open_revisions(&self) -> &BTreeMap<DocumentId, Revision> {
+        &self.open_revisions
+    }
+
+    /// The first hit as an open request, for Enter in the query field.
+    #[must_use]
+    pub fn first_open_request(&self) -> Option<OpenRequest> {
+        self.rows.iter().find_map(|row| match row {
+            SearchRow::Hit { path, range, .. } => {
+                Some(OpenRequest::new(path.clone(), Some(range.clone())))
+            }
+            SearchRow::File { .. } => None,
+        })
+    }
+
+    /// Starts a new search over `snapshot` and returns the task to run.
+    ///
+    /// A blank query clears the panel and returns `None`. Starting a search
+    /// cancels the previous task and discards its result on arrival.
+    pub fn begin(&mut self, snapshot: WorkspaceSnapshot) -> Option<SearchTask> {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.rows.clear();
+        self.truncated = false;
+        self.skipped.clear();
+        self.open_revisions.clear();
+        if self.query.text.trim().is_empty() {
+            self.phase = SearchPhase::Idle;
+            return None;
+        }
+        let cancel = SearchCancel::new();
+        self.cancel = Some(cancel.clone());
+        self.phase = SearchPhase::Searching;
+        Some(SearchTask {
+            generation: self.generation,
+            snapshot,
+            query: SearchQuery {
+                pattern: self.query.text.clone(),
+                options: self.options,
+                limit: self.limit,
+            },
+            cancel,
+        })
+    }
+
+    /// Cancels the active scan and clears the visible result.
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.phase = SearchPhase::Idle;
+        self.rows.clear();
+        self.truncated = false;
+        self.skipped.clear();
+        self.open_revisions.clear();
+    }
+
+    /// Publishes one worker result.
+    ///
+    /// `current_revision` must return the live revision of an open document,
+    /// or `None` once it is closed. Neither an older generation nor a result
+    /// whose open documents moved may be shown: their byte offsets describe
+    /// text that is no longer current.
+    pub fn publish(
+        &mut self,
+        run: SearchRun,
+        current_revision: impl Fn(DocumentId) -> Option<Revision>,
+    ) -> SearchPublish {
+        if run.generation != self.generation {
+            return SearchPublish::Stale;
+        }
+        self.cancel = None;
+        let results = match run.result {
+            Ok(results) => results,
+            Err(WorkspaceError::Cancelled) => {
+                self.phase = SearchPhase::Cancelled;
+                return SearchPublish::Cancelled;
+            }
+            Err(error) => {
+                self.phase = SearchPhase::Failed(error.to_string());
+                return SearchPublish::Failed;
+            }
+        };
+        if results.cancelled {
+            self.phase = SearchPhase::Cancelled;
+            return SearchPublish::Cancelled;
+        }
+        let stale = results
+            .open_revisions
+            .iter()
+            .any(|(id, revision)| current_revision(*id) != Some(*revision));
+        if stale {
+            self.phase = SearchPhase::Searching;
+            return SearchPublish::Stale;
+        }
+        self.rows = group_search_results(&results);
+        self.truncated = results.truncated;
+        self.skipped = results.skipped;
+        self.open_revisions = results.open_revisions;
+        let files = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row, SearchRow::File { .. }))
+            .count();
+        self.phase = SearchPhase::Ready {
+            hits: results.hits.len(),
+            files,
+        };
+        SearchPublish::Applied
+    }
+}
+
+/// An owned search over one immutable workspace snapshot.
+///
+/// [`WorkspaceSnapshot`] is `Send` and capturing it does no disk work, so the
+/// host may move this task to a background executor. The host owns scheduling
+/// and publication; this type only describes the job.
+pub struct SearchTask {
+    generation: u64,
+    snapshot: WorkspaceSnapshot,
+    query: SearchQuery,
+    cancel: SearchCancel,
+}
+
+impl SearchTask {
+    /// The generation this task belongs to.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The query the task runs.
+    #[must_use]
+    pub fn query(&self) -> &SearchQuery {
+        &self.query
+    }
+
+    /// Requests that the scan stop at its next safe boundary.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Whether a stop was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    /// Runs the search on the calling thread.
+    ///
+    /// Open documents are matched from the snapshot's in-memory revisions, so
+    /// unsaved edits are found and stale disk text is not.
+    #[must_use]
+    pub fn run(&self) -> SearchRun {
+        SearchRun {
+            generation: self.generation,
+            result: self.snapshot.search_cancellable(&self.query, &self.cancel),
+        }
+    }
+}
+
+/// The result of one [`SearchTask::run`].
+pub struct SearchRun {
+    /// Generation shared with the originating [`WorkspaceSearch`].
+    pub generation: u64,
+    /// The scan outcome.
+    pub result: Result<SearchResults, WorkspaceError>,
+}
+
+/// Groups hits, already in path order, under one heading per file.
+#[must_use]
+pub fn group_search_results(results: &SearchResults) -> Vec<SearchRow> {
+    let mut rows: Vec<SearchRow> = Vec::new();
+    let mut heading: Option<usize> = None;
+    for hit in &results.hits {
+        let same_file = matches!(
+            heading.and_then(|index| rows.get(index)),
+            Some(SearchRow::File { path, .. }) if *path == hit.path
+        );
+        if !same_file {
+            heading = Some(rows.len());
+            rows.push(SearchRow::File {
+                path: hit.path.clone(),
+                count: 0,
+            });
+        }
+        if let Some(SearchRow::File { count, .. }) = heading.and_then(|index| rows.get_mut(index)) {
+            *count += 1;
+        }
+        rows.push(SearchRow::Hit {
+            path: hit.path.clone(),
+            range: hit.range.clone(),
+            line: hit.line,
+            preview: preview_of(hit),
+        });
+    }
+    rows
+}
+
+fn preview_of(hit: &SearchHit) -> Preview {
+    let mut start = hit.preview_match.start.min(hit.preview.len());
+    let mut end = hit.preview_match.end.min(hit.preview.len());
+    while start > 0 && !hit.preview.is_char_boundary(start) {
+        start -= 1;
+    }
+    while end < hit.preview.len() && !hit.preview.is_char_boundary(end) {
+        end += 1;
+    }
+    if end < start {
+        end = start;
+    }
+    Preview {
+        text: hit.preview.clone(),
+        match_range: start..end,
+        cut_start: hit.preview_start > 0,
+        cut_end: hit.preview_cut_end,
+    }
+}
+
+/// The lifecycle of one outline build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutlinePhase {
+    /// No document is tracked.
+    Idle,
+    /// A build is running.
+    Loading,
+    /// The entries belong to [`Outline::revision`].
+    Ready,
+    /// The build was stopped.
+    Cancelled,
+    /// The document could not be read from the snapshot.
+    Failed(String),
+}
+
+/// One heading of the current document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// Heading level, `1` to `6`.
+    pub level: u8,
+    /// Plain title text with markup removed.
+    pub title: String,
+    /// Document-unique anchor.
+    pub slug: String,
+    /// Whole heading node, including markers and line ending.
+    pub range: Range<BufferOffset>,
+    /// Start of the heading's source title: the caret target.
+    pub target: BufferOffset,
+}
+
+impl OutlineEntry {
+    /// The empty range a host should select to reveal the heading without
+    /// selecting its title.
+    #[must_use]
+    pub fn caret_range(&self) -> Range<BufferOffset> {
+        self.target..self.target
+    }
+
+    /// The title as shown, with a placeholder for an empty heading.
+    #[must_use]
+    pub fn display_title(&self) -> &str {
+        if self.title.trim().is_empty() {
+            UNTITLED_HEADING
+        } else {
+            &self.title
+        }
+    }
+}
+
+/// One document's outline built from `WorkspaceIndex`'s CST-derived outline.
+pub struct Outline {
+    path: Option<WorkspacePath>,
+    revision: Option<Revision>,
+    entries: Vec<OutlineEntry>,
+    phase: OutlinePhase,
+    generation: u64,
+    cancel: Option<SearchCancel>,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Outline {
+    /// Creates an outline with no tracked document.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            path: None,
+            revision: None,
+            entries: Vec::new(),
+            phase: OutlinePhase::Idle,
+            generation: 0,
+            cancel: None,
+        }
+    }
+
+    /// The document this outline belongs to.
+    #[must_use]
+    pub fn path(&self) -> Option<&WorkspacePath> {
+        self.path.as_ref()
+    }
+
+    /// The open-document revision the entries were built from, or `None` for
+    /// a disk-only document.
+    #[must_use]
+    pub fn revision(&self) -> Option<Revision> {
+        self.revision
+    }
+
+    /// Headings in document order.
+    #[must_use]
+    pub fn entries(&self) -> &[OutlineEntry] {
+        &self.entries
+    }
+
+    /// The lifecycle of the last build.
+    #[must_use]
+    pub fn phase(&self) -> &OutlinePhase {
+        &self.phase
+    }
+
+    /// Starts building the outline of `path` from `snapshot`.
+    ///
+    /// A different path clears the previous entries immediately, so headings
+    /// of one document are never shown under another. The returned task owns
+    /// the snapshot and can run on a background executor.
+    pub fn begin(&mut self, snapshot: WorkspaceSnapshot, path: WorkspacePath) -> OutlineTask {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        if self.path.as_ref() != Some(&path) {
+            self.entries.clear();
+            self.revision = None;
+        }
+        self.path = Some(path.clone());
+        self.phase = OutlinePhase::Loading;
+        let cancel = SearchCancel::new();
+        self.cancel = Some(cancel.clone());
+        OutlineTask {
+            generation: self.generation,
+            snapshot,
+            path,
+            cancel,
+        }
+    }
+
+    /// Cancels any build and forgets the document.
+    pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.path = None;
+        self.revision = None;
+        self.entries.clear();
+        self.phase = OutlinePhase::Idle;
+    }
+
+    /// Publishes one worker result.
+    ///
+    /// `current_revision` must return the live revision of the open document
+    /// at `path`, or `None` when it is not open. An outline built from an open
+    /// document whose revision moved, or from disk text that has since been
+    /// opened, is rejected as stale.
+    pub fn publish(
+        &mut self,
+        run: OutlineRun,
+        current_revision: impl Fn(&WorkspacePath) -> Option<Revision>,
+    ) -> OutlinePublish {
+        if run.generation != self.generation || self.path.as_ref() != Some(&run.path) {
+            return OutlinePublish::Stale;
+        }
+        self.cancel = None;
+        if run.cancelled {
+            self.phase = OutlinePhase::Cancelled;
+            return OutlinePublish::Cancelled;
+        }
+        let Some(document) = run.document else {
+            self.phase =
+                OutlinePhase::Failed("document is not readable in this workspace".to_owned());
+            return OutlinePublish::Failed;
+        };
+        let current = current_revision(&run.path);
+        let stale = match document.revision() {
+            Some(revision) => current != Some(revision),
+            None => current.is_some(),
+        };
+        if stale {
+            self.phase = OutlinePhase::Loading;
+            return OutlinePublish::Stale;
+        }
+        self.revision = document.revision();
+        self.entries = document.entries().to_vec();
+        self.phase = OutlinePhase::Ready;
+        OutlinePublish::Applied
+    }
+}
+
+/// What happened when an outline was published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlinePublish {
+    /// The entries are now visible.
+    Applied,
+    /// The result belongs to an older generation, another path, or an open
+    /// document that has moved; discard it.
+    Stale,
+    /// The build was stopped; no entries are shown.
+    Cancelled,
+    /// The document could not be read from the snapshot.
+    Failed,
+}
+
+/// An owned outline build over one immutable workspace snapshot.
+pub struct OutlineTask {
+    generation: u64,
+    snapshot: WorkspaceSnapshot,
+    path: WorkspacePath,
+    cancel: SearchCancel,
+}
+
+impl OutlineTask {
+    /// The generation this build belongs to.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The document being outlined.
+    #[must_use]
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    /// Requests that the scan stop at its next safe boundary.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Whether a stop was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    /// Builds the workspace index on the calling thread and extracts the one
+    /// document's headings from it.
+    ///
+    /// `WorkspaceSnapshot::index_cancellable` reads open documents from their
+    /// unsaved in-memory revisions, so the outline matches what the user sees.
+    #[must_use]
+    pub fn run(&self) -> OutlineRun {
+        let index = self.snapshot.index_cancellable(&self.cancel, |_| {});
+        let cancelled = self.cancel.is_cancelled();
+        let document = index
+            .as_ref()
+            .and_then(|index| index.document(&self.path))
+            .map(|document| OutlineDocument {
+                revision: document.revision(),
+                entries: document
+                    .outline()
+                    .iter()
+                    .map(|item| OutlineEntry {
+                        level: item.level,
+                        title: item.title.clone(),
+                        slug: item.slug.clone(),
+                        range: item.range.clone(),
+                        target: item.title_range.start,
+                    })
+                    .collect(),
+            });
+        OutlineRun {
+            generation: self.generation,
+            path: self.path.clone(),
+            cancelled,
+            document: if cancelled { None } else { document },
+        }
+    }
+}
+
+/// The result of one [`OutlineTask::run`].
+pub struct OutlineRun {
+    /// Generation shared with the originating [`Outline`].
+    pub generation: u64,
+    /// The document that was outlined.
+    pub path: WorkspacePath,
+    /// Whether a stop was requested before the index completed.
+    pub cancelled: bool,
+    /// The headings, or `None` when the document is not readable.
+    pub document: Option<OutlineDocument>,
+}
+
+/// One document's extracted headings.
+pub struct OutlineDocument {
+    revision: Option<Revision>,
+    entries: Vec<OutlineEntry>,
+}
+
+impl OutlineDocument {
+    /// The open-document revision these headings describe.
+    #[must_use]
+    pub fn revision(&self) -> Option<Revision> {
+        self.revision
+    }
+
+    /// The headings.
+    #[must_use]
+    pub fn entries(&self) -> &[OutlineEntry] {
+        &self.entries
+    }
+}
+
+/// Rune-native colours and type for the two panels.
+///
+/// These mirror the workbench's restrained tokens so the panels sit in the
+/// same visual system without this module depending on the shell's private
+/// theme type. A host may override any public field.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchPalette {
+    /// Panel background.
+    pub canvas: Color,
+    /// Field and row background.
+    pub paper: Color,
+    /// Primary text.
+    pub ink: Color,
+    /// Secondary text.
+    pub muted: Color,
+    /// Structural rules.
+    pub rule: Color,
+    /// Hover wash.
+    pub hover: Color,
+    /// Selected or active wash.
+    pub active: Color,
+    /// The single accent: focus, caret markers and match emphasis.
+    pub accent: Color,
+    /// Error text.
+    pub error: Color,
+    /// Row type.
+    pub ui: TextStyle,
+    /// Supporting type.
+    pub detail: TextStyle,
+}
+
+impl SearchPalette {
+    /// Resolves the palette for the current system appearance.
+    #[must_use]
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                canvas: oklch(0.205, 0.009, 170.0),
+                paper: oklch(0.229, 0.008, 170.0),
+                ink: oklch(0.925, 0.009, 160.0),
+                muted: oklch(0.721, 0.012, 165.0),
+                rule: oklcha(0.90, 0.01, 165.0, 0.12),
+                hover: oklcha(0.90, 0.01, 165.0, 0.07),
+                active: oklcha(0.70, 0.06, 153.0, 0.12),
+                accent: oklch(0.78, 0.10, 153.0),
+                error: oklch(0.77, 0.12, 30.0),
+                ui: TextStyle::new(13.0, 480.0).lh(19.0),
+                detail: TextStyle::new(12.0, 400.0).lh(18.0),
+            }
+        } else {
+            Self {
+                canvas: oklch(0.955, 0.009, 155.0),
+                paper: oklch(0.981, 0.006, 155.0),
+                ink: oklch(0.275, 0.017, 165.0),
+                muted: oklch(0.473, 0.018, 165.0),
+                rule: oklcha(0.30, 0.02, 165.0, 0.16),
+                hover: oklcha(0.30, 0.02, 165.0, 0.06),
+                active: oklcha(0.42, 0.08, 153.0, 0.08),
+                accent: oklch(0.44, 0.09, 153.0),
+                error: oklch(0.47, 0.13, 30.0),
+                ui: TextStyle::new(13.0, 480.0).lh(19.0),
+                detail: TextStyle::new(12.0, 400.0).lh(18.0),
+            }
+        }
+    }
+}
+
+type SearchLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch>;
+type OpenAny<S> = Rc<dyn Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, String>>;
+type ReportAny<S> = Rc<dyn Fn(&mut S, String, &mut Tx)>;
+type ScheduleAny<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+
+/// Builds the workspace search panel.
+///
+/// `search_lens` locates the [`WorkspaceSearch`] inside the host state.
+/// `schedule` is the host's scheduling hook: it should capture
+/// `WorkspaceSession::snapshot()`, call [`WorkspaceSearch::begin`], run the
+/// returned task off this thread and publish its result. It is called when the
+/// native query field changes.
+///
+/// `open` receives the chosen path and byte range and must open or activate
+/// the document; it returns the document id on success. `report` receives the
+/// `Display` of a failed open.
+pub fn search_view<S, E>(
+    search: &WorkspaceSearch,
+    cx: &mut Cx<S>,
+    search_lens: impl for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch + 'static,
+    schedule: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    let palette = SearchPalette::new(cx.system_dark());
+    let lens: SearchLens<S> = Rc::new(search_lens);
+    let schedule: ScheduleAny<S> = Rc::new(schedule);
+    let open: OpenAny<S> = Rc::new(move |state, request, tx| {
+        open(state, request, tx).map_err(|error| error.to_string())
+    });
+    let report: ReportAny<S> = Rc::new(report);
+
+    let field = text_input(&search.query, palette.ui)
+        .key(SEARCH_FIELD_KEY)
+        .role("searchbox")
+        .label("Search workspace Markdown")
+        .help("Searches open documents at their unsaved revision and every other file on disk.")
+        .placeholder("Search workspace", palette.muted)
+        .single_line()
+        .input_mode(InputMode::Search)
+        .color(palette.ink)
+        .caret(palette.accent, palette.active)
+        .w_full()
+        .min_h(34.0)
+        .px(10.0)
+        .fill(palette.paper)
+        .outline(1.0, 0.0, palette.rule)
+        .radius(4.0)
+        .focus_ring(1.5, 1.0, palette.accent)
+        .on_edit({
+            let lens = Rc::clone(&lens);
+            move |host| lens(host).query_edit()
+        })
+        .on_input_change({
+            let schedule = Rc::clone(&schedule);
+            move |host, tx| schedule(host, tx)
+        })
+        .on_submit({
+            let lens = Rc::clone(&lens);
+            let open = Rc::clone(&open);
+            let report = Rc::clone(&report);
+            move |host, tx| {
+                if let Some(request) = lens(host).first_open_request() {
+                    activate(host, request, &open, &report, tx);
+                }
+            }
+        });
+
+    let total = search.rows().len();
+    let mut body = col().w_full();
+    match search.phase() {
+        SearchPhase::Idle => body = body.child(idle_guidance(palette)),
+        SearchPhase::Ready { hits: 0, .. } => {
+            body = body.child(no_matches(search.query(), palette));
+        }
+        _ => {}
+    }
+    for (index, row_value) in search.rows().iter().enumerate() {
+        body = body.child(result_row(
+            row_value,
+            index,
+            total,
+            palette,
+            Rc::clone(&open),
+            Rc::clone(&report),
+        ));
+    }
+
+    let (summary, failed) = summary(search);
+    col()
+        .key(SEARCH_KEY)
+        .role("region")
+        .label("Workspace search")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(palette.canvas)
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .pt(14.0)
+                .pb(10.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Search").font(palette.ui).color(palette.ink))
+                .child(
+                    text(summary.clone())
+                        .key(SEARCH_STATUS_KEY)
+                        .role("status")
+                        .label(summary)
+                        .font(palette.detail)
+                        .color(if failed { palette.error } else { palette.muted }),
+                ),
+        )
+        .child(row().w_full().px(14.0).pb(10.0).child(field))
+        .child(el().w_full().h(1.0).fill(palette.rule))
+        .child(
+            col()
+                .key(SEARCH_RESULTS_KEY)
+                .role("listbox")
+                .label("Workspace search results")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .px(8.0)
+                .py(8.0)
+                .scroll(ScrollSpec::default())
+                .scroll_anchor()
+                .child(body),
+        )
+}
+
+/// Builds the current-document outline panel.
+///
+/// `refresh` is the host's scheduling hook: it should capture a workspace
+/// snapshot, call [`Outline::begin`] for the active document and publish the
+/// result.
+///
+/// Clicking a heading calls `open` with the heading's path and an empty range
+/// at the heading title start, so the host reveals the heading without
+/// selecting its title.
+pub fn outline_view<S, E>(
+    outline: &Outline,
+    cx: &mut Cx<S>,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    let palette = SearchPalette::new(cx.system_dark());
+    let refresh: ScheduleAny<S> = Rc::new(refresh);
+    let open: OpenAny<S> = Rc::new(move |state, request, tx| {
+        open(state, request, tx).map_err(|error| error.to_string())
+    });
+    let report: ReportAny<S> = Rc::new(report);
+
+    let refresh_button = row()
+        .key(OUTLINE_REFRESH_KEY)
+        .role("button")
+        .label("Refresh outline")
+        .help("Rebuild the outline from the current unsaved document revision")
+        .focusable(true)
+        .min_h(26.0)
+        .px(8.0)
+        .center()
+        .radius(4.0)
+        .hover(palette.hover)
+        .press(palette.hover)
+        .focus_ring(1.5, 1.0, palette.accent)
+        .on_press_tx({
+            let refresh = Rc::clone(&refresh);
+            move |host, tx| refresh(host, tx)
+        })
+        .child(
+            text("Refresh")
+                .font(palette.detail)
+                .color(palette.muted)
+                .a11y_hidden(),
+        );
+
+    let count = outline.entries().len();
+    let mut body = col().w_full().gap(2.0);
+    match (
+        outline.path(),
+        outline.entries().is_empty(),
+        outline.phase(),
+    ) {
+        (None, _, _) => body = body.child(no_document(palette)),
+        (Some(path), true, OutlinePhase::Loading) => {
+            body = body.child(loading(path, palette));
+        }
+        (Some(_), true, _) => body = body.child(no_headings(palette)),
+        (Some(path), false, _) => {
+            for (index, entry) in outline.entries().iter().enumerate() {
+                body = body.child(outline_row(
+                    index,
+                    count,
+                    entry,
+                    path,
+                    palette,
+                    Rc::clone(&open),
+                    Rc::clone(&report),
+                ));
+            }
+        }
+    }
+
+    let mut panel = col()
+        .key(OUTLINE_KEY)
+        .role("region")
+        .label("Document outline")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(palette.canvas)
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .pt(14.0)
+                .pb(10.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Outline").font(palette.ui).color(palette.ink))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .items_center()
+                        .child(
+                            text(format!("{count}"))
+                                .key(OUTLINE_COUNT_KEY)
+                                .font(palette.detail)
+                                .color(palette.muted),
+                        )
+                        .child(refresh_button),
+                ),
+        );
+    if let Some(status) = outline_status(outline) {
+        let failed = matches!(outline.phase(), OutlinePhase::Failed(_));
+        panel = panel.child(
+            text(status.clone())
+                .key(OUTLINE_STATUS_KEY)
+                .role("status")
+                .label(status)
+                .font(palette.detail)
+                .color(if failed { palette.error } else { palette.muted })
+                .wrap()
+                .w_full()
+                .px(14.0)
+                .pb(8.0),
+        );
+    }
+    panel.child(el().w_full().h(1.0).fill(palette.rule)).child(
+        col()
+            .key(OUTLINE_LIST_KEY)
+            .role("listbox")
+            .label("Document headings")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(8.0)
+            .py(8.0)
+            .scroll(ScrollSpec::default())
+            .scroll_anchor()
+            .child(body),
+    )
+}
+
+fn activate<S>(
+    host: &mut S,
+    request: OpenRequest,
+    open: &OpenAny<S>,
+    report: &ReportAny<S>,
+    tx: &mut Tx,
+) -> bool {
+    match open(host, request, tx) {
+        Ok(_) => true,
+        Err(error) => {
+            report(host, error, tx);
+            false
+        }
+    }
+}
+
+fn result_row<S: 'static>(
+    row_value: &SearchRow,
+    index: usize,
+    count: usize,
+    palette: SearchPalette,
+    open: OpenAny<S>,
+    report: ReportAny<S>,
+) -> El {
+    match row_value {
+        SearchRow::File { path, count: hits } => {
+            let request = OpenRequest::new(path.clone(), None);
+            row()
+                .key(search_file_key(path))
+                .role("option")
+                .label(format!("{}: {hits} matches", path.as_str()))
+                .position_in_set(index + 1, count)
+                .focusable(true)
+                .w_full()
+                .min_h(30.0)
+                .px(10.0)
+                .items_center()
+                .radius(4.0)
+                .hover(palette.hover)
+                .press(palette.hover)
+                .focus_ring(1.5, 1.0, palette.accent)
+                .on_press_tx(move |host, tx| {
+                    activate(host, request.clone(), &open, &report, tx);
+                })
+                .child(
+                    text(path.as_str())
+                        .font(palette.ui)
+                        .color(palette.ink)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+        }
+        SearchRow::Hit {
+            path,
+            range,
+            line,
+            preview,
+        } => {
+            let request = OpenRequest::new(path.clone(), Some(range.clone()));
+            let mut spans = Vec::new();
+            if preview.match_range.start < preview.match_range.end {
+                spans.push(
+                    Span::new(preview.match_range.start, preview.match_range.end)
+                        .color(palette.accent)
+                        .bold(),
+                );
+            }
+            let location = format!("{} · line {}", path.as_str(), line.saturating_add(1));
+            row()
+                .key(search_hit_key(path, range))
+                .role("option")
+                .label(format!("{location}: {}", preview.text))
+                .position_in_set(index + 1, count)
+                .focusable(true)
+                .w_full()
+                .min_h(44.0)
+                .px(10.0)
+                .gap(8.0)
+                .items_center()
+                .radius(4.0)
+                .hover(palette.hover)
+                .press(palette.hover)
+                .focus_ring(1.5, 1.0, palette.accent)
+                .on_press_tx(move |host, tx| {
+                    activate(host, request.clone(), &open, &report, tx);
+                })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(preview.text.clone())
+                                .font(palette.detail)
+                                .color(palette.ink)
+                                .truncate()
+                                .spans(spans)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text(location)
+                                .font(palette.detail)
+                                .color(palette.muted)
+                                .truncate()
+                                .a11y_hidden(),
+                        ),
+                )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn outline_row<S: 'static>(
+    index: usize,
+    count: usize,
+    entry: &OutlineEntry,
+    path: &WorkspacePath,
+    palette: SearchPalette,
+    open: OpenAny<S>,
+    report: ReportAny<S>,
+) -> El {
+    let request = OpenRequest::new(path.clone(), Some(entry.caret_range()));
+    let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
+    let location = format!("Heading level {}", entry.level);
+    row()
+        .key(outline_entry_key(index))
+        .role("option")
+        .label(format!("{}: {}", entry.display_title(), location))
+        .position_in_set(index + 1, count)
+        .focusable(true)
+        .w_full()
+        .min_h(32.0)
+        .pl(indent)
+        .pr(10.0)
+        .gap(8.0)
+        .items_center()
+        .radius(4.0)
+        .hover(palette.hover)
+        .press(palette.hover)
+        .focus_ring(1.5, 1.0, palette.accent)
+        .on_press_tx(move |host, tx| {
+            activate(host, request.clone(), &open, &report, tx);
+        })
+        .child(
+            text(entry.display_title().to_owned())
+                .font(match entry.level {
+                    1 => TextStyle::new(14.0, 600.0).lh(20.0),
+                    2 => TextStyle::new(13.0, 520.0).lh(19.0),
+                    _ => palette.ui,
+                })
+                .color(if entry.title.trim().is_empty() {
+                    palette.muted
+                } else {
+                    palette.ink
+                })
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+fn outline_status(outline: &Outline) -> Option<String> {
+    match outline.phase() {
+        OutlinePhase::Loading if !outline.entries().is_empty() => Some(format!(
+            "Refreshing headings of {}…",
+            outline.path().map_or("the document", WorkspacePath::as_str)
+        )),
+        OutlinePhase::Loading => None,
+        OutlinePhase::Cancelled => Some("Outline update was stopped.".to_owned()),
+        OutlinePhase::Failed(error) => Some(error.clone()),
+        OutlinePhase::Idle | OutlinePhase::Ready => None,
+    }
+}
+
+fn summary(search: &WorkspaceSearch) -> (String, bool) {
+    match search.phase() {
+        SearchPhase::Idle => (
+            if search.query().trim().is_empty() {
+                "Type to search this workspace".to_owned()
+            } else {
+                "Press Enter to search".to_owned()
+            },
+            false,
+        ),
+        SearchPhase::Searching => ("Searching…".to_owned(), false),
+        SearchPhase::Cancelled => ("Search stopped".to_owned(), false),
+        SearchPhase::Failed(error) => (error.clone(), true),
+        SearchPhase::Ready { hits, files } => {
+            let match_word = if *hits == 1 { "match" } else { "matches" };
+            let file_word = if *files == 1 { "file" } else { "files" };
+            let mut summary = format!("{hits} {match_word} in {files} {file_word}");
+            if search.truncated() {
+                summary.push_str(" · limited");
+            }
+            if !search.skipped().is_empty() {
+                summary.push_str(&format!(" · {} unreadable", search.skipped().len()));
+            }
+            (summary, false)
+        }
+    }
+}
+
+fn idle_guidance(palette: SearchPalette) -> El {
+    col()
+        .key(SEARCH_IDLE_KEY)
+        .role("status")
+        .label("Search across workspace Markdown. Open documents are searched at their unsaved revision.")
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .gap(8.0)
+        .child(
+            text("Search across every Markdown file")
+                .font(palette.ui)
+                .color(palette.ink)
+                .wrap()
+                .a11y_hidden(),
+        )
+        .child(
+            text("Open documents are searched at their unsaved revision; other files are read from disk.")
+                .font(palette.detail)
+                .color(palette.muted)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
+fn no_matches(query: &str, palette: SearchPalette) -> El {
+    let title = format!("No matches for “{}”", query.trim());
+    col()
+        .key(SEARCH_EMPTY_KEY)
+        .role("status")
+        .label(format!("{title}."))
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .gap(8.0)
+        .child(
+            text(title)
+                .font(palette.ui)
+                .color(palette.ink)
+                .wrap()
+                .a11y_hidden(),
+        )
+        .child(
+            text("Try another term or enable a different match option.")
+                .font(palette.detail)
+                .color(palette.muted)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
+fn no_document(palette: SearchPalette) -> El {
+    col()
+        .key(OUTLINE_NO_DOCUMENT_KEY)
+        .role("status")
+        .label("No document open. Open a Markdown file to see its headings.")
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .child(
+            text("No document open")
+                .font(palette.ui)
+                .color(palette.ink)
+                .a11y_hidden(),
+        )
+}
+
+fn no_headings(palette: SearchPalette) -> El {
+    col()
+        .key(OUTLINE_EMPTY_KEY)
+        .role("status")
+        .label("This document has no headings.")
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .child(
+            text("No headings yet")
+                .font(palette.ui)
+                .color(palette.ink)
+                .a11y_hidden(),
+        )
+}
+
+fn loading(path: &WorkspacePath, palette: SearchPalette) -> El {
+    let label = format!("Reading headings of {}.", path.as_str());
+    col()
+        .key(OUTLINE_LOADING_KEY)
+        .role("status")
+        .label(label)
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .child(
+            text("Reading headings…")
+                .font(palette.detail)
+                .color(palette.muted)
+                .a11y_hidden(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::fs;
+
+    use pica_buffer::{TextEdit as BufferEdit, Timestamp, Transaction};
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+    use rune::{Env, Runtime};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    struct Fixture {
+        _temp: TempDir,
+        session: WorkspaceSession,
+    }
+
+    impl Fixture {
+        fn new(files: &[(&str, &str)]) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("workspace");
+            fs::create_dir(&root).unwrap();
+            for (relative, contents) in files {
+                let path = root.join(relative);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).unwrap();
+                }
+                fs::write(path, contents).unwrap();
+            }
+            let session = WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap();
+            Self {
+                _temp: temp,
+                session,
+            }
+        }
+
+        fn path(&self, relative: &str) -> WorkspacePath {
+            self.session.resolve(relative).unwrap()
+        }
+
+        fn open(&mut self, relative: &str) -> (WorkspacePath, DocumentId) {
+            let path = self.path(relative);
+            let id = self.session.open_document(&path).unwrap();
+            (path, id)
+        }
+
+        fn append(&mut self, id: DocumentId, text: &str) {
+            let document = self.session.document_mut(id).unwrap();
+            let end = document.text().end();
+            let transaction =
+                Transaction::new(vec![BufferEdit::replace(end..end, text.to_owned())]);
+            document
+                .commit(None, &transaction, None, Timestamp::from_millis(1))
+                .unwrap();
+        }
+
+        fn current(&self, id: DocumentId) -> Option<Revision> {
+            self.session
+                .document(id)
+                .map(|document| document.revision())
+        }
+
+        fn open_revision(&self, path: &WorkspacePath) -> Option<Revision> {
+            self.session.find_open(path).and_then(|id| self.current(id))
+        }
+    }
+
+    fn search_with(query: &str) -> WorkspaceSearch {
+        let mut search = WorkspaceSearch::new();
+        search.set_query(query);
+        search
+    }
+
+    fn publish_search(
+        fixture: &Fixture,
+        search: &mut WorkspaceSearch,
+        task: SearchTask,
+    ) -> SearchPublish {
+        search.publish(task.run(), |id| fixture.current(id))
+    }
+
+    fn hit_rows(search: &WorkspaceSearch) -> Vec<(WorkspacePath, Range<BufferOffset>, Preview)> {
+        search
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                SearchRow::Hit {
+                    path,
+                    range,
+                    preview,
+                    ..
+                } => Some((path.clone(), range.clone(), preview.clone())),
+                SearchRow::File { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn search_finds_unsaved_open_text_with_utf8_offsets_and_preview() {
+        let mut fixture = Fixture::new(&[
+            ("笔记/旅行 🙂.md", "# 磁盘\n\n旧内容\n"),
+            ("notes/plain.md", "RUNE only on disk\n"),
+        ]);
+        let (path, id) = fixture.open("笔记/旅行 🙂.md");
+        fixture.append(id, "新🙂RUNE\n");
+
+        let mut search = search_with("🙂rune");
+        let task = search.begin(fixture.session.snapshot()).unwrap();
+        assert_eq!(task.generation(), 1);
+        assert_eq!(task.query().pattern, "🙂rune");
+        assert_eq!(
+            publish_search(&fixture, &mut search, task),
+            SearchPublish::Applied
+        );
+        assert_eq!(search.phase(), &SearchPhase::Ready { hits: 1, files: 1 });
+        assert_eq!(
+            search.open_revisions().get(&id),
+            fixture.current(id).as_ref()
+        );
+
+        let found = hit_rows(&search);
+        assert_eq!(found.len(), 1);
+        let (hit_path, hit_range, preview) = &found[0];
+        assert_eq!(hit_path, &path);
+        let text = fixture.session.document(id).unwrap().text().to_string();
+        assert_eq!(
+            text.get(hit_range.start.get()..hit_range.end.get()),
+            Some("🙂RUNE")
+        );
+        assert_eq!(
+            preview.text.get(preview.match_range.clone()),
+            Some("🙂RUNE")
+        );
+        assert!(preview.text.is_char_boundary(preview.match_range.start));
+        assert!(preview.text.is_char_boundary(preview.match_range.end));
+        assert!(!preview.cut_start);
+        assert!(!preview.cut_end);
+        match &search.rows()[0] {
+            SearchRow::File {
+                path: heading,
+                count,
+            } => {
+                assert_eq!(heading, &path);
+                assert_eq!(*count, 1);
+            }
+            SearchRow::Hit { .. } => panic!("a file heading must come first"),
+        }
+        let request = search.first_open_request().unwrap();
+        assert_eq!(&request.path, &path);
+        assert_eq!(request.range.as_ref(), Some(hit_range));
+        assert!(search.skipped().is_empty());
+        assert!(!search.truncated());
+    }
+
+    #[test]
+    fn stale_search_revision_is_rejected_and_rescheduled() {
+        let mut fixture = Fixture::new(&[("note.md", "alpha 🙂\n")]);
+        let (path, id) = fixture.open("note.md");
+        fixture.append(id, "内存🙂RUNE\n");
+
+        let mut search = search_with("RUNE");
+        let stale_task = search.begin(fixture.session.snapshot()).unwrap();
+        fixture.append(id, "追加\n");
+        assert_eq!(
+            search.publish(stale_task.run(), |open| fixture.current(open)),
+            SearchPublish::Stale
+        );
+        assert!(search.rows().is_empty());
+        assert_eq!(search.phase(), &SearchPhase::Searching);
+
+        let task = search.begin(fixture.session.snapshot()).unwrap();
+        assert_eq!(task.generation(), 2);
+        assert_eq!(
+            publish_search(&fixture, &mut search, task),
+            SearchPublish::Applied
+        );
+        assert_eq!(search.phase(), &SearchPhase::Ready { hits: 1, files: 1 });
+        let found = hit_rows(&search);
+        let text = fixture.session.document(id).unwrap().text().to_string();
+        assert_eq!(
+            text.get(found[0].1.start.get()..found[0].1.end.get()),
+            Some("RUNE")
+        );
+        assert_eq!(found[0].0, path);
+
+        let stale = SearchRun {
+            generation: 1,
+            result: Err(WorkspaceError::Cancelled),
+        };
+        assert_eq!(
+            search.publish(stale, |open| fixture.current(open)),
+            SearchPublish::Stale
+        );
+    }
+
+    #[test]
+    fn blank_queries_are_idle_and_cancelled_scans_publish_nothing() {
+        let fixture = Fixture::new(&[("note.md", "RUNE\n")]);
+        let mut search = WorkspaceSearch::new();
+        search.set_query("   ");
+        assert!(search.begin(fixture.session.snapshot()).is_none());
+        assert_eq!(search.phase(), &SearchPhase::Idle);
+
+        search.set_query("RUNE");
+        let task = search.begin(fixture.session.snapshot()).unwrap();
+        task.cancel();
+        assert!(task.is_cancelled());
+        assert_eq!(
+            search.publish(task.run(), |_| None),
+            SearchPublish::Cancelled
+        );
+        assert!(search.rows().is_empty());
+        assert_eq!(search.phase(), &SearchPhase::Cancelled);
+
+        search.clear();
+        assert_eq!(search.phase(), &SearchPhase::Idle);
+        assert!(search.rows().is_empty());
+    }
+
+    #[test]
+    fn outline_reads_unsaved_headings_with_cst_ranges_and_rejects_stale_runs() {
+        let mut fixture = Fixture::new(&[(
+            "大纲/旅行 🙂.md",
+            "# 旅行 🙂\n\n## 计划\n\n### 详细\n\n正文\n",
+        )]);
+        let (path, id) = fixture.open("大纲/旅行 🙂.md");
+        fixture.append(id, "## 新增🙂\n");
+
+        let mut outline = Outline::new();
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(task.path(), &path);
+        assert_eq!(
+            outline.publish(task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Applied
+        );
+        assert_eq!(outline.phase(), &OutlinePhase::Ready);
+        assert_eq!(outline.path(), Some(&path));
+        assert_eq!(outline.revision(), fixture.current(id));
+
+        let titles: Vec<&str> = outline
+            .entries()
+            .iter()
+            .map(|entry| entry.title.as_str())
+            .collect();
+        assert_eq!(titles, ["旅行 🙂", "计划", "详细", "新增🙂"]);
+        let levels: Vec<u8> = outline.entries().iter().map(|entry| entry.level).collect();
+        assert_eq!(levels, [1, 2, 3, 2]);
+        assert_eq!(outline.entries()[3].slug, "新增");
+
+        let text = fixture.session.document(id).unwrap().text().to_string();
+        for entry in outline.entries() {
+            assert!(text.is_char_boundary(entry.target.get()));
+            assert!(
+                text.get(entry.target.get()..)
+                    .is_some_and(|rest| rest.starts_with(&entry.title)),
+                "{:?} does not start at its title target",
+                entry.title
+            );
+            let start = entry.range.start.get();
+            let end = entry.range.end.get();
+            assert!(start < end);
+            assert!(text.is_char_boundary(start));
+            assert!(text.is_char_boundary(end));
+            assert_eq!(entry.caret_range(), entry.target..entry.target);
+        }
+
+        let stale_task = outline.begin(fixture.session.snapshot(), path.clone());
+        fixture.append(id, "更多\n");
+        assert_eq!(
+            outline.publish(stale_task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Stale
+        );
+        assert_eq!(outline.phase(), &OutlinePhase::Loading);
+
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(
+            outline.publish(task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Applied
+        );
+        assert_eq!(outline.entries().len(), 4);
+    }
+
+    #[test]
+    fn outline_of_a_disk_only_document_has_no_revision() {
+        let fixture = Fixture::new(&[("磁盘.md", "## 只有磁盘\n\n正文\n")]);
+        let path = fixture.path("磁盘.md");
+        let mut outline = Outline::new();
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(
+            outline.publish(task.run(), |_| None),
+            OutlinePublish::Applied
+        );
+        assert_eq!(outline.revision(), None);
+        assert_eq!(outline.entries().len(), 1);
+        assert_eq!(outline.entries()[0].title, "只有磁盘");
+        assert_eq!(outline.entries()[0].level, 2);
+        assert_eq!(outline.entries()[0].display_title(), "只有磁盘");
+
+        let mut missing = Outline::new();
+        let absent = fixture.path("note.md");
+        let task = missing.begin(fixture.session.snapshot(), absent);
+        assert_eq!(
+            missing.publish(task.run(), |_| None),
+            OutlinePublish::Failed
+        );
+        assert!(matches!(missing.phase(), OutlinePhase::Failed(_)));
+    }
+
+    #[test]
+    fn empty_headings_use_the_placeholder_and_keep_a_valid_target() {
+        let mut fixture = Fixture::new(&[("empty.md", "#\n\n##  🙂  \n\n正文\n")]);
+        let (path, id) = fixture.open("empty.md");
+        let mut outline = Outline::new();
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(
+            outline.publish(task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Applied
+        );
+        let entries = outline.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "");
+        assert_eq!(entries[0].display_title(), UNTITLED_HEADING);
+        assert_eq!(entries[0].slug, "section");
+        let text = fixture.session.document(id).unwrap().text().to_string();
+        for entry in entries {
+            assert!(text.is_char_boundary(entry.target.get()));
+            assert!(text.is_char_boundary(entry.range.start.get()));
+            assert!(text.is_char_boundary(entry.range.end.get()));
+        }
+    }
+
+    struct ViewApp {
+        session: WorkspaceSession,
+        search: WorkspaceSearch,
+        outline: Outline,
+        last_open: Option<OpenRequest>,
+        reported: Option<String>,
+    }
+
+    fn view_app(state: &ViewApp, cx: &mut Cx<ViewApp>) -> El {
+        row()
+            .w_full()
+            .h_full()
+            .child(el().w(430.0).h_full().child(search_view(
+                &state.search,
+                cx,
+                |state| &mut state.search,
+                |_, _| {},
+                |state, request, _tx| -> Result<DocumentId, String> {
+                    state.last_open = Some(request);
+                    Err("not opened in this fixture".to_owned())
+                },
+                |state, message, _tx| state.reported = Some(message),
+            )))
+            .child(
+                el().key("outline-host")
+                    .w(330.0)
+                    .h_full()
+                    .child(outline_view(
+                        &state.outline,
+                        cx,
+                        |_, _| {},
+                        |state, request, _tx| -> Result<DocumentId, String> {
+                            state.last_open = Some(request);
+                            Err("not opened in this fixture".to_owned())
+                        },
+                        |state, message, _tx| state.reported = Some(message),
+                    )),
+            )
+    }
+
+    fn harness(app: ViewApp) -> Runtime<ViewApp> {
+        let mut runtime = Runtime::new(app, view_app, (760.0, 620.0), Env::new(false, 1.0));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    fn element(runtime: &Runtime<ViewApp>, key: &str) -> rune::ElementInfo {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
+            .unwrap_or_else(|| panic!("missing element {key:?}"))
+    }
+
+    #[test]
+    fn views_render_results_and_outline_and_report_open_requests() {
+        let mut fixture = Fixture::new(&[("note.md", "# 标题 🙂\n\nalpha 🙂 alpha\n")]);
+        let (path, _id) = fixture.open("note.md");
+        let mut search = search_with("alpha");
+        let task = search.begin(fixture.session.snapshot()).unwrap();
+        assert_eq!(
+            search.publish(task.run(), |open| fixture.current(open)),
+            SearchPublish::Applied
+        );
+        let hit_range = hit_rows(&search)[0].1.clone();
+
+        let mut outline = Outline::new();
+        let outline_task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(
+            outline.publish(outline_task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Applied
+        );
+        assert_eq!(outline.entries().len(), 1);
+        let target = outline.entries()[0].target;
+
+        let mut runtime = harness(ViewApp {
+            session: fixture.session,
+            search,
+            outline,
+            last_open: None,
+            reported: None,
+        });
+
+        assert_eq!(element(&runtime, SEARCH_KEY).role, "region");
+        assert_eq!(
+            element(&runtime, SEARCH_STATUS_KEY).text.as_deref(),
+            Some("2 matches in 1 file")
+        );
+        assert_eq!(element(&runtime, &search_file_key(&path)).role, "option");
+        let hit = element(&runtime, &search_hit_key(&path, &hit_range));
+        assert_eq!(hit.role, "option");
+        assert!(
+            hit.label
+                .as_deref()
+                .is_some_and(|label| label.contains("alpha"))
+        );
+
+        // The fixture's open callback records the request and fails, so each
+        // click proves both the request payload and the error report path.
+        runtime.click(&search_hit_key(&path, &hit_range));
+        let request = runtime.state.last_open.clone().unwrap();
+        assert_eq!(request.path, path);
+        assert_eq!(request.range.as_ref(), Some(&hit_range));
+        assert_eq!(
+            runtime.state.reported.as_deref(),
+            Some("not opened in this fixture")
+        );
+
+        runtime.state.reported = None;
+        runtime.click(&search_file_key(&path));
+        assert_eq!(runtime.state.last_open.as_ref().unwrap().range, None);
+        assert_eq!(
+            runtime.state.reported.as_deref(),
+            Some("not opened in this fixture")
+        );
+
+        runtime.state.reported = None;
+        runtime.click(&outline_entry_key(0));
+        let request = runtime.state.last_open.clone().unwrap();
+        assert_eq!(request.path, path);
+        assert_eq!(request.range, Some(target..target));
+        assert_eq!(
+            runtime.state.reported.as_deref(),
+            Some("not opened in this fixture")
+        );
+        assert_eq!(element(&runtime, OUTLINE_KEY).role, "region");
+        assert_eq!(
+            element(&runtime, OUTLINE_COUNT_KEY).text.as_deref(),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn search_options_limits_grouping_and_outline_cancellation_stay_consistent() {
+        let fixture = Fixture::new(&[("a.md", "RUNErune RUNE\n"), ("b.md", "rune 🙂\n")]);
+        let mut search = WorkspaceSearch::new();
+        search.set_limit(1);
+        assert_eq!(search.limit(), 1);
+        search.set_options(FindOptions {
+            case_sensitive: true,
+            whole_word: false,
+            regex: false,
+        });
+        assert_eq!(
+            search.options(),
+            FindOptions {
+                case_sensitive: true,
+                whole_word: false,
+                regex: false,
+            }
+        );
+        search.set_query("RUNE");
+        let task = search.begin(fixture.session.snapshot()).unwrap();
+        assert_eq!(search.publish(task.run(), |_| None), SearchPublish::Applied);
+        assert!(search.truncated());
+        assert_eq!(search.phase(), &SearchPhase::Ready { hits: 1, files: 1 });
+        assert_eq!(
+            search.rows()[0].path().as_str(),
+            search.rows()[1].path().as_str()
+        );
+
+        let path = fixture.path("a.md");
+        let mut outline = Outline::new();
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(task.generation(), 1);
+        task.cancel();
+        assert!(task.is_cancelled());
+        assert_eq!(
+            outline.publish(task.run(), |_| None),
+            OutlinePublish::Cancelled
+        );
+        assert_eq!(outline.phase(), &OutlinePhase::Cancelled);
+        assert!(outline.entries().is_empty());
+        outline.clear();
+        assert_eq!(outline.path(), None);
+        assert_eq!(outline.phase(), &OutlinePhase::Idle);
+    }
+
+    #[test]
+    fn empty_states_explain_what_to_do_and_enter_opens_the_first_hit() {
+        let fixture = Fixture::new(&[("note.md", "alpha\n")]);
+        let path = fixture.path("note.md");
+        let mut runtime = harness(ViewApp {
+            session: fixture.session,
+            search: WorkspaceSearch::new(),
+            outline: Outline::new(),
+            last_open: None,
+            reported: None,
+        });
+        assert_eq!(element(&runtime, SEARCH_IDLE_KEY).role, "status");
+        assert_eq!(element(&runtime, OUTLINE_NO_DOCUMENT_KEY).role, "status");
+
+        let mut search = search_with("alpha");
+        let task = search.begin(runtime.state.session.snapshot()).unwrap();
+        assert_eq!(search.publish(task.run(), |_| None), SearchPublish::Applied);
+        let first = search.first_open_request().unwrap();
+        runtime.update(|state, _| state.search = search);
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            element(&runtime, SEARCH_STATUS_KEY).text.as_deref(),
+            Some("1 match in 1 file")
+        );
+        assert_eq!(first.path, path);
+    }
+}

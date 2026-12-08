@@ -8,6 +8,7 @@
 use pica_editor::Direction;
 use rune::{Ime, Key, KeyEvent, Tx};
 
+use crate::editor_motion::Motion;
 use crate::state::{WindowHost, WindowViewMut};
 
 /// Routes a key from the focused editor into a Pica editing command.
@@ -75,7 +76,30 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
 
     let has_shortcut_modifier =
         event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
-    let handled = match &event.key {
+    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
+    let motion = match event.key {
+        Key::Left if event.mods.alt || !mac && event.mods.ctrl => Some(Motion::WordLeft),
+        Key::Right if event.mods.alt || !mac && event.mods.ctrl => Some(Motion::WordRight),
+        Key::Left if mac && event.mods.cmd => Some(Motion::LineStart),
+        Key::Right if mac && event.mods.cmd => Some(Motion::LineEnd),
+        Key::Left if !has_shortcut_modifier => Some(Motion::Left),
+        Key::Right if !has_shortcut_modifier => Some(Motion::Right),
+        Key::Up if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocStart),
+        Key::Down if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocEnd),
+        Key::Up if !has_shortcut_modifier => Some(Motion::Up),
+        Key::Down if !has_shortcut_modifier => Some(Motion::Down),
+        Key::Home if !mac && event.mods.ctrl => Some(Motion::DocStart),
+        Key::End if !mac && event.mods.ctrl => Some(Motion::DocEnd),
+        Key::Home if !has_shortcut_modifier => Some(Motion::LineStart),
+        Key::End if !has_shortcut_modifier => Some(Motion::LineEnd),
+        _ => None,
+    };
+    let handled = if let Some(motion) = motion {
+        state.apply_key_motion(motion, event.mods.shift);
+        reveal_caret(tx);
+        return true;
+    } else {
+        match &event.key {
         Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => state.insert_text(text),
         Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
         Key::Enter => state.enter(),
@@ -88,17 +112,16 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         }
         Key::Left => state.move_caret(Direction::Left, event.mods.shift),
         Key::Right => state.move_caret(Direction::Right, event.mods.shift),
-        // Tab and Shift+Tab belong to Rune's focus ring. Arrow Up/Down, Home,
-        // End and word motion are deliberately not claimed by this first slice.
-        Key::Tab | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
-            false
-        }
+        Key::Tab | Key::PageUp | Key::PageDown => false,
+        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => true,
         Key::Escape if state.composition_text().is_some() => {
             state.ime_cancel();
             true
         }
         _ => false,
+        }
     };
+    state.clear_vertical_goal();
     if handled {
         reveal_caret(tx);
     }
@@ -409,6 +432,50 @@ mod tests {
                 .document_text(runtime.state.active_document().unwrap())
                 .as_deref(),
             Some("粘贴🙂")
+        );
+    }
+
+    #[test]
+    fn motion_keys_move_logical_rows_and_words_without_splitting_unicode() {
+        let (_temp, state) = workspace("alpha🙂\n短\nlast");
+        let mut runtime = runtime(state);
+        press(&mut runtime, Key::Text("尾".to_owned()).into());
+        press(&mut runtime, KeyEvent::from(Key::Down));
+        assert_eq!(runtime.state.selected_text(), None);
+        press(&mut runtime, KeyEvent {
+            key: Key::Right,
+            mods: Mods {
+                ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+                alt: cfg!(any(target_os = "macos", target_os = "ios")),
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        assert_eq!(runtime.state.selected_text().as_deref(), Some("🙂\n短"));
+        press(&mut runtime, KeyEvent::from(Key::Home));
+        press(&mut runtime, KeyEvent {
+            key: Key::End,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        assert_eq!(runtime.state.selected_text().as_deref(), Some("短"));
+        press(&mut runtime, KeyEvent {
+            key: Key::Up,
+            mods: Mods {
+                cmd: cfg!(any(target_os = "macos", target_os = "ios")),
+                ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+                ..Mods::default()
+            },
+        });
+        press(&mut runtime, KeyEvent::from(Key::Backspace));
+        assert_eq!(
+            runtime
+                .state
+                .document_text(runtime.state.active_document().unwrap())
+                .as_deref(),
+            Some("尾lpha🙂\n短\nlast")
         );
     }
 

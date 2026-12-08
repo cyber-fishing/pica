@@ -1,6 +1,6 @@
 # RUNEUI 试验：先解耦应用核心，再重写 UI 宿主
 
-状态：**Experimental / R0 固定于 `70df1ce`，R1 只读切片固定于 `72c14e6`，R2 首个可编辑切片固定于 `ee1c967`，路径导航与同工作区共享窗口固定于 `4287f1a`；多窗口生命周期、原生事件路由与 dirty-close 加固正在 `feat/rune-ui-rewrite` 验收，功能迁移仍在继续**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
+状态：**Experimental / R0 固定于 `70df1ce`，R1 只读切片固定于 `72c14e6`，R2 首个可编辑切片固定于 `ee1c967`，路径导航与同工作区共享窗口固定于 `4287f1a`，多窗口生命周期与 dirty-close 加固固定于 `e9a6986`，每窗口查找/替换固定于 `bcccdde`；功能迁移仍在继续**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
 
 ## 目标
 
@@ -61,6 +61,12 @@
 
 ### R2b · 同工作区原生多窗口
 
+1. 每个窗口拥有独立的查找/替换与命令面板；查找匹配和替换事务仍来自当前 pane 的 `FindState` 与共享 `DocumentSession`。关闭面板恢复编辑器焦点，替换保持 optimistic revision 和一次 Undo。
+2. 封闭 `CommandId` 注册表只暴露已经接线的命令。命令通过真实 window key 执行；新窗口复用同一个 workspace，Quit 先执行全工作区 dirty guard。未接线的命令不能以成功提示代替实际副作用。
+3. 工具栏可在当前目录上打开 Rune `SharedWindowSpec`。所有窗口共享一个 `WorkspaceSession` / `DocumentRegistry`，同一路径不会产生第二个 Rope；不同目录的独立工作区 UI 尚未实现。
+4. 各窗口的 `WorkspacePane`、标签、selection、Source/Live projection、导航和 IME preedit 独立，正文、revision、undo 和 dirty 共享。键盘、指针与 IME 按 Rune 的真实 window key 路由，未知非空 key 不能悄悄修改主窗口。
+5. 副窗口关闭只分离自身窗格；最后一个共享窗格消失时才释放文档。dirty 检查覆盖非活动标签。Linux/Windows 的主窗口关闭会终止其他 shared host，所以主窗口必须检查整个工作区的 dirty 状态，而不能依赖副窗口稍后各自拦截。
+6. X11 验收保持窗口互相可见：完全遮挡会触发 Rune 的 covered-frame 停绘，并非重绘死锁。已实际验证两个原生窗口的主→副、副→主编辑同步，合成 preedit/Commit、原子保存和保存后的 `WM_DELETE_WINDOW` 关闭；另一次三窗口验收覆盖副窗口 dirty 拒绝关闭、保存后关闭、主窗口被另一窗口的 dirty 文档阻止以及保存后的整体退出。不把 Xvfb、X11 ClientMessage 或 inspector IME 写成三平台真实系统验收。
 1. 工具栏可在当前目录上打开 Rune `SharedWindowSpec`。所有窗口共享一个 `WorkspaceSession` / `DocumentRegistry`，同一路径不会产生第二个 Rope；不同目录的独立工作区 UI 尚未实现。
 2. 各窗口的 `WorkspacePane`、标签、selection、Source/Live projection、导航和 IME preedit 独立，正文、revision、undo 和 dirty 共享。键盘、指针与 IME 按 Rune 的真实 window key 路由，未知非空 key 不能悄悄修改主窗口。
 3. 副窗口关闭只分离自身窗格；最后一个共享窗格消失时才释放文档。dirty 检查覆盖非活动标签。Linux/Windows 的主窗口关闭会终止其他 shared host，所以主窗口必须检查整个工作区的 dirty 状态，而不能依赖副窗口稍后各自拦截。

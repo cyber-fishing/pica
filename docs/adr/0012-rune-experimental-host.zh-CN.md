@@ -19,6 +19,7 @@ ADR 0011 已将首批应用状态迁入无 UI 框架的 `pica-workbench`。Rune 
 9. Rune 正文编辑不使用 `TextEdit` 作为文本真相。普通键、IME、剪贴板与指针经 Rune 事件适配为 Pica 命令/事务；preedit 仅是瞬态组合状态，Commit 才写入 `DocumentSession`。精确命中测试必须有真实文本布局依据，禁止按假设字宽伪造偏移。
 10. 多窗口以一个 `WorkspaceSession` 为共享边界，`DocumentRegistry` 继续保证 canonical 文件的单实例。每个窗口拥有独立 `WorkspacePane`、标签、导航、selection 和 IME 组合态；正文、revision、undo history 与 dirty 状态共享。所有事件必须按真实 Rune window key 路由，未知的非空 key 不得回退修改主窗口。关闭窗口只分离自己的 panes，只有最后一个 attached pane 消失且 dirty policy 允许时才释放共享文档。主窗口关闭会结束整个应用，因此必须检查全部窗口，包括非活动 dirty 标签。
 11. Rune 原生验收须把窗口排开或保持可见。X11 把完全被其他窗口遮挡报告为 `Occluded(true)`，Rune 因而进入 covered-frame 停绘优化；这不是共享文档死锁，headless 测试也不能覆盖系统遮挡。Inspector 的合成 IME、X11 `WM_DELETE_WINDOW` 与无窗口管理器的 Xvfb 不能替代 ibus/fcitx、真实窗口管理器及三平台交互验收。
+12. 查找、命令面板和其他外围短文本由窗口本地状态持有，正文匹配、selection 和替换仍操作当前 pane 与共享 `DocumentSession`。命令使用封闭注册表和真实 window key；未接线的宿主副作用必须保持不可用或明确报错。原生 quit 命令不能直接调用绕过 quit hooks 的 `Tx::quit`：它必须先经过全工作区 dirty guard。
 
 ## 后果
 
