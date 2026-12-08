@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 §1“编辑与文档”
+- 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
 - 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
 - 2026-12-04，工作台预览导航与官方插件管理基于 `main` 的 `7f8fa98f419f04b789d16ee52f3b7cb7f986fbb3`。 [PR #390](https://github.com/shihuaidexianyu/pica/pull/390)
