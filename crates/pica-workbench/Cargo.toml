@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 pica-mcp.workspace = true
+pica-workspace.workspace = true
 thiserror.workspace = true
 
 [lints]

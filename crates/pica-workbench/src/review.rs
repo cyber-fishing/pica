@@ -2,9 +2,7 @@
 
 use std::collections::VecDeque;
 
-use pica_mcp::{
-    McpError, PreviewStatus, ProposalId, ProposalManifest, ProposalPreviewPage,
-};
+use pica_mcp::{McpError, ProposalId, ProposalManifest, ProposalPreviewPage};
 
 /// A local review failure which must be detected before the server's apply gate.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -162,6 +160,8 @@ impl ReviewSession {
 
 #[cfg(test)]
 mod tests {
+    use pica_mcp::PreviewStatus;
+
     use super::*;
 
     fn manifest(id: u64, hash: &str) -> ProposalManifest {
@@ -245,7 +245,10 @@ mod tests {
             review.advance(page(7, "hash", Some(&format!("page-{}", index + 1))));
             assert!(review.cursor_history_len() <= ReviewSession::CURSOR_HISTORY_LIMIT);
         }
-        assert_eq!(review.cursor_history_len(), ReviewSession::CURSOR_HISTORY_LIMIT);
+        assert_eq!(
+            review.cursor_history_len(),
+            ReviewSession::CURSOR_HISTORY_LIMIT
+        );
         assert_eq!(review.page_number(), Some(81));
     }
 

@@ -43,7 +43,8 @@ pica-buffer → pica-markdown → pica-editor → pica-workspace → pica-export
 
 ## 首批验收
 
-- `TabStrip` 的实现与单元测试迁入 `pica-workbench`，GPUI shell 继续通过全部既有标签测试。
+- `TabStrip`、`History` / `ClosedStack` 的实现与单元测试迁入 `pica-workbench`，GPUI shell 继续通过全部既有标签和导航测试。
 - `ReviewSession` / `ReviewError` 的实现迁入 `pica-workbench`，GPUI 审阅面板与 Live MCP 测试保持原行为。
+- 任务 `Registry`、token 代际、进度与有界历史迁入 `pica-workbench`；宿主操作和阶段状态通过泛型 payload 注入，GPUI 回调、取消副作用和 executor 留在宿主。
 - `pica-workbench` 的依赖图不包含 GPUI、Rune 或 Markdown parser。
 - `pica-ui` 只保留兼容 re-export，不保留第二份状态转换实现。

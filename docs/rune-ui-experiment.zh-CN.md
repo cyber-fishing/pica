@@ -1,6 +1,6 @@
 # RUNEUI 试验：先解耦应用核心，再重写 UI 宿主
 
-状态：**Experimental / R0 解耦进行中**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。本文只约束 `feat/rune-ui-experimental` 试验分支，不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
+状态：**Experimental / R0 首批解耦完成，R1 待独立重写分支**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。本文只约束 `feat/rune-ui-experimental` 试验分支，不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
 
 ## 目标
 
@@ -40,9 +40,9 @@
 ### R0 · 应用核心解耦
 
 1. 新增无 GPUI/Rune 的 `pica-workbench`。
-2. 首批迁移 `TabStrip` 与 Agent `ReviewSession` / `ReviewError`，现有 GPUI 宿主真实消费迁移后的实现。
-3. 保留必要的临时 re-export，单元与集成行为不变。
-4. 后续按同一模式迁移窗格拓扑、导航、任务状态、工作区用例和设置草稿；只有旧宿主已经切换调用方才关闭对应任务。
+2. 首批迁移 `TabStrip`、Agent `ReviewSession` / `ReviewError`、导航 `History` / `ClosedStack` 与任务 `Registry`，现有 GPUI 宿主真实消费迁移后的实现。
+3. 保留必要的临时 re-export，单元与集成行为不变。任务进度中的宿主操作和阶段状态使用泛型 payload，不把 GPUI 任务类型反向带入核心。
+4. 后续按同一模式迁移窗格拓扑、工作区用例和设置草稿；只有旧宿主已经切换调用方才关闭对应任务。
 
 ### R1 · 独立 Rune 宿主垂直切片
 

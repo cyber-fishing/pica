@@ -23,7 +23,7 @@
 | `pica-media` / `pica-media-avf` | 媒体探测、栅格图解码、`MediaKind::max_copy_bytes`、`MediaBackend` 和 `MediaPlayer`。macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、导入和便携导出预算、预览解码、播放逻辑 fake、macOS 平台测试 |
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
-| `pica-workbench` | UI 框架无关的应用核心。首批持有 `TabStrip` 与 Agent `ReviewSession` / `ReviewError`；后续按 ADR 0011 迁入窗格、导航和任务用例。不得持有 GPUI/Rune 窗口、绘制或 executor 类型 | 普通 Rust 状态转换、审阅游标与兼容调用方回归 |
+| `pica-workbench` | UI 框架无关的应用核心。首批持有 `TabStrip`、Agent `ReviewSession` / `ReviewError`、导航 `History` / `ClosedStack` 和任务 `Registry`；后续按 ADR 0011 迁入窗格和工作区用例。不得持有 GPUI/Rune 窗口、绘制或 executor 类型 | 普通 Rust 状态转换、审阅游标、任务代际/进度与兼容调用方回归 |
 | `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有面板、导航和任务生命周期，标签与审阅纯状态消费 `pica-workbench`；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
 
 Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。
@@ -86,7 +86,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 扩大 ActionRegistry 的命令面板或用户改键覆盖 | 待决策 | Editor 光标与编辑动作、PDF 滚动与缩放、Quick Open 列表导航、媒体控件各有焦点契约。是否把其中的命令开放到面板或改键是产品决定。PDF 缩放复用工作台键位时由较深上下文优先，现有自动测试覆盖该规则 |
 | 异步关闭按工作区与窗格身份定位 | 已闭环 | 单标签、批量标签和整窗格关闭共用身份检查。旧对话在工作区替换后失效 |
 | Shell 关闭确认期间的新编辑 | 待决策 | 窗格身份已校验。需要确定后台 MCP 修改同一份文档或新增脏文档时，重新确认还是延迟编辑，再统一保存、关闭、退出和恢复的协议 |
-| RUNEUI R0：首批应用状态迁出 GPUI | 进行中 | ADR 0011 与试验设计已建立边界。`TabStrip`、`ReviewSession` / `ReviewError` 迁入 `pica-workbench` 并由 GPUI 真实消费后，运行普通核心测试、审阅/Live/Shell 回归和依赖门禁；空壳或双份实现不算完成 |
+| RUNEUI R0：首批应用状态迁出 GPUI | 已闭环（首批） | `TabStrip`、`ReviewSession` / `ReviewError`、`History` / `ClosedStack` 和任务 `Registry` 已迁入 `pica-workbench` 并由 GPUI 真实消费；32 项核心测试、656 项 UI 库测试、24 项导航/分屏、7 项审阅、8 项 Live MCP 与两种 Clippy 通过。完整 UI 门禁仍有 main 已有组件边界失败及一次可独立复测通过的 gallery 间歇失败，不能宣称全绿 |
 | Desktop 工作区与 `McpServer` 的所有权 | 待决策 | `WorkspaceModel` 经 Server 持有 `WorkspaceSession`，Headless 也由 Server 持有。借用式调度可弱化 Desktop 对协议对象的耦合，需要先确定 Live/Headless 可共享的提案与 revision 生命周期，避免出现第二份可变工作区 |
 | 文档与实际边界的偏离 | 已闭环 | 用代码中的设置、导出与同步入口替换旧称谓，链接到权威的依赖和 PR 文档，标注尚在设计的崩溃观测能力 |
 | 统一诊断日志或改变默认落盘策略 | 待决策 | 持久化位置、内容和保留期限涉及产品与隐私约束。现有用户可见错误通道继续按各自契约运行 |
@@ -104,6 +104,8 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 - stdio 模块只处理输入与输出帧。调用方选择本地处理或 IPC 转发，并各自保留 I/O 错误上下文。将整个循环放入通用调度器还需要为 IPC 定义跨层错误类型。
 
 ## 进度
+
+- RUNEUI R0 首批解耦在 `feat/rune-ui-experimental` 完成：核心 32 项测试与文档测试通过；非 GPUI workspace 2182 项通过、11 项忽略；GPUI 库 656 项通过、1 项忽略；导航/分屏 24 项、审阅 7 项、Live MCP 8 项、任务宿主 5 项通过。全 workspace 与 `pica-ui --no-default-features` 全目标 Clippy 均通过，20-crate 边界检查通过。完整 UI 测试仍命中 main 已有的 `folders/tests.rs` 组件边界失败；默认配置出现一次 folder gallery 间歇失败，独立连续三次复测通过。门禁不记为全绿。
 
 - 从 `55cb7ea` 读取 Cargo 成员、依赖种类、功能与构建矩阵。18 个 crate 的生产依赖可解析为有向无环图；`pica-editor` 的跨层导出检查是 dev 依赖，Cargo 将它限制在测试构建目标。
 - 依赖边界改用 Cargo 解析图，维护者可手动运行 GitHub Actions 的边界检查。真实图通过，注入反向生产边、额外测试边和未登记 crate 后均失败。

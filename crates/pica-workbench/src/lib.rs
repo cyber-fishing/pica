@@ -4,8 +4,12 @@
 //! This crate owns product rules that must behave identically in every host.
 //! It deliberately contains no window, text-rendering or UI executor types.
 
+mod history;
 mod review;
 mod tabs;
+/// Task lifecycle state shared by UI hosts.
+pub mod tasks;
 
+pub use history::{CLOSED_CAP, ClosedStack, HISTORY_CAP, History, Place};
 pub use review::{ReviewError, ReviewSession};
 pub use tabs::TabStrip;

@@ -96,14 +96,15 @@
 pica-buffer ──► pica-markdown ──► pica-editor ──► pica-workspace
 ```
 
-它们**必须**保持可在无 GPUI、无显示器的环境里测试。`pica-ui` 是唯一的 GPUI 宿主，通过 `pica_ui::components` 门面接入窗口外围组件（ADR 0001）；依赖方向由 ADR 0009 与 `scripts/check-boundaries.sh` 执行，当前为 19 个 crate。
+它们**必须**保持可在无 GPUI、无显示器的环境里测试。`pica-ui` 是当前的 GPUI 宿主，通过 `pica_ui::components` 门面接入窗口外围组件（ADR 0001）；依赖方向由 ADR 0009 与 `scripts/check-boundaries.sh` 执行。RUNEUI 试验分支新增 `pica-workbench` 后共 20 个 crate。`pica-workbench` 是上层桌面应用核心，不改变本节“领域核心只有四个 crate”的范围，也不把官方插件能力并入核心（ADR 0011）。
 
 ### 3.2 核心宿主内的状态所有权
 
 | 状态 | 所有者 | 说明 |
 | --- | --- | --- |
 | 工作区会话、文档注册表 | `WorkspaceModel` → `McpServer` → `WorkspaceSession` | 桌面与 Headless 共用同一对象类型；见治理记录的待决策项 |
-| 标签、分屏、关闭与恢复、任务生命周期 | `WorkbenchView`（`shell`） | |
+| 标签、历史与任务状态 | `pica-workbench` | `TabStrip`、导航历史与任务 Registry 由 UI 宿主共享；窗口、关闭确认、副作用回调和 executor 仍属宿主（R0 迁移范围见 ADR 0011） |
+| 分屏、关闭与恢复、任务生命周期 | `WorkbenchView`（`shell`） | 后续按 ADR 0011 继续抽出纯状态，不以兼容 re-export 掩盖双份实现 |
 | 选区、投影、查找、滚动 | `PaneState`（`pica-editor`） | 每个窗格一份，随事务广播同步 |
 | 输入、布局缓存、绘制状态 | `EditorView` | |
 | 已提交设置与预览所有者 | `SettingsManager`；各设置面板持有草稿 | |

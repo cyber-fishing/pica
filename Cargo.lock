@@ -6194,6 +6194,7 @@ dependencies = [
  "pica-release",
  "pica-settings",
  "pica-ui",
+ "pica-workbench",
  "pica-workspace",
  "ratex-layout",
  "ratex-parser",
@@ -6221,6 +6222,7 @@ name = "pica-workbench"
 version = "0.1.0"
 dependencies = [
  "pica-mcp",
+ "pica-workspace",
  "thiserror 2.0.21",
 ]
 

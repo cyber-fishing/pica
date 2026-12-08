@@ -1,6 +1,6 @@
 //! The shared workspace entity the views read documents through.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{Context, EventEmitter};
@@ -11,6 +11,7 @@ use pica_mcp::{
     AgentChange, LiveMessage, McpError, McpServer, PreviewStatus, ProposalId, ProposalManifest,
     ProposalOutcome, ProposalPreviewPage, ServerConfig,
 };
+pub use pica_workbench::{ReviewError, ReviewSession};
 use pica_workspace::{
     DocumentId, PreparedSafeFix, ScanCancel, WorkspaceDiagnosticFile, WorkspaceFixError,
     WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
@@ -66,150 +67,6 @@ struct LiveSnapshot {
 }
 
 impl EventEmitter<ModelEvent> for WorkspaceModel {}
-
-/// A local review failure which must be detected before the server's apply gate.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
-pub enum ReviewError {
-    /// The reviewer has not reached the terminal page of this exact plan by
-    /// following its continuation cursors sequentially.
-    #[error("review every page of proposal {0:?} sequentially before accepting it")]
-    ReviewIncomplete(ProposalId),
-    /// The document revision changed after the proposal was captured.
-    #[error("proposal {0:?} is stale; recreate it from the current revision")]
-    Stale(ProposalId),
-    /// The server's proposal, cursor, revision or disk gate rejected the action.
-    #[error(transparent)]
-    Mcp(#[from] McpError),
-}
-
-#[derive(Clone, Debug)]
-struct ReviewCursor {
-    number: usize,
-    cursor: Option<String>,
-}
-
-/// The bounded browsing state for one selected proposal.
-///
-/// Only the current page and opaque cursors are retained. A terminal review is
-/// valid exclusively for the `(ProposalId, plan_hash)` which produced it. The
-/// mutation methods are crate-private: callers outside the UI cannot manufacture
-/// an approval without driving the actual page flow.
-#[derive(Clone, Debug, Default)]
-pub struct ReviewSession {
-    page: Option<ProposalPreviewPage>,
-    history: VecDeque<ReviewCursor>,
-    current: usize,
-    terminal: Option<(ProposalId, String)>,
-}
-
-impl ReviewSession {
-    /// Maximum number of opaque page positions retained for Previous/Next.
-    pub const CURSOR_HISTORY_LIMIT: usize = 64;
-
-    /// The current exact preview page, if a proposal is selected and loaded.
-    #[must_use]
-    pub fn page(&self) -> Option<&ProposalPreviewPage> {
-        self.page.as_ref()
-    }
-
-    /// One-based position in the sequentially visited page stream.
-    #[must_use]
-    pub fn page_number(&self) -> Option<usize> {
-        self.history.get(self.current).map(|entry| entry.number)
-    }
-
-    /// Number of retained opaque cursors, bounded by [`Self::CURSOR_HISTORY_LIMIT`].
-    #[must_use]
-    pub fn cursor_history_len(&self) -> usize {
-        self.history.len()
-    }
-
-    /// Whether Previous can load an earlier exact page.
-    #[must_use]
-    pub fn has_previous(&self) -> bool {
-        self.current > 0
-    }
-
-    /// Whether Next can load a later page or revisit a retained forward page.
-    #[must_use]
-    pub fn has_next(&self) -> bool {
-        self.current + 1 < self.history.len()
-            || self
-                .page
-                .as_ref()
-                .is_some_and(|page| page.next_cursor.is_some())
-    }
-
-    /// Whether the terminal page was reached for this exact proposal and plan.
-    #[must_use]
-    pub fn is_complete_for(&self, id: ProposalId, plan_hash: &str) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|(reviewed, hash)| *reviewed == id && hash == plan_hash)
-    }
-
-    pub(crate) fn start(&mut self, page: ProposalPreviewPage) {
-        self.history.clear();
-        self.history.push_back(ReviewCursor {
-            number: 1,
-            cursor: None,
-        });
-        self.current = 0;
-        self.terminal = None;
-        self.page = Some(page);
-        self.record_terminal();
-    }
-
-    fn record_terminal(&mut self) {
-        if let Some(page) = self.page.as_ref().filter(|page| page.next_cursor.is_none()) {
-            self.terminal = Some((page.manifest.id, page.manifest.plan_hash.clone()));
-        }
-    }
-
-    pub(crate) fn update_manifest(&mut self, manifest: &ProposalManifest) {
-        if let Some(page) = self.page.as_mut().filter(|page| {
-            page.manifest.id == manifest.id && page.manifest.plan_hash == manifest.plan_hash
-        }) {
-            page.manifest = manifest.clone();
-        }
-    }
-
-    pub(crate) fn next_cursor(&self) -> Option<String> {
-        self.history
-            .get(self.current + 1)
-            .and_then(|entry| entry.cursor.clone())
-            .or_else(|| self.page.as_ref().and_then(|page| page.next_cursor.clone()))
-    }
-
-    pub(crate) fn previous_cursor(&self) -> Option<Option<String>> {
-        self.current
-            .checked_sub(1)
-            .and_then(|previous| self.history.get(previous))
-            .map(|entry| entry.cursor.clone())
-    }
-
-    pub(crate) fn advance(&mut self, page: ProposalPreviewPage) {
-        if self.current + 1 < self.history.len() {
-            self.current += 1;
-        } else {
-            let number = self.page_number().unwrap_or(0) + 1;
-            let cursor = self.page.as_ref().and_then(|page| page.next_cursor.clone());
-            self.history.push_back(ReviewCursor { number, cursor });
-            if self.history.len() > Self::CURSOR_HISTORY_LIMIT {
-                self.history.pop_front();
-            } else {
-                self.current += 1;
-            }
-        }
-        self.page = Some(page);
-        self.record_terminal();
-    }
-
-    pub(crate) fn go_back(&mut self, page: ProposalPreviewPage) {
-        self.current = self.current.saturating_sub(1);
-        self.page = Some(page);
-    }
-}
 
 impl Drop for WorkspaceModel {
     fn drop(&mut self) {

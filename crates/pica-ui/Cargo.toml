@@ -38,6 +38,7 @@ pica-ipc.workspace = true
 pica-lark.workspace = true
 pica-markdown.workspace = true
 pica-mcp.workspace = true
+pica-workbench.workspace = true
 pica-workspace.workspace = true
 pica-settings.workspace = true
 pica-pdf.workspace = true
