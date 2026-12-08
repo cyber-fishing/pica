@@ -1918,6 +1918,9 @@ diagnostics:
   VMD005:
     en: "Frontmatter is not closed"
     zh-CN: "Frontmatter 未闭合"
+  VMD006:
+    en: "Emphasis delimiter `%{delimiter}` is not recognised next to CJK text"
+    zh-CN: "中文文本旁的强调分隔符 `%{delimiter}` 未被识别"
   VMD101:
     en: "No link definition for `%{label}`"
     zh-CN: "链接 `%{label}` 没有对应的定义"
@@ -2014,6 +2017,9 @@ fixes:
   escape_inline_delimiter:
     en: "Escape the unmatched inline delimiter"
     zh-CN: "转义不匹配的行内分隔符"
+  pad_emphasis_delimiter:
+    en: "Add a space beside `%{delimiter}`"
+    zh-CN: "在 `%{delimiter}` 旁加一个空格"
 table:
   rows:
     en: "Rows"

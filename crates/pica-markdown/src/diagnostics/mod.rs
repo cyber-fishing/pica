@@ -2,8 +2,10 @@
 //!
 //! [`diagnostics`] is a pure function of a syntax tree and its source: it
 //! reads the lossless CST, the [`ReferenceIndex`](crate::ReferenceIndex) and
-//! the resolved inline trees, and never parses anything itself. Because
-//! the incremental tree is identical to a fresh parse, so is the result.
+//! the resolved inline trees. Quick-fix verification may run the same block or
+//! inline parser on synthetic text, but never implements a second grammar or
+//! mutates the document. Because the incremental tree is identical to a fresh
+//! parse, so is the result.
 //!
 //! Every code has its own analyser working on one block or one document
 //! fact list, so a per-block cache can be added without touching them.
@@ -53,6 +55,10 @@ pub enum DiagnosticCode {
     /// An unclosed frontmatter block.
     #[serde(rename = "VMD005")]
     Vmd005,
+    /// An emphasis delimiter run next to CJK text that CommonMark's flanking
+    /// rules leave literal, so the emphasis the author wrote is not rendered.
+    #[serde(rename = "VMD006")]
+    Vmd006,
     /// A reference link whose label has no definition.
     #[serde(rename = "VMD101")]
     Vmd101,
@@ -98,6 +104,7 @@ impl DiagnosticCode {
             Self::Vmd003 => "VMD003",
             Self::Vmd004 => "VMD004",
             Self::Vmd005 => "VMD005",
+            Self::Vmd006 => "VMD006",
             Self::Vmd101 => "VMD101",
             Self::Vmd102 => "VMD102",
             Self::Vmd103 => "VMD103",
@@ -154,6 +161,9 @@ pub enum CodeActionKind {
     CollapseBlankLines,
     /// Escape one unmatched inline-code or inline-math delimiter.
     EscapeInlineDelimiter,
+    /// Insert a space next to an emphasis delimiter run that CommonMark's
+    /// flanking rules leave literal.
+    PadEmphasisDelimiter,
 }
 
 impl CodeActionKind {
@@ -169,6 +179,7 @@ impl CodeActionKind {
             Self::NormalizeListMarker => "normalize_list_marker",
             Self::CollapseBlankLines => "collapse_blank_lines",
             Self::EscapeInlineDelimiter => "escape_inline_delimiter",
+            Self::PadEmphasisDelimiter => "pad_emphasis_delimiter",
         }
     }
 }

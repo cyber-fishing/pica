@@ -30,6 +30,11 @@ pub struct DialectFlags {
     pub superscript_subscript: bool,
     /// Recognition of the semantic inline HTML allowlist.
     pub safe_inline_html: bool,
+    /// CJK-friendly emphasis flanking (the amendments of
+    /// <https://github.com/tats-u/markdown-cjk-friendly>, CommonMark issue
+    /// #650). Off in every layer: it changes the meaning of documents that
+    /// are valid CommonMark, so it is opt-in per workspace.
+    pub cjk_friendly_emphasis: bool,
 }
 
 impl DialectFlags {
@@ -48,6 +53,7 @@ impl DialectFlags {
             callouts: false,
             superscript_subscript: false,
             safe_inline_html: false,
+            cjk_friendly_emphasis: false,
         }
     }
 
@@ -99,5 +105,10 @@ mod tests {
         assert!(gfm.tables && gfm.task_lists && !gfm.math && !gfm.frontmatter);
         assert!(pica.tables && pica.math && pica.frontmatter && pica.callouts);
         assert_eq!(DialectFlags::default(), pica);
+        // The CJK-friendly amendments are not a layer: they belong to no
+        // dialect preset, because they change the reading of valid CommonMark.
+        assert!(!commonmark.cjk_friendly_emphasis);
+        assert!(!gfm.cjk_friendly_emphasis);
+        assert!(!pica.cjk_friendly_emphasis);
     }
 }

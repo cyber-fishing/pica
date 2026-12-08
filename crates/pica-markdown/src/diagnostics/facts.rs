@@ -1,6 +1,7 @@
 //! What the analysers share: the per-block context and the document-level
 //! facts that single blocks cannot judge alone.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -19,6 +20,15 @@ pub(super) struct Ctx<'a, S: TextSource + ?Sized> {
     pub owning: Range<BufferOffset>,
     /// The document's first line ending, which opening-fence fixes preserve.
     pub first_line_ending: Option<&'static str>,
+    /// The most recent clean top-level block at or before the owning block.
+    /// Computed once during the forward document walk, not by rescanning the
+    /// block index for every quick-fix candidate.
+    pub inline_fix_restart: usize,
+    /// Source start of `inline_fix_restart`.
+    pub inline_fix_restart_offset: BufferOffset,
+    /// Total source bytes that VMD006 may reparse as clean-restart verification
+    /// spans. Shared by every inline content in the owning top-level block.
+    pub inline_fix_block_budget: Cell<usize>,
 }
 
 /// A link reference definition or a footnote definition.

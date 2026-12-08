@@ -113,7 +113,7 @@ Linux RSS/VmHWM 来自 `/proc/self/status`。RSS 是采样时驻留，VmHWM 是�
 
 - `single_block_edits` 连续 32 次编辑后的 RSS 与 VmHWM 都从 2193.578 降到 290.043 MiB（**-86.78%**）。旧 entry-only cache 能保留多代超大 resolved inline 子树；新版只保留常规有界 LRU 和当前一个 oversized 值，不再按编辑代际无界累积。
 - 其他语料没有普遍下降。富文档 cache-stable 增加 13.203 MiB，500 表格增加 0.609 MiB，高密度 CJK/emoji 增加 1.773 MiB；这些结果可能包含快照、链表和 allocator 差异，单次采样不能进一步分解因果。不得宣称 byte-LRU 在所有场景降低 RSS。
-- 超大单块 projection 与 cache-stable RSS 在两版间都只差 0.012 MiB；cold + warmed 诊断 elapsed 为 50.226 / 53.016 ms。两轮 32 次编辑本身分别为 170.788 / 171.289 s，仍都是约 3 分钟，不能宣称编辑速度达标。
+- 超大单块 projection 与 cache-stable RSS 在两版间都只差 0.012 MiB；cold + warmed 诊断 elapsed 为 50.226 / 53.016 ms。两轮 32 次编辑本身分别为 170.788 / 171.289 s，仍都是约 3 分钟，不能宣称编辑速度达标。**2026-12-07 复测：8.22 s**（约 257 ms / 次）。下降来自 `pica-markdown` 行内强调解析的二次遍历修复（见 [Pica 核心契约](core-contract.zh-CN.md) G-1），不是本轮 byte-LRU 的效果；单次按键仍远高于 1 ms 预算，仍不能宣称编辑速度达标。
 
 ### 3.2 原 Green 指标
 
@@ -128,6 +128,18 @@ Linux RSS/VmHWM 来自 `/proc/self/status`。RSS 是采样时驻留，VmHWM 是�
 | single_block_edits | 15204720 | 6.105411 |
 
 即使采用 byte 而不是 char 作分母，所有语料仍高于 4 B/source-byte；深层容器的小语料固定开销尤其明显。本轮没有改变这一未达结论。
+
+> **2026-12-07 更正**：上表是 2026-11-28（#129）当时的历史值，保留原文不动。2026-12-01 的 `b28065d` / `1f33298` 把 Green 的 token / block 存储改为紧凑无损记录后，同一语料（`memory_baseline.rs` 的语料构造自 `f96d868` 起未改动，只新增了一个报告字段）、同一入口 `SyntaxTree::green_memory_bytes` 在 2026-12-07 的本机复测为：
+>
+> | 语料 | #129 B/source-byte | 当前 B/source-byte | 当前 Green bytes |
+> | --- | ---: | ---: | ---: |
+> | rich_10_mib | 21.916837 | **7.583603** | 79,519,836 |
+> | 500_tables | 27.414633 | **22.784038** | 3,385,184 |
+> | 50_nested_containers | 83.173554 | **69.818182** | 8,448 |
+> | dense_cjk_emoji | 10.694607 | **7.250163** | 1,957,544 |
+> | single_block_edits | 6.105411 | **0.763327** | 1,900,966 |
+>
+> 复测命令：`cargo run --release --locked -p pica-editor --example memory_baseline -- one <case>`，取 `phase = parse` 一行。数值下降来自表示变化，不是统计口径放宽。**判定不变：预算仍未达到**（目标是 `≤ 4 B/char`，且 `B/char` 与 `B/source-byte` 在 CJK 文本中不能混同；即使按 byte 计，四个语料仍高于 4）。当前值与缺口跟踪见 [Pica 核心契约](core-contract.zh-CN.md) §5.3 与 G-3。
 
 ## 4. 根 flat 的确定对照
 
@@ -254,6 +266,10 @@ xvfb-run -a python3 scripts/desktop_memory_baseline.py \
 | trim 后 2 秒 | 199.0–199.1 | 70.9–71.0 |
 
 同一进程里，trim 前后的匿名 PSS 相差约 506 MiB，文件映射 PSS 基本持平。关闭以后观察到的大部分匿名驻留可由 glibc 归还，剩余约 10 MiB 的匿名 PSS 增量仍待分解。打开文件时的 CST、编辑器布局、渲染峰值和 macOS physical footprint 需要各自独立采样。
+
+> **2026-12-07 补充：无头核心的驻留分解。** 上表的 506 MiB 与剩余约 10 MiB 都来自**真实桌面进程**。为了确定核心本身在关闭后是否保留内存，另用一次性探针（未入库）在同一台 Linux 机器上只测无头核心，走真实的 `WorkspaceSession::open` → `open_document` → `close_document` 并显式 drop 返回的 `DocumentSession`，每个采样点之前由 `LD_PRELOAD` 的 `scripts/fixtures/glibc_memory_trim.c` 执行一次 `malloc_trim(0)`。10 MiB 富 Markdown 的完整会话峰值 `RssAnon` 为 155.2–156.1 MiB，关闭并 trim 后为 2.8 MiB；连续四轮开/关为 2.8 → 3.0 → 3.0 → 3.0 MiB，不随轮次增长。剩余约 2.2 MiB 由 glibc `mallinfo2` 归因为分配器空闲页（存活分配 `uordblks` 稳定在 0.53–0.54 MiB），`MALLOC_ARENA_MAX=1` 下数值不变。分阶段看，工作区层残留 0，文档开/关 +0.6 MiB，加上按需投影与资源分析 +1.7 MiB。
+>
+> 结论：核心在关闭后不保留文档级内存，行内缓存与诊断缓存随 `SyntaxTree` 一起释放。本节剩余约 10 MiB 里的绝大部分属于桌面常驻状态（窗口、布局缓存、GPUI 运行时），**不是编辑器核心**，但仍然未分解；macOS physical footprint 与分配栈数据仍无。完整表格与判定见 [Pica 核心契约](core-contract.zh-CN.md) §5.5 与 G-4。
 
 已打开文档的同步诊断结果、异步结果和排队的分析所属同一个文档 ID。最后一个标签关闭时，桌面释放对应缓存，并取消该 ID 的待处理分析。仍在执行的后台解析按当前任务边界结束，结果在文档关闭或 revision 变化后丢弃。
 

@@ -70,11 +70,41 @@ cargo bench -p pica-markdown --bench markdown --locked -- \
 
 内存数值是分配模型计数，包含 GreenNode、Arc header、child arrays、持久根 SumTree 和已初始化的扁平数组，并对共享节点去重；不包含 Rope、BlockMeta、Red 视图及 lazy inline/diagnostic caches。它不是进程 RSS。
 
+上表是 2026-11-25 验收当时的历史值，保留原文不动。**当前值见下表**：2026-12-01 的 `b28065d` / `1f33298` 把 Green 的 token / block 存储改为紧凑无损记录后，同一语料（基准文件自 `0bb2fe0` 起未改动）、同一统计入口 `SyntaxTree::green_memory_bytes` → `retained_bytes`（仍对共享节点去重）在 2026-12-07 的本机复测为：
+
+| 语料 | 2026-11-25 B/source-byte | 2026-12-07 B/source-byte | 当前 retained Green CST |
+| --- | ---: | ---: | ---: |
+| 10 MiB | 22.223 | **7.718** | 80,925,154 bytes |
+| 500 张表格 | 27.415 | **22.784** | 3,384,920 bytes |
+| 100 KiB 单行 | 0.004 | 0.003 | 336 bytes |
+| 50 层嵌套容器 | 86.483 | **72.552** | 8,416 bytes |
+| 高密度 CJK/Emoji | 11.133 | **7.908** | 1,937,544 bytes |
+
+数值下降来自表示变化，不是统计口径放宽：复测命令是 `cargo bench -p pica-markdown --bench markdown --locked -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10`，与验收时相同。**判定不变：预算仍未达到**（目标是 `≤ 4 B/char`，且 `B/char` 与 `B/source-byte` 在 CJK 文本中不能混同；即使按 byte 计，四项语料仍高于 4）。当前值与缺口跟踪见 [Pica 核心契约](core-contract.zh-CN.md) §5.3 与 G-3。
+
+### 3.3 10 MiB 语料 7.718 的构成（2026-12-07）
+
+G-3 的关闭标准要求“给出按节点种类的分解”。分解用一次性探针在 `pica-markdown` 的 `green.rs` 内按 `retained_bytes` 同一模型遍历得到，**与官方指标 `green_memory_bytes()` 逐字节相等**（80,925,154）；探针未入库。完整表格与三个优化方向的上限见 [Pica 核心契约](core-contract.zh-CN.md) §5.4。
+
+| 存储类别 | 字节 | B/source-byte | 占比 |
+| --- | ---: | ---: | ---: |
+| 文档根块索引 `SumTree<BlockMeta>` | 24,144,256 | 2.303 | 29.8% |
+| 节点自身（455,907 × 48 = `Arc` 头 16 + `GreenNode` 32） | 21,883,536 | 2.087 | 27.0% |
+| 子存储（packed block 的 words / `Many` 数组） | 34,897,362 | 3.328 | 43.1% |
+| 合计 | 80,925,154 | 7.718 | 100% |
+
+结论：开销集中在**每个顶层块的固定成本**，不在 token 表示。该语料有 373,011 个顶层块（平均每 28.1 字节文本一个），索引实测每块 64.7 字节（叶子项 `BlockMeta` 32 + `GreenChildSummary` 24 = 56，其余约 8.7 是内部节点与 `Vec` 开销），每个节点固定 48 字节。
+
+- `BlankLines`（单个换行符）占顶层块的 44.4%，自身 7,957,536 字节（精确），按比例分摊的索引份额约 10,730,737 字节（估算），合计约 18.7 MB = 1.78 B/source-byte、占总量 23.1%，而它只占源文本的 1.58%。
+- packed block 全部挂在 `Table` / `List` / `Paragraph` / `FencedCodeBlock` 四类内容块上（165,782 个，每块 174.5 字节）。
+
+**为什么 4 B/source-byte 在现有架构下达不到**：目标要求省掉 38,982,114 字节（48.2%），而三个方向的上限合计只有 30,458,917 字节（37.6% → 4.813），且每一个都是设计变更（`BlankLines` 合并改顶层块边界语义；去 `Arc` 头触碰 12 处指针身份依赖；`GreenChildSummary` 是 `pica_buffer::SumTree` 的通用 `Summary`）。这三个方向在契约里记为 G-17，留待单独决策。**预算判定仍为未达。**
+
 ## 4. 验收结论与未达项
 
 - 10 MiB 单键 **增量 reparse 已达到 `< 1 ms`**；这是核心 reparse 数据，不等同于完整 UI 帧或首屏时间。
 - 重复结构诊断查询和固定形状回归基准已经建立，可持续比较退化。
-- **富 Markdown 的 CST 内存目标未达到。** 架构目标写作 `≤ 4 B/char`，基准输出采用更宽松的 `B/source-byte` 分母；两者不能在 CJK 文本中混同。即使按 byte 计算，10 MiB 富 Markdown 仍为 22.223，500 张表格为 27.415，显著高于 4。
+- **富 Markdown 的 CST 内存目标未达到。** 架构目标写作 `≤ 4 B/char`，基准输出采用更宽松的 `B/source-byte` 分母；两者不能在 CJK 文本中混同。即使按 byte 计算，10 MiB 富 Markdown 在验收当时为 22.223、500 张表格为 27.415，显著高于 4；紧凑记录之后的当前值为 7.718 与 22.784（见 §3.2），仍然高于 4。
 - 全量块解析 583.27 ms 也不能替代“10 MB 首屏 `<100 ms`”的 UI 验收；后者需要懒加载与真实首屏管线测量。
 - 因此不得将本轮描述为“全部性能预算通过”。后续需要单独优化富语法节点的表示/分配，并用同一公开统计口径复测；不得通过排除已存在的 CST 开销、删减语料或弱化断言制造达标。
 

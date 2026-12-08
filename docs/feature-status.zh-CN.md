@@ -2,7 +2,9 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- **核对基线**　2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
+- 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
+- **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
+- 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
 - 2026-12-04，工作台预览导航与官方插件管理基于 `main` 的 `7f8fa98f419f04b789d16ee52f3b7cb7f986fbb3`。 [PR #390](https://github.com/shihuaidexianyu/pica/pull/390)
 - 2026-12-04，独立媒体预览插件基于 `main` 的 `f3eb7785a3f712639d8d962a46b26e30c56506fd`。 [PR #385](https://github.com/shihuaidexianyu/pica/pull/385)
 - 2026-12-04，PDF 阅读器插件基于 `main` 的 `73bf5512c1b8849c97f4cb67b8f721c3829887c7`。 [PR #384](https://github.com/shihuaidexianyu/pica/pull/384)
@@ -35,6 +37,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
+| 中文文本旁的强调（`这是**内容（括号）**后面`） | 已实装（核心）· 桌面 UI 未接入 | `DialectFlags::cjk_friendly_emphasis` 实现 markdown-cjk-friendly 修订，默认关闭，三个方言预设都不含它；开启后官方 652 例渲染不变，参考实现快照逐字节一致（`tests/cjk_friendly.rs`）。关闭时 `VMD006` 诊断被拦住的分隔符，`PadEmphasisDelimiter` 加一个空格，并重新验证行内读法与实际源码 clean-restart 验证跨度的块结构（保留开放段落、非文档起点、容器、标题、Tab、CRLF 与零宽节点上下文）；单个动作最多 64 个插入点，验证跨度使用每个所属顶层块共享的 16 MiB 预算，超出限制时降级为仅诊断。**尚未接入设置页与 `WorkspaceConfig`**，桌面端目前只能通过诊断与修复体验到。 |
 | 公式预览、表格操作、Markdown 检查与修复插件 | 已实装 | #380。在「设置 → 官方插件」分别启停。停用公式时显示源文本。基础表格可继续编辑，结构菜单按需启用。停用检查会关闭问题页并取消在途桌面检查。 |
 | Live 水平分割线 | 已实装 | `---` / `***` / `___`（含 CommonMark 允许的空格形式）在非编辑时由同一 `ThematicBreak` CST 折叠并直绘为横线，光标/选区触碰时恢复源码；保留 LF/CRLF 与坐标映射。Setext 标题、frontmatter、表格分隔行不受影响；DisplayMap reveal 和真实画布布局均有回归 |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |
@@ -163,7 +166,8 @@
 | 用户主动更新检查与新版本提示 | 已实装（真实 GitHub 响应未验收） | #90；`pica-release` 固定 HTTPS endpoint、5 秒超时、64 KiB 上限、stable SemVer 与 URL 白名单；本地 fake transport/UI 测试通过，不自动下载或执行更新 |
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
-| 全链路内存基线、CST 根遍历与派生缓存常驻 | 未达性能目标 | #129；已有独立进程 RSS/VmHWM/Green 基线、精确引用依赖失效、byte-weighted LRU 与根 `children_iter()`，但富 Markdown Green 仍远高于 4 B/source-byte，连续编辑同一超大 inline block 仍很慢；GPUI 数据来自固定测试字体栈，不是生产 GPU/font-stack 验收。实测与剩余项见 `memory-baseline.zh-CN.md` |
+| 全链路内存基线、CST 根遍历与派生缓存常驻 | 未达性能目标 | #129；已有独立进程 RSS/VmHWM/Green 基线、精确引用依赖失效、byte-weighted LRU 与根 `children_iter()`，但富 Markdown Green 仍远高于 4 B/source-byte（10 MiB 当前 7.718，见 `core-contract.zh-CN.md` §5.3）。2026-12-07 按节点种类分解（§5.4）：开销集中在每个顶层块的固定成本（索引每块 64.7 字节、节点自身 48 字节），不在 token 表示；三个优化方向的上限合计只到 4.813，仍高于 4，记为 G-17 待单独决策。GPUI 数据来自固定测试字体栈，不是生产 GPU/font-stack 验收。实测与剩余项见 `memory-baseline.zh-CN.md` |
+| 连续编辑同一超大 inline block | 未达性能目标 | `core-contract.zh-CN.md` G-1；2026-12-07 修复了 `pica-markdown` 行内强调解析在“链接 + 强调”组合上的二次遍历：2.4 MB 单块 32 次编辑 58.2 s → 8.22 s，桌面路径单次按键 1,791 ms → 约 228 ms（另加 reparse 约 33 ms）。单块内一次按键仍要整块重解析行内内容并整块重算折叠，离 1 ms 预算仍差两个数量级 |
 
 ## 更新本页的步骤
 

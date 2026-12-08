@@ -42,7 +42,7 @@ const GROUPS: [&str; 25] = [
 ];
 
 /// Keys built from a value at run time, so no literal contains them.
-const DYNAMIC_KEYS: [&str; 25] = [
+const DYNAMIC_KEYS: [&str; 27] = [
     "panels.files",
     "panels.outline",
     "panels.search",
@@ -68,6 +68,8 @@ const DYNAMIC_KEYS: [&str; 25] = [
     "fixes.disable_opening_fence",
     "fixes.pad_table_row",
     "fixes.remove_trailing_whitespace",
+    "diagnostics.VMD006",
+    "fixes.pad_emphasis_delimiter",
 ];
 
 /// A locale's keys, through the backend the `i18n!` invocation installed.

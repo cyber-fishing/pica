@@ -48,8 +48,27 @@ pub struct DialectFlags {
     pub callouts: bool,              // > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]
     pub superscript_subscript: bool, // ^...^ 与 ~...~
     pub safe_inline_html: bool,      // 语义内联 HTML 标签识别
+    // 独立开关，不属于任何层
+    pub cjk_friendly_emphasis: bool, // CJK 友好的强调 flanking 修订（见 §3.4）
 }
 ```
+
+### 3.4 CJK 友好的强调 flanking（独立开关，默认关闭）
+
+`cjk_friendly_emphasis` 实现 [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly)（CommonMark issue #650）对 CommonMark §6.2 flanking 规则的修订，只影响 `*`、`_` 与作为 GFM 删除线的 `~`/`~~` 的开闭判定：
+
+- 字符分类在 CommonMark 已有的 Unicode 空白/标点之上增加四类：CJK 字符（East Asian Width 为 `W`/`F`/`H` 且无默认 emoji 呈现，或 Script = Hangul）、CJK 标点、非 CJK 标点、变体选择符（表意变体选择符 U+E0100–U+E01EF、非 emoji 通用变体选择符 U+FE00–U+FE0E、CJK 歧义标点序列）。
+- 左 flanking 修订为“后面不是空白，且（后面不是非 CJK 标点，或前面是空白/非 CJK 标点序列/CJK 序列/表意变体选择符）”；右 flanking 的前置条件使用“非 CJK 标点序列”，后置例外只允许空白、非 CJK 标点字符或 CJK 字符，**不单独把表意变体选择符算作 CJK 字符**。`_` 的词内限制改用“Unicode 标点序列”。
+- CJK 码位表由 `crates/pica-markdown/tools/gen_cjk.py` 从 Unicode 18.0.0 数据生成（`src/inline/cjk_table.rs`），不手改。
+- Pica 扩展 `^` 与单波浪 `~...~` 下标不在修订范围内，始终保持严格规则；GFM 模式下未启用下标的单 `~` 仍是删除线。
+
+它**不属于任何方言层**：`commonmark()`/`gfm()`/`pica()` 三个预设都关闭它。原因是它会改变合法 CommonMark 文档的读法（例如 `这是**内容（括号）**后面`），所以必须按工作区显式开启。开启后：
+
+- 官方 652 个 CommonMark 案例渲染结果与关闭时逐字节一致（语料不含 CJK/假名/谚文/变体选择符）。
+- 增量等价成立：flanking 只在行内解析时重算。
+- `tests/cjk_friendly/` 固化了参考实现（markdown-it / micromark）的快照，`tests/cjk_friendly.rs` 逐字节比对。
+
+开关关闭时，诊断层用同一条修订规则找出“作者写了但渲染不出来”的强调分隔符，见 §8.2 的 `VMD006`。
 
 ### 3.1 CommonMark 0.31.2 基线
 完整覆盖：Tab 与 4 列虚拟缩进、反斜杠转义、HTML 实体与数字字符引用、Thematic Break、ATX/Setext Heading、Indented/Fenced Code Block、HTML Block（全部 7 类规则）、Link Reference Definition、Paragraph、Blank Line、BlockQuote、Tight/Loose List 与 ListItem、Lazy Continuation、Code Span、Emphasis/Strong（完整 Unicode flanking 与 3 的倍数规则）、Link/Image 优先级与括号嵌套、Autolink、Raw HTML、Hard/Soft Break。
@@ -157,6 +176,9 @@ Parser 严格分为 **同步增量块级阶段**、**轻量文档级引用汇总
 - 当渲染视口、编辑命令、诊断或导出需要某块的行内 CST 时，以 `Arc<GreenNode>` 身份查 byte-weighted LRU，并精确比较该项记录的引用快照；超过常规 byte budget 的结果只占一个全局 oversized 槽位，任何新超大值都会替换旧值，既允许同一不可变块的重复消费者命中，又不按编辑代际累积。未命中或引用值变化时运行完整 CommonMark/GFM/Pica 行内解析器（Unicode punctuation/symbol flanking、跨软换行 delimiter stack、3 的倍数规则、括号嵌套与引用解析、Code Span、Inline Math、Footnote Ref、HTML Entity）。
 - 解析同时记录成功和失败的 link/footnote label 查找。快照直接保存有效 `LinkDefinition` 与脚注编号，不使用可能发生碰撞的哈希值作为正确性依据；无依赖块的空快照跨 `reference_epoch` 始终有效，未相关 label 的变化不得使其失效。DisplayMap 合并块内各行内快照，仅在对应快照失配时重算该块。
 - 缓存预算按保守 heap-byte 权重限界，不能只用条数限制让少量巨大块绕过上限。entry 仍保留 key 的 `Arc` 并做指针一致性校验，防止地址复用假命中。
+- **两套投影 API 的边界**（2026-12-01 `b233bcc` 起）：
+  - `ViewportProjection`（`pica-editor::display_map::viewport`）是**按需**的：构造时不访问任何块，只在 `FoldSource::fold_at` / `folds_in` 查询到某个顶层块时才对该块调用 `block_candidates` → `inline_with_snapshot`。缓存为 LRU 128 块 / 2 MiB，外加一个超大块槽位。**桌面正文、大纲与文件夹预览都走这条 API**，它满足本节“只为被查询的块运行行内解析”。
+  - `DisplayMap::build`（`pica-editor::display_map`）是**急切**的：对每个顶层块投影，10 MiB 语料会解析全部 365,782 个行内节点。它只作为测试、基准与内存基线的**参照实现**存在（`ViewportProjection` 的单元测试用它校验逐偏移等价），**没有生产调用方**；用它测得的数字不代表用户路径。
 - **收益**：打开 10 MB 文件几乎瞬间完成块级骨架、大纲和滚动范围建立，只为屏幕可见的几十个块运行行内解析；普通打字只重算 1 个段落，新增无关引用定义不再清空整篇行内与投影缓存。
 
 ---
@@ -270,6 +292,7 @@ pub struct CodeAction {
 | 结构/定界符 | `VMD003` | resolved inline CST 中未匹配的 `BacktickRun`（严格诊断） | `(Green 身份, reference_epoch, 换行上下文)` |
 | 结构/定界符 | `VMD004` | resolved inline CST 中未匹配的 `DollarRun`（排除货币模式） | `(Green 身份, reference_epoch, 换行上下文)` |
 | 结构/定界符 | `VMD005` | 文档首行未闭合 `Frontmatter`（`MISSING_CLOSE`） | 按 `Arc<GreenBlock>` 缓存 |
+| 结构/定界符 | `VMD006` | 强调分隔符 run 旁是 CJK 文本，严格 CommonMark 的 flanking 规则使它保持字面，作者写的强调不渲染（`cjk_friendly_emphasis` 关闭时） | 按 `(Green 身份, reference_epoch, 换行上下文)` |
 | 文档级语义 | `VMD101` | 悬空引用链接/图片 `[label][missing]` | 按 `(Arc<GreenBlock>, reference_epoch)` 缓存 |
 | 文档级语义 | `VMD102` | 未定义或未使用的脚注引用/定义 | 按 `reference_epoch` 缓存 |
 | 文档级语义 | `VMD103` | 重复定义的引用/脚注 ID（被前者遮蔽） | 按 `reference_epoch` 缓存 |
@@ -279,7 +302,11 @@ pub struct CodeAction {
 | 资源/安全 | `VMD203` | 本地相对图片/链接目标不存在，或 `![]()` embed 的内容既非图片也非音视频（`media_mismatch`） | 后台异步校验，按文档版本回写 |
 | 资源/安全 | `VMD204` | 不安全 HTML 标签/属性被安全过滤 | 按 `Arc<GreenBlock>` 缓存 |
 
-所有块缓存命中都必须 rebase 诊断、owning block、QuickFix edits 与引用事实；首个换行风格是键的一部分，因为未闭合块 QuickFix 依赖文档换行。同一根另有完整结果缓存。`VMD003`/`VMD004` 的唯一修复是在未匹配 run 前插入 `\`，执行后对应诊断应消失。`VMD201`–`VMD203` 由宿主在不可变快照上计算，不向核心前端引入 I/O 或第二套 Markdown parser，也不提供不安全的通用 QuickFix。实际实现和实测限制见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
+所有块缓存命中都必须 rebase 诊断、owning block、QuickFix edits 与引用事实；首个换行风格是键的一部分，因为未闭合块 QuickFix 依赖文档换行。同一根另有完整结果缓存。`VMD003`/`VMD004` 的唯一修复是在未匹配 run 前插入 `\`，执行后对应诊断应消失。
+
+`VMD006` 只在 `cjk_friendly_emphasis` 关闭时发射，开启后没有可报告的东西。它在**整个 `InlineContent` 的虚拟文本**上判定 flanking（与行内解析器判定所用的文本相同），把每个 run 的严格 flanking 与修订后 flanking 对比：只有当 run 直接邻接 CJK 字符、CJK 标点序列或表意变体选择符，修订后能开/闭而严格规则不能，且该 run 正是某条修订后强调在文档中读不出来的原因（它拦住了开或闭），才发射诊断。纯粹由“非 CJK 标点 + 通用变体选择符”造成的 `_` 差异不冒充 CJK 问题。已经正常工作的强调、在两种读法下都保持字面的 run（`_` 夹在两个 CJK 字母之间）、`~`/`^`、代码块与行内代码都不报告。
+
+`VMD006` 的修复是 `PadEmphasisDelimiter`（首选）：在挡住强调的那一侧插入一个空格——不能闭合的 run 后面加，不能打开的 run 前面加。空格是否够**由验证决定而非预测**：先用文档自身的方言重新解析带空格的虚拟文本，把行内节点范围映射回原文本，要求（1）这个 run 拦住的每条强调都解析出来并把它用作分隔符，（2）不产生修订后读法里没有的节点，（3）除强调外不改变任何节点，（4）不丢失文档原本就按修订读法解析出的强调。行内验证通过后，再取诊断所属实际源码的**验证跨度**插入同一组空格：跨度沿用增量重解析的回退规则，从最近的 clean 顶层块开始，到诊断所属顶层块结束，因此引用定义抽取后留下的段落仍保留此前的开放段落上下文，不会把 `2.` 误当成新文档里的列表起点。所有容器前缀、标题标记、Tab、缩进与 CRLF 均保持原样；非零起点还保留“不在文档开头”的语法状态，后续位置的 U+FEFF 不会被误当作 BOM，frontmatter 规则也不会被错误启用。用同一个块解析器重新解析这个跨度，并把修复后的块节点范围映射回原文本（零宽节点如空表格单元格按边界映射），要求节点种类、结构标志与范围完全一致。不能改成去掉前缀的虚拟文本：例如 `<div*（x*` 在 `*` 前补空格会变成 HTML 块，必须拒绝；引用延续行里的 Tab 列位置也必须按实际 `> ` 前缀计算，而 `# <div*（x*` 的合法修复必须保留 ATX 标题。候选依次为：该 run 自己的空格；它与共享同一条强调的 run 的空格；内容里所有被报告 run 的空格。候选总是触及诊断所指的那个 run，所以执行后该诊断必然消失；被别的 run 拦住的强调保留它自己的诊断。三个候选都不通过时不附修复，而不是给出让文档读得更糟的编辑。单个 `InlineContent` 的逐 run 行内验证有 1 MiB 字节预算（`VERIFY_BUDGET`），超出后仍尝试一次联合候选；联合读法的全局兼容性只计算一次，各诊断仅检查自己的分隔符对。完整块验证另有一个顶层块内所有 `InlineContent` 共享的 16 MiB 源码字节预算（`BLOCK_VERIFY_BUDGET`）；最近 clean 块在顶层前向诊断遍历中依次记录，不为每个候选回扫非 clean 前缀，预算在收集或遍历原块节点、重解析之前扣除，避免大列表逐项重解析或超预算基线遍历形成二次方开销；无法完成任一必要验证的候选不附修复。为防止每条诊断复制整段编辑向量，一个动作最多携带 **64 个插入点**，更长的联合候选不附修复。`VMD201`–`VMD203` 由宿主在不可变快照上计算，不向核心前端引入 I/O 或第二套 Markdown parser，也不提供不安全的通用 QuickFix。实际实现和实测限制见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
 
 ### 8.3 未闭合围栏/公式块的防级联组合策略
 

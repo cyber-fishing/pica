@@ -126,6 +126,36 @@ fn unicode_flanking_uses_general_categories() {
     assert_eq!(html("*a*\u{3000}b\n", cm), "<p><em>a</em>\u{3000}b</p>\n");
     // Combining marks stay with their base letter.
     assert_eq!(html("*e\u{301}*\n", cm), "<p><em>e\u{301}</em></p>\n");
+
+    // With the CJK-friendly amendments on, only the CJK cases move: a run
+    // next to CJK punctuation and CJK text becomes flanking. Everything
+    // else, including emoji and the whitespace cases, is unchanged.
+    let mut cjk = DialectFlags::commonmark();
+    cjk.cjk_friendly_emphasis = true;
+    assert_eq!(
+        html("**中文**标点\n", cjk),
+        "<p><strong>中文</strong>标点</p>\n"
+    );
+    assert_eq!(
+        html("**中文。**标点\n", cjk),
+        "<p><strong>中文。</strong>标点</p>\n"
+    );
+    assert_eq!(
+        html("**中文。** 标点\n", cjk),
+        "<p><strong>中文。</strong> 标点</p>\n"
+    );
+    assert_eq!(html("_中文_标点\n", cjk), "<p>_中文_标点</p>\n");
+    assert_eq!(html("_中文_ 标点\n", cjk), "<p><em>中文</em> 标点</p>\n");
+    for text in [
+        "**🙂**x\n",
+        "**🙂** x\n",
+        "🙂*a*🙂\n",
+        "a*\u{a0}b*\n",
+        "*a*\u{3000}b\n",
+        "*e\u{301}*\n",
+    ] {
+        assert_eq!(html(text, cjk), html(text, cm), "{text:?}");
+    }
 }
 
 #[test]

@@ -130,6 +130,24 @@ impl SyntaxTree {
         Self::assemble(top, dialect, None, cache)
     }
 
+    /// Parses the suffix beginning at `position` with a clean block-parser
+    /// state. The returned tree contains only that suffix and starts at zero;
+    /// a nonzero position preserves the source's not-at-document-start rules.
+    #[must_use]
+    pub(crate) fn parse_from(
+        source: &(impl TextSource + ?Sized),
+        dialect: DialectFlags,
+        position: usize,
+    ) -> Self {
+        let cache = Arc::default();
+        let resume = Resume {
+            position,
+            ..Resume::default()
+        };
+        let (top, _) = parse_blocks(source, dialect, resume, None, Some(&cache));
+        Self::assemble(top, dialect, None, cache)
+    }
+
     /// Reparses after an edit. `self` is the tree of the text before the edit
     /// and `new_source` the text after it. The result is identical to
     /// [`SyntaxTree::parse`] of `new_source`; untouched top-level blocks are
@@ -555,6 +573,11 @@ impl SyntaxTree {
     #[must_use]
     pub fn top_level_kind(&self, index: usize) -> Option<SyntaxKind> {
         self.child(index).map(|node| node.kind())
+    }
+
+    /// Whether the block's first line started with only the document open.
+    pub(crate) fn top_level_clean(&self, index: usize) -> Option<bool> {
+        Some(self.blocks_item(index)?.clean)
     }
 
     /// Returns the red node of the top-level block at `index`.

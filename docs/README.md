@@ -54,6 +54,8 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 
 ## 阅读顺序
 
+0. [Pica 核心契约](core-contract.zh-CN.md)
+   定义核心范围与核心不变量、全插件关闭后的回归要求、性能预算的当前实测值、插件接缝，以及按优先级排列的缺口清单与关闭标准。核心相关的改动先读本文。
 1. [原生 Markdown 编辑器目标架构](architecture.zh-CN.md)
    定义 Buffer-First 范式、`DocumentSession`/`PaneState` 与多窗格同步、`Rope`/`Transaction`/CoW Undo、`DisplayMap` 投影、WYSIWYG/IME/剪贴板/链接安全、`EditorCanvasElement` 直绘与 `DirtyFlags`/`ScrollAnchor`、分层诊断与 QuickFix、查找大纲、原子保存与统一 Pandoc 导出、可观测性及里程碑规划。
 2. [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)

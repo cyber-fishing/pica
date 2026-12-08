@@ -89,7 +89,7 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 | `SyntaxTree` | `pica-markdown` | Green/Red CST、Heading Slug、`ReferenceIndex`、`reference_epoch`、Outline | 随 `Rope` 增量更新 | 修改文本、操作 GPUI |
 | `DiagnosticSet` | `pica-markdown` | 块内/文档级结构诊断、语义诊断与结构化 `QuickFix` | 按 `GreenNode` / `reference_epoch` / 换行上下文缓存 | 篡改标准 CST、访问文件系统 |
 | `DocumentSession` | `pica-editor` | `Rope` + `SyntaxTree` + `UndoHistory` + `DiagnosticSet` + 文件监视态 | 单个打开的文档 | 选区、滚动、绘制 |
-| `PaneState` | `pica-editor` | `SelectionSet`、`DisplayMap`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本 |
+| `PaneState` | `pica-editor` | `SelectionSet`、`ProjectionPolicy`、`FindState`、`HeightSumTree`、`ScrollAnchor` | 单个编辑窗格 | 持有第二份文档文本；投影快照（`ViewportProjection`）由 `pica-ui` 的 `EditorView` 持有 |
 | `WorkspaceSession` | `pica-workspace` | `DocumentRegistry`、文件树、全局跨文件搜索、双链与 Frontmatter 索引、子语言/资源诊断适配 | 工作区生命周期 | 文本排版与绘制 |
 | `AnalysisSnapshot` | `pica-workspace` | 不可变 `Rope` / `SyntaxTree` 克隆、revision、资源路径 | 单次后台分析 | 把 LaTeX/Mermaid/资源 I/O 放到 UI 前台 |
 | `McpServer` | `pica-mcp` | MCP Resources/Tools、乐观锁校验、路径沙箱、待审 Agent 提案、待前台排空的 range-only `AgentChange` | stdio / 本地 IPC 会话；活动元数据仅到下一次前台广播 | 绕过 `Transaction` 改写、从 revision 猜来源、保存 replacement 副本 |
@@ -203,13 +203,14 @@ command(&DocumentSession, &PaneState, Args) -> Option<Transaction>
 - **强类型隔离**：禁止裸 `usize` 跨层裸传；`BufferOffset` 与 `DisplayOffset` 在类型系统层面不可混用。
 - **UTF-16 边界封装**：仅在 GPUI `EntityInputHandler` 入口/出口通过 `Rope` 的 `O(log N)` UTF-16 摘要即时转换，核心层永不出现 UTF-16。
 - **映射结构**：`DisplayMap` 内部使用分段线性 `SumTree` 仅记录折叠/替换区间的长度差，双向映射复杂度 **`O(log K)`**（`K` 为折叠/替换区间数），内存与时间开销仅与折叠区间数相关。
-- **增量 splice**：`SyntaxTree::changed_blocks_since` 由 reparse 谱系给出被替换的顶层块区间（多次 reparse 可组合），`DisplayMap::build(previous)` 据此对旧 `SumTree` 做持久 splice，仅重算被替换块以及新旧 reveal 触及的块，其余块（候选与折叠列表 `Arc`）原样共享，单键开销与文档块数无关；引用定义变化时逐块比较成功/失败 label 查找形成的精确快照，只重算依赖值变化的块；无依赖块继续共享，策略切换或谱系过旧才回退为全量重建。增量结果必须与全量重建在所有坐标映射、折叠与 bias 上等价（`tests/display_map_incremental.rs` 属性测试）。
+- **两套投影 API**（2026-12-01 `b233bcc` 起，详见 [Markdown 前端 §5.3](markdown-frontend.zh-CN.md)）：`ViewportProjection` 是按需的，只为 `FoldSource::fold_at` / `folds_in` 查询到的顶层块解析折叠与行内内容；`DisplayMap::build` 是急切的，对每个顶层块投影。**生产路径只用 `ViewportProjection`**（正文、大纲、文件夹预览），`DisplayMap` 没有生产调用方，只作为测试、基准与内存基线的参照实现——`ViewportProjection` 的单元测试用它校验逐偏移等价。下文凡称“投影”者，在生产路径上指 `ViewportProjection`。
+- **增量 splice**：`SyntaxTree::changed_blocks_since` 由 reparse 谱系给出被替换的顶层块区间（多次 reparse 可组合），`DisplayMap::build(previous)` 与 `ViewportProjection::new(previous)` 都据此对旧状态做持久 splice，仅重算被替换块以及新旧 reveal 触及的块，其余块（候选与折叠列表 `Arc`）原样共享，单键开销与文档块数无关；引用定义变化时逐块比较成功/失败 label 查找形成的精确快照，只重算依赖值变化的块；无依赖块继续共享，策略切换或谱系过旧才回退为全量重建。增量结果必须与全量重建在所有坐标映射、折叠与 bias 上等价（`tests/display_map_incremental.rs` 属性测试）。
 
 ### 6.2 多视图模式统一为 `ProjectionPolicy`
 
 - **`ProjectionPolicy::LiveWysiwyg`**：折叠非聚焦节点的语法定界符与容器前缀，将表格/公式/Mermaid/独立图片/Frontmatter 投影为 Block/Inline Widget。
 - **`ProjectionPolicy::RawSource`**：零折叠（`BufferOffset == DisplayOffset`），全量显示原始 Markdown 字节 + CST 语法着色 + 行号槽 + 精确诊断波浪线。`present_block` 的每个 `Run` 除 `RunStyle` 外还携带由同一 Green/Red CST 派生的 `TokenClass`：标题、容器/列表标记、强调/代码/数学定界符、代码、数学、链接文字与目标、Frontmatter、表格及 HTML 均有独立语义角色；Source 仅据此查语义色，不做正则预处理，也不改变 run tiling、UTF-8/CRLF 坐标或 IME 映射。
-- **0ms 切换与原生分屏**：切换渲染/源码模式只需替换 `PaneState` 的 `ProjectionPolicy` 与 `DisplayMap`，**零重解析、零重建状态、选区与滚动位置按 `BufferOffset` 精确锚定**；同一份 `DocumentSession` 可同时挂载左右双 `PaneState` 实现原生实时分屏。
+- **0ms 切换与原生分屏**：切换渲染/源码模式只需替换 `PaneState` 的 `ProjectionPolicy` 与 `EditorView` 持有的投影快照（`ViewportProjection`），**零重解析、零重建状态、选区与滚动位置按 `BufferOffset` 精确锚定**；同一份 `DocumentSession` 可同时挂载左右双 `PaneState` 实现原生实时分屏。
 
 ---
 
@@ -481,7 +482,7 @@ Markdown 正文编辑、浏览器 HTML 净化、桌面导航及导出图片策�
 工作区资源链接、桌面导航、MCP 文档 URI 与站点共用 `pica_workspace::uri` 的百分号编解码。接入方保留各自的格式兼容、UTF-8 和 NUL 处理，以及 scheme、路径范围、文件类型、资源可见性检查。写入 Markdown 源码的工作区链接保留 CJK 和 Emoji，面向发布的 URL 按 UTF-8 字节编码。
 
 - **统一 Heading Slug 与文内跳转**：大纲作为 `SyntaxTree` 顶层 `Heading` 的零拷贝视图 `(level, BufferOffset, title_range, slug)`，遵循统一的 Unicode Slug 算法（小写、保留 CJK、空白转 `-`、重名递增 `-1`/`-2`），保证大纲、文内 `#anchor` 与 Pandoc 导出锚点完全一致；点击大纲项、锚点或脚注角标经 `ScrollAnchor` 平滑跳转。
-- **大纲行内投影**：标题复用同一 `DisplayMap` / `present_block` 与 resolved inline CST，保留粗体、代码、链接文本和图片 alt 等可读样式；`InlineMath` 经共享 RaTeX `MathStore` 在后台渲染，pending/失败时显示可读源码。列表保持固定行高并在窄侧栏不换行截断；渲染缓存只保存派生视图数据，点击目标始终取原始 `title_range.start`，主题、字号与设备缩放进入公式缓存键。
+- **大纲行内投影**：标题复用同一 `ViewportProjection` / `present_block` 与 resolved inline CST，保留粗体、代码、链接文本和图片 alt 等可读样式；`InlineMath` 经共享 RaTeX `MathStore` 在后台渲染，pending/失败时显示可读源码。列表保持固定行高并在窄侧栏不换行截断；渲染缓存只保存派生视图数据，点击目标始终取原始 `title_range.start`，主题、字号与设备缩放进入公式缓存键。
 - **链接点击安全白名单**：
   - 外部链接强制 **URI Scheme 白名单**（仅允许 `http` / `https` / `mailto` 交由系统打开；拦截或强警示 `file://`、`javascript:`、`smb://` 等危险协议）；悬停链接时在状态栏展示真实目标防钓鱼；
   - 相对路径 `.md` 链接（如 `./other.md#section`）直接在 Pica 工作区内打开并跳转对应锚点。
@@ -621,6 +622,8 @@ pica/
 | 内存占用 | Token/CST ≤ 4 B/char | Span-based Lexer + `GreenNode` 结构共享 |
 
 固定 Buffer/Markdown 基准已经落地。2026-11-25 的本机复测中，10 MiB 单键增量 reparse 为 898.07 µs，达到 `<1 ms`；但富 Markdown retained Green CST 为 22.223 B/source-byte，**内存预算未达到**，不得以缩小统计口径记为通过。完整环境、统计范围和其他语料见 [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)。
+
+> **2026-12-07 更正**：22.223 是 2026-11-25 验收当时的历史值。2026-12-01 的 `b28065d` / `1f33298` 把 Green 的 token / block 存储改为紧凑无损记录后，同一语料、同一统计入口的当前值为 **7.718 B/source-byte**（500 张表格 22.784，50 层嵌套 72.552，高密度 CJK/Emoji 7.908）。数值下降来自表示变化，不是统计口径放宽；**判定不变，预算仍未达到**（目标是 `≤ 4 B/char`，且 `B/char` 与 `B/source-byte` 在 CJK 文本中不能混同）。当前值、复测命令与缺口跟踪见 [Pica 核心契约](core-contract.zh-CN.md) §5.2、§5.3 与 G-3。
 
 M4 已建立 GPUI test host 上的 100k 行 Live/Source/双 Pane 固定验收：本次模式往返、双向滚动、混合分屏、resize 和 caret-only prepare 均通过各自预算；但打开命令为 680.570 ms、打开加首帧为 845.564 ms，**首屏 `<100 ms` 仍未达到**。该语料不是 10 MiB，块内也只完成可见行 paint 虚拟化，尚未完成全部离屏行 lazy shaping。命令、统计边界与逐项结果见 [M4 多 Pane 与直绘工作台验收记录](m4-acceptance.zh-CN.md)。
 
