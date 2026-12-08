@@ -2,6 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
+- 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 §1“编辑与文档”
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
 - 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
 - 2026-12-04，工作台预览导航与官方插件管理基于 `main` 的 `7f8fa98f419f04b789d16ee52f3b7cb7f986fbb3`。 [PR #390](https://github.com/shihuaidexianyu/pica/pull/390)
@@ -36,6 +37,7 @@
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
 | Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
+| 中文文本旁的强调（`这是**内容（括号）**后面`） | 已实装（核心）· 桌面 UI 未接入 | `DialectFlags::cjk_friendly_emphasis` 实现 markdown-cjk-friendly 修订，默认关闭，三个方言预设都不含它；开启后官方 652 例渲染不变，参考实现快照逐字节一致（`tests/cjk_friendly.rs`）。关闭时 `VMD006` 诊断被拦住的分隔符，`PadEmphasisDelimiter` 加一个空格，并重新验证行内读法与实际源码 clean-restart 验证跨度的块结构（保留开放段落、非文档起点、容器、标题、Tab、CRLF 与零宽节点上下文）；单个动作最多 64 个插入点，验证跨度使用每个所属顶层块共享的 16 MiB 预算，超出限制时降级为仅诊断。**尚未接入设置页与 `WorkspaceConfig`**，桌面端目前只能通过诊断与修复体验到。 |
 | 公式预览、表格操作、Markdown 检查与修复插件 | 已实装 | #380。在「设置 → 官方插件」分别启停。停用公式时显示源文本。基础表格可继续编辑，结构菜单按需启用。停用检查会关闭问题页并取消在途桌面检查。 |
 | Live 水平分割线 | 已实装 | `---` / `***` / `___`（含 CommonMark 允许的空格形式）在非编辑时由同一 `ThematicBreak` CST 折叠并直绘为横线，光标/选区触碰时恢复源码；保留 LF/CRLF 与坐标映射。Setext 标题、frontmatter、表格分隔行不受影响；DisplayMap reveal 和真实画布布局均有回归 |
 | 最多 4 个编辑 Pane、拖放文件/标签到任意 Pane | 已实装 | `ffd3428` |

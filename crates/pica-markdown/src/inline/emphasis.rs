@@ -9,6 +9,7 @@
 
 use super::Parser;
 use super::chars::{char_at, char_before, is_unicode_punctuation, is_unicode_whitespace};
+use super::cjk;
 use super::span::Span;
 use crate::syntax_kind::SyntaxKind;
 
@@ -76,6 +77,91 @@ impl DelimStack {
 /// The number of `openers_bottom` buckets.
 const BUCKETS: usize = 17;
 
+/// CommonMark §6.2 flanking: the run is left-flanking when it is not
+/// followed by whitespace and either not followed by punctuation or
+/// preceded by whitespace or punctuation, and right-flanking in the
+/// mirror image. Returns `(can_open, can_close)`.
+pub(crate) fn strict_flanking(text: &str, ch: u8, start: usize, end: usize) -> (bool, bool) {
+    let before = char_before(text, start);
+    let after = char_at(text, end);
+    let before_ws = before.is_none_or(is_unicode_whitespace);
+    let after_ws = after.is_none_or(is_unicode_whitespace);
+    let before_punct = before.is_some_and(is_unicode_punctuation);
+    let after_punct = after.is_some_and(is_unicode_punctuation);
+    let left = !after_ws && (!after_punct || before_ws || before_punct);
+    let right = !before_ws && (!before_punct || after_ws || after_punct);
+    if ch == b'_' {
+        (
+            left && (!right || before_punct),
+            right && (!left || after_punct),
+        )
+    } else {
+        (left, right)
+    }
+}
+
+/// Flanking under the CJK-friendly amendments
+/// (<https://github.com/tats-u/markdown-cjk-friendly>): `*` and GFM `~`/`~~`
+/// (which the amendment's GFM extension treats the same way) may open and close next
+/// to CJK text that strict CommonMark refuses, and `_` reads "preceded by a
+/// Unicode punctuation sequence" instead of "preceded by a Unicode
+/// punctuation character". The amendments do not cover `^`, which is a Pica
+/// extension, so it keeps the strict rules.
+pub(crate) fn cjk_friendly_flanking(text: &str, ch: u8, start: usize, end: usize) -> (bool, bool) {
+    if ch == b'^' {
+        return strict_flanking(text, ch, start, end);
+    }
+    let before = char_before(text, start);
+    // Only a general-use variation selector needs the character before it,
+    // and `classify_before` ignores it otherwise; looking it up is cheap, so
+    // it is always passed.
+    let two_before = before.and_then(|c| char_before(text, start - c.len_utf8()));
+    let before = cjk::classify_before(before, two_before);
+    let after = cjk::classify_after(char_at(text, end));
+    // Left-flanking: (1) not followed by whitespace, and either (2a) not
+    // followed by a non-CJK punctuation character, or (2b) followed by one
+    // and preceded by whitespace, a non-CJK punctuation sequence, a CJK
+    // sequence, or an ideographic variation selector.
+    let left = !after.is_whitespace()
+        && (!after.is_non_cjk_punctuation()
+            || before.is_whitespace()
+            || before.is_non_cjk_punctuation()
+            || before.is_cjk()
+            || before.is_ideographic_variation_selector());
+    // Right-flanking: (1) not preceded by whitespace, and either (2a) not
+    // preceded by a non-CJK punctuation sequence, or (2b) preceded by one
+    // and followed by whitespace, a non-CJK punctuation character, or a CJK
+    // character.
+    let right = !before.is_whitespace()
+        && (!before.is_non_cjk_punctuation()
+            || after.is_whitespace()
+            || after.is_non_cjk_punctuation()
+            || after.is_cjk());
+    if ch == b'_' {
+        (
+            left && (!right || before.is_punctuation()),
+            right && (!left || after.is_punctuation()),
+        )
+    } else {
+        (left, right)
+    }
+}
+
+/// Whether a delimiter run directly adjoins a CJK character, CJK punctuation
+/// sequence, or ideographic variation selector. VMD006 uses this to keep a
+/// punctuation-sequence-only amendment (for example `∩` + U+FE00 before `_`)
+/// from being described as a CJK problem.
+pub(crate) fn cjk_adjacent(text: &str, start: usize, end: usize) -> bool {
+    let before = char_before(text, start);
+    let two_before = before.and_then(|c| char_before(text, start - c.len_utf8()));
+    let before = cjk::classify_before(before, two_before);
+    let after = cjk::classify_after(char_at(text, end));
+    before.is_cjk()
+        || before.is_ideographic_variation_selector()
+        || after.is_cjk()
+        || after.is_ideographic_variation_selector()
+}
+
 impl Parser<'_> {
     /// Scans a run of `ch` at the cursor and records it as a delimiter when it
     /// can open or close; other runs stay plain text.
@@ -90,21 +176,14 @@ impl Parser<'_> {
         if !self.run_allowed(ch, len) {
             return;
         }
-        let before = char_before(self.text, start);
-        let after = char_at(self.text, end);
-        let before_ws = before.is_none_or(is_unicode_whitespace);
-        let after_ws = after.is_none_or(is_unicode_whitespace);
-        let before_punct = before.is_some_and(is_unicode_punctuation);
-        let after_punct = after.is_some_and(is_unicode_punctuation);
-        let left = !after_ws && (!after_punct || before_ws || before_punct);
-        let right = !before_ws && (!before_punct || after_ws || after_punct);
-        let (can_open, can_close) = if ch == b'_' {
-            (
-                left && (!right || before_punct),
-                right && (!left || after_punct),
-            )
+        // A single `~` is subscript when Pica's extension is enabled, not
+        // GFM strikethrough; the amendments must not change its flanking.
+        let amended = self.dialect.cjk_friendly_emphasis
+            && !(ch == b'~' && len == 1 && self.dialect.superscript_subscript);
+        let (can_open, can_close) = if amended {
+            cjk_friendly_flanking(self.text, ch, start, end)
         } else {
-            (left, right)
+            strict_flanking(self.text, ch, start, end)
         };
         if can_open || can_close {
             self.delims.push(Delim {

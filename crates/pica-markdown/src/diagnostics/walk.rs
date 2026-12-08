@@ -1,6 +1,8 @@
 //! The walk over the blocks of a document that dispatches to the analysers.
 
-use pica_buffer::TextSource;
+use std::cell::Cell;
+
+use pica_buffer::{BufferOffset, TextSource};
 
 use super::cache::{BlockAnalysis, NewlineStyle};
 use super::facts::{Ctx, Definition, Facts, key_of};
@@ -24,11 +26,19 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
     let block_count = tree.top_level_count();
     let cache = tree.diagnostic_cache();
     let reuse = cache.use_block_entries(block_count);
-    for block in tree.root().child_nodes() {
+    let mut restart = 0;
+    let mut restart_offset = BufferOffset::ZERO;
+    for (index, block) in tree.root().child_nodes().enumerate() {
         if cancelled() {
             return None;
         }
         let owning = block.range();
+        // Update this even for a cache hit: a reused non-clean block still
+        // depends on the most recent clean block before it.
+        if tree.top_level_clean(index).unwrap_or(false) {
+            restart = index;
+            restart_offset = owning.start;
+        }
         let cached = reuse
             .then(|| cache.get(block.green(), tree.reference_epoch(), newline, owning.start))
             .flatten();
@@ -40,6 +50,9 @@ pub(super) fn analyse_document<S: TextSource + ?Sized>(
                 source,
                 owning: owning.clone(),
                 first_line_ending,
+                inline_fix_restart: restart,
+                inline_fix_restart_offset: restart_offset,
+                inline_fix_block_budget: Cell::new(inline::BLOCK_VERIFY_BUDGET),
             };
             let mut analysis = BlockAnalysis::default();
             if !walk_block(

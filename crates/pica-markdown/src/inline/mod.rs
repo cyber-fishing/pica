@@ -13,6 +13,8 @@ mod autolink;
 mod build;
 mod cache;
 mod chars;
+mod cjk;
+mod cjk_table;
 mod closers;
 mod code;
 mod emphasis;
@@ -35,6 +37,7 @@ use self::links::Bracket;
 use self::span::Span;
 pub(crate) use cache::InlineCache;
 pub use cache::InlineCacheStats;
+pub(crate) use emphasis::{cjk_adjacent, cjk_friendly_flanking, strict_flanking};
 pub use entities::{decode_reference, unescape};
 pub(crate) use link_syntax::normalize_uri;
 
