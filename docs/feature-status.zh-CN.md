@@ -2,7 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；R1 代码级只读切片已本地验证，未开 PR）。见 §8 的 RUNEUI 试验行。
+- 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 试验行。
 - 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
 - 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
@@ -161,7 +161,7 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
-| RUNEUI 试验宿主 | 试验中（仅 `feat/rune-ui-rewrite`，未合入 `main`） | ADR 0012；R0 已将首批标签、审阅、导航和任务状态迁入无 UI 框架的 `pica-workbench`。R1 只读切片固定于 `72c14e6`；R2 首个原生可编辑切片固定于 `ee1c967`，使用真实 `WorkspaceSession`、每标签独立 `PaneState`、Pica 事务、Source/Live 投影和 Rune 语义元素树，支持键盘编辑、grapheme 左右移动/选择、撤销/重做、剪贴板、IME preedit/Commit 适配、原子保存与 dirty 关闭保护。后续切片接入路径筛选、文件点击/Enter 打开和 Rune 事件队列回归。精确指针命中、完整方向/单词移动、OS 真实 IME、长文档虚拟化、异步 islands、多窗口、导出、完整旧功能、打包与三平台仍未完成或未验证，不得视为 GPUI 功能对等替代品 |
+| RUNEUI 试验宿主 | 试验中（仅 `feat/rune-ui-rewrite`，未合入 `main`） | ADR 0012；R0 已将首批标签、审阅、导航和任务状态迁入无 UI 框架的 `pica-workbench`。R1 只读切片固定于 `72c14e6`，R2 首个原生可编辑切片固定于 `ee1c967`，路径导航和共享窗格固定于 `4287f1a`。当前工作树基于 `4287f1a` 加固同目录多窗口：窗口独立标签、selection、projection 和 IME 状态，canonical 文档、revision、undo 与 dirty 共享，按真实 Rune window key 路由，主窗口关闭检查全部窗口的 dirty 标签。已通过 54 项 Rune 与 39 项 workbench 测试、严格 Clippy 和依赖边界；真实 X11 已验证两窗口双向编辑、synthetic IME、保存及干净关闭，以及三窗口场景下副窗口和主窗口的 dirty-close 拒绝、保存与最终退出。精确指针命中、完整方向/单词移动、OS 真实 IME、长文档虚拟化、异步 islands、导出、完整旧功能、任意目录多工作区、打包与三平台仍未完成或未验证，不得视为 GPUI 功能对等替代品 |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
 | macOS Finder 文件/目录“打开方式”与文档/媒体关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本使用 `public.plain-text` / `public.utf8-plain-text`，音频/视频使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`；文本/Markdown/目录为 `Editor`，音视频为 `Viewer`，全部 `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、统一资源路由、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD、多选和真实媒体播放仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
 | Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |

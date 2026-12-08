@@ -2,6 +2,9 @@
 //!
 //! These tests inject Rune's public headless events. They verify Rune's event
 //! routing and Pica's handlers, not a platform's OS input-method implementation.
+//! Secondary native windows opened through the production toolbar are driven by
+//! [`Runtime::with_window`], so key, IME and paste events carry a real Rune
+//! window key and must reach only the pane of the emitting window.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,7 +18,7 @@ use rune::{App, AppSpec, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx, clipboard};
 use tempfile::TempDir;
 
 use crate::input;
-use crate::state::WorkbenchState;
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead, WorkbenchState};
 use crate::view::{self, EDITOR_KEY};
 
 struct Fixture {
@@ -48,6 +51,10 @@ impl Fixture {
         .args(Vec::<String>::new())
         .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
         runtime.frame(0.0);
+        // The app runtime must carry a real Rune window key; the fallback in
+        // `WindowHost::event_key` is not what these tests exercise.
+        assert_eq!(runtime.window_key(), Some(MAIN_WINDOW_KEY));
+        runtime.update(|_, tx| assert_eq!(tx.window_key(), Some(MAIN_WINDOW_KEY)));
         runtime.click(EDITOR_KEY);
         assert!(element(&runtime, EDITOR_KEY).focused);
         (
@@ -100,6 +107,48 @@ impl Fixture {
             assert!(changed);
         });
         self.runtime.frame(1.0 / 60.0);
+    }
+
+    /// Opens another native window through the production toolbar button and
+    /// opens `relative` in it through the real navigation rail.
+    fn open_second_window(&mut self, relative: &str) -> String {
+        self.runtime.click(crate::window::NEW_WINDOW_KEY);
+        self.runtime.frame(1.0 / 60.0);
+        let keys = self.runtime.shared_window_keys();
+        assert_eq!(keys.len(), 1, "exactly one secondary window: {keys:?}");
+        let key = keys[0].to_owned();
+        assert_ne!(
+            key, MAIN_WINDOW_KEY,
+            "Rune reports the secondary window's own key"
+        );
+        self.runtime
+            .with_window(&key, |window| {
+                window.click(&format!("navigation-file-{relative}"));
+            })
+            .expect("secondary window stays open");
+        key
+    }
+
+    fn window_view(&self, key: &str) -> crate::state::WindowView<'_> {
+        self.runtime
+            .state
+            .view(Some(key))
+            .expect("the Rune window key maps to workbench state")
+    }
+
+    fn window_active(&self, key: &str) -> Option<DocumentId> {
+        self.window_view(key).active_document()
+    }
+
+    fn window_selection(&self, key: &str, id: DocumentId) -> (usize, usize) {
+        let view = self.window_view(key);
+        let (_, pane) = view.document_and_pane(id).unwrap();
+        let selection = pane.selections().primary();
+        (selection.anchor.get(), selection.head.get())
+    }
+
+    fn window_composition(&self, key: &str) -> Option<String> {
+        self.window_view(key).composition_text().map(str::to_owned)
     }
 }
 
@@ -690,4 +739,174 @@ fn dirty_close_click_keeps_the_real_view_until_save_then_closes() {
         element(&fixture.runtime, "document-title").text.as_deref(),
         Some("first.md")
     );
+}
+
+#[test]
+fn secondary_window_keys_ime_and_paste_edit_only_the_emitting_window() {
+    let (mut fixture, ids) = Fixture::new(&[("shared.md", "start")], 0);
+    let id = ids[0];
+    let key = fixture.open_second_window("shared.md");
+    assert_eq!(fixture.window_active(MAIN_WINDOW_KEY), Some(id));
+    assert_eq!(fixture.window_active(&key), Some(id));
+    assert_eq!(
+        fixture
+            .runtime
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        2,
+        "both native windows attach their own pane to the shared session"
+    );
+
+    // Park the primary caret at the end of the document so a misrouted edit
+    // would land visibly in the wrong place (and give the primary pane the
+    // committing pane's selection).
+    for _ in 0..5 {
+        fixture.press(plain(Key::Right));
+    }
+    assert_eq!(fixture.selection(id), (5, 5));
+    assert_eq!(fixture.window_selection(&key, id), (0, 0));
+
+    // Keyboard events inside the secondary Rune window route to its own pane.
+    fixture
+        .runtime
+        .with_window(&key, |window| {
+            window.click(EDITOR_KEY);
+            assert_eq!(window.window_key(), Some(key.as_str()));
+            window.update(|_, tx| assert_eq!(tx.window_key(), Some(key.as_str())));
+            window.key(plain(Key::Text("副🙂".to_owned())));
+            window.frame(1.0 / 60.0);
+        })
+        .expect("secondary window stays open");
+    assert_eq!(fixture.text(id), "副🙂start");
+    assert_eq!(fixture.window_selection(&key, id), (7, 7));
+    assert_eq!(
+        fixture.selection(id),
+        (12, 12),
+        "the primary pane only maps through the peer edit; it does not become the committing pane"
+    );
+    assert_eq!(fixture.window_view(&key).document_is_dirty(id), Some(true));
+
+    // IME preedit and commit in the secondary window stay in its pane.
+    fixture
+        .runtime
+        .with_window(&key, |window| {
+            window.ime(Ime::Preedit("かな".to_owned(), None, Vec::new()));
+            window.frame(1.0 / 60.0);
+        })
+        .expect("secondary window stays open");
+    assert_eq!(fixture.window_composition(&key).as_deref(), Some("かな"));
+    assert_eq!(fixture.window_composition(MAIN_WINDOW_KEY), None);
+    assert_eq!(fixture.text(id), "副🙂start");
+    fixture
+        .runtime
+        .with_window(&key, |window| {
+            window.ime(Ime::Commit("仮名e\u{301}".to_owned()));
+            window.frame(1.0 / 60.0);
+        })
+        .expect("secondary window stays open");
+    assert_eq!(fixture.window_composition(&key), None);
+    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}start");
+    assert_eq!(fixture.window_selection(&key, id), (16, 16));
+    assert_eq!(fixture.selection(id), (21, 21));
+
+    // The root paste hook follows the same window key.
+    fixture
+        .runtime
+        .with_window(&key, |window| {
+            window.paste("贴🙂");
+            window.frame(1.0 / 60.0);
+            window.frame(1.0 / 60.0);
+        })
+        .expect("secondary window stays open");
+    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}贴🙂start");
+    assert_eq!(fixture.window_selection(&key, id), (23, 23));
+    assert_eq!(fixture.selection(id), (28, 28));
+
+    // The primary window's own input still edits the primary pane only.
+    fixture.runtime.click(EDITOR_KEY);
+    assert!(element(&fixture.runtime, EDITOR_KEY).focused);
+    fixture.press(plain(Key::Text("主".to_owned())));
+    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}贴🙂start主");
+    assert_eq!(fixture.selection(id), (31, 31));
+    assert_eq!(
+        fixture.window_selection(&key, id),
+        (23, 23),
+        "the secondary pane keeps its own caret"
+    );
+}
+
+#[test]
+fn unknown_window_keys_are_refused_instead_of_falling_back_to_main() {
+    let (mut fixture, ids) = Fixture::new(&[("note.md", "safe")], 0);
+    let id = ids[0];
+    let key = fixture.open_second_window("note.md");
+    let before = fixture.runtime.state.document_revision(id);
+    assert_eq!(fixture.selection(id), (0, 0));
+    // Put the secondary caret after the primary's so that the control probe
+    // below leaves the primary caret at its mapped position.
+    fixture.runtime.state.route(&key, |window| {
+        assert!(window.select_buffer_range(BufferOffset::new(4)..BufferOffset::new(4), false));
+    });
+    assert_eq!(fixture.window_selection(&key, id), (4, 4));
+    assert_eq!(
+        fixture
+            .runtime
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        2
+    );
+
+    fixture
+        .runtime
+        .with_window(&key, |window| {
+            // A Rune window's key that has no workbench state must not be
+            // rerouted to the primary window: `WindowHost::route` returns
+            // `None`, so every input handler reports the event unhandled.
+            window.set_window_key(Some("missing-window"));
+            window.update(|state, tx| {
+                assert_eq!(tx.window_key(), Some("missing-window"));
+                assert!(!input::key(state, &plain(Key::Text("泄漏".to_owned())), tx));
+                assert!(!input::ime(
+                    state,
+                    &Ime::Preedit("もれ".to_owned(), None, Vec::new()),
+                    tx
+                ));
+                assert!(!input::ime(state, &Ime::Commit("漏れ".to_owned()), tx));
+                input::paste(state, "貼れ", tx);
+            });
+            // Rendering the unkeyed window clears editor focus, so the probe
+            // below cannot pass merely because `Tx::text_focused` is set.
+            window.frame(1.0 / 60.0);
+            assert_eq!(window.state.document_revision(id), before);
+            assert_eq!(window.state.document_text(id).as_deref(), Some("safe"));
+            assert_eq!(window.state.composition_text(), None);
+
+            // Control probe: the same handlers with the window's real key are
+            // focused and do perform the edit, so the refusal is routing.
+            window.set_window_key(Some(key.as_str()));
+            window.update(|state, tx| {
+                assert!(!tx.text_focused());
+                assert!(input::key(state, &plain(Key::Text("X".to_owned())), tx));
+            });
+            window.frame(1.0 / 60.0);
+        })
+        .expect("secondary window stays open");
+    assert_eq!(fixture.text(id), "safeX");
+    assert_eq!(fixture.window_selection(&key, id), (5, 5));
+    assert_eq!(
+        fixture.selection(id),
+        (0, 0),
+        "the primary pane is not the committing pane and its caret maps through only"
+    );
+    assert_eq!(fixture.window_composition(&key), None);
+    assert_eq!(fixture.window_composition(MAIN_WINDOW_KEY), None);
+    assert_ne!(fixture.runtime.state.document_revision(id), before);
 }

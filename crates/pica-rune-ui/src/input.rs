@@ -1,6 +1,6 @@
 //! Rune keyboard, clipboard and input-method routing for Pica commands.
 //!
-//! Rune owns event delivery and the system clipboard. `WorkbenchState` owns the
+//! Rune owns event delivery and the system clipboard. `WindowViewMut<'_>` owns the
 //! document, selections and transient composition; no Rune text widget is used
 //! as a second editing buffer. Plain typing arrives as [`Key::Text`], while IME
 //! text is inserted only by [`Ime::Commit`].
@@ -8,7 +8,7 @@
 use pica_editor::Direction;
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::state::WorkbenchState;
+use crate::state::{WindowHost, WindowViewMut};
 
 /// Routes a key from the focused editor into a Pica editing command.
 ///
@@ -16,7 +16,29 @@ use crate::state::WorkbenchState;
 /// Consequently Tab traversal and typing in other Rune controls are left alone.
 /// `false` means that the key was not a supported editing action (or that the
 /// action was a no-op at a document boundary), so Rune may continue routing it.
-pub fn key(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
+/// Routes a focused editor event through its originating Rune window.
+pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let key = S::event_key(tx).to_owned();
+    state
+        .route(&key, |state| key_window(state, event, tx))
+        .unwrap_or(false)
+}
+
+/// Routes IME composition to the originating window's own Pica pane.
+pub fn ime<S: WindowHost>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
+    let key = S::event_key(tx).to_owned();
+    state
+        .route(&key, |state| ime_window(state, event, tx))
+        .unwrap_or(false)
+}
+
+/// Routes asynchronous native paste to the originating window's Pica pane.
+pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
+    let key = S::event_key(tx).to_owned();
+    state.route(&key, |state| paste_window(state, text, tx));
+}
+
+fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
     if state.active_document().is_none() || tx.text_focused() {
         return false;
     }
@@ -81,13 +103,13 @@ pub fn key(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Handles Rune's app-owned IME stream for the focused Pica editor.
 ///
 /// `App::on_ime` installs this function. Preedit remains transient in
-/// `WorkbenchState` and never changes the Rope. Commit goes through the normal
+/// `WindowViewMut<'_>` and never changes the Rope. Commit goes through the normal
 /// Pica insertion command exactly once. Rune already clears preedit before a
 /// mid-composition `Disabled`, and cancelling again is harmless.
 ///
 /// Reconversion ([`Ime::Select`]) is not yet represented by the workbench API;
 /// it returns `false` without changing the selection or composition.
-pub fn ime(state: &mut WorkbenchState, event: &Ime, tx: &mut Tx) -> bool {
+fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
     let composing = state.composition_text().is_some();
     if tx.text_focused() && !composing {
         return false;
@@ -127,7 +149,7 @@ pub fn ime(state: &mut WorkbenchState, event: &Ime, tx: &mut Tx) -> bool {
 }
 
 /// Routes the root Rune paste hook's plain text through Pica's insert command.
-pub fn paste(state: &mut WorkbenchState, text: &str, tx: &mut Tx) {
+fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
     if text.is_empty() || tx.text_focused() || state.active_document().is_none() {
         return;
     }
@@ -136,7 +158,7 @@ pub fn paste(state: &mut WorkbenchState, text: &str, tx: &mut Tx) {
     }
 }
 
-fn copy(state: &WorkbenchState, tx: &mut Tx) -> bool {
+fn copy(state: &WindowViewMut<'_>, tx: &mut Tx) -> bool {
     let Some(selected) = state.selected_text() else {
         return false;
     };
@@ -144,7 +166,7 @@ fn copy(state: &WorkbenchState, tx: &mut Tx) -> bool {
     true
 }
 
-fn cut(state: &mut WorkbenchState, tx: &mut Tx) -> bool {
+fn cut(state: &mut WindowViewMut<'_>, tx: &mut Tx) -> bool {
     let Some(selected) = state.selected_text() else {
         return false;
     };
@@ -172,24 +194,24 @@ mod tests {
     use super::*;
     use crate::view::view;
 
-    fn workspace(source: &str) -> (TempDir, WorkbenchState) {
+    fn workspace(source: &str) -> (TempDir, crate::state::WorkbenchState) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("note.md"), source).unwrap();
-        let mut state = WorkbenchState::open(&root).unwrap();
+        let mut state = crate::state::WorkbenchState::open(&root).unwrap();
         state.open_markdown("note.md").unwrap();
         (temp, state)
     }
 
-    fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
+    fn runtime(state: crate::state::WorkbenchState) -> Runtime<crate::state::WorkbenchState> {
         let mut runtime = Runtime::new(state, view, (900.0, 650.0), Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime.click("editor");
         runtime
     }
 
-    fn press(runtime: &mut Runtime<WorkbenchState>, event: KeyEvent) {
+    fn press(runtime: &mut Runtime<crate::state::WorkbenchState>, event: KeyEvent) {
         runtime.key(event);
         runtime.frame(1.0 / 60.0);
     }

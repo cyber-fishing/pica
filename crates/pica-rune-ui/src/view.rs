@@ -18,14 +18,25 @@ use rune::{
 use crate::document::{DocumentSnapshot, LeafSnapshot, TextRun, snapshot};
 use crate::input;
 use crate::navigation;
-use crate::state::WorkbenchState;
+use crate::state::{WindowHost, WindowView, WorkbenchRead};
 use crate::theme::{WorkbenchTheme, focus_color};
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
 
-/// Builds the quiet writing workspace from the current shared workbench state.
-pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
+/// Builds one native window from the shared workspace and its local pane.
+pub(crate) fn view<S: WindowHost>(state: &S, cx: &mut Cx<S>) -> El {
+    let Some(state) = state.view(cx.window_key()) else {
+        return text("This window is no longer part of the workspace.");
+    };
+    window_view(state, cx)
+}
+
+fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
+    let window_key = cx
+        .window_key()
+        .unwrap_or(crate::state::MAIN_WINDOW_KEY)
+        .to_owned();
     let theme = WorkbenchTheme::new(cx.system_dark());
     let active = state.active_document();
     let mut tabs = row()
@@ -38,18 +49,21 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .items_center()
         .scroll_x();
     for (index, &id) in state.tabs().tabs().iter().enumerate() {
-        tabs = tabs.child(tab_view(state, id, active == Some(id), index, theme));
+        tabs = tabs.child(tab_view::<S>(&state, id, active == Some(id), index, theme));
     }
 
-    let content = active.map_or_else(|| empty_state(theme), |id| document_view(state, id, theme));
+    let content = active.map_or_else(
+        || empty_state(theme),
+        |id| document_view::<S>(&state, id, theme),
+    );
     col()
         .key("workbench")
         .label("Pica writing workspace")
         .w_full()
         .h_full()
         .fill(theme.canvas)
-        .on_key(input::key)
-        .on_paste(input::paste)
+        .on_key(input::key::<S>)
+        .on_paste(input::paste::<S>)
         .child(
             col()
                 .key("workspace-chrome")
@@ -68,7 +82,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                 .font(TextStyle::new(16.0, 600.0).lh(22.0))
                                 .color(theme.ink),
                         )
-                        .child(text("Markdown notes").font(theme.detail).color(theme.muted)),
+                        .child(text("Markdown notes").font(theme.detail).color(theme.muted))
+                        .child(crate::window::new_window_button(theme)),
                 )
                 .child(tabs)
                 .child(el().w_full().h(1.0).fill(theme.rule)),
@@ -84,22 +99,39 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .w(244.0)
                         .h_full()
                         .child(navigation::view(
-                            state,
+                            &state,
                             state.navigation(),
                             cx,
-                            WorkbenchState::navigation_mut,
-                            |state, path| state.open_markdown(path),
-                            |state, error| state.report(error),
+                            move |state| {
+                                state
+                                    .navigation_mut(&window_key)
+                                    .unwrap_or_else(|| unreachable!("view's Rune window exists"))
+                            },
+                            |state, path, tx| {
+                                state
+                                    .route(S::event_key(tx), |state| state.open_markdown(path))
+                                    .unwrap_or_else(|| {
+                                        Err(crate::state::WorkbenchError::Workspace(
+                                            pica_workspace::WorkspaceError::InvalidPath {
+                                                path: std::path::PathBuf::from(path),
+                                                reason: "unknown Rune window",
+                                            },
+                                        ))
+                                    })
+                            },
+                            |state, error, tx| {
+                                state.route(S::event_key(tx), |state| state.report(error));
+                            },
                         )),
                 )
                 .child(el().w(1.0).h_full().fill(theme.rule))
                 .child(col().grow(1.0).min_w(0.0).h_full().child(content)),
         )
-        .child(status_view(state, active, theme))
+        .child(status_view(&state, active, theme))
 }
 
-fn tab_view(
-    state: &WorkbenchState,
+fn tab_view<S: WindowHost>(
+    state: &WindowView<'_>,
     id: DocumentId,
     active: bool,
     index: usize,
@@ -143,8 +175,11 @@ fn tab_view(
         .hover(theme.hover)
         .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |state: &mut WorkbenchState, tx| {
-            state.activate(id);
+        .on_press_tx(move |state: &mut S, tx| {
+            let key = S::event_key(tx).to_owned();
+            state.route(&key, |state| {
+                state.activate(id);
+            });
             tx.focus(EDITOR_KEY, false);
         })
         .child(
@@ -176,9 +211,12 @@ fn tab_view(
             .hover(theme.hover)
             .press(theme.hover)
             .focus_ring(1.5, 1.0, focus_color(theme))
-            .on_press(move |state: &mut WorkbenchState| {
-                // Dirty close stays open; state.status carries the reason.
-                let _ = state.close(id);
+            .on_press_tx(move |state: &mut S, tx| {
+                // Dirty close stays open; this window's status carries the reason.
+                let key = S::event_key(tx).to_owned();
+                state.route(&key, |state| {
+                    let _ = state.close(id);
+                });
             })
             .child(text("×").font(theme.ui).color(theme.muted).a11y_hidden()),
     )
@@ -207,7 +245,11 @@ fn empty_state(theme: WorkbenchTheme) -> El {
         )
 }
 
-fn document_view(state: &WorkbenchState, id: DocumentId, theme: WorkbenchTheme) -> El {
+fn document_view<S: WindowHost>(
+    state: &WindowView<'_>,
+    id: DocumentId,
+    theme: WorkbenchTheme,
+) -> El {
     let path = state
         .document_path(id)
         .map_or("Unknown document", |path| path.as_str());
@@ -267,7 +309,7 @@ fn document_view(state: &WorkbenchState, id: DocumentId, theme: WorkbenchTheme) 
                                         .color(theme.muted),
                                 ),
                         )
-                        .child(projection_control(projection, theme)),
+                        .child(projection_control::<S>(projection, theme)),
                 ),
         )
         .child(
@@ -299,31 +341,32 @@ fn document_view(state: &WorkbenchState, id: DocumentId, theme: WorkbenchTheme) 
                         .fill(theme.paper)
                         .cursor(Cursor::Text)
                         .focus_ring(2.0, -2.0, focus_color(theme))
-                        .on_focus_change(|state: &mut WorkbenchState, focused, _| {
+                        .on_focus_change(|state: &mut S, focused, tx| {
                             if !focused {
-                                state.ime_cancel();
+                                let key = S::event_key(tx).to_owned();
+                                state.route(&key, |state| state.ime_cancel());
                             }
                         })
-                        .on_key(input::key)
+                        .on_key(input::key::<S>)
                         .child(body),
                 ),
         )
 }
 
-fn projection_control(projection: ProjectionPolicy, theme: WorkbenchTheme) -> El {
+fn projection_control<S: WindowHost>(projection: ProjectionPolicy, theme: WorkbenchTheme) -> El {
     row()
         .key("projection-control")
         .role("group")
         .label("Document projection")
         .gap(2.0)
-        .child(projection_button(
+        .child(projection_button::<S>(
             "projection-raw",
             "Source",
             ProjectionPolicy::RawSource,
             projection,
             theme,
         ))
-        .child(projection_button(
+        .child(projection_button::<S>(
             "projection-live",
             "Live preview",
             ProjectionPolicy::LiveWysiwyg,
@@ -332,7 +375,7 @@ fn projection_control(projection: ProjectionPolicy, theme: WorkbenchTheme) -> El
         ))
 }
 
-fn projection_button(
+fn projection_button<S: WindowHost>(
     key: &'static str,
     label: &'static str,
     policy: ProjectionPolicy,
@@ -361,8 +404,11 @@ fn projection_button(
         })
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press(move |state: &mut WorkbenchState| {
-            state.set_projection(policy);
+        .on_press_tx(move |state: &mut S, tx| {
+            let key = S::event_key(tx).to_owned();
+            state.route(&key, |state| {
+                state.set_projection(policy);
+            });
         })
         .child(
             text(label)
@@ -382,7 +428,7 @@ struct LeafDisplay {
 }
 
 fn semantic_document(
-    state: &WorkbenchState,
+    state: &WindowView<'_>,
     id: DocumentId,
     snapshot: &DocumentSnapshot,
     theme: WorkbenchTheme,
@@ -638,8 +684,8 @@ fn run_span(run: &TextRun, range: Range<usize>, kind: &LeafKind, theme: Workbenc
     span
 }
 
-fn status_view(state: &WorkbenchState, active: Option<DocumentId>, theme: WorkbenchTheme) -> El {
-    let status = state.status();
+fn status_view(state: &WindowView<'_>, active: Option<DocumentId>, theme: WorkbenchTheme) -> El {
+    let status = state.window.notice.as_deref().or_else(|| state.status());
     let error = status.is_some_and(|status| {
         status.starts_with("could not")
             || status.starts_with("save changes before closing")
@@ -722,6 +768,8 @@ mod tests {
     use rune::{ElementInfo, Env, Runtime};
     use std::fs;
     use tempfile::TempDir;
+
+    use crate::state::WorkbenchState;
 
     fn workspace() -> (TempDir, WorkbenchState) {
         let temp = tempfile::tempdir().unwrap();

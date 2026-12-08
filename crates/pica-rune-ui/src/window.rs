@@ -1,0 +1,435 @@
+//! Native Rune windows over one shared Pica workspace.
+//!
+//! Every window has independent tabs, panes and transient input state, while
+//! canonical documents, undo and dirty revisions remain in one `WorkspaceSession`.
+//! Rune's window key selects the routed state; it is never a document identity.
+
+use rune::{
+    App, AppSpec, CloseResponse, El, QuitReason, QuitResponse, SharedWindowSpec, Tx, row, text,
+};
+
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
+use crate::theme::{WorkbenchTheme, focus_color};
+use crate::{input, view};
+
+const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
+pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
+
+/// Builds the primary application and its shared-window lifecycle hooks.
+pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
+    App::new(AppSpec::new(
+        "Pica",
+        WINDOW_SIZE,
+        || unreachable!("App::init installs the opened workbench state"),
+        view::view::<WorkbenchState>,
+    ))
+    .init(move || state)
+    .centered()
+    .on_ime(input::ime::<WorkbenchState>)
+    .on_close_request(close_request)
+    .on_quit_request_with_reason(quit_request)
+}
+
+fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
+    SharedWindowSpec::new(
+        key.clone(),
+        format!("Pica — workspace {key}"),
+        WINDOW_SIZE,
+        view::view::<WorkbenchState>,
+    )
+    .centered()
+    .on_ime(input::ime::<WorkbenchState>)
+    .on_close_request(close_request)
+    .on_open_failed(window_open_failed)
+    .on_close(close_window)
+}
+
+fn close_request(state: &mut WorkbenchState, tx: &mut Tx) -> CloseResponse {
+    let key = WorkbenchState::event_key(tx);
+    // On Linux and Windows, closing the last primary host terminates every
+    // shared host without asking their individual close guards again.
+    let refuse = if key == MAIN_WINDOW_KEY {
+        state.refuse_unsaved_workspace_close().is_some_and(|dirty| {
+            tx.focus_window(dirty);
+            true
+        })
+    } else {
+        state.refuse_unsaved_close(key)
+    };
+    if refuse {
+        CloseResponse::Defer
+    } else {
+        CloseResponse::Close
+    }
+}
+
+fn window_open_failed(state: &mut WorkbenchState, reason: &str, tx: &mut Tx) {
+    state.remove_window(WorkbenchState::event_key(tx));
+    state.route(MAIN_WINDOW_KEY, |window| {
+        window.report(crate::state::WorkbenchError::Host(format!(
+            "Could not open workspace window: {reason}"
+        )));
+    });
+}
+
+fn close_window(state: &mut WorkbenchState, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    state.remove_window(&key);
+}
+
+fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
+    // Do not cancel an OS logout or shutdown; Rune provides no later consent
+    // path after a deferred session-end request.
+    if reason == QuitReason::SessionEnd {
+        return QuitResponse::Quit;
+    }
+    let Some(key) = state.refuse_unsaved_workspace_close() else {
+        return QuitResponse::Quit;
+    };
+    tx.focus_window(key);
+    QuitResponse::Defer
+}
+
+/// Opens another native window on this same folder and shared document registry.
+pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
+    row()
+        .key(NEW_WINDOW_KEY)
+        .role("button")
+        .label("New workspace window for this folder")
+        .help("Independent tabs and selections; documents and edits stay in sync")
+        .focusable(true)
+        .min_h(28.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .hover(theme.hover)
+        .press(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(|state: &mut WorkbenchState, tx| {
+            let source = WorkbenchState::event_key(tx).to_owned();
+            let key = state.allocate_window_key(&source);
+            if let Err(error) = state.add_window(&key) {
+                state.route(&source, |window| window.report(error));
+                return;
+            }
+            tx.open_shared_window(shared_window(key));
+        })
+        .child(
+            text("New window")
+                .font(theme.detail)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::fs;
+
+    use pica_buffer::BufferOffset;
+    use pica_editor::ProjectionPolicy;
+    use rune::{Env, Ime, Key, QuitReason, Runtime};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::state::WorkbenchRead;
+
+    fn workspace() -> (TempDir, WorkbenchState) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("first.md"), "first 中文🙂\r\n").unwrap();
+        fs::write(root.join("second.md"), "second\r\n").unwrap();
+        let mut state = WorkbenchState::open(&root).unwrap();
+        state.open_markdown("first.md").unwrap();
+        (temp, state)
+    }
+
+    fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
+        let mut runtime = app(state).headless_runtime(WINDOW_SIZE, Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    fn open_second(runtime: &mut Runtime<WorkbenchState>) -> String {
+        runtime.click(NEW_WINDOW_KEY);
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(runtime.shared_window_keys(), ["workspace-1"]);
+        "workspace-1".to_owned()
+    }
+
+    #[test]
+    fn dynamic_windows_share_document_text_but_not_panes_tabs_or_projection() {
+        let (_temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let main = runtime.state.active_document().unwrap();
+        let main_pane = runtime
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .pane
+            .pane(main)
+            .unwrap();
+        let key = open_second(&mut runtime);
+        let second = runtime.state.route_open(&key, "./first.md").unwrap();
+        assert_eq!(main, second);
+        assert_eq!(
+            runtime
+                .state
+                .workspace
+                .document(main)
+                .unwrap()
+                .pane_ids()
+                .count(),
+            2
+        );
+        let second_pane = runtime
+            .state
+            .windows
+            .get(&key)
+            .unwrap()
+            .pane
+            .pane(main)
+            .unwrap();
+        assert_ne!(main_pane, second_pane);
+        runtime.with_window(&key, |window| {
+            window.frame(1.0 / 60.0);
+            assert!(
+                window
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| element.text)
+                    .any(|text| text.contains("first 中文🙂"))
+            );
+        });
+
+        runtime.click("editor");
+        runtime.key(Key::Text("主窗口🙂 ".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            runtime.state.document_text(main).as_deref(),
+            Some("主窗口🙂 first 中文🙂\r\n")
+        );
+        runtime.with_window(&key, |window| {
+            window.frame(1.0 / 60.0);
+            assert!(
+                window
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| element.text)
+                    .any(|text| text.contains("主窗口🙂 first 中文🙂")),
+                "the secondary Rune element tree must redraw the shared edit"
+            );
+        });
+        assert_eq!(
+            runtime
+                .state
+                .view(Some(&key))
+                .unwrap()
+                .document_is_dirty(main),
+            Some(true)
+        );
+        runtime.state.route(&key, |window| {
+            window.select_buffer_range(BufferOffset::new(20)..BufferOffset::new(23), false);
+        });
+        let peer_selection = runtime
+            .state
+            .view(Some(&key))
+            .unwrap()
+            .document_and_pane(second)
+            .unwrap()
+            .1
+            .selections()
+            .clone();
+        runtime
+            .state
+            .route(MAIN_WINDOW_KEY, |window| {
+                window.select_buffer_range(BufferOffset::new(0)..BufferOffset::new(3), false);
+                window.set_projection(ProjectionPolicy::LiveWysiwyg);
+            })
+            .unwrap();
+        assert_eq!(
+            runtime.state.view(Some(&key)).unwrap().projection(),
+            Some(ProjectionPolicy::RawSource)
+        );
+        assert_eq!(
+            runtime
+                .state
+                .view(Some(&key))
+                .unwrap()
+                .document_and_pane(second)
+                .unwrap()
+                .1
+                .selections(),
+            &peer_selection
+        );
+
+        runtime.with_window(&key, |window| {
+            window.click("navigation-file-second.md");
+            window.frame(1.0 / 60.0);
+        });
+        let other = runtime
+            .state
+            .view(Some(&key))
+            .unwrap()
+            .active_document()
+            .unwrap();
+        assert_eq!(
+            runtime.state.document_path(other).unwrap().as_str(),
+            "second.md"
+        );
+        assert_eq!(runtime.state.active_document(), Some(main));
+    }
+
+    #[test]
+    fn real_window_ime_and_unknown_keys_cannot_edit_another_window() {
+        let (_temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let key = open_second(&mut runtime);
+        let id = runtime.state.route_open(&key, "first.md").unwrap();
+        runtime.with_window(&key, |window| {
+            window.click("editor");
+            window.ime(Ime::Preedit("にほ".to_owned(), None, Vec::new()));
+            window.frame(1.0 / 60.0);
+            assert_eq!(window.state.composition_text(), None);
+            assert_eq!(
+                window.state.view(Some(&key)).unwrap().composition_text(),
+                Some("にほ")
+            );
+            window.ime(Ime::Commit("日本🙂".to_owned()));
+            window.frame(1.0 / 60.0);
+        });
+        assert_eq!(runtime.state.composition_text(), None);
+        assert_eq!(
+            runtime.state.document_text(id).as_deref(),
+            Some("日本🙂first 中文🙂\r\n")
+        );
+        let before = runtime.state.document_revision(id);
+        runtime.set_window_key(Some("missing"));
+        runtime.update(|state, tx| {
+            assert!(!input::ime(state, &Ime::Commit("wrong".to_owned()), tx));
+            assert!(!input::key(
+                state,
+                &Key::Text("wrong".to_owned()).into(),
+                tx
+            ));
+        });
+        runtime.set_window_key(Some(MAIN_WINDOW_KEY));
+        assert_eq!(runtime.state.document_revision(id), before);
+    }
+
+    #[test]
+    fn primary_close_checks_dirty_secondary_windows() {
+        let (_temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let key = open_second(&mut runtime);
+        let first = runtime.state.active_document().unwrap();
+        let second = runtime.state.route_open(&key, "second.md").unwrap();
+        runtime.state.route(&key, |window| {
+            assert!(window.insert_text("副窗口未保存🙂"));
+        });
+        assert_eq!(runtime.state.active_document(), Some(first));
+        assert_eq!(
+            runtime.state.view(Some(&key)).unwrap().active_document(),
+            Some(second)
+        );
+        assert!(!runtime.state.window_is_dirty(MAIN_WINDOW_KEY).unwrap());
+        assert!(runtime.state.window_is_dirty(&key).unwrap());
+        assert_eq!(runtime.window_key(), Some(MAIN_WINDOW_KEY));
+        let response = close_request(&mut runtime.state, &mut Tx::default());
+        assert_eq!(runtime.window_key(), Some(MAIN_WINDOW_KEY));
+        assert_eq!(response, CloseResponse::Defer);
+        assert_eq!(
+            runtime
+                .state
+                .view(Some(&key))
+                .unwrap()
+                .window
+                .notice
+                .as_deref(),
+            Some("Save unsaved changes in second.md before closing this window.")
+        );
+        assert_eq!(runtime.request_quit(QuitReason::User), QuitResponse::Defer);
+        assert!(!runtime.quitted());
+        assert_eq!(
+            runtime.request_quit(QuitReason::SessionEnd),
+            QuitResponse::Quit
+        );
+        assert!(runtime.quitted());
+    }
+
+    #[test]
+    fn failed_window_open_releases_its_local_window_state() {
+        let (_temp, mut state) = workspace();
+        let key = state.allocate_window_key(MAIN_WINDOW_KEY);
+        state.add_window(&key).unwrap();
+        let id = state.route_open(&key, "first.md").unwrap();
+        assert_eq!(state.workspace.document(id).unwrap().pane_ids().count(), 2);
+        state.remove_window(&key);
+        state.route(MAIN_WINDOW_KEY, |window| {
+            window.report(crate::state::WorkbenchError::Host("open failed".to_owned()));
+        });
+        assert!(!state.windows.contains_key(&key));
+        assert_eq!(state.workspace.document(id).unwrap().pane_ids().count(), 1);
+        assert_eq!(state.status(), Some("open failed"));
+    }
+
+    #[test]
+    fn close_checks_inactive_dirty_tabs_and_detaches_only_the_closed_window() {
+        let (temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let key = open_second(&mut runtime);
+        let first = runtime.state.route_open(&key, "first.md").unwrap();
+        runtime.state.route_open(&key, "second.md").unwrap();
+        assert!(runtime.state.insert_text("draft "));
+        assert!(!runtime.request_close_window(&key));
+        assert!(runtime.state.windows.contains_key(&key));
+        assert_eq!(
+            runtime.state.view(Some(&key)).unwrap().active_document(),
+            Some(first)
+        );
+        assert!(runtime.state.workspace.document(first).is_some());
+        assert!(
+            runtime
+                .state
+                .view(Some(&key))
+                .unwrap()
+                .window
+                .notice
+                .is_some()
+        );
+        assert_eq!(runtime.request_quit(QuitReason::User), QuitResponse::Defer);
+        assert!(!runtime.quitted());
+
+        runtime
+            .state
+            .route(&key, |window| window.save_active())
+            .unwrap()
+            .unwrap();
+        let view = runtime.state.view(Some(&key)).unwrap();
+        assert_eq!(view.window.notice, None);
+        assert_eq!(view.window.status.as_deref(), Some("Saved first.md"));
+        assert!(runtime.request_close_window(&key));
+        assert!(!runtime.state.windows.contains_key(&key));
+        assert!(runtime.state.workspace.document(first).is_some());
+        assert_eq!(
+            runtime
+                .state
+                .workspace
+                .document(first)
+                .unwrap()
+                .pane_ids()
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("workspace/first.md")).unwrap(),
+            "draft first 中文🙂\r\n"
+        );
+        assert_eq!(runtime.request_quit(QuitReason::User), QuitResponse::Quit);
+        assert!(runtime.quitted());
+    }
+}

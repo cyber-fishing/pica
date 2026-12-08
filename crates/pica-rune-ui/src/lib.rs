@@ -13,12 +13,10 @@ mod navigation;
 mod state;
 mod theme;
 mod view;
+mod window;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-
-use rune::{App, AppSpec};
-use state::WorkbenchState;
 
 const USAGE: &str = "Usage: pica-rune-ui [FOLDER] [MARKDOWN_RELATIVE_PATH] [-- RUNE_TOOLING_ARGS]";
 
@@ -39,7 +37,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         return Ok(());
     };
 
-    let mut state = WorkbenchState::open(&launch.folder).map_err(|error| {
+    let mut state = state::WorkbenchState::open(&launch.folder).map_err(|error| {
         format!(
             "could not open workspace {}: {error}",
             launch.folder.display()
@@ -50,20 +48,10 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
             .open_markdown(&relative)
             .map_err(|error| format!("could not open Markdown document {relative:?}: {error}"))?;
     }
-
-    // `App::init` below always replaces this non-capturing AppSpec initializer
-    // with the real workspace opened above.
-    App::new(AppSpec::new(
-        "Pica",
-        (1200.0, 800.0),
-        || unreachable!("App::init installs the opened workbench state"),
-        view::view,
-    ))
-    .init(move || state)
-    .on_ime(input::ime)
-    .args(launch.rune_args)
-    .try_run()
-    .map_err(|error| format!("Rune could not start or continue running: {error}"))
+    window::app(state)
+        .args(launch.rune_args)
+        .try_run()
+        .map_err(|error| format!("Rune could not start or continue running: {error}"))
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>, String> {

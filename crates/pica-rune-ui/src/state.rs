@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 
 #[cfg(test)]
@@ -17,7 +17,9 @@ use pica_editor::{
     Direction, DocumentSession, PaneId, PaneState, ProjectionPolicy, SessionError,
     ViewportProjection, caret_step, commands,
 };
-use pica_workbench::TabStrip;
+use pica_workbench::{TabStrip, WorkspacePane, WorkspacePaneError};
+
+pub(crate) const MAIN_WINDOW_KEY: &str = "main";
 use pica_workspace::{
     DocumentId, WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
@@ -36,6 +38,8 @@ pub enum WorkbenchError {
         /// The normalized workspace-relative path.
         path: WorkspacePath,
     },
+    /// A host-side operation failed without a domain error.
+    Host(String),
     /// Closing would discard unsaved edits.
     UnsavedChanges {
         /// The normalized workspace-relative path.
@@ -51,6 +55,7 @@ impl fmt::Display for WorkbenchError {
             Self::NotMarkdown { path } => {
                 write!(formatter, "not a Markdown document: {path}")
             }
+            Self::Host(message) => formatter.write_str(message),
             Self::UnsavedChanges { path } => {
                 write!(formatter, "save changes before closing: {path}")
             }
@@ -63,7 +68,7 @@ impl Error for WorkbenchError {
         match self {
             Self::Workspace(error) => Some(error),
             Self::Session(error) => Some(error),
-            Self::NotMarkdown { .. } | Self::UnsavedChanges { .. } => None,
+            Self::NotMarkdown { .. } | Self::Host(_) | Self::UnsavedChanges { .. } => None,
         }
     }
 }
@@ -87,21 +92,203 @@ struct Composition {
     text: String,
 }
 
+/// UI-local state for one native window over the shared workspace.
+pub(crate) struct WindowState {
+    pub(crate) pane: WorkspacePane,
+    pub(crate) navigation: Navigation,
+    composition: Option<Composition>,
+    pub(crate) status: Option<String>,
+    pub(crate) notice: Option<String>,
+    pub(crate) next_window: u64,
+}
+
+impl WindowState {
+    fn new(workspace: &WorkspaceSession) -> Result<Self, WorkbenchError> {
+        Ok(Self {
+            pane: WorkspacePane::new(),
+            navigation: Navigation::new(workspace)?,
+            composition: None,
+            status: None,
+            notice: None,
+            next_window: 1,
+        })
+    }
+}
+
 /// The open workspace and its Markdown document tabs.
 ///
 /// Document text remains owned by each workspace `DocumentSession`. Snapshots
 /// returned by this type are derived for painting and are not editable state.
 pub struct WorkbenchState {
-    workspace: WorkspaceSession,
-    tabs: TabStrip<DocumentId>,
-    panes: BTreeMap<DocumentId, PaneId>,
-    navigation: Navigation,
-    composition: Option<Composition>,
-    status: Option<String>,
+    pub(crate) workspace: WorkspaceSession,
+    pub(crate) windows: BTreeMap<String, WindowState>,
     next_timestamp: u64,
 }
 
+/// Read-only state selected by Rune's native window key.
+pub(crate) struct WindowView<'a> {
+    pub(crate) workspace: &'a WorkspaceSession,
+    pub(crate) window: &'a WindowState,
+}
+
+/// A mutable window-local editing view over the one shared workspace.
+pub(crate) struct WindowViewMut<'a> {
+    pub(crate) workspace: &'a mut WorkspaceSession,
+    pub(crate) window: &'a mut WindowState,
+    next_timestamp: &'a mut u64,
+}
+
+/// Routes declarative Rune handlers to the window that emitted the event.
+pub(crate) trait WindowHost: 'static {
+    /// Returns the window selected by Rune, without rerouting unknown keys.
+    fn view(&self, key: Option<&str>) -> Option<WindowView<'_>>;
+    fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation>;
+    fn route<R>(
+        &mut self,
+        key: &str,
+        operation: impl FnOnce(&mut WindowViewMut<'_>) -> R,
+    ) -> Option<R>;
+
+    fn event_key(tx: &rune::Tx) -> &str {
+        tx.window_key().unwrap_or(MAIN_WINDOW_KEY)
+    }
+}
+
+impl WindowHost for WorkbenchState {
+    fn view(&self, key: Option<&str>) -> Option<WindowView<'_>> {
+        let window = self.windows.get(key.unwrap_or(MAIN_WINDOW_KEY))?;
+        Some(WindowView {
+            workspace: &self.workspace,
+            window,
+        })
+    }
+
+    fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation> {
+        Some(&mut self.windows.get_mut(key)?.navigation)
+    }
+
+    fn route<R>(
+        &mut self,
+        key: &str,
+        operation: impl FnOnce(&mut WindowViewMut<'_>) -> R,
+    ) -> Option<R> {
+        let window = self.windows.get_mut(key)?;
+        Some(operation(&mut WindowViewMut {
+            workspace: &mut self.workspace,
+            window,
+            next_timestamp: &mut self.next_timestamp,
+        }))
+    }
+}
+
+/// Common read-only queries used by both single and shared native windows.
+pub(crate) trait WorkbenchRead {
+    fn workspace(&self) -> &WorkspaceSession;
+    fn window(&self) -> &WindowState;
+
+    fn tabs(&self) -> &TabStrip<DocumentId> {
+        self.window().pane.tabs()
+    }
+    fn active_document(&self) -> Option<DocumentId> {
+        self.tabs().active()
+    }
+    fn document_path(&self, id: DocumentId) -> Option<&WorkspacePath> {
+        self.workspace().document_path(id)
+    }
+    fn document_is_dirty(&self, id: DocumentId) -> Option<bool> {
+        self.workspace().document(id).map(DocumentSession::is_dirty)
+    }
+    fn is_dirty(&self) -> bool {
+        self.active_document()
+            .and_then(|id| self.document_is_dirty(id))
+            .unwrap_or(false)
+    }
+    fn document_and_pane(&self, id: DocumentId) -> Option<(&DocumentSession, &PaneState)> {
+        let document = self.workspace().document(id)?;
+        Some((document, document.pane(self.window().pane.pane(id)?)?))
+    }
+    fn projection(&self) -> Option<ProjectionPolicy> {
+        self.document_and_pane(self.active_document()?)
+            .map(|(_, pane)| pane.projection())
+    }
+    fn composition_text(&self) -> Option<&str> {
+        self.window()
+            .composition
+            .as_ref()
+            .map(|value| value.text.as_str())
+    }
+    fn status(&self) -> Option<&str> {
+        self.window().status.as_deref()
+    }
+    #[cfg(test)]
+    fn selected_text(&self) -> Option<String> {
+        let (document, pane) = self.document_and_pane(self.active_document()?)?;
+        let mut selected = String::new();
+        for selection in pane.selections().iter() {
+            if !selection.is_empty() {
+                selected.push_str(&document.text().slice(selection.range()));
+            }
+        }
+        (!selected.is_empty()).then_some(selected)
+    }
+    #[cfg(test)]
+    fn document_text(&self, id: DocumentId) -> Option<String> {
+        self.workspace()
+            .document(id)
+            .map(|document| document.text().to_string())
+    }
+    #[cfg(test)]
+    fn document_revision(&self, id: DocumentId) -> Option<Revision> {
+        self.workspace().document(id).map(DocumentSession::revision)
+    }
+    #[cfg(test)]
+    fn document_saved_revision(&self, id: DocumentId) -> Option<Revision> {
+        self.workspace()
+            .document(id)
+            .map(DocumentSession::saved_revision)
+    }
+    fn navigation(&self) -> &Navigation {
+        &self.window().navigation
+    }
+}
+
+impl WorkbenchRead for WindowView<'_> {
+    fn workspace(&self) -> &WorkspaceSession {
+        self.workspace
+    }
+    fn window(&self) -> &WindowState {
+        self.window
+    }
+}
+
+impl WorkbenchRead for WorkbenchState {
+    fn workspace(&self) -> &WorkspaceSession {
+        &self.workspace
+    }
+    fn window(&self) -> &WindowState {
+        self.windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap_or_else(|| unreachable!("main window exists"))
+    }
+}
+
 impl WorkbenchState {
+    #[cfg(test)]
+    pub(crate) fn route_open(
+        &mut self,
+        key: &str,
+        relative: &str,
+    ) -> Result<DocumentId, WorkbenchError> {
+        self.route(key, |window| window.open_markdown(relative))
+            .unwrap_or_else(|| {
+                Err(WorkspaceError::InvalidPath {
+                    path: relative.into(),
+                    reason: "unknown Rune window",
+                }
+                .into())
+            })
+    }
+
     /// Opens a workspace rooted at an existing directory.
     ///
     /// # Errors
@@ -110,56 +297,267 @@ impl WorkbenchState {
     /// loaded.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
         let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
-        let mut state = Self {
+        let window = WindowState::new(&workspace)?;
+        Ok(Self {
             workspace,
-            tabs: TabStrip::new(),
-            panes: BTreeMap::new(),
-            navigation: Navigation::empty(),
-            composition: None,
-            status: None,
+            windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
             next_timestamp: 0,
-        };
-        state.refresh_navigation()?;
-        Ok(state)
+        })
     }
 
-    /// Returns the Rune-native file navigation state.
-    #[must_use]
-    pub fn navigation(&self) -> &Navigation {
-        &self.navigation
-    }
-
-    /// Returns the mutable path-filter state. It is chrome, not document text.
-    pub fn navigation_mut(&mut self) -> &mut Navigation {
-        &mut self.navigation
-    }
-
-    /// Refreshes the file listing while retaining the quick-open query.
-    ///
-    /// # Errors
-    /// Returns a workspace listing failure and keeps the previous snapshot.
-    pub fn refresh_navigation(&mut self) -> Result<(), WorkbenchError> {
-        let files = self.workspace.markdown_files().inspect_err(|error| {
-            self.status = Some(format!("could not list Markdown files: {error}"));
-        })?;
-        self.navigation.replace_files(files);
+    pub(crate) fn add_window(&mut self, key: &str) -> Result<(), WorkbenchError> {
+        if self.windows.contains_key(key) {
+            return Ok(());
+        }
+        self.windows
+            .insert(key.to_owned(), WindowState::new(&self.workspace)?);
         Ok(())
     }
 
-    /// Records a shell operation failure in the visible status area.
-    pub fn report(&mut self, error: WorkbenchError) {
-        self.status = Some(error.to_string());
+    pub(crate) fn allocate_window_key(&mut self, source: &str) -> String {
+        let mut id = self
+            .windows
+            .values()
+            .map(|window| window.next_window)
+            .max()
+            .unwrap_or(1);
+        let key = loop {
+            let key = format!("workspace-{id}");
+            if !self.windows.contains_key(&key) {
+                break key;
+            }
+            id += 1;
+        };
+        if let Some(window) = self.windows.get_mut(source) {
+            window.next_window = id + 1;
+        }
+        key
     }
 
-    /// Returns the underlying workspace for read-only file and document queries.
-    #[cfg(test)]
-    #[must_use]
-    pub fn workspace(&self) -> &WorkspaceSession {
-        &self.workspace
+    /// Detaches only the closing window's panes and releases its unused documents.
+    pub(crate) fn remove_window(&mut self, key: &str) {
+        if key != MAIN_WINDOW_KEY
+            && let Some(mut window) = self.windows.remove(key)
+        {
+            window.pane.detach_all(&mut self.workspace);
+        }
     }
 
-    /// Opens and activates a Markdown document inside the workspace.
+    pub(crate) fn window_is_dirty(&self, key: &str) -> Option<bool> {
+        let view = self.view(Some(key))?;
+        Some(
+            view.tabs()
+                .tabs()
+                .iter()
+                .copied()
+                .any(|id| view.document_is_dirty(id).unwrap_or(false)),
+        )
+    }
+
+    /// Checks every window before an application-level quit.
+    /// Focuses the first dirty tab in this window and explains a refused close.
+    pub(crate) fn refuse_unsaved_close(&mut self, key: &str) -> bool {
+        let Some(dirty) = self.view(Some(key)).map(|view| {
+            view.tabs()
+                .tabs()
+                .iter()
+                .copied()
+                .filter(|&id| view.document_is_dirty(id).unwrap_or(false))
+                .collect::<Vec<_>>()
+        }) else {
+            return false;
+        };
+        if dirty.is_empty() {
+            self.route(key, |window| window.window.notice = None);
+            return false;
+        }
+        let paths = dirty
+            .iter()
+            .filter_map(|&id| self.document_path(id))
+            .map(|path| path.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.route(key, |window| {
+            window.activate(dirty[0]);
+            window.window.notice = Some(format!(
+                "Save unsaved changes in {paths} before closing this window."
+            ));
+        });
+        true
+    }
+
+    /// Checks every window before closing the primary host, which ends the app.
+    /// Returns the window that needs its unsaved changes saved first.
+    pub(crate) fn refuse_unsaved_workspace_close(&mut self) -> Option<String> {
+        let key = self
+            .windows
+            .keys()
+            .find(|key| self.window_is_dirty(key).unwrap_or(false))
+            .cloned()?;
+        self.refuse_unsaved_close(&key);
+        Some(key)
+    }
+
+    fn main(&mut self) -> WindowViewMut<'_> {
+        let Self {
+            workspace,
+            windows,
+            next_timestamp,
+        } = self;
+        WindowViewMut {
+            workspace,
+            window: windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap_or_else(|| unreachable!("main window exists")),
+            next_timestamp,
+        }
+    }
+
+    /// Opens a path through the main window's workspace pane.
     ///
+    /// # Errors
+    /// Returns sandbox, document identity, I/O or Markdown-type errors.
+    pub fn open_markdown(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
+        self.main().open_markdown(relative)
+    }
+}
+
+#[cfg(test)]
+impl WorkbenchState {
+    fn test_main(&mut self) -> WindowViewMut<'_> {
+        self.main()
+    }
+
+    fn test_read(&self) -> WindowView<'_> {
+        WindowView {
+            workspace: &self.workspace,
+            window: WorkbenchRead::window(self),
+        }
+    }
+
+    pub(crate) fn tabs(&self) -> &TabStrip<DocumentId> {
+        WorkbenchRead::tabs(self)
+    }
+    pub(crate) fn active_document(&self) -> Option<DocumentId> {
+        WorkbenchRead::active_document(self)
+    }
+    pub(crate) fn document_path(&self, id: DocumentId) -> Option<&WorkspacePath> {
+        WorkbenchRead::document_path(self, id)
+    }
+    pub(crate) fn document_is_dirty(&self, id: DocumentId) -> Option<bool> {
+        WorkbenchRead::document_is_dirty(self, id)
+    }
+    pub(crate) fn is_dirty(&self) -> bool {
+        WorkbenchRead::is_dirty(self)
+    }
+    pub(crate) fn document_and_pane(
+        &self,
+        id: DocumentId,
+    ) -> Option<(&DocumentSession, &PaneState)> {
+        WorkbenchRead::document_and_pane(self, id)
+    }
+    pub(crate) fn projection(&self) -> Option<ProjectionPolicy> {
+        WorkbenchRead::projection(self)
+    }
+    pub(crate) fn composition_text(&self) -> Option<&str> {
+        WorkbenchRead::composition_text(self)
+    }
+    pub(crate) fn status(&self) -> Option<&str> {
+        WorkbenchRead::status(self)
+    }
+    pub(crate) fn activate(&mut self, id: DocumentId) -> bool {
+        self.test_main().activate(id)
+    }
+    pub(crate) fn close(&mut self, id: DocumentId) -> Result<Option<DocumentId>, WorkbenchError> {
+        self.test_main().close(id)
+    }
+    pub(crate) fn save_active(&mut self) -> Result<(), WorkbenchError> {
+        self.test_main().save_active()
+    }
+    pub(crate) fn clear_status(&mut self) {
+        self.test_main().clear_status();
+    }
+    pub(crate) fn insert_text(&mut self, text: &str) -> bool {
+        self.test_main().insert_text(text)
+    }
+    pub(crate) fn enter(&mut self) -> bool {
+        self.test_main().enter()
+    }
+    pub(crate) fn backspace(&mut self) -> bool {
+        self.test_main().backspace()
+    }
+    pub(crate) fn delete_forward(&mut self) -> bool {
+        self.test_main().delete_forward()
+    }
+    pub(crate) fn undo(&mut self) -> bool {
+        self.test_main().undo()
+    }
+    pub(crate) fn redo(&mut self) -> bool {
+        self.test_main().redo()
+    }
+    pub(crate) fn move_caret(&mut self, direction: Direction, extend: bool) -> bool {
+        self.test_main().move_caret(direction, extend)
+    }
+    pub(crate) fn select_all(&mut self) -> bool {
+        self.test_main().select_all()
+    }
+    pub(crate) fn select_buffer_range(&mut self, range: Range<BufferOffset>, extend: bool) -> bool {
+        self.test_main().select_buffer_range(range, extend)
+    }
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        self.test_read().selected_text()
+    }
+    pub(crate) fn cut_selection(&mut self) -> bool {
+        self.test_main().cut_selection()
+    }
+    pub(crate) fn set_projection(&mut self, policy: ProjectionPolicy) -> bool {
+        self.test_main().set_projection(policy)
+    }
+    pub(crate) fn ime_preedit(&mut self, text: String) {
+        self.test_main().ime_preedit(text);
+    }
+    pub(crate) fn ime_commit(&mut self, text: String) -> bool {
+        self.test_main().ime_commit(text)
+    }
+    pub(crate) fn document_text(&self, id: DocumentId) -> Option<String> {
+        self.test_read().document_text(id)
+    }
+    pub(crate) fn document_revision(&self, id: DocumentId) -> Option<Revision> {
+        self.test_read().document_revision(id)
+    }
+    pub(crate) fn document_saved_revision(&self, id: DocumentId) -> Option<Revision> {
+        self.test_read().document_saved_revision(id)
+    }
+}
+
+impl Deref for WindowViewMut<'_> {
+    type Target = WindowState;
+    fn deref(&self) -> &Self::Target {
+        self.window
+    }
+}
+
+impl DerefMut for WindowViewMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.window
+    }
+}
+
+impl WorkbenchRead for WindowViewMut<'_> {
+    fn workspace(&self) -> &WorkspaceSession {
+        self.workspace
+    }
+    fn window(&self) -> &WindowState {
+        self.window
+    }
+}
+
+impl WindowViewMut<'_> {
+    pub(crate) fn report(&mut self, error: WorkbenchError) {
+        self.window.status = Some(error.to_string());
+    }
+
+    /// Opens and activates a Markdown document inside this window.
     /// Reopening an already open document activates its existing tab.
     ///
     /// # Errors
@@ -167,52 +565,31 @@ impl WorkbenchState {
     /// Returns an error when the path escapes the workspace, is not Markdown,
     /// or cannot be opened as a document.
     pub fn open_markdown(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
-        let path = self.workspace.resolve(relative)?;
-        if !path.is_markdown() {
-            return Err(WorkbenchError::NotMarkdown { path });
-        }
-        let id = self.workspace.open_document(&path)?;
-        if self.panes.contains_key(&id) {
-            self.cancel_composition();
-            self.tabs.open(id);
-            self.status = None;
-            return Ok(id);
-        }
-        let document = self
-            .workspace
-            .document_mut(id)
-            .ok_or(WorkspaceError::UnknownDocument(id))?;
-        let pane = document.attach_pane();
-        if let Some(state) = document.pane_mut(pane) {
-            state.set_projection(ProjectionPolicy::RawSource);
-        }
-        self.panes.insert(id, pane);
-        self.cancel_composition();
-        self.tabs.open(id);
-        self.status = None;
-        Ok(id)
-    }
-
-    /// Returns the open tabs in display order together with the active tab.
-    #[must_use]
-    pub fn tabs(&self) -> &TabStrip<DocumentId> {
-        &self.tabs
+        self.ime_cancel();
+        self.window
+            .pane
+            .open_markdown(self.workspace, relative)
+            .map_err(|error| match error {
+                WorkspacePaneError::Workspace(error) => error.into(),
+                WorkspacePaneError::NotMarkdown { path } => WorkbenchError::NotMarkdown { path },
+            })
+            .inspect(|_| self.window.status = None)
     }
 
     /// Returns the active document, if any tab is open.
     #[must_use]
     pub fn active_document(&self) -> Option<DocumentId> {
-        self.tabs.active()
+        WorkbenchRead::active_document(self)
     }
 
     /// Activates an open document, returning `false` for an unknown tab.
     /// Any composition belongs to the previous pane and is cancelled.
     pub fn activate(&mut self, id: DocumentId) -> bool {
-        let known = self.tabs.contains(id);
-        if known && self.active_document() != Some(id) {
-            self.cancel_composition();
+        let known = self.window.pane.tabs().contains(id);
+        if known && self.window.pane.tabs().active() != Some(id) {
+            self.ime_cancel();
         }
-        self.tabs.activate(id)
+        self.window.pane.activate(id)
     }
 
     /// Closes a tab and returns the active document afterwards.
@@ -226,75 +603,27 @@ impl WorkbenchState {
     ///
     /// Returns an error when the document has unsaved changes.
     pub fn close(&mut self, id: DocumentId) -> Result<Option<DocumentId>, WorkbenchError> {
-        if !self.tabs.contains(id) {
-            return Ok(self.active_document());
+        if !self.window.pane.tabs().contains(id) {
+            return Ok(self.window.pane.tabs().active());
         }
         if self.document_is_dirty(id).unwrap_or(false)
             && let Some(path) = self.document_path(id).cloned()
         {
             let error = WorkbenchError::UnsavedChanges { path };
-            self.status = Some(error.to_string());
+            self.window.status = Some(error.to_string());
             return Err(error);
         }
 
-        self.cancel_composition();
-        let active = self.tabs.close(id);
-        if let Some(pane) = self.panes.remove(&id)
-            && let Some(document) = self.workspace.document_mut(id)
-        {
-            document.detach_pane(pane);
+        self.ime_cancel();
+        let last = WorkspacePane::is_last_pane(self.workspace, id);
+        self.window.pane.detach_pane(self.workspace, id);
+        if last {
+            drop(self.workspace.close_document(id));
         }
-        drop(self.workspace.close_document(id));
+        let active = self.window.pane.tabs().active();
         debug_assert!(self.document_and_pane(id).is_none());
-        self.status = None;
+        self.window.status = None;
         Ok(active)
-    }
-
-    /// Returns a document's normalized workspace-relative path.
-    #[must_use]
-    pub fn document_path(&self, id: DocumentId) -> Option<&WorkspacePath> {
-        self.workspace.document_path(id)
-    }
-
-    /// Returns a read-only text snapshot of a document's current session.
-    #[cfg(test)]
-    #[must_use]
-    pub fn document_text(&self, id: DocumentId) -> Option<String> {
-        self.workspace
-            .document(id)
-            .map(|document| document.text().to_string())
-    }
-
-    /// Returns a document session's current revision.
-    #[cfg(test)]
-    #[must_use]
-    pub fn document_revision(&self, id: DocumentId) -> Option<Revision> {
-        self.workspace
-            .document(id)
-            .map(|document| document.revision())
-    }
-
-    /// Returns whether a document differs from its last saved revision.
-    #[must_use]
-    pub fn document_is_dirty(&self, id: DocumentId) -> Option<bool> {
-        self.workspace.document(id).map(DocumentSession::is_dirty)
-    }
-
-    /// Returns the active document's dirty state, or `false` with no active tab.
-    #[must_use]
-    pub fn is_dirty(&self) -> bool {
-        self.active_document()
-            .and_then(|id| self.document_is_dirty(id))
-            .unwrap_or(false)
-    }
-
-    /// Returns the revision at which a document was last saved.
-    #[cfg(test)]
-    #[must_use]
-    pub fn document_saved_revision(&self, id: DocumentId) -> Option<Revision> {
-        self.workspace
-            .document(id)
-            .map(DocumentSession::saved_revision)
     }
 
     /// Saves the active document atomically through the workspace.
@@ -310,23 +639,39 @@ impl WorkbenchState {
             return Ok(());
         };
         if let Err(error) = self.workspace.save_document(id) {
-            self.status = Some(format!("could not save {}: {error}", self.path_text(id)));
+            self.window.status = Some(format!("could not save {}: {error}", self.path_text(id)));
             return Err(error.into());
         }
-        self.status = Some(format!("Saved {}", self.path_text(id)));
+        self.window.status = Some(format!("Saved {}", self.path_text(id)));
+        self.refresh_close_notice();
         Ok(())
     }
 
-    /// Returns the last user-visible status or error message.
-    #[must_use]
-    pub fn status(&self) -> Option<&str> {
-        self.status.as_deref()
+    /// Keeps a refused close's warning in sync with this window's remaining dirty tabs.
+    fn refresh_close_notice(&mut self) {
+        if self.window.notice.is_none() {
+            return;
+        }
+        let paths = self
+            .tabs()
+            .tabs()
+            .iter()
+            .copied()
+            .filter(|&id| self.document_is_dirty(id).unwrap_or(false))
+            .map(|id| self.path_text(id))
+            .collect::<Vec<_>>();
+        self.window.notice = (!paths.is_empty()).then(|| {
+            format!(
+                "Save unsaved changes in {} before closing this window.",
+                paths.join(", ")
+            )
+        });
     }
 
     /// Clears the current status or error message.
     #[cfg(test)]
     pub fn clear_status(&mut self) {
-        self.status = None;
+        self.window.status = None;
     }
 
     /// Inserts plain text at the active pane's selections.
@@ -426,7 +771,7 @@ impl WorkbenchState {
         let Some(id) = self.active_document() else {
             return false;
         };
-        if self.composition.is_some() {
+        if self.window.composition.is_some() {
             self.ime_cancel();
         }
         let Some(document) = self.workspace.document(id) else {
@@ -497,13 +842,6 @@ impl WorkbenchState {
         changed
     }
 
-    /// Returns the active pane's display projection.
-    #[must_use]
-    pub fn projection(&self) -> Option<ProjectionPolicy> {
-        self.document_and_pane(self.active_document()?)
-            .map(|(_, pane)| pane.projection())
-    }
-
     /// Updates ephemeral IME preedit without modifying the document's Rope.
     ///
     /// The marked range is the selection active when composition begins.
@@ -517,10 +855,10 @@ impl WorkbenchState {
         let Some(id) = self.active_document() else {
             return;
         };
-        let Some(&pane_id) = self.panes.get(&id) else {
+        let Some(pane_id) = self.window.pane.pane(id) else {
             return;
         };
-        let range = match &self.composition {
+        let range = match &self.window.composition {
             Some(composition) if composition.document == id && composition.pane == pane_id => self
                 .workspace
                 .document(id)
@@ -538,7 +876,7 @@ impl WorkbenchState {
         if let Some(pane) = self.active_pane_mut(id) {
             pane.set_marked_range(Some(range));
         }
-        self.composition = Some(Composition {
+        self.window.composition = Some(Composition {
             document: id,
             pane: pane_id,
             text,
@@ -563,7 +901,8 @@ impl WorkbenchState {
     /// Returns ephemeral IME composition text, or `None` when not composing.
     #[must_use]
     pub fn composition_text(&self) -> Option<&str> {
-        self.composition
+        self.window
+            .composition
             .as_ref()
             .map(|composition| composition.text.as_str())
     }
@@ -572,7 +911,7 @@ impl WorkbenchState {
     #[must_use]
     pub fn document_and_pane(&self, id: DocumentId) -> Option<(&DocumentSession, &PaneState)> {
         let document = self.workspace.document(id)?;
-        let pane = document.pane(*self.panes.get(&id)?)?;
+        let pane = document.pane(self.window.pane.pane(id)?)?;
         Some((document, pane))
     }
 
@@ -583,7 +922,7 @@ impl WorkbenchState {
         let Some(id) = self.active_document() else {
             return false;
         };
-        let Some(&pane_id) = self.panes.get(&id) else {
+        let Some(pane_id) = self.window.pane.pane(id) else {
             return false;
         };
         let timestamp = self.timestamp();
@@ -604,11 +943,12 @@ impl WorkbenchState {
         };
         match document.commit(Some(pane_id), &transaction, Some(expected), timestamp) {
             Ok(_) => {
-                self.status = None;
+                self.window.status = None;
                 true
             }
             Err(error) => {
-                self.status = Some(format!("could not edit {}: {error}", self.path_text(id)));
+                self.window.status =
+                    Some(format!("could not edit {}: {error}", self.path_text(id)));
                 false
             }
         }
@@ -624,7 +964,7 @@ impl WorkbenchState {
         let Some(id) = self.active_document() else {
             return false;
         };
-        let Some(&pane) = self.panes.get(&id) else {
+        let Some(pane) = self.window.pane.pane(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
@@ -633,24 +973,24 @@ impl WorkbenchState {
         };
         match operation(document, Some(pane)) {
             Ok(Some(_)) => {
-                self.status = None;
+                self.window.status = None;
                 true
             }
             Ok(None) => false,
             Err(error) => {
-                self.status = Some(error.to_string());
+                self.window.status = Some(error.to_string());
                 false
             }
         }
     }
 
     fn active_pane_mut(&mut self, id: DocumentId) -> Option<&mut PaneState> {
-        let pane = *self.panes.get(&id)?;
+        let pane = self.window.pane.pane(id)?;
         self.workspace.document_mut(id)?.pane_mut(pane)
     }
 
     fn cancel_composition(&mut self) {
-        let Some(composition) = self.composition.take() else {
+        let Some(composition) = self.window.composition.take() else {
             return;
         };
         if let Some(pane) = self
@@ -663,13 +1003,13 @@ impl WorkbenchState {
     }
 
     fn timestamp(&mut self) -> Timestamp {
-        let timestamp = Timestamp::from_millis(self.next_timestamp);
-        self.next_timestamp = self.next_timestamp.checked_add(1).unwrap_or(1);
+        let timestamp = Timestamp::from_millis(*self.next_timestamp);
+        *self.next_timestamp = self.next_timestamp.checked_add(1).unwrap_or(1);
         timestamp
     }
 
     fn record_session_error(&mut self, error: SessionError) {
-        self.status = Some(error.to_string());
+        self.window.status = Some(error.to_string());
     }
 
     fn path_text(&self, id: DocumentId) -> String {
@@ -711,7 +1051,10 @@ mod tests {
         write(&temp, "nested/second.markdown", second_text);
 
         let first = state.open_markdown("第一篇.md").unwrap();
-        let second = state.open_markdown("nested/second.markdown").unwrap();
+        let second = state
+            .main()
+            .open_markdown("nested/second.markdown")
+            .unwrap();
 
         assert_ne!(first, second);
         assert_eq!(state.tabs().tabs(), &[first, second]);
@@ -723,7 +1066,10 @@ mod tests {
             Some("第一篇.md")
         );
         assert_eq!(
-            state.document_path(second).map(WorkspacePath::as_str),
+            state
+                .main()
+                .document_path(second)
+                .map(WorkspacePath::as_str),
             Some("nested/second.markdown")
         );
         assert_eq!(
@@ -836,14 +1182,22 @@ mod tests {
         assert!(!state.move_caret(Direction::Right, true));
         assert!(state.move_caret(Direction::Left, false));
         assert_eq!(state.selected_text(), None);
-        assert!(state.select_buffer_range(BufferOffset::new(28)..BufferOffset::new(35), false,));
+        assert!(
+            state
+                .main()
+                .select_buffer_range(BufferOffset::new(28)..BufferOffset::new(35), false,)
+        );
         assert_eq!(state.selected_text().as_deref(), Some("e\u{301}🙂"));
         assert!(state.backspace());
         assert_eq!(
             state.document_text(id).as_deref(),
             Some("中👨\u{200d}👩\u{200d}👧\u{200d}👦")
         );
-        assert!(!state.select_buffer_range(BufferOffset::new(1)..BufferOffset::new(2), false));
+        assert!(
+            !state
+                .main()
+                .select_buffer_range(BufferOffset::new(1)..BufferOffset::new(2), false)
+        );
     }
 
     #[test]
@@ -853,7 +1207,11 @@ mod tests {
         let id = state.open_markdown("cut.md").unwrap();
         assert_eq!(state.selected_text(), None);
         assert!(!state.cut_selection());
-        assert!(state.select_buffer_range(BufferOffset::new(3)..BufferOffset::new(10), false,));
+        assert!(
+            state
+                .main()
+                .select_buffer_range(BufferOffset::new(3)..BufferOffset::new(10), false,)
+        );
         assert_eq!(state.selected_text().as_deref(), Some("好🙂"));
         assert!(state.cut_selection());
         assert_eq!(state.document_text(id).as_deref(), Some("你"));
@@ -981,14 +1339,20 @@ mod tests {
         );
         assert_eq!(state.active_document(), Some(id));
         assert_eq!(
-            state.workspace().document(id).unwrap().pane_ids().count(),
+            state
+                .main()
+                .workspace()
+                .document(id)
+                .unwrap()
+                .pane_ids()
+                .count(),
             1
         );
         state.save_active().unwrap();
         assert_eq!(state.status(), Some("Saved dirty.md"));
         assert_eq!(state.close(id).unwrap(), None);
         assert!(state.workspace().document(id).is_none());
-        assert!(state.panes.is_empty());
+        assert!(state.tabs().tabs().is_empty());
         assert_eq!(state.status(), None);
         state.save_active().unwrap();
         assert_eq!(state.status(), None);
@@ -1000,7 +1364,11 @@ mod tests {
         write(&temp, "ime.md", "你🙂");
         let id = state.open_markdown("ime.md").unwrap();
         let original = state.document_revision(id).unwrap();
-        assert!(state.select_buffer_range(BufferOffset::new(3)..BufferOffset::new(7), false,));
+        assert!(
+            state
+                .main()
+                .select_buffer_range(BufferOffset::new(3)..BufferOffset::new(7), false,)
+        );
         state.ime_preedit("好".to_owned());
         assert_eq!(state.composition_text(), Some("好"));
         assert_eq!(state.document_text(id).as_deref(), Some("你🙂"));
@@ -1037,18 +1405,33 @@ mod tests {
         assert!(state.activate(second));
         assert_eq!(state.composition_text(), None);
         assert_eq!(
-            state.document_and_pane(first).unwrap().1.marked_range(),
+            state
+                .main()
+                .document_and_pane(first)
+                .unwrap()
+                .1
+                .marked_range(),
             None
         );
         assert_eq!(
-            state.document_and_pane(second).unwrap().1.marked_range(),
+            state
+                .main()
+                .document_and_pane(second)
+                .unwrap()
+                .1
+                .marked_range(),
             None
         );
         state.ime_preedit("二".to_owned());
         state.ime_preedit(String::new());
         assert_eq!(state.composition_text(), None);
         assert_eq!(
-            state.document_and_pane(second).unwrap().1.marked_range(),
+            state
+                .main()
+                .document_and_pane(second)
+                .unwrap()
+                .1
+                .marked_range(),
             None
         );
         assert_eq!(state.document_text(second).as_deref(), Some("second"));

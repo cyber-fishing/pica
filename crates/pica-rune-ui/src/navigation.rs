@@ -9,7 +9,9 @@ use std::rc::Rc;
 use pica_workspace::{DocumentId, WorkspacePath};
 use rune::{Color, Cx, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
-use crate::state::{WorkbenchError, WorkbenchState};
+#[cfg(test)]
+use crate::state::WorkbenchState;
+use crate::state::{WorkbenchError, WorkbenchRead};
 use crate::theme::{WorkbenchTheme, focus_color};
 
 /// Root key of the navigation rail.
@@ -48,17 +50,25 @@ pub struct Navigation {
 }
 
 impl Navigation {
+    pub(crate) fn new(
+        workspace: &pica_workspace::WorkspaceSession,
+    ) -> Result<Self, WorkbenchError> {
+        let files = workspace.markdown_files()?;
+        let visible = (0..files.len()).collect();
+        Ok(Self {
+            query: TextEdit::default(),
+            files,
+            visible,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
             query: TextEdit::default(),
             files: Vec::new(),
             visible: Vec::new(),
         }
-    }
-
-    pub(crate) fn replace_files(&mut self, files: Vec<WorkspacePath>) {
-        self.files = files;
-        self.refilter();
     }
 
     /// Replaces the file snapshot from `WorkspaceSession::markdown_files` and
@@ -125,8 +135,8 @@ impl Navigation {
 }
 
 type NavigationLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut Navigation>;
-type OpenFile<S> = Rc<dyn Fn(&mut S, &str) -> Result<DocumentId, WorkbenchError>>;
-type ReportError<S> = Rc<dyn Fn(&mut S, WorkbenchError)>;
+type OpenFile<S> = Rc<dyn Fn(&mut S, &str, &mut rune::Tx) -> Result<DocumentId, WorkbenchError>>;
+type ReportError<S> = Rc<dyn Fn(&mut S, WorkbenchError, &mut rune::Tx)>;
 
 /// Builds an accessible Markdown file rail and path-filtered quick-open.
 ///
@@ -139,12 +149,12 @@ type ReportError<S> = Rc<dyn Fn(&mut S, WorkbenchError)>;
 /// This generic adapter keeps the module usable by the shell without adding
 /// navigation fields to `WorkbenchState` itself.
 pub fn view<S: 'static>(
-    state: &WorkbenchState,
+    state: &impl WorkbenchRead,
     navigation: &Navigation,
     cx: &mut Cx<S>,
     navigation_lens: impl for<'a> Fn(&'a mut S) -> &'a mut Navigation + 'static,
-    open: impl Fn(&mut S, &str) -> Result<DocumentId, WorkbenchError> + 'static,
-    report: impl Fn(&mut S, WorkbenchError) + 'static,
+    open: impl Fn(&mut S, &str, &mut rune::Tx) -> Result<DocumentId, WorkbenchError> + 'static,
+    report: impl Fn(&mut S, WorkbenchError, &mut rune::Tx) + 'static,
 ) -> El {
     let theme = WorkbenchTheme::new(cx.system_dark());
     let lens: NavigationLens<S> = Rc::new(navigation_lens);
@@ -176,7 +186,7 @@ pub fn view<S: 'static>(
         })
         .on_input_change({
             let lens = Rc::clone(&lens);
-            move |host, _| lens(host).refilter()
+            move |host, _tx| lens(host).refilter()
         })
         .on_submit({
             let lens = Rc::clone(&lens);
@@ -188,7 +198,7 @@ pub fn view<S: 'static>(
                     .next()
                     .map(|path| path.as_str().to_owned());
                 if let Some(path) = first
-                    && activate(host, &path, &open, &report)
+                    && activate(host, &path, &open, &report, tx)
                 {
                     tx.focus(crate::view::EDITOR_KEY, false);
                 }
@@ -273,11 +283,17 @@ impl Navigation {
     }
 }
 
-fn activate<S>(host: &mut S, path: &str, open: &OpenFile<S>, report: &ReportError<S>) -> bool {
-    match open(host, path) {
+fn activate<S>(
+    host: &mut S,
+    path: &str,
+    open: &OpenFile<S>,
+    report: &ReportError<S>,
+    tx: &mut rune::Tx,
+) -> bool {
+    match open(host, path, tx) {
         Ok(_) => true,
         Err(error) => {
-            report(host, error);
+            report(host, error, tx);
             false
         }
     }
@@ -325,7 +341,7 @@ fn file_row<S: 'static>(
         .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |host, tx| {
-            if activate(host, &open_path, &open, &report) {
+            if activate(host, &open_path, &open, &report, tx) {
                 tx.focus(crate::view::EDITOR_KEY, false);
             }
         })
@@ -472,8 +488,8 @@ mod tests {
             &state.navigation,
             cx,
             |state| &mut state.navigation,
-            |state, path| state.workbench.open_markdown(path),
-            |state, error| state.error = Some(error.to_string()),
+            |state, path, _tx| state.workbench.open_markdown(path),
+            |state, error, _tx| state.error = Some(error.to_string()),
         )
     }
 
