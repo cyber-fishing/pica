@@ -24,6 +24,7 @@ use pica_workspace::{
     DocumentId, WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
+use crate::find::{FindPanel, FindStep};
 use crate::navigation::Navigation;
 
 /// A workspace operation that the Rune workbench could not complete.
@@ -96,6 +97,7 @@ struct Composition {
 pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
     pub(crate) navigation: Navigation,
+    pub(crate) find: FindPanel,
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
@@ -107,6 +109,7 @@ impl WindowState {
         Ok(Self {
             pane: WorkspacePane::new(),
             navigation: Navigation::new(workspace)?,
+            find: FindPanel::new(),
             composition: None,
             status: None,
             notice: None,
@@ -143,6 +146,7 @@ pub(crate) trait WindowHost: 'static {
     /// Returns the window selected by Rune, without rerouting unknown keys.
     fn view(&self, key: Option<&str>) -> Option<WindowView<'_>>;
     fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation>;
+    fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel>;
     fn route<R>(
         &mut self,
         key: &str,
@@ -165,6 +169,10 @@ impl WindowHost for WorkbenchState {
 
     fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation> {
         Some(&mut self.windows.get_mut(key)?.navigation)
+    }
+
+    fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel> {
+        Some(&mut self.windows.get_mut(key)?.find)
     }
 
     fn route<R>(
@@ -820,6 +828,84 @@ impl WindowViewMut<'_> {
             }
         }
         (!selected.is_empty()).then_some(selected)
+    }
+
+    /// Searches the active document and selects the next match.
+    pub fn find(&mut self, step: FindStep) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        self.ime_cancel();
+        let Some(pane_id) = self.window.pane.pane(id) else {
+            return false;
+        };
+        let Some(document) = self.workspace.document_mut(id) else {
+            return false;
+        };
+        let text = document.text().clone();
+        let revision = document.revision();
+        let Some(pane) = document.pane_mut(pane_id) else {
+            return false;
+        };
+        let range = match step {
+            FindStep::Search => {
+                self.window
+                    .find
+                    .search(pane, &text, revision, pane.selections().primary().head)
+            }
+            FindStep::Next => {
+                self.window
+                    .find
+                    .next(pane, &text, revision, pane.selections().primary().end())
+            }
+            FindStep::Previous => self.window.find.previous(
+                pane,
+                &text,
+                revision,
+                pane.selections().primary().start(),
+            ),
+        };
+        range.is_some_and(|range| self.select_buffer_range(range, false))
+    }
+
+    /// Applies a replacement transaction to the shared document with its revision guard.
+    pub fn replace_match(&mut self, all: bool) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        self.ime_cancel();
+        let timestamp = self.timestamp();
+        let Some(pane_id) = self.window.pane.pane(id) else {
+            return false;
+        };
+        let Some(document) = self.workspace.document_mut(id) else {
+            return false;
+        };
+        let text = document.text().clone();
+        let revision = document.revision();
+        let Some(pane) = document.pane_mut(pane_id) else {
+            return false;
+        };
+        let edit = if all {
+            self.window.find.replace_all(pane, &text, revision)
+        } else {
+            self.window.find.replace(pane, &text, revision)
+        };
+        let Some(edit) = edit else {
+            return false;
+        };
+        match document.commit(
+            Some(pane_id),
+            &edit.transaction,
+            Some(edit.revision),
+            timestamp,
+        ) {
+            Ok(_) => self.find(FindStep::Next),
+            Err(error) => {
+                self.record_session_error(error);
+                false
+            }
+        }
     }
 
     /// Deletes the active selections. The caller owns the clipboard.

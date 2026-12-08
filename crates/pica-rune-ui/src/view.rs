@@ -125,9 +125,62 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
                         )),
                 )
                 .child(el().w(1.0).h_full().fill(theme.rule))
-                .child(col().grow(1.0).min_w(0.0).h_full().child(content)),
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h_full()
+                        .child(find_view::<S>(&state, cx))
+                        .child(content),
+                ),
         )
         .child(status_view(&state, active, theme))
+}
+
+fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
+    if !state.window.find.is_open() {
+        return el();
+    }
+    let key = cx
+        .window_key()
+        .unwrap_or(crate::state::MAIN_WINDOW_KEY)
+        .to_owned();
+    fn action<S: WindowHost>(
+        state: &mut S,
+        tx: &mut rune::Tx,
+        operation: impl FnOnce(&mut crate::state::WindowViewMut<'_>) -> bool,
+    ) {
+        let window_key = S::event_key(tx).to_owned();
+        if state.route(&window_key, operation).unwrap_or(false) {
+            tx.scroll_into_view(EDITOR_CARET);
+        }
+    }
+    fn close<S: WindowHost>(state: &mut S, tx: &mut rune::Tx) {
+        let key = S::event_key(tx).to_owned();
+        state.route(&key, |state| state.window.find.close());
+        tx.focus(EDITOR_KEY, false);
+    }
+    crate::find::view(
+        &state.window.find,
+        cx,
+        move |state| {
+            state
+                .find_mut(&key)
+                .unwrap_or_else(|| unreachable!("view's Rune window exists"))
+        },
+        crate::find::FindActions::new(
+            |state, tx| action(state, tx, |state| state.find(crate::find::FindStep::Next)),
+            |state, tx| {
+                action(state, tx, |state| {
+                    state.find(crate::find::FindStep::Previous)
+                })
+            },
+            |state, tx| action(state, tx, |state| state.replace_match(false)),
+            |state, tx| action(state, tx, |state| state.replace_match(true)),
+            |state, tx| action(state, tx, |state| state.find(crate::find::FindStep::Search)),
+            close::<S>,
+        ),
+    )
 }
 
 fn tab_view<S: WindowHost>(

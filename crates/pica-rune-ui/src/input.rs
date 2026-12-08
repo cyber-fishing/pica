@@ -39,6 +39,11 @@ pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.edit_command() == Some('f') {
+        state.window.find.open();
+        tx.focus(crate::find::QUERY_KEY, false);
+        return true;
+    }
     if state.active_document().is_none() || tx.text_focused() {
         return false;
     }

@@ -6,6 +6,7 @@
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
 mod document;
+mod find;
 mod input;
 #[cfg(test)]
 mod input_runtime;
