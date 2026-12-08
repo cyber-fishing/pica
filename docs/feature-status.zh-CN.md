@@ -2,6 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
+- 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；R1 代码级只读切片已本地验证，未开 PR）。见 §8 的 RUNEUI 试验行。
 - 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
 - 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
@@ -160,6 +161,7 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
+| RUNEUI 试验宿主 | 试验中（仅 `feat/rune-ui-rewrite`，未合入 `main`） | ADR 0012；R0 已将首批标签、审阅、导航和任务状态迁入无 UI 框架的 `pica-workbench`。R1 代码级只读切片使用真实 `WorkspaceSession`、共享 `TabStrip` 与只读 Rune 正文；7 项宿主测试和依赖边界通过。未做真实窗口验收；编辑、IME、Live projection、长文档虚拟化、异步 islands、多窗口、打包与三平台均未实装或未验证，不得视为 GPUI 功能对等替代品 |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
 | macOS Finder 文件/目录“打开方式”与文档/媒体关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本使用 `public.plain-text` / `public.utf8-plain-text`，音频/视频使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`；文本/Markdown/目录为 `Editor`，音视频为 `Viewer`，全部 `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、统一资源路由、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD、多选和真实媒体播放仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
 | Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |

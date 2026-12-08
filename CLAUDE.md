@@ -10,7 +10,7 @@ Pica is a lightweight, AI-native Markdown notes workbench built in Rust with GPU
 
 Design docs are written in Chinese and are normative. Read these before designing or implementing any crate:
 
-- `docs/README.md` — Architecture index, system diagram, non-negotiable invariants, reading order, and the ADR list (0001–0011).
+- `docs/README.md` — Architecture index, system diagram, non-negotiable invariants, reading order, and the ADR list (0001–0012).
 - `docs/core-contract.zh-CN.md` — What the core is: capability scope with every plugin off, user-visible invariants, the all-plugins-off regression requirement, measured values against the performance budgets, the plugin seam, and the prioritized gap list with closing criteria. Read it before touching core code or performance.
 - `docs/architecture.zh-CN.md` — Full editor architecture: `DocumentSession` / `PaneState` multi-pane sync, `Rope` (`SumTree`), `Transaction`, CoW Undo + `saved_revision`, `DisplayMap`, pure structural commands, `EditorCanvasElement` direct painting, `DirtyFlags`, `HeightSumTree` + `ScrollAnchor`, async sub-renderers, layered diagnostics/QuickFix, atomic I/O, unified Pandoc export, observability, and workspace DAG (§12).
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` specification: span-based lossless lexer, CommonMark 0.31.2 + GFM + Pica + Frontmatter `DialectFlags`, Appendix A open-container-stack incremental Green/Red CST, Heading Slug, `ReferenceIndex` + `reference_epoch`, lazy inline parsing, diagnostics, and incremental equivalence fuzzing.
@@ -34,6 +34,7 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 | 0009 | Cargo dependency policy, enforced by `scripts/check-boundaries.sh` |
 | 0010 | Publish adapter layer (`pica-publish`): preview (offline) → plan (read-only) → publish |
 | 0011 | Headless application state lives in `pica-workbench`; GPUI/Rune hosts adapt events, effects and rendering without duplicating product rules |
+| 0012 | The experimental Rune host pins every upstream patch to one revision; only `pica-rune-ui` links Rune, never its TextEdit or Markdown parser for document text |
 
 ## Commands
 
@@ -142,6 +143,7 @@ pica-lark       = Feishu sync on buffer + editor + markdown
 pica-publish    = publish adapters on export + git + settings + workspace
 pica-cli        = `pica` binary over the headless crates
 pica-workbench  = UI-framework-free application state on pica-mcp
+pica-rune-ui    = experimental Rune host; no GPUI, Rune TextEdit or second Markdown parser
 pica-ui         = the only GPUI crate; depends on nearly everything
 pica-desktop    = thin app entry over pica-settings + pica-ui
 ```

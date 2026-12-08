@@ -96,7 +96,7 @@
 pica-buffer ──► pica-markdown ──► pica-editor ──► pica-workspace
 ```
 
-它们**必须**保持可在无 GPUI、无显示器的环境里测试。`pica-ui` 是当前的 GPUI 宿主，通过 `pica_ui::components` 门面接入窗口外围组件（ADR 0001）；依赖方向由 ADR 0009 与 `scripts/check-boundaries.sh` 执行。RUNEUI 试验分支新增 `pica-workbench` 后共 20 个 crate。`pica-workbench` 是上层桌面应用核心，不改变本节“领域核心只有四个 crate”的范围，也不把官方插件能力并入核心（ADR 0011）。
+它们**必须**保持可在无 GPUI、无显示器的环境里测试。`pica-ui` 是当前的 GPUI 宿主，通过 `pica_ui::components` 门面接入窗口外围组件（ADR 0001）；依赖方向由 ADR 0009 与 `scripts/check-boundaries.sh` 执行。RUNEUI 重写分支同时包含 `pica-workbench` 与试验 `pica-rune-ui` 后共 21 个 crate。`pica-workbench` 是上层桌面应用核心，不改变本节“领域核心只有四个 crate”的范围，也不把官方插件能力并入核心（ADR 0011）。
 
 ### 3.2 核心宿主内的状态所有权
 

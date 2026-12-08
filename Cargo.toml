@@ -36,6 +36,9 @@ pica-ui = { path = "crates/pica-ui" }
 # two pins move together (docs/adr/0001-ui-component-layer.zh-CN.md).
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-kit = { version = "=0.11.0" }
+# Experimental Rune host. This is the Rune application/runtime crate, not
+# rune-kit (and therefore not its optional Markdown frontend).
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
@@ -110,6 +113,19 @@ mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 notify = "8.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 resvg = { version = "0.46", default-features = false }
+
+# Rune's backend fixes must be patched by the consuming workspace; patches in
+# Rune's own manifest do not propagate. Keep all nine entries on the Rune pin.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

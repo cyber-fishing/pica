@@ -99,10 +99,11 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 - [ADR 0010：发布适配层（`pica-publish`）](adr/0010-publish-adapter-layer.zh-CN.md) — **已接受（#212 第二期）**：无 GPUI 的 `pica-publish`，`PublishTarget`（能力、schema 生成设置表单、离线预览 → 只读计划 → 发布 → 回执、撤下）、注册表、`.pica-publish/state.json` 状态与笔记↔远端 ID 映射、`CredentialStore`（密钥只进钥匙串/内存）；Git 远端与 GitHub 文档站为首批适配器；桌面“发布”面板与统一向导。
 - [ADR 0009：Cargo Workspace 依赖边界](adr/0009-workspace-dependency-policy.zh-CN.md) — **已接受**。Cargo 解析图用于检查生产、构建、测试依赖及所有目标平台的 GPUI 和 Markdown parser 隔离。
 - [ADR 0011：无 UI 框架的 Workbench 应用核心](adr/0011-headless-workbench.zh-CN.md) — **RUNEUI 试验分支已接受**：`pica-workbench` 持有应用状态与纯状态转换，GPUI/Rune 宿主只负责平台事件、副作用执行和呈现，禁止复制产品规则或引入第二正文真相。
+- [ADR 0012：RUNEUI 试验宿主与固定上游](adr/0012-rune-experimental-host.zh-CN.md) — **仅 RUNEUI 重写分支接受**：Rune 与九项上游 patch 固定同一 revision；只有 `pica-rune-ui` 可链接 Rune，正文继续使用 `DocumentSession`，禁止 Rune `TextEdit` 和第二 Markdown parser。
 
 ## 设计提案（未验收）
 
-- [RUNEUI 试验：先解耦应用核心，再重写 UI 宿主](rune-ui-experiment.zh-CN.md) — **Experimental / R0**：先建立无 GPUI/Rune 的 `pica-workbench` 并由现有宿主消费，再以隔离的 Rune 宿主验证窗口、标签、正文、IME、长文档和三平台验收；不采用 Rune `TextEdit` 或 Markdown parser 替代 Pica 内核。
+- [RUNEUI 试验：先解耦应用核心，再重写 UI 宿主](rune-ui-experiment.zh-CN.md) — **Experimental / R1**：R0 首批解耦已固定，Rune 宿主在独立重写分支验证真实工作区、标签、只读正文和 headless 测试；不采用 Rune `TextEdit` 或 Markdown parser 替代 Pica 内核。
 - [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider、Git 与协作职责划分、图片/音视频/交互代码降级、Pandoc 资源物化和自包含交换包。本文合入不代表对应格式或 API 已冻结，也不改变现有架构不变量。
 - [Pica 独立媒体资源打开与播放技术设计](media-resources.zh-CN.md) — **Proposed / 待验证**：统一 Resource Open Router、按内容分类的独立音频/视频 `MediaView`、共享单文件 `PlayerController`、文本与二进制安全回退、标签/分屏/恢复生命周期，以及系统媒体后端、性能与安装包体积验收。本文合入不代表独立媒体打开或新平台播放已经实装。
 - [Pica 插件系统技术设计](plugin-system.zh-CN.md) — **Proposed / 待验证**（#157）：核心闭源、插件生态公开的 A→B→C→D 分层路线（声明式扩展包、Wasm 插件与 TS/JS SDK、声明式原生视图的块/面板渲染器、网络/进程与插件市场）及 Obsidian 生态证据；版本化 WIT 协议、WebAssembly Component 运行时、单工作区事务与 capability 边界、快照与事件背压、主线程控制面和独立看门狗，以及逐调用性能归因、插件管理 UI 和故障注入验收。本文合入不代表插件 API 已冻结或功能已经实装。

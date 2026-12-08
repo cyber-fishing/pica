@@ -30,6 +30,7 @@ PRODUCTION = {
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
+    "pica-rune-ui": {"pica-buffer", "pica-workbench", "pica-workspace"},
     "pica-settings": set(),
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
@@ -51,6 +52,7 @@ DEV_ONLY = {
 }
 
 UI_HOSTS = {"pica-desktop", "pica-ui"}
+RUNE_HOSTS = {"pica-rune-ui"}
 MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
 # These edges are internal to the chrome library. Pica code cannot import it
 # outside the component facade, where the Markdown views are also forbidden.
@@ -59,6 +61,10 @@ UI_MARKDOWN_EDGES = {("gpui-base", "markdown"), ("gpui-component", "markdown")}
 
 def is_gpui(name):
     return name == "gpui" or name.startswith("gpui-")
+
+
+def is_rune(name):
+    return name == "rune" or name.startswith("rune-")
 
 
 def workspace_edges(members, nodes):
@@ -126,6 +132,11 @@ def check(members, names, versions, nodes):
             yield "the GPUI check no longer recognises pica-ui's GPUI dependencies"
         if name not in UI_HOSTS and gpui:
             yield f"{name} links forbidden crates: {', '.join(sorted(gpui))}"
+        rune = {target for _, target in edges if is_rune(target)}
+        if name == "pica-rune-ui" and not rune:
+            yield "the Rune check no longer recognises pica-rune-ui's Rune dependencies"
+        if name not in RUNE_HOSTS and rune:
+            yield f"{name} links forbidden Rune crates: {', '.join(sorted(rune))}"
         allowed_markdown = UI_MARKDOWN_EDGES if name in UI_HOSTS else set()
         for source, target in sorted(edges - allowed_markdown):
             if target in MARKDOWN_PARSERS:

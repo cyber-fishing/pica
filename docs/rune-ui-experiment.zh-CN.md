@@ -1,6 +1,6 @@
 # RUNEUI 试验：先解耦应用核心，再重写 UI 宿主
 
-状态：**Experimental / R0 首批解耦完成，R1 待独立重写分支**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。本文只约束 `feat/rune-ui-experimental` 试验分支，不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
+状态：**Experimental / R0 首批解耦固定于 `70df1ce`；R1 只读代码级切片已在 `feat/rune-ui-rewrite` 验证，未做真实窗口验收**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
 
 ## 目标
 
@@ -46,10 +46,10 @@
 
 ### R1 · 独立 Rune 宿主垂直切片
 
-1. Rune 固定到经过审查的 revision。试验宿主先使用隔离的 Cargo workspace，避免 Rune 上游要求的全局 `[patch.crates-io]` 在验证前改变现有 GPUI 依赖图。
+1. Rune 固定到经过审查的 revision。试验宿主位于独立 Git 分支的 Cargo workspace，直接验证上游 `[patch.crates-io]` 与现有 GPUI 依赖图能否共存；不得把未验证的 patch 合回正式分支。
 2. 复用 `pica-workbench` 与真实工作区/文档会话，做一个可 headless 驱动的窗口、标签和只读正文切片。
-3. 验证窗口生命周期、Action 分发、后台结果返回和主题映射。Rune `TextInput` 只可用于短文本 chrome。
-4. 通过后才把 Rune 宿主纳入主 workspace 与完整门禁；纳入时必须同步全部上游 pin 和边界脚本。
+3. 验证基本窗口构建、标签事件、真实正文和 headless 测试。后台任务、完整 ActionRegistry 和主题映射仍属后续工作。Rune `TextInput` 只可用于短文本 chrome。
+4. R1 通过后才进入 R2 编辑器适配；每次上游升级必须同步全部 pin 并复跑两个宿主和边界检查。
 
 ### R2 · 编辑器适配层
 
@@ -80,3 +80,5 @@
 ## 验证边界
 
 R0 必须通过新核心的普通 Rust 测试、受影响的 GPUI 集成测试、格式、Clippy 和 Cargo 边界检查。R1 的 Rune 构建、截图和性能结果单独记录；未实际运行的平台不得标为已验证。完整门禁中的既有失败必须与本分支新增失败分开报告，不能通过放宽断言制造绿色结果。
+
+固定上游的 `rust-toolchain.toml` 指定 Rust 1.99.1；Pica workspace 的 `rust-version = "1.92"` 不因试验而全局上调。R1 只记录实际使用的编译器版本，不把 1.92 或三平台工具链标为已经验证的 Rune MSRV。
