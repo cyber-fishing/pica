@@ -10,7 +10,7 @@ Pica is a lightweight, AI-native Markdown notes workbench built in Rust with GPU
 
 Design docs are written in Chinese and are normative. Read these before designing or implementing any crate:
 
-- `docs/README.md` — Architecture index, system diagram, non-negotiable invariants, reading order, and the ADR list (0001–0010).
+- `docs/README.md` — Architecture index, system diagram, non-negotiable invariants, reading order, and the ADR list (0001–0011).
 - `docs/core-contract.zh-CN.md` — What the core is: capability scope with every plugin off, user-visible invariants, the all-plugins-off regression requirement, measured values against the performance budgets, the plugin seam, and the prioritized gap list with closing criteria. Read it before touching core code or performance.
 - `docs/architecture.zh-CN.md` — Full editor architecture: `DocumentSession` / `PaneState` multi-pane sync, `Rope` (`SumTree`), `Transaction`, CoW Undo + `saved_revision`, `DisplayMap`, pure structural commands, `EditorCanvasElement` direct painting, `DirtyFlags`, `HeightSumTree` + `ScrollAnchor`, async sub-renderers, layered diagnostics/QuickFix, atomic I/O, unified Pandoc export, observability, and workspace DAG (§12).
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` specification: span-based lossless lexer, CommonMark 0.31.2 + GFM + Pica + Frontmatter `DialectFlags`, Appendix A open-container-stack incremental Green/Red CST, Heading Slug, `ReferenceIndex` + `reference_epoch`, lazy inline parsing, diagnostics, and incremental equivalence fuzzing.
@@ -33,6 +33,7 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 | 0008 | GitHub tokens live only in the OS credential store (or memory); REST is limited to `github.com` / `api.github.com` |
 | 0009 | Cargo dependency policy, enforced by `scripts/check-boundaries.sh` |
 | 0010 | Publish adapter layer (`pica-publish`): preview (offline) → plan (read-only) → publish |
+| 0011 | Headless application state lives in `pica-workbench`; GPUI/Rune hosts adapt events, effects and rendering without duplicating product rules |
 
 ## Commands
 
@@ -140,6 +141,7 @@ pica-media-avf  = macOS AVFoundation backend for pica-media
 pica-lark       = Feishu sync on buffer + editor + markdown
 pica-publish    = publish adapters on export + git + settings + workspace
 pica-cli        = `pica` binary over the headless crates
+pica-workbench  = UI-framework-free application state on pica-mcp
 pica-ui         = the only GPUI crate; depends on nearly everything
 pica-desktop    = thin app entry over pica-settings + pica-ui
 ```
@@ -174,6 +176,7 @@ Export, workspace search/outline/backlinks, and MCP resources all read the same 
 - `pica-markdown` owns `SyntaxTree`, `DialectFlags`, `ReferenceIndex`, diagnostics and `CodeAction`s. It performs no file or network I/O.
 - `pica-editor` owns `DocumentSession` (shared Rope / Undo / CST) and `PaneState` (selection, projection, find, scroll). `commands` produce transactions; `pica-ui` turns platform events into commands or transactions.
 - `pica-workspace` owns the workspace root, config, document registry, file watch, and the on-demand file tree and indexes. `SavePlan`, `WorkspaceSnapshot`, and `SiteConfigSnapshot` are operation/analysis boundaries.
+- `pica-workbench` owns UI-framework-free application state and pure transitions. It must not name GPUI/Rune window, rendering, focus or executor types; UI hosts consume it rather than copying its rules.
 - `pica-ui` `WorkspaceModel` holds the shared workspace through `McpServer` and bridges events; the shell owns tabs, panels, navigation, and task lifetimes; `SettingsManager` owns committed settings with one preview owner, and each settings panel keeps its own draft. Layout persistence only writes `[layout]` and must not reinstall the theme or invalidate body caches.
 - `pica-ui` `shell` is the entry point for windows, tabs, splits, close, and restore; `components`, `theme`, `locales/ui.yml`, `action_registry`, and `keymap` are the entry points for chrome, theming, language, and shortcuts.
 

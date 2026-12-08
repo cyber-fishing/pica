@@ -4,7 +4,7 @@
 
 ## 决策
 
-Cargo manifest 定义真实的依赖边。`scripts/check-workspace-dependencies.py` 定义允许的生产/构建边与测试例外，取 `cargo metadata --locked --all-features` 的解析图进行校验，包含所有受支持的目标平台条件边。每个新增 Workspace 成员都要显式登记自身的允许边。生产和构建边遵循单向关系，测试可复用对应生产依赖，额外的跨层 fixture 依赖逐项登记。`pica-publish` 依赖 `pica-export`、`pica-git`、`pica-settings`、`pica-workspace`，且不链接 GPUI（ADR 0010）。`pica-editor → pica-export` 属于现有的格式化 AST 等价验证。启用 fixture feature 的 crate 自身 dev 依赖也逐项登记。
+Cargo manifest 定义真实的依赖边。`scripts/check-workspace-dependencies.py` 定义允许的生产/构建边与测试例外，取 `cargo metadata --locked --all-features` 的解析图进行校验，包含所有受支持的目标平台条件边。每个新增 Workspace 成员都要显式登记自身的允许边。生产和构建边遵循单向关系，测试可复用对应生产依赖，额外的跨层 fixture 依赖逐项登记。`pica-publish` 依赖 `pica-export`、`pica-git`、`pica-settings`、`pica-workspace`，且不链接 GPUI（ADR 0010）。RUNEUI 试验新增的 `pica-workbench` 只依赖 `pica-mcp`，`pica-ui` 依赖 `pica-workbench`；应用核心及两个方向都不得引入 GPUI/Rune（ADR 0011）。`pica-editor → pica-export` 属于现有的格式化 AST 等价验证。启用 fixture feature 的 crate 自身 dev 依赖也逐项登记。
 
 `pica-ui` 拥有 GPUI，`pica-desktop` 通过 `pica-ui` 组装应用。其他 crate 的正常构建及直接测试图都受 GPUI 禁令约束。第三方 Markdown 解析器禁令覆盖所有 crate。仅桌面宿主的依赖图允许 `gpui-base → markdown` 和 `gpui-component → markdown` 两条传递边。ADR 0001 的组件门面门禁限制 UI 对组件库解析能力的源码访问。依赖违规报告指出 Workspace crate 和引入解析器的边。边界脚本的 `--graph` 输出当前解析图，供变更复审。
 

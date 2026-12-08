@@ -23,7 +23,8 @@
 | `pica-media` / `pica-media-avf` | 媒体探测、栅格图解码、`MediaKind::max_copy_bytes`、`MediaBackend` 和 `MediaPlayer`。macOS 的播放设备生命周期由 AVFoundation 后端持有 | 内容探测、导入和便携导出预算、预览解码、播放逻辑 fake、macOS 平台测试 |
 | `pica-release` | 固定发布源的 stable SemVer 检查 API，响应在单次检查内解析 | 假传输、版本和 URL 契约 |
 | `pica-cli` | `Cli` 和各子命令持有临时参数、进程状态及输出序列化 | 可执行入口测试、Headless 协议、进程退出码 |
-| `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有标签、面板、导航和任务生命周期；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
+| `pica-workbench` | UI 框架无关的应用核心。首批持有 `TabStrip` 与 Agent `ReviewSession` / `ReviewError`；后续按 ADR 0011 迁入窗格、导航和任务用例。不得持有 GPUI/Rune 窗口、绘制或 executor 类型 | 普通 Rust 状态转换、审阅游标与兼容调用方回归 |
+| `pica-ui` / `pica-desktop` | Desktop 组合入口。`WorkspaceModel` 经 `McpServer` 持有共享工作区，并桥接事件；Shell 持有面板、导航和任务生命周期，标签与审阅纯状态消费 `pica-workbench`；`EditorView` 持有 GPUI 输入、布局缓存和绘制状态；`SettingsManager` 持有已提交配置和预览所有者，各面板持有独立草稿 | GPUI test host、组件边界、键位和语言包契约、各 Shell 跨入口测试 |
 
 Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解析结果生成，显示各 crate 的直接生产、构建和测试边。政策及例外由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md) 说明。
 
@@ -32,7 +33,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 要更改的行为 | 首选入口 | 调用边界 |
 | --- | --- | --- |
 | 编辑、IME、表格与 Markdown 投影 | `pica-editor::commands`、`DocumentSession`、`PaneState` | `pica-ui::editor` 把平台事件换成命令或事务，`canvas` 从投影和测量结果绘制。正文语义来源是 CST |
-| 窗口、标签、分屏、关闭与恢复 | `pica-ui::shell` | `WorkspaceModel` 负责共享文档与事件，`pica-workspace` 负责读写计划和恢复存储，窗口持有交互确认与任务生命周期 |
+| 窗口、标签、分屏、关闭与恢复 | `pica-workbench` 的纯标签/窗格状态；`pica-ui::shell` 的 GPUI 适配 | `WorkspaceModel` 负责共享文档与事件，`pica-workspace` 负责读写计划和恢复存储，窗口持有交互确认与任务生命周期。应用状态迁入核心后，旧宿主必须消费同一实现 |
 | 组件、主题、语言、快捷键 | `pica-ui::components`、`theme`、`locales/ui.yml`、`action_registry`、`keymap` | 正文 Canvas 消费编辑主题，组件门面消费 ShellTheme。设置管理器协调全局提交和预览 |
 | 工作区文件、跨文件搜索与诊断 | `pica-workspace` 的 `path`、`files`、`snapshot`、`diagnostics` | 桌面侧栏和 MCP 消费工作区模型的结果。打开文档的分析提交按 revision 校验 |
 | 资源加载和绘制 | `pica-workspace::AssetStore`、`pica-media`、`pica-pdf`、`pica-ui::render_queue` | 栅格格式和解码预算由 `pica-media` 管理，导入和预览各自限制编码文件的读取量。UI 的 `media`、`pdf`、`math`、`mermaid` 和 `highlight` 持有呈现状态与缓存 |
@@ -85,6 +86,7 @@ Cargo 依赖图由 `scripts/check-boundaries.sh --graph` 从当前的 Cargo 解�
 | 扩大 ActionRegistry 的命令面板或用户改键覆盖 | 待决策 | Editor 光标与编辑动作、PDF 滚动与缩放、Quick Open 列表导航、媒体控件各有焦点契约。是否把其中的命令开放到面板或改键是产品决定。PDF 缩放复用工作台键位时由较深上下文优先，现有自动测试覆盖该规则 |
 | 异步关闭按工作区与窗格身份定位 | 已闭环 | 单标签、批量标签和整窗格关闭共用身份检查。旧对话在工作区替换后失效 |
 | Shell 关闭确认期间的新编辑 | 待决策 | 窗格身份已校验。需要确定后台 MCP 修改同一份文档或新增脏文档时，重新确认还是延迟编辑，再统一保存、关闭、退出和恢复的协议 |
+| RUNEUI R0：首批应用状态迁出 GPUI | 进行中 | ADR 0011 与试验设计已建立边界。`TabStrip`、`ReviewSession` / `ReviewError` 迁入 `pica-workbench` 并由 GPUI 真实消费后，运行普通核心测试、审阅/Live/Shell 回归和依赖门禁；空壳或双份实现不算完成 |
 | Desktop 工作区与 `McpServer` 的所有权 | 待决策 | `WorkspaceModel` 经 Server 持有 `WorkspaceSession`，Headless 也由 Server 持有。借用式调度可弱化 Desktop 对协议对象的耦合，需要先确定 Live/Headless 可共享的提案与 revision 生命周期，避免出现第二份可变工作区 |
 | 文档与实际边界的偏离 | 已闭环 | 用代码中的设置、导出与同步入口替换旧称谓，链接到权威的依赖和 PR 文档，标注尚在设计的崩溃观测能力 |
 | 统一诊断日志或改变默认落盘策略 | 待决策 | 持久化位置、内容和保留期限涉及产品与隐私约束。现有用户可见错误通道继续按各自契约运行 |
