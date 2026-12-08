@@ -17,6 +17,7 @@ use rune::{
 
 use crate::document::{DocumentSnapshot, LeafSnapshot, TextRun, snapshot};
 use crate::input;
+use crate::navigation;
 use crate::state::WorkbenchState;
 use crate::theme::{WorkbenchTheme, focus_color};
 
@@ -72,7 +73,28 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 .child(tabs)
                 .child(el().w_full().h(1.0).fill(theme.rule)),
         )
-        .child(content)
+        .child(
+            row()
+                .key("workspace-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(
+                    el().key("navigation-column")
+                        .w(244.0)
+                        .h_full()
+                        .child(navigation::view(
+                            state,
+                            state.navigation(),
+                            cx,
+                            WorkbenchState::navigation_mut,
+                            |state, path| state.open_markdown(path),
+                            |state, error| state.report(error),
+                        )),
+                )
+                .child(el().w(1.0).h_full().fill(theme.rule))
+                .child(col().grow(1.0).min_w(0.0).h_full().child(content)),
+        )
         .child(status_view(state, active, theme))
 }
 
@@ -619,7 +641,10 @@ fn run_span(run: &TextRun, range: Range<usize>, kind: &LeafKind, theme: Workbenc
 fn status_view(state: &WorkbenchState, active: Option<DocumentId>, theme: WorkbenchTheme) -> El {
     let status = state.status();
     let error = status.is_some_and(|status| {
-        status.starts_with("could not") || status.starts_with("save changes before closing")
+        status.starts_with("could not")
+            || status.starts_with("save changes before closing")
+            || status.starts_with("not a Markdown document")
+            || status.contains("outside the workspace")
     });
     let save_state = match active {
         Some(_) if state.is_dirty() => "Unsaved changes",

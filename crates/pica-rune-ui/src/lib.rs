@@ -7,6 +7,9 @@
 
 mod document;
 mod input;
+#[cfg(test)]
+mod input_runtime;
+mod navigation;
 mod state;
 mod theme;
 mod view;

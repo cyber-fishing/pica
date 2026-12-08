@@ -22,6 +22,8 @@ use pica_workspace::{
     DocumentId, WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 
+use crate::navigation::Navigation;
+
 /// A workspace operation that the Rune workbench could not complete.
 #[derive(Debug)]
 pub enum WorkbenchError {
@@ -93,6 +95,7 @@ pub struct WorkbenchState {
     workspace: WorkspaceSession,
     tabs: TabStrip<DocumentId>,
     panes: BTreeMap<DocumentId, PaneId>,
+    navigation: Navigation,
     composition: Option<Composition>,
     status: Option<String>,
     next_timestamp: u64,
@@ -107,14 +110,52 @@ impl WorkbenchState {
     /// loaded.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
         let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
-        Ok(Self {
+        let mut state = Self {
             workspace,
             tabs: TabStrip::new(),
             panes: BTreeMap::new(),
+            navigation: Navigation::empty(),
             composition: None,
             status: None,
             next_timestamp: 0,
-        })
+        };
+        state.refresh_navigation()?;
+        Ok(state)
+    }
+
+    /// Returns the Rune-native file navigation state.
+    #[must_use]
+    pub fn navigation(&self) -> &Navigation {
+        &self.navigation
+    }
+
+    /// Returns the mutable path-filter state. It is chrome, not document text.
+    pub fn navigation_mut(&mut self) -> &mut Navigation {
+        &mut self.navigation
+    }
+
+    /// Refreshes the file listing while retaining the quick-open query.
+    ///
+    /// # Errors
+    /// Returns a workspace listing failure and keeps the previous snapshot.
+    pub fn refresh_navigation(&mut self) -> Result<(), WorkbenchError> {
+        let files = self.workspace.markdown_files().inspect_err(|error| {
+            self.status = Some(format!("could not list Markdown files: {error}"));
+        })?;
+        self.navigation.replace_files(files);
+        Ok(())
+    }
+
+    /// Records a shell operation failure in the visible status area.
+    pub fn report(&mut self, error: WorkbenchError) {
+        self.status = Some(error.to_string());
+    }
+
+    /// Returns the underlying workspace for read-only file and document queries.
+    #[cfg(test)]
+    #[must_use]
+    pub fn workspace(&self) -> &WorkspaceSession {
+        &self.workspace
     }
 
     /// Opens and activates a Markdown document inside the workspace.
@@ -634,13 +675,6 @@ impl WorkbenchState {
     fn path_text(&self, id: DocumentId) -> String {
         self.document_path(id)
             .map_or_else(|| "document".to_owned(), ToString::to_string)
-    }
-
-    /// Returns the underlying workspace for read-only test assertions.
-    #[cfg(test)]
-    #[must_use]
-    pub fn workspace(&self) -> &WorkspaceSession {
-        &self.workspace
     }
 }
 

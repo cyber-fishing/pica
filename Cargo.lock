@@ -6801,8 +6801,11 @@ dependencies = [
 name = "pica-workbench"
 version = "0.1.0"
 dependencies = [
+ "pica-buffer",
+ "pica-editor",
  "pica-mcp",
  "pica-workspace",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
