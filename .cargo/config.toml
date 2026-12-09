@@ -1,3 +1,7 @@
+[build]
+# Avoid exhausting memory when linking many large debug test binaries at once.
+jobs = 4
+
 # Keep full debug information for Pica's own workspace crates. Third-party
 # dependencies retain file/line tables for backtraces, but omit the much larger
 # type and local-variable debug records to reduce disk use and linker I/O.
