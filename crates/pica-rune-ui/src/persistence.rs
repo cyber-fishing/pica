@@ -439,10 +439,14 @@ impl RecoveryController {
     /// Captures and writes an immediate recovery backup of `document` (used before
     /// destructive Load Disk so overwritten unsaved edits remain restorable).
     pub(crate) fn save_backup_now(
-        &self,
+        &mut self,
         workspace: &WorkspaceSession,
         document: DocumentId,
     ) -> bool {
+        // Cancel any pending debounced recovery check for this document so a
+        // subsequent clean-buffer poll never discards the conflict backup we
+        // are deliberately preserving here.
+        self.pending.remove(&document);
         let Some(store) = &self.store else {
             return false;
         };

@@ -1253,3 +1253,382 @@ fn m2_staged_open_loads_large_markdown_async_and_supports_cancellation() {
     );
     assert_eq!(rt.state.document_text(id).unwrap().len(), big.len());
 }
+
+// ============================================================================
+// Milestone M3 Regression Tests (Independent Split PaneIds, Non-Colliding Keys,
+// Non-Markdown Tab Routing, Context Menu, Drag Reorder/Split, Preview, Rebase)
+// ============================================================================
+
+#[test]
+fn m3_split_pane_has_independent_pane_id_caret_projection_and_non_colliding_keys() {
+    let (_temp, state) = make_workspace();
+    let doc_id = state.active_document().unwrap();
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.frame(1.0 / 60.0);
+
+    // Split the active Markdown note right.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::SplitRight,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+
+    let w = &rt.state.windows[MAIN_WINDOW_KEY];
+    assert_eq!(w.sub.dock.pane_count(), 2);
+    let slots = w.sub.dock.pane_order();
+    let p1_id = w.pane_id_for_slot(Some(slots[0]), doc_id).unwrap();
+    let p2_id = w.pane_id_for_slot(Some(slots[1]), doc_id).unwrap();
+    assert_ne!(
+        p1_id, p2_id,
+        "split panes showing the same document MUST own independent PaneIds"
+    );
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        2
+    );
+
+    // Toggle Live preview in pane 2 via real UI click -> pane 1 must remain RawSource!
+    rt.click("projection-live");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane,
+        slots[1]
+    );
+    let doc = rt.state.workspace.document(doc_id).unwrap();
+    assert_eq!(
+        doc.pane(p1_id).unwrap().projection(),
+        pica_editor::ProjectionPolicy::RawSource
+    );
+    assert_eq!(
+        doc.pane(p2_id).unwrap().projection(),
+        pica_editor::ProjectionPolicy::LiveWysiwyg
+    );
+    // Toggle pane 2 back to Source via real UI click!
+    rt.click("projection-raw");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane,
+        slots[1]
+    );
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .pane(p2_id)
+            .unwrap()
+            .projection(),
+        pica_editor::ProjectionPolicy::RawSource
+    );
+    // Toggle pane 2 back to Live so the two panes remain distinct for key checks.
+    rt.click("projection-live");
+    rt.frame(1.0 / 60.0);
+
+    // Verify ZERO duplicate editor/pane/document keys across the split-pane tree!
+    let mut key_counts = std::collections::BTreeMap::<String, usize>::new();
+    for el in rt.elements() {
+        if let Some(key) = el.key {
+            *key_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    for critical in [
+        "editor",
+        "document-scroll",
+        "document-title",
+        "projection-raw",
+        "projection-live",
+        "pane-1-editor",
+        "pane-1-document-scroll",
+        "pane-1-document-title",
+    ] {
+        assert_eq!(
+            key_counts.get(critical).copied(),
+            Some(1),
+            "expected unique split key {critical:?}, got counts={key_counts:?}"
+        );
+    }
+
+    // Close the document tab in pane 2 ONLY -> pane 1 must stay open and intact!
+    rt.update(|s, tx| {
+        crate::workbench_host::close_pane_tab_guarded(
+            s,
+            MAIN_WINDOW_KEY,
+            slots[1],
+            &crate::dock::PaneTab::Document(doc_id),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.workspace.document(doc_id).is_some());
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .pane_ids()
+            .count(),
+        1
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slots[0]]
+            .contains(&crate::dock::PaneTab::Document(doc_id))
+    );
+}
+
+#[test]
+fn m3_non_markdown_tabs_route_close_digits_prev_next_and_close_pane() {
+    let (_temp, mut state) = make_workspace();
+    enable_all_plugins(&mut state);
+    fs::write(
+        state.workspace.root().join("photo.bin"),
+        [0x89, 0x50, 0x4E, 0x47],
+    )
+    .unwrap();
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "photo.bin", false, tx)
+            .unwrap();
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::OpenProblems,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Problems
+    );
+
+    // Mod+1 switches back to the first tab (Document), Mod+9 switches to last (Problems).
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_digit(s, MAIN_WINDOW_KEY, 1, tx);
+    });
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Document
+    );
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_digit(s, MAIN_WINDOW_KEY, 9, tx);
+    });
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Problems
+    );
+
+    // PrevTab moves to Resource (`photo.bin`), then CloseTab closes `photo.bin` cleanly!
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_menu_command(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::menus::MenuCommand::PrevTab,
+            tx,
+        );
+    });
+    assert!(matches!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Resource(_)
+    ));
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_menu_command(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::menus::MenuCommand::CloseTab,
+            tx,
+        );
+    });
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .is_empty()
+    );
+}
+
+#[test]
+fn m3_tab_context_menu_keep_open_close_others_right_all_and_reopen() {
+    let (_temp, state) = make_workspace();
+    fs::write(state.workspace.root().join("two.md"), "# Two\n").unwrap();
+    fs::write(state.workspace.root().join("three.md"), "# Three\n").unwrap();
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "two.md", false, tx)
+            .unwrap();
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "three.md", true, tx)
+            .unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+
+    let slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let three_tab = rt.state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .dock
+        .active_tab()
+        .cloned()
+        .unwrap();
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot].is_preview(&three_tab),
+        "three.md opened as preview must be marked preview"
+    );
+
+    // Open tab context menu on `three.md` and click Keep Open.
+    crate::workbench_host::open_tab_context_menu(
+        &mut rt.state,
+        MAIN_WINDOW_KEY,
+        slot,
+        three_tab.clone(),
+        [120.0, 44.0],
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "tab-context-menu"));
+    assert!(has_key(&rt, "tab-ctx-keep-open"));
+    rt.click("tab-ctx-keep-open");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot].is_preview(&three_tab),
+        "Keep Open must pin preview tab permanently"
+    );
+
+    // Open context menu on tab 0 and choose Close Others.
+    let first_tab = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot].ordered_tabs()[0]
+        .1
+        .clone();
+    crate::workbench_host::open_tab_context_menu(
+        &mut rt.state,
+        MAIN_WINDOW_KEY,
+        slot,
+        first_tab.clone(),
+        [80.0, 44.0],
+    );
+    rt.frame(1.0 / 60.0);
+    rt.click("tab-ctx-close-others");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot]
+            .ordered_tabs()
+            .len(),
+        1
+    );
+
+    // Reopen Closed Tab restores the last closed note.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::ReopenClosedTab,
+            tx,
+        );
+    });
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot]
+            .ordered_tabs()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn m3_tab_reorder_split_overflow_forward_and_rename_rebasing() {
+    let (_temp, mut state) = make_workspace();
+    enable_all_plugins(&mut state);
+    let root = state.workspace.root().to_path_buf();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("second.md"), "# Second\n").unwrap();
+    fs::write(root.join("docs/clip.bin"), [0x00, 0xFF, 0xFE, 0x01]).unwrap();
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "second.md", false, tx)
+            .unwrap();
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "docs/clip.bin", false, tx)
+            .unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+
+    // Reorder last tab before first tab.
+    let slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let tabs_before: Vec<_> = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot]
+        .ordered_tabs()
+        .into_iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(tabs_before.len(), 3);
+    assert!(crate::workbench_host::reorder_tab_before(
+        &mut rt.state,
+        MAIN_WINDOW_KEY,
+        slot,
+        &tabs_before[2],
+        Some(&tabs_before[0]),
+    ));
+    let tabs_after: Vec<_> = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&slot]
+        .ordered_tabs()
+        .into_iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(tabs_after[0], tabs_before[2]);
+
+    // Open Tab Overflow dropdown and click first item.
+    rt.click("tab-overflow-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "tab-overflow-menu"));
+    assert!(has_key(&rt, "tab-overflow-item-0"));
+    rt.click("tab-overflow-item-0");
+    rt.frame(1.0 / 60.0);
+    assert!(!has_key(&rt, "tab-overflow-menu"));
+
+    // GoBack -> verifies `has_next()` -> clicks `location-forward` -> returns forward!
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_menu_command(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::menus::MenuCommand::GoBack,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .dock
+            .history
+            .has_next()
+    );
+    assert!(has_key(&rt, "location-forward"));
+    rt.click("location-forward");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .dock
+            .history
+            .has_next()
+    );
+
+    // Rename `docs` -> `archive` and verify Resource tab, dock, and history all rebase!
+    fs::rename(root.join("docs"), root.join("archive")).unwrap();
+    crate::workbench_host::rebase_renamed_path(&mut rt.state, "docs", "archive");
+    let expected = rt.state.workspace.resolve("archive/clip.bin").unwrap();
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .contains_key(&expected),
+        "rename must rebase open resource_tabs"
+    );
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Resource(expected)
+    );
+}

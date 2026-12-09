@@ -1594,6 +1594,11 @@ impl PdfTabState {
         self.layout_version
     }
 
+    /// Updates the workspace-relative path after a file or folder rename.
+    pub(crate) fn rebase_path(&mut self, next: WorkspacePath) {
+        self.path = next;
+    }
+
     /// Starts (or restarts) a cancellable background load of this PDF.
     pub(crate) fn reload(&mut self) {
         if let Some(prev) = self.load_cancel.take() {

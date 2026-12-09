@@ -158,8 +158,9 @@ pub(crate) struct WindowState {
     pub(crate) last_window_title: String,
     /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
     pub(crate) last_window_size: Option<[f32; 2]>,
-    /// Cached derived document snapshot & DisplayMap to avoid per-frame CST rebuilds.
-    pub(crate) snapshot_cache: RefCell<Option<CachedSnapshot>>,
+    /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
+    /// split panes showing the same document each maintain independent cache hits.
+    pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
     /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
     pub(crate) sub: crate::workbench_host::WindowSubsystems,
@@ -199,7 +200,7 @@ impl WindowState {
             display_scale: 1.0,
             last_window_title: String::new(),
             last_window_size: None,
-            snapshot_cache: RefCell::new(None),
+            snapshot_cache: RefCell::new(BTreeMap::new()),
             sub: crate::workbench_host::WindowSubsystems::new(
                 workspace, &applied, isolated, auxiliary,
             ),
@@ -209,6 +210,52 @@ impl WindowState {
     /// Document currently holding an active IME preedit, if any.
     pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
         self.composition.as_ref().map(|c| c.document)
+    }
+
+    /// Resolves the independent [`PaneId`] for `id` in the focused split pane,
+    /// falling back to `self.pane.pane(id)` for legacy single-pane callers.
+    #[must_use]
+    pub(crate) fn active_pane_id(&self, id: DocumentId) -> Option<PaneId> {
+        self.sub
+            .dock
+            .active()
+            .and_then(|p| p.editor_panes.get(&id).copied())
+            .or_else(|| self.pane.pane(id))
+    }
+
+    /// Resolves the independent [`PaneId`] for `id` inside a specific split slot `slot`.
+    #[must_use]
+    pub(crate) fn pane_id_for_slot(
+        &self,
+        slot: Option<crate::dock::PaneSlotId>,
+        id: DocumentId,
+    ) -> Option<PaneId> {
+        slot.and_then(|s| self.sub.dock.panes.get(&s))
+            .and_then(|p| p.editor_panes.get(&id).copied())
+            .or_else(|| self.active_pane_id(id))
+    }
+
+    /// Detaches any extra split-pane `PaneId`s owned by `self.sub.dock` (outside `self.pane`).
+    pub(crate) fn detach_extra_split_panes(&mut self, workspace: &mut WorkspaceSession) {
+        for dock_pane in self.sub.dock.panes.values_mut() {
+            let entries: Vec<(DocumentId, PaneId)> = dock_pane
+                .editor_panes
+                .iter()
+                .map(|(&doc, &pane)| (doc, pane))
+                .collect();
+            dock_pane.editor_panes.clear();
+            for (doc_id, pane_id) in entries {
+                if self.pane.pane(doc_id) == Some(pane_id) {
+                    continue;
+                }
+                if let Some(doc) = workspace.document_mut(doc_id) {
+                    doc.detach_pane(pane_id);
+                    if doc.pane_ids().next().is_none() {
+                        drop(workspace.close_document(doc_id));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -249,6 +296,20 @@ impl Drop for WorkbenchState {
 pub(crate) struct WindowView<'a> {
     pub(crate) workspace: &'a WorkspaceSession,
     pub(crate) window: &'a WindowState,
+}
+
+impl WindowView<'_> {
+    /// Returns the shared document session, independent [`PaneState`], and [`PaneId`]
+    /// bound to `slot` (or the focused split pane when `slot` is `None`).
+    pub(crate) fn document_and_pane_in_slot(
+        &self,
+        slot: Option<crate::dock::PaneSlotId>,
+        id: DocumentId,
+    ) -> Option<(&DocumentSession, &PaneState, PaneId)> {
+        let document = self.workspace.document(id)?;
+        let pane_id = self.window.pane_id_for_slot(slot, id)?;
+        Some((document, document.pane(pane_id)?, pane_id))
+    }
 }
 
 /// A mutable window-local editing view over the one shared workspace.
@@ -369,7 +430,8 @@ pub(crate) trait WorkbenchRead {
     }
     fn document_and_pane(&self, id: DocumentId) -> Option<(&DocumentSession, &PaneState)> {
         let document = self.workspace().document(id)?;
-        Some((document, document.pane(self.window().pane.pane(id)?)?))
+        let pane_id = self.window().active_pane_id(id)?;
+        Some((document, document.pane(pane_id)?))
     }
     fn projection(&self) -> Option<ProjectionPolicy> {
         self.document_and_pane(self.active_document()?)
@@ -664,11 +726,12 @@ impl WorkbenchState {
         key
     }
 
-    /// Detaches only the closing window's panes and releases its unused documents.
+    /// Detaches only the closing window's panes (including split panes) and releases unused documents.
     pub(crate) fn remove_window(&mut self, key: &str) {
         if key != MAIN_WINDOW_KEY
             && let Some(mut window) = self.windows.remove(key)
         {
+            window.detach_extra_split_panes(&mut self.workspace);
             window.pane.detach_all(&mut self.workspace);
             self.app.islands.remove_window(key);
         }
@@ -913,7 +976,11 @@ impl WindowViewMut<'_> {
                 WorkspacePaneError::NotMarkdown { path } => WorkbenchError::NotMarkdown { path },
             })?;
         self.window.status = None;
+        let primary_pane_id = self.window.pane.pane(id);
         if let Some(pane) = self.window.sub.dock.active_mut() {
+            if let Some(pid) = primary_pane_id {
+                pane.editor_panes.entry(id).or_insert(pid);
+            }
             pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
         }
         self.window
@@ -936,7 +1003,11 @@ impl WindowViewMut<'_> {
         self.ime_cancel();
         let id = self.window.pane.open_document(self.workspace, relative)?;
         self.window.status = None;
+        let primary_pane_id = self.window.pane.pane(id);
         if let Some(pane) = self.window.sub.dock.active_mut() {
+            if let Some(pid) = primary_pane_id {
+                pane.editor_panes.entry(id).or_insert(pid);
+            }
             pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
         }
         self.window
@@ -952,13 +1023,12 @@ impl WindowViewMut<'_> {
     }
 
     /// Attaches an already-open workspace document to a pane in this window.
+    /// Does not modify `dock` tabs — callers such as `finish_attaching_markdown_doc`
+    /// open the `PaneTab` with the requested `preview` flag.
     pub fn attach_open_document(&mut self, id: DocumentId) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
         let id = self.window.pane.attach_open_document(self.workspace, id)?;
         self.window.status = None;
-        if let Some(pane) = self.window.sub.dock.active_mut() {
-            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
-        }
         self.window
             .sub
             .problems
@@ -984,11 +1054,27 @@ impl WindowViewMut<'_> {
         }
         self.window.sub.autosave.clear_conflict(id);
         self.ime_cancel();
+        let extra_panes: Vec<PaneId> = self
+            .window
+            .sub
+            .dock
+            .panes
+            .values_mut()
+            .filter_map(|p| {
+                p.close_tab(&crate::dock::PaneTab::Document(id));
+                p.editor_panes.remove(&id)
+            })
+            .collect();
+        let primary = self.window.pane.pane(id);
+        for pid in extra_panes {
+            if Some(pid) != primary
+                && let Some(doc) = self.workspace.document_mut(id)
+            {
+                doc.detach_pane(pid);
+            }
+        }
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
-        for pane in self.window.sub.dock.panes.values_mut() {
-            pane.close_tab(&crate::dock::PaneTab::Document(id));
-        }
         if last {
             drop(self.workspace.close_document(id));
         }
@@ -1081,11 +1167,27 @@ impl WindowViewMut<'_> {
         }
 
         self.ime_cancel();
+        let extra_panes: Vec<PaneId> = self
+            .window
+            .sub
+            .dock
+            .panes
+            .values_mut()
+            .filter_map(|p| {
+                p.close_tab(&crate::dock::PaneTab::Document(id));
+                p.editor_panes.remove(&id)
+            })
+            .collect();
+        let primary = self.window.pane.pane(id);
+        for pid in extra_panes {
+            if Some(pid) != primary
+                && let Some(doc) = self.workspace.document_mut(id)
+            {
+                doc.detach_pane(pid);
+            }
+        }
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
-        for pane in self.window.sub.dock.panes.values_mut() {
-            pane.close_tab(&crate::dock::PaneTab::Document(id));
-        }
         if last {
             drop(self.workspace.close_document(id));
         }
@@ -1214,7 +1316,7 @@ impl WindowViewMut<'_> {
             return false;
         };
         self.ime_cancel();
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         if let Some(document) = self.workspace.document_mut(id) {
@@ -1269,7 +1371,7 @@ impl WindowViewMut<'_> {
             return false;
         };
         self.ime_cancel();
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
@@ -1321,7 +1423,7 @@ impl WindowViewMut<'_> {
     pub fn paste_clipboard(&mut self, content: &rune::ClipboardContent) -> Option<Vec<u8>> {
         let id = self.active_document()?;
         self.ime_cancel();
-        let pane_id = self.window.pane.pane(id)?;
+        let pane_id = self.window.active_pane_id(id)?;
         let is_markdown = self.document_path(id).is_none_or(|path| path.is_markdown());
         let note_media_enabled = self
             .window
@@ -1552,7 +1654,7 @@ impl WindowViewMut<'_> {
             return false;
         };
         self.ime_cancel();
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
@@ -1591,7 +1693,7 @@ impl WindowViewMut<'_> {
         };
         self.ime_cancel();
         let timestamp = self.timestamp();
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
@@ -1644,6 +1746,9 @@ impl WindowViewMut<'_> {
         };
         let changed = pane.projection() != policy;
         pane.set_projection(policy);
+        if let Some(dock_pane) = self.window.sub.dock.active_mut() {
+            dock_pane.projections.insert(id, policy);
+        }
         changed
     }
 
@@ -1660,7 +1765,7 @@ impl WindowViewMut<'_> {
         let Some(id) = self.active_document() else {
             return;
         };
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return;
         };
         let range = match &self.window.composition {
@@ -1716,7 +1821,7 @@ impl WindowViewMut<'_> {
     #[must_use]
     pub fn document_and_pane(&self, id: DocumentId) -> Option<(&DocumentSession, &PaneState)> {
         let document = self.workspace.document(id)?;
-        let pane = document.pane(self.window.pane.pane(id)?)?;
+        let pane = document.pane(self.window.active_pane_id(id)?)?;
         Some((document, pane))
     }
 
@@ -1727,7 +1832,7 @@ impl WindowViewMut<'_> {
         let Some(id) = self.active_document() else {
             return false;
         };
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         let timestamp = self.timestamp();
@@ -1775,13 +1880,18 @@ impl WindowViewMut<'_> {
             .sub
             .files_panel
             .sync_open_documents(self.workspace);
+        // Editing any preview document promotes it to a permanent tab.
+        let doc_tab = crate::dock::PaneTab::Document(id);
+        for dock_pane in self.window.sub.dock.panes.values_mut() {
+            dock_pane.keep_preview(&doc_tab);
+        }
         self.window.caret_blink_visible = true;
         self.sync_table_menu(id);
     }
 
     /// Synchronizes [`TableMenuState`] with the active pane's caret inside `id`.
     pub(crate) fn sync_table_menu(&mut self, id: DocumentId) {
-        if let Some(pane_id) = self.window.pane.pane(id)
+        if let Some(pane_id) = self.window.active_pane_id(id)
             && let Some(doc) = self.workspace.document(id)
             && let Some(pane) = doc.pane(pane_id)
         {
@@ -1805,7 +1915,7 @@ impl WindowViewMut<'_> {
         let Some(id) = self.active_document() else {
             return false;
         };
-        let Some(pane) = self.window.pane.pane(id) else {
+        let Some(pane) = self.window.active_pane_id(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
@@ -1827,7 +1937,7 @@ impl WindowViewMut<'_> {
     }
 
     fn active_pane_mut(&mut self, id: DocumentId) -> Option<&mut PaneState> {
-        let pane = self.window.pane.pane(id)?;
+        let pane = self.window.active_pane_id(id)?;
         self.workspace.document_mut(id)?.pane_mut(pane)
     }
 

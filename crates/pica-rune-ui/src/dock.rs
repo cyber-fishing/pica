@@ -188,6 +188,8 @@ pub(crate) struct DockPane {
     pub return_origin: Option<ReturnOrigin>,
     /// Per-document projection overrides inside this pane.
     pub projections: BTreeMap<DocumentId, ProjectionPolicy>,
+    /// Per-pane vertical scroll offset (independent across split panes).
+    pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
 impl Default for DockPane {
@@ -208,6 +210,7 @@ impl DockPane {
             preview_tab: None,
             return_origin: None,
             projections: BTreeMap::new(),
+            scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
         }
     }
 
@@ -342,6 +345,68 @@ impl DockPane {
                 .and_then(|idx| tabs.get(idx).copied())
         };
         target.is_some_and(|handle| self.strip.activate(handle))
+    }
+
+    /// Cycles the active tab forward (`+1`) or backward (`-1`) across every tab kind.
+    pub(crate) fn cycle_tab(&mut self, delta: isize) -> Option<PaneTab> {
+        let tabs = self.strip.tabs();
+        if tabs.len() <= 1 {
+            return self.active_tab().cloned();
+        }
+        let active = self.strip.active()?;
+        let pos = tabs.iter().position(|&h| h == active)?;
+        let len = tabs.len() as isize;
+        let next_idx = ((pos as isize + delta).rem_euclid(len)) as usize;
+        let next_handle = tabs[next_idx];
+        self.strip.activate(next_handle);
+        self.entries.get(&next_handle).cloned()
+    }
+
+    /// Reorders `tab` to sit immediately before `before` (or at the end when `None`).
+    pub(crate) fn reorder_tab(&mut self, tab: &PaneTab, before: Option<&PaneTab>) -> bool {
+        let Some(handle) = self.handle_of(tab) else {
+            return false;
+        };
+        let before_handle = match before {
+            Some(target) => match self.handle_of(target) {
+                Some(h) => Some(h),
+                None => return false,
+            },
+            None => None,
+        };
+        self.strip.move_before(handle, before_handle)
+    }
+
+    /// Returns all tabs in this pane except `keep` (for "Close Others").
+    #[must_use]
+    pub(crate) fn tabs_other_than(&self, keep: &PaneTab) -> Vec<PaneTab> {
+        self.ordered_tabs()
+            .into_iter()
+            .filter(|(_, t)| *t != keep)
+            .map(|(_, t)| t.clone())
+            .collect()
+    }
+
+    /// Returns all tabs to the right of `anchor` in display order (for "Close to the Right").
+    #[must_use]
+    pub(crate) fn tabs_to_right_of(&self, anchor: &PaneTab) -> Vec<PaneTab> {
+        let ordered = self.ordered_tabs();
+        let Some(pos) = ordered.iter().position(|(_, t)| *t == anchor) else {
+            return Vec::new();
+        };
+        ordered[pos + 1..]
+            .iter()
+            .map(|(_, t)| (*t).clone())
+            .collect()
+    }
+
+    /// Returns every open tab in this pane in display order (for "Close All").
+    #[must_use]
+    pub(crate) fn all_tabs(&self) -> Vec<PaneTab> {
+        self.ordered_tabs()
+            .into_iter()
+            .map(|(_, t)| t.clone())
+            .collect()
     }
 }
 
@@ -562,6 +627,86 @@ impl WindowDock {
         self.history.visit(NavPlace::Document {
             path: path.to_owned(),
             offset: offset.get(),
+        });
+    }
+
+    /// Rewrites all matching or descendant workspace paths across panes, return origins,
+    /// navigation history, and the closed-tab stack after a file or folder rename.
+    pub(crate) fn rebase_path(
+        &mut self,
+        workspace: &pica_workspace::WorkspaceSession,
+        from: &str,
+        to: &str,
+    ) {
+        let rewrite_str = |raw: &str| -> Option<String> {
+            if raw == from {
+                Some(to.to_owned())
+            } else {
+                raw.strip_prefix(from)
+                    .and_then(|s| s.strip_prefix('/'))
+                    .map(|rest| format!("{to}/{rest}"))
+            }
+        };
+
+        for pane in self.panes.values_mut() {
+            for tab in pane.entries.values_mut() {
+                match tab {
+                    PaneTab::Pdf(p) | PaneTab::Resource(p) => {
+                        if let Some(updated) = rewrite_str(p.as_str())
+                            && let Ok(resolved) = workspace.resolve(&updated)
+                        {
+                            *p = resolved;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(origin) = &mut pane.return_origin {
+                match origin {
+                    ReturnOrigin::Tab(PaneTab::Pdf(p) | PaneTab::Resource(p)) => {
+                        if let Some(updated) = rewrite_str(p.as_str())
+                            && let Ok(resolved) = workspace.resolve(&updated)
+                        {
+                            *p = resolved;
+                        }
+                    }
+                    ReturnOrigin::Folder { folder } => {
+                        if let Some(updated) = rewrite_str(folder) {
+                            *folder = updated;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.history.edit_places(|place| match place {
+            NavPlace::Document { path, .. }
+            | NavPlace::Pdf { path, .. }
+            | NavPlace::Resource { path } => {
+                if let Some(updated) = rewrite_str(path) {
+                    *path = updated;
+                }
+            }
+            NavPlace::Folder { folder } => {
+                if let Some(updated) = rewrite_str(folder) {
+                    *folder = updated;
+                }
+            }
+        });
+
+        self.closed.edit_items(|closed| match &mut closed.target {
+            ClosedTabTarget::Path(path) => {
+                if let Some(updated) = rewrite_str(path) {
+                    *path = updated;
+                }
+            }
+            ClosedTabTarget::Folders(folder) => {
+                if let Some(updated) = rewrite_str(folder) {
+                    *folder = updated;
+                }
+            }
+            _ => {}
         });
     }
 }

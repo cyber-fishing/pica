@@ -14,7 +14,7 @@ use rune::{
 
 use crate::commands::CommandEffect;
 use crate::menus::MenuCommand;
-use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead, WorkbenchState};
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
 use crate::theme::{WorkbenchTheme, focus_color};
 use crate::workbench_host::{dispatch_action_id, dispatch_command_effect, dispatch_menu_command};
 use crate::{input, view};
@@ -211,15 +211,8 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 return true;
             }
             (d @ '1'..='9', false) => {
-                let index = (d as u8 - b'1') as usize;
-                state.route(&key, |w| {
-                    if let Some(&id) = w.tabs().tabs().get(index) {
-                        w.window.settings_panel.set_open(false);
-                        w.window.sub.active_surface =
-                            crate::workbench_host::ActiveSurface::Document;
-                        w.activate(id);
-                    }
-                });
+                let digit = d as u8 - b'0';
+                crate::workbench_host::activate_pane_digit(state, &key, digit, tx);
                 return true;
             }
             _ => {}

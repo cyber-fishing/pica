@@ -113,6 +113,13 @@ impl WorkspacePane {
         self.panes.get(&id).copied()
     }
 
+    /// Rebinds `id` in this window to a surviving split pane's [`PaneId`].
+    pub fn replace_pane_id(&mut self, id: DocumentId, pane: PaneId) {
+        if self.panes.contains_key(&id) {
+            self.panes.insert(id, pane);
+        }
+    }
+
     /// Detaches this window's pane for `id` without closing the shared document.
     /// The caller decides whether a dirty document may leave this window, and
     /// closes the document itself when [`Self::is_last_pane`] was `true` before

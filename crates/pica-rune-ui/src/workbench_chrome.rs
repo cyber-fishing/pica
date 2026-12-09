@@ -121,7 +121,7 @@ pub(crate) fn menubar_section(
             can_undo,
             can_redo,
             can_go_back: window.sub.dock.history.has_previous(),
-            can_go_forward: false,
+            can_go_forward: window.sub.dock.history.has_next(),
             has_closed_tab: !window.sub.dock.closed.is_empty(),
             can_split: window.sub.dock.can_split(),
             can_close_pane: window.sub.dock.pane_count() > 1,
@@ -132,7 +132,7 @@ pub(crate) fn menubar_section(
         let key_open = window_key.to_owned();
         let key_cmd = window_key.to_owned();
         row()
-            .key("workbench-menubar")
+            .key("workbench-menubar-bar")
             .w_full()
             .px(8.0)
             .fill(theme.canvas)
@@ -626,6 +626,7 @@ pub(crate) fn main_surface_view(
         window_key,
         &effective_surface(window),
         window_view.active_document(),
+        None,
         theme,
         overlays,
     )
@@ -655,11 +656,91 @@ fn render_dock_pane(
     if let Some(p) = pane {
         for (_handle, tab) in p.ordered_tabs() {
             let is_tab_active = active_tab.as_ref() == Some(tab);
+            let is_preview = p.is_preview(tab);
+            let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
             let title = pane_tab_title(window_view, tab);
+            let title_font = if is_preview {
+                theme.detail.italic()
+            } else {
+                theme.detail
+            };
             let tab_click = tab.clone();
             let tab_close = tab.clone();
+            let tab_ctx = tab.clone();
+            let tab_drag = tab.clone();
+            let tab_drop = tab.clone();
             let k_act = window_key.to_owned();
             let k_cls = window_key.to_owned();
+            let k_ctx = window_key.to_owned();
+            let k_drag = window_key.to_owned();
+            let mut label_row = row()
+                .role("tab")
+                .checked(is_tab_active)
+                .shrink()
+                .gap(5.0)
+                .items_center()
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    // If a tab drag is in progress, clicking/dropping onto this tab reorders it!
+                    let dragged = s
+                        .windows
+                        .get_mut(&k_act)
+                        .and_then(|w| w.sub.dragging_tab.take());
+                    if let Some((from_slot, dragged_tab)) = dragged {
+                        if from_slot == slot && dragged_tab != tab_drop {
+                            crate::workbench_host::reorder_tab_before(
+                                s,
+                                &k_act,
+                                slot,
+                                &dragged_tab,
+                                Some(&tab_drop),
+                            );
+                        } else if from_slot != slot {
+                            crate::workbench_host::move_or_split_tab(
+                                s,
+                                &k_act,
+                                from_slot,
+                                dragged_tab,
+                                slot,
+                                None,
+                                tx,
+                            );
+                        }
+                        return;
+                    }
+                    if is_tab_active && is_preview {
+                        crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_click);
+                    }
+                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_click, tx);
+                })
+                .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
+                    if (drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0)
+                        && let Some(w) = s.windows.get_mut(&k_drag)
+                    {
+                        w.sub.dragging_tab = Some((slot, tab_drag.clone()));
+                    }
+                })
+                .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
+                    crate::workbench_host::open_tab_context_menu(
+                        s,
+                        &k_ctx,
+                        slot,
+                        tab_ctx.clone(),
+                        [pos.x, pos.y],
+                    );
+                })
+                .child(
+                    text(title)
+                        .font(title_font)
+                        .color(if is_tab_active {
+                            theme.ink
+                        } else {
+                            theme.muted
+                        })
+                        .truncate(),
+                );
+            if dirty {
+                label_row = label_row.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
+            }
             header_tabs = header_tabs.child(
                 row()
                     .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
@@ -677,37 +758,20 @@ fn render_dock_pane(
                         Color::TRANSPARENT
                     })
                     .hover(theme.hover)
+                    .child(label_row)
                     .child(
                         row()
-                            .role("tab")
-                            .checked(is_tab_active)
-                            .shrink()
-                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                crate::workbench_host::activate_pane_tab(
-                                    s, &k_act, slot, &tab_click, tx,
-                                );
-                            })
-                            .child(
-                                text(title)
-                                    .font(theme.detail)
-                                    .color(if is_tab_active {
-                                        theme.ink
-                                    } else {
-                                        theme.muted
-                                    })
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        row()
+                            .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
                             .role("button")
-                            .label("Close tab")
+                            .label(tr("tabs.close"))
                             .size(18.0, 18.0)
                             .center()
                             .radius(3.0)
                             .hover(theme.hover)
-                            .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                                crate::workbench_host::close_pane_tab(s, &k_cls, slot, &tab_close);
+                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                crate::workbench_host::close_pane_tab_guarded(
+                                    s, &k_cls, slot, &tab_close, tx,
+                                );
                             })
                             .child(
                                 text("×")
@@ -720,13 +784,15 @@ fn render_dock_pane(
         }
     }
 
+    let k_ov = window_key.to_owned();
     let k_close_pane = window_key.to_owned();
     let k_focus_pane = window_key.to_owned();
+    let k_drop_pane = window_key.to_owned();
     let pane_header = row()
         .w_full()
         .h(32.0)
         .px(8.0)
-        .gap(6.0)
+        .gap(4.0)
         .items_center()
         .fill(theme.canvas)
         .border_sides(
@@ -736,19 +802,41 @@ fn render_dock_pane(
         .child(header_tabs)
         .child(
             row()
-                .key(format!("{}-close-pane", slot.key()))
+                .key(format!("{}-tab-overflow", slot.key()))
                 .role("button")
-                .label("Close split pane")
+                .label(tr("shell.tab_overflow"))
                 .size(22.0, 22.0)
                 .center()
                 .radius(4.0)
                 .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                    if let Some(w) = s.windows.get_mut(&k_close_pane)
-                        && w.sub.dock.close_pane(slot).is_some()
-                    {
-                        crate::workbench_host::sync_active_surface_from_dock(w);
+                .on_press(move |s: &mut WorkbenchState| {
+                    if let Some(w) = s.windows.get_mut(&k_ov) {
+                        w.sub.tab_context_menu = None;
+                        w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
+                            None
+                        } else {
+                            Some(slot)
+                        };
                     }
+                })
+                .child(
+                    text("▾")
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .key(format!("{}-close-pane", slot.key()))
+                .role("button")
+                .label(tr("menu.close_pane"))
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::close_split_pane_guarded(s, &k_close_pane, slot, tx);
                 })
                 .child(
                     text("×")
@@ -766,6 +854,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::Document,
             Some(doc_id),
+            Some(slot),
             theme,
             overlays,
         ),
@@ -776,6 +865,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::Pdf(path),
             None,
+            Some(slot),
             theme,
             overlays,
         ),
@@ -786,6 +876,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::Resource(path),
             None,
+            Some(slot),
             theme,
             overlays,
         ),
@@ -796,6 +887,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::FolderBrowser,
             None,
+            Some(slot),
             theme,
             overlays,
         ),
@@ -806,6 +898,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::Problems,
             None,
+            Some(slot),
             theme,
             overlays,
         ),
@@ -816,6 +909,7 @@ fn render_dock_pane(
             window_key,
             &ActiveSurface::Review,
             None,
+            Some(slot),
             theme,
             overlays,
         ),
@@ -826,18 +920,25 @@ fn render_dock_pane(
     };
 
     col()
-        .key(slot.key())
+        .key(format!("{}-content", slot.key()))
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .on_any_press(move |s: &mut WorkbenchState, _btn, _ev, _tx| {
-            if let Some(w) = s.windows.get_mut(&k_focus_pane)
+        .on_any_press(move |s: &mut WorkbenchState, _btn, ev, _tx| {
+            if ev.x >= 0.0
+                && ev.y >= 0.0
+                && ev.x <= ev.w
+                && ev.y <= ev.h
+                && let Some(w) = s.windows.get_mut(&k_focus_pane)
                 && w.sub.dock.active_pane != slot
             {
                 w.sub.dock.active_pane = slot;
                 crate::workbench_host::sync_active_surface_from_dock(w);
             }
+        })
+        .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
+            crate::workbench_host::handle_pane_file_drop(s, &k_drop_pane, Some(slot), paths, tx);
         })
         .child(pane_header)
         .child(body)
@@ -866,10 +967,18 @@ fn render_surface(
     window_key: &str,
     surface: &ActiveSurface,
     doc_override: Option<DocumentId>,
+    pane_slot: Option<crate::dock::PaneSlotId>,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
+    let k_empty_drop = window_key.to_owned();
+    let empty_with_drop = move || {
+        let k = k_empty_drop.clone();
+        crate::view::empty_state(theme).on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
+            crate::workbench_host::handle_pane_file_drop(s, &k, pane_slot, paths, tx);
+        })
+    };
     match surface {
         ActiveSurface::FolderBrowser => {
             let k_read = window_key.to_owned();
@@ -898,14 +1007,22 @@ fn render_surface(
         }
         ActiveSurface::Pdf(path) => {
             let Some(pdf) = window.sub.pdf_tabs.get(path) else {
-                return crate::view::empty_state(theme);
+                return empty_with_drop();
             };
             let p_get = path.clone();
             let p_mut = path.clone();
             let k_get = window_key.to_owned();
             let k_mut = window_key.to_owned();
             let k_act = window_key.to_owned();
-            let loc = location_bar_for_path(state, window_key, path.as_str(), None, false, theme);
+            let loc = location_bar_for_path(
+                state,
+                window_key,
+                path.as_str(),
+                None,
+                false,
+                pane_slot,
+                theme,
+            );
             col()
                 .w_full()
                 .grow(1.0)
@@ -931,12 +1048,20 @@ fn render_surface(
         }
         ActiveSurface::Resource(path) => {
             let Some(tab) = window.sub.resource_tabs.get(path) else {
-                return crate::view::empty_state(theme);
+                return empty_with_drop();
             };
             let p_mut = path.clone();
             let k_mut = window_key.to_owned();
             let k_act = window_key.to_owned();
-            let loc = location_bar_for_path(state, window_key, path.as_str(), None, false, theme);
+            let loc = location_bar_for_path(
+                state,
+                window_key,
+                path.as_str(),
+                None,
+                false,
+                pane_slot,
+                theme,
+            );
             col()
                 .w_full()
                 .grow(1.0)
@@ -998,7 +1123,7 @@ fn render_surface(
         ActiveSurface::Document | ActiveSurface::Settings => {
             let active = doc_override.or_else(|| window_view.active_document());
             let Some(doc_id) = active else {
-                return crate::view::empty_state(theme);
+                return empty_with_drop();
             };
             let rel_path = window_view.document_path(doc_id).map_or("", |p| p.as_str());
             let save_state = if window.sub.autosave.is_conflicted(doc_id) {
@@ -1013,7 +1138,9 @@ fn render_surface(
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
-            let loc = location_bar_for_path(state, window_key, rel_path, save_state, is_md, theme);
+            let loc = location_bar_for_path(
+                state, window_key, rel_path, save_state, is_md, pane_slot, theme,
+            );
             let conflict_banner =
                 disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
             col()
@@ -1027,6 +1154,7 @@ fn render_surface(
                     window_view,
                     window_key,
                     doc_id,
+                    pane_slot,
                     theme,
                     window.display_scale.max(1.0),
                     overlays,
@@ -1035,12 +1163,14 @@ fn render_surface(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn location_bar_for_path(
     state: &WorkbenchState,
     window_key: &str,
     relative_path: &str,
     save_state: Option<DocumentSaveState>,
     is_markdown: bool,
+    pane_slot: Option<crate::dock::PaneSlotId>,
     theme: WorkbenchTheme,
 ) -> El {
     let Some(window) = state.windows.get(window_key) else {
@@ -1062,18 +1192,24 @@ fn location_bar_for_path(
             window.sub.sidebar_width
         })
     .max(240.0);
+    let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
+    let key_prefix = match pane_slot {
+        Some(slot) if !is_focused => format!("{}-", slot.key()),
+        _ => String::new(),
+    };
+    let is_preview = pane_slot
+        .and_then(|s| window.sub.dock.panes.get(&s))
+        .or_else(|| window.sub.dock.active())
+        .is_some_and(|p| p.active_tab().is_some_and(|t| p.is_preview(t)));
     let props = LocationBarProps {
         workspace_name,
         relative_path: relative_path.to_owned(),
         return_origin: window.sub.return_origin.clone(),
         can_go_back: window.sub.dock.history.has_previous(),
+        can_go_forward: window.sub.dock.history.has_next(),
+        key_prefix,
         save_state,
-        is_preview: window
-            .sub
-            .dock
-            .active()
-            .and_then(|p| p.preview_tab)
-            .is_some(),
+        is_preview,
         show_format: is_markdown && plugins.enabled(plugin_ids::FORMATTER),
         show_export: is_markdown && plugins.enabled(plugin_ids::DOCUMENT_EXPORT),
         pane_width,
@@ -1743,6 +1879,16 @@ pub(crate) fn mount_overlays(
             .build(&kit, overlays);
     }
 
+    // 10d. Tab Right-Click Context Menu (`tabs.*`)
+    if let Some(ctx_menu) = window.sub.tab_context_menu.clone() {
+        mount_tab_context_menu_overlay(state, window_view, window_key, &ctx_menu, theme, overlays);
+    }
+
+    // 10e. Open Tabs Overflow Dropdown (`shell.tab_overflow`)
+    if let Some(ov_slot) = window.sub.tab_overflow_open {
+        mount_tab_overflow_overlay(window_view, window_key, ov_slot, theme, overlays);
+    }
+
     // 11. Toast Stack (always mounted last so toasts float cleanly on top)
     let k_toast = window_key.to_owned();
     let k_res_act = window_key.to_owned();
@@ -1988,4 +2134,372 @@ pub(crate) fn recovery_banner_view(
     }
 
     rows
+}
+
+fn menu_row_item(
+    key: &'static str,
+    label: String,
+    disabled: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut Tx) + 'static,
+) -> El {
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .label(label.clone())
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .items_center()
+        .radius(5.0)
+        .child(
+            text(label)
+                .font(theme.detail)
+                .color(if disabled {
+                    theme.muted.alpha(0.55)
+                } else {
+                    theme.ink
+                })
+                .truncate(),
+        );
+    if !disabled {
+        item = item
+            .focusable(true)
+            .hover(theme.hover)
+            .on_press_tx(on_press);
+    }
+    item
+}
+
+fn mount_tab_context_menu_overlay(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    ctx: &crate::workbench_host::TabContextMenuState,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let window = window_view.window;
+    let slot = ctx.slot;
+    let tab = &ctx.tab;
+    let pane = window.sub.dock.panes.get(&slot);
+    let is_preview = pane.is_some_and(|p| p.is_preview(tab));
+    let others = pane.map_or_else(Vec::new, |p| p.tabs_other_than(tab));
+    let right_tabs = pane.map_or_else(Vec::new, |p| p.tabs_to_right_of(tab));
+    let all_tabs = pane.map_or_else(Vec::new, crate::dock::DockPane::all_tabs);
+    let can_reopen = !window.sub.dock.closed.is_empty();
+    let can_split = window.sub.dock.can_split() && !tab.is_singleton();
+    let export_enabled = window
+        .settings_panel
+        .applied_settings()
+        .plugins
+        .enabled(plugin_ids::DOCUMENT_EXPORT);
+
+    let file_rel: Option<String> = match tab {
+        crate::dock::PaneTab::Document(id) => state
+            .workspace
+            .document_path(*id)
+            .map(|p| p.as_str().to_owned()),
+        crate::dock::PaneTab::Pdf(p) | crate::dock::PaneTab::Resource(p) => {
+            Some(p.as_str().to_owned())
+        }
+        _ => None,
+    };
+    let abs_path: Option<std::path::PathBuf> = match tab {
+        crate::dock::PaneTab::Document(id) => state
+            .workspace
+            .document_path(*id)
+            .map(|p| state.workspace.absolute(p)),
+        crate::dock::PaneTab::Pdf(p) | crate::dock::PaneTab::Resource(p) => {
+            Some(state.workspace.absolute(p))
+        }
+        _ => None,
+    };
+    let md_doc_id = match tab {
+        crate::dock::PaneTab::Document(id)
+            if state
+                .workspace
+                .document_path(*id)
+                .is_some_and(pica_workspace::WorkspacePath::is_markdown) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    };
+
+    let mut panel = col()
+        .key("tab-context-menu")
+        .role("menu")
+        .w(210.0)
+        .padding(4.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(theme.raised)
+        .border(1.0, theme.rule)
+        .shadow(6.0, 20.0, Color::BLACK.alpha(0.24));
+
+    if is_preview {
+        let k = window_key.to_owned();
+        let t = tab.clone();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-keep-open",
+            tr("tabs.keep_open"),
+            false,
+            theme,
+            move |s, _| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::keep_preview_tab(s, &k, slot, &t);
+            },
+        ));
+    }
+
+    {
+        let k = window_key.to_owned();
+        let t = tab.clone();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-close",
+            tr("tabs.close"),
+            false,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::close_pane_tab_guarded(s, &k, slot, &t, tx);
+            },
+        ));
+    }
+    {
+        let k = window_key.to_owned();
+        let disabled = others.is_empty();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-close-others",
+            tr("tabs.close_others"),
+            disabled,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::close_many_tabs_guarded(s, &k, slot, others.clone(), tx);
+            },
+        ));
+    }
+    {
+        let k = window_key.to_owned();
+        let disabled = right_tabs.is_empty();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-close-right",
+            tr("tabs.close_right"),
+            disabled,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::close_many_tabs_guarded(s, &k, slot, right_tabs.clone(), tx);
+            },
+        ));
+    }
+    {
+        let k = window_key.to_owned();
+        let disabled = all_tabs.is_empty();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-close-all",
+            tr("tabs.close_all"),
+            disabled,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::close_many_tabs_guarded(s, &k, slot, all_tabs.clone(), tx);
+            },
+        ));
+    }
+
+    panel = panel.child(el().w_full().h(1.0).my(2.0).fill(theme.rule));
+
+    {
+        let k = window_key.to_owned();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-reopen-closed",
+            tr("tabs.reopen_closed"),
+            !can_reopen,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    &k,
+                    crate::commands::CommandEffect::ReopenClosedTab,
+                    tx,
+                );
+            },
+        ));
+    }
+    if can_split {
+        let k = window_key.to_owned();
+        let t = tab.clone();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-split-right",
+            tr("menu.split_right"),
+            false,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                let _ = crate::workbench_host::move_or_split_tab(
+                    s,
+                    &k,
+                    slot,
+                    t.clone(),
+                    slot,
+                    Some(rune_kit::DockEdge::Right),
+                    tx,
+                );
+            },
+        ));
+    }
+
+    if let Some(rel) = file_rel {
+        panel = panel.child(el().w_full().h(1.0).my(2.0).fill(theme.rule));
+        let k = window_key.to_owned();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-copy-path",
+            tr("tabs.copy_path"),
+            false,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                tx.copy(rel.clone());
+            },
+        ));
+    }
+    if let Some(abs) = abs_path {
+        let k = window_key.to_owned();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-reveal",
+            tr("files.show_in_file_manager"),
+            false,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                let _ = tx.reveal_path(&abs);
+            },
+        ));
+    }
+    if export_enabled && let Some(doc_id) = md_doc_id {
+        let k = window_key.to_owned();
+        panel = panel.child(menu_row_item(
+            "tab-ctx-export",
+            tr("menu.export"),
+            false,
+            theme,
+            move |s, _| {
+                crate::workbench_host::close_tab_context_menu(s, &k);
+                crate::workbench_host::open_export_for_document(s, &k, doc_id);
+            },
+        ));
+    }
+
+    let x = ctx.pos[0].clamp(8.0, (window.sub.viewport_width - 220.0).max(8.0));
+    let y = ctx.pos[1].clamp(40.0, 520.0);
+    let k_bg = window_key.to_owned();
+    overlays.push(
+        col()
+            .key("tab-context-menu-backdrop")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .items_start()
+            .justify_start()
+            .pl(x)
+            .pt(y)
+            .on_press(move |s: &mut WorkbenchState| {
+                crate::workbench_host::close_tab_context_menu(s, &k_bg);
+            })
+            .child(panel),
+    );
+}
+
+fn mount_tab_overflow_overlay(
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let window = window_view.window;
+    let Some(pane) = window.sub.dock.panes.get(&slot) else {
+        return;
+    };
+    let active_tab = pane.active_tab();
+    let mut list = col()
+        .key("tab-overflow-menu")
+        .role("menu")
+        .label(tr("shell.tab_overflow"))
+        .w(240.0)
+        .padding(4.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(theme.raised)
+        .border(1.0, theme.rule)
+        .shadow(6.0, 20.0, Color::BLACK.alpha(0.24));
+
+    for (idx, (_h, tab)) in pane.ordered_tabs().into_iter().enumerate() {
+        let is_active = active_tab == Some(tab);
+        let title = pane_tab_title(window_view, tab);
+        let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
+        let k = window_key.to_owned();
+        let tab_pick = tab.clone();
+        let mut item = row()
+            .key(format!("tab-overflow-item-{idx}"))
+            .role("menuitem")
+            .label(title.clone())
+            .focusable(true)
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .items_center()
+            .justify_between()
+            .radius(5.0)
+            .fill(if is_active {
+                theme.active_tab
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(theme.hover)
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                if let Some(w) = s.windows.get_mut(&k) {
+                    w.sub.tab_overflow_open = None;
+                }
+                crate::workbench_host::activate_pane_tab(s, &k, slot, &tab_pick, tx);
+            })
+            .child(
+                text(title)
+                    .font(if pane.is_preview(tab) {
+                        theme.detail.italic()
+                    } else {
+                        theme.detail
+                    })
+                    .color(if is_active { theme.ink } else { theme.muted })
+                    .truncate(),
+            );
+        if dirty {
+            item = item.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
+        }
+        list = list.child(item);
+    }
+
+    let k_bg = window_key.to_owned();
+    overlays.push(
+        row()
+            .key("tab-overflow-backdrop")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .items_start()
+            .justify_end()
+            .pr(16.0)
+            .pt(44.0)
+            .on_press(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_bg) {
+                    w.sub.tab_overflow_open = None;
+                }
+            })
+            .child(list),
+    );
 }

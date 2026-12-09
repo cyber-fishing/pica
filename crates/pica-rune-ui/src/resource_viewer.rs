@@ -778,6 +778,12 @@ impl ResourceTabState {
         }
     }
 
+    /// Updates the workspace-relative and absolute path after a file or folder rename.
+    pub(crate) fn rebase_path(&mut self, next: WorkspacePath) {
+        self.abs_path = self.workspace_root.join(next.as_str());
+        self.path = next;
+    }
+
     /// Reclassifies the resource from disk, dropping stale frames and errors first.
     pub(crate) fn refresh(&mut self) {
         self.capture_position();
@@ -2714,6 +2720,7 @@ mod tests {
 
     #[test]
     fn binary_missing_unsafe_not_a_file_changed_and_media_disabled_states_are_localized() {
+        let _locale_guard = crate::i18n::lock_global_locale_for_test();
         let mut locale = LocaleHost::with_system_languages(Language::English, vec!["en-US".into()]);
         let (dir, session) = open_workspace();
         fs::write(dir.path().join("invalid_utf8.bin"), [0xFF, 0xFE, 0xFD]).unwrap();

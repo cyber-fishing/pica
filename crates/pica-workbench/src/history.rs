@@ -47,6 +47,11 @@ impl<L: Place> History<L> {
         self.cursor > 0
     }
 
+    /// Whether a later place exists after navigating back.
+    pub fn has_next(&self) -> bool {
+        self.cursor + 1 < self.entries.len()
+    }
+
     /// Replaces the current place with `place`: the user moved inside it.
     pub fn update_current(&mut self, place: L) {
         match self.entries.get_mut(self.cursor) {

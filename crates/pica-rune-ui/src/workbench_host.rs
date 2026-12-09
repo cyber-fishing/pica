@@ -114,8 +114,24 @@ pub(crate) enum ActiveSurface {
 /// Deferred action paused behind the Unsaved Changes Save / Don't Save / Cancel modal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingDirtyAction {
-    /// Close one document tab in the active window.
+    /// Close one document tab in the active window (legacy single-pane path).
     CloseDocument(DocumentId),
+    /// Close one specific tab in a specific split pane slot.
+    ClosePaneTab {
+        /// Owning split pane slot.
+        slot: crate::dock::PaneSlotId,
+        /// Tab to close.
+        tab: PaneTab,
+    },
+    /// Close multiple tabs in a specific split pane slot (Close Others / Right / All).
+    CloseManyTabs {
+        /// Owning split pane slot.
+        slot: crate::dock::PaneSlotId,
+        /// Tabs to close.
+        tabs: Vec<PaneTab>,
+    },
+    /// Close an entire split pane slot.
+    ClosePane(crate::dock::PaneSlotId),
     /// Close the current native window.
     CloseWindow,
     /// Switch the workspace folder (optionally opening one file right after).
@@ -127,6 +143,17 @@ pub(crate) enum PendingDirtyAction {
     },
     /// Quit the entire application.
     QuitApp,
+}
+
+/// Active right-click context menu anchored to a tab in a specific split pane.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TabContextMenuState {
+    /// Split pane slot containing the tab.
+    pub slot: crate::dock::PaneSlotId,
+    /// Clicked tab.
+    pub tab: PaneTab,
+    /// Window-coordinate anchor `[x, y]`.
+    pub pos: [f32; 2],
 }
 
 /// Active Unsaved Changes modal prompt waiting for Save / Don't Save / Cancel.
@@ -174,7 +201,11 @@ impl AppSubsystems {
         settings: &Settings,
         isolated: bool,
     ) -> Result<Self, WorkbenchError> {
-        let locale = LocaleHost::new(settings.general.language);
+        let locale = if isolated {
+            LocaleHost::isolated(settings.general.language)
+        } else {
+            LocaleHost::new(settings.general.language)
+        };
         let mcp_workspace = WorkspaceSession::open(workspace_root, WorkspaceConfig::default())?;
         let mcp_config = ServerConfig {
             mode: map_write_mode(settings.mcp.write_mode),
@@ -325,6 +356,15 @@ pub(crate) struct WindowSubsystems {
     pub(crate) watch_degraded_reported: Option<String>,
     /// Debounced OS window-frame save deadline & rectangle.
     pub(crate) pending_frame_save: Option<(Instant, WindowFrame)>,
+    /// Active tab right-click context menu, if any.
+    pub(crate) tab_context_menu: Option<TabContextMenuState>,
+    /// Which split pane currently has the Open Tabs overflow popover open, if any.
+    pub(crate) tab_overflow_open: Option<crate::dock::PaneSlotId>,
+    /// Currently dragged tab (`(source_slot, tab)`), if a tab drag is in progress.
+    pub(crate) dragging_tab: Option<(crate::dock::PaneSlotId, PaneTab)>,
+    /// True while replaying a `GoBack` / `GoForward` navigation so `open_workspace_path`
+    /// does not overwrite or truncate the forward history stack.
+    pub(crate) navigating_history: bool,
 }
 
 impl WindowSubsystems {
@@ -429,6 +469,10 @@ impl WindowSubsystems {
             hidden_conflict_docs: BTreeSet::new(),
             watch_degraded_reported: None,
             pending_frame_save: None,
+            tab_context_menu: None,
+            tab_overflow_open: None,
+            dragging_tab: None,
+            navigating_history: false,
         }
     }
 
@@ -1363,10 +1407,12 @@ pub(crate) fn open_workspace_path(
             if let Some(pane) = window.sub.dock.active_mut() {
                 pane.open_tab(PaneTab::Pdf(resolved.clone()), preview, None);
             }
-            window.sub.dock.history.visit(crate::dock::NavPlace::Pdf {
-                path: resolved.as_str().to_owned(),
-                page: 1,
-            });
+            if !window.sub.navigating_history {
+                window.sub.dock.history.visit(crate::dock::NavPlace::Pdf {
+                    path: resolved.as_str().to_owned(),
+                    page: 1,
+                });
+            }
             window
                 .sub
                 .session_persistence
@@ -1405,13 +1451,15 @@ pub(crate) fn open_workspace_path(
         if let Some(pane) = window.sub.dock.active_mut() {
             pane.open_tab(PaneTab::Resource(resolved.clone()), preview, None);
         }
-        window
-            .sub
-            .dock
-            .history
-            .visit(crate::dock::NavPlace::Resource {
-                path: resolved.as_str().to_owned(),
-            });
+        if !window.sub.navigating_history {
+            window
+                .sub
+                .dock
+                .history
+                .visit(crate::dock::NavPlace::Resource {
+                    path: resolved.as_str().to_owned(),
+                });
+        }
         window
             .sub
             .session_persistence
@@ -1539,31 +1587,74 @@ pub(crate) fn dispatch_command_effect(
             tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         CommandEffect::SplitRight => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                let current_tab = window
+            let source_info = state.windows.get(window_key).map(|w| {
+                let current_tab = w
                     .sub
                     .dock
                     .active_tab()
                     .cloned()
-                    .or_else(|| window.pane.tabs().active().map(PaneTab::Document));
-                let active = window.sub.dock.active_pane;
-                if let Some(new_slot) = window
-                    .sub
-                    .dock
-                    .split_pane(active, rune_kit::DockEdge::Right)
-                    && let Some(tab) = current_tab
-                    && !tab.is_singleton()
-                    && let Some(pane) = window.sub.dock.panes.get_mut(&new_slot)
-                {
-                    pane.open_tab(tab, false, None);
+                    .or_else(|| w.pane.tabs().active().map(PaneTab::Document));
+                let active_slot = w.sub.dock.active_pane;
+                let source_proj = match &current_tab {
+                    Some(PaneTab::Document(id)) => w
+                        .pane_id_for_slot(Some(active_slot), *id)
+                        .and_then(|pid| state.workspace.document(*id)?.pane(pid))
+                        .map(|p| p.projection()),
+                    _ => None,
+                };
+                (active_slot, current_tab, source_proj)
+            });
+            if let Some((active_slot, current_tab, source_proj)) = source_info {
+                let new_slot = state.windows.get_mut(window_key).and_then(|w| {
+                    w.sub
+                        .dock
+                        .split_pane(active_slot, rune_kit::DockEdge::Right)
+                });
+                if let Some(new_slot) = new_slot {
+                    if let Some(tab) = current_tab
+                        && !tab.is_singleton()
+                    {
+                        if let PaneTab::Document(doc_id) = tab {
+                            let _ = attach_document_in_slot(
+                                state,
+                                window_key,
+                                new_slot,
+                                doc_id,
+                                source_proj,
+                            );
+                        }
+                        if let Some(w) = state.windows.get_mut(window_key) {
+                            if let Some(pane) = w.sub.dock.panes.get_mut(&new_slot) {
+                                pane.open_tab(tab, false, None);
+                            }
+                            sync_active_surface_from_dock(w);
+                            w.sub
+                                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                        }
+                    }
+                    mark_session_dirty(state, window_key);
+                } else if let Some(w) = state.windows.get_mut(window_key) {
+                    w.sub.toasts.push_info(
+                        crate::i18n::tr("shell.pane_limit"),
+                        tx.clock(),
+                        Some(tx),
+                    );
                 }
             }
         }
         CommandEffect::FocusNextPane => {
+            let mut focused_doc = false;
             if let Some(window) = state.windows.get_mut(window_key)
                 && window.sub.dock.focus_next_pane()
             {
                 sync_active_surface_from_dock(window);
+                window
+                    .sub
+                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                focused_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
+            }
+            if focused_doc {
+                tx.focus(crate::view::EDITOR_KEY, false);
             }
         }
         CommandEffect::ReopenClosedTab => {
@@ -1731,17 +1822,18 @@ pub(crate) fn dispatch_menu_command(
             tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         MenuCommand::CloseTab => {
-            let active_doc = state
-                .windows
-                .get(window_key)
-                .and_then(|w| w.pane.tabs().active());
-            if let Some(id) = active_doc {
-                let _ = request_dirty_guarded_action(
-                    state,
-                    window_key,
-                    PendingDirtyAction::CloseDocument(id),
-                    tx,
-                );
+            let target = state.windows.get(window_key).and_then(|w| {
+                let slot = w.sub.dock.active_pane;
+                let tab = w
+                    .sub
+                    .dock
+                    .active_tab()
+                    .cloned()
+                    .or_else(|| w.pane.tabs().active().map(PaneTab::Document))?;
+                Some((slot, tab))
+            });
+            if let Some((slot, tab)) = target {
+                close_pane_tab_guarded(state, window_key, slot, &tab, tx);
             }
         }
         MenuCommand::Undo => {
@@ -1830,37 +1922,22 @@ pub(crate) fn dispatch_menu_command(
             dispatch_command_effect(state, window_key, CommandEffect::SplitRight, tx);
         }
         MenuCommand::ClosePane => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                let active = window.sub.dock.active_pane;
-                let _ = window.sub.dock.close_pane(active);
+            if let Some(active) = state
+                .windows
+                .get(window_key)
+                .map(|w| w.sub.dock.active_pane)
+            {
+                close_split_pane_guarded(state, window_key, active, tx);
             }
         }
         MenuCommand::FocusNextPane => {
             dispatch_command_effect(state, window_key, CommandEffect::FocusNextPane, tx);
         }
         MenuCommand::PrevTab => {
-            state.route(window_key, |w| {
-                let tabs = w.tabs().tabs().to_vec();
-                if tabs.len() > 1
-                    && let Some(active) = w.active_document()
-                    && let Some(pos) = tabs.iter().position(|&id| id == active)
-                {
-                    let prev = (pos + tabs.len() - 1) % tabs.len();
-                    w.activate(tabs[prev]);
-                }
-            });
+            cycle_active_pane_tab(state, window_key, -1, tx);
         }
         MenuCommand::NextTab => {
-            state.route(window_key, |w| {
-                let tabs = w.tabs().tabs().to_vec();
-                if tabs.len() > 1
-                    && let Some(active) = w.active_document()
-                    && let Some(pos) = tabs.iter().position(|&id| id == active)
-                {
-                    let next = (pos + 1) % tabs.len();
-                    w.activate(tabs[next]);
-                }
-            });
+            cycle_active_pane_tab(state, window_key, 1, tx);
         }
         MenuCommand::ReopenClosedTab => {
             dispatch_command_effect(state, window_key, CommandEffect::ReopenClosedTab, tx);
@@ -1878,6 +1955,9 @@ fn navigate_to_place(
     tx: &mut Tx,
 ) {
     use crate::dock::NavPlace;
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.navigating_history = true;
+    }
     match place {
         NavPlace::Document { path, offset } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
@@ -1902,6 +1982,9 @@ fn navigate_to_place(
         NavPlace::Folder { folder } => {
             open_folder_browser(state, window_key, Some(&folder));
         }
+    }
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.navigating_history = false;
     }
 }
 
@@ -2081,10 +2164,7 @@ pub(crate) fn dispatch_files_action(
             mark_session_dirty(state, window_key);
         }
         FilesAction::Renamed { from, to, .. } => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.folder_browser.rebase_path(&from, &to);
-                window.sub.folder_browser.refresh(&state.workspace);
-            }
+            rebase_renamed_path(state, &from, &to);
         }
         FilesAction::ShowNotice(msg) => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -2270,14 +2350,16 @@ pub(crate) fn open_source_text_path(
         if let Some(pane) = window.sub.dock.active_mut() {
             pane.open_tab(PaneTab::Document(id), preview, None);
         }
-        window
-            .sub
-            .dock
-            .history
-            .visit(crate::dock::NavPlace::Document {
-                path: resolved.as_str().to_owned(),
-                offset: 0,
-            });
+        if !window.sub.navigating_history {
+            window
+                .sub
+                .dock
+                .history
+                .visit(crate::dock::NavPlace::Document {
+                    path: resolved.as_str().to_owned(),
+                    offset: 0,
+                });
+        }
         window
             .sub
             .session_persistence
@@ -2814,6 +2896,9 @@ pub(crate) fn dispatch_location_action(
             } else {
                 dispatch_menu_command(state, window_key, MenuCommand::GoBack, tx);
             }
+        }
+        LocationAction::GoForward => {
+            dispatch_menu_command(state, window_key, MenuCommand::GoForward, tx);
         }
         LocationAction::OpenFolder(folder) => {
             open_folder_browser(state, window_key, Some(&folder));
@@ -3554,28 +3639,34 @@ fn finish_attaching_markdown_doc(
         MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
         MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
     };
-    state
-        .route(window_key, |window| window.attach_open_document(id))
-        .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
-    if !already_in_window {
-        state.route(window_key, |window| {
-            window.set_projection(default_policy);
-        });
-    }
+    let active_slot = state
+        .windows
+        .get(window_key)
+        .map(|w| w.sub.dock.active_pane)
+        .unwrap_or(crate::dock::PaneSlotId(1));
+    let _ = attach_document_in_slot(
+        state,
+        window_key,
+        active_slot,
+        id,
+        (!already_in_window).then_some(default_policy),
+    )?;
     if let Some(window) = state.windows.get_mut(window_key) {
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Document;
         if let Some(pane) = window.sub.dock.active_mut() {
             pane.open_tab(PaneTab::Document(id), preview, None);
         }
-        window
-            .sub
-            .dock
-            .history
-            .visit(crate::dock::NavPlace::Document {
-                path: resolved.as_str().to_owned(),
-                offset: 0,
-            });
+        if !window.sub.navigating_history {
+            window
+                .sub
+                .dock
+                .history
+                .visit(crate::dock::NavPlace::Document {
+                    path: resolved.as_str().to_owned(),
+                    offset: 0,
+                });
+        }
         window
             .sub
             .session_persistence
@@ -3627,7 +3718,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                         .workspace
                         .document(*id)
                         .and_then(|doc| {
-                            let pane_id = window.pane.pane(*id)?;
+                            let pane_id = window.pane_id_for_slot(Some(*slot), *id)?;
                             let p = doc.pane(pane_id)?;
                             let sel = p.selections().primary();
                             Some((
@@ -3637,11 +3728,12 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                             ))
                         })
                         .unwrap_or((0, 0, false));
-                    let scroll_y = if active_doc == Some(*id) {
-                        window.editor_scroll_y.get()
-                    } else {
-                        0.0
-                    };
+                    let scroll_y =
+                        if *slot == window.sub.dock.active_pane && active_doc == Some(*id) {
+                            window.editor_scroll_y.get().max(dock_pane.scroll_y.get())
+                        } else {
+                            dock_pane.scroll_y.get()
+                        };
                     make_tab_session(
                         path.as_str().to_owned(),
                         text_tab_position(anchor, head, 0, scroll_y, live),
@@ -3935,7 +4027,7 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
             Ok(DiskState::Unchanged) => {}
             Ok(DiskState::Reloaded(_)) => {
                 for window in state.windows.values_mut() {
-                    window.snapshot_cache.borrow_mut().take();
+                    window.snapshot_cache.borrow_mut().clear();
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.hidden_conflict_docs.remove(&doc_id);
                     window
@@ -4014,12 +4106,12 @@ pub(crate) fn load_disk_for_conflict(
 ) {
     let backed_up = state
         .windows
-        .get(window_key)
+        .get_mut(window_key)
         .is_some_and(|w| w.sub.recovery.save_backup_now(&state.workspace, doc_id));
     match state.workspace.reload_document_from_disk(doc_id) {
         Ok(_) => {
             for window in state.windows.values_mut() {
-                window.snapshot_cache.borrow_mut().take();
+                window.snapshot_cache.borrow_mut().clear();
                 window.sub.autosave.clear_conflict(doc_id);
                 window.sub.autosave.clear_failure(doc_id);
                 window.sub.hidden_conflict_docs.remove(&doc_id);
@@ -4149,7 +4241,7 @@ pub(crate) fn restore_recovery_draft(
     if applied == Some(true) {
         let root = state.workspace.root().to_path_buf();
         for window in state.windows.values_mut() {
-            window.snapshot_cache.borrow_mut().take();
+            window.snapshot_cache.borrow_mut().clear();
             window.sub.autosave.mark_restored_draft(doc_id);
             window
                 .sub
@@ -4216,14 +4308,54 @@ pub(crate) fn request_dirty_guarded_action(
 ) -> bool {
     let candidates: Vec<DocumentId> = match &action {
         PendingDirtyAction::CloseDocument(id) => {
-            // Only guard if this is the last open pane referencing `id`; if another window
-            // still edits the document, closing this tab never drops unsaved edits.
             let is_last = state
                 .workspace
                 .document(*id)
                 .is_none_or(|doc| doc.pane_ids().count() <= 1);
             if is_last { vec![*id] } else { Vec::new() }
         }
+        PendingDirtyAction::ClosePaneTab { slot, tab } => match tab {
+            PaneTab::Document(id) => {
+                if is_document_last_pane_if_slot_closed(state, window_key, *slot, *id) {
+                    vec![*id]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        },
+        PendingDirtyAction::CloseManyTabs { slot, tabs } => {
+            let mut docs = Vec::new();
+            for tab in tabs {
+                if let PaneTab::Document(id) = tab
+                    && is_document_last_pane_if_slot_closed(state, window_key, *slot, *id)
+                    && !docs.contains(id)
+                {
+                    docs.push(*id);
+                }
+            }
+            docs
+        }
+        PendingDirtyAction::ClosePane(slot) => state
+            .windows
+            .get(window_key)
+            .and_then(|w| w.sub.dock.panes.get(slot))
+            .map(|pane| {
+                pane.all_tabs()
+                    .into_iter()
+                    .filter_map(|tab| match tab {
+                        PaneTab::Document(id)
+                            if is_document_last_pane_if_slot_closed(
+                                state, window_key, *slot, id,
+                            ) =>
+                        {
+                            Some(id)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         PendingDirtyAction::CloseWindow => {
             if window_key == crate::state::MAIN_WINDOW_KEY {
                 state.workspace.open_documents().map(|(id, _)| id).collect()
@@ -4373,7 +4505,23 @@ fn execute_pending_dirty_action(
 ) {
     match action {
         PendingDirtyAction::CloseDocument(id) => {
-            close_document_cleanly(state, window_key, id, force);
+            let slot = state
+                .windows
+                .get(window_key)
+                .map(|w| w.sub.dock.active_pane)
+                .unwrap_or(crate::dock::PaneSlotId(1));
+            close_document_in_slot(state, window_key, slot, id, force);
+        }
+        PendingDirtyAction::ClosePaneTab { slot, tab } => {
+            close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+        }
+        PendingDirtyAction::CloseManyTabs { slot, tabs } => {
+            for tab in tabs {
+                close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+            }
+        }
+        PendingDirtyAction::ClosePane(slot) => {
+            close_split_pane_unchecked(state, window_key, slot, force);
         }
         PendingDirtyAction::CloseWindow => {
             flush_session_now(state, window_key);
@@ -4711,5 +4859,575 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
     {
         window.last_window_title = title.clone();
         tx.set_title(title);
+    }
+}
+
+// ============================================================================
+// M3: Independent Split PaneId Allocation, Unified Non-Markdown Tab Routing,
+//     Tab Context Menu, Drag Reorder/Split, Preview Pinning & Rename Rebasing
+// ============================================================================
+
+/// Ensures `doc_id` has an independent [`pica_editor::PaneId`] attached inside `slot`.
+/// If another split pane in the same window already holds `doc_id`, allocates a fresh
+/// `PaneId` on the shared `DocumentSession` so caret, selection, scroll, and Live/Source
+/// projection stay strictly independent across split panes.
+pub(crate) fn attach_document_in_slot(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    doc_id: DocumentId,
+    initial_policy: Option<pica_editor::ProjectionPolicy>,
+) -> Result<pica_editor::PaneId, WorkbenchError> {
+    if let Some(existing) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.dock.panes.get(&slot))
+        .and_then(|p| p.editor_panes.get(&doc_id).copied())
+    {
+        return Ok(existing);
+    }
+
+    let in_window_pane = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.pane.pane(doc_id).is_some());
+
+    let pane_id = if !in_window_pane {
+        state
+            .route(window_key, |w| w.attach_open_document(doc_id))
+            .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
+        let pid = state
+            .windows
+            .get(window_key)
+            .and_then(|w| w.pane.pane(doc_id))
+            .ok_or_else(|| WorkbenchError::Host("pane attach failed".to_owned()))?;
+        if let Some(policy) = initial_policy
+            && let Some(doc) = state.workspace.document_mut(doc_id)
+            && let Some(pane) = doc.pane_mut(pid)
+        {
+            pane.set_projection(policy);
+        }
+        pid
+    } else {
+        // Document is already open in another split pane of this window:
+        // attach a brand-new independent `PaneId` on the canonical `DocumentSession`!
+        let doc = state
+            .workspace
+            .document_mut(doc_id)
+            .ok_or(pica_workspace::WorkspaceError::UnknownDocument(doc_id))?;
+        let pid = doc.attach_pane();
+        let policy = initial_policy.unwrap_or_else(|| {
+            state
+                .windows
+                .get(window_key)
+                .map(|w| {
+                    match w
+                        .settings_panel
+                        .applied_settings()
+                        .editor
+                        .default_markdown_view
+                    {
+                        MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+                        MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+                    }
+                })
+                .unwrap_or(pica_editor::ProjectionPolicy::RawSource)
+        });
+        if let Some(pane) = doc.pane_mut(pid) {
+            pane.set_projection(policy);
+        }
+        pid
+    };
+
+    if let Some(window) = state.windows.get_mut(window_key)
+        && let Some(dock_pane) = window.sub.dock.panes.get_mut(&slot)
+    {
+        dock_pane.editor_panes.insert(doc_id, pane_id);
+        if let Some(policy) = state
+            .workspace
+            .document(doc_id)
+            .and_then(|d| d.pane(pane_id))
+            .map(|p| p.projection())
+        {
+            dock_pane.projections.insert(doc_id, policy);
+        }
+    }
+    Ok(pane_id)
+}
+
+/// Whether closing `doc_id` inside `slot` would detach the very last pane referencing `doc_id`
+/// across ALL split panes and ALL native windows.
+fn is_document_last_pane_if_slot_closed(
+    state: &WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    doc_id: DocumentId,
+) -> bool {
+    let Some(doc) = state.workspace.document(doc_id) else {
+        return false;
+    };
+    let total_panes = doc.pane_ids().count();
+    if total_panes <= 1 {
+        return true;
+    }
+    // If another split pane in THIS window or another window still holds `doc_id`, it is NOT the last pane.
+    let other_slot_holds = state.windows.get(window_key).is_some_and(|w| {
+        w.sub
+            .dock
+            .panes
+            .iter()
+            .any(|(&s, p)| s != slot && p.contains(&PaneTab::Document(doc_id)))
+    });
+    !other_slot_holds && total_panes <= 1
+}
+
+/// Closes a single `tab` in `slot` with full dirty-guard protection (only prompting if closing
+/// the last open pane of a dirty document).
+pub(crate) fn close_pane_tab_guarded(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+    tx: &mut Tx,
+) {
+    let _ = request_dirty_guarded_action(
+        state,
+        window_key,
+        PendingDirtyAction::ClosePaneTab {
+            slot,
+            tab: tab.clone(),
+        },
+        tx,
+    );
+}
+
+/// Closes multiple `tabs` inside `slot` (Close Others / Close Right / Close All) with
+/// unified dirty-guard protection.
+pub(crate) fn close_many_tabs_guarded(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tabs: Vec<PaneTab>,
+    tx: &mut Tx,
+) {
+    if tabs.is_empty() {
+        return;
+    }
+    let _ = request_dirty_guarded_action(
+        state,
+        window_key,
+        PendingDirtyAction::CloseManyTabs { slot, tabs },
+        tx,
+    );
+}
+
+/// Closes an entire split pane `slot` with unified dirty-guard protection for any last-pane dirty docs.
+pub(crate) fn close_split_pane_guarded(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tx: &mut Tx,
+) {
+    let can_close = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.dock.pane_count() > 1 && w.sub.dock.panes.contains_key(&slot));
+    if !can_close {
+        return;
+    }
+    let _ =
+        request_dirty_guarded_action(state, window_key, PendingDirtyAction::ClosePane(slot), tx);
+}
+
+/// Closes `doc_id` inside `slot` only: if another split pane in the same window still displays
+/// `doc_id`, detaches only `slot`'s `PaneId` and leaves the other split pane untouched!
+fn close_document_in_slot(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    doc_id: DocumentId,
+    force: bool,
+) {
+    let surviving_pane_id = state.windows.get(window_key).and_then(|w| {
+        w.sub.dock.panes.iter().find_map(|(&other_slot, pane)| {
+            if other_slot != slot && pane.contains(&PaneTab::Document(doc_id)) {
+                pane.editor_panes.get(&doc_id).copied()
+            } else {
+                None
+            }
+        })
+    });
+
+    if let Some(surviving_pid) = surviving_pane_id {
+        let removed_pid = state
+            .windows
+            .get_mut(window_key)
+            .and_then(|w| w.sub.dock.panes.get_mut(&slot))
+            .and_then(|p| {
+                p.close_tab(&PaneTab::Document(doc_id));
+                p.editor_panes.remove(&doc_id)
+            });
+        let path = state
+            .workspace
+            .document_path(doc_id)
+            .map(|p| p.as_str().to_owned());
+        let projection = removed_pid
+            .and_then(|pid| state.workspace.document(doc_id)?.pane(pid))
+            .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
+        if let Some(window) = state.windows.get_mut(window_key) {
+            if window.pane.pane(doc_id) == removed_pid {
+                window.pane.replace_pane_id(doc_id, surviving_pid);
+            }
+            if let Some(pid) = removed_pid {
+                window.snapshot_cache.borrow_mut().remove(&pid);
+            }
+            if let Some(path) = path {
+                window.sub.dock.closed.push(crate::dock::ClosedTab {
+                    pane: slot,
+                    target: ClosedTabTarget::Path(path),
+                    projection,
+                });
+            }
+            sync_active_surface_from_dock(window);
+            window
+                .sub
+                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+        }
+        if let Some(pid) = removed_pid
+            && pid != surviving_pid
+            && let Some(doc) = state.workspace.document_mut(doc_id)
+        {
+            doc.detach_pane(pid);
+        }
+        mark_session_dirty(state, window_key);
+    } else {
+        close_document_cleanly(state, window_key, doc_id, force);
+    }
+}
+
+fn close_tab_in_slot_unchecked(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+    force: bool,
+) {
+    match tab {
+        PaneTab::Document(id) => close_document_in_slot(state, window_key, slot, *id, force),
+        PaneTab::Pdf(_)
+        | PaneTab::Resource(_)
+        | PaneTab::Settings
+        | PaneTab::Problems
+        | PaneTab::Review
+        | PaneTab::Folders => {
+            close_pane_tab(state, window_key, slot, tab);
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub
+                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            }
+        }
+    }
+}
+
+fn close_split_pane_unchecked(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    force: bool,
+) {
+    let tabs: Vec<PaneTab> = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.dock.panes.get(&slot))
+        .map(crate::dock::DockPane::all_tabs)
+        .unwrap_or_default();
+    for tab in tabs {
+        close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+    }
+    if let Some(w) = state.windows.get_mut(window_key) {
+        if w.sub.dock.close_pane(slot).is_some() {
+            sync_active_surface_from_dock(w);
+            w.sub
+                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+        }
+        if w.sub.tab_overflow_open == Some(slot) {
+            w.sub.tab_overflow_open = None;
+        }
+        if w.sub
+            .tab_context_menu
+            .as_ref()
+            .is_some_and(|m| m.slot == slot)
+        {
+            w.sub.tab_context_menu = None;
+        }
+    }
+    mark_session_dirty(state, window_key);
+}
+
+/// Switches the active pane's tab by 1-based digit (`Mod+1..8`, `Mod+9` = last tab) across
+/// ALL tab kinds (Document, PDF, Resource, Folders, Problems, Review, Settings).
+pub(crate) fn activate_pane_digit(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    digit: u8,
+    tx: &mut Tx,
+) {
+    let mut is_doc = false;
+    if let Some(window) = state.windows.get_mut(window_key) {
+        let activated = window
+            .sub
+            .dock
+            .active_mut()
+            .is_some_and(|p| p.activate_digit(digit));
+        if activated {
+            sync_active_surface_from_dock(window);
+            window
+                .sub
+                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
+        }
+    }
+    if is_doc {
+        tx.focus(crate::view::EDITOR_KEY, false);
+    }
+}
+
+/// Cycles `PrevTab` (`-1`) or `NextTab` (`+1`) across ALL tab kinds in the focused split pane.
+pub(crate) fn cycle_active_pane_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    delta: isize,
+    tx: &mut Tx,
+) {
+    let mut is_doc = false;
+    if let Some(window) = state.windows.get_mut(window_key)
+        && let Some(pane) = window.sub.dock.active_mut()
+        && pane.cycle_tab(delta).is_some()
+    {
+        sync_active_surface_from_dock(window);
+        window
+            .sub
+            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+        is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
+    }
+    if is_doc {
+        tx.focus(crate::view::EDITOR_KEY, false);
+    }
+}
+
+/// Opens the right-click context menu for `tab` in `slot` at window position `pos`.
+pub(crate) fn open_tab_context_menu(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: PaneTab,
+    pos: [f32; 2],
+) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.tab_overflow_open = None;
+        window.sub.tab_context_menu = Some(TabContextMenuState { slot, tab, pos });
+    }
+}
+
+/// Closes any open tab context menu.
+pub(crate) fn close_tab_context_menu(state: &mut WorkbenchState, window_key: &str) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.tab_context_menu = None;
+    }
+}
+
+/// Promotes a temporary preview tab to permanent ("Keep Open").
+pub(crate) fn keep_preview_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+) {
+    if let Some(window) = state.windows.get_mut(window_key)
+        && let Some(pane) = window.sub.dock.panes.get_mut(&slot)
+    {
+        pane.keep_preview(tab);
+    }
+}
+
+/// Reorders `tab` before `before` (or to the end when `None`) inside `slot`.
+pub(crate) fn reorder_tab_before(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+    before: Option<&PaneTab>,
+) -> bool {
+    let moved = state
+        .windows
+        .get_mut(window_key)
+        .and_then(|w| w.sub.dock.panes.get_mut(&slot))
+        .is_some_and(|p| p.reorder_tab(tab, before));
+    if moved {
+        mark_session_dirty(state, window_key);
+    }
+    moved
+}
+
+/// Moves `tab` from `from_slot` to `to_slot` (or splits `to_slot` on `edge` when `Some(edge)`).
+pub(crate) fn move_or_split_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    from_slot: crate::dock::PaneSlotId,
+    tab: PaneTab,
+    to_slot: crate::dock::PaneSlotId,
+    edge: Option<rune_kit::DockEdge>,
+    tx: &mut Tx,
+) -> bool {
+    if let Some(split_edge) = edge {
+        if tab.is_singleton() {
+            return false;
+        }
+        let new_slot = state
+            .windows
+            .get_mut(window_key)
+            .and_then(|w| w.sub.dock.split_pane(to_slot, split_edge));
+        let Some(dest_slot) = new_slot else {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub
+                    .toasts
+                    .push_info(crate::i18n::tr("shell.pane_limit"), tx.clock(), Some(tx));
+            }
+            return false;
+        };
+        let moved = state
+            .windows
+            .get_mut(window_key)
+            .is_some_and(|w| w.sub.dock.move_tab(tab.clone(), from_slot, dest_slot));
+        if moved {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                sync_active_surface_from_dock(w);
+                w.sub
+                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            }
+            mark_session_dirty(state, window_key);
+        }
+        return moved;
+    }
+
+    let moved = state
+        .windows
+        .get_mut(window_key)
+        .is_some_and(|w| w.sub.dock.move_tab(tab, from_slot, to_slot));
+    if moved {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            sync_active_surface_from_dock(w);
+            w.sub
+                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+        }
+        mark_session_dirty(state, window_key);
+    }
+    moved
+}
+
+/// Opens the Export dialog for a specific document (e.g. from the tab context menu).
+pub(crate) fn open_export_for_document(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+) {
+    let target = state
+        .workspace
+        .document_path(doc_id)
+        .filter(|rel| rel.is_markdown())
+        .map(|rel| ExportTarget {
+            doc: doc_id,
+            source: state.workspace.absolute(rel),
+            workspace_root: state.workspace.root().to_path_buf(),
+        })
+        .ok_or(pica_workbench::export_model::Unavailable::NoDocument);
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.export_panel.open(target);
+        window.sub.export_panel.refresh_pdf_emoji(&state.workspace);
+    }
+}
+
+/// Handles external OS files dropped onto any non-editor pane body or empty workspace:
+/// opens workspace files as tabs in the target pane, or switches workspace for external folders/files.
+pub(crate) fn handle_pane_file_drop(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    target_slot: Option<crate::dock::PaneSlotId>,
+    paths: &[PathBuf],
+    tx: &mut Tx,
+) {
+    if let Some(slot) = target_slot
+        && let Some(w) = state.windows.get_mut(window_key)
+        && w.sub.dock.panes.contains_key(&slot)
+    {
+        w.sub.dock.active_pane = slot;
+    }
+    for path in paths {
+        open_recent_path(state, window_key, path, tx);
+    }
+}
+
+/// Rebases ALL open PDF tabs, Resource tabs, Dock tabs, active surfaces, navigation history,
+/// closed-tab stack, Folder Browser, Files panel, and Feishu links after renaming `from` -> `to`.
+pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &str) {
+    let rewrite = |p: &WorkspacePath| -> Option<WorkspacePath> {
+        let raw = p.as_str();
+        let updated = if raw == from {
+            to.to_owned()
+        } else {
+            let rest = raw.strip_prefix(from).and_then(|s| s.strip_prefix('/'))?;
+            format!("{to}/{rest}")
+        };
+        state.workspace.resolve(&updated).ok()
+    };
+
+    for window in state.windows.values_mut() {
+        // 1. Re-key open PDF tabs
+        let pdf_entries: Vec<(WorkspacePath, PdfTabState)> =
+            std::mem::take(&mut window.sub.pdf_tabs)
+                .into_iter()
+                .collect();
+        for (old_path, mut pdf) in pdf_entries {
+            if let Some(next_path) = rewrite(&old_path) {
+                pdf.rebase_path(next_path.clone());
+                window.sub.pdf_tabs.insert(next_path, pdf);
+            } else {
+                window.sub.pdf_tabs.insert(old_path, pdf);
+            }
+        }
+
+        // 2. Re-key open Resource tabs
+        let res_entries: Vec<(WorkspacePath, ResourceTabState)> =
+            std::mem::take(&mut window.sub.resource_tabs)
+                .into_iter()
+                .collect();
+        for (old_path, mut res) in res_entries {
+            if let Some(next_path) = rewrite(&old_path) {
+                res.rebase_path(next_path.clone());
+                window.sub.resource_tabs.insert(next_path, res);
+            } else {
+                window.sub.resource_tabs.insert(old_path, res);
+            }
+        }
+
+        // 3. Active surface
+        match &mut window.sub.active_surface {
+            ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => {
+                if let Some(next) = rewrite(p) {
+                    *p = next;
+                }
+            }
+            _ => {}
+        }
+
+        // 4. Dock panes, return origins, history, and closed stack
+        window.sub.dock.rebase_path(&state.workspace, from, to);
+
+        // 5. Folder Browser, Files panel, Feishu links, and session dirty flag
+        window.sub.folder_browser.rebase_path(from, to);
+        window.sub.folder_browser.refresh(&state.workspace);
+        window.sub.files_panel.sync_open_documents(&state.workspace);
+        window.sub.feishu.reload_links(&state.workspace);
+        window.sub.session_persistence.mark_dirty(Instant::now());
     }
 }

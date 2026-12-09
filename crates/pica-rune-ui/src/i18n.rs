@@ -42,6 +42,21 @@ impl LocaleHost {
         }
     }
 
+    /// Creates an isolated locale host without mutating process-global `rust_i18n`
+    /// state (used by `WorkbenchState::open_for_tests` so parallel tests never race
+    /// with tests that explicitly exercise locale switching).
+    #[must_use]
+    pub(crate) fn isolated(language: Language) -> Self {
+        let preferred = vec!["en-US".to_owned()];
+        let tag = pica_workbench::i18n::resolve(language, &preferred);
+        Self {
+            language,
+            preferred: Some(preferred),
+            active_tag: tag,
+            epoch: 1,
+        }
+    }
+
     /// Creates a deterministic locale host with explicit system preferences (for tests).
     #[must_use]
     pub(crate) fn with_system_languages(language: Language, preferred: Vec<String>) -> Self {
@@ -64,8 +79,8 @@ impl LocaleHost {
                 pica_workbench::i18n::resolve(language, &sys)
             }
         };
-        pica_workbench::i18n::set_locale(resolved);
         if resolved != self.active_tag {
+            pica_workbench::i18n::set_locale(resolved);
             self.active_tag = resolved;
             self.epoch = self.epoch.saturating_add(1);
             true
@@ -101,12 +116,34 @@ impl LocaleHost {
     }
 }
 
+/// Serializes tests that intentionally mutate the process-global `rust_i18n` locale
+/// and restores English when dropped.
+#[cfg(test)]
+pub(crate) struct TestLocaleGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for TestLocaleGuard {
+    fn drop(&mut self) {
+        pica_workbench::i18n::set_locale(ENGLISH);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_global_locale_for_test() -> TestLocaleGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    TestLocaleGuard(guard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn switching_language_updates_tag_and_epoch() {
+        let _guard = lock_global_locale_for_test();
         let mut host = LocaleHost::with_system_languages(Language::English, vec!["en-US".into()]);
         assert_eq!(host.tag(), ENGLISH);
         let initial_epoch = host.epoch();
@@ -116,7 +153,5 @@ mod tests {
         assert_eq!(host.tag(), SIMPLIFIED_CHINESE);
         assert_eq!(host.epoch(), initial_epoch + 1);
         assert_eq!(current_locale(), SIMPLIFIED_CHINESE);
-        // Restore English for sibling tests in this process.
-        host.apply(Language::English);
     }
 }

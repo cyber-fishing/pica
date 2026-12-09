@@ -37,6 +37,8 @@ pub(crate) enum DocumentSaveState {
 pub(crate) enum LocationAction {
     /// Invoke Smart Return (origin tab / search / folder / history back).
     ReturnBack,
+    /// Step forward in navigation history (`Go -> Forward`).
+    GoForward,
     /// Open the Folder Browser at the clicked ancestor directory (`""` = root).
     OpenFolder(String),
     /// Retry saving the active document.
@@ -60,6 +62,10 @@ pub(crate) struct LocationBarProps {
     pub return_origin: Option<ReturnOrigin>,
     /// Whether history back is available if no explicit origin is set.
     pub can_go_back: bool,
+    /// Whether history forward is available.
+    pub can_go_forward: bool,
+    /// Optional key prefix for non-active split panes so keys stay unique.
+    pub key_prefix: String,
     /// Current save state (only shown for editable documents).
     pub save_state: Option<DocumentSaveState>,
     /// Whether the active tab is a preview tab (italic badge).
@@ -79,12 +85,13 @@ pub(crate) fn view<S: 'static>(
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let compact = props.pane_width < COMPACT_WIDTH;
+    let pfx = &props.key_prefix;
     let mut left = row().items_center().gap(6.0).min_w(0.0).grow(1.0);
 
     if let Some(label) = return_label(props) {
         let cb = on_action.clone();
         left = left.child(
-            el().key("location-return")
+            el().key(format!("{pfx}location-return"))
                 .role("button")
                 .px(8.0)
                 .py(3.0)
@@ -103,6 +110,21 @@ pub(crate) fn view<S: 'static>(
                 ),
         );
     }
+    if props.can_go_forward {
+        let cb = on_action.clone();
+        left = left.child(
+            el().key(format!("{pfx}location-forward"))
+                .role("button")
+                .label(tr("menu.go_forward"))
+                .px(7.0)
+                .py(3.0)
+                .radius(5.0)
+                .fill(theme.hover)
+                .hover_fill(theme.active_tab)
+                .on_press_tx(move |state: &mut S, tx| cb(state, LocationAction::GoForward, tx))
+                .child(text("→").font(theme.detail).color(theme.ink)),
+        );
+    }
 
     // Breadcrumb segments: Workspace Root / dir1 / dir2 / filename
     let parts: Vec<&str> = props.relative_path.split('/').collect();
@@ -115,7 +137,7 @@ pub(crate) fn view<S: 'static>(
     if !compact {
         let cb = on_action.clone();
         left = left.child(
-            el().key("location-crumb-root")
+            el().key(format!("{pfx}location-crumb-root"))
                 .role("button")
                 .px(5.0)
                 .py(2.0)
@@ -141,7 +163,7 @@ pub(crate) fn view<S: 'static>(
             left = left
                 .child(text("/").font(theme.detail).color(theme.muted))
                 .child(
-                    el().key(format!("location-crumb-{idx}"))
+                    el().key(format!("{pfx}location-crumb-{idx}"))
                         .role("button")
                         .px(5.0)
                         .py(2.0)
@@ -169,13 +191,18 @@ pub(crate) fn view<S: 'static>(
     let mut right = row().items_center().gap(6.0);
 
     if let Some(save_state) = &props.save_state {
-        right = right.child(save_indicator_view(save_state, theme, on_action.clone()));
+        right = right.child(save_indicator_view(
+            pfx,
+            save_state,
+            theme,
+            on_action.clone(),
+        ));
     }
 
     if props.show_format {
         let cb = on_action.clone();
         right = right.child(
-            el().key("location-format-btn")
+            el().key(format!("{pfx}location-format-btn"))
                 .role("button")
                 .px(8.0)
                 .py(3.0)
@@ -195,7 +222,7 @@ pub(crate) fn view<S: 'static>(
     if props.show_export {
         let cb = on_action;
         right = right.child(
-            el().key("location-export-btn")
+            el().key(format!("{pfx}location-export-btn"))
                 .role("button")
                 .px(8.0)
                 .py(3.0)
@@ -213,7 +240,7 @@ pub(crate) fn view<S: 'static>(
     }
 
     row()
-        .key("document-location-bar")
+        .key(format!("{pfx}document-location-bar"))
         .w_full()
         .min_h(32.0)
         .px(16.0)
@@ -237,6 +264,7 @@ fn return_label(props: &LocationBarProps) -> Option<String> {
 }
 
 fn save_indicator_view<S: 'static>(
+    pfx: &str,
     state: &DocumentSaveState,
     theme: WorkbenchTheme,
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
@@ -261,7 +289,7 @@ fn save_indicator_view<S: 'static>(
                     .truncate(),
             )
             .child(
-                el().key("location-retry-save")
+                el().key(format!("{pfx}location-retry-save"))
                     .role("button")
                     .px(7.0)
                     .py(2.0)
@@ -277,7 +305,7 @@ fn save_indicator_view<S: 'static>(
                     ),
             ),
         DocumentSaveState::Conflict => row().items_center().gap(6.0).child(
-            el().key("location-compare-conflict")
+            el().key(format!("{pfx}location-compare-conflict"))
                 .role("button")
                 .px(8.0)
                 .py(2.0)
