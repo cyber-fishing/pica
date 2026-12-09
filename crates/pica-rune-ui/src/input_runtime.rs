@@ -558,19 +558,45 @@ fn modifier_chords_never_become_document_text() {
             ..Mods::default()
         },
     ];
+    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
     for mods in modifiers {
+        // A word/line motion chord may have moved the caret in the previous
+        // round; restart from a known caret for the no-op assertions below.
+        if fixture.selection(fixture.active()) != (0, 0) {
+            fixture.select(0..0, false);
+        }
         for key in [
             Key::Text("LEAK".to_owned()),
             Key::Enter,
             Key::Backspace,
             Key::Delete,
-            Key::Left,
-            Key::Right,
         ] {
             fixture.press(KeyEvent { key, mods });
             assert_eq!(fixture.active_text(), "same", "leaked chord with {mods:?}");
             assert_eq!(fixture.selection(fixture.active()), (0, 0));
         }
+        // Mirrors the input.rs motion mapping: Alt, or Ctrl off macOS, is a
+        // word step; Cmd on macOS hops to the row edges. Those chords move
+        // the caret by design, but must still never edit the document.
+        let horizontal_motion = mods.alt || (!mac && mods.ctrl) || (mac && mods.cmd);
+        for (key, expected) in [
+            (Key::Left, (0, 0)),
+            (
+                Key::Right,
+                if horizontal_motion {
+                    ("same".len(), "same".len())
+                } else {
+                    (0, 0)
+                },
+            ),
+        ] {
+            fixture.press(KeyEvent { key, mods });
+            assert_eq!(fixture.active_text(), "same", "leaked chord with {mods:?}");
+            assert_eq!(fixture.selection(fixture.active()), expected);
+        }
+    }
+    if fixture.selection(fixture.active()) != (0, 0) {
+        fixture.select(0..0, false);
     }
     for event in [
         KeyEvent {
@@ -590,15 +616,15 @@ fn modifier_chords_never_become_document_text() {
         assert_eq!(fixture.active_text(), "same");
         assert_eq!(fixture.selection(fixture.active()), (0, 0));
     }
-    for event in [
-        plain(Key::Up),
-        plain(Key::Down),
-        plain(Key::Home),
-        plain(Key::End),
+    for (event, expected) in [
+        (plain(Key::Up), (0, 0)),
+        (plain(Key::Down), (4, 4)),
+        (plain(Key::Home), (0, 0)),
+        (plain(Key::End), (4, 4)),
     ] {
         fixture.press(event);
         assert_eq!(fixture.active_text(), "same");
-        assert_eq!(fixture.selection(fixture.active()), (4, 4));
+        assert_eq!(fixture.selection(fixture.active()), expected);
     }
     assert!(!fixture.runtime.state.is_dirty());
 }

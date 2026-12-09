@@ -317,6 +317,9 @@ pub fn moved_selection(
 /// A position with no word grapheme beside it falls back to the single
 /// grapheme under (or just before) the caret, so emoji and punctuation are
 /// still selectable as one unit.
+// Retained for pointer word-selection wiring; unused until pointer
+// hit-testing lands (see the module doc).
+#[allow(dead_code)]
 #[must_use]
 pub fn word_span(text: &Rope, at: BufferOffset) -> Option<Range<BufferOffset>> {
     let at = snap_to_grapheme(text, at);
@@ -345,6 +348,9 @@ pub fn word_span(text: &Rope, at: BufferOffset) -> Option<Range<BufferOffset>> {
     (at > BufferOffset::ZERO).then(|| text.prev_grapheme_boundary(at)..at)
 }
 
+// Retained for pointer word-selection wiring; unused until pointer
+// hit-testing lands (see the module doc).
+#[allow(dead_code)]
 fn is_word_grapheme(text: &Rope, start: BufferOffset, end: BufferOffset) -> bool {
     text.slice(start..end)
         .chars()
@@ -406,6 +412,9 @@ impl WindowViewMut<'_> {
     ///
     /// The vertical goal is rebuilt from the primary caret on each call; see
     /// [`Self::apply_motion_with_goal`] for a host-held goal.
+    // Retained for pointer and command wiring; unused until a chord or pointer
+    // source claims it (see the module doc).
+    #[allow(dead_code)]
     pub fn apply_motion(&mut self, motion: Motion, extend: bool) -> bool {
         self.apply_motion_with_goal(motion, extend, None)
     }
@@ -456,6 +465,9 @@ impl WindowViewMut<'_> {
     /// Selects the word around each caret, or the single grapheme under it
     /// where there is no word. With `extend`, the anchors stay and the heads
     /// move to the word edge in the direction of travel.
+    // Retained for pointer word-selection wiring; unused until pointer
+    // hit-testing lands (see the module doc).
+    #[allow(dead_code)]
     pub fn select_word(&mut self, extend: bool) -> bool {
         self.ime_cancel();
         let Some(id) = self.active_document() else {
@@ -497,6 +509,9 @@ impl WindowViewMut<'_> {
     /// With `extend`, the anchor stays and the head moves to the end of the
     /// block under the head (`forward`), or of the next block when the head
     /// already sits on a block end; backwards it moves to the block start.
+    // Retained for pointer and command wiring; unused until pointer
+    // hit-testing or a chord claims it (see the module doc).
+    #[allow(dead_code)]
     pub fn select_block(&mut self, extend: bool, forward: bool) -> bool {
         self.ime_cancel();
         let Some(id) = self.active_document() else {
@@ -535,6 +550,9 @@ impl WindowViewMut<'_> {
     /// Deletes `range` through the real editing command: the selection is set
     /// first and `insert_text("")` removes it, with the same undo step and
     /// dirty tracking as Backspace on a selection.
+    // Retained for pointer-driven range deletion; unused until pointer
+    // hit-testing lands (see the module doc).
+    #[allow(dead_code)]
     pub fn delete_selection(&mut self, range: Range<BufferOffset>) -> bool {
         if range.start >= range.end {
             return false;
@@ -566,6 +584,9 @@ impl WindowViewMut<'_> {
 }
 
 /// The block holding `at`; at the document end, the last block.
+// Retained for pointer block-selection wiring; unused until pointer
+// hit-testing lands (see the module doc).
+#[allow(dead_code)]
 fn block_at(document: &DocumentSession, at: BufferOffset) -> Option<Range<BufferOffset>> {
     let syntax = document.syntax();
     let at = at.min(document.text().end());
@@ -575,6 +596,9 @@ fn block_at(document: &DocumentSession, at: BufferOffset) -> Option<Range<Buffer
 
 /// The end of the block containing `at`, or of the following block when `at`
 /// already sits on a block end; the document end past the last block.
+// Retained for pointer block-selection wiring; unused until pointer
+// hit-testing lands (see the module doc).
+#[allow(dead_code)]
 fn block_edge_forward(document: &DocumentSession, at: BufferOffset) -> BufferOffset {
     let syntax = document.syntax();
     let end = document.text().end();
@@ -600,6 +624,9 @@ fn block_edge_forward(document: &DocumentSession, at: BufferOffset) -> BufferOff
 
 /// The start of the block containing `at`, or of the preceding block when
 /// `at` sits on a block start; the document start before the first block.
+// Retained for pointer block-selection wiring; unused until pointer
+// hit-testing lands (see the module doc).
+#[allow(dead_code)]
 fn block_edge_backward(document: &DocumentSession, at: BufferOffset) -> BufferOffset {
     let syntax = document.syntax();
     let count = syntax.top_level_count();

@@ -100,25 +100,30 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         return true;
     } else {
         match &event.key {
-        Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => state.insert_text(text),
-        Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
-        Key::Enter => state.enter(),
-        Key::Backspace => state.backspace(),
-        Key::Delete => state.delete_forward(),
-        Key::Left | Key::Right
-            if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo =>
-        {
-            false
-        }
-        Key::Left => state.move_caret(Direction::Left, event.mods.shift),
-        Key::Right => state.move_caret(Direction::Right, event.mods.shift),
-        Key::Tab | Key::PageUp | Key::PageDown => false,
-        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => true,
-        Key::Escape if state.composition_text().is_some() => {
-            state.ime_cancel();
-            true
-        }
-        _ => false,
+            Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => {
+                state.insert_text(text)
+            }
+            Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
+            Key::Enter => state.enter(),
+            Key::Backspace => state.backspace(),
+            Key::Delete => state.delete_forward(),
+            Key::Left | Key::Right
+                if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo =>
+            {
+                false
+            }
+            Key::Left => state.move_caret(Direction::Left, event.mods.shift),
+            Key::Right => state.move_caret(Direction::Right, event.mods.shift),
+            Key::Tab | Key::PageUp | Key::PageDown => false,
+            // Left/Right are claimed by the arms above; unmapped Up/Down/Home/End
+            // chords (e.g. Cmd+Up off macOS) still claim the key so Rune's focus
+            // ring and page scrolling never react to it.
+            Key::Up | Key::Down | Key::Home | Key::End => true,
+            Key::Escape if state.composition_text().is_some() => {
+                state.ime_cancel();
+                true
+            }
+            _ => false,
         }
     };
     state.clear_vertical_goal();
@@ -437,45 +442,63 @@ mod tests {
 
     #[test]
     fn motion_keys_move_logical_rows_and_words_without_splitting_unicode() {
+        // After typing, the caret sits right after 尾 on the first row
+        // ("尾alpha🙂\n短\nlast": rows 0..12, 13..16, 17..21).
         let (_temp, state) = workspace("alpha🙂\n短\nlast");
         let mut runtime = runtime(state);
         press(&mut runtime, Key::Text("尾".to_owned()).into());
+        // Down keeps the grapheme goal column 1 and clamps to the end of the
+        // short CJK row 短 (byte 16), never splitting the cluster.
         press(&mut runtime, KeyEvent::from(Key::Down));
         assert_eq!(runtime.state.selected_text(), None);
-        press(&mut runtime, KeyEvent {
-            key: Key::Right,
-            mods: Mods {
-                ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
-                alt: cfg!(any(target_os = "macos", target_os = "ios")),
-                shift: true,
-                ..Mods::default()
+        // Word-Right extends across the newline to the end of "last": the
+        // separator is skipped and the emoji stays whole on the left edge.
+        press(
+            &mut runtime,
+            KeyEvent {
+                key: Key::Right,
+                mods: Mods {
+                    ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+                    alt: cfg!(any(target_os = "macos", target_os = "ios")),
+                    shift: true,
+                    ..Mods::default()
+                },
             },
-        });
-        assert_eq!(runtime.state.selected_text().as_deref(), Some("🙂\n短"));
+        );
+        assert_eq!(runtime.state.selected_text().as_deref(), Some("\nlast"));
         press(&mut runtime, KeyEvent::from(Key::Home));
-        press(&mut runtime, KeyEvent {
-            key: Key::End,
-            mods: Mods {
-                shift: true,
-                ..Mods::default()
+        press(
+            &mut runtime,
+            KeyEvent {
+                key: Key::End,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
             },
-        });
-        assert_eq!(runtime.state.selected_text().as_deref(), Some("短"));
-        press(&mut runtime, KeyEvent {
-            key: Key::Up,
-            mods: Mods {
-                cmd: cfg!(any(target_os = "macos", target_os = "ios")),
-                ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
-                ..Mods::default()
+        );
+        assert_eq!(runtime.state.selected_text().as_deref(), Some("last"));
+        press(
+            &mut runtime,
+            KeyEvent {
+                key: Key::Up,
+                mods: Mods {
+                    cmd: cfg!(any(target_os = "macos", target_os = "ios")),
+                    ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+                    ..Mods::default()
+                },
             },
-        });
+        );
+        // DocStart lands on the document edge; one grapheme Right puts the
+        // caret behind 尾, and Backspace removes exactly that cluster.
+        press(&mut runtime, KeyEvent::from(Key::Right));
         press(&mut runtime, KeyEvent::from(Key::Backspace));
         assert_eq!(
             runtime
                 .state
                 .document_text(runtime.state.active_document().unwrap())
                 .as_deref(),
-            Some("尾lpha🙂\n短\nlast")
+            Some("alpha🙂\n短\nlast")
         );
     }
 

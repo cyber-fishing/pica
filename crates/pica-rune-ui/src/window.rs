@@ -183,13 +183,10 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(|state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
-            if state
-                .palette_mut(&key)
-                .is_some_and(|palette| {
-                    palette.open();
-                    true
-                })
-            {
+            if state.palette_mut(&key).is_some_and(|palette| {
+                palette.open();
+                true
+            }) {
                 tx.focus(crate::commands::QUERY_KEY, false);
             }
         })
@@ -409,7 +406,13 @@ mod tests {
             window.click(COMMANDS_KEY);
             window.frame(1.0 / 60.0);
             assert!(
-                window.state.view(Some(&key)).unwrap().window.palette.is_open(),
+                window
+                    .state
+                    .view(Some(&key))
+                    .unwrap()
+                    .window
+                    .palette
+                    .is_open(),
                 "the button opens only the emitting window's palette"
             );
             assert!(!window.state.windows[MAIN_WINDOW_KEY].palette.is_open());

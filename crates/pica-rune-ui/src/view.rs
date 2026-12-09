@@ -979,8 +979,8 @@ mod tests {
         let (temp, mut state) = workspace();
         write(&temp, "note.md", "first 中文🙂");
         let id = state.open_markdown("note.md").unwrap();
-        let mut runtime = crate::window::app(state)
-            .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime.key(KeyEvent {
             key: Key::Command('p'),
@@ -1000,8 +1000,14 @@ mod tests {
         runtime.key(KeyEvent::from(Key::Enter));
         runtime.settle_all();
         runtime.frame(1.0 / 60.0);
-        assert_eq!(runtime.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
-        assert_eq!(runtime.state.document_text(id).as_deref(), Some("first 中文🙂"));
+        assert_eq!(
+            runtime.state.projection(),
+            Some(ProjectionPolicy::LiveWysiwyg)
+        );
+        assert_eq!(
+            runtime.state.document_text(id).as_deref(),
+            Some("first 中文🙂")
+        );
     }
 
     #[test]
@@ -1010,8 +1016,8 @@ mod tests {
         write(&temp, "note.md", "before");
         state.open_markdown("note.md").unwrap();
         state.insert_text("draft ");
-        let mut runtime = crate::window::app(state)
-            .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime.click(crate::window::COMMANDS_KEY);
         runtime.frame(1.0 / 60.0);
@@ -1022,11 +1028,21 @@ mod tests {
         runtime.frame(1.0 / 60.0);
         assert!(!runtime.quitted());
         assert!(runtime.state.is_dirty());
+        // A refused quit surfaces through the window's close notice, which the
+        // status line renders ahead of ordinary status text.
         assert_eq!(
-            runtime.state.status(),
+            element(&runtime, "status-message").text.as_deref(),
             Some("Save unsaved changes in note.md before closing this window."),
             "quit command did not preserve the dirty-close notice; palette state: {:#?}",
-            runtime.elements().into_iter().map(|element| element.key).collect::<Vec<_>>()
+            runtime
+                .elements()
+                .into_iter()
+                .map(|element| element.key)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            runtime.shell_request, None,
+            "a refused quit must not issue a quit request"
         );
 
         runtime.state.save_active().unwrap();
@@ -1037,7 +1053,10 @@ mod tests {
         runtime.click(&crate::commands::row_key(crate::commands::CommandId::Quit));
         runtime.settle_all();
         runtime.frame(1.0 / 60.0);
-        assert!(runtime.quitted());
+        // `Tx::quit` leaves a pending quit request for the native driver to
+        // consume; the headless runtime exposes it rather than completing the
+        // quit itself.
+        assert_eq!(runtime.shell_request, Some(rune::el::Shell::Quit));
     }
 
     #[test]
