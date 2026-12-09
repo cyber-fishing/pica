@@ -39,6 +39,48 @@
 - `cargo fmt --all -- --check` 通过，`scripts/check-boundaries.sh` 通过（21 crates）。没有运行完整 `./scripts/check.sh`；上述 focused checks 不代表全 workspace 通过。
 - 未做任何原生导出、真实远端、网络或真实账号测试。
 
+## 范围决策（2026-12-09 用户确认）
+
+**明确不做**：MCP/Agent review、Git/GitHub/publish/Lark（整条集成链）。
+**做 A 组（日常自用检查点）**，其余推迟：export 接线按需再做（CLI `pica export` 已可用）；math/Mermaid、长文档虚拟化、任意目录多工作区、打包、三平台验收、完整 i18n、可配置键位、PDF/media、交互表格编辑器全部后置。原则：**先跑起来，再说优化**——每项只交付最小可用语义，优化项明确列出不做的部分。
+
+## A 组工作计划：做什么与从 main 借什么
+
+### A1 精确 pointer hit-testing（1–2 会话，A2/A3 的前置）
+
+- **做什么**：文档区 pointer 事件 → 单击放光标（单击=折叠 selection 到点击点）、基础拖选（down 记 anchor、move 更新 head）。不做：双击选词、三击选段、链接点击、checkbox 切换（都是优化项）。
+- **从 main 借**：Rune 自带真实布局 API——`Tx::text_offset_at`（窗口点 → keyed text 元素的 UTF-8 偏移）、`Tx::element_at`/pick stack；满足 ADR 0012 #9"禁止按假设字宽伪造偏移"。`pica-editor` 的 DisplayMap display↔buffer 坐标映射和 PaneState selection 模型（anchor/head）已在 rune-ui 使用，直接复用。GPUI `editor/pointer.rs` 的 `block_at` 语义（块命中+内联命中）仅作概念参考，实现不可替代 Rune 布局。
+- **注意**：leaf 需以稳定 key 参与命中（现有 `block_key` 是块级；需要叶子级 key 或块内偏移映射）；`text_offset_at` 基于上一呈现帧，编辑后首帧的命中要验证新鲜度。
+
+### A2 visual-row motion（0.5–1 会话，依赖 A1）
+
+- **做什么**：Up/Down 按 Rune wrap layout 的视觉行移动（现在仍是 logical row）。不做：Home/End 的视觉行版本、VerticalGoal 精化。
+- **从 main 借**：Rune `Tx::text_line(key, byte)` 返回 `TextLine` 视觉行几何（换行由 Rune 文本布局做，这是视觉行的唯一来源）；`editor_motion.rs` 已有的 `VerticalGoal` 短行跨越机制直接换成视觉行版本。main 的 GPUI 实现不借（它用自己的 HeightSumTree 几何）。
+
+### A3 跨块 pointer 拖选（0.5–1 会话，依赖 A1）
+
+- **做什么**：拖选跨 leaf/block 时 anchor 固定、head 跟随 text_offset_at 的连续 selection。不做：按词扩选。
+- **从 main 借**：`pica-editor` SelectionSet/primary selection 模型已在。
+
+### A4 islands 只读：本地图片 + 表格呈现（1–2 会话，独立）
+
+- **做什么**：把候选 `islands.rs`（1553 行，已是只读设计）接进正文渲染：`document_islands` 的 Table 叶子 → accessible table 元素（row/columnheader/cell roles、GFM 对齐），独立图片段落 → ImageEmbed；`IslandStore` 经 workspace sandbox 解析本地路径（`MediaFiles::resolve`）、`rune::task::spawn` 读 bounded 字节、Rune `ImageCache` 解码缩放、revision+generation 过期丢弃、`MAX_DECODED_BYTES` 驱逐。Raw Source 投影显示源码，caret/IME 揭示分隔符时保持源码。不做：交互表格编辑、math/Mermaid、远程抓图（设计明确拒绝）、缩略图/缓存调优。
+- **从 main 借**：`pica-editor` 的 `present_block`/`TableView` 呈现（候选已用，inline markup 隐藏规则与 GPUI grid 一致）；候选用 Rune ImageCache 解码，**不需要** pica-media（不新增边界）。依赖边界：只新增对 pica-editor 已允许的路径，无新 crate。
+- **接线模板**：与 search_host 相同——IslandStore 挂 WindowState、AppSpec::setup 装 waker、poll drain。
+
+### A5 session 恢复（0.5 会话，独立）
+
+- **做什么（最小）**：每 workspace 一个 session 文件，存打开的标签列表 + 活动标签；启动时恢复。不做：各标签的 caret/scroll/zoom、多窗口布局（都是优化项）。
+- **从 main 借**：`pica-ui/src/shell/session_restore.rs`（430 行）的概念与持久化语义——关闭时和标签变化去抖后写盘、崩溃只丢少量、`MAX_RESTORED_TABS` 上限、restore 期间不写回；实现绑 GPUI `Context` 不可直接搬，格式可简化重写。
+
+### A6 X11 原生验收（0.5 会话，最后）
+
+- **做什么**：排开窗口跑 /tmp 已有验收脚本，记录结果到本文件；暴露的问题单列修复（工作量另算，预估 M 风险）。参考 `scripts/ui_acceptance.sh`（GPUI 版）。
+
+### 合计与顺序
+
+A1 → A2 → A3 →（A4、A5 独立可并行）→ A6。约 **4–7 个会话**。每个会话沿用已验证的纪律：一次一项、真实 crate 测试、严格 clippy、fmt、边界检查、单独提交、更新本文件另提交。
+
 ## 恢复顺序
 
 1. 阅读当前 WIP 提交和本文件；先运行 `cargo test --locked -p pica-rune-ui -p pica-workbench` 与严格 Clippy。
