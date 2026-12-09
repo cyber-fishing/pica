@@ -12,14 +12,17 @@
 
 1. `commands.rs`：封闭命令注册表、CJK 查询、每窗口 palette、Source/Live、保存、Undo/Redo、关闭标签、新窗口和 Find。主窗口与 shared window 均安装 `on_key_capture`；Linux/Windows 的 Rune `Key::Command` 可以同时带 `cmd` 和 `ctrl`，不可按 macOS 规则拒绝。
 2. `editor_motion.rs` + `input.rs`：grapheme、word、Home/End、logical-row Up/Down、document-edge motion 与 Shift selection。每窗口 `VerticalGoal` 保持短行跨越的目标列。**Up/Down 仍是 logical row，不是真实 visual wrapped row**；精确 pointer hit-testing 仍未实现。
-3. `WindowHost::command_effect`：新窗口共享同一 workspace；Find 按真实 window key 打开；workspace search 仍明确提示未实现，不伪造成功。
+3. `WindowHost::command_effect`：新窗口共享同一 workspace；Find 按真实 window key 打开；WorkspaceSearch 打开该窗口的搜索 section（见下文"已接入候选模块"），不再提示未实现。
 4. palette 的 Quit 走 `request_workspace_quit`，先检查全工作区 dirty；不直接绕过 guard。真实 X11 palette/Quit 尚未验收。
+
+## 已接入的候选模块
+
+- `e03475c feat(rune-ui): integrate workspace search and outline into the sidebar`（本地提交，未推送）：`workspace_search.rs` + 新 `search_host.rs`。每窗口 `SearchHost` 经 `rune::task::spawn` worker 跑快照任务，`AppSpec::setup` 的 waker 唤醒 UI，`AppSpec::poll` / `SharedWindowSpec::poll` 每帧 drain 并按 window key 路由；过期当前 generation 结果自动重调度，被取代的 generation 静默丢弃，陈旧字节偏移永不落到新文本。palette WorkspaceSearch 打开该窗口搜索 section 并聚焦查询框；Escape 经 preview walk 关闭；大纲 section 常驻并随活动文档路径/修订自动重建（每次修订变化都会在 worker 上重建整个 workspace index——已知成本，去抖未实现）；跳转经 `OpenRequest` → `open_search_target` 打开文档并选中捕获的 UTF-8 区间，区间因后续编辑失效时退化为仅打开。测试：host 层 5 个（线程化、陈旧重调度、空白查询、大纲跟踪、Refresh 强制重建）+ runtime 层 4 个（palette 开面板/点击命中跳转/大纲跳转/ESC/多窗口隔离），共 142 passed。**未做真实原生窗口验收**，paint/focus/scroll 行为未在真实窗口确认。
 
 ## 未集成的候选模块
 
 以下文件仅为 agent 留下的模块源码，**未在 `lib.rs` 启用，不能视为产品功能已交付**：
 
-- `workspace_search.rs`：跨文件搜索/大纲的核心派生；缺 `search_host.rs`、后台调度、侧栏及跳转集成。
 - `settings.rs`：主题/typography、每窗口 draft 和共享 preview；缺 `settings_host.rs`、`pica-settings` 依赖/边界 allowlist、`SharedSettings` 及真实主题接线。
 - `export.rs` / `export_host.rs`：导出任务模型和部分宿主；缺 crate 集成验证、真实产品调度和真实 Pandoc/Typst 验收。fake runtime 的结果不能当作实际导出成功。
 - `islands.rs`：表格/本地图片的候选实现；缺真实正文接线、waker/异步生命周期和真实 crate 验证。math/Mermaid 仍不支持，不远程抓图。
@@ -31,7 +34,7 @@
 - palette 的 CJK 查询 + Enter 执行 Live projection 已通过真实 Rune runtime 测试。
 - palette 关闭后有 exiting overlay；测试需要等待 Rune exit transitions，但状态关闭不等同于 native pointer 已验收。
 - 未覆盖完整 Enter/IME 焦点竞争、真实系统快捷键、真实窗口 Quit、visual-row geometry、长文档虚拟化、性能、三平台 IME。
-- **当前 WIP 验证未通过**：`cargo test --locked -p pica-rune-ui -p pica-workbench` 最后一次结果为 Rune 82 passed / 3 failed，严格 Clippy 未因 `&&` 执行而未完成。失败为 `input::tests::motion_keys_move_logical_rows_and_words_without_splitting_unicode`、`input_runtime::modifier_chords_never_become_document_text` 和 `view::tests::palette_quit_command_checks_shared_dirty_windows_before_quitting`。modifier-chords 旧断言需要针对新 motion 行为更新，motion 新测试需要直接检查 UTF-8 selection，palette Quit 仍需定位路由/状态同步问题；不得仅删除或放宽断言来制造通过。
+- **WIP 遗留的三个失败测试已由 `ccbab23` 修复**：motion 新测试改为直接检查 UTF-8 selection（原期望值与任何连贯语义都不一致），modifier-chords 旧断言按新 motion 行为更新，palette Quit 断言 headless 可观察的 `shell_request == Some(Shell::Quit)` 与渲染的关闭提示；未删除或放宽断言。当前 `cargo test --locked -p pica-rune-ui -p pica-workbench` = 142 passed / 2 ignored（含 search_host 与 workspace_search 的全部测试），严格 Clippy `-D warnings` 通过。
 - `cargo fmt --all -- --check` 通过，`scripts/check-boundaries.sh` 通过（21 crates）。没有运行完整 `./scripts/check.sh`；上述 focused checks 不代表全 workspace 通过。
 - 未做任何原生导出、真实远端、网络或真实账号测试。
 
