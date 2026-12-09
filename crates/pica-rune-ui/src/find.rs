@@ -25,7 +25,7 @@
 //!    ```ignore
 //!    find::view(
 //!        panel,
-//!        cx,
+//!        crate::settings_host::applied_theme(&view, cx.system_dark()),
 //!        lens,
 //!        find::FindActions::new(next, previous, replace, replace_all, search, close),
 //!    );
@@ -71,7 +71,7 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, Transaction};
 use pica_editor::{FindOptions, FindState, PaneState};
-use rune::{Color, Cx, El, InputMode, TextEdit, col, el, row, text, text_input};
+use rune::{Color, El, InputMode, TextEdit, col, el, row, text, text_input};
 
 use crate::theme::{WorkbenchTheme, focus_color};
 
@@ -445,7 +445,9 @@ impl<S: 'static> FindActions<S> {
 /// Builds the find and replace rows.
 ///
 /// `lens` selects the panel of the Rune window that emitted an event; render
-/// this element only while [`FindPanel::is_open`] is true.
+/// this element only while [`FindPanel::is_open`] is true. `theme` comes from
+/// the host ([`crate::settings_host::applied_theme`]), so the panel follows a
+/// settings theme preview like every other surface.
 ///
 /// Keys: Enter in the query finds the next match, Shift+Enter the previous
 /// one; Enter in the replacement field replaces the active match and
@@ -453,11 +455,10 @@ impl<S: 'static> FindActions<S> {
 /// input method's own Escape and Enter are delivered to the IME first.
 pub fn view<S: 'static>(
     panel: &FindPanel,
-    cx: &mut Cx<S>,
+    theme: WorkbenchTheme,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut FindPanel + 'static,
     actions: FindActions<S>,
 ) -> El {
-    let theme = WorkbenchTheme::new(cx.system_dark());
     let lens: FindLens<S> = Rc::new(lens);
     let next = Rc::clone(&actions.next);
     let previous = Rc::clone(&actions.previous);
@@ -780,7 +781,7 @@ mod tests {
     };
     use pica_editor::PaneId;
     use pica_workspace::DocumentId;
-    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, Tx};
+    use rune::{Cx, ElementInfo, Env, Key, KeyEvent, Mods, Runtime, Tx};
     use tempfile::TempDir;
 
     use super::*;
@@ -791,7 +792,7 @@ mod tests {
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("note.md"), text).unwrap();
-        let mut state = WorkbenchState::open(&root).unwrap();
+        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
         let id = state.open_markdown("note.md").unwrap();
         let pane = state
             .workspace
@@ -1298,9 +1299,10 @@ mod tests {
     }
 
     fn app_view(app: &FindApp, cx: &mut Cx<FindApp>) -> El {
+        let theme = WorkbenchTheme::new(cx.system_dark());
         view(
             &app.panel,
-            cx,
+            theme,
             |app: &mut FindApp| &mut app.panel,
             FindActions::new(
                 next_action,

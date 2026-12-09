@@ -44,7 +44,20 @@ const THEME_GROUP_KEY: &str = "settings-theme-group";
 const TYPOGRAPHY_SAMPLE_KEY: &str = "settings-typography-sample";
 
 /// Stable keys of the page's controls, shared with the host's tests.
+#[cfg(test)]
 pub(crate) const PANEL_KEY: &str = SETTINGS_PANEL_KEY;
+/// The Save control's stable key, shared with the host's tests.
+#[cfg(test)]
+pub(crate) const SAVE_KEY: &str = SETTINGS_SAVE_KEY;
+/// The Cancel control's stable key, shared with the host's tests.
+#[cfg(test)]
+pub(crate) const CANCEL_KEY: &str = SETTINGS_CANCEL_KEY;
+/// The preview note's stable key, shared with the host's tests.
+#[cfg(test)]
+pub(crate) const PREVIEW_NOTE_KEY: &str = SETTINGS_PREVIEW_NOTE_KEY;
+/// The dark theme radio's stable key, shared with the host's tests.
+#[cfg(test)]
+pub(crate) const THEME_DARK_KEY: &str = THEME_CHOICES[2].1;
 
 const TYPOGRAPHY_SAMPLE: &str =
     "潮水退去后，石阶露出了一行水印。At low tide the steps reappear. 🙂";

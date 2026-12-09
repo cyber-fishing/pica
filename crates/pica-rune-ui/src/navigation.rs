@@ -156,7 +156,7 @@ pub fn view<S: 'static>(
     open: impl Fn(&mut S, &str, &mut rune::Tx) -> Result<DocumentId, WorkbenchError> + 'static,
     report: impl Fn(&mut S, WorkbenchError, &mut rune::Tx) + 'static,
 ) -> El {
-    let theme = WorkbenchTheme::new(cx.system_dark());
+    let theme = crate::settings_host::applied_theme(state, cx.system_dark());
     let lens: NavigationLens<S> = Rc::new(navigation_lens);
     let open: OpenFile<S> = Rc::new(open);
     let report: ReportError<S> = Rc::new(report);
@@ -455,7 +455,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
-        let state = WorkbenchState::open(&root).unwrap();
+        let state = WorkbenchState::open_for_tests(&root).unwrap();
         (temp, state)
     }
 

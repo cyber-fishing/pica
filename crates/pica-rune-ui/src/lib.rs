@@ -14,6 +14,8 @@ mod input;
 mod input_runtime;
 mod navigation;
 mod search_host;
+mod settings;
+mod settings_host;
 mod state;
 mod theme;
 mod view;

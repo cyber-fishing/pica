@@ -30,7 +30,9 @@ PRODUCTION = {
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
-    "pica-rune-ui": {"pica-buffer", "pica-editor", "pica-workbench", "pica-workspace"},
+    "pica-rune-ui": {
+        "pica-buffer", "pica-editor", "pica-settings", "pica-workbench", "pica-workspace",
+    },
     "pica-settings": set(),
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",

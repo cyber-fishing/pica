@@ -54,6 +54,8 @@ pub enum CommandId {
     WorkspaceSearch,
     /// Find in the active document.
     Find,
+    /// Open the settings page.
+    Settings,
     /// Close the active tab.
     CloseTab,
     /// Ask the host for a quit request.
@@ -62,7 +64,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -72,6 +74,7 @@ impl CommandId {
         Self::SelectAll,
         Self::WorkspaceSearch,
         Self::Find,
+        Self::Settings,
         Self::CloseTab,
         Self::Quit,
     ];
@@ -88,6 +91,7 @@ impl CommandId {
             Self::SelectAll => "edit.select_all",
             Self::WorkspaceSearch => "workbench.search_workspace",
             Self::Find => "editor.find",
+            Self::Settings => "workbench.settings",
             Self::CloseTab => "workbench.close_tab",
             Self::Quit => "workbench.quit",
         }
@@ -160,7 +164,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 11] = registry![
+pub static COMMANDS: [CommandSpec; 12] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -170,6 +174,7 @@ pub static COMMANDS: [CommandSpec; 11] = registry![
     SelectAll: "Select all", "全选 select all", "⌘A", "Ctrl+A";
     WorkspaceSearch: "Search workspace", "工作区搜索 搜索 search", "", "";
     Find: "Find in document", "查找 find search", "⌘F", "Ctrl+F";
+    Settings: "Settings", "设置 偏好 settings preferences", "", "";
     CloseTab: "Close tab", "关闭标签 close tab", "⌘W", "Ctrl+W";
     Quit: "Quit Pica", "退出 quit exit", "⌘Q", "Ctrl+Q";
 ];
@@ -183,6 +188,8 @@ pub enum CommandEffect {
     WorkspaceSearch,
     /// Show find for the active document.
     Find,
+    /// Show the settings page.
+    Settings,
     /// Ask the host to run its existing quit-consent flow.
     Quit,
 }
@@ -196,7 +203,10 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
         .map(|(document, _)| document);
     let Some(document) = document else {
         return match command {
-            CommandId::NewWindow | CommandId::WorkspaceSearch | CommandId::Quit => Ok(()),
+            CommandId::NewWindow
+            | CommandId::WorkspaceSearch
+            | CommandId::Settings
+            | CommandId::Quit => Ok(()),
             _ => Err(NO_DOCUMENT_REASON),
         };
     };
@@ -245,6 +255,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::NewWindow => return Some(CommandEffect::NewWindow),
                 CommandId::WorkspaceSearch => return Some(CommandEffect::WorkspaceSearch),
                 CommandId::Find => return Some(CommandEffect::Find),
+                CommandId::Settings => return Some(CommandEffect::Settings),
                 CommandId::Quit => return Some(CommandEffect::Quit),
             }
             None
@@ -376,7 +387,7 @@ pub fn view<S: WindowHost>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut Palette + 'static,
     on_effect: impl Fn(&mut S, CommandEffect, &mut Tx) + 'static,
 ) -> El {
-    let theme = WorkbenchTheme::new(cx.system_dark());
+    let theme = crate::settings_host::applied_theme(state, cx.system_dark());
     let lens: Lens<S> = Rc::new(lens);
     let sink: Sink<S> = Rc::new(on_effect);
     let matches = palette.matches().collect::<Vec<_>>();
@@ -607,7 +618,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
-        let state = WorkbenchState::open(&root).unwrap();
+        let state = WorkbenchState::open_for_tests(&root).unwrap();
         (temp, state)
     }
 
@@ -742,6 +753,9 @@ mod tests {
             key: &str,
         ) -> Option<&mut crate::workspace_search::WorkspaceSearch> {
             self.workbench.search_mut(key)
+        }
+        fn settings_panel_mut(&mut self, key: &str) -> Option<&mut crate::settings::SettingsPanel> {
+            self.workbench.settings_panel_mut(key)
         }
         fn command_effect(&mut self, effect: CommandEffect, _tx: &mut Tx) {
             self.effects.push(effect);

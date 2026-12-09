@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 pica-buffer.workspace = true
 pica-editor.workspace = true
+pica-settings.workspace = true
 pica-workbench.workspace = true
 pica-workspace.workspace = true
 rune.workspace = true

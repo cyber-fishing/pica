@@ -232,7 +232,7 @@ mod tests {
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("note.md"), source).unwrap();
-        let mut state = crate::state::WorkbenchState::open(&root).unwrap();
+        let mut state = crate::state::WorkbenchState::open_for_tests(&root).unwrap();
         state.open_markdown("note.md").unwrap();
         (temp, state)
     }

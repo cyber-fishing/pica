@@ -34,7 +34,7 @@ impl Fixture {
         for (relative, text) in documents {
             fs::write(root.join(relative), text).unwrap();
         }
-        let mut state = WorkbenchState::open(&root).unwrap();
+        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
         let ids = documents
             .iter()
             .map(|(relative, _)| state.open_markdown(relative).unwrap())
@@ -435,7 +435,7 @@ fn direct_ime_callback_accepts_a_real_tx_without_runtime_focus_state() {
     let root = temp.path().join("workspace");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("ime.md"), "safe").unwrap();
-    let mut state = WorkbenchState::open(&root).unwrap();
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
     state.open_markdown("ime.md").unwrap();
     let id = state.active_document().unwrap();
     let mut tx = Tx::default();

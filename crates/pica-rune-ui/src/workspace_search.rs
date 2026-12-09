@@ -45,8 +45,8 @@ use pica_workspace::{
     WorkspaceSnapshot,
 };
 use rune::{
-    Color, Cx, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, oklch, oklcha,
-    row, text, text_input,
+    Color, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, oklch, oklcha, row,
+    text, text_input,
 };
 
 /// Root key of the search panel.
@@ -963,10 +963,11 @@ type ScheduleAny<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 ///
 /// `open` receives the chosen path and byte range and must open or activate
 /// the document; it returns the document id on success. `report` receives the
-/// `Display` of a failed open.
+/// `Display` of a failed open. `dark` resolves the settings theme choice
+/// against the system appearance ([`crate::settings::resolved_dark`]).
 pub fn search_view<S, E>(
     search: &WorkspaceSearch,
-    cx: &mut Cx<S>,
+    dark: bool,
     search_lens: impl for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch + 'static,
     schedule: impl Fn(&mut S, &mut Tx) + 'static,
     open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
@@ -976,7 +977,7 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let palette = SearchPalette::new(cx.system_dark());
+    let palette = SearchPalette::new(dark);
     let lens: SearchLens<S> = Rc::new(search_lens);
     let schedule: ScheduleAny<S> = Rc::new(schedule);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
@@ -1095,10 +1096,11 @@ where
 ///
 /// Clicking a heading calls `open` with the heading's path and an empty range
 /// at the heading title start, so the host reveals the heading without
-/// selecting its title.
+/// selecting its title. `dark` resolves the settings theme choice against the
+/// system appearance ([`crate::settings::resolved_dark`]).
 pub fn outline_view<S, E>(
     outline: &Outline,
-    cx: &mut Cx<S>,
+    dark: bool,
     refresh: impl Fn(&mut S, &mut Tx) + 'static,
     open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
@@ -1107,7 +1109,7 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let palette = SearchPalette::new(cx.system_dark());
+    let palette = SearchPalette::new(dark);
     let refresh: ScheduleAny<S> = Rc::new(refresh);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
         open(state, request, tx).map_err(|error| error.to_string())
@@ -1537,7 +1539,7 @@ mod tests {
 
     use pica_buffer::{TextEdit as BufferEdit, Timestamp, Transaction};
     use pica_workspace::{WorkspaceConfig, WorkspaceSession};
-    use rune::{Env, Runtime};
+    use rune::{Cx, Env, Runtime};
     use tempfile::TempDir;
 
     use super::*;
@@ -1875,8 +1877,8 @@ mod tests {
             .h_full()
             .child(el().w(430.0).h_full().child(search_view(
                 &state.search,
-                cx,
-                |state| &mut state.search,
+                cx.system_dark(),
+                |state: &mut ViewApp| &mut state.search,
                 |_, _| {},
                 |state, request, _tx| -> Result<DocumentId, String> {
                     state.last_open = Some(request);
@@ -1890,8 +1892,8 @@ mod tests {
                     .h_full()
                     .child(outline_view(
                         &state.outline,
-                        cx,
-                        |_, _| {},
+                        cx.system_dark(),
+                        |_: &mut ViewApp, _: &mut Tx| {},
                         |state, request, _tx| -> Result<DocumentId, String> {
                             state.last_open = Some(request);
                             Err("not opened in this fixture".to_owned())

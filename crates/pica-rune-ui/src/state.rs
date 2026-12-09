@@ -111,10 +111,17 @@ pub(crate) struct WindowState {
     pub(crate) search_open: bool,
     /// This window's search/outline tasks and their background scheduling.
     pub(crate) search_host: SearchHost,
+    /// This window's settings draft; the shared session holds at most one
+    /// preview and this window's drop releases only its own.
+    pub(crate) settings_panel: crate::settings::SettingsPanel,
 }
 
 impl WindowState {
-    fn new(workspace: &WorkspaceSession) -> Result<Self, WorkbenchError> {
+    fn new(
+        workspace: &WorkspaceSession,
+        key: &str,
+        settings: crate::settings::SharedSettings,
+    ) -> Result<Self, WorkbenchError> {
         Ok(Self {
             pane: WorkspacePane::new(),
             navigation: Navigation::new(workspace)?,
@@ -127,6 +134,7 @@ impl WindowState {
             next_window: 1,
             search_open: false,
             search_host: SearchHost::new(),
+            settings_panel: crate::settings::SettingsPanel::new(key, settings),
         })
     }
 }
@@ -143,6 +151,9 @@ pub struct WorkbenchState {
     /// `None` until startup installs it; workers then still report on the next
     /// frame, just not promptly.
     search_waker: Option<rune::Waker>,
+    /// The one settings session shared by every window's panel. Only its
+    /// `save` persists; previews apply in memory across all windows.
+    settings: crate::settings::SharedSettings,
 }
 
 /// Read-only state selected by Rune's native window key.
@@ -166,6 +177,7 @@ pub(crate) trait WindowHost: 'static {
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel>;
     fn palette_mut(&mut self, key: &str) -> Option<&mut Palette>;
     fn search_mut(&mut self, key: &str) -> Option<&mut crate::workspace_search::WorkspaceSearch>;
+    fn settings_panel_mut(&mut self, key: &str) -> Option<&mut crate::settings::SettingsPanel>;
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx);
     fn route<R>(
         &mut self,
@@ -203,6 +215,10 @@ impl WindowHost for WorkbenchState {
         Some(self.windows.get_mut(key)?.search_host.search_mut())
     }
 
+    fn settings_panel_mut(&mut self, key: &str) -> Option<&mut crate::settings::SettingsPanel> {
+        Some(&mut self.windows.get_mut(key)?.settings_panel)
+    }
+
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx) {
         use crate::commands::CommandEffect;
 
@@ -219,6 +235,11 @@ impl WindowHost for WorkbenchState {
             CommandEffect::WorkspaceSearch => {
                 self.route(&key, |window| window.window.search_open = true);
                 tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
+            }
+            CommandEffect::Settings => {
+                self.route(&key, |window| {
+                    window.window.settings_panel.set_open(true);
+                });
             }
         }
     }
@@ -353,13 +374,39 @@ impl WorkbenchState {
     /// Returns an error when the workspace root or its configuration cannot be
     /// loaded.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings(root, crate::settings::user_settings())
+    }
+
+    /// Opens a workspace over an explicit settings session, so tests never
+    /// touch the platform user configuration.
+    #[cfg(test)]
+    pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings(root, crate::settings::in_memory_session())
+    }
+
+    /// Opens a workspace over a settings session backed by one explicit file,
+    /// so save-persistence tests verify the durable write without touching the
+    /// platform user configuration.
+    #[cfg(test)]
+    pub(crate) fn open_with_settings_for_tests(
+        root: impl AsRef<Path>,
+        settings: crate::settings::SharedSettings,
+    ) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings(root, settings)
+    }
+
+    fn open_with_settings(
+        root: impl AsRef<Path>,
+        settings: crate::settings::SharedSettings,
+    ) -> Result<Self, WorkbenchError> {
         let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
-        let window = WindowState::new(&workspace)?;
+        let window = WindowState::new(&workspace, MAIN_WINDOW_KEY, settings.clone())?;
         Ok(Self {
             workspace,
             windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
             next_timestamp: 0,
             search_waker: None,
+            settings,
         })
     }
 
@@ -367,8 +414,11 @@ impl WorkbenchState {
         if self.windows.contains_key(key) {
             return Ok(());
         }
-        self.windows
-            .insert(key.to_owned(), WindowState::new(&self.workspace)?);
+        let settings = self.settings.clone();
+        self.windows.insert(
+            key.to_owned(),
+            WindowState::new(&self.workspace, key, settings)?,
+        );
         if let Some(waker) = self.search_waker.clone()
             && let Some(window) = self.windows.get_mut(key)
         {
@@ -467,6 +517,7 @@ impl WorkbenchState {
             windows,
             next_timestamp,
             search_waker: _,
+            settings: _,
         } = self;
         WindowViewMut {
             workspace,
@@ -1234,7 +1285,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
-        let state = WorkbenchState::open(&root).unwrap();
+        let state = WorkbenchState::open_for_tests(&root).unwrap();
         (temp, state)
     }
 

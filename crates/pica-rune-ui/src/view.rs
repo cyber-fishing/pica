@@ -38,7 +38,8 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
         .window_key()
         .unwrap_or(crate::state::MAIN_WINDOW_KEY)
         .to_owned();
-    let theme = WorkbenchTheme::new(cx.system_dark());
+    // Every surface paints with the applied (committed or previewed) settings.
+    let theme = crate::settings_host::applied_theme(&state, cx.system_dark());
     let active = state.active_document();
     let navigation_key = window_key.clone();
     let mut tabs = row()
@@ -54,10 +55,16 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
         tabs = tabs.child(tab_view::<S>(&state, id, active == Some(id), index, theme));
     }
 
-    let content = active.map_or_else(
-        || empty_state(theme),
-        |id| document_view::<S>(&state, id, theme),
-    );
+    // The settings page replaces the document area while the window's panel is
+    // open; closing it restores the active document or empty state.
+    let content = if state.window.settings_panel.is_open() {
+        crate::settings_host::panel_view(&state, cx, &window_key)
+    } else {
+        active.map_or_else(
+            || empty_state(theme),
+            |id| document_view::<S>(&state, id, theme),
+        )
+    };
     let palette_open = state.window.palette.is_open();
     col()
         .key("workbench")
@@ -210,7 +217,7 @@ fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
     }
     crate::find::view(
         &state.window.find,
-        cx,
+        crate::settings_host::applied_theme(state, cx.system_dark()),
         move |state| {
             state
                 .find_mut(&key)
@@ -284,7 +291,10 @@ fn search_section<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, key: &s
         })
         .child(workspace_search::search_view(
             state.window.search_host.search(),
-            cx,
+            crate::settings::resolved_dark(
+                crate::settings_host::applied_theme_preference(state),
+                cx.system_dark(),
+            ),
             move |state| {
                 state
                     .search_mut(&window_key)
@@ -309,7 +319,10 @@ fn outline_section<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, _key: 
         .w_full()
         .child(workspace_search::outline_view(
             state.window.search_host.outline(),
-            cx,
+            crate::settings::resolved_dark(
+                crate::settings_host::applied_theme_preference(state),
+                cx.system_dark(),
+            ),
             |state, tx| {
                 let key = S::event_key(tx).to_owned();
                 state.route(&key, |window| {
@@ -635,6 +648,8 @@ fn semantic_document(
     let Some((document, pane)) = state.document_and_pane(id) else {
         return text("Document unavailable").color(theme.error);
     };
+    // Applied typography spacing follows the settings preview like the theme.
+    let typography = crate::settings_host::applied_typography(state);
     let reveal: Vec<_> = pane
         .selections()
         .iter()
@@ -660,13 +675,13 @@ fn semantic_document(
     let preedit = state.composition_text();
     let mut caret_rendered = false;
     let mut display_start = 0_usize;
-    let mut blocks = col().w_full().gap(4.0);
+    let mut blocks = col().w_full().gap(typography.paragraph_spacing.max(0.0));
 
     for block in &snapshot.blocks {
         let mut block_element = col()
             .key(block_key(id, revision, block.index))
             .w_full()
-            .gap(0.0);
+            .gap(typography.leaf_spacing.max(0.0));
         for leaf in &block.leaves {
             let display_end = map.to_display(leaf.range.end, Bias::Right).get();
             // A block-leaf boundary is a source boundary, not an invented
@@ -973,7 +988,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("workspace");
         fs::create_dir(&root).unwrap();
-        let state = WorkbenchState::open(&root).unwrap();
+        let state = WorkbenchState::open_for_tests(&root).unwrap();
         (temp, state)
     }
 
@@ -1407,5 +1422,196 @@ mod tests {
             &crate::workspace_search::SearchPhase::Idle
         );
         assert_eq!(runtime.state.active_document(), Some(first));
+    }
+
+    /// Opens the settings page through the palette's `Settings` command.
+    fn open_settings(runtime: &mut Runtime<WorkbenchState>) {
+        runtime.click(crate::window::COMMANDS_KEY);
+        runtime.frame(1.0 / 60.0);
+        runtime.key(Key::Text("settings".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.key(KeyEvent::from(Key::Enter));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+    }
+
+    /// Runs queued handlers, then lets colour and layout springs settle so
+    /// assertions see the presented end state instead of a transition frame.
+    fn settle(runtime: &mut Runtime<WorkbenchState>) {
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn palette_settings_opens_the_page_and_escape_closes_it() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "# Note\n\nbody\n");
+        let id = state.open_markdown("note.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(false, 1.0));
+        runtime.frame(0.0);
+        open_settings(&mut runtime);
+        // The page replaces the document in the window's content area.
+        assert!(
+            runtime.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .settings_panel
+                .is_open()
+        );
+        assert!(has_key(&runtime, crate::settings::PANEL_KEY));
+        assert!(runtime.find(&block_key(id, 0, 0)).is_none());
+
+        // Focus a control inside the page; Escape still arrives through the
+        // preview walk and returns focus to the editor.
+        runtime.click(crate::settings::THEME_DARK_KEY);
+        settle(&mut runtime);
+        assert!(element(&runtime, crate::settings::THEME_DARK_KEY).focused);
+        runtime.key(KeyEvent::from(Key::Escape));
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            !runtime.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .settings_panel
+                .is_open()
+        );
+        assert!(element(&runtime, EDITOR_KEY).focused);
+        settle(&mut runtime);
+        assert!(!has_key(&runtime, crate::settings::PANEL_KEY));
+        // The document came back. Closing the page is not Cancel: the Dark
+        // preview stays applied until Cancel or window close releases it.
+        assert!(has_key(&runtime, &block_key(id, 0, 0)));
+        assert_eq!(
+            element(&runtime, "workbench").fill,
+            crate::theme::WorkbenchTheme::new(true).canvas
+        );
+    }
+
+    #[test]
+    fn settings_preview_repaints_every_surface_and_save_persists() {
+        let (temp, root) = {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("workspace");
+            fs::create_dir(&root).unwrap();
+            (temp, root)
+        };
+        write(&temp, "note.md", "# Note\n\nbody\n");
+        let settings_path = temp.path().join("settings.json");
+        let session = crate::settings::session_at(&settings_path);
+        let mut state = WorkbenchState::open_with_settings_for_tests(&root, session).unwrap();
+        state.open_markdown("note.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(false, 1.0));
+        runtime.frame(0.0);
+        open_settings(&mut runtime);
+        assert_eq!(
+            element(&runtime, "workbench").fill,
+            crate::theme::WorkbenchTheme::new(false).canvas
+        );
+
+        // Preview Dark: every surface repaints immediately, nothing persists.
+        runtime.click(crate::settings::THEME_DARK_KEY);
+        settle(&mut runtime);
+        assert_eq!(
+            element(&runtime, "workbench").fill,
+            crate::theme::WorkbenchTheme::new(true).canvas
+        );
+        assert_eq!(
+            element(&runtime, crate::settings::PANEL_KEY).fill,
+            crate::theme::WorkbenchTheme::new(true).canvas
+        );
+        assert!(
+            !settings_path.exists(),
+            "a preview never writes the settings file"
+        );
+
+        // Cancel releases the preview and repaints light again.
+        runtime.click(crate::settings::CANCEL_KEY);
+        settle(&mut runtime);
+        assert_eq!(
+            element(&runtime, "workbench").fill,
+            crate::theme::WorkbenchTheme::new(false).canvas
+        );
+
+        // Preview Dark again and Save: the file now holds the choice and the
+        // page stays dark from the committed value.
+        runtime.click(crate::settings::THEME_DARK_KEY);
+        settle(&mut runtime);
+        runtime.click(crate::settings::SAVE_KEY);
+        settle(&mut runtime);
+        assert_eq!(
+            element(&runtime, "workbench").fill,
+            crate::theme::WorkbenchTheme::new(true).canvas
+        );
+        let reloaded = crate::settings::session_at(&settings_path);
+        let committed = reloaded.borrow().settings().clone();
+        assert_eq!(
+            committed.appearance.theme,
+            pica_settings::ThemeSetting::Dark
+        );
+    }
+
+    #[test]
+    fn settings_preview_is_shared_and_noted_in_the_other_window() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "# Note\n\nbody\n");
+        state.open_markdown("note.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(false, 1.0));
+        runtime.frame(0.0);
+        // The main window previews Dark.
+        open_settings(&mut runtime);
+        runtime.click(crate::settings::THEME_DARK_KEY);
+        runtime.frame(1.0 / 60.0);
+
+        // The second window sees the same applied preview and explains its
+        // owner instead of offering it as its own draft.
+        runtime.click(crate::window::NEW_WINDOW_KEY);
+        runtime.frame(1.0 / 60.0);
+        let key = "workspace-1".to_owned();
+        runtime.with_window(&key, |window| {
+            window.click(crate::window::COMMANDS_KEY);
+            window.frame(1.0 / 60.0);
+            window.key(Key::Text("settings".to_owned()).into());
+            window.frame(1.0 / 60.0);
+            window.key(KeyEvent::from(Key::Enter));
+            window.settle_all();
+            window.frame(1.0 / 60.0);
+            let panel = window
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(crate::settings::PANEL_KEY))
+                .expect("settings page mounted in the second window");
+            assert_eq!(panel.fill, crate::theme::WorkbenchTheme::new(true).canvas);
+            let note = window
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(crate::settings::PREVIEW_NOTE_KEY))
+                .expect("preview note shown while another window owns the preview");
+            assert_eq!(
+                note.text.as_deref(),
+                Some("Another window is previewing unsaved settings. Save here to replace it.")
+            );
+        });
+
+        // Releasing the owner's preview (the window-drop path uses the same
+        // cancel) repaints the second window's page without any save. The
+        // state is shared, so this mutates it in place.
+        runtime
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .expect("main window state exists")
+            .settings_panel
+            .reload();
+        let mut light = false;
+        runtime.with_window(&key, |window| {
+            window.frame(1.0 / 60.0);
+            window.settle_all();
+            window.frame(1.0 / 60.0);
+            light = window.elements().into_iter().any(|element| {
+                element.key.as_deref() == Some(crate::settings::PANEL_KEY)
+                    && element.fill == crate::theme::WorkbenchTheme::new(false).canvas
+            });
+        });
+        assert!(light, "releasing the owner's preview repaints the page");
     }
 }

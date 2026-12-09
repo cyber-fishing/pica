@@ -224,7 +224,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("first.md"), "first 中文🙂\r\n").unwrap();
         fs::write(root.join("second.md"), "second\r\n").unwrap();
-        let mut state = WorkbenchState::open(&root).unwrap();
+        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
         state.open_markdown("first.md").unwrap();
         (temp, state)
     }

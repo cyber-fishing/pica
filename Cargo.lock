@@ -6725,6 +6725,7 @@ version = "0.1.0"
 dependencies = [
  "pica-buffer",
  "pica-editor",
+ "pica-settings",
  "pica-workbench",
  "pica-workspace",
  "rune",
