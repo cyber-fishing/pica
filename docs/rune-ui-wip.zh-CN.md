@@ -19,11 +19,12 @@
 
 - `e03475c feat(rune-ui): integrate workspace search and outline into the sidebar`（本地提交，未推送）：`workspace_search.rs` + 新 `search_host.rs`。每窗口 `SearchHost` 经 `rune::task::spawn` worker 跑快照任务，`AppSpec::setup` 的 waker 唤醒 UI，`AppSpec::poll` / `SharedWindowSpec::poll` 每帧 drain 并按 window key 路由；过期当前 generation 结果自动重调度，被取代的 generation 静默丢弃，陈旧字节偏移永不落到新文本。palette WorkspaceSearch 打开该窗口搜索 section 并聚焦查询框；Escape 经 preview walk 关闭；大纲 section 常驻并随活动文档路径/修订自动重建（每次修订变化都会在 worker 上重建整个 workspace index——已知成本，去抖未实现）；跳转经 `OpenRequest` → `open_search_target` 打开文档并选中捕获的 UTF-8 区间，区间因后续编辑失效时退化为仅打开。测试：host 层 5 个（线程化、陈旧重调度、空白查询、大纲跟踪、Refresh 强制重建）+ runtime 层 4 个（palette 开面板/点击命中跳转/大纲跳转/ESC/多窗口隔离），共 142 passed。**未做真实原生窗口验收**，paint/focus/scroll 行为未在真实窗口确认。
 
+- `40e6126 feat(rune-ui): integrate settings page with shared preview and applied theme`（本地提交，未推送）：`settings.rs` + 新 `settings_host.rs` + `pica-settings` 依赖（边界 allowlist 已加）。`WorkbenchState` 持一个 `SharedSettings`（生产读用户配置，测试用 in-memory session，测试不碰平台配置）；每窗口 `SettingsPanel` 以 Rune window key 为 owner，Drop 只取消本窗口 preview，另一窗口 preview 不受影响。palette 的 Settings 命令打开页面，页面替换文档区；Escape 经 preview walk 关闭并聚焦编辑器，**关闭页面不等于 Cancel：preview 继续生效**，只有 Cancel 或窗口 Drop 才释放。所有 workbench surface 经 `settings_host::applied_theme` 取主题（find 面板改为宿主供主题；search/outline palette 用 `resolved_dark` 解析偏好），主题/typography preview 立刻全应用 repaint；文档块/叶间距跟随 applied typography（paragraph/leaf spacing）。Save 经 pica-settings 原子写盘，Cancel 释放 preview；第二窗口打开同一页面时看到共享 preview 并显示 owner 提示。测试：runtime 层 3 个（palette 开页/ESC 关页且 preview 保留/主题 preview repaint+Cancel+Save 落盘到临时 TOML 并复读校验/多窗口共享 preview 与 owner 提示），共 154 passed。**未做真实原生窗口验收**。已知语义要点：ESC/Close 保留 draft 与 preview；Rune fill 有 paint-track 过渡，断言需 `frame + settle_all + frame` 等待终值。
+
 ## 未集成的候选模块
 
 以下文件仅为 agent 留下的模块源码，**未在 `lib.rs` 启用，不能视为产品功能已交付**：
 
-- `settings.rs`：主题/typography、每窗口 draft 和共享 preview；缺 `settings_host.rs`、`pica-settings` 依赖/边界 allowlist、`SharedSettings` 及真实主题接线。
 - `export.rs` / `export_host.rs`：导出任务模型和部分宿主；缺 crate 集成验证、真实产品调度和真实 Pandoc/Typst 验收。fake runtime 的结果不能当作实际导出成功。
 - `islands.rs`：表格/本地图片的候选实现；缺真实正文接线、waker/异步生命周期和真实 crate 验证。math/Mermaid 仍不支持，不远程抓图。
 
